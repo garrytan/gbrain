@@ -58,7 +58,7 @@ pub(crate) struct RefreshRecord {
     pub(crate) extra: Map<String, Value>,
 }
 
-fn refresh_key(id: &str) -> Vec<u8> {
+pub(super) fn refresh_key(id: &str) -> Vec<u8> {
     let mut key = vec![keys::PERSISTENCE, REFRESH];
     key.extend_from_slice(id.as_bytes());
     key

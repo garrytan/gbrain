@@ -66,6 +66,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 mod binding_reads;
+mod carry;
 mod checkpoint_rows;
 mod checkpoint_validation;
 mod connector_attempts;

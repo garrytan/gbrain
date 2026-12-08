@@ -129,6 +129,28 @@ pub(crate) fn publication_flag_in(read: &dyn KvRead) -> Result<(bool, i64)> {
     }))
 }
 
+/// Stores the activation flag as the managed carry finds it on `persistence_brain` (`skill_bundles_enabled`,
+/// `writer_protocol_floor`). The column defaults `(false, 1)` are the absent record, so they delete it.
+pub(crate) fn set_publication_flag_in(
+    tx: &mut dyn KvWrite,
+    enabled: bool,
+    floor: i64,
+    activated_at_us: i64,
+) -> Result<()> {
+    if !enabled && floor == 1 {
+        return tx.delete(&keys::meta(FLAG));
+    }
+    put_json(
+        tx,
+        &keys::meta(FLAG),
+        &FlagRecord {
+            skill_bundles_enabled: enabled,
+            writer_protocol_floor: floor,
+            activated_at_us,
+        },
+    )
+}
+
 /// True once publication was activated on this brain (`skill_bundles_enabled`), whatever the floor.
 pub(crate) fn publication_activated(read: &dyn KvRead) -> Result<bool> {
     Ok(flag(read)?.is_some_and(|f| f.skill_bundles_enabled))

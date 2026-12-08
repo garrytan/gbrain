@@ -406,6 +406,126 @@ pub(crate) fn max_sequence(read: &dyn KvRead) -> Result<u64> {
     }
 }
 
+/// What [`rebuild_request_indexes`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct RequestFloors {
+    /// Request records stored.
+    pub(crate) requests: u64,
+    /// The largest `sequence` stored, 0 with no request.
+    pub(crate) max_sequence: u64,
+    /// Requests that are not terminal: the brain-wide `journal_outstanding` counter.
+    pub(crate) outstanding: i64,
+}
+
+/// Rebuilds what derives from the request records, in `tx`, from the records alone (the managed carry's finish):
+/// the request-id index `j`, the `journal_outstanding` counters (the brain's and each principal's, one per request
+/// that is not terminal), and a `next_sequence` that stays above every stored `sequence`. It writes the same bytes
+/// when run again. Two records that share a request key or a `sequence` are refused (`constraint_violation`, as the
+/// table's UNIQUE keys refuse them), and `tx` is left to roll back.
+pub(crate) fn rebuild_request_indexes(tx: &mut dyn KvWrite) -> Result<RequestFloors> {
+    let mut stale: Vec<Vec<u8>> = Vec::new();
+    scan_prefix(&*tx, &[keys::REQUEST_ID], false, &mut |k, _| {
+        stale.push(k.to_vec());
+        true
+    })?;
+    let mut counters = Counters::default();
+    let mut index: Vec<(Vec<u8>, String)> = Vec::new();
+    let mut floors = RequestFloors::default();
+    let mut sequences = std::collections::HashSet::new();
+    let mut failure = None;
+    scan_prefix(&*tx, &[keys::REQUEST], false, &mut |_, v| {
+        let record = match serde_json::from_slice::<RequestRecord>(v) {
+            Ok(record) => record,
+            Err(e) => {
+                failure = Some(StoreError::from(e));
+                return false;
+            }
+        };
+        if !sequences.insert(record.sequence) {
+            failure = Some(StoreError::new(
+                crate::error::CONSTRAINT_VIOLATION,
+                format!(
+                    "persistence_requests_sequence_key: sequence {} is held by two requests",
+                    record.sequence
+                ),
+            ));
+            return false;
+        }
+        floors.requests += 1;
+        floors.max_sequence = floors.max_sequence.max(record.sequence);
+        if !record.terminal() {
+            counters.brain += 1;
+            *counters
+                .principals
+                .entry(principal_key(&record.principal_kind, &record.principal_id))
+                .or_default() += 1;
+            floors.outstanding += 1;
+        }
+        index.push((
+            keys::request_by_principal(
+                &record.principal_kind,
+                &record.principal_id,
+                &record.request_id,
+            ),
+            record.id,
+        ));
+        true
+    })?;
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    index.sort();
+    if let Some(pair) = index.windows(2).find(|w| w[0].0 == w[1].0) {
+        return Err(StoreError::new(
+            crate::error::CONSTRAINT_VIOLATION,
+            format!(
+                "persistence_requests_principal_kind_principal_id_request_id_key: requests {} and {} share one request key",
+                pair[0].1, pair[1].1
+            ),
+        ));
+    }
+    for key in stale {
+        tx.delete(&key)?;
+    }
+    for (key, id) in &index {
+        tx.put(key, id.as_bytes())?;
+    }
+    let mut counter_keys: Vec<Vec<u8>> = vec![outstanding_key(None)];
+    let prefix = keys::meta(&format!("{OUTSTANDING}/"));
+    scan_prefix(&*tx, &prefix, false, &mut |k, _| {
+        counter_keys.push(k.to_vec());
+        true
+    })?;
+    for key in counter_keys {
+        tx.delete(&key)?;
+    }
+    if counters.brain > 0 {
+        tx.put(
+            &outstanding_key(None),
+            &(counters.brain as i64).to_le_bytes(),
+        )?;
+    }
+    for (principal, n) in &counters.principals {
+        tx.put(
+            &outstanding_key(Some(principal)),
+            &(*n as i64).to_le_bytes(),
+        )?;
+    }
+    if floors.max_sequence > 0 {
+        raise_counter(tx, NEXT_SEQUENCE, floors.max_sequence)?;
+    }
+    Ok(floors)
+}
+
+/// Moves the request sequence counter past `floor`, the last sequence a source brain handed out (0 when none), so a
+/// request it deleted or rolled back keeps its number retired. A floor of 0 changes nothing.
+pub(crate) fn raise_request_sequence(tx: &mut dyn KvWrite, floor: u64) -> Result<()> {
+    if floor > 0 {
+        raise_counter(tx, NEXT_SEQUENCE, floor)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn read_request(
     read: &dyn KvRead,
     principal: &Principal,
@@ -975,4 +1095,24 @@ impl Store {
             Ok(true)
         })
     }
+}
+
+/// Raises the id counter `name` past `id`. An id whose successor does not fit a counter is `invalid_argument`, and the
+/// counter stays as it was.
+pub(crate) fn raise_counter(tx: &mut dyn KvWrite, name: &str, id: u64) -> Result<()> {
+    let key = keys::meta(name);
+    let current = match tx.get(&key)? {
+        Some(bytes) => keys::be8(&bytes)
+            .ok_or_else(|| StoreError::new(crate::error::STORE_CORRUPT, "bad id counter"))?,
+        None => 1,
+    };
+    if id >= current {
+        let next = id.checked_add(1).ok_or_else(|| {
+            StoreError::invalid(format!(
+                "id {id} is beyond the supported id range of {name}"
+            ))
+        })?;
+        tx.put(&key, &next.to_be_bytes())?;
+    }
+    Ok(())
 }

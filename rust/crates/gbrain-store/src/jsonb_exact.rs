@@ -242,6 +242,12 @@ impl<T: JsonbColumn> Exact<T> {
         self.value
     }
 
+    /// Whether the value lost digits Postgres kept (`1.50`, a number past 17 significant digits), so that only
+    /// the kept text holds them. A caller that stores the bare value refuses such a column.
+    pub(crate) fn is_lossy(&self) -> bool {
+        self.text.is_some()
+    }
+
     /// Drops the kept digits of top-level `key`, so the value's own number text prints there.
     /// It edits the kept text itself, not its overlay: a number the value changed keeps its old
     /// text, which only a later equal number takes back (as a change in place does).

@@ -5,9 +5,9 @@
 //!
 //! A candidate is a receipt in one of the named states with no recovery, not compacted, completed
 //! before the cutoff, at or below the newest sequence the preview saw, with every effect settled,
-//! and not part of a managed-sync run or pass whose cursor is still open. Every request on this
-//! engine has a null `worktree_id`, so no receipt is any worktree's newest sync receipt and that
-//! exclusion never applies.
+//! and not part of a managed-sync run or pass whose cursor is still open, and not the newest
+//! committed managed-sync receipt of a worktree (a store a managed carry filled holds requests with a
+//! `worktree_id`; on any other store the newest-receipt exclusion matches nothing).
 
 use super::effects::request_effects;
 use super::housekeeping::jsonb_has;
@@ -20,6 +20,7 @@ use crate::error::{Result, StoreError};
 use crate::journal::RequestRecord;
 use crate::kv::KvRead;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// `interval '1 hour'` in microseconds.
 const HOUR_US: f64 = 3_600_000_000.0;
@@ -85,6 +86,26 @@ pub(super) fn in_open_pass(r: &RequestRecord, passes: &[Value]) -> bool {
         })
 }
 
+/// The id of each worktree's newest committed managed-sync receipt (`DISTINCT ON (worktree_id) ... ORDER BY worktree_id,
+/// completed_at DESC, sequence DESC` over the `managed_sync_%` kinds): the receipt the sync keeps to resume from.
+pub(super) fn newest_sync_receipts(all: &[RequestRecord]) -> BTreeSet<String> {
+    let mut newest: BTreeMap<&str, &RequestRecord> = BTreeMap::new();
+    for r in all {
+        let Some(worktree) = r.extra.get("worktree_id").and_then(Value::as_str) else {
+            continue;
+        };
+        if r.state == "committed"
+            && arrow(&r.intent, "kind").is_some_and(|k| k.starts_with("managed_sync_"))
+            && newest
+                .get(worktree)
+                .is_none_or(|n| (r.completed_at_us, r.sequence) > (n.completed_at_us, n.sequence))
+        {
+            newest.insert(worktree, r);
+        }
+    }
+    newest.into_values().map(|r| r.id.clone()).collect()
+}
+
 impl Store {
     /// `readReceiptCompactionWindow(hours)`: now minus `hours` as a UTC ISO time with
     /// microseconds, and the newest request sequence as text (null when there is none).
@@ -113,11 +134,14 @@ impl Store {
         let read = self.read()?;
         let runs = first_records(&*read, "managed-sync")?;
         let passes = first_records(&*read, "managed-sync-pass")?;
+        let all = all_requests(&*read)?;
+        let newest = newest_sync_receipts(&all);
         let mut rows = Vec::new();
-        for r in all_requests(&*read)? {
+        for r in all {
             if !uncompacted_before(&r, &states, before)
                 || i128::from(r.sequence) > max
                 || in_open_sync(&r, &runs, &passes)
+                || newest.contains(&r.id)
             {
                 continue;
             }

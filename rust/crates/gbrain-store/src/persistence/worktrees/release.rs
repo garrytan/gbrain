@@ -53,7 +53,7 @@ impl Default for BrainModeRecord {
     }
 }
 
-fn brain_mode_key() -> Vec<u8> {
+pub(crate) fn brain_mode_key() -> Vec<u8> {
     vec![keys::PERSISTENCE, super::super::WORKTREES, BRAIN_MODE]
 }
 

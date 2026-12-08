@@ -242,7 +242,7 @@ fn marker_prefix(source_id: &str) -> Option<Vec<u8>> {
     Some(key)
 }
 
-fn marker_key(source_id: &str, intent: &str) -> Option<Vec<u8>> {
+pub(super) fn marker_key(source_id: &str, intent: &str) -> Option<Vec<u8>> {
     let mut key = marker_prefix(source_id)?;
     key.extend_from_slice(intent.as_bytes());
     Some(key)

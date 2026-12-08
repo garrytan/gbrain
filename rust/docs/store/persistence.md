@@ -790,8 +790,10 @@ byte order on every engine (`COLLATE "C"` in the SQL). An empty table is `null`,
 over no rows gives. Two parts differ from a SQL brain:
 
 - **`brain`.** `enabled` and `mode_epoch` are the stored brain mode (`d 0x09 0x04`, "Writer
-  release" below). The other columns hold their defaults: `skill_bundles_enabled` false and
-  `writer_protocol_floor` 1. A store with no brain id has no row, so `brain` is `null`.
+  release" below). `skill_bundles_enabled` and `writer_protocol_floor` are the stored shared-publication flag
+  (`shared_skill_publication.rs`): false and 1 on a store that never turned publication on, and what activation or a
+  managed carry's adoption of the primary's flag wrote after that, so a reviewed state goes stale when publication
+  turns on, as on the SQL engines. A store with no brain id has no row, so `brain` is `null`.
 - **The digest.** Each brain has its own id, so a state reviewed on one brain never matches
   another, on any engine.
 
@@ -974,3 +976,173 @@ Pinned by `test/engine-parity/receipt-compaction-step.test.ts`, `test/engine-par
 | `renewConsumerRow(renewal, opts?)`, `deleteConsumerRow(key, opts?)` | no file under `src/` or `crates/` names them | The store keeps no consumer heartbeat rows. `stampWorktreeHeartbeats` is a native method (`crates/gbrain-napi/src/families/worktrees.rs:215`); no TypeScript member calls it. |
 | `lockEffectGuard(worktreeId)` | served (`store-members/effect-worker.ts`): `null` with no worktree; otherwise `brain.readWorktreeOwner(worktreeId)` as `{ owner_host_id, state }`, or `null` when no worktree has the id; a non-uuid id refuses as `::uuid` does | The store runs one write at a time, so the SQL guard's share locks have nothing to wait for. |
 | `requireSynchronousCommit()` | refuses: classified `transactions` (`members/foundation.ts:8`) | A store commit makes every write durable before it returns (`kv.rs` `commit`), so the store has no asynchronous commit to turn off. |
+
+## Managed carry
+
+A managed brain (one with persistence state) moves to the Rust store with its persistence relations as native records,
+not as a replay: the engine swap run sends rows in the seed's Postgres-text row format and the store writes the records
+the native readers return (`crates/gbrain-store/src/persistence/carry.rs`, `carry/rows.rs`). It is not part of the seed
+plan: `seed.rs` `GROUPS`, `plan()` and `not_copied` are unchanged, and the carry has its own plan. Every write is a
+seed-trust write for one run, so it is refused with `engine_swap_write_fenced` while another run's fence is installed
+and runs after `release`.
+
+Accepted, named loss: a trigger on a carried SQL relation that is disabled and enabled again inside one owner
+transaction cannot be detected by the change tracking: a change made while it was off is not in the delta. The swap
+does not defend against a table owner who does this.
+
+| Member | What it does |
+| --- | --- |
+| `managedCarryPlan()` | `{ version: 1, relations: [{ relation, key, columns, carry }] }`. `carry` is `rows` (stored as records) or `derived` (validated and digested, nothing stored per row). Read only; needs no seed. |
+| `carryManagedRows({ seedId, runId, relation, rows, digests })` | `{ stored }`. Upserts by key and stores one digest entry per row under the carry's own prefix. `invalid_argument` for an unknown relation or column, a missing column, or digests that do not align or are not hex. A run id that differs from the one the carry holds refuses with `invalid_state`. Each entry is checked against its row (see "Entries are derived"). |
+| `carryManagedDelete({ seedId, runId, relation, sorts })` | `{ deleted }`. Removes the records and digest entries for the hex sort keys. An effect record is removed only when its stored id matches the entry, so a delete then insert that reorders keys cannot remove the new row. |
+| `carryManagedClear({ seedId, runId, relation })` | `{ cleared }`. Removes every carried record of the relation and all its digest entries in one write, so a run can restart the relation's pre-copy. A derived relation clears its entries only. `persistence_brain` resets the mode record and the shared-skill flag; it does not undo the identity adoption below. |
+| `carryManagedEntries({ seedId, relation, sorts })` | `[{ sort, digest \| null }]`. |
+| `carryManagedDigest({ seedId, relation })` | `{ rows, digest }` over the digest entries, with the `relationDigest` algebra (`u32be(len sort) \|\| sort \|\| digest32`, in sort order). |
+| `carryManagedFinish({ seedId, runId, primaryNow? })` | `{ relations: [{ relation, rows, digest }], floors }`. Idempotent. `primaryNow` is the primary's clock as an ISO-8601 instant (optional; a malformed one is `invalid_argument`); it tells a lapsed consumer from a live one (see "Consumers"). |
+
+Which relations are `rows` and which are `derived`:
+
+- `rows`: `op_checkpoints`, `op_checkpoint_paths` (the `created_at` column has no native home: it is validated and not
+  stored), `persistence_brain`, `persistence_host_bindings`, `persistence_counters`, `persistence_effects`,
+  `persistence_local_writers`, `persistence_requests`, `persistence_source_bindings`, `persistence_topology_changes`,
+  `persistence_worktree_refreshes`, `persistence_worktrees`, `sync_wanted_markers`.
+- `sync_wanted_markers`: the marker's `job_id` is not carried (stored null): the primary's `minion_jobs` ids name no job
+  in the Rust store, and a Rust job that took the same id would read as this marker's sync job. The row's digest entry
+  still covers the `job_id` the primary holds.
+- `persistence_brain`: `enabled`, `mode_epoch` and `activated_at` go to the brain mode record. The shared-skill flag
+  record is not written per row: finish adopts it (see "The shared-skill flag"). `brain_id` and `writer_version_cutoff` are adopted by finish into the store's format record: a different
+  id sets `rotated_from`, `created_at_us` becomes the cutoff, and `FORMAT` on disk follows.
+- `derived`: `persistence_writer_protocols` (each row is validated and its worktree checked at finish; the per-row
+  `protocol_version` and `registered_at` have no native record, and keeping them would need a new record kind),
+  `git_canonical_brain` (`strict_sources` must equal the number of sources whose `config.canonical` is `git`; an absent
+  row is accepted), `persistence_consumers` (a row is validated and its digest entry kept; finish refuses a live consumer, see "Consumers").
+
+`carryManagedFinish` rebuilds what derives from the carried records and refuses what it cannot rebuild:
+
+- the request-id index (`j`), the `journal_outstanding` counters (brain and per principal, non-terminal requests only)
+  and `next_sequence`, which it raises above the largest carried sequence and above the primary's sequence floor
+  (below); duplicate sequences or request keys refuse;
+- the effect order index (`d 0x06`); duplicate effect ids refuse, and each effect's `request_id` must be a stored
+  request. Effect id gaps are not kept: the next id is the largest plus 1;
+- local writers must have unique `credential_hash` values;
+- every `rows` relation's native records match its digest entries: each entry's record exists, and the relation holds no
+  other record under its prefix, so the counts are equal. A mismatch refuses with `invalid_state` and a message that
+  starts `carry_native_mismatch: <relation>: <n> digest entries, <m> native records` and names the first sort key (or
+  record key) at fault. Each entry also holds the SHA-256 of the native record as the carry wrote it, and finish
+  compares it with the record it finds: a record a native writer changed after the copy (a mode change, a counter bump,
+  a request that moved state) refuses with `invalid_state` and a message that starts `carry_native_changed: <relation>:`
+  and names the record key and entry sort. An entry an earlier build wrote has no fingerprint and refuses the same way
+  (carry the relation again). A derived relation holds no record, so it has none. `persistence_brain` checks the mode
+  record only (not the shared-skill flag record);
+- `floors` is `{ next_sequence, max_sequence, requests, outstanding, effects, max_effect_id, brain_id, shared_publication, stale_consumers }`.
+
+The `rows` and `digest` it returns per relation are computed from the digest entries the caller sent, not from the native
+records re-encoded as Postgres text; the native-record check above ties the two together by existence, count and the
+fingerprint of each record. Several relations are lossy natively, so a re-encode could not match the
+primary's digest. The run therefore checks the finish result in two ways: for a relation it copied whole behind the fence
+(the mode record, a relation whose tracking was lost or that was truncated), it hashes the entries as it sends them and
+requires the store's `digest` to equal that hash; for every other relation it checks the row count and the entry of each
+key that changed since the pre-copy, and does not compare the store's whole-relation `digest` with a digest of the primary.
+Foreign keys other than the ones named above
+(request to worktree, binding to worktree) are not checked.
+
+### Entries are derived
+
+A row's sort key and digest are derived in Rust from the row the store decoded (`carry/derive.rs`): the sort key is the
+primary-key columns in `managedCarryPlan` order, each as `src/shadow/follow-digest.ts` encodes it (integers and UUIDs
+as the primary's text, text as UTF-8 with the same escapes), and the digest is the sha256 over the row's columns in
+byte order (`00` for NULL, `01 u32be(len) value` otherwise), checked against golden values taken from the TypeScript
+digest. `carryManagedRows` refuses a digest entry that is not the one its row derives with `invalid_argument` and a
+message that starts `carry_entry_mismatch: <relation>: ... (row n)`, and keeps nothing of the call. Two rows of one call
+that share a sort key but hold different native records are refused the same way; the same row twice is allowed. A
+refusal raised while a row is written keeps its `carry_<reason>:` prefix first and the row number after it.
+
+A row whose native key changes under one sort key (an effect's id moves its kind, a topology change moves its
+request) removes the old native record before it writes the new one, with the effect id guard, so no orphan is left for
+finish to refuse.
+
+### Seal and receipt
+
+Finish installs the run's own `fenced` swap marker (`rust/docs/store/swap-fence.md`) in the transaction that verifies the
+carry, so no native write lands between the checks and the fence, and none follows. The run's own carry calls (rows,
+delete, clear, finish) open the run's scope and go on behind it; another run's fence refuses them with
+`engine_swap_write_fenced`. A finish that finds another run's `fenced` marker refuses the same way.
+
+When the fence is accepted, the same transaction writes the `carry_seal` record (when the store holds a carry). From then
+on the carry is sealed: rows, delete and clear refuse with `invalid_state` and a message that starts `carry_sealed:`, so a
+replayed pre-copy batch cannot overwrite what a native writer has moved on. The seal is its own record, so a later run
+that installs, replaces or releases the fence marker does not unseal it. Finish stores its answer as the `carry_finish`
+receipt at the end of its transaction. On a sealed carry a finish retry returns that receipt; with no receipt it refuses
+with `carry_sealed`. Any rows, delete or clear write deletes the receipt.
+
+Every finish, a retry and a sealed one included, then compares the format record committed in the store with the open
+handle's brain id and with `FORMAT`, and rewrites whichever is behind. A finish whose `FORMAT` rename failed therefore
+fails again until `FORMAT` is repaired, instead of reporting success on the retry. A `FORMAT` that is missing from a
+disk-backed store's directory is `store_io` (`FORMAT is missing from the brain directory ... reopen the store to rebuild
+it`), as it is for the seeded-format publish: a store without it would not carry the committed identity.
+
+### The sequence floor, restore and compaction after a carry
+
+- **Sequence floor.** The primary's request sequence can be ahead of its largest stored sequence (the newest request was
+  deleted). `carryManagedFinish` takes a fourth argument, the primary's sequence as text (`carry_managed_finish_with_floor`), and raises `next_sequence` to it when it is above the carried maximum, so a number
+  the primary already handed out is not handed out again. A floor of 0 or a floor below the carried maximum changes
+  nothing; a value that is not an unsigned 64-bit integer refuses with `invalid_argument` and writes nothing. The run reads
+  the floor from the primary's `persistence_requests.sequence` sequence (`last_value`, or 0 when it was never used).
+  Limits: (1) an addon built before this argument ignores it, so the follower's `carry_floor_ignored` check refuses the
+  finish behind the fence (the old engine keeps authority); the carry is refused, not done with the wrong counter. (2) The
+  read assumes the sequence caches one value per session (`CACHE 1`, which the schema declares); a sequence with a larger
+  cache could be ahead of `last_value` by up to its cache size.
+- **Restore.** A backup of a carried store is classified: the notifier (`d 0x08`), worktrees (`d 0x09`) and refreshes
+  (`d 0x10`) records are known persistence families, as in the TypeScript restore census. A carried worktree that was
+  `recovering` and a carried refresh in `recovery_required` count as recovery records, so the restore refuses with
+  `recovery_required`. A carried store that holds an active local writer refuses restore as `archived_authority`; that
+  refusal is deliberate and is not changed here.
+- **Receipt compaction.** The listing `listCompactableReceipts` and the preview `listReceiptCompactionCandidates` keep
+  the receipts of a managed-sync run whose cursor is open or a pass whose outcome is `open`, and the newest committed
+  managed-sync receipt of each carried worktree, as the SQL does (`persistence-housekeeping.ts`). The two SQL statements
+  differ and so do these: the preview keeps the newest receipt whatever it names, the listing keeps it only when it names
+  a `runId` or `passId`. The listing orders by completion time, then sequence, and takes at most 100 receipts.
+
+### The shared-skill flag
+
+`persistence_brain` rows do not write the flag. Finish adopts the carried `(skill_bundles_enabled, writer_protocol_floor)`
+only when the primary's own rule for publishing holds: every live source with a local path (not archived, not the
+storage shelf) has a source binding of its incarnation, and the bound worktree is `active` with a current
+`owner_host_id` and `owner_epoch` that have a protocol-2 row in `persistence_writer_protocols`
+(`assertSharedSkillPersistence` and the SQL activation guard). A live source with a local path and no binding fails the
+rule: the primary refuses a publication for it. Otherwise it stores the
+flag off at the carried floor. `floors.shared_publication` says which: `adopted`, `not_adopted` or `off` (the row does
+not want skills). The swap run refuses a `not_adopted` answer (`carry_shared_publication_not_adopted`,
+`src/core/engine-swap/managed-carry-publication.ts`) and the old engine keeps authority. Owners can change after the
+cutover, and the flag then stays as the carry left it. A `persistence_writer_protocols` row with a protocol other than 2 is refused, as the table's check does.
+
+### Consumers
+
+The store keeps no consumer rows. `persistence_consumers` rows are validated at pre-copy and kept as digest entries only,
+so a running primary's consumers do not stop the pre-copy. Finish refuses a consumer that is still live with
+`invalid_state` and a message that starts `carry_consumer_live:` (host and pid; the run stops the consumers and removes
+their rows through `carryManagedDelete`, then finishes again). A row whose `renewed_at` is 60 s or more behind
+`primaryNow` (`CONSUMER_LAPSED_MS`, `src/core/persistence/consumer-heartbeat.ts`) is a dead process's leftover: it is not
+refused, and `floors.stale_consumers` counts them. Their entries stay in the relation's `rows` and `digest`, so the
+finish digest equals the primary's. Without `primaryNow` every row counts as live. A `primaryNow` that is not an ASCII ISO-8601 instant is `invalid_argument` (a non-ASCII text never reaches the byte-offset parse), and the shadow child refuses a non-string one with `invalid_argument` rather than read it as absent.
+
+### Numbers in jsonb columns
+
+The records hold the bare JSON value, which keeps a number as an `f64` or a 64-bit integer. A jsonb column with a number
+that would lose digits (`1.50`, `18446744073709551617`, more than about 17 significant digits) is refused with
+`invalid_argument` and a message that starts `carry_json_inexact: <relation>.<column>:`; nothing is rounded.
+
+The check is made by the store on each row it receives. A row that holds such a number when the pre-copy reads it
+refuses the run before the write fence. A row that gets one after the pre-copy, or any row of a run with no pre-copy,
+is first seen behind the fence: the run refuses there with this message and keeps the fence, and the way out is
+`gbrain engine swap --abort` (see `docs/guides/engine-swap.md#abort`). The run does not check the number's text on the
+primary before the fence, so it cannot refuse that row earlier.
+
+### Store format
+
+A carry adds no format number. A fresh store is at 25 (`FORMAT_VERSION`). The first carry write claims the store as a
+seed import does (`seed::claim`) and moves it to the seeded number 26 in both `FORMAT` and the format record, and a
+finish leaves it there. The base release already lists 26, so it opens a carried store. The meta keys the carry adds
+(`carry_state`, `carry_digest/...`, `carry_finish`) live in the `M` keyspace under names no other reader scans, so a
+build that does not know them ignores them. A build that stops at 25 refuses the store by number before it reads
+anything.

@@ -313,7 +313,7 @@ fn parse_bound(what: &str, bound: Option<&str>) -> Result<Option<Vec<u8>>> {
 }
 
 /// The manifest of `seed_id`. Refused (`invalid_state`) when no seed owns the store or another does.
-fn check_seed(read: &dyn KvRead, seed_id: &str) -> Result<SeedManifest> {
+pub(super) fn check_seed(read: &dyn KvRead, seed_id: &str) -> Result<SeedManifest> {
     let Some(manifest) = get_json::<SeedManifest>(read, &keys::meta(MANIFEST))? else {
         return Err(StoreError::new(
             INVALID_STATE,

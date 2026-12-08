@@ -126,7 +126,7 @@ fn effect_prefix(request_id: &str) -> Vec<u8> {
     key
 }
 
-fn effect_key(request_id: &str, kind: &str) -> Vec<u8> {
+pub(crate) fn effect_key(request_id: &str, kind: &str) -> Vec<u8> {
     let mut key = effect_prefix(request_id);
     key.extend_from_slice(kind.as_bytes());
     key
@@ -143,6 +143,60 @@ fn order_key(id: i64) -> Vec<u8> {
 struct OrderEntry {
     request_id: String,
     kind: String,
+}
+
+/// Rebuilds the claim-order index from the effect records alone, in `tx` (the managed carry's finish), and returns
+/// the effects stored and the largest id. It writes the same bytes when run again. Two records with one `id` are
+/// refused (`constraint_violation`, as the primary key refuses them) and `tx` is left to roll back.
+pub(crate) fn rebuild_order_index(tx: &mut dyn KvWrite) -> Result<(u64, i64)> {
+    let mut stale: Vec<Vec<u8>> = Vec::new();
+    scan_prefix(
+        &*tx,
+        &[keys::PERSISTENCE, EFFECT_ORDER],
+        false,
+        &mut |k, _| {
+            stale.push(k.to_vec());
+            true
+        },
+    )?;
+    let mut order: Vec<(i64, OrderEntry)> = Vec::new();
+    let mut failure = None;
+    scan_prefix(&*tx, &[keys::PERSISTENCE, EFFECT], false, &mut |_, v| {
+        match serde_json::from_slice::<EffectRecord>(v) {
+            Ok(r) => order.push((
+                r.id,
+                OrderEntry {
+                    request_id: r.request_id,
+                    kind: r.kind,
+                },
+            )),
+            Err(e) => {
+                failure = Some(StoreError::from(e));
+                return false;
+            }
+        }
+        true
+    })?;
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    order.sort_by_key(|(id, _)| *id);
+    if let Some(pair) = order.windows(2).find(|w| w[0].0 == w[1].0) {
+        return Err(StoreError::new(
+            crate::error::CONSTRAINT_VIOLATION,
+            format!(
+                "persistence_effects_pkey: id {} is held by two effects",
+                pair[0].0
+            ),
+        ));
+    }
+    for key in stale {
+        tx.delete(&key)?;
+    }
+    for (id, entry) in &order {
+        put_json(tx, &order_key(*id), entry)?;
+    }
+    Ok((order.len() as u64, order.last().map_or(0, |(id, _)| *id)))
 }
 
 /// The largest effect id stored, or 0.

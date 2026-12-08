@@ -19,7 +19,7 @@
 mod chronicle;
 mod core;
 mod decide;
-mod decode;
+pub(crate) mod decode;
 #[cfg(test)]
 mod exact_numbers_tests;
 mod follow;
@@ -65,7 +65,7 @@ use crate::pages::{PageRecord, read_page_by_id};
 use crate::sources::{read_source, source_key};
 use crate::trust::{TrustTier, WriteTrust};
 use crate::{Store, StoredFormat, format, get_json, keys, put_json};
-use decode::Row;
+pub(crate) use decode::{Row, timestamp_us};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -229,7 +229,7 @@ struct Relation {
 
 /// The trust context of a seed write: rows keep the tiers and origins the other engine stored,
 /// as a backfill that may carry any tier.
-fn seed_trust() -> WriteTrust {
+pub(crate) fn seed_trust() -> WriteTrust {
     WriteTrust {
         backfill: true,
         promotion: Some(TrustTier::UserConfirmed),
@@ -314,6 +314,20 @@ impl Store {
         self.publish_seeded_format()?;
         Ok(result)
     }
+}
+
+/// The seed claim for a managed carry write (`persistence/carry.rs`): the same ownership rule as an import, and the
+/// manifest written back as an import writes it.
+pub(crate) fn carry_claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<()> {
+    check_seed_id(seed_id)?;
+    let manifest = claim(tx, seed_id)?;
+    put_json(tx, &keys::meta(MANIFEST), &manifest)
+}
+
+/// Refuses a managed carry read unless `seed_id` owns the store (`invalid_state`).
+pub(crate) fn carry_check_owner(read: &dyn KvRead, seed_id: &str) -> Result<()> {
+    check_seed_id(seed_id)?;
+    follow::check_seed(read, seed_id).map(|_| ())
 }
 
 fn check_seed_id(seed_id: &str) -> Result<()> {
@@ -538,25 +552,7 @@ fn relation_spec(relation: &str) -> Result<&'static Relation> {
     }
 }
 
-/// Raises the id counter `name` past `id`. An id whose successor does not fit a counter is `invalid_argument`, and the
-/// counter stays as it was.
-pub(crate) fn raise_counter(tx: &mut dyn KvWrite, name: &str, id: u64) -> Result<()> {
-    let key = keys::meta(name);
-    let current = match tx.get(&key)? {
-        Some(bytes) => keys::be8(&bytes)
-            .ok_or_else(|| StoreError::new(crate::error::STORE_CORRUPT, "bad id counter"))?,
-        None => 1,
-    };
-    if id >= current {
-        let next = id.checked_add(1).ok_or_else(|| {
-            StoreError::invalid(format!(
-                "id {id} is beyond the supported id range of {name}"
-            ))
-        })?;
-        tx.put(&key, &next.to_be_bytes())?;
-    }
-    Ok(())
-}
+pub(crate) use crate::journal::raise_counter;
 
 pub(crate) fn require_source(read: &dyn KvRead, id: &str) -> Result<()> {
     match read_source(read, id)? {

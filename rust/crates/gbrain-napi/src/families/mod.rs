@@ -66,6 +66,7 @@ mod git_durability;
 mod git_effects;
 mod git_gap_census;
 mod group_publish_store;
+mod managed_carry;
 mod managed_sync_store;
 mod manual_links;
 mod page_visibility;

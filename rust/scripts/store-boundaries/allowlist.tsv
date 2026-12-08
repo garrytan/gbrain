@@ -781,6 +781,7 @@ volunteer_events	facts
 
 # ops -> sync
 jobs	seed
+persistence	seed
 # pre-existing, hidden by the old resolver
 chunk_queries	owner_only
 # pre-existing, hidden by the old resolver

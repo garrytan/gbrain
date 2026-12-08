@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 pub type SeedRow = BTreeMap<String, Option<String>>;
 
 /// A row of `relation`, with typed reads of its columns. Every error names the column.
-pub(super) struct Row<'a> {
+pub(crate) struct Row<'a> {
     pub relation: &'a str,
     pub row: &'a SeedRow,
 }
@@ -167,8 +167,9 @@ impl<'a> Row<'a> {
 
 /// Postgres's `timestamptz` text (`2026-11-20 07:22:05.123456+00`, any offset) or ISO-8601 with
 /// `Z`, as microseconds since the epoch.
-pub(super) fn timestamp_us(text: &str) -> Option<i64> {
-    if text.len() < 19 || !matches!(text.as_bytes()[10], b' ' | b'T') {
+pub(crate) fn timestamp_us(text: &str) -> Option<i64> {
+    // Byte offsets below: a non-ASCII text is no timestamp, and slicing it could land inside a character.
+    if !text.is_ascii() || text.len() < 19 || !matches!(text.as_bytes()[10], b' ' | b'T') {
         return None;
     }
     let iso = |base: &str| parse_iso(&format!("{}T{}Z", &base[..10], &base[11..]));

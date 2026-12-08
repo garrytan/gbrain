@@ -7,8 +7,14 @@
 //!
 //! - `fenced`: every write through [`crate::Store::write`] is refused with `engine_swap_write_fenced`,
 //!   except the swap run's own calls here (they carry the run on the thread for the one write).
+//!   The managed carry's finish installs the run's `fenced` marker in the transaction that verifies the carry
+//!   ([`fence_in`]); the run's carry calls carry the run ([`RunScope`]). An accept also writes the carry's seal
+//!   (`persistence/carry.rs`), a record of its own that a later run's install does not remove.
 //! - `accepted`: the probe passed and the run recorded it; writes go through again. The record stays as
 //!   proof that the probe passed, so a resume after a kill finishes the run and never rolls it back.
+//! - released: a `fenced` marker of the run is deleted when the run ends before the switch took effect (nothing to
+//!   switch, or the run stops before the route probe), so the store is as it was before the install. An `accepted`
+//!   marker is never released.
 //!
 //! The check reads the marker inside the write transaction (the first thing [`check`] does in
 //! `write_chain`), so the read joins the transaction's read set: an optimistic write that read "no
@@ -21,10 +27,36 @@
 //! no user page data and are not fenced. See `rust/docs/store/swap-fence.md`.
 
 use crate::error::{ENGINE_SWAP_WRITE_FENCED, INVALID_ARGUMENT, INVALID_STATE, Result, StoreError};
-use crate::kv::KvRead;
+use crate::kv::{KvRead, KvWrite};
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
+
+/// The meta record of the managed carry's run (persistence/carry.rs owns its contents: `{"run_id": ...}`).
+pub(crate) const CARRY_STATE: &str = "carry_state";
+/// The meta record the fence's accept writes, in the same transaction, when the store holds a carry: the carry is
+/// sealed for good. It names the accepting run. The fence marker itself can be replaced by a later run's install, so
+/// the seal does not read it. It lives here, in core, so the accept writes it without importing the carry.
+pub(crate) const CARRY_SEAL: &str = "carry_seal";
+
+#[derive(Serialize)]
+struct CarrySeal<'a> {
+    run_id: &'a str,
+}
+
+/// Seals a carried store for `accepted_by`; a store that holds no carry gets no record.
+fn seal_carry(tx: &mut dyn KvWrite, accepted_by: &str) -> Result<()> {
+    if tx.get(&keys::meta(CARRY_STATE))?.is_none() {
+        return Ok(());
+    }
+    put_json(
+        tx,
+        &keys::meta(CARRY_SEAL),
+        &CarrySeal {
+            run_id: accepted_by,
+        },
+    )
+}
 
 /// The meta record name the marker lives under.
 pub const SWAP_FENCE_RECORD: &str = "engine_swap.fence";
@@ -49,11 +81,13 @@ thread_local! {
     static RUN: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-/// Clears the thread's run when the fence call ends, even on an early return.
-struct RunScope;
+/// Clears the thread's run when the fence call ends, even on an early return. The carry calls of a managed swap open
+/// one for their run (`persistence/carry.rs`): finish leaves the run's own fence up, and the run's own carry writes
+/// and identity repairs go on behind it; any other writer is refused.
+pub(crate) struct RunScope;
 
 impl RunScope {
-    fn open(run_id: &str) -> Self {
+    pub(crate) fn open(run_id: &str) -> Self {
         RUN.with(|r| *r.borrow_mut() = Some(run_id.to_string()));
         RunScope
     }
@@ -106,6 +140,28 @@ fn valid_run(run_id: &str) -> Result<()> {
     }
 }
 
+/// The install, inside a write: keeps this run's marker (`fenced` or `accepted`), replaces another run's `accepted`
+/// one, refuses `invalid_state` while another run's is `fenced`, and writes `fenced` for the run otherwise. The carry's
+/// finish calls it in the transaction that verifies the carry, so no native write can land between the two.
+pub(crate) fn fence_in(tx: &mut dyn KvWrite, run_id: &str) -> Result<SwapFence> {
+    match read(&*tx)? {
+        Some(f) if f.run_id == run_id => return Ok(f),
+        Some(f) if f.state == SwapFenceState::Fenced => {
+            return Err(StoreError::new(
+                INVALID_STATE,
+                format!("engine swap run {} still fences this store", f.run_id),
+            ));
+        }
+        _ => {}
+    }
+    let fence = SwapFence {
+        run_id: run_id.to_string(),
+        state: SwapFenceState::Fenced,
+    };
+    put_json(tx, &keys::meta(SWAP_FENCE_RECORD), &fence)?;
+    Ok(fence)
+}
+
 impl Store {
     fn refuse_other_fence(&self, run_id: &str) -> Result<()> {
         match self.swap_fence()? {
@@ -132,24 +188,7 @@ impl Store {
         // Another run's fence refuses this write in `check` before the closure runs: name it here first.
         self.refuse_other_fence(run_id)?;
         let _run = RunScope::open(run_id);
-        self.write(|tx| {
-            match read(&*tx)? {
-                Some(f) if f.run_id == run_id => return Ok(f),
-                Some(f) if f.state == SwapFenceState::Fenced => {
-                    return Err(StoreError::new(
-                        INVALID_STATE,
-                        format!("engine swap run {} still fences this store", f.run_id),
-                    ));
-                }
-                _ => {}
-            }
-            let fence = SwapFence {
-                run_id: run_id.to_string(),
-                state: SwapFenceState::Fenced,
-            };
-            put_json(tx, &keys::meta(SWAP_FENCE_RECORD), &fence)?;
-            Ok(fence)
-        })
+        self.write(|tx| fence_in(tx, run_id))
     }
 
     /// Records that `run_id`'s probe passed: writes go through again. Idempotent; refuses `invalid_state`
@@ -165,6 +204,8 @@ impl Store {
                     ..f
                 };
                 put_json(tx, &keys::meta(SWAP_FENCE_RECORD), &fence)?;
+                // The same transaction seals a carried store, so the seal outlives the marker.
+                seal_carry(tx, run_id)?;
                 Ok(fence)
             }
             Some(f) => Err(StoreError::new(
@@ -175,6 +216,29 @@ impl Store {
                 INVALID_STATE,
                 "no swap fence is installed on this store",
             )),
+        })
+    }
+
+    /// Lifts the fence of `run_id` before the authority switch ever took effect: deletes a `fenced` marker of this
+    /// run (the run found no engine switch to make, or its route probe never ran) so writes go through and the store
+    /// is as before the install. Idempotent when no marker is stored. Refuses `invalid_state` for another run's
+    /// marker (whatever its state) and for this run's `accepted` marker: a passed probe is never taken back.
+    pub fn release_swap_fence(&self, run_id: &str) -> Result<()> {
+        valid_run(run_id)?;
+        // Another run's fence refuses this write in `check` before the closure runs: name it here first.
+        self.refuse_other_fence(run_id)?;
+        let _run = RunScope::open(run_id);
+        self.write(|tx| match read(&*tx)? {
+            None => Ok(()),
+            Some(f) if f.run_id != run_id => Err(StoreError::new(
+                INVALID_STATE,
+                format!("the swap fence names run {}, not {run_id}", f.run_id),
+            )),
+            Some(f) if f.state == SwapFenceState::Accepted => Err(StoreError::new(
+                INVALID_STATE,
+                format!("run {run_id}'s route probe passed; its swap fence is accepted and stays"),
+            )),
+            Some(_) => tx.delete(&keys::meta(SWAP_FENCE_RECORD)),
         })
     }
 }
