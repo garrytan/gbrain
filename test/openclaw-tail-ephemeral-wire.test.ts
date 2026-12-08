@@ -2211,5 +2211,60 @@ describe('OpenClaw 2026.12.4 double-assemble() lifecycle regressions (GST-5785)'
     }
   });
 
+  test('wrapped prompt on unchanged non-SQLite transcript and prompt-omitted in-band double-assemble both keep Layout A and preserve pending notices', async () => {
+    const ws = makeWorkspace(['Raw boundary task']);
+    try {
+      // 1. Non-SQLite: Call #1 has in-band user message == prompt; Call #2 keeps same transcript while prompt is wrapped by before_prompt_build
+      let noticeCalls = 0;
+      const c1 = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const e1 = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: c1,
+        coreLane: createOpenClawCoreLane({
+          workspaceDir: ws,
+          timeoutMs: 500,
+          fetcher: async () => {
+            noticeCalls += 1;
+            return {
+              kind: 'fresh',
+              identity: 'v2/brain=b1/sources=default/g=1/wd=0',
+              value: {
+                text: '## Core Memory\nStable',
+                pressure: null,
+                learned: noticeCalls === 1 ? { run_id: 'lr-raw-1', text: 'Raw boundary one-shot.' } : null,
+                atRisk: null,
+              },
+            };
+          },
+        }),
+      });
+      const r1 = { sessionId: 's-raw-wrap', sessionKey: 'agent:main:main' };
+      const transcript = [
+        { role: 'user', content: 'Earlier question' },
+        { role: 'assistant', content: 'Earlier answer' },
+        { role: 'user', content: 'Ship the hotfix' },
+      ];
+      await e1.assemble({ ...r1, messages: transcript, prompt: 'Ship the hotfix' });
+      await e1.assemble({ ...r1, messages: transcript, prompt: '<injected_context>info</injected_context>\n\nShip the hotfix' });
+      expect(c1.effectiveMode(r1)).toBe('model_request');
+      const tail1 = c1.resolveForModelRequest({ ...r1, turnId: 'run:rw-1' });
+      expect(tail1).toContain('Raw boundary task');
+      expect(tail1).toContain('Raw boundary one-shot.');
+
+      // 2. Host supplying current user turn in-band in messages while omitting optional prompt & turnId: double-assemble keeps Layout A
+      const c2 = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const e2 = createGBrainContextEngine({ workspaceDir: ws, contextFolding: false, promptCacheMode: 'tail_ephemeral', tailCoordinator: c2 });
+      const r2 = { sessionId: 's-inband-no-prompt', sessionKey: 'agent:main:main' };
+      await e2.assemble({ ...r2, messages: transcript });
+      await e2.assemble({ ...r2, messages: transcript });
+      expect(c2.effectiveMode(r2)).toBe('model_request');
+      expect(c2.resolveForModelRequest({ ...r2, turnId: 'run:ibnp-1' })).toContain('Raw boundary task');
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
 });
 

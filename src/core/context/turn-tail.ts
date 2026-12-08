@@ -207,6 +207,8 @@ export interface TurnAssembleBoundary {
   hasPrompt?: boolean;
   messageCount?: number;
   historyDigest?: string | null;
+  rawMessageCount?: number;
+  rawHistoryDigest?: string | null;
   prompt?: string | null;
 }
 
@@ -538,15 +540,20 @@ export class TurnTailCoordinator {
     if (existing.handledByFallback) {
       return false;
     }
-    if (incoming.messageCount !== existing.preTurnMessageCount) {
-      return false;
-    }
-    if (
-      existing.preTurnHistoryDigest !== null &&
-      incoming.historyDigest !== undefined &&
-      incoming.historyDigest !== null &&
-      incoming.historyDigest !== existing.preTurnHistoryDigest
-    ) {
+    const matchesPreTurn =
+      incoming.messageCount === existing.preTurnMessageCount &&
+      (existing.preTurnHistoryDigest === null ||
+        incoming.historyDigest === undefined ||
+        incoming.historyDigest === null ||
+        incoming.historyDigest === existing.preTurnHistoryDigest);
+    const matchesRaw =
+      incoming.rawMessageCount !== undefined &&
+      incoming.rawMessageCount === existing.rawMessageCount &&
+      existing.rawHistoryDigest !== null &&
+      incoming.rawHistoryDigest !== undefined &&
+      incoming.rawHistoryDigest !== null &&
+      incoming.rawHistoryDigest === existing.rawHistoryDigest;
+    if (!matchesPreTurn && !matchesRaw) {
       return false;
     }
     const incomingPrompt = normalizePromptForSignature(incoming.prompt);
@@ -626,6 +633,8 @@ export class TurnTailCoordinator {
         hasPrompt: params.hasPrompt ?? Boolean(normalizePromptForSignature(params.prompt)),
         messageCount: params.preTurnMessageCount,
         historyDigest: params.preTurnHistoryDigest ?? null,
+        rawMessageCount: params.rawMessageCount ?? params.preTurnMessageCount,
+        rawHistoryDigest: params.rawHistoryDigest ?? params.preTurnHistoryDigest ?? null,
         prompt: params.prompt ?? null,
       }),
     );

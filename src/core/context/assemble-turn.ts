@@ -87,7 +87,6 @@ function resolveCurrentPromptText(params: AssembleTurnParams): string | null {
   if (typeof params.currentPrompt === 'string' && params.currentPrompt.trim()) {
     return params.currentPrompt;
   }
-  if (!params.hasCurrentPrompt) return null;
   const last = params.effectiveMessages[params.effectiveMessages.length - 1];
   if (!last || last.role !== 'user') return null;
   if (typeof last.content === 'string' && last.content.trim()) return last.content;
@@ -270,6 +269,8 @@ async function assembleTailEphemeral(
             hasPrompt: params.hasCurrentPrompt,
             messageCount: preTurnMessageCount,
             historyDigest,
+            rawMessageCount,
+            rawHistoryDigest,
             prompt: currentPrompt,
             partitionKey,
           });
@@ -447,6 +448,8 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
           hasPrompt: params.hasCurrentPrompt,
           messageCount: preTurnMessageCount,
           historyDigest,
+          rawMessageCount,
+          rawHistoryDigest,
           prompt: currentPrompt,
         },
       );
