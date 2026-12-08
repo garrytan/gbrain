@@ -15,7 +15,10 @@ import type { BrainEngine } from '../../engine.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { poolArgs } from './fact-pool.ts';
+import { callerMember, memberFactAdmitSql } from '../../access/member-facts.ts';
+import { currentCallerAccess } from '../../search/private-visibility.ts';
 import { SCOPED_SLOT_BASES } from '../../facts/slots.ts';
+import { callerFolders, callerFoldersPagePolicy, callerReference, judgeWidenedCaller, ownerMemberRecords, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -26,6 +29,43 @@ const rows = <T>(list: Row[]): T[] => list.map(row => withDates(row, POOL_DATES)
 
 export const readFactsEmbeddingColumn: Member<'readFactsEmbeddingColumn'> = async brain =>
   storeCall({ member: 'readFactsEmbeddingColumn' }, () => brain.readFactsEmbeddingColumn());
+
+/**
+ * memory_recall's `own_page` flag (BrainEngine readOwnMemberFactIds): the facts among `ids` that are private facts on the caller's own
+ * member page. The SQL admission (memberFactAdmitSql) names the caller's member and the page policy its member page must pass; the
+ * store is sent exactly those when the rendered text equals the one for a fresh record of just the caller's reader identity (and
+ * folder rules), the same judgement the widened fact lists make (fact-visibility.ts storeVisibility). Any other caller refuses.
+ */
+export const readOwnMemberFactIds: Member<'readOwnMemberFactIds'> = async (brain, sourceId, ids) => {
+  const member = 'readOwnMemberFactIds';
+  if (!ids.length || !callerMember()) return [];
+  if (!ids.every(Number.isSafeInteger)) refuseMember(member, 'a fact id that is not an integer');
+  const openFlag = currentCallerAccess().restricted === false ? { open: true } : {};
+  const admit = judgeWidenedCaller<{ member: string; memberPagePolicy: StorePrivacyPolicy }>((readers) => {
+    const text = memberFactAdmitSql('facts');
+    const folders = callerFolders();
+    // A lineage read (access.members_read_lineage) changes how the member page is judged, never which facts are named (callerReference).
+    const reference = callerReference();
+    if (!reference) return undefined;
+    const withFolders = folders.satisfiedRuleIds.length > 0 || folders.folderCoverage.length > 0;
+    for (const record of withFolders ? [{}, folders] : [{}]) {
+      const canonical = renderForStoreCaller({ ...readers, ...record, ...reference.record, hidePrivate: true }, () => ({ sql: memberFactAdmitSql('facts'), member: callerMember() }));
+      if (text !== canonical.sql || !canonical.member) continue;
+      // Always the caller record's form: the store judges the member page by the record's own coverage (empty when it holds none),
+      // never by pending prefixes that became live after the request captured the record, as the rendered SQL does.
+      const pagePolicy = callerFoldersPagePolicy(readers, 'satisfiedRuleIds' in record ? folders : { satisfiedRuleIds: [], folderCoverage: [] });
+      return { member: canonical.member, memberPagePolicy: { ...pagePolicy, ...reference.flags, ...openFlag } };
+    }
+    // The remote owner's record: the member page is judged by the owner read rule (storePageTextPolicy serves the owner the same way).
+    for (const { record, policy } of ownerMemberRecords(readers)) {
+      const canonical = renderForStoreCaller(record, () => ({ sql: memberFactAdmitSql('facts'), member: callerMember() }));
+      if (text === canonical.sql && canonical.member) return { member: canonical.member, memberPagePolicy: { ...policy, ...openFlag } };
+    }
+    return undefined;
+  });
+  if (!admit) refuseMember(member, 'a caller whose member-page admission the store does not model (an audience, or a record that renders other text)');
+  return await storeCall({ member, sourceId }, () => brain.readOwnMemberFactIds({ sourceId, ids: [...ids], ...admit })) as Awaited<ReturnType<BrainEngine['readOwnMemberFactIds']>>;
+};
 
 export const listNearestFacts: Member<'listNearestFacts'> = async (brain, q) => {
   const member = 'listNearestFacts';

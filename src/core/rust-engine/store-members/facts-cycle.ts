@@ -46,6 +46,9 @@ export const readFenceRowOccupant: Member<'readFenceRowOccupant'> = async (brain
   return id == null ? null : Number(id);
 };
 
+export const listStoredFenceFactRows: Member<'listStoredFenceFactRows'> = (brain, sourceId, slug) =>
+  storeCall({ member: 'listStoredFenceFactRows' }, () => brain.listStoredFenceFactRows({ sourceId, slug }));
+
 export const countWorldFacts: Member<'countWorldFacts'> = async (brain, opts) => {
   const member = 'countWorldFacts';
   return storeCall({ member }, () => brain.countWorldFacts({

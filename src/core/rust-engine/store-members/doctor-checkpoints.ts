@@ -26,6 +26,16 @@ export const listPurgeParks: Member<'listPurgeParks'> = (brain, op) =>
 /** The soak counter record of each named day (`completed_keys->0` of each found row; a day with none is absent), from the checkpoint records `addSoakCounterEvent` writes. */
 export const readSoakCounterRows: Member<'readSoakCounterRows'> = async (brain, op, days) =>
   await storeCall({ member: 'readSoakCounterRows' }, () => brain.readOpCheckpointRecords(op, [...days])) as Array<Record<string, unknown>>;
+export const listUnfinishedManagedSyncCursors: Member<'listUnfinishedManagedSyncCursors'> = (brain) =>
+  storeCall({ member: 'listUnfinishedManagedSyncCursors' }, () => brain.listUnfinishedManagedSyncCursors()) as ReturnType<Member<'listUnfinishedManagedSyncCursors'>>;
+export const listManagedSyncPassStops: Member<'listManagedSyncPassStops'> = (brain, sourceIds) =>
+  storeCall({ member: 'listManagedSyncPassStops' }, () => brain.listManagedSyncPassStops(sourceIds ? [...sourceIds] : null)) as ReturnType<Member<'listManagedSyncPassStops'>>;
+export const listManagedSyncBacklogHeaders: Member<'listManagedSyncBacklogHeaders'> = (brain) =>
+  storeCall({ member: 'listManagedSyncBacklogHeaders' }, () => brain.listManagedSyncBacklogHeaders()) as ReturnType<Member<'listManagedSyncBacklogHeaders'>>;
+export const listCheckpointBlockedSources: Member<'listCheckpointBlockedSources'> = (brain, sourceIds) =>
+  storeCall({ member: 'listCheckpointBlockedSources' }, () => brain.listCheckpointBlockedSources(sourceIds ? [...sourceIds] : null)) as ReturnType<Member<'listCheckpointBlockedSources'>>;
+export const listHeldManagedAtomRows: Member<'listHeldManagedAtomRows'> = (brain, sourceIds, excludedRole) =>
+  storeCall({ member: 'listHeldManagedAtomRows' }, () => brain.listHeldManagedAtomRows(sourceIds ? [...sourceIds] : null, excludedRole)) as ReturnType<Member<'listHeldManagedAtomRows'>>;
 export const listCredentialResealHoldRows: Member<'listCredentialResealHoldRows'> = (brain, producer, sourceIds) =>
   storeCall({ member: 'listCredentialResealHoldRows' }, () => brain.listCredentialResealHoldRows(producer, sourceIds ? [...sourceIds] : null)) as ReturnType<Member<'listCredentialResealHoldRows'>>;
 

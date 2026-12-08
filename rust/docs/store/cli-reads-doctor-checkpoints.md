@@ -32,19 +32,30 @@ count descending, then reason ascending, which is the SQL's `ORDER BY` with the 
 pass row's `set_at`; the store keeps no dating row for a config key, so `row_value` and `set_at` come back null. With `set_at` unknown the admission status counts every open pass and unpublished destructive request as earlier
 (`src/core/persistence/sync-admission.ts`), which is what a PGLite brain with no dating row already does; a Rust brain has no pass rows.
 
-## Members with no writer on a Rust brain (answer empty)
+## Members served from the op-checkpoint, page and source records
 
-These read `op_checkpoints` rows that only the managed-sync (git) pass writes: per-source cursors, pass rows, stops, backlog headers,
-purge parks, identity downgrades and held atoms; and the credential re-chunk holds,
-which only the credential re-seal migration writes through `executeRaw`. A Rust brain has no such writer and no
-managed-sync writer (`persistence_journal` family in `members.ts`), so the true answer is none: a list member returns `[]`, a single-row
-member returns null. They are listed here so a later writer knows which reads it must feed:
+`crates/gbrain-store/src/persistence/doctor_checkpoint_rows.rs` evaluates each statement over the `op_checkpoints` parents
+(`op_checkpoint.rs`), the page records and the source records. Lists come back in fingerprint byte order (`COLLATE "C"`); Postgres
+gives most of them no order. `updated_at`, `read_at` and `held_at` are full-microsecond UTC text.
 
-`readOpCheckpointKeys`, `listPurgeParks`,
-`listUnfinishedManagedSyncCursors`, `listManagedSyncPassStops`, `listManagedSyncBacklogHeaders`, `readManagedSyncPassRow`,
-`listLiveManagedSyncPassRows`, `listCheckpointBlockedSources`, `listOpenIdentityDowngrades`, `listHeldManagedAtomRows`, `listCredentialResealHoldRows`.
+| JS | Resolves |
+| --- | --- |
+| `brain.listPurgeParks(op)` | `[{fingerprint, park}]`: the `op` records whose page (`source_id`, `slug`) is a tombstone deleted at the recorded `deleted_us` |
+| `brain.listUnfinishedManagedSyncCursors()` | fingerprints of `managed-sync` cursors whose `done` is not `true`, less those with a `managed-sync-failure` row written before the cursor |
+| `brain.listManagedSyncPassStops(sourceIds)` | `[{fingerprint, updated_at, failure}]`: `managed-sync-failure` rows of a live source incarnation with no `managed-sync` row |
+| `brain.listManagedSyncBacklogHeaders()` | the first record of each unfinished cursor of a registered source at its current incarnation (or one recording none) |
+| `brain.readManagedSyncPassRow(op, fingerprint)` | `{value, updated_at, read_at}`, or null; `read_at` is the transaction clock, else now |
+| `brain.listLiveManagedSyncPassRows(op, sourceIds)` | for each source (archived too) the `op` row at fingerprint `id:incarnation`, with `source_id` |
+| `brain.listCheckpointBlockedSources(sourceIds)` | the distinct unarchived sources whose unfinished cursor is pending a `managed_sync_checkpoint` intent |
+| `brain.listHeldManagedAtomRows(sourceIds, excludedRole)` | the earliest held `managed-atoms` row of each `requestId` (rows with none last) for a source at its current incarnation, other than role `excludedRole`, whose page is live at the held hash, with no failure-free row completing the same item at the same hash |
+| `brain.listCredentialResealHoldRows(producer, sourceIds)` | `[{hold, segmented}]` of each `credential-reseal-hold` row whose page is live, at the held revision and `producer`, and not sealed at that revision; page id order |
+| `brain.readIdentityDowngradeRows({op, sourceIds})` | the open identity downgrades (the existing reader, `persistence/identity_downgrade.rs`) |
 
-`crates/gbrain-store/tests/cli_reads_doctor_checkpoints.rs` covers the three served stores. `test/engine-parity/doctor-checkpoints.test.ts`
+A Rust brain has no dedicated writer for `managed-atoms` or `credential-reseal-hold`: their SQL writers use `executeRaw`, which a
+Rust brain refuses. The store holds any op through the generic `writeOpCheckpointRecord`, and these reads answer from what it holds.
+A `page_id` that is not an integer names no page here, where Postgres fails the statement's `::int` cast.
+
+`crates/gbrain-store/tests/cli_reads_doctor_checkpoints.rs` covers the three served stores; `crates/gbrain-store/tests/persistence_doctor_checkpoint_rows.rs` covers the readers above. `test/engine-parity/doctor-checkpoints.test.ts`
 runs every member on PGLite, Postgres and Rust and compares them.
 
 `readSoakCounterRows` is served from the store now: it reads the day rows the typed `addSoakCounterEvent` writes after a

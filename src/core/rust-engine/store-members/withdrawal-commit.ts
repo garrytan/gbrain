@@ -11,13 +11,29 @@
  * `readFactWithdrawnBacking` always), a floor the store does not model (storeRemoteFloor, memory-mutation-reads.ts).
  */
 import type { BrainEngine } from '../../engine.ts';
+import type { WithdrawalLockRow, WithdrawnPageRevision } from '../../engine-sql/trust-withdrawals.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { storeRemoteFloor } from './remote-floor.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
 function requireInteger(member: string, what: string, value: number): void {
   if (!Number.isSafeInteger(value)) refuseMember(member, `a ${what} that is not an integer`);
 }
+
+export const lockFactForWithdrawal: Member<'lockFactForWithdrawal'> = (brain, spec) => {
+  const member = 'lockFactForWithdrawal';
+  requireInteger(member, 'fact id', spec.id);
+  const remoteFloor = spec.remoteFloor ? storeRemoteFloor(member) : null;
+  return storeCall({ member, sourceId: spec.sourceId }, () => brain.lockFactForWithdrawal({
+    id: spec.id, sourceId: spec.sourceId, worldOnly: spec.worldOnly, memberPage: spec.memberPage ?? null, remoteFloor,
+  })) as Promise<WithdrawalLockRow | null>;
+};
+
+export const readPageRevisions: Member<'readPageRevisions'> = (brain, ids) => {
+  for (const id of ids) requireInteger('readPageRevisions', 'page id', id);
+  return storeCall({ member: 'readPageRevisions' }, () => brain.readPageRevisions([...ids])) as Promise<WithdrawnPageRevision[]>;
+};
 
 export const appendFactForgetReason: Member<'appendFactForgetReason'> = (brain, id, sourceId, note) => {
   requireInteger('appendFactForgetReason', 'fact id', id);
