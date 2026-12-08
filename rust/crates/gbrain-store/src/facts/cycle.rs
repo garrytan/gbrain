@@ -338,7 +338,7 @@ impl Store {
                 if row.expired_at_us.is_none() && wanted.contains(row.source.as_str()) {
                     let preferred = row.source != q.preferred_source;
                     out.push((slug, preferred, row.id, json!({
-                        "slug": slug, "source": row.source, "source_session": row.source_session,
+                        "slug": slug, "source": row.source, "source_session": row.source_session, "context": row.context,
                     })));
                 }
             }

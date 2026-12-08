@@ -42,3 +42,6 @@ export const adoptFactIntoFence: Member<'adoptFactIntoFence'> = async (brain, so
 
 export const countSegmentedVersionsOfPage: Member<'countSegmentedVersionsOfPage'> = async (brain, sourceId, slug) =>
   Number(await storeCall({ member: 'countSegmentedVersionsOfPage' }, () => brain.countSegmentedVersionsOfPage({ sourceId, slug })));
+
+/** See the module note: the writer gate already serializes writes against the source. */
+export const lockSourceShared: Member<'lockSourceShared'> = async () => undefined;
