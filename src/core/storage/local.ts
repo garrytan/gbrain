@@ -1,6 +1,6 @@
 import { chmodSync, closeSync, constants as fsConstants, createReadStream, createWriteStream, fstatSync, linkSync, lstatSync, openSync, readFileSync, readSync, statSync, writeFileSync, unlinkSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, type Stats } from 'fs';
 import { pipeline } from 'stream/promises';
-import { join, dirname, resolve, relative, sep } from 'path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { createHash, randomBytes } from 'crypto';
 import {
   fileChangedDuringUpload,
@@ -101,7 +101,7 @@ function assertPrivateAncestors(basePath: string, canonicalDir: string, leafSt: 
       if (uid !== undefined && childSt.uid !== uid) {
         throw new StorageNotPrivateError(basePath, `directory inside world-writable ancestor ${parent} is not owned by the current user`);
       }
-    } else if ((parentSt.mode & 0o020) !== 0 && !sticky && uid !== undefined && parentSt.uid !== uid) {
+    } else if ((parentSt.mode & 0o020) !== 0 && !sticky) {
       throw new StorageNotPrivateError(basePath, `ancestor ${parent} is group-writable without sticky bit`);
     }
     childPath = parent;
@@ -176,6 +176,9 @@ function initPrivateBasePath(basePath: string): string {
     if (SHARED_WORLD_WRITABLE_ROOTS.has(ancestorCanonical) || isWorldWritable(ancestorSt.mode)) {
       throw new StorageNotPrivateError(basePath, `refusing to create private storage inside world-writable directory ${ancestorCanonical}`);
     }
+    if ((ancestorSt.mode & 0o020) !== 0 && (ancestorSt.mode & 0o1000) === 0) {
+      throw new StorageNotPrivateError(basePath, `refusing to create private storage inside group-writable directory ${ancestorCanonical}`);
+    }
     assertPrivateAncestors(basePath, ancestorCanonical, ancestorSt);
   }
   for (let i = missing.length - 1; i >= 0; i--) {
@@ -204,7 +207,8 @@ export class LocalStorage implements StorageBackend {
 
   private contained(path: string): string {
     const full = resolve(this.canonicalBase, path);
-    if (!full.startsWith(this.canonicalBase + '/') && full !== this.canonicalBase) {
+    const rel = relative(this.canonicalBase, full);
+    if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) {
       throw new Error('Path traversal blocked: ' + path + ' resolves outside storage root');
     }
     return full;
@@ -214,6 +218,9 @@ export class LocalStorage implements StorageBackend {
     const full = this.contained(path);
     if (full === this.canonicalBase) {
       throw new Error('Invalid storage key: ' + path + ' resolves to storage root');
+    }
+    if (PARTIAL_FILE_RE.test(basename(full))) {
+      throw new Error('Invalid storage key: reserved staging filename ' + path);
     }
     return full;
   }
@@ -369,17 +376,21 @@ export class LocalStorage implements StorageBackend {
 
   async download(path: string): Promise<Buffer> {
     const full = this.contained(path);
+    if (this.privateMode) this.assertNoSymlinkSegments(full, path);
     if (!existsSync(full)) throw new Error(`File not found in storage: ${path}`);
     return readFileSync(full);
   }
 
   async delete(path: string): Promise<void> {
     const full = this.contained(path);
+    if (this.privateMode) this.assertNoSymlinkSegments(full, path);
     if (existsSync(full)) unlinkSync(full);
   }
 
   async exists(path: string): Promise<boolean> {
-    return existsSync(this.contained(path));
+    const full = this.contained(path);
+    if (this.privateMode) this.assertNoSymlinkSegments(full, path);
+    return existsSync(full);
   }
 
   async list(prefix: string): Promise<string[]> {
@@ -432,9 +443,11 @@ export class LocalStorage implements StorageBackend {
   }
 
   async hashObject(path: string): Promise<{ size: number; sha256: string }> {
+    const full = this.contained(path);
+    if (this.privateMode) this.assertNoSymlinkSegments(full, path);
     const hash = createHash('sha256');
     let size = 0;
-    for await (const chunk of createReadStream(this.contained(path))) { hash.update(chunk); size += chunk.length; }
+    for await (const chunk of createReadStream(full)) { hash.update(chunk); size += chunk.length; }
     return { size, sha256: hash.digest('hex') };
   }
 

@@ -258,7 +258,17 @@ describe('LocalStorage privateMode', () => {
     chmodSync(nestedUnderNonSticky, 0o700);
     expect(() => new LocalStorage(nestedUnderNonSticky, { privateMode: true })).toThrow(StorageNotPrivateError);
 
-    // 10. Existing 0o700 dir inside a world-writable parent WITH sticky bit (0o1777) is accepted
+    // 10a. Non-sticky group-writable ancestor (0o770) is refused for both existing and uncreated roots
+    const groupWritableParent = join(suiteRoot, 'group-writable-770');
+    mkdirSync(groupWritableParent);
+    chmodSync(groupWritableParent, 0o770);
+    const childUnderGroup = join(groupWritableParent, 'priv-child');
+    mkdirSync(childUnderGroup, { mode: 0o700 });
+    chmodSync(childUnderGroup, 0o700);
+    expect(() => new LocalStorage(childUnderGroup, { privateMode: true })).toThrow(StorageNotPrivateError);
+    expect(() => new LocalStorage(join(groupWritableParent, 'uncreated-child'), { privateMode: true })).toThrow(StorageNotPrivateError);
+
+    // 10b. Existing 0o700 dir inside a world-writable parent WITH sticky bit (0o1777) is accepted
     const stickyParent = join(suiteRoot, 'sticky-parent');
     mkdirSync(stickyParent);
     chmodSync(stickyParent, 0o1777);
@@ -487,6 +497,12 @@ describe('LocalStorage uploadExclusive, downloadBounded, listWithMeta', () => {
       await expect(storage.downloadBounded('tenant-a/pivot/secret.txt', 1024)).rejects.toThrow('Path traversal blocked');
       await expect(storage.listWithMeta('tenant-a/pivot')).rejects.toThrow('Path traversal blocked');
       await expect(storage.uploadExclusive('tenant-a/pivot/pwn.txt', Buffer.from('x'))).rejects.toThrow('Path traversal blocked');
+      await expect(storage.download('tenant-a/pivot/secret.txt')).rejects.toThrow('Path traversal blocked');
+      await expect(storage.exists('tenant-a/pivot/secret.txt')).rejects.toThrow('Path traversal blocked');
+      await expect(storage.delete('tenant-a/pivot/secret.txt')).rejects.toThrow('Path traversal blocked');
+      await expect(storage.hashObject('tenant-a/pivot/secret.txt')).rejects.toThrow('Path traversal blocked');
+      await expect(storage.uploadExclusive('traces/.gbrain-stage.0123456789abcdef01234567.partial', Buffer.from('x')))
+        .rejects.toThrow('reserved staging filename');
 
       // 4. Directory path rejected cleanly
       mkdirSync(join(root, 'sub-dir-only'), { recursive: true, mode: 0o700 });
@@ -975,30 +991,28 @@ describe('SupabaseStorage uploadExclusive, downloadBounded, listWithMeta', () =>
     await expect(plainDupStorage.uploadExclusive('traces/huge-plain-dup.bin', new Uint8Array(100 * 1024 * 1024)))
       .rejects.toBeInstanceOf(StorageAlreadyExistsError);
 
-    // Unified URL segment encoding across upload, uploadExclusive, download, downloadBounded, exists, and getUrl
-    const encodedUrls: string[] = [];
-    const encStorage = new SupabaseStorage(SUPABASE_CONFIG, async (url) => {
-      encodedUrls.push(url);
-      if (url.includes('/object/sign/')) return new Response(null, { status: 400 });
-      return new Response(new Uint8Array([1, 2]), { status: 200, headers: { 'content-length': '2' } });
+    // Dot segments, empty/root paths, and unescaped URL metacharacters are rejected before URL construction,
+    // while legacy upload/download/exists/getUrl keep exact pre-change URL behavior for existing objects.
+    let calledForBad = 0;
+    const guardStorage = new SupabaseStorage(SUPABASE_CONFIG, async () => {
+      calledForBad++;
+      return new Response(new Uint8Array([1, 2]), { status: 200 });
     });
-    const specialKey = 'traces/a#1?b=2%20c.zst';
-    const expectedObjUrl = SUPABASE_URL + '/storage/v1/object/' + SUPABASE_BUCKET + '/traces/a%231%3Fb%3D2%2520c.zst';
-    await encStorage.upload(specialKey, Buffer.from('ok'));
-    await encStorage.uploadExclusive(specialKey, Buffer.from('ok'));
-    await encStorage.download(specialKey);
-    await encStorage.downloadBounded(specialKey, 10);
-    await encStorage.exists(specialKey);
-    const pubFallbackUrl = await encStorage.getUrl(specialKey);
-    expect(encodedUrls.slice(0, 5)).toEqual([expectedObjUrl, expectedObjUrl, expectedObjUrl, expectedObjUrl, expectedObjUrl]);
-    expect(encodedUrls[5]).toBe(SUPABASE_URL + '/storage/v1/object/sign/' + SUPABASE_BUCKET + '/traces/a%231%3Fb%3D2%2520c.zst');
-    expect(pubFallbackUrl).toBe(SUPABASE_URL + '/storage/v1/object/public/' + SUPABASE_BUCKET + '/traces/a%231%3Fb%3D2%2520c.zst');
-
-    // Dot segments and empty/root paths are rejected before URL construction
-    for (const badPath of ['../other-bucket/secret', 'a/../b', 'a/./b', '.', '..', '/abs', 'a//b']) {
-      await expect(encStorage.uploadExclusive(badPath, Buffer.from('x'))).rejects.toThrow(/Path traversal blocked|Invalid Supabase/);
-      await expect(encStorage.downloadBounded(badPath, 10)).rejects.toThrow(/Path traversal blocked|Invalid Supabase/);
+    for (const badPath of ['../other-bucket/secret', 'a/../b', 'a/./b', '.', '..', '/abs', 'a//b', 'a#frag', 'a?query=1', 'a%20b']) {
+      await expect(guardStorage.uploadExclusive(badPath, Buffer.from('x'))).rejects.toThrow(/Path traversal blocked|Invalid Supabase/);
+      await expect(guardStorage.downloadBounded(badPath, 10)).rejects.toThrow(/Path traversal blocked|Invalid Supabase/);
     }
+    expect(calledForBad).toBe(0);
+
+    // TUS upload refuses off-origin Location headers before forwarding service-role credentials
+    const offOriginCalls: string[] = [];
+    const offOriginStorage = new SupabaseStorage(SUPABASE_CONFIG, async (url) => {
+      offOriginCalls.push(url);
+      return new Response(null, { status: 201, headers: { Location: 'https://evil.example.net/steal' } });
+    });
+    await expect(offOriginStorage.uploadExclusive('traces/huge-redirect.bin', new Uint8Array(100 * 1024 * 1024)))
+      .rejects.toThrow('off-origin Location');
+    expect(offOriginCalls.length).toBe(1);
   });
 
   test('downloadBounded aborts on Content-Length > maxBytes and mid-stream without buffering full payload', async () => {
@@ -1245,6 +1259,24 @@ describe('readBoundedStream safety', () => {
       .rejects.toBeInstanceOf(StorageObjectTooLargeError);
     expect(ac.signal.aborted).toBe(true);
     expect(cancelSawAborted).toBe(true);
+
+    // 5. AsyncIterable cap breach aborts and throws without hanging on a never-settling return()
+    let abortedIterCap = false;
+    const stallingIterable: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]() {
+        return {
+          async next() {
+            return { done: false, value: new Uint8Array(32) };
+          },
+          return() {
+            return new Promise<IteratorResult<Uint8Array>>(() => {});
+          },
+        };
+      },
+    };
+    await expect(readBoundedStream(stallingIterable, 'stall-iter', 8, () => { abortedIterCap = true; }))
+      .rejects.toBeInstanceOf(StorageObjectTooLargeError);
+    expect(abortedIterCap).toBe(true);
   });
 });
 

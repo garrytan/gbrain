@@ -86,21 +86,31 @@ export class SupabaseStorage implements StorageBackend {
     }
   }
 
-  private encodeObjectPath(path: string): string {
+  private url(path: string): string {
+    return `${this.projectUrl}/storage/v1/object/${this.bucket}/${path}`;
+  }
+
+  private assertSafePrimitivePath(path: string): void {
     if (!path || path.includes('\0') || path.startsWith('/') || path.endsWith('/')) {
       throw new Error(`Invalid Supabase storage object path: ${path}`);
     }
-    const segments = path.split('/');
-    for (const seg of segments) {
+    if (/[#?%]/.test(path)) {
+      throw new Error(`Invalid Supabase storage object path (contains unescaped URL metacharacters): ${path}`);
+    }
+    for (const seg of path.split('/')) {
       if (!seg || seg === '.' || seg === '..') {
         throw new Error(`Path traversal blocked in Supabase storage object path: ${path}`);
       }
     }
-    return segments.map(encodeURIComponent).join('/');
   }
 
-  private url(path: string): string {
-    return `${this.projectUrl}/storage/v1/object/${this.bucket}/${this.encodeObjectPath(path)}`;
+  private resolveSameOriginTusLocation(location: string): string {
+    const expectedOrigin = new URL(this.projectUrl).origin;
+    const resolved = new URL(location, this.projectUrl);
+    if (resolved.origin !== expectedOrigin) {
+      throw new Error(`Supabase TUS upload refused off-origin Location: ${resolved.origin}`);
+    }
+    return resolved.toString();
   }
 
   /**
@@ -148,6 +158,7 @@ export class SupabaseStorage implements StorageBackend {
   }
 
   async uploadExclusive(path: string, data: Buffer | Uint8Array, contentType?: string): Promise<void> {
+    this.assertSafePrimitivePath(path);
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
     if (buf.byteLength >= TUS_THRESHOLD) {
       await this.uploadTus(path, buf.byteLength, async (offset, length) => buf.subarray(offset, offset + length), contentType, false);
@@ -188,7 +199,6 @@ export class SupabaseStorage implements StorageBackend {
     mime?: string,
     upsert = true,
   ): Promise<void> {
-    this.encodeObjectPath(path);
     const tusUrl = `${this.projectUrl}/storage/v1/upload/resumable`;
     const objectName = `${this.bucket}/${path}`;
 
@@ -216,8 +226,9 @@ export class SupabaseStorage implements StorageBackend {
       throw new Error(`TUS create failed: ${createRes.status} ${body}`);
     }
 
-    const uploadUrl = createRes.headers.get('Location');
-    if (!uploadUrl) throw new Error('TUS create did not return Location header');
+    const rawLocation = createRes.headers.get('Location');
+    if (!rawLocation) throw new Error('TUS create did not return Location header');
+    const uploadUrl = this.resolveSameOriginTusLocation(rawLocation);
 
     // Step 2: Upload chunks
     let offset = 0;
@@ -295,6 +306,7 @@ export class SupabaseStorage implements StorageBackend {
 
   async downloadBounded(path: string, maxBytes: number): Promise<Buffer> {
     validateMaxBytes(maxBytes);
+    this.assertSafePrimitivePath(path);
     const ac = new AbortController();
     const res = await this.fetchImpl(this.url(path), {
       headers: this.headers(),
@@ -413,7 +425,7 @@ export class SupabaseStorage implements StorageBackend {
 
   /** Generate a signed URL with 1-hour expiry for private bucket access */
   async getSignedUrl(path: string, expiresIn: number = SIGNED_URL_EXPIRY): Promise<string> {
-    const res = await this.fetchImpl(`${this.projectUrl}/storage/v1/object/sign/${this.bucket}/${this.encodeObjectPath(path)}`, {
+    const res = await this.fetchImpl(`${this.projectUrl}/storage/v1/object/sign/${this.bucket}/${path}`, {
       method: 'POST',
       headers: { ...this.headers(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ expiresIn }),
@@ -439,7 +451,7 @@ export class SupabaseStorage implements StorageBackend {
       return await this.getSignedUrl(path);
     } catch {
       // Fall back to public URL
-      return `${this.projectUrl}/storage/v1/object/public/${this.bucket}/${this.encodeObjectPath(path)}`;
+      return `${this.projectUrl}/storage/v1/object/public/${this.bucket}/${path}`;
     }
   }
 }

@@ -229,7 +229,7 @@ export async function readBoundedStream(
         if (total > maxBytes) {
           onAbort?.();
           destroyStreamSafe(streamBody);
-          await closeIteratorSafe(iter);
+          void closeIteratorSafe(iter);
           throw new StorageObjectTooLargeError(path, maxBytes, total);
         }
         // Copy accepted chunk after cap check so over-cap chunks never allocate and reused buffers cannot alias.
@@ -240,7 +240,7 @@ export async function readBoundedStream(
       if (!isStorageObjectTooLargeError(err)) {
         onAbort?.();
         destroyStreamSafe(streamBody);
-        await closeIteratorSafe(iter);
+        void closeIteratorSafe(iter);
       }
       throw err;
     }
