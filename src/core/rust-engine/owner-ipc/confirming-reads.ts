@@ -126,6 +126,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  insertAccessMember: 'listAccessMemberRows for the member and groups before another attempt',
   recordRenameAlias: 'resolveSlugWithAlias for the old slug and source before another attempt',
   deleteRekeyLosers: 'listFactsByEntity with inactive facts included for the affected entity and source before another attempt',
   repointSupersededToKept: 'listFactsByEntity with inactive facts included for the affected entity and source before another attempt',

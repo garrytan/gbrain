@@ -1,3 +1,5 @@
+import type { AccessMemberInsert } from '../../engine-sql/access-members.ts';
+import { storeErrorCode } from '../store-errors.ts';
 /**
  * Access reads the store answers from its member, token and OAuth client records (rust/docs/store/access-members.md,
  * access-tokens.md, oauth-clients.md). `hasNonOwnerAccessHolder` is whoami's `shared` (access/serves.ts brainShared),
@@ -10,3 +12,28 @@ export const hasNonOwnerAccessHolder: StoreMember<[ownerMemberId: string], boole
 
 export const readAccessStoreConfig: StoreMember<[sourceId: string], { store: string | null } | null> = (brain, sourceId) =>
   storeCall({ member: 'readAccessStoreConfig', sourceId }, () => brain.readAccessStoreConfig(sourceId));
+
+const PG_CODE: ReadonlyArray<[RegExp, string]> = [[/_(pkey|key)$/, '23505'], [/_check$/, '23514'], [/_fkey$/, '23503']];
+
+function asPostgresError(error: unknown): unknown {
+  if (storeErrorCode(error) !== 'constraint_violation' || !(error instanceof Error)) return error;
+  const constraint = /\(constraint ([a-z0-9_]+)\)$/.exec(error.message)?.[1];
+  const code = constraint ? PG_CODE.find(([re]) => re.test(constraint))?.[1] : undefined;
+  if (!constraint || !code) return error;
+  return Object.assign(new Error(error.message.replace(/ \(constraint [a-z0-9_]+\)$/, '')), { code, constraint_name: constraint });
+}
+
+async function write<T>(member: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await storeCall({ member }, run);
+  } catch (error) {
+    throw asPostgresError(error);
+  }
+}
+
+export const insertAccessMember: StoreMember<[spec: AccessMemberInsert], { groupsCreated: string[] }> = async (brain, spec) => {
+  const out = await write('insertAccessMember', () => brain.insertAccessMember({
+    id: spec.id, displayName: spec.displayName, email: spec.email, kind: spec.kind, groups: [...spec.groups], bindTokenId: spec.bindTokenId,
+  })) as { groupsCreated: string[] };
+  return { groupsCreated: out.groupsCreated };
+};
