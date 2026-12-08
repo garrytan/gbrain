@@ -966,6 +966,9 @@ export class PGLiteEngine implements BrainEngine {
   private _disconnectCall: Promise<void> | null = null;
   private _disconnectRequested = false;
   private _closePoison: Error | null = null;
+  private _closeDeadline = 0;
+  /** Absolute deadline shared by sequential shutdown hooks; zero outside disconnect. */
+  disconnectDeadline(): number { return this._closeDeadline; }
   private readonly _beforeDisconnect = new Set<() => Promise<void>>();
 
   /** Mandatory resident-consumer stop barrier; runs while the datastore is usable. */
@@ -1275,6 +1278,7 @@ export class PGLiteEngine implements BrainEngine {
     if (rState.pendingRelease) { try { await rState.pendingRelease; } catch { /* best-effort lock cleanup */ } }
     if (this._connectPromise) { try { await this._connectPromise; } catch { /* failed open already cleans its lock */ } if (this._disconnectCall) return this._disconnectCall; }
     if (!this._db && !this._lock) { this._disconnectRequested = false; return; }
+    this._closeDeadline = Date.now() + pgliteCloseTimeoutMs();
     const work = this._closeInternal();
     this._closingWork = work;
     // Keep the actual close alive after a caller's deadline. The engine and

@@ -180,6 +180,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   let closing = false;
   engine.registerBeforeDisconnect(async () => {
     const closeStarted = Date.now();
+    const closeDeadline = (engine as unknown as { disconnectDeadline?: () => number }).disconnectDeadline?.() || closeStarted + pgliteCloseTimeoutMs();
     closing = true; // from here a followed write is captured even after the supervisor stops (a later callback's write): the closed follower records it as lost
     observer.stop();
     let settled = false;
@@ -200,7 +201,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
       // A drain that ended on its bound leaves its pass blocked on a store call, which waiting cannot end (the supervisor stop below does), so the close does not wait for it again: the added wait is the bound, once.
       // PGLite gives the whole close one budget (pgliteCloseTimeoutMs) that the waits above and the pipe flush below also use, so the drain gets what is left of it after them, never more than its own bound.
       // The wait for a pass still in flight after the drain (a full pass, with nothing dirty) takes from the same budget.
-      const leftMs = (bound: number): number => state.primary_engine === 'pglite' ? Math.max(0, Math.min(bound, pgliteCloseTimeoutMs() - (Date.now() - closeStarted) - CLOSE_AFTER_DRAIN_MS)) : bound;
+      const leftMs = (bound: number): number => state.primary_engine === 'pglite' ? Math.max(0, Math.min(bound, closeDeadline - Date.now() - CLOSE_AFTER_DRAIN_MS)) : bound;
       // On PGLite an admitted primary read cannot be cut short, so the drain starts only reads that fit what is left (`fitReads`).
       const capped = reconciler && drain ? await reconciler.drainThenStop(leftMs(DRAIN_AT_CLOSE_MS), { fitReads: state.primary_engine === 'pglite' }).catch(() => false) : false;
       if (reconciler && !drain) reconciler.stop(); // shadow mode went off: no repair, just the stop
@@ -234,7 +235,9 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
           supervisor.send(JSON.stringify(refused ? { t: 'seal', db_at: null, refused } : { t: 'seal', db_at: token }) + '\n');
         }
       } catch { /* no seal: the next session starts with a full pass owed, as after a crash */ }
-      await supervisor.drain(); // the CLI is about to exit and Bun drops what its pipe still holds: wait (bounded) for it to flush; stop() writes down how many samples were sent, so the child counts any it never got
+      const configuredDrain = deps.supervisor?.drainMs ?? 2000;
+      const pipeBudget = state.primary_engine === 'pglite' ? Math.max(0, Math.min(configuredDrain, closeDeadline - Date.now() - 500)) : configuredDrain;
+      await supervisor.drain(pipeBudget); // the CLI is about to exit and Bun drops what its pipe still holds: wait (bounded) for it to flush; stop() writes down how many samples were sent, so the child counts any it never got
       supervisor.stop();
       await reads?.close().catch(() => undefined);
       if (askReads !== reads) await askReads.close().catch(() => undefined);
