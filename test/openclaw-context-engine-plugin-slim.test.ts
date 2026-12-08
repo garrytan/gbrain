@@ -380,6 +380,7 @@ console.log(JSON.stringify({
 
     // Scan every BrainEngine method declared in src/core/engine.ts that appears in the compiled index.js bundle.
     const indexJs = readFileSync(join(ROOT, SLIM_INDEX_PATH), 'utf8');
+    // test-reads-source-ok[structural]: enumerates BrainEngine interface method names to verify every call in the compiled bundle exists on SlimPostgresContextEngine
     const engineIface = readFileSync(join(ROOT, 'src/core/engine.ts'), 'utf8');
     const ifaceMethods = [...new Set([...engineIface.matchAll(/^  ([a-zA-Z0-9_]+)\(/gm)].map((m) => m[1]!))].sort();
     const protoMethods = new Set(Object.getOwnPropertyNames(SlimPostgresContextEngine.prototype));
