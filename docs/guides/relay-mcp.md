@@ -53,3 +53,12 @@ Because parent triage supports a 10-minute undo window (`undoable_until`) and no
 - Undone or reopened rows invalidate the prior generation cleanly and remain `awaiting_parent`.
 - Delegated decisions (`decision: "delegated"`) stay `awaiting_parent`.
 - Push callbacks from `triage.bobochangDecisionSyncCommand` (or `decisionSyncCommand`) can invoke `gbrain relay sync-decision --file <json>` (optionally with `--resolved-path` and `--policy-file`), sharing the exact same state machine as the periodic reconciler. Approved chore check-ins settle atomically against the per-child SQLite star ledger with calendar-day streaks, and `bobochang.rewards.balance.v1` reads live totals from the same ledger.
+
+## Additive Companion Intents (v1.1)
+
+Without modifying the frozen v1.0.0 schema or 6-tool surface, `gbrain relay` also supports four additive companion intents stored strictly in standalone `~/.gbrain/relay/relay.sqlite` with zero owner-brain access:
+
+- **`bobochang.youtube.video_permission.v1`:** Accepts written or on-device transcribed video requests (zero raw audio bytes), runs a deterministic isolated policy evaluator that NEVER auto-approves `high`, `blocked`, `profanity_excessive`, or `dangerous_activity` items, approves intelligible low-risk requests immediately with a 10-minute undoable audit entry and GHome audit card, and escalates medium-risk or uncertain requests to parent triage with custom `reply_message` propagation (`gbrain relay sync-decision --reply-message ...`).
+- **`bobochang.activity.detailed_digest.v1`:** Validates, sanitizes, and stores per-child watch, interaction, emerging-interest, and blocked-moderation digests in `relay_activity_digests`, emits an inert plain-text parent digest card, and exposes window-filtered queries via `gbrain relay digest-list --child child-a --json`.
+- **`bobochang.homework.sync.v1`:** Accepts sanitized per-child assignment snapshots (`url_redacted: true`, zero raw URLs or secrets) via `gbrain relay homework-push --file homework.json` or the owner-only Unix IPC socket, serves per-child snapshots over `relay_send`, and records kid completion check-ins without downgrading verified items.
+- **`bobochang.karma.sync.v1`:** Syncs per-child conscientious-citizen karma scores, 9 PM bedtime streaks, tomorrow watch bonuses, and daily meal counts with strict token-derived `child_id` enforcement and zero meal photo bytes accepted.

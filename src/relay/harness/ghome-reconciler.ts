@@ -1,7 +1,7 @@
 /**
  * Deterministic, hardened GHome `resolved.json` reader and reconciler.
  *
- * Aligns with `garrytan/ghome@a53ba82e` + `GHOM-1` (`GST-5684`):
+ * Aligns with GHome companion v1.0 + additive v1.1 reconciler contract:
  *   - Supports both schema v2 `{ entries: Record<string, ResolvedEntry> }` and
  *     array shapes without ever synthesizing an empty list on missing/corrupt
  *     reads (`state: 'unknown'` retains last-good state).
@@ -20,14 +20,18 @@ import { closeSync, fstatSync, lstatSync, openSync, readFileSync, constants as f
 import { dirname } from 'node:path';
 import type {
   ChoreCheckinResponse,
+  RelayAnyIntentName,
   RelayAwaitingParentCursor,
-  RelayIntentName,
   RelayReconcilerRecord,
   RelayRespondChoreCheckinInput,
   RelayRespondRewardRedeemInput,
   RelayStarBalance,
   RelayUpstreamRespondInput,
   RelayUpstreamWorkItem,
+  RelayVideoPermissionAuditRecord,
+  VideoPermissionDecidedBy,
+  VideoPermissionDecision,
+  VideoPermissionRiskLevel,
 } from '../types.ts';
 import { relaySanitize, sanitizePlainText } from '../sanitize.ts';
 import type { GHomeResolvedEntry, ResolvedReadResult } from './types.ts';
@@ -57,6 +61,14 @@ function asNullableBoolean(v: unknown): boolean | null | undefined {
   return typeof v === 'boolean' ? v : undefined;
 }
 
+const VALID_BOBOCHANG_DECISIONS: ReadonlySet<string> = new Set([
+  'approved_by_dad',
+  'declined_by_dad',
+  'approved_by_ai',
+  'declined_by_ai',
+  'awaiting_parent',
+]);
+
 export function parseGHomeResolvedEntry(raw: unknown): GHomeResolvedEntry | null {
   if (!isPlainRecord(raw)) return null;
   if (typeof raw.queue_id !== 'string' || raw.queue_id.length === 0) return null;
@@ -70,6 +82,24 @@ export function parseGHomeResolvedEntry(raw: unknown): GHomeResolvedEntry | null
     // Unknown explicit decision value — treat as explicitly non-authorizing null
     decision = null;
   }
+  const rawV11 = raw.bobochang_decision;
+  let bobochang_decision: VideoPermissionDecision | null | undefined;
+  if (rawV11 === undefined) {
+    bobochang_decision = undefined;
+  } else if (rawV11 === null) {
+    bobochang_decision = null;
+  } else if (typeof rawV11 === 'string' && VALID_BOBOCHANG_DECISIONS.has(rawV11)) {
+    bobochang_decision = rawV11 as VideoPermissionDecision;
+  } else {
+    bobochang_decision = null;
+  }
+  const rawDecidedBy = raw.decided_by;
+  let decided_by: VideoPermissionDecidedBy | null | undefined;
+  if (rawDecidedBy === undefined) decided_by = undefined;
+  else if (rawDecidedBy === null) decided_by = null;
+  else if (rawDecidedBy === 'parent' || rawDecidedBy === 'ai_policy') decided_by = rawDecidedBy;
+  else decided_by = null;
+
   return {
     queue_id: raw.queue_id,
     op_id: asNullableString(raw.op_id),
@@ -82,12 +112,16 @@ export function parseGHomeResolvedEntry(raw: unknown): GHomeResolvedEntry | null
     parent_note: asNullableString(raw.parent_note),
     status: asNullableString(raw.status),
     source: asNullableString(raw.source),
+    bobochang_decision,
+    decided_by,
+    reply_message: asNullableString(raw.reply_message),
+    video_id: asNullableString(raw.video_id),
   };
 }
 
 /**
  * Strict validation for single-entry push payloads (`gbrain relay sync-decision --file`).
- * Refuses missing `queue_id` or unrecognized explicit `decision` values loudly.
+ * Refuses missing `queue_id` or unrecognized explicit `decision` / `bobochang_decision` values loudly.
  */
 export function parseStrictPushDecisionEntry(raw: unknown): GHomeResolvedEntry {
   if (!isPlainRecord(raw)) {
@@ -104,6 +138,23 @@ export function parseStrictPushDecisionEntry(raw: unknown): GHomeResolvedEntry {
     raw.decision !== 'delegated'
   ) {
     throw new Error('sync-decision payload "decision" must be "yes", "no", "delegated", or null');
+  }
+  if (
+    raw.bobochang_decision !== undefined &&
+    raw.bobochang_decision !== null &&
+    (typeof raw.bobochang_decision !== 'string' || !VALID_BOBOCHANG_DECISIONS.has(raw.bobochang_decision))
+  ) {
+    throw new Error(
+      'sync-decision payload "bobochang_decision" must be approved_by_dad, declined_by_dad, approved_by_ai, declined_by_ai, awaiting_parent, or null',
+    );
+  }
+  if (
+    raw.decided_by !== undefined &&
+    raw.decided_by !== null &&
+    raw.decided_by !== 'parent' &&
+    raw.decided_by !== 'ai_policy'
+  ) {
+    throw new Error('sync-decision payload "decided_by" must be "parent", "ai_policy", or null');
   }
   const parsed = parseGHomeResolvedEntry(raw);
   if (!parsed) {
@@ -223,20 +274,31 @@ function extractEntriesFromParsed(parsed: unknown): ResolvedReadResult {
  *   fail closed (`null`).
  * - Explicit `decision: null` or unknown actions NEVER authorize.
  */
+function mapV11ToDecision(v11: VideoPermissionDecision | null | undefined): 'yes' | 'no' | 'delegated' | null {
+  if (!v11) return null;
+  if (v11 === 'approved_by_dad' || v11 === 'approved_by_ai') return 'yes';
+  if (v11 === 'declined_by_dad' || v11 === 'declined_by_ai') return 'no';
+  if (v11 === 'awaiting_parent') return 'delegated';
+  return null;
+}
+
 export function normalizeGHomeDecision(
   entry: GHomeResolvedEntry,
 ): 'yes' | 'no' | 'delegated' | null {
   const mappedAction = mapActionToDecision(entry.action);
-  if (entry.decision === undefined) {
-    return mappedAction;
-  }
+  const mappedV11 = mapV11ToDecision(entry.bobochang_decision);
   if (entry.decision === null) {
     return null;
   }
-  if (mappedAction !== null && mappedAction !== entry.decision) {
+  if (entry.decision !== undefined) {
+    if (mappedAction !== null && mappedAction !== entry.decision) return null;
+    if (mappedV11 !== null && mappedV11 !== entry.decision) return null;
+    return entry.decision;
+  }
+  if (mappedAction !== null && mappedV11 !== null && mappedAction !== mappedV11) {
     return null;
   }
-  return entry.decision;
+  return mappedV11 ?? mappedAction;
 }
 
 function mapActionToDecision(action: string | null | undefined): 'yes' | 'no' | 'delegated' | null {
@@ -298,6 +360,7 @@ export function buildIntentResponseForDecision(
   decision: 'yes' | 'no',
   parentNote: string | null,
   choreAward?: ChoreStarAwardResult | null,
+  extra?: { undoableUntil?: string | null },
 ): {
   status: 'answered' | 'failed';
   response: Record<string, unknown> | null;
@@ -306,6 +369,20 @@ export function buildIntentResponseForDecision(
   const cleanNote = parentNote ? sanitizePlainText(parentNote, 300) || null : null;
 
   switch (work.intent) {
+    case 'bobochang.youtube.video_permission.v1': {
+      const videoId = typeof work.payload?.video_id === 'string' ? work.payload.video_id : '';
+      return {
+        status: 'answered',
+        response: {
+          decision: decision === 'yes' ? 'approved_by_dad' : 'declined_by_dad',
+          decided_by: 'parent',
+          reply_message: cleanNote,
+          undoable_until: extra?.undoableUntil ?? null,
+          video_id: videoId,
+        },
+        error_code: null,
+      };
+    }
     case 'bobochang.youtube.channel_request.v1': {
       const channelId = typeof work.payload?.channel_id === 'string' ? work.payload.channel_id : '';
       const resp: Record<string, unknown> = {
@@ -379,6 +456,26 @@ export interface ReconcilerBackend {
     local_date?: string | null;
     nowMs?: number;
   }): Promise<ChoreStarAwardResult> | ChoreStarAwardResult;
+  recordVideoPermissionAudit?(record: {
+    op_id: string;
+    queue_id: string;
+    request_id: string;
+    child_id: string;
+    video_id: string;
+    decision: VideoPermissionDecision;
+    decided_by: VideoPermissionDecidedBy;
+    reply_message: string | null;
+    risk_level: VideoPermissionRiskLevel;
+    intelligibility_score: number;
+    undoable_until: string | null;
+  }, nowMs?: number): Promise<RelayVideoPermissionAuditRecord> | RelayVideoPermissionAuditRecord;
+  getVideoPermissionAudit?(op_id: string): Promise<RelayVideoPermissionAuditRecord | null> | RelayVideoPermissionAuditRecord | null;
+  overrideVideoPermissionAudit?(input: {
+    op_id: string;
+    decision: 'approved_by_dad' | 'declined_by_dad';
+    reply_message: string | null;
+    nowMs?: number;
+  }): Promise<{ applied: boolean; reason?: string; audit?: RelayVideoPermissionAuditRecord }> | { applied: boolean; reason?: string; audit?: RelayVideoPermissionAuditRecord };
 }
 
 export interface ReconcilePassSummary {
@@ -418,9 +515,9 @@ function normalizeIsoTimestamp(value: string | null | undefined): string | null 
   return ms === null ? null : new Date(ms).toISOString();
 }
 
-function sanitizeReconcilerNote(note: string | null | undefined): string | null {
+function sanitizeReconcilerNote(note: string | null | undefined, maxLen = 300): string | null {
   if (!note) return null;
-  const clean = sanitizePlainText(note, 280);
+  const clean = sanitizePlainText(note, maxLen);
   if (clean.length === 0) return null;
   return relaySanitize(clean, 'outbound').ok ? clean : null;
 }
@@ -533,8 +630,13 @@ async function commitDecisionForWork(opts: {
   choreStarsResolver?: (work: RelayUpstreamWorkItem) => number;
 }): Promise<'finalized' | 'expired_mismatch' | 'ignored'> {
   const { backend, work, decision, parentNote, ghomeOpId, resolvedAt, deadlineIso, expectedReconcilerGeneration, nextGeneration, nowMs, nowIso } = opts;
-  const intent = work.intent as RelayIntentName;
-  const cleanNote = sanitizeReconcilerNote(parentNote);
+  const intent = work.intent as RelayAnyIntentName;
+  const cleanNote = sanitizeReconcilerNote(parentNote, 300);
+  const isVideoPerm = intent === 'bobochang.youtube.video_permission.v1';
+  const v11VideoId = isVideoPerm && typeof work.payload?.video_id === 'string' ? work.payload.video_id : null;
+  const v11Decision: VideoPermissionDecision | null = isVideoPerm
+    ? (decision === 'yes' ? 'approved_by_dad' : 'declined_by_dad')
+    : null;
   const finalizedRecord: RelayReconcilerRecord = {
     queue_id: work.queue_id,
     op_id: work.op_id,
@@ -554,6 +656,14 @@ async function commitDecisionForWork(opts: {
     observation_source: opts.observationSource,
     parent_note: cleanNote,
     chore_stars: opts.persistedChoreStars ?? null,
+    ...(isVideoPerm
+      ? {
+          bobochang_decision: v11Decision,
+          decided_by: 'parent' as const,
+          reply_message: cleanNote,
+          video_id: v11VideoId,
+        }
+      : {}),
   };
   let res: { applied: boolean; reason?: string };
 
@@ -614,7 +724,7 @@ async function commitDecisionForWork(opts: {
       nowMs,
     );
   } else {
-    const mapped = buildIntentResponseForDecision(work, decision, cleanNote);
+    const mapped = buildIntentResponseForDecision(work, decision, cleanNote, null, { undoableUntil: deadlineIso });
     res = await backend.respond(
       {
         op_id: work.op_id,
@@ -647,6 +757,36 @@ async function commitDecisionForWork(opts: {
   const persisted = await backend.getReconcilerState(work.queue_id);
   if (persisted?.state !== 'finalized') {
     await backend.upsertReconcilerState(finalizedRecord);
+  }
+  if (isVideoPerm && v11VideoId && v11Decision && backend.recordVideoPermissionAudit) {
+    const reqId = typeof work.payload?.request_id === 'string' ? work.payload.request_id : '';
+    const safety = (work.payload?.safety_scan && typeof work.payload.safety_scan === 'object'
+      ? (work.payload.safety_scan as Record<string, unknown>)
+      : null);
+    const riskRaw = safety?.risk_level;
+    const riskLevel: VideoPermissionRiskLevel =
+      riskRaw === 'low' || riskRaw === 'medium' || riskRaw === 'high' || riskRaw === 'blocked'
+        ? riskRaw
+        : 'medium';
+    const score = typeof work.payload?.intelligibility_score === 'number' ? work.payload.intelligibility_score : 0;
+    if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(reqId)) {
+      await backend.recordVideoPermissionAudit(
+        {
+          op_id: work.op_id,
+          queue_id: work.queue_id,
+          request_id: reqId,
+          child_id: work.child_id,
+          video_id: v11VideoId,
+          decision: v11Decision,
+          decided_by: 'parent',
+          reply_message: cleanNote,
+          risk_level: riskLevel,
+          intelligibility_score: score,
+          undoable_until: deadlineIso,
+        },
+        nowMs,
+      );
+    }
   }
   return 'finalized';
 }
@@ -749,7 +889,7 @@ export async function reconcileResolvedEntries(opts: {
             backend,
             work: liveWork,
             decision: prev.decision,
-            parentNote: prev.parent_note ?? null,
+            parentNote: prev.reply_message ?? prev.parent_note ?? null,
             ghomeOpId: prev.ghome_op_id,
             resolvedAt: prev.resolved_at,
             deadlineIso: new Date(deadlineMs).toISOString(),
@@ -804,6 +944,40 @@ export async function reconcileResolvedEntries(opts: {
     }
   }
 
+  // Handle parent overrides of active AI video permission audit decisions within their 10-min undo window.
+  if (backend.getVideoPermissionAudit && backend.overrideVideoPermissionAudit) {
+    for (const [queueId, entry] of byQueueId.entries()) {
+      if (
+        awaitingByQueueId.has(queueId) ||
+        entry.source === 'external' ||
+        entry.decided_by === 'ai_policy' ||
+        entry.bobochang_decision === 'approved_by_ai' ||
+        entry.bobochang_decision === 'declined_by_ai'
+      ) continue;
+      if (entryIsExplicitlyUndone(entry)) continue;
+      const opId = queueId.slice(BOBOCHANG_QUEUE_PREFIX.length);
+      if (!/^[0-9a-f]{32}$/.test(opId)) continue;
+      const decision = normalizeGHomeDecision(entry);
+      if (decision !== 'yes' && decision !== 'no') continue;
+      try {
+        const audit = await backend.getVideoPermissionAudit(opId);
+        if (!audit || audit.decided_by !== 'ai_policy' || audit.override_decision !== null) continue;
+        const overrideDecision: 'approved_by_dad' | 'declined_by_dad' =
+          decision === 'yes' ? 'approved_by_dad' : 'declined_by_dad';
+        const replyMsg = sanitizeReconcilerNote(entry.reply_message ?? entry.parent_note, 300);
+        const applied = await backend.overrideVideoPermissionAudit({
+          op_id: opId,
+          decision: overrideDecision,
+          reply_message: replyMsg,
+          nowMs,
+        });
+        if (applied.applied) summary.finalized++;
+      } catch (err) {
+        opts.onError?.(queueId, err);
+      }
+    }
+  }
+
   return summary;
 }
 
@@ -843,6 +1017,28 @@ export async function reconcileSingleSyncEntry(opts: {
     }
     return 'expired_mismatch';
   }
+  if (
+    work.status === 'answered' &&
+    work.intent === 'bobochang.youtube.video_permission.v1' &&
+    backend.overrideVideoPermissionAudit &&
+    entry.decided_by !== 'ai_policy' &&
+    entry.bobochang_decision !== 'approved_by_ai' &&
+    entry.bobochang_decision !== 'declined_by_ai' &&
+    !entryIsExplicitlyUndone(entry)
+  ) {
+    const decision = normalizeGHomeDecision(entry);
+    if (decision !== 'yes' && decision !== 'no') return 'ignored';
+    const overrideDecision: 'approved_by_dad' | 'declined_by_dad' =
+      decision === 'yes' ? 'approved_by_dad' : 'declined_by_dad';
+    const replyMsg = sanitizeReconcilerNote(entry.reply_message ?? entry.parent_note, 300);
+    const applied = await backend.overrideVideoPermissionAudit({
+      op_id: work.op_id,
+      decision: overrideDecision,
+      reply_message: replyMsg,
+      nowMs,
+    });
+    return applied.applied ? 'finalized' : 'ignored';
+  }
   if (work.status !== 'awaiting_parent') return 'ignored';
   if (prev?.state === 'finalized') return 'ignored';
 
@@ -867,7 +1063,7 @@ export async function reconcileSingleSyncEntry(opts: {
 async function verifyPushAgainstAuthoritativeFile(opts: {
   backend: ReconcilerBackend;
   work: RelayUpstreamWorkItem;
-  intent: RelayIntentName;
+  intent: RelayAnyIntentName;
   prev: RelayReconcilerRecord | null;
   authoritativeRead: ResolvedReadResult;
   decision: 'yes' | 'no';
@@ -992,11 +1188,11 @@ async function processSingleEntry(opts: {
   choreStarsResolver?: (work: RelayUpstreamWorkItem) => number;
 }): Promise<'ignored' | 'observed' | 'undone' | 'finalized' | 'delegated' | 'expired_mismatch'> {
   const { backend, work, entry, prev, nowMs, nowIso, defaultUndoWindowMs, observationSource } = opts;
-  const intent = work.intent as RelayIntentName;
+  const intent = work.intent as RelayAnyIntentName;
   const ghomeOpId = entry.op_id ?? null;
   const resolvedAt = normalizeIsoTimestamp(entry.resolved_at);
   const undoableUntil = normalizeIsoTimestamp(entry.undoable_until);
-  const parentNote = sanitizeReconcilerNote(entry.parent_note);
+  const parentNote = sanitizeReconcilerNote(entry.reply_message ?? entry.parent_note, 300);
   const persistedChoreStars =
     prev?.chore_stars ??
     (work.intent === 'bobochang.chore.checkin.v1' && opts.choreStarsResolver

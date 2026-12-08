@@ -18,8 +18,8 @@ import type {
   RelayCancelOutput,
   RelayEvent,
   RelayHistoryOutput,
+  RelayAnyIntentName,
   RelayReconcilerRecord,
-  RelayIntentName,
   RelayMessageKind,
   RelayMessageRecord,
   RelayMessageStatus,
@@ -56,7 +56,7 @@ interface MessageRow {
   lane: string;
   device_id: string;
   kind: RelayMessageKind;
-  intent: RelayIntentName | null;
+  intent: RelayAnyIntentName | null;
   payload_json: string | null;
   text: string | null;
   request_hash: string;
@@ -335,10 +335,13 @@ export class SqliteRelayMessages {
       }
       thread_id ??= `thr_${randomBytes(12).toString('hex')}`;
       lane ??= 'default';
-      const status = input.initial_status ?? 'queued';
-      if (this.quotaRefused(input, status, nowMs)) return { kind: 'quota_exceeded' };
+      const preStatus = input.initial_status ?? 'queued';
+      if (this.quotaRefused(input, preStatus, nowMs)) return { kind: 'quota_exceeded' };
 
       const op_id = randomBytes(16).toString('hex');
+      const hook = this.onMessageCreatedInTx(input, nowMs);
+      const status = hook?.status ?? preStatus;
+      const effectiveResponse = hook?.response !== undefined ? hook.response : (input.initial_response ?? null);
       const chunks = input.initial_result_chunks?.length ? this.storeResultChunks(child, input.initial_result_chunks, nowIso) : null;
       const row: MessageRow = {
         child_id: child,
@@ -354,7 +357,7 @@ export class SqliteRelayMessages {
         text: input.text,
         request_hash: input.request_hash,
         status,
-        response_json: input.initial_response ? JSON.stringify(input.initial_response) : null,
+        response_json: effectiveResponse ? JSON.stringify(effectiveResponse) : null,
         result_ref: chunks?.result_ref ?? null,
         result_parts: chunks?.result_parts ?? null,
         lease_epoch: 0,
@@ -566,6 +569,33 @@ export class SqliteRelayMessages {
    * - -1: finalizer observed no prior reconciler row -> require still absent.
    * - >=0: require row present, non-undone/non-terminal, and matching exact generation.
    */
+  /** Hook invoked inside createMessage's BEGIN IMMEDIATE transaction after idempotency/quota checks pass. */
+  protected onMessageCreatedInTx(
+    _input: CreateRelayMessageInput,
+    _nowMs: number,
+  ): { status?: RelayMessageStatus; response?: Record<string, unknown> | null } | null {
+    return null;
+  }
+
+  /** Append a follow-up answered event on an existing message's thread (e.g. parent override of an AI video decision). */
+  protected appendFollowupAnsweredEventInTx(
+    op_id: string,
+    response: Record<string, unknown>,
+    nowIso: string,
+  ): boolean {
+    const row = this.messageByOp(op_id);
+    if (!row) return false;
+    const responseJson = JSON.stringify(response);
+    this.stmt('UPDATE relay_messages SET response_json = ?, updated_at = ? WHERE child_id = ? AND message_id = ?').run(
+      responseJson,
+      nowIso,
+      row.child_id,
+      row.message_id,
+    );
+    this.appendEvent(row, 'answered', nowIso, { payload_json: responseJson });
+    return true;
+  }
+
   /** Write the finalized reconciler row inside the SAME BEGIN IMMEDIATE transaction as the terminal message commit. */
   protected writeFinalizedReconcilerInTx(
     record: RelayReconcilerRecord,
@@ -584,6 +614,9 @@ export class SqliteRelayMessages {
     if (record.parent_note !== undefined && record.parent_note !== null && !relaySanitize(record.parent_note, 'outbound').ok) {
       throw new RelayStoreSecurityError('Refusing secret- or path-bearing parent_note in finalized reconciler state');
     }
+    if (record.reply_message !== undefined && record.reply_message !== null && !relaySanitize(record.reply_message, 'outbound').ok) {
+      throw new RelayStoreSecurityError('Refusing secret- or path-bearing reply_message in finalized reconciler state');
+    }
     const finalized: RelayReconcilerRecord = { ...record, state: 'finalized' };
     this.stmt(
       `INSERT INTO relay_reconciler_state (queue_id, state, record_json, updated_at) VALUES (?, ?, ?, ?)
@@ -591,7 +624,25 @@ export class SqliteRelayMessages {
     ).run(finalized.queue_id, finalized.state, JSON.stringify(finalized), finalized.updated_at);
   }
 
-  protected assertReconcilerGeneration(op_id: string, expectedGeneration: number | undefined): boolean {
+  protected assertReconcilerGeneration(
+    op_id: string,
+    expectedGeneration: number | undefined,
+    finalizedRecord?: RelayReconcilerRecord,
+  ): boolean {
+    if (finalizedRecord !== undefined) {
+      if (expectedGeneration === undefined || !Number.isInteger(expectedGeneration) || expectedGeneration < -1) {
+        return false;
+      }
+      if (finalizedRecord.state !== 'finalized') return false;
+      if (expectedGeneration === -1) {
+        if (!Number.isInteger(finalizedRecord.generation) || finalizedRecord.generation < 1) return false;
+      } else if (
+        finalizedRecord.generation !== expectedGeneration &&
+        finalizedRecord.generation !== expectedGeneration + 1
+      ) {
+        return false;
+      }
+    }
     if (expectedGeneration === undefined) return true;
     const row = this.stmt('SELECT state, record_json FROM relay_reconciler_state WHERE queue_id = ?').get(
       `bobochang:${op_id}`,
@@ -623,7 +674,7 @@ export class SqliteRelayMessages {
 
   respondUpstreamWork(input: RelayUpstreamRespondInput, nowMs: number = Date.now()): { applied: boolean; reason?: 'not_found' | 'stale_epoch' | 'terminal_status' } {
     return this.tx(() => {
-      if (!this.assertReconcilerGeneration(input.op_id, input.expected_reconciler_generation)) {
+      if (!this.assertReconcilerGeneration(input.op_id, input.expected_reconciler_generation, input.finalized_reconciler_record)) {
         return { applied: false, reason: 'stale_epoch' as const };
       }
       const row = this.leasedRow(input.op_id, input.lease_epoch, nowMs);

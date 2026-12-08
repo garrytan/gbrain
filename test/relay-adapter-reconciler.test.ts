@@ -462,20 +462,21 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
   });
 
   test('periodic reconcile does not wipe a pushed decision when resolved.json has not changed since the push', async () => {
-    const t0 = Date.parse('2026-12-07T19:00:00.000Z');
-    const created = queueAndAwait('leo', 'bobochang.youtube.channel_request.v1', {
-      channel_id: 'UCbbbbbbbbbbbbbbbbbbbbbb',
-      reason: 'Math puzzles',
-    }, t0);
     const transport = createStoreBackedTransport(store);
     const resolvedPath = join(ghomeDir, 'resolved.json');
     writeFileSync(resolvedPath, JSON.stringify({ schema_version: 2, entries: {} }), { mode: 0o600 });
     const fileReadBeforePush = readGHomeResolvedFile(resolvedPath);
     expect(fileReadBeforePush.state).toBe('ok');
-    const staleMtime = fileReadBeforePush.state === 'ok' ? (fileReadBeforePush.mtime_ms ?? t0) : t0;
+    const staleMtime = fileReadBeforePush.state === 'ok' ? (fileReadBeforePush.mtime_ms ?? Date.now()) : Date.now();
+    // Keep message creation anchored relative to the file's real mtime so the 24h TTL never drifts past wall clock.
+    const t0 = staleMtime - 60_000;
+    const created = queueAndAwait('leo', 'bobochang.youtube.channel_request.v1', {
+      channel_id: 'UCbbbbbbbbbbbbbbbbbbbbbb',
+      reason: 'Math puzzles',
+    }, t0);
 
     // Push arrives AFTER resolved.json's mtime (GHome pushed before flushing resolved.json)
-    const pushNow = Math.max(t0 + 60_000, staleMtime + 5_000);
+    const pushNow = staleMtime + 5_000;
     const pushed = await reconcileSingleSyncEntry({
       backend: transport,
       entry: {

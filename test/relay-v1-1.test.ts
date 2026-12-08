@@ -1,0 +1,1260 @@
+/**
+ * Additive v1.1 relay tests (GST-5739):
+ *   1. Low-finding hardening (01M99H360Z07DMNXJYP54JBZ29): reject finalized_reconciler_record
+ *      unless expected_reconciler_generation is present and consistent.
+ *   2. bobochang.youtube.video_permission.v1: deterministic isolated AI policy evaluator,
+ *      high/blocked/profanity safety floor, 10-min undoable audit entry, parent custom reply_message,
+ *      and parent override within the undo window.
+ *   3. bobochang.activity.detailed_digest.v1: validated, sanitized digest storage, window queries,
+ *      cross-child isolation, and inert GHome Parent Digest card emission.
+ *   4. bobochang.homework.sync.v1: sanitized per-child Schoology snapshot push (store/IPC/CLI),
+ *      kid completion check-ins, url_redacted enforcement, and photo/secret rejection.
+ *   5. bobochang.karma.sync.v1: conscientious-citizen karma/bedtime bonus sync, cross-child
+ *      spoof refusal, and zero-meal-photo enforcement.
+ *
+ * Strictly generic placeholders (child-a, child-b, parent-a, school-a, example-channel).
+ */
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from '../src/core/spawn.ts';
+import { runRelayIsolationCanary } from '../src/relay/canary.ts';
+import {
+  normalizeGHomeDecision,
+  parseStrictPushDecisionEntry,
+  reconcileResolvedEntries,
+  reconcileSingleSyncEntry,
+} from '../src/relay/harness/ghome-reconciler.ts';
+import { OpenClawAdapter } from '../src/relay/harness/openclaw-adapter.ts';
+import {
+  createIpcBackedTransport,
+  createStoreBackedTransport,
+  RelayListener,
+} from '../src/relay/listener.ts';
+import { executeRelayTool, type RelayToolContext, type RelayToolResult } from '../src/relay/operations.ts';
+import { validateIntentPayload, validateRelayToolInput, validateRelayToolOutput } from '../src/relay/schema.ts';
+import { startRelayMcpServer } from '../src/relay/mcp-server.ts';
+import { openSqliteRelayStore, type SqliteRelayStore } from '../src/relay/store-sqlite.ts';
+import { RELAY_ACCEPT_HEADER } from '../src/relay/types.ts';
+import {
+  RELAY_V1_1_INTENTS,
+  type HomeworkSyncEnvelope,
+  type RelayReconcilerRecord,
+  type RelayTokenPrincipal,
+  type VideoPermissionRequest,
+} from '../src/relay/types.ts';
+import {
+  RELAY_UPSTREAM_PREFIX,
+  RELAY_UPSTREAM_SECRET_HEADER,
+  createUpstreamIpcClient,
+  startUpstreamIpcServer,
+  type UpstreamIpcServerHandle,
+} from '../src/relay/upstream-ipc.ts';
+import { evaluateVideoPermissionPolicy } from '../src/relay/video-permission-policy.ts';
+
+const REPO = join(import.meta.dir, '..');
+const CANARY = { release_sha: 'release-v11-test-1', config_hash: 'config-v11-test-1' };
+const ENV_NEEDLE = ['fixture', 'v11', 'needle', '9876'].join('-');
+const ENV = { RELAY_V11_API_KEY: ENV_NEEDLE };
+const FAKE_SECRET = `${['sk', 'ant', 'api03'].join('-')}-${'Xy2z'.repeat(24)}`;
+const HOST_PATH = `/${['home', 'parent-a', 'private'].join('/')}/notes.md`;
+const VIDEO_ID = 'abc12345678';
+const CHANNEL_ID = 'UCexamplechannel00000001';
+const REQ_UUID = '01940000-0000-7000-8000-000000000001';
+const DIGEST_UUID = '01940000-0000-7000-8000-000000000002';
+const BASE_NOW = Date.parse('2026-12-08T18:00:00.000Z');
+
+let workDir: string;
+let relayDir: string;
+let ghomeDir: string;
+let store: SqliteRelayStore;
+let childA: RelayTokenPrincipal;
+let childB: RelayTokenPrincipal;
+
+function ctxFor(principal: RelayTokenPrincipal, nowMs = BASE_NOW): RelayToolContext {
+  return { store, principal, canary: CANARY, env: ENV, now: () => nowMs };
+}
+
+function okOutput(result: RelayToolResult): Record<string, unknown> {
+  if (!result.ok) throw new Error(`expected ok tool result, got ${result.code}: ${result.message}`);
+  return result.output;
+}
+
+function validVideoPermissionReq(over: Partial<VideoPermissionRequest> = {}): VideoPermissionRequest {
+  return {
+    request_id: REQ_UUID,
+    video_id: VIDEO_ID,
+    video_title: 'How Orbital Rockets Reach Space',
+    channel_id: CHANNEL_ID,
+    channel_title: 'example-channel',
+    duration_seconds: 620,
+    thumbnail_url: `https://i.ytimg.com/vi/${VIDEO_ID}/hqdefault.jpg`,
+    explanation_mode: 'written',
+    explanation_text: 'I want to watch this video because we are learning about orbital mechanics in science class.',
+    intelligibility_score: 0.88,
+    safety_scan: {
+      risk_level: 'low',
+      profanity_count: 0,
+      profanity_per_minute: 0,
+      flags: [],
+    },
+    allow_ai_instant_decision: true,
+    ...over,
+  };
+}
+
+function validDetailedDigest(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    digest_id: DIGEST_UUID,
+    window_start_iso: '2026-12-08T14:00:00.000Z',
+    window_end_iso: '2026-12-08T17:30:00.000Z',
+    child_age_band: 'age_9_12',
+    total_watch_minutes: 35,
+    watched_items: [
+      {
+        video_id: VIDEO_ID,
+        title: 'How Orbital Rockets Reach Space',
+        channel_title: 'example-channel',
+        watched_seconds: 600,
+        duration_seconds: 620,
+        completion_ratio: 0.97,
+        topics: ['space', 'engineering'],
+      },
+    ],
+    interactions: {
+      searches: ['how rocket nozzles work'],
+      likes_count: 2,
+      not_interested_count: 1,
+      permission_requests_count: 1,
+      ask_bobo_topics: ['orbital mechanics', 'fractions'],
+      games_played: [{ id: 'chess-puzzles', title: 'Chess Puzzles', minutes: 15 }],
+      chores_completed: 2,
+    },
+    emerging_interests: [
+      {
+        topic: 'Orbital Mechanics',
+        summary: 'Deep dive into rocket staging and satellite orbits.',
+        confidence: 0.91,
+      },
+    ],
+    blocked_moderation_summary: {
+      total_blocked: 3,
+      by_reason: {
+        profanity: 1,
+        dangerous: 1,
+        inappropriate: 0,
+        shorts_stripped: 1,
+      },
+      sample_blocked_titles: ['Blocked clickbait stunt'],
+    },
+    ...over,
+  };
+}
+
+function validHomeworkEnvelope(childId = 'child-a', over: Partial<HomeworkSyncEnvelope> = {}): HomeworkSyncEnvelope {
+  return {
+    child_id: childId,
+    synced_at_iso: '2026-12-08T17:45:00.000Z',
+    assignments: [
+      {
+        assignment_id: 'hw-math-101',
+        source: 'schoology',
+        course_name: 'Grade 5 Math (school-a)',
+        title: 'Fractions worksheet chapter 4',
+        due_at_iso: '2026-12-09T01:00:00.000Z',
+        status: 'pending',
+        estimated_minutes: 20,
+        reward_karma_points: 15,
+        reward_bonus_watch_minutes: 10,
+        url_redacted: true,
+      },
+      {
+        assignment_id: 'hw-science-202',
+        source: 'parent',
+        course_name: 'Science Project',
+        title: 'Read two pages on planets',
+        due_at_iso: '2026-12-09T02:00:00.000Z',
+        status: 'verified_done',
+        estimated_minutes: 15,
+        reward_karma_points: 10,
+        reward_bonus_watch_minutes: 5,
+        url_redacted: true,
+      },
+    ],
+    ...over,
+  };
+}
+
+function validKarmaPayload(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    child_id: 'child-a',
+    total_karma: 240,
+    level_title: 'Helpful Citizen',
+    pillar_scores: {
+      kindness: 55,
+      responsibility: 60,
+      health: 45,
+      curiosity: 50,
+      honesty: 30,
+    },
+    bedtime_9pm_streak: 4,
+    tomorrow_bonus_watch_minutes: 15,
+    meals_completed_today: 2,
+    recent_events: [
+      {
+        event_id: 'karma-evt-01',
+        pillar: 'health',
+        title: 'Finished lunch plate cleanly',
+        points: 10,
+        occurred_at_iso: '2026-12-08T19:30:00.000Z',
+      },
+    ],
+    ...over,
+  };
+}
+
+beforeEach(() => {
+  workDir = mkdtempSync(join(tmpdir(), 'gbrain-relay-v11-'));
+  chmodSync(workDir, 0o700);
+  relayDir = join(workDir, 'relay');
+  ghomeDir = join(workDir, 'ghome');
+  mkdirSync(relayDir, { recursive: true, mode: 0o700 });
+  mkdirSync(ghomeDir, { recursive: true, mode: 0o700 });
+  store = openSqliteRelayStore(join(relayDir, 'relay.sqlite'));
+  const a = store.mintToken({ device_id: 'tablet-child-a', child_id: 'child-a', role: 'kid_agent' });
+  const b = store.mintToken({ device_id: 'tablet-child-b', child_id: 'child-b', role: 'kid_agent' });
+  childA = store.authenticateToken(a.token)!;
+  childB = store.authenticateToken(b.token)!;
+});
+
+afterEach(() => {
+  store.close();
+  rmSync(workDir, { recursive: true, force: true });
+});
+
+describe('01M99H360Z07DMNXJYP54JBZ29: expected_reconciler_generation guard on finalized_reconciler_record', () => {
+  test('IPC POST /respond, /respond-chore, and /respond-reward-redeem reject finalized_reconciler_record when expected_reconciler_generation is omitted or mismatched', async () => {
+    const ipc: UpstreamIpcServerHandle = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV });
+    const secret = readFileSync(ipc.secretPath, 'utf8').trim();
+    const rawPost = async (path: string, body: Record<string, unknown>) => {
+      const res = await fetch(`http://localhost${RELAY_UPSTREAM_PREFIX}${path}`, {
+        unix: ipc.socketPath,
+        method: 'POST',
+        headers: {
+          [RELAY_UPSTREAM_SECRET_HEADER]: secret,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+    };
+
+    try {
+      store.applyChoreStarAward({ child_id: 'child-a', op_id: '0'.repeat(32), stars_delta: 20, nowMs: BASE_NOW });
+      const chSent = okOutput(
+        await executeRelayTool(
+          'relay_send',
+          {
+            kind: 'workflow',
+            intent: 'bobochang.youtube.channel_request.v1',
+            payload: { channel_id: CHANNEL_ID, reason: 'Science videos' },
+            idempotency_key: 'idem-0001',
+          },
+          ctxFor(childA),
+        ),
+      );
+      const choreSent = okOutput(
+        await executeRelayTool(
+          'relay_send',
+          {
+            kind: 'workflow',
+            intent: 'bobochang.chore.checkin.v1',
+            payload: { rule_id: 'tidy-desk', local_date: '2026-12-08', completed_at: '2026-12-08T18:00:00.000Z' },
+            idempotency_key: 'idem-0002',
+          },
+          ctxFor(childA),
+        ),
+      );
+      const redeemSent = okOutput(
+        await executeRelayTool(
+          'relay_send',
+          {
+            kind: 'workflow',
+            intent: 'bobochang.reward.redeem.v1',
+            payload: { redemption_id: 'redeem-gen-01', reward_id: 'extra-book', cost_stars: 10 },
+            idempotency_key: 'idem-0003',
+          },
+          ctxFor(childA),
+        ),
+      );
+
+      const pulled = store.pullUpstreamWork({ endpoint_id: 'ep-guard', limit: 10, lease_ms: 60_000, nowMs: BASE_NOW });
+      const chWork = pulled.find((w) => w.message_id === chSent.message_id)!;
+      const choreWork = pulled.find((w) => w.message_id === choreSent.message_id)!;
+      const redeemWork = pulled.find((w) => w.message_id === redeemSent.message_id)!;
+
+      // Mark all three as 'undone' at generation 2 in reconciler state.
+      for (const w of [chWork, choreWork, redeemWork]) {
+        store.markUpstreamProgress({ op_id: w.op_id, lease_epoch: w.lease_epoch, status: 'awaiting_parent', nowMs: BASE_NOW });
+        store.upsertReconcilerState({
+          queue_id: w.queue_id,
+          op_id: w.op_id,
+          message_id: w.message_id,
+          child_id: w.child_id,
+          intent: w.intent!,
+          ghome_op_id: 'gh-1',
+          decision: null,
+          resolved_at: '2026-12-08T18:01:00.000Z',
+          undoable_until: null,
+          generation: 2,
+          state: 'undone',
+          delivered_at: null,
+          updated_at: '2026-12-08T18:02:00.000Z',
+        });
+      }
+
+      const makeFin = (w: typeof chWork, generation = 1): RelayReconcilerRecord => ({
+        queue_id: w.queue_id,
+        op_id: w.op_id,
+        message_id: w.message_id,
+        child_id: w.child_id,
+        intent: w.intent!,
+        ghome_op_id: 'gh-1',
+        decision: 'yes',
+        resolved_at: '2026-12-08T18:01:00.000Z',
+        undoable_until: '2026-12-08T18:11:00.000Z',
+        generation,
+        state: 'finalized',
+        delivered_at: '2026-12-08T18:12:00.000Z',
+        updated_at: '2026-12-08T18:12:00.000Z',
+      });
+
+      // 1. Omitting expected_reconciler_generation on all three IPC endpoints MUST return 400 and leave state undone!
+      const r1 = await rawPost('/respond', {
+        op_id: chWork.op_id,
+        message_id: chWork.message_id,
+        lease_epoch: chWork.lease_epoch,
+        status: 'answered',
+        response: { decision: 'approved', channel_id: CHANNEL_ID, parent_note: null },
+        finalized_reconciler_record: makeFin(chWork),
+      });
+      expect(r1.status).toBe(400);
+      expect(store.getReconcilerState(chWork.queue_id)?.state).toBe('undone');
+      expect(store.getWorkByOpId(chWork.op_id)?.status).toBe('awaiting_parent');
+
+      const r2 = await rawPost('/respond-chore', {
+        op_id: choreWork.op_id,
+        message_id: choreWork.message_id,
+        lease_epoch: choreWork.lease_epoch,
+        accepted: true,
+        stars_delta: 5,
+        finalized_reconciler_record: makeFin(choreWork),
+      });
+      expect(r2.status).toBe(400);
+      expect(store.getReconcilerState(choreWork.queue_id)?.state).toBe('undone');
+      expect(store.getStarBalance('child-a').total_stars).toBe(20);
+
+      const r3 = await rawPost('/respond-reward-redeem', {
+        op_id: redeemWork.op_id,
+        message_id: redeemWork.message_id,
+        lease_epoch: redeemWork.lease_epoch,
+        approved: true,
+        finalized_reconciler_record: makeFin(redeemWork),
+      });
+      expect(r3.status).toBe(400);
+      expect(store.getReconcilerState(redeemWork.queue_id)?.state).toBe('undone');
+      expect(store.getStarBalance('child-a').total_stars).toBe(20);
+
+      // 2. Mismatched record.generation vs expected_reconciler_generation MUST also return 400!
+      const r4 = await rawPost('/respond', {
+        op_id: chWork.op_id,
+        message_id: chWork.message_id,
+        lease_epoch: chWork.lease_epoch,
+        status: 'answered',
+        response: { decision: 'approved', channel_id: CHANNEL_ID, parent_note: null },
+        expected_reconciler_generation: 2,
+        finalized_reconciler_record: makeFin(chWork, 5),
+      });
+      expect(r4.status).toBe(400);
+
+      // 3. Direct store calls without expected_reconciler_generation ALSO fail closed!
+      expect(
+        store.respondUpstreamWork({
+          op_id: chWork.op_id,
+          message_id: chWork.message_id,
+          lease_epoch: chWork.lease_epoch,
+          status: 'answered',
+          response: { decision: 'approved', channel_id: CHANNEL_ID, parent_note: null },
+          finalized_reconciler_record: makeFin(chWork),
+        }),
+      ).toEqual({ applied: false, reason: 'stale_epoch' });
+
+      expect(
+        store.respondChoreCheckin({
+          op_id: choreWork.op_id,
+          message_id: choreWork.message_id,
+          lease_epoch: choreWork.lease_epoch,
+          accepted: true,
+          stars_delta: 5,
+          finalized_reconciler_record: makeFin(choreWork),
+        }),
+      ).toEqual({ applied: false, reason: 'stale_epoch' });
+
+      expect(
+        store.respondRewardRedeem({
+          op_id: redeemWork.op_id,
+          message_id: redeemWork.message_id,
+          lease_epoch: redeemWork.lease_epoch,
+          approved: true,
+          finalized_reconciler_record: makeFin(redeemWork),
+        }),
+      ).toEqual({ applied: false, reason: 'stale_epoch' });
+    } finally {
+      await ipc.stop();
+    }
+  });
+});
+
+describe('v1.1 additive intent schemas & capability advertising', () => {
+  test('all 4 additive intents validate strictly and reject uncontracted media/audio/photo/secret fields', () => {
+    expect(RELAY_V1_1_INTENTS).toEqual([
+      'bobochang.youtube.video_permission.v1',
+      'bobochang.activity.detailed_digest.v1',
+      'bobochang.homework.sync.v1',
+      'bobochang.karma.sync.v1',
+    ]);
+
+    expect(validateIntentPayload('bobochang.youtube.video_permission.v1', 'request', validVideoPermissionReq())).toEqual({ ok: true });
+    expect(
+      validateIntentPayload('bobochang.youtube.video_permission.v1', 'response', {
+        decision: 'approved_by_ai',
+        decided_by: 'ai_policy',
+        reply_message: 'Enjoy this space video!',
+        undoable_until: '2026-12-08T18:10:00.000Z',
+        video_id: VIDEO_ID,
+      }),
+    ).toEqual({ ok: true });
+
+    // Reject non-YouTube thumbnail, raw audio field, short explanation, and data-URI smuggling
+    expect(validateIntentPayload('bobochang.youtube.video_permission.v1', 'request', validVideoPermissionReq({ thumbnail_url: 'https://evil.example/thumb.jpg' })).ok).toBe(false);
+    expect(validateIntentPayload('bobochang.youtube.video_permission.v1', 'request', validVideoPermissionReq({ thumbnail_url: `https://i.ytimg.com/vi/${VIDEO_ID}/hqdefault.jpg?token=abc` })).ok).toBe(false);
+    expect(validateIntentPayload('bobochang.youtube.video_permission.v1', 'request', { ...validVideoPermissionReq(), audio_base64: 'UklGRg==' }).ok).toBe(false);
+    expect(validateIntentPayload('bobochang.youtube.video_permission.v1', 'request', validVideoPermissionReq({ explanation_text: 'too short' })).ok).toBe(false);
+    expect(validateIntentPayload('bobochang.youtube.video_permission.v1', 'request', validVideoPermissionReq({ explanation_text: 'Please watch data:audio/wav;base64,UklGRg==' })).ok).toBe(false);
+
+    // Detailed digest
+    expect(validateIntentPayload('bobochang.activity.detailed_digest.v1', 'request', validDetailedDigest())).toEqual({ ok: true });
+    expect(validateIntentPayload('bobochang.activity.detailed_digest.v1', 'request', validDetailedDigest({ window_start_iso: '2026-12-08T19:00:00.000Z', window_end_iso: '2026-12-08T17:00:00.000Z' })).ok).toBe(false);
+    expect(validateIntentPayload('bobochang.activity.detailed_digest.v1', 'request', { ...validDetailedDigest(), screenshot_base64: 'AAAA' }).ok).toBe(false);
+
+    // Homework sync
+    expect(validateIntentPayload('bobochang.homework.sync.v1', 'request', {})).toEqual({ ok: true });
+    expect(validateIntentPayload('bobochang.homework.sync.v1', 'response', validHomeworkEnvelope())).toEqual({ ok: true });
+    expect(
+      validateIntentPayload('bobochang.homework.sync.v1', 'response', {
+        ...validHomeworkEnvelope(),
+        assignments: [{ ...validHomeworkEnvelope().assignments[0]!, url_redacted: false }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateIntentPayload('bobochang.homework.sync.v1', 'response', {
+        ...validHomeworkEnvelope(),
+        assignments: [{ ...validHomeworkEnvelope().assignments[0]!, title: 'Open https://school-a.example/assignment/1' }],
+      }).ok,
+    ).toBe(false);
+    expect(validateIntentPayload('bobochang.homework.sync.v1', 'request', { photo_bytes: 'AAAA' }).ok).toBe(false);
+
+    // Karma sync
+    expect(validateIntentPayload('bobochang.karma.sync.v1', 'request', validKarmaPayload())).toEqual({ ok: true });
+    expect(validateIntentPayload('bobochang.karma.sync.v1', 'request', { ...validKarmaPayload(), meal_photo_base64: 'AAAA' }).ok).toBe(false);
+    expect(
+      validateIntentPayload('bobochang.karma.sync.v1', 'request', {
+        ...validKarmaPayload(),
+        recent_events: [
+          {
+            event_id: 'evt-photo',
+            pillar: 'health',
+            title: 'Meal data:image/jpeg;base64,/9j/4AAQ',
+            points: 5,
+            occurred_at_iso: '2026-12-08T19:30:00.000Z',
+          },
+        ],
+      }).ok,
+    ).toBe(false);
+
+    // Runtime tool validator accepts all 4 v1.1 intents on relay_send & relay_capabilities
+    for (const intent of RELAY_V1_1_INTENTS) {
+      expect(
+        validateRelayToolInput('relay_send', { kind: 'workflow', intent, payload: {}, idempotency_key: 'idem-0004' }),
+      ).toEqual({ ok: true });
+    }
+    expect(
+      validateRelayToolOutput('relay_capabilities', {
+        caller_id: 'rlt_1',
+        child_id: 'child-a',
+        role: 'kid_agent',
+        upstream_status: 'online',
+        last_seen_at: '2026-12-08T18:00:00.000Z',
+        supported_intents: [...RELAY_V1_1_INTENTS],
+        max_payload_bytes: 32768,
+        rate_limit: { remaining: 50, reset_at: '2026-12-08T18:01:00.000Z' },
+      }),
+    ).toEqual({ ok: true });
+  });
+
+  test('RelayListener registers and advertises all 4 v1.1 intents via relay_capabilities', async () => {
+    const adapter = new OpenClawAdapter({ ghomeDir });
+    const listener = new RelayListener({
+      transport: createStoreBackedTransport(store),
+      adapter,
+    });
+    await listener.register();
+    const caps = okOutput(await executeRelayTool('relay_capabilities', {}, ctxFor(childA)));
+    const supported = caps.supported_intents as string[];
+    for (const intent of RELAY_V1_1_INTENTS) {
+      expect(supported).toContain(intent);
+    }
+  });
+});
+
+describe('Intent 1: bobochang.youtube.video_permission.v1 — isolated AI evaluator, safety floor, undoable audit & parent reply', () => {
+  test('deterministic AI policy safety floor NEVER auto-approves high, blocked, profanity_excessive, or dangerous_activity', () => {
+    const blocked = evaluateVideoPermissionPolicy(
+      validVideoPermissionReq({
+        safety_scan: { risk_level: 'blocked', profanity_count: 0, profanity_per_minute: 0, flags: [] },
+        allow_ai_instant_decision: true,
+        intelligibility_score: 0.99,
+      }),
+      BASE_NOW,
+    );
+    expect(blocked.action).toBe('decline');
+    expect(blocked.decision).toBe('declined_by_ai');
+    expect(blocked.decided_by).toBe('ai_policy');
+    expect(blocked.requires_parent_pin).toBe(true);
+    expect(blocked.undoable_until).toBe('2026-12-08T18:10:00.000Z');
+
+    const highAuto = evaluateVideoPermissionPolicy(
+      validVideoPermissionReq({
+        safety_scan: { risk_level: 'high', profanity_count: 2, profanity_per_minute: 0.3, flags: [] },
+        allow_ai_instant_decision: true,
+      }),
+      BASE_NOW,
+    );
+    expect(highAuto.action).toBe('decline');
+    expect(highAuto.decision).toBe('declined_by_ai');
+
+    const highNoAi = evaluateVideoPermissionPolicy(
+      validVideoPermissionReq({
+        safety_scan: { risk_level: 'high', profanity_count: 2, profanity_per_minute: 0.3, flags: [] },
+        allow_ai_instant_decision: false,
+      }),
+      BASE_NOW,
+    );
+    expect(highNoAi.action).toBe('escalate');
+    expect(highNoAi.decision).toBe('awaiting_parent');
+
+    // Even if risk_level claims 'low', profanity_excessive or dangerous_activity or high numeric profanity NEVER auto-approves!
+    const profanityFlag = evaluateVideoPermissionPolicy(
+      validVideoPermissionReq({
+        safety_scan: { risk_level: 'low', profanity_count: 1, profanity_per_minute: 0.1, flags: ['profanity_excessive'] },
+        allow_ai_instant_decision: true,
+      }),
+      BASE_NOW,
+    );
+    expect(profanityFlag.decision).not.toBe('approved_by_ai');
+    expect(profanityFlag.decision).toBe('declined_by_ai');
+
+    const profanityCount = evaluateVideoPermissionPolicy(
+      validVideoPermissionReq({
+        safety_scan: { risk_level: 'low', profanity_count: 6, profanity_per_minute: 2.0, flags: [] },
+        allow_ai_instant_decision: true,
+      }),
+      BASE_NOW,
+    );
+    expect(profanityCount.decision).not.toBe('approved_by_ai');
+
+    const dangerousFlag = evaluateVideoPermissionPolicy(
+      validVideoPermissionReq({
+        safety_scan: { risk_level: 'low', profanity_count: 0, profanity_per_minute: 0, flags: ['dangerous_activity'] },
+        allow_ai_instant_decision: true,
+      }),
+      BASE_NOW,
+    );
+    expect(dangerousFlag.decision).toBe('declined_by_ai');
+    expect(dangerousFlag.requires_parent_pin).toBe(true);
+
+    // Spoofed intelligibility_score with gibberish text escalates instead of auto-approving
+    const gibberish = evaluateVideoPermissionPolicy(
+      validVideoPermissionReq({
+        explanation_text: 'asdfghjklm zxcvbnmqwr typlkjhgfd',
+        intelligibility_score: 0.99,
+      }),
+      BASE_NOW,
+    );
+    expect(gibberish.action).toBe('escalate');
+    expect(gibberish.decision).toBe('awaiting_parent');
+
+    // Medium risk or allow_ai_instant_decision=false escalates to parent
+    const medium = evaluateVideoPermissionPolicy(
+      validVideoPermissionReq({
+        safety_scan: { risk_level: 'medium', profanity_count: 0, profanity_per_minute: 0, flags: [] },
+      }),
+      BASE_NOW,
+    );
+    expect(medium.action).toBe('escalate');
+    expect(medium.decision).toBe('awaiting_parent');
+
+    // Low risk + intelligible + allow_ai_instant_decision -> instant approval + 10-min undo window
+    const approved = evaluateVideoPermissionPolicy(validVideoPermissionReq(), BASE_NOW);
+    expect(approved.action).toBe('approve');
+    expect(approved.decision).toBe('approved_by_ai');
+    expect(approved.decided_by).toBe('ai_policy');
+    expect(approved.undoable_until).toBe('2026-12-08T18:10:00.000Z');
+    expect(typeof approved.reply_message).toBe('string');
+    expect((approved.reply_message ?? '').length).toBeGreaterThan(10);
+  });
+
+  test('end-to-end low-risk instant AI approval writes 10-min undoable audit entry + GHome card and supports parent override within window', async () => {
+    const adapter = new OpenClawAdapter({ ghomeDir });
+    const listener = new RelayListener({ transport: createStoreBackedTransport(store), adapter });
+    await listener.register();
+
+    const sent = okOutput(
+      await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.youtube.video_permission.v1',
+          payload: validVideoPermissionReq(),
+          idempotency_key: 'idem-0005',
+        },
+        ctxFor(childA, BASE_NOW),
+      ),
+    );
+
+    const tick = await listener.runOnce(BASE_NOW);
+    expect(tick.answered).toBe(1);
+    expect(tick.triaged).toBe(0);
+
+    const msg = store.getMessageForChild('child-a', sent.message_id as string, BASE_NOW)!;
+    expect(msg.status).toBe('answered');
+    expect(msg.response).toMatchObject({
+      decision: 'approved_by_ai',
+      decided_by: 'ai_policy',
+      undoable_until: '2026-12-08T18:10:00.000Z',
+      video_id: VIDEO_ID,
+    });
+
+    // Audit card emitted to GHome triage-inbox as untrusted_external inert plain text
+    const triageFiles = readdirSync(join(ghomeDir, 'triage-inbox')).filter((f) => f.endsWith('.json'));
+    expect(triageFiles).toHaveLength(1);
+    const card = JSON.parse(readFileSync(join(ghomeDir, 'triage-inbox', triageFiles[0]!), 'utf8'));
+    expect(card.untrusted_external).toBe(true);
+    expect(card.inert_plain_text).toBe(true);
+    expect(card.metadata.ai_decision).toBe('approved_by_ai');
+    expect(card.metadata.undoable_until).toBe('2026-12-08T18:10:00.000Z');
+
+    // Audit row persisted in relay_video_permission_audit
+    const audit = store.getVideoPermissionAudit(msg.op_id);
+    expect(audit).not.toBeNull();
+    expect(audit!.decision).toBe('approved_by_ai');
+    expect(audit!.undoable_until).toBe('2026-12-08T18:10:00.000Z');
+
+    // Parent overrides AI approval within the 10-min window with a custom reply_message
+    const overrideAt = BASE_NOW + 3 * 60_000;
+    const overrideOutcome = await reconcileSingleSyncEntry({
+      backend: createStoreBackedTransport(store),
+      entry: {
+        queue_id: `bobochang:${msg.op_id}`,
+        op_id: 'gh-override-1',
+        action: 'pass',
+        decision: 'no',
+        bobochang_decision: 'declined_by_dad',
+        decided_by: 'parent',
+        reply_message: 'Save this rocket video for after dinner.',
+        video_id: VIDEO_ID,
+        resolved_at: new Date(overrideAt).toISOString(),
+      },
+      nowMs: overrideAt,
+    });
+    expect(overrideOutcome).toBe('finalized');
+
+    const updatedAudit = store.getVideoPermissionAudit(msg.op_id)!;
+    expect(updatedAudit.override_decision).toBe('declined_by_dad');
+    expect(updatedAudit.override_reply_message).toBe('Save this rocket video for after dinner.');
+
+    // Child's relay_poll receives the parent's override decision + custom reply_message
+    const polled = okOutput(await executeRelayTool('relay_poll', { cursor: '0' }, ctxFor(childA, overrideAt)));
+    const events = polled.events as Array<{ status: string; payload?: Record<string, unknown> }>;
+    const last = events[events.length - 1]!;
+    expect(last.status).toBe('answered');
+    expect(last.payload).toMatchObject({
+      decision: 'declined_by_dad',
+      decided_by: 'parent',
+      reply_message: 'Save this rocket video for after dinner.',
+      video_id: VIDEO_ID,
+    });
+  });
+
+  test('medium-risk request escalates to awaiting_parent, propagates Dad reply_message past 10m undo window, and enforces v1.0/v1.1 decision compatibility', async () => {
+    expect(normalizeGHomeDecision({ queue_id: 'bobochang:a', decision: 'yes', bobochang_decision: 'approved_by_dad' })).toBe('yes');
+    expect(normalizeGHomeDecision({ queue_id: 'bobochang:a', decision: 'yes', bobochang_decision: 'declined_by_dad' })).toBeNull();
+    expect(normalizeGHomeDecision({ queue_id: 'bobochang:a', bobochang_decision: 'declined_by_dad' })).toBe('no');
+    expect(() => parseStrictPushDecisionEntry({ queue_id: 'bobochang:a', bobochang_decision: 'made_up' })).toThrow();
+
+    const adapter = new OpenClawAdapter({ ghomeDir });
+    const listener = new RelayListener({ transport: createStoreBackedTransport(store), adapter });
+    await listener.register();
+
+    const sent = okOutput(
+      await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.youtube.video_permission.v1',
+          payload: validVideoPermissionReq({
+            explanation_mode: 'voice_transcript',
+            explanation_text: 'My teacher showed part of this experiment\u202E in class today.',
+            safety_scan: { risk_level: 'medium', profanity_count: 1, profanity_per_minute: 0.1, flags: ['unverified_channel'] },
+          }),
+          idempotency_key: 'idem-0006',
+        },
+        ctxFor(childA, BASE_NOW),
+      ),
+    );
+
+    const tick = await listener.runOnce(BASE_NOW);
+    expect(tick.triaged).toBe(1);
+    const msg = store.getMessageForChild('child-a', sent.message_id as string, BASE_NOW)!;
+    expect(msg.status).toBe('awaiting_parent');
+
+    // Triage card scrubbed bidi override char and marked untrusted_external
+    const cardPath = join(ghomeDir, 'triage-inbox', `${msg.op_id}.json`);
+    expect(existsSync(cardPath)).toBe(true);
+    const card = JSON.parse(readFileSync(cardPath, 'utf8'));
+    expect(card.untrusted_external).toBe(true);
+    expect(card.inert_plain_text).toBe(true);
+    expect(card.summary).not.toContain('\u202E');
+
+    // Write GHome resolved.json with Dad's approval + custom reply_message
+    const resolvedAt = '2026-12-08T18:05:00.000Z';
+    const undoUntil = '2026-12-08T18:15:00.000Z';
+    writeFileSync(
+      join(ghomeDir, 'resolved.json'),
+      JSON.stringify({
+        schema_version: 2,
+        entries: {
+          [`bobochang:${msg.op_id}`]: {
+            queue_id: `bobochang:${msg.op_id}`,
+            op_id: 'gh-parent-approve-1',
+            action: 'approve',
+            decision: 'yes',
+            bobochang_decision: 'approved_by_dad',
+            decided_by: 'parent',
+            reply_message: 'Sure, watch it after finishing your math sheet!',
+            video_id: VIDEO_ID,
+            resolved_at: resolvedAt,
+            undoable_until: undoUntil,
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    // Before undoable_until: held in awaiting_parent
+    const early = await listener.reconcileOnce(Date.parse('2026-12-08T18:10:00.000Z'));
+    expect(early.observed).toBe(1);
+    expect(early.finalized).toBe(0);
+    expect(store.getMessageForChild('child-a', sent.message_id as string)?.status).toBe('awaiting_parent');
+
+    // Past undoable_until: finalized with approved_by_dad + Dad's custom reply_message
+    const settled = await listener.reconcileOnce(Date.parse('2026-12-08T18:16:00.000Z'));
+    expect(settled.finalized).toBe(1);
+    const finalMsg = store.getMessageForChild('child-a', sent.message_id as string)!;
+    expect(finalMsg.status).toBe('answered');
+    expect(finalMsg.response).toEqual({
+      decision: 'approved_by_dad',
+      decided_by: 'parent',
+      reply_message: 'Sure, watch it after finishing your math sheet!',
+      undoable_until: undoUntil,
+      video_id: VIDEO_ID,
+    });
+  });
+
+  test('blocks secret and host-path payloads in video permission explanation_text', async () => {
+    const res1 = await executeRelayTool(
+      'relay_send',
+      {
+        kind: 'workflow',
+        intent: 'bobochang.youtube.video_permission.v1',
+        payload: validVideoPermissionReq({ explanation_text: `Watch this video key=${FAKE_SECRET}` }),
+        idempotency_key: 'idem-0007',
+      },
+      ctxFor(childA),
+    );
+    expect(res1.ok).toBe(false);
+    if (!res1.ok) expect(res1.code).toBe('secret_or_path_blocked');
+
+    const res2 = await executeRelayTool(
+      'relay_send',
+      {
+        kind: 'workflow',
+        intent: 'bobochang.youtube.video_permission.v1',
+        payload: validVideoPermissionReq({ explanation_text: `Read file at ${HOST_PATH} please` }),
+        idempotency_key: 'idem-0008',
+      },
+      ctxFor(childA),
+    );
+    expect(res2.ok).toBe(false);
+    if (!res2.ok) expect(res2.code).toBe('secret_or_path_blocked');
+  });
+});
+
+describe('Intent 2: bobochang.activity.detailed_digest.v1 — storage, window query, isolation & inert digest card', () => {
+  test('stores sanitized detailed digest in relay.sqlite, emits inert GHome card, queries by child/window, and blocks secrets', async () => {
+    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV });
+    const client = createUpstreamIpcClient({ socketPath: ipc.socketPath, secretPath: ipc.secretPath });
+    const adapter = new OpenClawAdapter({ ghomeDir });
+    const listener = new RelayListener({ transport: createIpcBackedTransport(client), adapter });
+    await listener.register();
+
+    try {
+      const sent = okOutput(
+        await executeRelayTool(
+          'relay_send',
+          {
+            kind: 'workflow',
+            intent: 'bobochang.activity.detailed_digest.v1',
+            payload: validDetailedDigest({
+              emerging_interests: [
+                { topic: 'Space\u202E', summary: 'Curious about orbital rockets and staging.', confidence: 0.9 },
+              ],
+            }),
+            idempotency_key: 'idem-0009',
+          },
+          ctxFor(childA, BASE_NOW),
+        ),
+      );
+
+      // Immediately persisted & sanitized in relay_activity_digests for child-a only
+      const storedA = store.listActivityDigests({ child_id: 'child-a' });
+      expect(storedA).toHaveLength(1);
+      expect(storedA[0]!.digest_id).toBe(DIGEST_UUID);
+      expect(storedA[0]!.payload.emerging_interests[0]!.topic).toBe('Space');
+      expect(store.listActivityDigests({ child_id: 'child-b' })).toHaveLength(0);
+
+      // Queryable over owner-only Unix IPC with time window filters
+      const ipcDigests = await client.listActivityDigests({
+        child_id: 'child-a',
+        since_iso: '2026-12-08T13:00:00.000Z',
+        until_iso: '2026-12-08T18:00:00.000Z',
+      });
+      expect(ipcDigests).toHaveLength(1);
+      expect(ipcDigests[0]!.total_watch_minutes).toBe(35);
+
+      // Out-of-window returns empty
+      expect(await client.listActivityDigests({ child_id: 'child-a', since_iso: '2026-12-09T00:00:00.000Z' })).toHaveLength(0);
+
+      // RelayListener emits inert GHome Parent Digest card & answers { recorded: true, digest_id }
+      const tick = await listener.runOnce(BASE_NOW);
+      expect(tick.answered).toBe(1);
+      const msg = store.getMessageForChild('child-a', sent.message_id as string, BASE_NOW)!;
+      expect(msg.status).toBe('answered');
+      expect(msg.response).toEqual({ recorded: true, digest_id: DIGEST_UUID });
+
+      const cardPath = join(ghomeDir, 'triage-inbox', `${msg.op_id}.json`);
+      expect(existsSync(cardPath)).toBe(true);
+      const card = JSON.parse(readFileSync(cardPath, 'utf8'));
+      expect(card.untrusted_external).toBe(true);
+      expect(card.inert_plain_text).toBe(true);
+
+      // Secret-bearing digest title is rejected fail-closed and never stored
+      const blocked = await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.activity.detailed_digest.v1',
+          payload: validDetailedDigest({
+            digest_id: '01940000-0000-7000-8000-000000000099',
+            emerging_interests: [{ topic: 'Oops', summary: `Leak ${ENV_NEEDLE}`, confidence: 0.5 }],
+          }),
+          idempotency_key: 'idem-0010',
+        },
+        ctxFor(childA, BASE_NOW),
+      );
+      expect(blocked.ok).toBe(false);
+      if (!blocked.ok) expect(blocked.code).toBe('secret_or_path_blocked');
+      expect(store.listActivityDigests({ child_id: 'child-a' })).toHaveLength(1);
+    } finally {
+      await ipc.stop();
+    }
+  });
+});
+
+describe('Intent 3: bobochang.homework.sync.v1 — Schoology snapshot push, per-child isolation & kid check-ins', () => {
+  test('pushes sanitized per-child homework via IPC, answers kid sync with check-in merging, preserves verified_done, and blocks secrets/URLs', async () => {
+    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV });
+    const client = createUpstreamIpcClient({ socketPath: ipc.socketPath, secretPath: ipc.secretPath });
+
+    try {
+      await client.putHomeworkSnapshot(validHomeworkEnvelope('child-a'));
+
+      // child-b gets empty assignments (strict per-child isolation)
+      const pullB = okOutput(
+        await executeRelayTool(
+          'relay_send',
+          { kind: 'workflow', intent: 'bobochang.homework.sync.v1', payload: {}, idempotency_key: 'idem-0011' },
+          ctxFor(childB, BASE_NOW),
+        ),
+      );
+      expect(pullB.status).toBe('answered');
+      expect((pullB.response as HomeworkSyncEnvelope).child_id).toBe('child-b');
+      expect((pullB.response as HomeworkSyncEnvelope).assignments).toEqual([]);
+
+      // child-a pulls assignments and posts a completion check-in (plus attempt to downgrade verified_done)
+      const pullA = okOutput(
+        await executeRelayTool(
+          'relay_send',
+          {
+            kind: 'workflow',
+            intent: 'bobochang.homework.sync.v1',
+            payload: {
+              checkins: [
+                {
+                  assignment_id: 'hw-math-101',
+                  completed_at: '2026-12-08T18:05:00.000Z',
+                  self_checked: true,
+                  needs_parent_review: true,
+                },
+                {
+                  assignment_id: 'hw-science-202',
+                  completed_at: '2026-12-08T18:05:00.000Z',
+                  self_checked: true,
+                },
+              ],
+            },
+            idempotency_key: 'idem-0012',
+          },
+          ctxFor(childA, BASE_NOW),
+        ),
+      );
+      expect(pullA.status).toBe('answered');
+      const envA = pullA.response as HomeworkSyncEnvelope;
+      expect(envA.child_id).toBe('child-a');
+      expect(envA.synced_at_iso).toBe('2026-12-08T17:45:00.000Z');
+      expect(envA.assignments.find((a) => a.assignment_id === 'hw-math-101')?.status).toBe('submitted_by_kid');
+      expect(envA.assignments.find((a) => a.assignment_id === 'hw-science-202')?.status).toBe('verified_done');
+
+      // Re-pushing a fresh Schoology snapshot preserves submitted_by_kid while assignment is still pending
+      await client.putHomeworkSnapshot(validHomeworkEnvelope('child-a', { synced_at_iso: '2026-12-08T18:30:00.000Z' }));
+      const pullA2 = okOutput(
+        await executeRelayTool(
+          'relay_send',
+          { kind: 'workflow', intent: 'bobochang.homework.sync.v1', payload: {}, idempotency_key: 'idem-0013' },
+          ctxFor(childA, BASE_NOW + 30 * 60_000),
+        ),
+      );
+      const envA2 = pullA2.response as HomeworkSyncEnvelope;
+      expect(envA2.synced_at_iso).toBe('2026-12-08T18:30:00.000Z');
+      expect(envA2.assignments.find((a) => a.assignment_id === 'hw-math-101')?.status).toBe('submitted_by_kid');
+
+      // Secret-bearing or unredacted homework snapshot is rejected fail-closed over IPC
+      await expect(
+        client.putHomeworkSnapshot({
+          ...validHomeworkEnvelope('child-a'),
+          assignments: [{ ...validHomeworkEnvelope('child-a').assignments[0]!, title: `Secret ${ENV_NEEDLE}` }],
+        }),
+      ).rejects.toThrow();
+
+      await expect(
+        client.putHomeworkSnapshot({
+          ...validHomeworkEnvelope('child-a'),
+          assignments: [{ ...validHomeworkEnvelope('child-a').assignments[0]!, url_redacted: false as unknown as true }],
+        }),
+      ).rejects.toThrow();
+    } finally {
+      await ipc.stop();
+    }
+  });
+});
+
+describe('Intent 4: bobochang.karma.sync.v1 — conscientious citizen karma, bedtime bonus & zero meal photos', () => {
+  test('syncs karma state atomically, blocks cross-child spoofing, rejects photos/secrets, and exposes read over Unix IPC', async () => {
+    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV });
+    const client = createUpstreamIpcClient({ socketPath: ipc.socketPath, secretPath: ipc.secretPath });
+
+    try {
+      const res = okOutput(
+        await executeRelayTool(
+          'relay_send',
+          {
+            kind: 'workflow',
+            intent: 'bobochang.karma.sync.v1',
+            payload: validKarmaPayload(),
+            idempotency_key: 'idem-0014',
+          },
+          ctxFor(childA, BASE_NOW),
+        ),
+      );
+      expect(res.status).toBe('answered');
+      expect(res.response).toMatchObject({
+        recorded: true,
+        child_id: 'child-a',
+        total_karma: 240,
+        level_title: 'Helpful Citizen',
+        bedtime_9pm_streak: 4,
+        tomorrow_bonus_watch_minutes: 15,
+        meals_completed_today: 2,
+      });
+
+      const fetched = await client.getKarmaState('child-a');
+      expect(fetched).not.toBeNull();
+      expect(fetched!.total_karma).toBe(240);
+      expect(fetched!.bedtime_9pm_streak).toBe(4);
+      expect(await client.getKarmaState('child-b')).toBeNull();
+
+      // Cross-child child_id spoofing MUST be rejected with relay_forbidden
+      const spoof = await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.karma.sync.v1',
+          payload: validKarmaPayload({ child_id: 'child-b' }),
+          idempotency_key: 'idem-0015',
+        },
+        ctxFor(childA, BASE_NOW),
+      );
+      expect(spoof.ok).toBe(false);
+      if (!spoof.ok) expect(spoof.code).toBe('relay_forbidden');
+
+      // Photo attachment payload rejected at schema gate
+      const withPhoto = await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.karma.sync.v1',
+          payload: { ...validKarmaPayload(), plate_photo_base64: 'iVBORw0KGgo=' },
+          idempotency_key: 'idem-0016',
+        },
+        ctxFor(childA, BASE_NOW),
+      );
+      expect(withPhoto.ok).toBe(false);
+      if (!withPhoto.ok) expect(withPhoto.code).toBe('invalid_params');
+
+      // Secret-bearing karma event title blocked fail-closed
+      const withSecret = await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.karma.sync.v1',
+          payload: validKarmaPayload({
+            recent_events: [
+              {
+                event_id: 'karma-evt-secret',
+                pillar: 'honesty',
+                title: `Found secret ${ENV_NEEDLE} in notebook`,
+                points: 5,
+                occurred_at_iso: '2026-12-08T19:30:00.000Z',
+              },
+            ],
+          }),
+          idempotency_key: 'idem-0017',
+        },
+        ctxFor(childA, BASE_NOW),
+      );
+      expect(withSecret.ok).toBe(false);
+      if (!withSecret.ok) expect(withSecret.code).toBe('secret_or_path_blocked');
+    } finally {
+      await ipc.stop();
+    }
+  });
+});
+
+describe('CLI v1.1 subcommands & release-SHA isolation canary', () => {
+  test('gbrain relay homework-push and digest-list work engine-free in JSON mode', async () => {
+    const dbPath = join(relayDir, 'cli-v11.sqlite');
+    const hwFile = join(workDir, 'homework.json');
+    writeFileSync(hwFile, JSON.stringify(validHomeworkEnvelope('child-a')), { mode: 0o600 });
+
+    const runCli = (args: string[]) =>
+      spawnSync(process.execPath, ['--no-env-file', 'src/cli.ts', ...args], {
+        cwd: REPO,
+        env: { ...process.env, GBRAIN_HOME: workDir, GBRAIN_SKIP_STARTUP_HOOKS: '1' },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+
+    const pushRes = runCli(['relay', 'homework-push', '--file', hwFile, '--direct', '--db-path', dbPath, '--json']);
+    expect(pushRes.status, pushRes.stderr).toBe(0);
+    const pushed = JSON.parse(pushRes.stdout.trim());
+    expect(pushed).toMatchObject({ ok: true, child_id: 'child-a', assignment_count: 2 });
+
+    // Seed a digest and query via CLI digest-list
+    const cliStore = openSqliteRelayStore(dbPath);
+    try {
+      cliStore.putActivityDigest('child-a', validDetailedDigest() as never, BASE_NOW);
+    } finally {
+      cliStore.close();
+    }
+
+    const listRes = runCli(['relay', 'digest-list', '--child', 'child-a', '--db-path', dbPath, '--json']);
+    expect(listRes.status, listRes.stderr).toBe(0);
+    const listed = JSON.parse(listRes.stdout.trim());
+    expect(listed.child_id).toBe('child-a');
+    expect(listed.digests).toHaveLength(1);
+    expect(listed.digests[0].digest_id).toBe(DIGEST_UUID);
+  });
+
+  test('parent override fails cleanly past 10-min undo window, ignores echoed AI entries, and instant AI approval fails closed if audit card is rejected', async () => {
+    // 1. Fail-closed when GHome triage adapter rejects the audit card for an AI instant approval
+    const rejectingAdapter = new OpenClawAdapter({ ghomeDir });
+    rejectingAdapter.submitTriageCard = async () => ({ accepted: false, detail: 'disk_full' });
+    const listenerReject = new RelayListener({ transport: createStoreBackedTransport(store), adapter: rejectingAdapter });
+    await listenerReject.register();
+
+    const s1 = okOutput(
+      await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.youtube.video_permission.v1',
+          payload: validVideoPermissionReq({ request_id: '01940000-0000-7000-8000-000000000011' }),
+          idempotency_key: 'idem-0018',
+        },
+        ctxFor(childA, BASE_NOW),
+      ),
+    );
+    const tickFail = await listenerReject.runOnce(BASE_NOW);
+    expect(tickFail.failed).toBe(1);
+    expect(store.getMessageForChild('child-a', s1.message_id as string, BASE_NOW)?.status).toBe('failed');
+
+    // 2. Normal AI approval -> echoed AI decision in resolved.json does NOT self-override, and expired override is refused
+    const okAdapter = new OpenClawAdapter({ ghomeDir });
+    const listenerOk = new RelayListener({ transport: createStoreBackedTransport(store), adapter: okAdapter });
+    await listenerOk.register();
+    const s2 = okOutput(
+      await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.youtube.video_permission.v1',
+          payload: validVideoPermissionReq({ request_id: '01940000-0000-7000-8000-000000000012' }),
+          idempotency_key: 'idem-0019',
+        },
+        ctxFor(childA, BASE_NOW),
+      ),
+    );
+    await listenerOk.runOnce(BASE_NOW);
+    const m2 = store.getMessageForChild('child-a', s2.message_id as string, BASE_NOW)!;
+
+    // Echoed AI decision (without decided_by) must NOT self-override as parent
+    const echoed = await reconcileSingleSyncEntry({
+      backend: createStoreBackedTransport(store),
+      entry: {
+        queue_id: `bobochang:${m2.op_id}`,
+        bobochang_decision: 'approved_by_ai',
+        decision: 'yes',
+        resolved_at: new Date(BASE_NOW + 1000).toISOString(),
+      },
+      nowMs: BASE_NOW + 60_000,
+    });
+    expect(echoed).toBe('ignored');
+    expect(store.getVideoPermissionAudit(m2.op_id)?.override_decision).toBeNull();
+
+    // Past the 10-minute undoable_until deadline, override returns window_expired
+    const expiredOverride = store.overrideVideoPermissionAudit({
+      op_id: m2.op_id,
+      decision: 'declined_by_dad',
+      reply_message: 'Too late',
+      nowMs: BASE_NOW + 11 * 60_000,
+    });
+    expect(expiredOverride).toEqual({ applied: false, reason: 'window_expired' });
+  });
+
+  test('live POST /relay/mcp HTTP server serves all 4 additive v1.1 intents end-to-end', async () => {
+    const minted = store.mintToken({ device_id: 'tablet-http-a', child_id: 'child-a', role: 'kid_agent' });
+    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV });
+    const client = createUpstreamIpcClient({ socketPath: ipc.socketPath, secretPath: ipc.secretPath });
+    const adapter = new OpenClawAdapter({ ghomeDir });
+    const listener = new RelayListener({ transport: createIpcBackedTransport(client), adapter });
+    const mcp = startRelayMcpServer({ store, hostname: '127.0.0.1', port: 0, canary: CANARY, env: ENV });
+
+    const callTool = async (id: number, name: string, args: Record<string, unknown>) => {
+      const raw = JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+      const res = await fetch(mcp.url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: RELAY_ACCEPT_HEADER,
+          authorization: `Bearer ${minted.token}`,
+          'content-length': String(Buffer.byteLength(raw, 'utf8')),
+        },
+        body: raw,
+      });
+      const json = (await res.json()) as { result?: { isError?: boolean; content?: Array<{ text: string }> } };
+      return { status: res.status, isError: json.result?.isError === true, payload: JSON.parse(json.result!.content![0]!.text) };
+    };
+
+    try {
+      await listener.register();
+      await client.putHomeworkSnapshot(validHomeworkEnvelope('child-a'));
+
+      const caps = await callTool(1, 'relay_capabilities', {});
+      expect(caps.status).toBe(200);
+      expect(caps.isError).toBe(false);
+      for (const intent of RELAY_V1_1_INTENTS) {
+        expect(caps.payload.supported_intents).toContain(intent);
+      }
+
+      const hw = await callTool(2, 'relay_send', {
+        kind: 'workflow',
+        intent: 'bobochang.homework.sync.v1',
+        payload: {},
+        idempotency_key: 'idem-0020',
+      });
+      expect(hw.isError).toBe(false);
+      expect(hw.payload.status).toBe('answered');
+      expect(hw.payload.response.assignments).toHaveLength(2);
+
+      const karma = await callTool(3, 'relay_send', {
+        kind: 'workflow',
+        intent: 'bobochang.karma.sync.v1',
+        payload: validKarmaPayload(),
+        idempotency_key: 'idem-0021',
+      });
+      expect(karma.isError).toBe(false);
+      expect(karma.payload.status).toBe('answered');
+      expect(karma.payload.response.recorded).toBe(true);
+
+      const digest = await callTool(4, 'relay_send', {
+        kind: 'workflow',
+        intent: 'bobochang.activity.detailed_digest.v1',
+        payload: validDetailedDigest(),
+        idempotency_key: 'idem-0022',
+      });
+      expect(digest.isError).toBe(false);
+
+      const vp = await callTool(5, 'relay_send', {
+        kind: 'workflow',
+        intent: 'bobochang.youtube.video_permission.v1',
+        payload: validVideoPermissionReq(),
+        idempotency_key: 'idem-0023',
+      });
+      expect(vp.isError).toBe(false);
+
+      const tick = await listener.runOnce();
+      expect(tick.answered).toBe(2);
+    } finally {
+      await mcp.stop();
+      await ipc.stop();
+    }
+  });
+
+  test('release-SHA isolation canary passes with owner_brain_reads=0 and sentinel_bytes_leaked=0', async () => {
+    const receipt = await runRelayIsolationCanary({ host: '127.0.0.1', port: 0 });
+    expect(receipt.passed).toBe(true);
+    expect(receipt.owner_brain_reads).toBe(0);
+    expect(receipt.sentinel_bytes_leaked).toBe(0);
+  });
+});

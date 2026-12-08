@@ -13,20 +13,30 @@ import { readFileSync } from 'node:fs';
 import { relaySanitize } from './sanitize.ts';
 import { validateIntentPayload } from './schema.ts';
 import { assertPrivateFile } from './store-sqlite-open.ts';
-import type {
-  ChoreListPayload,
-  GamesAllowlistPayload,
-  RelayAwaitingParentCursor,
-  RelayIntentName,
-  RelayReconcilerRecord,
-  RelayStarBalance,
-  RelayStore,
-  RelayUpstreamRespondInput,
-  RelayUpstreamStatus,
-  RelayUpstreamWorkItem,
-  RewardsBalanceResponse,
-  ScheduleSyncResponse,
+import {
+  RELAY_V1_1_INTENTS,
+  type ActivityDetailedDigestRequest,
+  type ChoreListPayload,
+  type GamesAllowlistPayload,
+  type HomeworkCheckinInput,
+  type HomeworkSyncEnvelope,
+  type KarmaSyncRequest,
+  type RelayAnyIntentName,
+  type RelayAwaitingParentCursor,
+  type RelayIntentName,
+  type RelayReconcilerRecord,
+  type RelayStarBalance,
+  type RelayStore,
+  type RelayStoredActivityDigest,
+  type RelayStoredKarmaState,
+  type RelayUpstreamRespondInput,
+  type RelayUpstreamStatus,
+  type RelayUpstreamWorkItem,
+  type RewardsBalanceResponse,
+  type ScheduleSyncResponse,
+  type VideoPermissionRequest,
 } from './types.ts';
+import { evaluateVideoPermissionPolicy } from './video-permission-policy.ts';
 import { validateUpstreamResponse, type UpstreamIpcClient } from './upstream-ipc.ts';
 import {
   reconcileResolvedEntries,
@@ -76,6 +86,9 @@ export interface RelayUpstreamTransport extends ReconcilerBackend {
     nowMs?: number;
   }): Promise<boolean> | boolean;
   getStarBalance?(child_id: string): Promise<RelayStarBalance> | RelayStarBalance;
+  putActivityDigest?(child_id: string, digest: ActivityDetailedDigestRequest, nowMs?: number): Promise<RelayStoredActivityDigest> | RelayStoredActivityDigest;
+  syncHomeworkForChild?(child_id: string, checkins: HomeworkCheckinInput[], nowMs?: number): Promise<HomeworkSyncEnvelope> | HomeworkSyncEnvelope;
+  upsertKarmaState?(child_id: string, payload: KarmaSyncRequest, nowMs?: number): Promise<RelayStoredKarmaState> | RelayStoredKarmaState;
 }
 
 export function createStoreBackedTransport(store: RelayStore): RelayUpstreamTransport {
@@ -120,6 +133,12 @@ export function createStoreBackedTransport(store: RelayStore): RelayUpstreamTran
     upsertReconcilerState: (record: RelayReconcilerRecord) => store.upsertReconcilerState(record),
     listPendingReconcilerStates: () => store.listPendingReconcilerStates(),
     applyChoreStarAward: (opts) => store.applyChoreStarAward(opts),
+    recordVideoPermissionAudit: (record, nowMs) => store.recordVideoPermissionAudit(record, nowMs),
+    getVideoPermissionAudit: (op_id) => store.getVideoPermissionAudit(op_id),
+    overrideVideoPermissionAudit: (input) => store.overrideVideoPermissionAudit(input),
+    putActivityDigest: (child_id, digest, nowMs) => store.putActivityDigest(child_id, digest, nowMs),
+    syncHomeworkForChild: (child_id, checkins, nowMs) => store.syncHomeworkForChild(child_id, checkins, nowMs),
+    upsertKarmaState: (child_id, payload, nowMs) => store.upsertKarmaState(child_id, payload, nowMs),
   };
 }
 
@@ -148,6 +167,14 @@ export function createIpcBackedTransport(client: UpstreamIpcClient): RelayUpstre
         op_id: opts.op_id,
         stars_delta: opts.stars_delta,
         local_date: opts.local_date,
+      }),
+    recordVideoPermissionAudit: (record) => client.recordVideoPermissionAudit(record),
+    getVideoPermissionAudit: (op_id) => client.getVideoPermissionAudit(op_id),
+    overrideVideoPermissionAudit: (input) =>
+      client.overrideVideoPermissionAudit({
+        op_id: input.op_id,
+        decision: input.decision,
+        reply_message: input.reply_message,
       }),
   };
 }
@@ -312,11 +339,12 @@ export class RelayListener {
     this.onLog = opts.onLog;
   }
 
-  supportedIntents(): RelayIntentName[] {
-    const intents: RelayIntentName[] = [
+  supportedIntents(): RelayAnyIntentName[] {
+    const intents: RelayAnyIntentName[] = [
       'bobochang.watch_seed.fetch.v1',
       'bobochang.device_check.report.v1',
       ...PARENT_TRIAGED_INTENTS,
+      ...RELAY_V1_1_INTENTS,
     ];
     if (this.policyProvider?.getScheduleSync) intents.push('bobochang.schedule.sync.v1');
     if (this.policyProvider?.getChoreList) intents.push('bobochang.chore.list.v1');
@@ -423,7 +451,62 @@ export class RelayListener {
       return 'answered';
     }
 
-    if (PARENT_TRIAGED_INTENTS.has(work.intent)) {
+    if (work.intent === 'bobochang.youtube.video_permission.v1') {
+      return this.handleVideoPermissionWorkItem(work, nowMs);
+    }
+
+    if (work.intent === 'bobochang.activity.detailed_digest.v1') {
+      return this.handleDetailedDigestWorkItem(work, nowMs);
+    }
+
+    if (work.intent === 'bobochang.homework.sync.v1' && this.transport.syncHomeworkForChild) {
+      const checkins = Array.isArray(work.payload?.checkins)
+        ? (work.payload.checkins as HomeworkCheckinInput[])
+        : [];
+      const env = await this.transport.syncHomeworkForChild(work.child_id, checkins, nowMs);
+      await this.transport.respond(
+        {
+          op_id: work.op_id,
+          message_id: work.message_id,
+          lease_epoch: work.lease_epoch,
+          status: 'answered',
+          response: env as unknown as Record<string, unknown>,
+        },
+        nowMs,
+      );
+      return 'answered';
+    }
+
+    if (work.intent === 'bobochang.karma.sync.v1' && work.payload && this.transport.upsertKarmaState) {
+      const stored = await this.transport.upsertKarmaState(
+        work.child_id,
+        work.payload as unknown as KarmaSyncRequest,
+        nowMs,
+      );
+      await this.transport.respond(
+        {
+          op_id: work.op_id,
+          message_id: work.message_id,
+          lease_epoch: work.lease_epoch,
+          status: 'answered',
+          response: {
+            recorded: true,
+            child_id: stored.child_id,
+            total_karma: stored.total_karma,
+            level_title: stored.level_title,
+            pillar_scores: stored.pillar_scores,
+            bedtime_9pm_streak: stored.bedtime_9pm_streak,
+            tomorrow_bonus_watch_minutes: stored.tomorrow_bonus_watch_minutes,
+            meals_completed_today: stored.meals_completed_today,
+            synced_at_iso: stored.synced_at_iso,
+          },
+        },
+        nowMs,
+      );
+      return 'answered';
+    }
+
+    if (PARENT_TRIAGED_INTENTS.has(work.intent as RelayIntentName)) {
       const card = buildTriageCardFromWork(work);
       let submitRes: { accepted: boolean; detail?: string };
       try {
@@ -506,6 +589,187 @@ export class RelayListener {
       nowMs,
     );
     return 'failed';
+  }
+
+  private async handleVideoPermissionWorkItem(
+    work: RelayUpstreamWorkItem,
+    nowMs: number,
+  ): Promise<'triaged' | 'answered' | 'failed'> {
+    if (!work.payload || !validateIntentPayload('bobochang.youtube.video_permission.v1', 'request', work.payload).ok) {
+      await this.transport.respond(
+        {
+          op_id: work.op_id,
+          message_id: work.message_id,
+          lease_epoch: work.lease_epoch,
+          status: 'failed',
+          response: null,
+          error_code: 'invalid_video_permission_payload',
+        },
+        nowMs,
+      );
+      return 'failed';
+    }
+
+    const req = work.payload as unknown as VideoPermissionRequest;
+    const verdict = evaluateVideoPermissionPolicy(req, nowMs, this.defaultUndoWindowMs);
+
+    if (verdict.action === 'approve' || verdict.action === 'decline') {
+      const auditCard = buildTriageCardFromWork(work, verdict);
+      let auditSubmitted = false;
+      try {
+        auditSubmitted = (await this.adapter.submitTriageCard(auditCard)).accepted;
+      } catch (err) {
+        this.onLog?.(`[relay-listen] video_permission audit card threw for ${work.op_id}: ${err instanceof Error ? err.message : String(err)}`);
+        auditSubmitted = false;
+      }
+      // Fail-closed for instant AI approval: never silently auto-approve without emitting a parent audit card.
+      if (verdict.action === 'approve' && !auditSubmitted) {
+        await this.transport.respond(
+          {
+            op_id: work.op_id,
+            message_id: work.message_id,
+            lease_epoch: work.lease_epoch,
+            status: 'failed',
+            response: null,
+            error_code: 'audit_card_submit_rejected',
+          },
+          nowMs,
+        );
+        return 'failed';
+      }
+
+      if (this.transport.recordVideoPermissionAudit) {
+        await this.transport.recordVideoPermissionAudit(
+          {
+            op_id: work.op_id,
+            queue_id: work.queue_id,
+            request_id: req.request_id,
+            child_id: work.child_id,
+            video_id: req.video_id,
+            decision: verdict.decision,
+            decided_by: verdict.decided_by,
+            reply_message: verdict.reply_message,
+            risk_level: req.safety_scan.risk_level,
+            intelligibility_score: verdict.effective_intelligibility_score,
+            undoable_until: verdict.undoable_until,
+          },
+          nowMs,
+        );
+      }
+
+      await this.transport.respond(
+        {
+          op_id: work.op_id,
+          message_id: work.message_id,
+          lease_epoch: work.lease_epoch,
+          status: 'answered',
+          response: {
+            decision: verdict.decision,
+            decided_by: verdict.decided_by,
+            reply_message: verdict.reply_message,
+            undoable_until: verdict.undoable_until,
+            video_id: req.video_id,
+          },
+        },
+        nowMs,
+      );
+      return 'answered';
+    }
+
+    // Escalate to parent triage card (awaiting_parent)
+    const card = buildTriageCardFromWork(work, verdict);
+    let submitRes: { accepted: boolean; detail?: string };
+    try {
+      submitRes = await this.adapter.submitTriageCard(card);
+    } catch (err) {
+      this.onLog?.(`[relay-listen] video_permission triage submit threw for ${work.op_id}: ${err instanceof Error ? err.message : String(err)}`);
+      submitRes = { accepted: false, detail: 'triage_submit_error' };
+    }
+    if (!submitRes.accepted) {
+      await this.transport.respond(
+        {
+          op_id: work.op_id,
+          message_id: work.message_id,
+          lease_epoch: work.lease_epoch,
+          status: 'failed',
+          response: null,
+          error_code: 'triage_submit_rejected',
+        },
+        nowMs,
+      );
+      return 'failed';
+    }
+    const progressed = await this.transport.progress({
+      op_id: work.op_id,
+      lease_epoch: work.lease_epoch,
+      status: 'awaiting_parent',
+      nowMs,
+    });
+    if (!progressed) {
+      this.onLog?.(`[relay-listen] stale lease or cancelled video_permission for ${work.op_id}`);
+      return 'failed';
+    }
+    await this.transport.upsertReconcilerState({
+      queue_id: work.queue_id,
+      op_id: work.op_id,
+      message_id: work.message_id,
+      child_id: work.child_id,
+      intent: work.intent!,
+      ghome_op_id: null,
+      decision: null,
+      resolved_at: null,
+      undoable_until: null,
+      generation: 0,
+      state: 'awaiting_parent',
+      delivered_at: null,
+      updated_at: new Date(nowMs).toISOString(),
+      bobochang_decision: 'awaiting_parent',
+      decided_by: 'parent',
+      reply_message: null,
+      video_id: req.video_id,
+    });
+    return 'triaged';
+  }
+
+  private async handleDetailedDigestWorkItem(
+    work: RelayUpstreamWorkItem,
+    nowMs: number,
+  ): Promise<'answered' | 'failed'> {
+    if (!work.payload || !validateIntentPayload('bobochang.activity.detailed_digest.v1', 'request', work.payload).ok) {
+      await this.transport.respond(
+        {
+          op_id: work.op_id,
+          message_id: work.message_id,
+          lease_epoch: work.lease_epoch,
+          status: 'failed',
+          response: null,
+          error_code: 'invalid_digest_payload',
+        },
+        nowMs,
+      );
+      return 'failed';
+    }
+    const digest = work.payload as unknown as ActivityDetailedDigestRequest;
+    if (this.transport.putActivityDigest) {
+      await this.transport.putActivityDigest(work.child_id, digest, nowMs);
+    }
+    const card = buildTriageCardFromWork(work);
+    try {
+      await this.adapter.submitTriageCard(card);
+    } catch (err) {
+      this.onLog?.(`[relay-listen] digest card submit threw for ${work.op_id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    await this.transport.respond(
+      {
+        op_id: work.op_id,
+        message_id: work.message_id,
+        lease_epoch: work.lease_epoch,
+        status: 'answered',
+        response: { recorded: true, digest_id: digest.digest_id },
+      },
+      nowMs,
+    );
+    return 'answered';
   }
 
   private async resolvePolicyIntent(

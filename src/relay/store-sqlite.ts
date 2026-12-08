@@ -8,16 +8,25 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { safeHexEqual } from '../core/timing-safe.ts';
-import { relaySanitize } from './sanitize.ts';
+import { relaySanitize, sanitizePlainText } from './sanitize.ts';
+import { validateIntentPayload } from './schema.ts';
 import { SqliteRelayMessages, isoAt } from './store-sqlite-messages.ts';
 import { RelayStoreSecurityError, assertPrivateSidecars, openHardenedRelayDb } from './store-sqlite-open.ts';
 import {
-  RELAY_INTENTS,
+  RELAY_ALL_INTENTS,
+  type ActivityDetailedDigestRequest,
   type ChoreCheckinResponse,
+  type CreateRelayMessageInput,
+  type HomeworkAssignment,
+  type HomeworkCheckinInput,
+  type HomeworkSyncEnvelope,
+  type KarmaSyncRequest,
+  type KarmaSyncResponse,
+  type RelayAnyIntentName,
   type RelayAuditEntry,
   type RelayCanaryReceipt,
   type RelayEndpointRecord,
-  type RelayIntentName,
+  type RelayMessageStatus,
   type RelayMintedToken,
   type RelayReconcilerRecord,
   type RelayRespondChoreCheckinInput,
@@ -25,10 +34,16 @@ import {
   type RelayRole,
   type RelayStarBalance,
   type RelayStore,
+  type RelayStoredActivityDigest,
   type RelayStoredCatalog,
+  type RelayStoredKarmaState,
   type RelayTokenPrincipal,
   type RelayTokenRecord,
   type RelayUpstreamStatus,
+  type RelayVideoPermissionAuditRecord,
+  type VideoPermissionDecidedBy,
+  type VideoPermissionDecision,
+  type VideoPermissionRiskLevel,
 } from './types.ts';
 
 export const RELAY_TOKEN_PREFIX = 'gbrain_rl_';
@@ -194,7 +209,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
    * endpoint's capabilities instead of failing open to all intents. Returns
    * null only when no endpoint has ever declared supported_intents.
    */
-  getAdvertisedIntents(nowMs: number = Date.now()): RelayIntentName[] | null {
+  getAdvertisedIntents(nowMs: number = Date.now()): RelayAnyIntentName[] | null {
     const rows = this.stmt(
       'SELECT status, last_seen_at, capabilities_json FROM relay_endpoints ORDER BY last_seen_at DESC',
     ).all() as Array<{
@@ -202,10 +217,10 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
       last_seen_at: string;
       capabilities_json: string;
     }>;
-    const allowed = new Set<string>(RELAY_INTENTS);
-    const liveDeclared = new Set<RelayIntentName>();
+    const allowed = new Set<string>(RELAY_ALL_INTENTS);
+    const liveDeclared = new Set<RelayAnyIntentName>();
     let hasLiveDeclaration = false;
-    let latestFallback: RelayIntentName[] | null = null;
+    let latestFallback: RelayAnyIntentName[] | null = null;
     for (const row of rows) {
       let caps: Record<string, unknown> | null = null;
       try {
@@ -215,15 +230,15 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
       }
       if (!caps || !Array.isArray(caps.supported_intents)) continue;
       const intents = caps.supported_intents.filter(
-        (item): item is RelayIntentName => typeof item === 'string' && allowed.has(item),
+        (item): item is RelayAnyIntentName => typeof item === 'string' && allowed.has(item),
       );
-      if (latestFallback === null) latestFallback = RELAY_INTENTS.filter((i) => intents.includes(i));
+      if (latestFallback === null) latestFallback = RELAY_ALL_INTENTS.filter((i) => intents.includes(i));
       const age = nowMs - Date.parse(row.last_seen_at);
       if (age > RELAY_UPSTREAM_ASLEEP_MS || row.status === 'offline') continue;
       hasLiveDeclaration = true;
       for (const intent of intents) liveDeclared.add(intent);
     }
-    if (hasLiveDeclaration) return RELAY_INTENTS.filter((intent) => liveDeclared.has(intent));
+    if (hasLiveDeclaration) return RELAY_ALL_INTENTS.filter((intent) => liveDeclared.has(intent));
     return latestFallback;
   }
 
@@ -444,7 +459,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
     response?: ChoreCheckinResponse;
   } {
     return this.tx(() => {
-      if (!this.assertReconcilerGeneration(input.op_id, input.expected_reconciler_generation)) {
+      if (!this.assertReconcilerGeneration(input.op_id, input.expected_reconciler_generation, input.finalized_reconciler_record)) {
         return { applied: false, reason: 'stale_epoch' as const };
       }
       const row = this.leasedRow(input.op_id, input.lease_epoch, nowMs);
@@ -489,6 +504,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
           status: 'answered',
           response: { ...response },
           error_code: null,
+          expected_reconciler_generation: input.expected_reconciler_generation,
           finalized_reconciler_record: input.finalized_reconciler_record,
         },
         nowMs,
@@ -516,7 +532,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
     balance?: RelayStarBalance;
   } {
     return this.tx(() => {
-      if (!this.assertReconcilerGeneration(input.op_id, input.expected_reconciler_generation)) {
+      if (!this.assertReconcilerGeneration(input.op_id, input.expected_reconciler_generation, input.finalized_reconciler_record)) {
         return { applied: false, reason: 'stale_epoch' as const };
       }
       const row = this.leasedRow(input.op_id, input.lease_epoch, nowMs);
@@ -537,6 +553,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
             status: 'failed',
             response: null,
             error_code: 'parent_declined',
+            expected_reconciler_generation: input.expected_reconciler_generation,
             finalized_reconciler_record: input.finalized_reconciler_record,
           },
           nowMs,
@@ -567,6 +584,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
             status: 'failed',
             response: null,
             error_code: 'invalid_redemption_cost',
+            expected_reconciler_generation: input.expected_reconciler_generation,
             finalized_reconciler_record: input.finalized_reconciler_record,
           },
           nowMs,
@@ -590,6 +608,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
               status: 'failed',
               response: null,
               error_code: 'insufficient_stars',
+              expected_reconciler_generation: input.expected_reconciler_generation,
               finalized_reconciler_record: input.finalized_reconciler_record,
             },
             nowMs,
@@ -617,6 +636,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
           status: 'answered',
           response: null,
           error_code: null,
+          expected_reconciler_generation: input.expected_reconciler_generation,
           finalized_reconciler_record: input.finalized_reconciler_record,
         },
         nowMs,
@@ -656,6 +676,11 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
     if (record.parent_note !== undefined && record.parent_note !== null) {
       if (!relaySanitize(record.parent_note, 'outbound').ok) {
         throw new RelayStoreSecurityError('Refusing secret- or path-bearing parent_note in reconciler state');
+      }
+    }
+    if (record.reply_message !== undefined && record.reply_message !== null) {
+      if (!relaySanitize(record.reply_message, 'outbound').ok) {
+        throw new RelayStoreSecurityError('Refusing secret- or path-bearing reply_message in reconciler state');
       }
     }
     this.tx(() => {
@@ -705,11 +730,523 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
     return rows.map((row) => JSON.parse(row.record_json) as RelayReconcilerRecord);
   }
 
+  // ---- Additive v1.1 atomic create hook & companion storage ----------------
+
+  private sanitizeDigestPayload(digest: ActivityDetailedDigestRequest): ActivityDetailedDigestRequest {
+    const cleanNonEmpty = (s: string, max: number, fallback: string): string => sanitizePlainText(s, max) || fallback;
+    return {
+      digest_id: digest.digest_id,
+      window_start_iso: digest.window_start_iso,
+      window_end_iso: digest.window_end_iso,
+      child_age_band: digest.child_age_band,
+      total_watch_minutes: digest.total_watch_minutes,
+      watched_items: digest.watched_items.map((w) => ({
+        video_id: w.video_id,
+        title: cleanNonEmpty(w.title, 160, 'Untitled'),
+        channel_title: cleanNonEmpty(w.channel_title, 100, 'Channel'),
+        watched_seconds: w.watched_seconds,
+        duration_seconds: w.duration_seconds,
+        completion_ratio: w.completion_ratio,
+        topics: w.topics.map((t) => sanitizePlainText(t, 48)).filter(Boolean),
+      })),
+      interactions: {
+        searches: digest.interactions.searches.map((s) => sanitizePlainText(s, 120)).filter(Boolean),
+        likes_count: digest.interactions.likes_count,
+        not_interested_count: digest.interactions.not_interested_count,
+        permission_requests_count: digest.interactions.permission_requests_count,
+        ask_bobo_topics: digest.interactions.ask_bobo_topics.map((t) => sanitizePlainText(t, 80)).filter(Boolean),
+        games_played: digest.interactions.games_played.map((g) => ({
+          id: cleanNonEmpty(g.id, 64, 'game'),
+          title: cleanNonEmpty(g.title, 80, 'Game'),
+          minutes: g.minutes,
+        })),
+        chores_completed: digest.interactions.chores_completed,
+      },
+      emerging_interests: digest.emerging_interests.map((e) => ({
+        topic: cleanNonEmpty(e.topic, 80, 'Topic'),
+        summary: cleanNonEmpty(e.summary, 240, 'Interest'),
+        confidence: e.confidence,
+      })),
+      blocked_moderation_summary: {
+        total_blocked: digest.blocked_moderation_summary.total_blocked,
+        by_reason: { ...digest.blocked_moderation_summary.by_reason },
+        sample_blocked_titles: digest.blocked_moderation_summary.sample_blocked_titles
+          .map((t) => sanitizePlainText(t, 160))
+          .filter(Boolean),
+      },
+    };
+  }
+
+  protected override onMessageCreatedInTx(
+    input: CreateRelayMessageInput,
+    nowMs: number,
+  ): { status?: RelayMessageStatus; response?: Record<string, unknown> | null } | null {
+    const child = input.principal.child_id;
+    if (input.intent === 'bobochang.activity.detailed_digest.v1' && input.payload) {
+      this.putActivityDigestInTx(child, input.payload as unknown as ActivityDetailedDigestRequest, nowMs);
+      return null;
+    }
+    if (input.intent === 'bobochang.homework.sync.v1') {
+      const checkins = Array.isArray(input.payload?.checkins)
+        ? (input.payload.checkins as HomeworkCheckinInput[])
+        : [];
+      const envelope = this.syncHomeworkInTx(child, checkins, nowMs);
+      return { status: 'answered', response: envelope as unknown as Record<string, unknown> };
+    }
+    if (input.intent === 'bobochang.karma.sync.v1' && input.payload) {
+      const stored = this.upsertKarmaInTx(child, input.payload as unknown as KarmaSyncRequest, nowMs);
+      const response: KarmaSyncResponse = {
+        recorded: true,
+        child_id: stored.child_id,
+        total_karma: stored.total_karma,
+        level_title: stored.level_title,
+        pillar_scores: stored.pillar_scores,
+        bedtime_9pm_streak: stored.bedtime_9pm_streak,
+        tomorrow_bonus_watch_minutes: stored.tomorrow_bonus_watch_minutes,
+        meals_completed_today: stored.meals_completed_today,
+        synced_at_iso: stored.synced_at_iso,
+      };
+      return { status: 'answered', response: response as unknown as Record<string, unknown> };
+    }
+    return null;
+  }
+
+  // ---- Video permission audit (v1.1) --------------------------------------
+
+  recordVideoPermissionAudit(
+    record: {
+      op_id: string;
+      queue_id: string;
+      request_id: string;
+      child_id: string;
+      video_id: string;
+      decision: VideoPermissionDecision;
+      decided_by: VideoPermissionDecidedBy;
+      reply_message: string | null;
+      risk_level: VideoPermissionRiskLevel;
+      intelligibility_score: number;
+      undoable_until: string | null;
+    },
+    nowMs: number = Date.now(),
+  ): RelayVideoPermissionAuditRecord {
+    const childId = requireId(record.child_id, 'child_id');
+    const cleanReply = record.reply_message ? sanitizePlainText(record.reply_message, 300) || null : null;
+    if (cleanReply !== null && !relaySanitize(cleanReply, 'outbound').ok) {
+      throw new RelayStoreSecurityError('Refusing secret- or path-bearing reply_message in video permission audit');
+    }
+    const nowIso = isoAt(nowMs);
+    return this.tx(() => {
+      this.stmt(
+        `INSERT INTO relay_video_permission_audit (
+           op_id, queue_id, request_id, child_id, video_id, decision, decided_by, reply_message,
+           risk_level, intelligibility_score, undoable_until, override_decision, override_reply_message,
+           overridden_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)
+         ON CONFLICT (op_id) DO UPDATE SET
+           decision = excluded.decision,
+           decided_by = excluded.decided_by,
+           reply_message = excluded.reply_message,
+           undoable_until = excluded.undoable_until,
+           updated_at = excluded.updated_at`,
+      ).run(
+        record.op_id,
+        record.queue_id,
+        record.request_id,
+        childId,
+        record.video_id,
+        record.decision,
+        record.decided_by,
+        cleanReply,
+        record.risk_level,
+        record.intelligibility_score,
+        record.undoable_until,
+        nowIso,
+        nowIso,
+      );
+      return this.getVideoPermissionAudit(record.op_id)!;
+    });
+  }
+
+  getVideoPermissionAudit(op_id: string): RelayVideoPermissionAuditRecord | null {
+    const row = this.stmt(
+      `SELECT op_id, queue_id, request_id, child_id, video_id, decision, decided_by, reply_message,
+              risk_level, intelligibility_score, undoable_until, override_decision, override_reply_message,
+              overridden_at, created_at, updated_at
+       FROM relay_video_permission_audit WHERE op_id = ?`,
+    ).get(op_id) as RelayVideoPermissionAuditRecord | null;
+    return row ?? null;
+  }
+
+  listVideoPermissionAudits(child_id: string, limit: number = 50): RelayVideoPermissionAuditRecord[] {
+    const childId = requireId(child_id, 'child_id');
+    const capped = Math.min(200, Math.max(1, Math.floor(limit)));
+    return this.stmt(
+      `SELECT op_id, queue_id, request_id, child_id, video_id, decision, decided_by, reply_message,
+              risk_level, intelligibility_score, undoable_until, override_decision, override_reply_message,
+              overridden_at, created_at, updated_at
+       FROM relay_video_permission_audit WHERE child_id = ? ORDER BY created_at DESC LIMIT ?`,
+    ).all(childId, capped) as RelayVideoPermissionAuditRecord[];
+  }
+
+  overrideVideoPermissionAudit(input: {
+    op_id: string;
+    decision: 'approved_by_dad' | 'declined_by_dad';
+    reply_message: string | null;
+    nowMs?: number;
+  }): {
+    applied: boolean;
+    reason?: 'not_found' | 'not_ai_decision' | 'window_expired' | 'already_overridden';
+    audit?: RelayVideoPermissionAuditRecord;
+  } {
+    const nowMs = input.nowMs ?? Date.now();
+    const nowIso = isoAt(nowMs);
+    const cleanReply = input.reply_message ? sanitizePlainText(input.reply_message, 300) || null : null;
+    if (cleanReply !== null && !relaySanitize(cleanReply, 'outbound').ok) {
+      throw new RelayStoreSecurityError('Refusing secret- or path-bearing reply_message in video permission override');
+    }
+    return this.tx(() => {
+      const existing = this.getVideoPermissionAudit(input.op_id);
+      if (!existing) return { applied: false, reason: 'not_found' as const };
+      if (existing.decided_by !== 'ai_policy') return { applied: false, reason: 'not_ai_decision' as const };
+      if (existing.override_decision !== null) return { applied: false, reason: 'already_overridden' as const };
+      const deadlineMs = existing.undoable_until ? Date.parse(existing.undoable_until) : NaN;
+      if (!Number.isFinite(deadlineMs) || nowMs > deadlineMs) {
+        return { applied: false, reason: 'window_expired' as const };
+      }
+
+      this.stmt(
+        `UPDATE relay_video_permission_audit
+         SET override_decision = ?, override_reply_message = ?, overridden_at = ?, updated_at = ?
+         WHERE op_id = ?`,
+      ).run(input.decision, cleanReply, nowIso, nowIso, input.op_id);
+
+      this.appendFollowupAnsweredEventInTx(
+        input.op_id,
+        {
+          decision: input.decision,
+          decided_by: 'parent',
+          reply_message: cleanReply,
+          undoable_until: existing.undoable_until,
+          video_id: existing.video_id,
+        },
+        nowIso,
+      );
+
+      return { applied: true, audit: this.getVideoPermissionAudit(input.op_id)! };
+    });
+  }
+
+  // ---- Detailed activity digests (v1.1) -----------------------------------
+
+  private putActivityDigestInTx(
+    child_id: string,
+    digest: ActivityDetailedDigestRequest,
+    nowMs: number,
+  ): RelayStoredActivityDigest {
+    const childId = requireId(child_id, 'child_id');
+    const valid = validateIntentPayload('bobochang.activity.detailed_digest.v1', 'request', digest);
+    if (!valid.ok) throw new RangeError(valid.message);
+    if (!relaySanitize(digest, 'inbound').ok) {
+      throw new RelayStoreSecurityError('Refusing secret- or path-bearing detailed activity digest');
+    }
+    const sanitized = this.sanitizeDigestPayload(digest);
+    const nowIso = isoAt(nowMs);
+    this.stmt(
+      `INSERT OR IGNORE INTO relay_activity_digests (
+         child_id, digest_id, window_start_iso, window_end_iso, child_age_band,
+         total_watch_minutes, payload_json, recorded_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      childId,
+      sanitized.digest_id,
+      sanitized.window_start_iso,
+      sanitized.window_end_iso,
+      sanitized.child_age_band,
+      sanitized.total_watch_minutes,
+      JSON.stringify(sanitized),
+      nowIso,
+    );
+    return this.getActivityDigest(childId, sanitized.digest_id)!;
+  }
+
+  putActivityDigest(
+    child_id: string,
+    digest: ActivityDetailedDigestRequest,
+    nowMs: number = Date.now(),
+  ): RelayStoredActivityDigest {
+    return this.tx(() => this.putActivityDigestInTx(child_id, digest, nowMs));
+  }
+
+  getActivityDigest(child_id: string, digest_id: string): RelayStoredActivityDigest | null {
+    const childId = requireId(child_id, 'child_id');
+    const row = this.stmt(
+      `SELECT child_id, digest_id, window_start_iso, window_end_iso, child_age_band,
+              total_watch_minutes, payload_json, recorded_at
+       FROM relay_activity_digests WHERE child_id = ? AND digest_id = ?`,
+    ).get(childId, digest_id) as {
+      child_id: string;
+      digest_id: string;
+      window_start_iso: string;
+      window_end_iso: string;
+      child_age_band: 'age_6_8' | 'age_9_12';
+      total_watch_minutes: number;
+      payload_json: string;
+      recorded_at: string;
+    } | null;
+    if (!row) return null;
+    return {
+      child_id: row.child_id,
+      digest_id: row.digest_id,
+      window_start_iso: row.window_start_iso,
+      window_end_iso: row.window_end_iso,
+      child_age_band: row.child_age_band,
+      total_watch_minutes: row.total_watch_minutes,
+      payload: JSON.parse(row.payload_json) as ActivityDetailedDigestRequest,
+      recorded_at: row.recorded_at,
+    };
+  }
+
+  listActivityDigests(opts: {
+    child_id: string;
+    since_iso?: string;
+    until_iso?: string;
+    limit?: number;
+  }): RelayStoredActivityDigest[] {
+    const childId = requireId(opts.child_id, 'child_id');
+    const capped = Math.min(100, Math.max(1, Math.floor(opts.limit ?? 20)));
+    const params: Array<string | number> = [childId];
+    let sql = `SELECT child_id, digest_id, window_start_iso, window_end_iso, child_age_band,
+                      total_watch_minutes, payload_json, recorded_at
+               FROM relay_activity_digests WHERE child_id = ?`;
+    if (opts.since_iso) {
+      sql += ' AND window_end_iso >= ?';
+      params.push(opts.since_iso);
+    }
+    if (opts.until_iso) {
+      sql += ' AND window_start_iso <= ?';
+      params.push(opts.until_iso);
+    }
+    sql += ' ORDER BY window_end_iso DESC, digest_id DESC LIMIT ?';
+    params.push(capped);
+    const rows = this.stmt(sql).all(...params) as Array<{
+      child_id: string;
+      digest_id: string;
+      window_start_iso: string;
+      window_end_iso: string;
+      child_age_band: 'age_6_8' | 'age_9_12';
+      total_watch_minutes: number;
+      payload_json: string;
+      recorded_at: string;
+    }>;
+    return rows.map((row) => ({
+      child_id: row.child_id,
+      digest_id: row.digest_id,
+      window_start_iso: row.window_start_iso,
+      window_end_iso: row.window_end_iso,
+      child_age_band: row.child_age_band,
+      total_watch_minutes: row.total_watch_minutes,
+      payload: JSON.parse(row.payload_json) as ActivityDetailedDigestRequest,
+      recorded_at: row.recorded_at,
+    }));
+  }
+
+  // ---- Sanitized per-child homework snapshots & check-ins (v1.1) ----------
+
+  putHomeworkSnapshot(snapshot: HomeworkSyncEnvelope, nowMs: number = Date.now()): HomeworkSyncEnvelope {
+    const valid = validateIntentPayload('bobochang.homework.sync.v1', 'response', snapshot);
+    if (!valid.ok) throw new RangeError(valid.message);
+    const childId = requireId(snapshot.child_id, 'child_id');
+    if (!relaySanitize(snapshot, 'outbound').ok) {
+      throw new RelayStoreSecurityError('Refusing secret- or path-bearing homework snapshot');
+    }
+    const sanitizedAssignments: HomeworkAssignment[] = snapshot.assignments.map((a) => ({
+      assignment_id: a.assignment_id,
+      source: a.source,
+      course_name: sanitizePlainText(a.course_name, 100) || 'Course',
+      title: sanitizePlainText(a.title, 160) || 'Assignment',
+      due_at_iso: a.due_at_iso,
+      status: a.status,
+      estimated_minutes: a.estimated_minutes,
+      reward_karma_points: a.reward_karma_points,
+      reward_bonus_watch_minutes: a.reward_bonus_watch_minutes,
+      url_redacted: true,
+    }));
+    const nowIso = isoAt(nowMs);
+    return this.tx(() => {
+      this.stmt(
+        `INSERT INTO relay_homework_snapshots (child_id, synced_at_iso, assignments_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT (child_id) DO UPDATE SET
+           synced_at_iso = excluded.synced_at_iso,
+           assignments_json = excluded.assignments_json,
+           updated_at = excluded.updated_at`,
+      ).run(childId, snapshot.synced_at_iso, JSON.stringify(sanitizedAssignments), nowIso);
+      return this.buildHomeworkEnvelopeInTx(childId, nowMs)!;
+    });
+  }
+
+  private buildHomeworkEnvelopeInTx(childId: string, nowMs: number): HomeworkSyncEnvelope | null {
+    const snap = this.stmt(
+      'SELECT synced_at_iso, assignments_json FROM relay_homework_snapshots WHERE child_id = ?',
+    ).get(childId) as { synced_at_iso: string; assignments_json: string } | null;
+    if (!snap) return null;
+    const rawAssignments = JSON.parse(snap.assignments_json) as HomeworkAssignment[];
+    const checkinRows = this.stmt(
+      'SELECT assignment_id FROM relay_homework_checkins WHERE child_id = ?',
+    ).all(childId) as Array<{ assignment_id: string }>;
+    const checkedIds = new Set(checkinRows.map((r) => r.assignment_id));
+    const merged: HomeworkAssignment[] = rawAssignments.map((a) => {
+      if (a.status === 'verified_done') return a;
+      if (checkedIds.has(a.assignment_id)) return { ...a, status: 'submitted_by_kid' };
+      return a;
+    });
+    return {
+      child_id: childId,
+      synced_at_iso: snap.synced_at_iso || isoAt(nowMs),
+      assignments: merged,
+    };
+  }
+
+  getHomeworkSnapshot(child_id: string): HomeworkSyncEnvelope | null {
+    const childId = requireId(child_id, 'child_id');
+    return this.buildHomeworkEnvelopeInTx(childId, Date.now());
+  }
+
+  private syncHomeworkInTx(
+    child_id: string,
+    checkins: HomeworkCheckinInput[],
+    nowMs: number,
+  ): HomeworkSyncEnvelope {
+    const childId = requireId(child_id, 'child_id');
+    const nowIso = isoAt(nowMs);
+    const snap = this.stmt(
+      'SELECT assignments_json FROM relay_homework_snapshots WHERE child_id = ?',
+    ).get(childId) as { assignments_json: string } | null;
+    if (snap && checkins.length > 0) {
+      const known = new Map<string, HomeworkAssignment>();
+      for (const a of JSON.parse(snap.assignments_json) as HomeworkAssignment[]) {
+        known.set(a.assignment_id, a);
+      }
+      for (const ci of checkins) {
+        const match = known.get(ci.assignment_id);
+        if (!match || match.status === 'verified_done') continue;
+        this.stmt(
+          `INSERT INTO relay_homework_checkins (child_id, assignment_id, completed_at, self_checked, needs_parent_review, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (child_id, assignment_id) DO UPDATE SET
+             completed_at = excluded.completed_at,
+             self_checked = excluded.self_checked,
+             needs_parent_review = excluded.needs_parent_review,
+             updated_at = excluded.updated_at`,
+        ).run(
+          childId,
+          ci.assignment_id,
+          ci.completed_at,
+          ci.self_checked ? 1 : 0,
+          ci.needs_parent_review ? 1 : 0,
+          nowIso,
+        );
+      }
+    }
+    return this.buildHomeworkEnvelopeInTx(childId, nowMs) ?? {
+      child_id: childId,
+      synced_at_iso: nowIso,
+      assignments: [],
+    };
+  }
+
+  syncHomeworkForChild(
+    child_id: string,
+    checkins: HomeworkCheckinInput[],
+    nowMs: number = Date.now(),
+  ): HomeworkSyncEnvelope {
+    return this.tx(() => this.syncHomeworkInTx(child_id, checkins, nowMs));
+  }
+
+  // ---- Conscientious-citizen karma & bedtime bonus state (v1.1) -----------
+
+  private upsertKarmaInTx(
+    child_id: string,
+    payload: KarmaSyncRequest,
+    nowMs: number,
+  ): RelayStoredKarmaState {
+    const childId = requireId(child_id, 'child_id');
+    const valid = validateIntentPayload('bobochang.karma.sync.v1', 'request', payload);
+    if (!valid.ok) throw new RangeError(valid.message);
+    if (payload.child_id !== undefined && payload.child_id !== childId) {
+      throw new RelayStoreSecurityError('Karma payload child_id does not match authenticated child');
+    }
+    if (!relaySanitize(payload, 'inbound').ok) {
+      throw new RelayStoreSecurityError('Refusing secret- or path-bearing karma payload');
+    }
+    const nowIso = isoAt(nowMs);
+    const levelTitle = sanitizePlainText(payload.level_title, 80) || 'Citizen';
+    const recentEvents = payload.recent_events.map((e) => ({
+      event_id: e.event_id,
+      pillar: e.pillar,
+      title: sanitizePlainText(e.title, 120) || 'Good deed',
+      points: e.points,
+      occurred_at_iso: e.occurred_at_iso,
+    }));
+    const state: RelayStoredKarmaState = {
+      child_id: childId,
+      total_karma: payload.total_karma,
+      level_title: levelTitle,
+      pillar_scores: { ...payload.pillar_scores },
+      bedtime_9pm_streak: payload.bedtime_9pm_streak,
+      tomorrow_bonus_watch_minutes: payload.tomorrow_bonus_watch_minutes,
+      meals_completed_today: payload.meals_completed_today,
+      recent_events: recentEvents,
+      synced_at_iso: nowIso,
+      updated_at: nowIso,
+    };
+    this.stmt(
+      `INSERT INTO relay_karma_state (
+         child_id, total_karma, level_title, bedtime_9pm_streak,
+         tomorrow_bonus_watch_minutes, meals_completed_today, state_json, synced_at_iso, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (child_id) DO UPDATE SET
+         total_karma = excluded.total_karma,
+         level_title = excluded.level_title,
+         bedtime_9pm_streak = excluded.bedtime_9pm_streak,
+         tomorrow_bonus_watch_minutes = excluded.tomorrow_bonus_watch_minutes,
+         meals_completed_today = excluded.meals_completed_today,
+         state_json = excluded.state_json,
+         synced_at_iso = excluded.synced_at_iso,
+         updated_at = excluded.updated_at`,
+    ).run(
+      childId,
+      state.total_karma,
+      state.level_title,
+      state.bedtime_9pm_streak,
+      state.tomorrow_bonus_watch_minutes,
+      state.meals_completed_today,
+      JSON.stringify(state),
+      nowIso,
+      nowIso,
+    );
+    return state;
+  }
+
+  upsertKarmaState(
+    child_id: string,
+    payload: KarmaSyncRequest,
+    nowMs: number = Date.now(),
+  ): RelayStoredKarmaState {
+    return this.tx(() => this.upsertKarmaInTx(child_id, payload, nowMs));
+  }
+
+  getKarmaState(child_id: string): RelayStoredKarmaState | null {
+    const childId = requireId(child_id, 'child_id');
+    const row = this.stmt('SELECT state_json FROM relay_karma_state WHERE child_id = ?').get(childId) as { state_json: string } | null;
+    return row ? (JSON.parse(row.state_json) as RelayStoredKarmaState) : null;
+  }
+
   // ---- Audit ---------------------------------------------------------------
 
   /** Metadata only. Free-form fields are reduced to fixed alphabets so a method name or payload can never land here. */
   appendAudit(entry: RelayAuditEntry): void {
-    const intent = (RELAY_INTENTS as readonly string[]).includes(entry.intent ?? '') ? entry.intent : null;
+    const intent = (RELAY_ALL_INTENTS as readonly string[]).includes(entry.intent ?? '') ? entry.intent : null;
     this.tx(() => {
       this.stmt('INSERT INTO relay_audit (at, token_id, child_id, tool, intent, status, bytes, latency_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
         label(entry.at, /^[0-9TZ:.+-]{10,40}$/, isoAt(Date.now())),

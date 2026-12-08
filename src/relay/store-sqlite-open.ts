@@ -86,7 +86,7 @@ export function createPrivateFile(path: string, content = ''): boolean {
   return true;
 }
 
-export const RELAY_SQLITE_SCHEMA_VERSION = 1;
+export const RELAY_SQLITE_SCHEMA_VERSION = 2;
 
 const SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS relay_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
@@ -241,6 +241,63 @@ const SCHEMA_STATEMENTS: readonly string[] = [
      record_json TEXT NOT NULL,
      updated_at TEXT NOT NULL
    )`,
+  `CREATE TABLE IF NOT EXISTS relay_video_permission_audit (
+     op_id TEXT PRIMARY KEY,
+     queue_id TEXT NOT NULL UNIQUE,
+     request_id TEXT NOT NULL,
+     child_id TEXT NOT NULL,
+     video_id TEXT NOT NULL,
+     decision TEXT NOT NULL,
+     decided_by TEXT NOT NULL,
+     reply_message TEXT,
+     risk_level TEXT NOT NULL,
+     intelligibility_score REAL NOT NULL,
+     undoable_until TEXT,
+     override_decision TEXT,
+     override_reply_message TEXT,
+     overridden_at TEXT,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_relay_vp_audit_child ON relay_video_permission_audit(child_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS relay_activity_digests (
+     child_id TEXT NOT NULL,
+     digest_id TEXT NOT NULL,
+     window_start_iso TEXT NOT NULL,
+     window_end_iso TEXT NOT NULL,
+     child_age_band TEXT NOT NULL,
+     total_watch_minutes INTEGER NOT NULL,
+     payload_json TEXT NOT NULL,
+     recorded_at TEXT NOT NULL,
+     PRIMARY KEY (child_id, digest_id)
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_relay_digests_child_window ON relay_activity_digests(child_id, window_end_iso DESC)`,
+  `CREATE TABLE IF NOT EXISTS relay_homework_snapshots (
+     child_id TEXT PRIMARY KEY,
+     synced_at_iso TEXT NOT NULL,
+     assignments_json TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS relay_homework_checkins (
+     child_id TEXT NOT NULL,
+     assignment_id TEXT NOT NULL,
+     completed_at TEXT NOT NULL,
+     self_checked INTEGER NOT NULL,
+     needs_parent_review INTEGER NOT NULL DEFAULT 0,
+     updated_at TEXT NOT NULL,
+     PRIMARY KEY (child_id, assignment_id)
+   )`,
+  `CREATE TABLE IF NOT EXISTS relay_karma_state (
+     child_id TEXT PRIMARY KEY,
+     total_karma INTEGER NOT NULL,
+     level_title TEXT NOT NULL,
+     bedtime_9pm_streak INTEGER NOT NULL,
+     tomorrow_bonus_watch_minutes INTEGER NOT NULL,
+     meals_completed_today INTEGER NOT NULL,
+     state_json TEXT NOT NULL,
+     synced_at_iso TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   )`,
 ];
 
 function applyPragmas(db: Database, expectWal: boolean): void {
@@ -270,6 +327,8 @@ function applySchema(db: Database): void {
       db.prepare('INSERT INTO relay_meta (key, value) VALUES (?, ?)').run('schema_version', String(RELAY_SQLITE_SCHEMA_VERSION));
     } else if (Number(row.value) > RELAY_SQLITE_SCHEMA_VERSION) {
       throw new RelayStoreSecurityError(`Relay database schema ${row.value} is newer than this gbrain supports (${RELAY_SQLITE_SCHEMA_VERSION})`);
+    } else if (Number(row.value) < RELAY_SQLITE_SCHEMA_VERSION) {
+      db.prepare('UPDATE relay_meta SET value = ? WHERE key = ?').run(String(RELAY_SQLITE_SCHEMA_VERSION), 'schema_version');
     }
     db.run('COMMIT');
   } catch (err) {
