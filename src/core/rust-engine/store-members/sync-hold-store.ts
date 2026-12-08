@@ -298,3 +298,7 @@ export const readGitHoldReportInputs: StoreMember<[sourceId: string, fingerprint
   const source: SourceStateRow | null = await storeCall({ member, sourceId }, () => brain.readSourceState(sourceId));
   return { summary, mirror: text(source?.config?.mirror_read_only) };
 };
+
+export const recordConnectorSyncAttempt: StoreMember<[sourceId: string, at: string, seed: readonly unknown[]], boolean> =
+  (brain, sourceId, at, seed) =>
+    storeCall({ member: 'recordConnectorSyncAttempt', sourceId }, () => brain.recordConnectorSyncAttempt(sourceId, at, [...seed])) as Promise<boolean>;

@@ -1,3 +1,4 @@
+import * as connectorAttempts from './engine-sql/connector-attempts.ts';
 import * as clientGrants from './engine-sql/client-grants.ts';
 import type {OauthCodeInsert} from './engine-sql/access-credentials.ts';
 import * as accessSetupImpl from './engine-sql/access-setup.ts';
@@ -1663,6 +1664,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   readOauthCodeForUpdate(codeHash: string, clientId: string) { return accessCredentials.readOauthCodeForUpdate(this, codeHash, clientId); }
   deleteOauthCode(codeHash: string, clientId: string) { return accessCredentials.deleteOauthCode(this, codeHash, clientId); }
   readSourceArchivedForShare(id: string) { return clientGrants.readSourceArchivedForShare(this, id); }
+  recordConnectorSyncAttempt(sourceId: string, at: string, seed: readonly unknown[]) { return connectorAttempts.recordConnectorSyncAttempt(this, sourceId, at, seed); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }
