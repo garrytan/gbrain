@@ -28,6 +28,7 @@
 //! record's `brain_id` and creation time are set to `persistence_brain.brain_id` and `writer_version_cutoff`.
 
 mod derive;
+mod export;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -84,6 +85,14 @@ pub struct CarryCleared {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CarryDeleted {
     pub deleted: u64,
+}
+
+/// One page of [`Store::carry_managed_export`]: the rows as Postgres text, and the key to pass as `after` for the next
+/// page (`None` on the last).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CarryExport {
+    pub rows: Vec<SeedRow>,
+    pub next: Option<String>,
 }
 
 /// One digest entry as [`Store::carry_managed_entries`] reports it: `digest` is `None` for a sort key with no entry.
@@ -609,6 +618,28 @@ impl Store {
         let read = self.read()?;
         carry_check_owner(&*read, seed_id)?;
         digest_of(&*read, relation)
+    }
+
+    /// `carryManagedExport({ relation, after, limit })`: up to `limit` (at most [`export::MAX_EXPORT_ROWS`]) rows of a
+    /// `rows` relation, read back from the native records as the `persistence_*` rows a SQL engine holds, in native
+    /// key order, after the key `after` (hex; `None` starts at the first). `next` is the key to resume after, `None`
+    /// on the last page. A derived or unknown relation is `invalid_argument`. Read only: it takes no seed and no
+    /// swap fence state refuses it (the fence guards writes). See rust/docs/store/persistence.md, "Export (failback)".
+    pub fn carry_managed_export(
+        &self,
+        relation: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<CarryExport> {
+        let after = after
+            .map(|a| parse_hex("carry export after", a))
+            .transpose()?;
+        let read = self.read()?;
+        let page = export::export_page(&*read, relation, after.as_deref(), limit)?;
+        Ok(CarryExport {
+            rows: page.rows,
+            next: page.next.map(|k| to_hex(&k)),
+        })
     }
 
     /// `carryManagedFinish({ seedId, runId })`: rebuilds what derives from the carried records, checks the derived

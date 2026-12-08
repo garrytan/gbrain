@@ -92,6 +92,21 @@ impl Brain {
         self.run(env, move |s| s.carry_managed_digest(&seed_id, &relation))
     }
 
+    /// `carryManagedExport(relation, after, limit)`: resolves `{ rows, next }`, up to `limit` rows (at most 1000) of a
+    /// carried `rows` relation read back as primary rows in Postgres text, after the hex key `after`. Read only.
+    #[napi]
+    pub fn carry_managed_export<'env>(
+        &self,
+        env: &'env Env,
+        relation: String,
+        after: Option<String>,
+        limit: u32,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.carry_managed_export(&relation, after.as_deref(), limit as usize)
+        })
+    }
+
     /// `carryManagedFinish(seedId, runId, primaryNow?)`: resolves `{ relations: [{ relation, rows, digest }], floors }`.
     /// `primaryNow` is the primary's clock as an ISO-8601 instant; it lets finish tell a lapsed consumer from a live one.
     #[napi]

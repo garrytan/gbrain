@@ -168,7 +168,7 @@ fn extra_str<'a>(record: &'a RefreshRecord, column: &str) -> Option<&'a str> {
 }
 
 /// `SELECT *` of a refresh row, in column order.
-fn refresh_row(r: &RefreshRecord) -> Value {
+pub(super) fn refresh_row(r: &RefreshRecord) -> Value {
     let pick = |column: &str| r.extra.get(column).cloned().unwrap_or(Value::Null);
     json!({
         "id": r.id,
