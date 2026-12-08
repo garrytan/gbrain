@@ -371,6 +371,12 @@ await oauthProvider.registerClientManual(
 );
 ```
 
+**Sign-in through your own identity provider.** Instead of registering one
+client per person, `GBRAIN_OIDC_CONFIG` maps groups from an external OIDC
+provider (Pocket ID, Zitadel, Keycloak) to clients registered here; each
+person logs in at the provider and gets the mapped client's grant. Off by
+default. See [External OIDC](EXTERNAL_OIDC.md).
+
 ### Dynamic client registration (DCR)
 
 For self-service client registration (Dynamic Client Registration, RFC 7591),

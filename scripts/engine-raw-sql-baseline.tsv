@@ -242,6 +242,7 @@ src/commands/serve-http-api-keys.ts	execute_raw	2
 src/commands/serve-http-clients.ts	execute_raw	1
 src/commands/serve-http-mcp.ts	execute_raw	6
 src/commands/serve-http-metrics.ts	execute_raw	2
+src/commands/serve-http-oidc.ts	sql_template	1	external OIDC startup: every mapped client must exist and not be deleted (oauth_clients has no engine method yet)
 src/commands/serve-http-registration.ts	execute_raw	2
 src/commands/serve-http-registration.ts	sql_template	3
 src/commands/serve-http-webhooks.ts	execute_raw	5
@@ -675,7 +676,7 @@ src/core/notifier/resident.ts	execute_raw	3
 src/core/notifier/status.ts	execute_raw	1
 src/core/notifier/store.ts	execute_raw	15
 src/core/oauth-grants.ts	sql_template	30	#9364 refresh families: the v338 table probe, the family column on issue, the rotation record and its grace wipe, the replay lookup (owner read, then the owning client lock before the rotation row), the family revocation (tokens, sealed pairs, the owning client lock), the client-revoke and expiry sweeps (the grace-window wipe and the expired-record delete, each skipping locked rows); all run inside the OAuth client-row lock transaction, which has no engine method yet; converts with the rest of the OAuth grant lifecycle; GST-4024: revoking a rotated refresh token also clears its sealed pair under the same client lock
-src/core/oauth-provider.ts	sql_template	22
+src/core/oauth-provider.ts	sql_template	23	external OIDC: verifyMappedClient reads the mapped client row with the same projection as the token JOIN (oauth_clients has no engine method yet); converts with the rest of the OAuth verify path
 src/core/onboard/checks.ts	execute_raw	5
 src/core/onboard/checks.ts	sql_template	2
 src/core/onboard/first-session.ts	execute_raw	3	first-session suggestion: the onboarding.first_session record compare-and-swap in config (insert and update) and the pointer read of recent world-visible pages under remoteReadFloorSql; converts with setup-history.ts

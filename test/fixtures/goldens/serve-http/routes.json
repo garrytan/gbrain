@@ -119,6 +119,16 @@
     },
     {
       "handlers": [
+        "prmPatch(oidc, new URL ( ctx . resourceMetadataUrl ) . pathname)"
+      ],
+      "method": "use",
+      "path": null,
+      "when": [
+        "if oidc && oidc . config . advertise"
+      ]
+    },
+    {
+      "handlers": [
         "authRouter"
       ],
       "method": "use",
@@ -658,7 +668,7 @@
     {
       "handlers": [
         "ipLimit",
-        "withBearerScopeHint(requireBearerAuth({ verifier : resourceVerifier , resourceMetadataUrl }), [ 'read' , 'write' ])",
+        "withBearerScopeHint(requireBearerAuth({ verifier : resourceVerifier , resourceMetadataUrl }), ctx . externalOidc ?. config . advertise ? ctx . externalOidc . config . scopes : [ 'read' , 'write' ])",
         "mcpForegroundMiddleware",
         "tokenLimit",
         "<inline>"

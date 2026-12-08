@@ -302,6 +302,11 @@ export interface AuthInfo {
   /** Durable, verifier-derived identity. Never infer this from a display name or request data. */
   principal?: { kind: 'oauth_client' | 'legacy_token'; id: string };
   /**
+   * External OIDC (docs/mcp/EXTERNAL_OIDC.md): the IdP-verified person behind a call whose grant is the mapped
+   * OAuth client's (`principal`). Attribution metadata only; nothing that authorizes reads it.
+   */
+  externalIdentity?: { issuer: string; subject: string; actor: string; email?: string; name?: string; matchedGroup: string };
+  /**
    * GBRA-218: the live member this credential is bound to and its groups, joined by the verifier
    * (null = unbound). Undefined when no verifier joined it; src/core/access/caller.ts then looks the
    * binding up from `principal` (fail closed). Never set from request data.

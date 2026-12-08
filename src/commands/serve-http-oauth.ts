@@ -21,6 +21,7 @@ import { AGENT_LABEL_HEADER } from '../core/persistence/attribution.ts';
 import { GBRAIN_CLIENT_HEADER } from '../mcp/result-rows.ts';
 import { VERSION } from '../version.ts';
 import type { ServeHttpContext } from './serve-http.ts';
+import { mountExternalOidc } from './serve-http-oidc.ts';
 
 /**
  * Parse `GBRAIN_HTTP_CORS_ORIGIN` into a Set of allowed origins for OAuth
@@ -219,6 +220,8 @@ export function mountOAuth(app: Express, ctx: ServeHttpContext): void {
     next();
   });
 
+  // External OIDC (off unless configured): name the external issuer in the protected-resource metadata.
+  mountExternalOidc(app, ctx);
   app.use(authRouter);
   app.get('/.well-known/gbrain', (_req, res) => {
     res.json({ version: VERSION, protocol: 'mcp', endpoint: mcpResourceUrl.toString(), profiles: GRANT_PROFILES,

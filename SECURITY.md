@@ -175,8 +175,9 @@ for their own subtree. This costs nothing when the working directory has no
   `GBRAIN_ALLOW_SHELL_JOBS`, `GBRAIN_ALLOW_PRIVATE_REMOTES`,
   `GBRAIN_ALLOW_UNVERIFIED_REMOTE`, `GBRAIN_GIT_ALLOW_FILE_TRANSPORT`,
   `GBRAIN_ALLOW_MASS_RECONCILE`, `GBRAIN_ALLOW_DEFAULT_WRITE`,
-  `GBRAIN_NO_SANITY`, `GBRAIN_REMOTE_PRIVATE_PAGES`, and the stdio MCP tool
-  surface `GBRAIN_SURFACE`.
+  `GBRAIN_NO_SANITY`, `GBRAIN_REMOTE_PRIVATE_PAGES`, the stdio MCP tool
+  surface `GBRAIN_SURFACE`, and the `serve --http` external OIDC trust root
+  `GBRAIN_OIDC_CONFIG`.
 - The variable families through which a checkout could hijack the programs
   gbrain spawns rather than gbrain itself (`CWD_DOTENV_PROTECTED_PREFIXES`,
   `CWD_DOTENV_PROTECTED_TOOLCHAIN_KEYS`): the `LD_*`/`DYLD_*` dynamic-loader
@@ -415,6 +416,22 @@ per-client ceiling of ten requests awaiting a decision. Beyond either,
 `error=too_many_requests` and no code until earlier requests are decided or
 expire; a `429` status on `/authorize` comes only from the MCP SDK's built-in
 per-IP limits, which remain in force on `/authorize`, `/register` and `/token`.
+
+### External OIDC sign-in (off by default)
+
+`GBRAIN_OIDC_CONFIG` lets `gbrain serve --http` accept access tokens from an
+external OpenID Connect provider (Pocket ID, Zitadel, Keycloak, ...). The
+provider only says who the caller is and which groups they hold; each group
+is mapped to an existing OAuth client, whose stored grant is applied
+unchanged. Tokens must be JWTs signed with an asymmetric key from the
+issuer's https key set, name the exact issuer and an audience you configure
+(gbrain's `/mcp` URL by default, so a token minted for another app is
+refused), and be within their validity window. A caller in no mapped group
+is refused. The owner dashboard and the bootstrap credential are never
+federated. Removing someone from a group takes effect when their current
+access token expires, so keep provider access-token lifetimes short. Setup,
+threat notes and the full checklist:
+[docs/mcp/EXTERNAL_OIDC.md](docs/mcp/EXTERNAL_OIDC.md).
 
 ### Token Management
 
