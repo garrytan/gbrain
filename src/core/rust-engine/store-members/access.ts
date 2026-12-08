@@ -1,3 +1,4 @@
+import type {AccessGroupRow} from '../../engine-sql/access-control.ts';
 import type { AccessMemberInsert } from '../../engine-sql/access-members.ts';
 import { storeErrorCode } from '../store-errors.ts';
 /**
@@ -37,3 +38,6 @@ export const insertAccessMember: StoreMember<[spec: AccessMemberInsert], { group
   })) as { groupsCreated: string[] };
   return { groupsCreated: out.groupsCreated };
 };
+
+export const readAccessGroups: StoreMember<[id: string | null], AccessGroupRow[]> = async (brain, id) =>
+  await storeCall({ member: 'readAccessGroups' }, () => brain.readAccessGroups(id)) as AccessGroupRow[];
