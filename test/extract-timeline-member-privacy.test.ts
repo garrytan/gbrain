@@ -109,7 +109,7 @@ for (const arm of arms) test(`${arm}: proactive brief excludes an unreadable ext
     const now = Date.now();
     const brief = await assembleBrief(engine, { trigger: 'pull', local: false,
       counterparties: [{ slug: ENTITY, source_id: 'default', display: 'Cedar Example', confidence: 1 }], clock: { now, stopAt: now + 30_000 } });
-    expect(brief?.text).not.toContain('zqbrief-private-excerpt');
+    expect(brief?.text ?? '').not.toContain('zqbrief-private-excerpt');
   } finally { await close(); }
 }, 180_000);
 

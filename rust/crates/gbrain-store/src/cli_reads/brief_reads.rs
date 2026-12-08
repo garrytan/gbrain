@@ -74,6 +74,7 @@ pub struct BriefEditPageRow {
 pub struct BriefTimelineEntryRow {
     pub id: u64,
     pub date: String,
+    pub source: String,
     pub summary: String,
     pub detail: String,
     pub created_at: String,
@@ -336,6 +337,7 @@ impl Store {
             id: row.id,
             created_at: iso(row.created_at_us),
             date: row.date,
+            source: row.source,
             summary: row.summary,
             detail: row.detail,
         }))

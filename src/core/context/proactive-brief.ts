@@ -32,6 +32,7 @@ import { MIN_ALIAS_LENGTH, isCommonAliasWord } from '../mentions/aliases.ts';
 import { extractCandidatesFromWindow, isCommonCapitalizedWord, isStopword } from './entity-salience.ts';
 import { resolveEntitiesToPointers, type ReflexPointer } from './retrieval-reflex.ts';
 import { TURN_CONTEXT_ENVELOPE } from './turn-context.ts';
+import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 
 export const PROACTIVE_BRIEF_KEY = 'context.proactive_brief';
 export const BRIEF_MAX_ITEMS = 3;
@@ -494,8 +495,10 @@ async function editItem(engine: BrainEngine, cp: BriefCounterparty, clock: Brief
     newer = older;
   }
   const entryAt = entry ? new Date(entry.created_at).getTime() : Number.NEGATIVE_INFINITY;
+  const source = entry?.source ? await engine.resolveSlugWithAlias(entry.source, cp.source_id) : '';
+  const hidden = source && !opts.includePrivate ? await remoteTargetHidden(engine, true, cp.source_id, source) : false;
   const base = { kind: 'edit' as const, slug: cp.slug, source_id: cp.source_id, counterparty: cp.slug, confidence: cp.confidence };
-  if (entry && (!revision || entryAt >= revision.at)) {
+  if (entry && !hidden && (!revision || entryAt >= revision.at)) {
     const body = entry.detail ? `${entry.summary} — ${entry.detail}` : entry.summary;
     return { ...base, id: `Et${Number(entry.id)}`, date: ymd(entry.date), text: `timeline: ${renderStored(body, pg.trust_tier, pg.write_origin)}` };
   }
