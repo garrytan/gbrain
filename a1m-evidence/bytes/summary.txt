@@ -1,0 +1,17 @@
+base addon build rc=0
+base=72efafbb62 addon daee5037e8f15e6c
+head=afef181119 addon d807da7944f6284e
+raw diff rc=1 bytes=414
+normalized diff rc=0 bytes=0
+help 15 raw identical
+help 16 raw identical
+help 17 raw identical
+codes base: 2 2 2 2 2 2 2 0 0 2 2 2 2 2 0 0 0 
+codes head: 2 2 2 2 2 2 2 0 0 2 2 2 2 2 0 0 0 
+base swap rc=2
+base seeded FORMAT: 
+base managed tables after swap: 0 FORMAT files
+head swap rc=2
+head seeded FORMAT: 
+head managed tables after swap: 0 FORMAT files
+done

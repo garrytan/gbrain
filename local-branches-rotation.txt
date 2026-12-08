@@ -1,0 +1,11 @@
+master 344f31fdfdd7d127b02de7f329711a7f268a3c8b
+rust-engine/swap-refuse-managed 0db81b5f117b7b5860cf4c92211e01383fba71cb
+vorflux/managed-a1-fx-guards 07f67212dc091e6b2e4baa720621c62190cf1cca
+vorflux/managed-a1-fx-rust c87fd7471265732c7aa7a42522592cd486910cab
+vorflux/managed-a1-fx-ts f718df7f2b4e184175a409ddb5c53a67549b5216
+vorflux/managed-a1-master afef18111944271f02d48889defca9f6852be446
+vorflux/managed-a1-rust 51516e6cfcf0d1cae8aa2be0d8b22e735953fc36
+vorflux/managed-a1-trig 1819d784db15326c074651f6ac08cf945dfdaad6
+vorflux/managed-notes-5-6 75290c1948f6164c660d88a78862a7cbbdbcc627
+vorflux/managed-slice-a1 c1243c6e6335104389941c2d86d03f3040bc774d
+vorflux/managed-slice-a2 9ec1176641dfcd33cc3b14718cb68034a9cf6dbe

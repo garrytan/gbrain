@@ -1,0 +1,38 @@
+  Setting up brain schema (v354)...
+  v142: takes.embedding resized to vector(1024); existing take vectors cleared
+  349 migration(s) applied
+51 |   const deadline = performance.now() + testWaitMs(30_000);
+52 |   for (;;) {
+53 |     await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
+54 |     const open = await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE source_id=$1 AND kind='git' AND state<>'committed'", [sourceId]);
+55 |     if (!open.length) return;
+56 |     if (performance.now() > deadline) throw new Error(`${open.length} Git effect(s) of ${sourceId} still open after the wait`);
+                                                     ^
+error: 1 Git effect(s) of alpha-30439eaa still open after the wait
+      at settleManagedGitEffects (/var/tmp/managed2/fx-wt/test/helpers/managed-brain.ts:56:49)
+
+Bun v1.4.5 (Linux x64)
+Command exited with non-zero status 1
+	Command being timed: "bun /var/tmp/managed2/fx45/scripts/build-fixture.ts --out /var/tmp/managed2/fx45/fx-pg-x45 --pages 2000 --writes-per-page 135 --pg-admin-url postgresql://postgres:postgres@localhost:55433/postgres --pg-db fx_pg_x45"
+	User time (seconds): 1513.21
+	System time (seconds): 488.75
+	Percent of CPU this job got: 28%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 1:57:59
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 512764
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 4038
+	Minor (reclaiming a frame) page faults: 58566132
+	Voluntary context switches: 16650392
+	Involuntary context switches: 789853
+	Swaps: 0
+	File system inputs: 279304
+	File system outputs: 663016
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 1
