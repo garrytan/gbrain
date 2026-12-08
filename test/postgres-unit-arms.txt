@@ -262,6 +262,7 @@ test/engine-parity/purge-plan-reads-direct.test.ts
 test/engine-parity/purge-takes-plan-direct.test.ts
 test/engine-parity/purge-trust-proposals-direct.test.ts
 test/engine-parity/put-source-fork.test.ts
+test/engine-parity/quoted-takes-direct.test.ts
 test/engine-parity/raw-sql.test.ts
 test/engine-parity/reads-privacy.test.ts
 test/engine-parity/receipt-client-direct.test.ts

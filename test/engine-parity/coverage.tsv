@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 595/837
+# covered: 596/838
+# quoted_takes_direct: 1/1
 # vectorless_chunks_direct: 1/1
 # member_token_direct: 1/1
 # receipt_client_direct: 1/1
@@ -178,6 +179,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listQuotedTakeRows	quoted_takes_direct	yes	2	no	yes	yes	serves
 listVectorlessChunkIndexes	vectorless_chunks_direct	yes	2	no	yes	yes	serves
 readAccessTokenMemberGrant	member_token_direct	yes	2	no	yes	yes	serves
 readOAuthClientReceiptGrant	receipt_client_direct	yes	2	no	yes	yes	serves
