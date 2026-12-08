@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { evaluateReadiness, MIN_WRITE_COMPARISONS, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
+import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { policyHash, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
 import type { RustAddon, RustEngineAddonLoad } from '../src/core/rust-engine/addon-loader.ts';
 import { RUST_ENGINE_ABI } from '../src/core/rust-engine/addon-manifest.ts';
@@ -24,6 +24,9 @@ import { appendPass, NOT_RUN_PROBE, writeFollowerFile } from '../src/shadow/foll
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { shadowStatusDocument } from '../src/shadow/status-document.ts';
 import { writeTallyPath } from '../src/shadow/write-compare.ts';
+
+/** Criterion 5's largest bar (min(1000, max(100, window x W))): a tally this size passes whatever the brain's write rate. */
+const MIN_WRITE_COMPARISONS = 1_000;
 
 /** What the running build would record. */
 const RUNNING: EpochInputs = {

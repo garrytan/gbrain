@@ -221,7 +221,7 @@ export async function registerVersionCarriers(tx: BrainEngine, input: { sourceId
     const pages = new Map(versions.map(v => [Number(v.page_id), v.slug]));
     const lifetimes = await resolveLifetimes(tx, [...pages].map(([pageId, slug]) => ({ sourceId: input.sourceId, incarnation: source.incarnation, slug, pageId })));
     for (const v of versions) {
-      const { subjects } = await bodySubjects(tx, lifetimes.get(Number(v.page_id))!, `${v.compiled_truth ?? ''}\n${v.timeline ?? ''}`, v.visible === true ? 'world' : 'private');
+      const { subjects } = await bodySubjects(tx, input.sourceId, lifetimes.get(Number(v.page_id))!, `${v.compiled_truth ?? ''}\n${v.timeline ?? ''}`, v.visible === true ? 'world' : 'private');
       for (const subject of subjects) for (const field of CARRYING_FIELDS[subject.kind] ?? []) {
         const text = subject.value[field];
         if (typeof text !== 'string' || !quotes(text, forms)) continue;

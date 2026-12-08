@@ -6,12 +6,12 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 1411/2470
+# covered: 1412/2470
 # facts_second: 11/32
 # repair_followup: 6/28
 # repair_foundations: 8/54
 # lifecycle: 9/12
-# pages: 95/139
+# pages: 96/139
 # search: 7/8
 # search_reads: 11/11
 # link_reads: 15/15
@@ -254,17 +254,17 @@ withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
 listCatalogRelations	lifecycle	no	0	no	-	-	-
 readCatalogSchemaVersion	lifecycle	no	0	no	-	-	-
 listCatalogForeignKeys	lifecycle	no	0	no	-	-	-
-getPage	pages	yes	145	yes	yes	yes	serves
+getPage	pages	yes	146	yes	yes	yes	serves
 readPageSnapshot	pages	yes	72	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	5	no	yes	yes	serves
 lockPageKeys	pages	yes	3	no	yes	yes	serves
-putPage	pages	yes	667	yes	yes	yes	serves
+putPage	pages	yes	668	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	44	yes	yes	yes	serves
 deletePages	pages	yes	5	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	202	yes	yes	yes	serves
+softDeletePage	pages	yes	203	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	12	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	9	no	yes	yes	serves
@@ -283,10 +283,10 @@ listRestrictedIdentityMembers	pages	yes	1	no	yes	yes	serves
 applyIdentityDecisions	pages	yes	12	no	yes	yes	serves
 listAllPageRefs	pages	yes	3	yes	yes	yes	serves
 listAllSources	pages	yes	9	no	yes	yes	serves
-updateSourceConfig	pages	yes	20	no	yes	yes	serves
+updateSourceConfig	pages	yes	21	no	yes	yes	serves
 renameSource	pages	yes	1	no	yes	yes	serves
 readFederationExposedPages	pages	yes	2	no	yes	yes	serves
-getSource	pages	yes	13	no	yes	yes	serves
+getSource	pages	yes	15	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listActiveSourceConfigs	pages	yes	1	no	yes	yes	serves
 countRepoBoundSources	pages	no	0	no	-	-	-
@@ -311,7 +311,7 @@ advanceSourceCommit	pages	no	0	no	-	-	-
 writeSourceUpstreamObservation	pages	no	0	no	-	-	-
 readPageIdentity	pages	no	0	no	-	-	-
 markSourceSynced	pages	yes	12	no	yes	yes	serves
-advanceSyncCheckpoint	pages	no	0	no	-	-	-
+advanceSyncCheckpoint	pages	yes	2	no	yes	yes	serves
 countSourcePages	pages	no	0	no	-	-	-
 insertSource	pages	yes	8	no	yes	yes	serves
 deleteSourceRecord	pages	yes	2	no	yes	yes	serves
@@ -1109,7 +1109,7 @@ moveTwinPageChildren	persistence_journal	no	0	no	-	-	-
 moveTwinFacts	persistence_journal	no	0	no	-	-	-
 recordRenameAlias	persistence_journal	no	0	no	-	-	-
 movePageVersions	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	44	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	46	no	yes	yes	serves
 findTopologyChanges	persistence_journal	no	0	no	-	-	-
 readTopologyChangeDigest	persistence_journal	no	0	no	-	-	-
 listTopologyRecoveries	persistence_journal	yes	5	no	yes	yes	serves
@@ -1970,7 +1970,7 @@ unlinkEntityIdentityRow	entity_identities	yes	1	no	yes	yes	serves
 listEntityIdentityRows	entity_identities	yes	16	no	yes	yes	serves
 readEntityIdentityIdsForPages	entity_identities	yes	1	no	yes	yes	serves
 readCanonicalTwin	entity_identities	yes	1	no	yes	yes	serves
-listSourceRecords	cli_reads_import	yes	5	no	yes	yes	serves
+listSourceRecords	cli_reads_import	yes	7	no	yes	yes	serves
 readSourceIncarnation	cli_reads_import	yes	5	no	yes	yes	serves
 readSyncDispatchRow	cli_reads_import	no	0	no	-	-	-
 readRetainedSources	cli_reads_import	no	0	no	-	-	-
