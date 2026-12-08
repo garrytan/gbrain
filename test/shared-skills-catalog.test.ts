@@ -1,5 +1,9 @@
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { grantFromTokenRow } from '../src/core/grants/model.ts';
+import { tokenGrantWithObservedRevision } from '../src/core/grants/token-revision.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { resolveTokenGrant } from '../src/core/grants/legacy-token.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -600,3 +604,28 @@ test.skipIf(!postgresUrl)('Postgres parity: canonical bundle, exact immutable as
   expect((await getSharedSkill(f.reader, { name: 'alpha' })).files).toHaveLength(1);
   await expect(getSharedSkillAsset(f.reader, { ...detail, path })).rejects.toMatchObject({ code: 'skill_asset_not_found' });
 }, postgresUrl), 120_000);
+
+// A conversion and a real rescope can both change stored revision zero to one.
+test('list_skills cursor survives lazy conversion but rejects rescope', () => fixture(async f => {
+  await put(f.local, 'alpha'); await put(f.local, 'beta');
+  const [row] = await f.engine.executeRaw<Record<string, unknown>>(`INSERT INTO access_tokens(name,token_hash,scopes,permissions)
+    VALUES('catalog-reader','synthetic-catalog-hash',ARRAY['read'],'{}'::jsonb) RETURNING *`);
+  const fallback = tokenGrantWithObservedRevision(grantFromTokenRow(row as never), 1);
+  const reader: OperationContext = { ...f.reader, auth: { ...f.reader.auth!, clientId: String(row.id),
+    principal: fallback.principal, grantRevision: fallback.revision, allowedOperations: null } };
+  const initial = await listSharedSkills(reader, { limit: 1 });
+  expect(initial.next_cursor).toBeDefined();
+  const converted = await resolveTokenGrant(sqlQueryForEngine(f.engine), row, f.engine);
+  const fresh: OperationContext = { ...reader, auth: { ...reader.auth!, principal: converted.principal, grantRevision: converted.revision } };
+  // The same verified reader and a newly verified reader both survive conversion.
+  expect((await listSharedSkills(reader, { limit: 1, cursor: initial.next_cursor })).skills[0].name).toBe('beta');
+  expect((await listSharedSkills(fresh, { limit: 1, cursor: initial.next_cursor })).skills[0].name).toBe('beta');
+  await f.engine.executeRaw('UPDATE access_tokens SET grant_revision=grant_revision+1 WHERE id=$1::uuid', [row.id]);
+  await expect(listSharedSkills(fresh, { limit: 1, cursor: initial.next_cursor })).rejects.toMatchObject({ code: 'full_resync_required' });
+  // A real first rescope may keep this catalog's effective source and operations unchanged.
+  await f.engine.executeRaw('UPDATE access_tokens SET source_grant=NULL, grant_revision=0 WHERE id=$1::uuid', [row.id]);
+  const beforeRescope = await listSharedSkills(reader, { limit: 1 });
+  await f.engine.executeRaw(`UPDATE access_tokens SET source_grant='default',source_id='default',
+    takes_holders=ARRAY['world','brain'],permissions='{"takes_holders":["world","brain"]}'::jsonb,grant_revision=1 WHERE id=$1::uuid`, [row.id]);
+  await expect(listSharedSkills(fresh, { limit: 1, cursor: beforeRescope.next_cursor })).rejects.toMatchObject({ code: 'full_resync_required' });
+}), 120_000);
