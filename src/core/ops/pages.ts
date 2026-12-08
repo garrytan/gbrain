@@ -391,7 +391,7 @@ const put_page: Operation = {
     const forwarded = (ctx.engine.kind as string) === 'rust' ? await (await import('../rust-engine/owner-ipc/whole-op.ts')).forwardOwnerOperation(ctx, 'put_page', p) : undefined;
     if (forwarded) return forwarded.result; // a second process on a Rust brain: the whole write ran in the brain's owner
     if (ctx.remote !== false && typeof p.slug === 'string') await assertLargePageAdmission(ctx.engine, p.slug, sourceId, p);
-    await (await import('../persistence/page-visibility.ts')).assertSubmittedReadersLive(ctx.engine, ctx.remote, ctx.auth?.principal, p.slug, p.content);
+    await (await import('../persistence/page-visibility.ts')).assertSubmittedReadersLive(ctx.engine, ctx.remote, ctx.auth, p.slug, p.content);
     return submitPageMutation(ctx, { operation: 'put_page', params: p, unsourcedForkGuard: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(result => withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result)).then(result => withImplicitPlacement(ctx, sourceId, p, result));
   },
   cliHints: { name: 'put', positional: ['slug'], stdin: 'content' },

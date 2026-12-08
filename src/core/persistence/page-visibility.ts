@@ -1,4 +1,4 @@
-import { OperationError, opError } from '../ops/contract.ts';
+import { OperationError, opError, type AuthInfo } from '../ops/contract.ts';
 import { withLiveConfigRead } from '../config-snapshot.ts';
 import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, OWNER_MEMBER_KEY, privatePagesFilterForCaller, readHonorAliases, readRemotePolicyNow, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
@@ -409,11 +409,11 @@ export function assertSubmittedReaders(remote: boolean | undefined, slug: unknow
  * ever narrows the request's (a disabled member is bound to none, exactly as an unbound writer is). Attested and audience
  * calls keep the identities their access record resolved.
  */
-export async function assertSubmittedReadersLive(engine: BrainEngine, remote: boolean | undefined, principal: { kind: string; id: string } | undefined, slug: unknown, content: unknown): Promise<void> {
+export async function assertSubmittedReadersLive(engine: BrainEngine, remote: boolean | undefined, auth: Pick<AuthInfo, 'member' | 'principal'> | undefined, slug: unknown, content: unknown): Promise<void> {
   if (remote === false || typeof content !== 'string' || !content.includes('readable_by')) return;
   const access = currentCallerAccess();
-  const own = !access.audience?.length && !access.actor && access.identity.length > 0 && principal !== undefined;
-  const identities = own ? [await memberIdentityFor(engine, { principal })] : callerIdentities();
+  const own = !access.audience?.length && !access.actor && access.identity.length > 0 && auth?.principal !== undefined;
+  const identities = own ? [await memberIdentityFor(engine, auth)] : callerIdentities();
   assertRemoteReadersValid(parseMarkdown(content, typeof slug === 'string' ? slug : 'page').frontmatter, identities, access.audience);
 }
 
