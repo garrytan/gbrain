@@ -37,6 +37,7 @@ import { fencePrimary, primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { managedRunGate } from '../src/core/engine-swap/plan.ts';
 import { SYSTEM_PG_TOOLS } from '../src/core/engine-swap/pg-checkpoint.ts';
 import { planFailback, runFailback, verifyFailback } from '../src/core/engine-swap/failback.ts';
+import { engineManagedExport } from '../src/core/rust-engine/managed-export-op.ts';
 import { graduationFenceStatus, readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
 import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 import { openFollowRig, type FollowRig } from './helpers/follow-rig.ts';
@@ -233,6 +234,34 @@ async function rustBrain(w: World): Promise<{ managed: boolean; brainId: string 
     expect(await w.primary.getConfig('example.failback')).toBe('from-rust');
     expect(config(w)).toMatchObject({ engine: 'postgres', database_url: w.url });
     expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
+    expect(await primaryFenced(w.primary, done.run_id)).toBe(false);
+  }, 300_000);
+
+  test('a managed brain swaps, takes a coordinated write on Rust, and fails back to Postgres with its managed rows', async () => {
+    const w = await open({ managedSwapEnv: '1' });
+    await managedRows(w.primary);
+    const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash', true), w.deps));
+    expect(done.state).toBe('succeeded');
+    const rust = w.rig.rust;
+    await rust.transaction(async tx => {
+      await tx.setWriteContext({ sourceIds: ['default'], requestId: null, principalKind: 'local_cli', principalId: 'failback-run-test', tier: '', origin: '' });
+      await tx.putPage('notes/rust-only-example', { type: 'note', title: 'Rust only', compiled_truth: 'Made on the Rust engine.', timeline: '' });
+    });
+    const failback = {
+      primary: w.primary, rust, recordPath: w.deps.recordPath, brainKey: 'postgres-test', runDir: join(w.home, '.gbrain', 'engine-swap', 'postgres-test'),
+      writers: async () => null,
+      prober: async () => ({ effective_engine: 'postgres', database_path: null, ok: true }),
+      managedExport: (relation: string, after: string | null, limit: number) => engineManagedExport(rust, relation, after, limit),
+      hostId: w.deps.hostId, managedSwitchEnv: '1',
+    };
+    const plan = await inHome(w, () => planFailback(failback));
+    expect(plan.managed!.carried).toContain('persistence_requests');
+    const back = await inHome(w, () => runFailback(failback, plan.plan_hash));
+    expect(back.failback!.state).toBe('succeeded');
+    expect((await verifyFailback(rust, w.primary)).mismatches).toEqual([]);
+    expect((await w.primary.getPage('notes/rust-only-example'))!.title).toBe('Rust only');
+    expect(await readManagedMode(w.primary)).toBe(true);
+    expect(config(w)).toMatchObject({ engine: 'postgres', database_url: w.url });
     expect(await primaryFenced(w.primary, done.run_id)).toBe(false);
   }, 300_000);
 });
