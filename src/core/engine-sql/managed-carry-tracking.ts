@@ -253,8 +253,8 @@ const REVOKE_FOREIGN_GRANTS_SQL = `DO $carry_acl$ DECLARE g record; BEGIN
   END LOOP; END $carry_acl$`;
 
 /** The 16 carried tables, locked in name order: nothing may be created on or attached to them while the install inspects their layout. */
-const LOCK_CARRIED_SQL = `DO $carry_lock$ DECLARE rel text; BEGIN
-  FOREACH rel IN ARRAY ${RELATIONS_SQL} LOOP
+const LOCK_CARRIED = sqlFragment`DO $carry_lock$ DECLARE rel text; BEGIN
+  FOREACH rel IN ARRAY ${trustedSql(RELATIONS_SQL)} LOOP
     IF to_regclass(format('%I.%I', current_schema(), rel)) IS NOT NULL THEN
       EXECUTE format('LOCK TABLE %I.%I IN SHARE ROW EXCLUSIVE MODE', current_schema(), rel);
     END IF;
@@ -410,19 +410,19 @@ async function unexpectedObjects(db: Db): Promise<string[]> {
  * any other trigger). Anything else is returned described by `pg_describe_object`.
  */
 async function attachedObjects(db: Db): Promise<string[]> {
-  const runTable = trustedSql(`to_regclass('${CARRY_RUN_TABLE}')`);
-  const changes = trustedSql(`to_regclass('${CARRY_CHANGES_TABLE}')`);
+  const runName = trustedSql(`'${CARRY_RUN_TABLE}'`);
+  const changesName = trustedSql(`'${CARRY_CHANGES_TABLE}'`);
   const rows = await run<{ what: string }>(db, sqlFragment`
     SELECT DISTINCT pg_describe_object(d.classid, d.objid, d.objsubid) AS what FROM pg_depend d
      WHERE d.deptype <> 'p' AND (
-       (d.refclassid = 'pg_class'::regclass AND d.refobjid IN (${runTable}, ${changes}, to_regclass(${trustedSql(`'${CARRY_SEQUENCE}'`)})) AND NOT (
-          (d.classid = 'pg_constraint'::regclass AND EXISTS (SELECT 1 FROM pg_constraint k WHERE k.oid = d.objid AND k.conrelid IN (${runTable}, ${changes})
-              AND (k.contype IN ('p', 'n') OR (k.contype = 'c' AND k.conrelid = ${runTable} AND k.conname = 'run_singleton_check'))))
+       (d.refclassid = 'pg_class'::regclass AND d.refobjid IN (to_regclass(${runName}), to_regclass(${changesName}), to_regclass(${trustedSql(`'${CARRY_SEQUENCE}'`)})) AND NOT (
+          (d.classid = 'pg_constraint'::regclass AND EXISTS (SELECT 1 FROM pg_constraint k WHERE k.oid = d.objid AND k.conrelid IN (to_regclass(${runName}), to_regclass(${changesName}))
+              AND (k.contype IN ('p', 'n') OR (k.contype = 'c' AND k.conrelid = to_regclass(${runName}) AND k.conname = 'run_singleton_check'))))
           OR (d.classid = 'pg_class'::regclass AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = d.objid
               AND (c.relkind = 't' OR (n.nspname = ${CARRY_SCHEMA} AND ((c.relkind = 'i' AND c.relname IN ('run_pkey', 'changes_pkey', 'changes_key')) OR (c.relkind = 'S' AND c.relname = 'changes_seq_seq'))))))
           OR (d.classid = 'pg_type'::regclass AND EXISTS (SELECT 1 FROM pg_type t WHERE t.oid = d.objid AND t.typrelid = d.refobjid))
-          OR (d.classid = 'pg_attrdef'::regclass AND EXISTS (SELECT 1 FROM pg_attrdef a WHERE a.oid = d.objid AND a.adrelid = ${runTable}))
-          OR (d.classid = 'pg_trigger'::regclass AND EXISTS (SELECT 1 FROM pg_trigger t WHERE t.oid = d.objid AND t.tgrelid = ${changes} AND t.tgname = ANY(${GUARD_TRIGGER_NAMES}::text[])))))
+          OR (d.classid = 'pg_attrdef'::regclass AND EXISTS (SELECT 1 FROM pg_attrdef a WHERE a.oid = d.objid AND a.adrelid = to_regclass(${runName})))
+          OR (d.classid = 'pg_trigger'::regclass AND EXISTS (SELECT 1 FROM pg_trigger t WHERE t.oid = d.objid AND t.tgrelid = to_regclass(${changesName}) AND t.tgname = ANY(${GUARD_TRIGGER_NAMES}::text[])))))
        OR (d.refclassid = 'pg_proc'::regclass AND d.classid <> 'pg_trigger'::regclass
            AND d.refobjid IN (to_regprocedure(${trustedSql(`'${CARRY_FUNCTION}()'`)}), to_regprocedure(${trustedSql(`'${CARRY_GUARD_FUNCTION}()'`)}))))
      ORDER BY 1`);
@@ -468,7 +468,7 @@ export async function installCarryTracking(engine: TxDb, runId: string): Promise
     }
     if (binding.state === 'foreign') throw new CarryTrackingError('carry_tracking_foreign_schema', `a schema named ${CARRY_SCHEMA} exists that carry tracking did not create`);
     // The layout is inspected under these locks, so a child or partition cannot be attached between the inspection and the triggers.
-    await tx.executeRaw(LOCK_CARRIED_SQL);
+    await run(tx, LOCK_CARRIED);
     const bad = await carryLayoutProblems(tx);
     if (bad.length) throw new CarryTrackingError('carry_tracking_unsupported_layout', `carry tracking needs ordinary tables with no inheritance or partitions and the expected primary key; not met by: ${bad.join(', ')}`);
     const collisions = await nameCollisions(tx);

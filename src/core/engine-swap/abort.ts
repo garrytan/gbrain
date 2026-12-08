@@ -35,6 +35,19 @@ function abortRefusal(message: string, suggestion: string): OperationError {
 export const abortedRecordPath = (recordPath: string, runId: string): string => recordPath.replace(/run\.json$/, `run.aborted-${runId}.json`);
 
 /**
+ * Whether `config` points at the same store as `record.brain`, given that both name one engine: a PGLite brain is a file, so its
+ * path must match; a server engine is named by its kind alone. The switch is exhaustive: a new engine kind fails to compile here.
+ */
+function sameStoreLocation(config: Pick<GBrainConfig, 'engine' | 'database_path'>, record: SwapRecord): boolean {
+  switch (config.engine) {
+    case 'pglite': return typeof config.database_path === 'string' && resolve(config.database_path) === resolve(record.brain.database_path);
+    case 'postgres':
+    case 'rust': return true;
+    default: { const unreachable: never = config.engine; void unreachable; return true; }
+  }
+}
+
+/**
  * Throws unless `record` may be aborted now: its state is before the switch and `config` (the config file as it is) still names
  * the old primary of the run, not the Rust store. Reads nothing else, so it runs before any engine is opened.
  */
@@ -43,7 +56,7 @@ export function assertAbortable(record: SwapRecord, config: Pick<GBrainConfig, '
     throw abortRefusal(`The recorded swap run ${record.run_id} is ${record.state}; --abort applies only to a run that has not moved authority (${ABORTABLE.join(', ')}).`,
       record.state === 'succeeded' ? `The swap finished: to go back, run gbrain engine swap --to ${record.brain.engine} --plan.` : 'Finish the run with gbrain engine swap --to rust --resume.');
   }
-  const names = !!config && config.engine === record.brain.engine && (config.engine !== 'pglite' || (typeof config.database_path === 'string' && resolve(config.database_path) === resolve(record.brain.database_path)));
+  const names = !!config && config.engine === record.brain.engine && sameStoreLocation(config, record);
   if (configNamesStore(record.rust_store) || !names) {
     throw abortRefusal(`The config no longer names the old primary of swap run ${record.run_id} (${record.brain.engine}), so nothing was changed.`,
       'Read gbrain engine swap --status; a run whose config names the Rust store finishes with --resume or goes back with a failback.');

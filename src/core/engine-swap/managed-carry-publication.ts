@@ -9,6 +9,7 @@
  * stays as the carry left it; the writers' own protocol checks apply from then on.
  */
 import type { BrainEngine } from '../engine.ts';
+import { readGitCanonicalCounts, readUnadoptedPublicationOwnerCount } from '../engine-sql/managed-carry-reads.ts';
 import { readSharedSkillsState } from '../persistence/managed-mode.ts';
 import { CarryError } from './managed-carry.ts';
 
@@ -24,15 +25,8 @@ const NOT_ADOPTED = 'the brain enables shared skill publication, but a live sour
  */
 export async function unadoptedPublicationOwners(engine: BrainEngine): Promise<number> {
   if (!(await readSharedSkillsState(engine))?.skill_bundles_enabled) return 0;
-  const [row] = await engine.executeRaw<{ n: number | string }>(`SELECT
-    (SELECT count(*) FROM sources s WHERE NOT s.archived AND s.local_path IS NOT NULL AND COALESCE(s.config->>'role', '') <> 'storage_manifest'
-       AND NOT EXISTS (SELECT 1 FROM persistence_source_bindings b WHERE b.source_id = s.id AND b.source_incarnation = s.incarnation))
-  + (SELECT count(*) FROM sources s JOIN persistence_source_bindings b ON b.source_id = s.id AND b.source_incarnation = s.incarnation
-     WHERE NOT s.archived AND NOT EXISTS (SELECT 1 FROM persistence_worktrees w
-       JOIN persistence_writer_protocols p ON p.worktree_id = w.id AND p.host_id = w.owner_host_id AND p.owner_epoch = w.owner_epoch AND p.protocol_version = 2
-       WHERE w.id = b.worktree_id AND w.state = 'active'))
-  AS n`);
-  return Number(row?.n ?? 0);
+  const n = await readUnadoptedPublicationOwnerCount(engine);
+  return Number(n ?? 0);
 }
 
 /** Throws `carry_shared_publication_not_adopted` before the fence when the store could not adopt the flag the brain enables. */
@@ -51,9 +45,7 @@ export async function refuseUnadoptedOwners(engine: BrainEngine): Promise<void> 
  * the verification's to find, behind the fence; `gbrain engine swap --to rust --abort` is the way out.
  */
 export async function refuseGitCanonicalMismatch(engine: BrainEngine): Promise<void> {
-  const [row] = await engine.executeRaw<{ carried: number | string | null; held: number | string }>(
-    `SELECT (SELECT strict_sources FROM git_canonical_brain WHERE singleton = 1) AS carried,
-            (SELECT count(*) FROM sources WHERE config->>'canonical' = 'git') AS held`);
+  const row = await readGitCanonicalCounts(engine);
   if (row?.carried === null || row?.carried === undefined) return;
   const [carried, held] = [Number(row.carried), Number(row.held)];
   if (carried !== held) throw new CarryError('carry_git_canonical_mismatch', `git_canonical_brain.strict_sources is ${carried} on the primary, but ${held} source(s) are Git-canonical; the Rust store would refuse the carry`);

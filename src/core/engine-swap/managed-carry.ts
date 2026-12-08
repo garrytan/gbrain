@@ -19,6 +19,7 @@
  */
 import { createHash, type Hash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { disableRowSecurityForTransaction, readDatabaseClockUtc } from '../engine-sql/managed-carry-reads.ts';
 import { quoteIdent, readKeysetRows, withDigestSession, type DigestPlan, type KeysetRow } from '../persistence/graduation-digest.ts';
 import { relationRead } from '../../shadow/seed.ts';
 import { rowDigest, sortKey, sortKeyUnsupported } from '../../shadow/follow-digest.ts';
@@ -119,7 +120,7 @@ const onlyRelation = (relation: string): string => `ONLY ${quoteIdent(relation)}
  * reads the same rows, would agree with it).
  */
 const withCarrySession = <T>(primary: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> =>
-  withDigestSession(primary, async tx => { await tx.executeRaw(`SELECT set_config('row_security', 'off', true)`); return fn(tx); });
+  withDigestSession(primary, async tx => { await disableRowSecurityForTransaction(tx); return fn(tx); });
 
 async function readPlan(primary: BrainEngine, r: ManagedCarryRelationPlan): Promise<DigestPlan> {
   const plan = await withCarrySession(primary, tx => relationRead(tx, r.relation, r.key, [], onlyRelation));
@@ -243,8 +244,7 @@ async function readRowsByKey(primary: BrainEngine, plan: DigestPlan, keys: reado
 
 /** The primary's clock, ISO-8601 in UTC: the store judges a consumer stale against it, not against this host's clock. */
 async function primaryNow(primary: BrainEngine): Promise<string> {
-  const [row] = await primary.executeRaw<{ now: string }>(`SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS now`);
-  return row!.now;
+  return readDatabaseClockUtc(primary);
 }
 
 async function primaryCount(primary: BrainEngine, relation: string): Promise<number> {

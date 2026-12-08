@@ -68,6 +68,7 @@ const CONSTANT_ALLOWLIST: Record<string, string> = {
   CREDENTIAL_RESEAL_HELD: 'src/core/page-state/credential-reseal-hold.ts: constant live-credential-re-chunk-hold predicate over the pages alias p; the op and producer are module constants (no input)',
   NOT_CONVERSATION_SLOT_SQL: 'src/core/chronicle/ontology.ts: constant conversation-source prefix exclusion over the facts source column (no input)',
   NON_TEXT_FRONTMATTER_KEYS_SQL: 'src/core/persistence/content-author-schema.ts: constant text[] literal of the code-constant NON_TEXT_FRONTMATTER_KEYS (GST-4056); no values',
+  RELATIONS_SQL: 'src/core/engine-sql/managed-carry-tracking.ts: constant ARRAY[...]::text[] literal of the code-constant MANAGED_CARRY_RELATIONS names, spliced into the carry-tracking DO blocks (a DO block takes no bind parameters); no values',
 };
 
 const VETTED_BUILDERS: Record<string, string> = {
