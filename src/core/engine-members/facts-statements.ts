@@ -13,6 +13,7 @@ import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
 import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts';
 
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
+import type * as PagePurgeSql from '../engine-sql/page-purge.ts';
 
 export interface FactsStatementMembers {
   deletePurgedPageHolds(sourceId: string, slug: string, pageId?: number | null): Promise<string[]>;
@@ -35,6 +36,32 @@ export interface FactsStatementMembers {
   matchHeadStems(heads: readonly string[], terms: readonly string[]): Promise<FactsTrustSql.HeadStemRow[]>;
   listFactsForRelevance(q: FactsTrustSql.FactRelevanceQuery): Promise<FactsTrustSql.FactRelevanceRow[]>;
   deletePurgedPageTrustProposals(sourceId: string, pageId: number, factIds: number[], takeIds: number[]): Promise<number>;
+  /** The page's first 1000 facts by id (outcome markers included; the caller drops them): the journal sweep's claims. Reads facts. */
+  listPurgeClaimFacts(sourceId: string, slug: string): Promise<PagePurgeSql.PurgeClaimFactRow[]>;
+  /** The page's first 1000 takes by id. Reads takes. */
+  listPurgeClaimTakes(pageId: number): Promise<PagePurgeSql.PurgeClaimTakeRow[]>;
+  /** Every claim of the page, once each in text order: its facts (outcome markers apart) and its takes, unbounded. Reads facts and takes. */
+  listPurgeSegmentClaims(sourceId: string, slug: string, pageId: number): Promise<string[]>;
+  /** The queued purges (`delete_page`, `intent.purge` true) of the source after `afterSequence`, by sequence, up to `limit`, each with the page id at its slug (null for none). Reads persistence_requests and pages. */
+  listQueuedPagePurges(sourceId: string, afterSequence: string, limit: number): Promise<PagePurgeSql.QueuedPagePurgeRow[]>;
+  /** The slug of the belief stream of every link to or from the page (the origin page's when the link has one), once each, sorted. Reads links and pages. */
+  listPageLinkStreams(sourceId: string, pageId: number): Promise<string[]>;
+  /** The page purge's fact tombstones: one per distinct claim of the page's facts, outcome markers apart (`ON CONFLICT DO NOTHING`). Writes fact_purges; run it in the purge transaction. */
+  insertPageFactPurges(sourceId: string, slug: string, requestId: string, actor: string): Promise<void>;
+  /** The page's newest 1000 saved versions, newest first, with the columns that give each body its import hash. Reads page_versions. */
+  listPageVersionBodiesForPurge(pageId: number): Promise<PagePurgeSql.PageVersionPurgeRow[]>;
+  /** The page's stored content hash and body generation, null when no page has the id. Reads pages. */
+  readPurgePageBody(pageId: number): Promise<PagePurgeSql.PurgePageBodyRow | null>;
+  /** Each distinct claim of the page that is not an outcome marker (fingerprint, visibility, subject), sorted. Reads facts. */
+  listPageMirrorFacts(sourceId: string, slug: string): Promise<PagePurgeSql.PageMirrorFactRow[]>;
+  /** The fingerprint of each distinct take claim of the page, sorted. Reads takes. */
+  listPageMirrorTakeHashes(pageId: number): Promise<string[]>;
+  /** How many chunks, versions, takes and timeline entries the page has: what its hard delete removes by cascade. Reads content_chunks, page_versions, takes and timeline_entries. */
+  countPageCascadeRows(pageId: number): Promise<PagePurgeSql.PageCascadeCounts>;
+  /** The distinct source paths of the page's saved versions, up to 64, sorted. Reads page_versions. */
+  listPageVersionSourcePaths(pageId: number): Promise<string[]>;
+  /** The page's facts (filed on it or extracted from it and filed on none); how many. Writes facts; run it in the purge transaction. */
+  deletePurgedPageFacts(sourceId: string, slug: string): Promise<number>;
   listRekeyLosers(sourceId: string, move: OntologyRepairSql.RekeyMove): Promise<Array<{ id: number | string; keep: number | string }>>;
   deleteRekeyLosers(ids: number[]): Promise<void>;
   repointSupersededToKept(ids: number[], keeps: number[]): Promise<void>;

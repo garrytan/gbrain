@@ -13,3 +13,6 @@ export const deletePurgedSlugHolds: Member<'deletePurgedSlugHolds'> = (brain, so
 };
 
 export const listPageSecretOccurrences: Member<'listPageSecretOccurrences'> = async () => [];
+
+export const deletePurgedPageFacts: Member<'deletePurgedPageFacts'> = (brain, sourceId, slug) =>
+  storeCall({ member: 'deletePurgedPageFacts', sourceId }, () => brain.deletePurgedPageFacts(sourceId, slug));

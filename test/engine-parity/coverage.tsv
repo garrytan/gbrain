@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 734/976
+# covered: 751/989
+# page_purge_reads_direct: 13/13
 # handover_counts_direct: 6/6
 # client_mutations_direct: 4/4
 # credential_bindings_direct: 5/5
@@ -174,10 +175,10 @@
 # cli_reads_ops: 0/2
 # link_reads: 0/2
 # calibration_profiles: 0/3
-# trust: 0/10
+# trust: 1/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 9/43
+# persistence_journal: 12/43
 # facts_recall: 0/1
 # facts_trust: 1/6
 # purge_plan: 0/3
@@ -234,6 +235,19 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listPurgeClaimFacts	page_purge_reads_direct	yes	2	no	yes	yes	serves
+listPurgeClaimTakes	page_purge_reads_direct	yes	1	no	yes	yes	serves
+listPurgeSegmentClaims	page_purge_reads_direct	yes	1	no	yes	yes	serves
+listQueuedPagePurges	page_purge_reads_direct	yes	1	no	yes	yes	serves
+listPageLinkStreams	page_purge_reads_direct	yes	1	no	yes	yes	serves
+insertPageFactPurges	page_purge_reads_direct	yes	1	no	yes	yes	serves
+listPageVersionBodiesForPurge	page_purge_reads_direct	yes	1	no	yes	yes	serves
+readPurgePageBody	page_purge_reads_direct	yes	1	no	yes	yes	serves
+listPageMirrorFacts	page_purge_reads_direct	yes	1	no	yes	yes	serves
+listPageMirrorTakeHashes	page_purge_reads_direct	yes	1	no	yes	yes	serves
+countPageCascadeRows	page_purge_reads_direct	yes	1	no	yes	yes	serves
+listPageVersionSourcePaths	page_purge_reads_direct	yes	1	no	yes	yes	serves
+deletePurgedPageFacts	page_purge_reads_direct	yes	1	no	yes	yes	serves
 listHandoverPrefixPages	handover_counts_direct	yes	1	no	yes	yes	serves
 countMemberPage	handover_counts_direct	yes	1	no	yes	yes	serves
 countMemberPageFacts	handover_counts_direct	yes	1	no	yes	yes	serves
@@ -644,7 +658,7 @@ getLatestCalibrationProfile	calibration_profiles	no	0	no	-	-	-
 insertCalibrationProfile	calibration_profiles	no	0	no	-	-	-
 purgeCalibrationProfilesByWave	calibration_profiles	no	0	no	-	-	-
 insertFactWithdrawal	trust	no	0	no	-	-	-
-isFactPurged	trust	no	0	no	-	-	-
+isFactPurged	trust	yes	1	no	yes	yes	refuses:pages
 readSourcePurgeFlags	trust	no	0	no	-	-	-
 listPurgedTakeRows	trust	no	0	no	-	-	-
 upsertWriteGateReceipt	trust	no	0	no	-	-	-
@@ -683,8 +697,8 @@ readAccessTokenWriteGrant	persistence_journal	no	0	no	-	-	-
 shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
 readCounterRows	persistence_journal	no	0	no	-	-	-
 readAdmissionRate	persistence_journal	no	0	no	-	-	-
-lockPersistenceCounters	persistence_journal	no	0	no	-	-	-
-insertWriteRequest	persistence_journal	no	0	no	-	-	-
+lockPersistenceCounters	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
+insertWriteRequest	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
 stampWriteClaim	persistence_journal	no	0	no	-	-	-
 lockWriteRequest	persistence_journal	no	0	no	-	-	-
@@ -692,7 +706,7 @@ completeWriteRow	persistence_journal	no	0	no	-	-	-
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	no	0	no	-	-	-
+readSourceMembership	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 findTopologyChanges	persistence_journal	no	0	no	-	-	-
 renewWriteClaim	persistence_journal	no	0	no	-	-	-
 releaseUnpublishedClaim	persistence_journal	no	0	no	-	-	-
@@ -792,7 +806,7 @@ getPage	pages	yes	67	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	249	yes	yes	yes	serves
+putPage	pages	yes	255	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -852,7 +866,7 @@ slugsEndingIn	search_reads	yes	2	no	yes	yes	serves
 generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
-upsertChunks	chunks	yes	23	yes	yes	yes	serves
+upsertChunks	chunks	yes	24	yes	yes	yes	serves
 sealChunks	chunks	yes	21	no	yes	yes	serves
 getChunks	chunks	yes	26	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
@@ -891,7 +905,7 @@ markPagesAttendanceBlocked	extraction	yes	1	no	yes	yes	serves
 countStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
 listStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
 stripStaleFrontmatterKeys	extraction	yes	1	no	yes	yes	serves
-addLink	links	yes	38	yes	yes	yes	serves
+addLink	links	yes	39	yes	yes	yes	serves
 addLinksBatch	links	yes	1	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	1	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	1	no	yes	yes	serves
@@ -928,7 +942,7 @@ storedTimelineRowsByPageIds	timeline	yes	1	no	yes	yes	refuses:raw_sql
 countSegmentedTimelinePages	timeline	yes	1	no	yes	yes	refuses:raw_sql
 countTimelineCommentMarkupRows	timeline	yes	1	no	yes	yes	refuses:raw_sql
 listTimelineOrphanPages	timeline	yes	1	no	yes	yes	refuses:raw_sql
-addTimelineEntry	timeline	yes	15	yes	yes	yes	serves
+addTimelineEntry	timeline	yes	16	yes	yes	yes	serves
 addTimelineEntriesBatch	timeline	yes	1	no	yes	yes	serves
 getTimeline	timeline	yes	13	yes	yes	yes	serves
 getTimelineForDate	timeline	yes	2	no	yes	yes	serves
@@ -948,7 +962,7 @@ upsertFile	raw_files	yes	5	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	1	no	yes	yes	serves
 listFiles	raw_files	no	0	no	-	-	-
-addTakesBatch	takes	yes	28	yes	yes	yes	serves
+addTakesBatch	takes	yes	30	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	3	no	yes	yes	serves
 listTakes	takes	yes	16	no	yes	yes	serves
 searchTakes	takes	yes	2	no	yes	yes	serves
@@ -976,8 +990,8 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	37	yes	yes	yes	serves
-insertFacts	facts	yes	16	no	yes	yes	serves
+insertFact	facts	yes	40	yes	yes	yes	serves
+insertFacts	facts	yes	19	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	9	no	yes	yes	serves
 listFactsByEntity	facts	yes	16	yes	yes	yes	serves
@@ -1007,7 +1021,7 @@ readSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 upsertSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 retireSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 deleteRewrittenSegmentDerivations	segmented_body	no	0	no	-	-	-
-createVersion	versions	yes	8	no	yes	yes	serves
+createVersion	versions	yes	9	no	yes	yes	serves
 getVersions	versions	yes	7	no	yes	yes	serves
 revertToVersion	versions	yes	2	no	yes	yes	serves
 countOnboardSignal	stats_ingest	yes	1	no	yes	yes	refuses:health

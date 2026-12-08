@@ -11,6 +11,17 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'listPurgeClaimFacts',
+  'listPurgeClaimTakes',
+  'listPurgeSegmentClaims',
+  'listQueuedPagePurges',
+  'listPageLinkStreams',
+  'listPageVersionBodiesForPurge',
+  'readPurgePageBody',
+  'listPageMirrorFacts',
+  'listPageMirrorTakeHashes',
+  'countPageCascadeRows',
+  'listPageVersionSourcePaths',
   'listHandoverPrefixPages',
   'countMemberPage',
   'countMemberPageFacts',
@@ -231,6 +242,8 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  insertPageFactPurges: 'ask the operator to inspect the purge receipt before another attempt; listPageMirrorFacts reads the claims, not their tombstones',
+  deletePurgedPageFacts: 'listPurgeClaimFacts for the page before another attempt',
   deleteOAuthClient: 'readOauthClientForUpdate for the exact client before another attempt',
   patchOauthClient: 'readOauthClientForUpdate for the exact client before another attempt',
   insertOauthClient: 'readOauthClientForUpdate for the exact client before another attempt',
