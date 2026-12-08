@@ -348,7 +348,7 @@ test/scripts/build-schema-migrations.test.ts	generator diagnostics (FAIL/Why/Fix
 test/scripts/build-schema-migrations.test.ts	out-of-order landing check	2	exec-scan
 test/scripts/check-bytecode-parity.test.ts	bytecode release build	7	readFileSync
 test/scripts/check-core-world-reads.test.ts	check-core-world-reads.ts: the ratchet	5	readFileSync
-test/scripts/check-dynamic-ci.test.ts	check-dynamic-ci.ts	3	exec-scan,readFileSync
+test/scripts/check-dynamic-ci.test.ts	check-dynamic-ci.ts	4	exec-scan,readFileSync
 test/scripts/check-function-size.test.ts	check-function-size.ts rules	11	readFileSync
 test/scripts/check-item-allowlist-catches.test.ts	CLI	2	readFileSync
 test/scripts/check-master-preserved.test.ts	(file-level)	82	readFileSync
@@ -389,7 +389,7 @@ test/scripts/e2e-wiring.test.ts	(file-level)	14	readFileSync
 test/scripts/engine-pregate-issue.test.ts	engine pre-gate issue routing	11	readFileSync
 test/scripts/engine-raw-sql-ratchet.test.ts	check-engine-raw-sql-ratchet.ts: shrink-only baseline	11	readFileSync
 test/scripts/fix-wave-gate.test.ts	fix-wave gate workflow	3	readFileSync
-test/scripts/full-ci-workflow.test.ts	full CI on pull requests	8	readFileSync
+test/scripts/full-ci-workflow.test.ts	full CI on pull requests	9	readFileSync
 test/scripts/full-ci-workflow.test.ts	full-ci label lifetime	7	readFileSync
 test/scripts/full-ci-workflow.test.ts	master-push reuse of a passed full-suite run	2	readFileSync
 test/scripts/gh-issue-agent-filed.test.ts	agent-filed label	2	readFileSync
