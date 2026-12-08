@@ -1,0 +1,13 @@
+CONTEXT: diff=/var/tmp/m3/a1-cut/ship/audit/diff.patch bytes=264312 files=35 commits=3 log=/var/tmp/m3/a1-cut/ship/audit/commits.txt
+TODOS: bytes=2442 hits=2 file=/var/tmp/m3/a1-cut/ship/audit/todos.md (Steps 8.2 and 14 read this file, never TODOS.md whole)
+COVERAGE_MAP: rust/crates/gbrain-napi/src/families/managed_carry.rs changed_tests=0 referencing_tests=0
+COVERAGE_MAP: rust/crates/gbrain-napi/src/families/mod.rs changed_tests=2 referencing_tests=4054
+COVERAGE_MAP: rust/crates/gbrain-napi/src/families/swap_fence.rs changed_tests=1 referencing_tests=0
+COVERAGE_MAP: rust/crates/gbrain-store/src/journal.rs changed_tests=1 referencing_tests=429
+COVERAGE_MAP: rust/crates/gbrain-store/src/jsonb_exact.rs changed_tests=0 referencing_tests=0
+COVERAGE_MAP: rust/crates/gbrain-store/src/persistence.rs changed_tests=1 referencing_tests=2671
+COVERAGE_MAP: rust/crates/gbrain-store/src/persistence/carry.rs changed_tests=1 referencing_tests=957
+COVERAGE_MAP: rust/crates/gbrain-store/src/persistence/carry/derive.rs changed_tests=1 referencing_tests=739
+Coverage: 6 of 27 changed runtime files have no changed test naming them (rust/crates/gbrain-napi/src/families/managed_carry.rs,rust/crates/gbrain-store/src/jsonb_exact.rs,rust/crates/gbrain-store/src/persistence/effects.rs,rust/crates/gbrain-store/src/persistence/housekeeping.rs,+2 more); map=/var/tmp/m3/a1-cut/ship/audit/coverage.txt
+PLAN_CANDIDATE: docs/designs/RUST_STORE_CRATE_BOUNDARIES.md
+READER: coverage=needed plan=needed

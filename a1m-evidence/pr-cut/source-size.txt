@@ -1,0 +1,27 @@
+Conservative cap count: 2,963 added Rust source lines, excluding standalone test files but INCLUDING all inline tests, comments and blank lines. This is an upper bound under 15,000.
+Diff size: 264,312 bytes, under 2 MB.
+Added Rust source lines excluding standalone tests and trailing cfg(test) modules: 1766
+Comments and blank lines included. No TypeScript source change.
+rust/crates/gbrain-napi/src/families/managed_carry.rs	117
+rust/crates/gbrain-napi/src/families/mod.rs	1
+rust/crates/gbrain-napi/src/families/swap_fence.rs	4
+rust/crates/gbrain-store/src/journal.rs	140
+rust/crates/gbrain-store/src/jsonb_exact.rs	6
+rust/crates/gbrain-store/src/persistence.rs	1
+rust/crates/gbrain-store/src/persistence/carry.rs	31
+rust/crates/gbrain-store/src/persistence/carry/derive.rs	141
+rust/crates/gbrain-store/src/persistence/carry/rows.rs	1111
+rust/crates/gbrain-store/src/persistence/effects.rs	55
+rust/crates/gbrain-store/src/persistence/housekeeping.rs	11
+rust/crates/gbrain-store/src/persistence/notifier.rs	1
+rust/crates/gbrain-store/src/persistence/op_checkpoint.rs	1
+rust/crates/gbrain-store/src/persistence/receipt_compaction.rs	28
+rust/crates/gbrain-store/src/persistence/worktree_admission.rs	1
+rust/crates/gbrain-store/src/persistence/worktrees.rs	3
+rust/crates/gbrain-store/src/persistence/worktrees/release.rs	1
+rust/crates/gbrain-store/src/restore.rs	0
+rust/crates/gbrain-store/src/seed.rs	1
+rust/crates/gbrain-store/src/seed/decode.rs	4
+rust/crates/gbrain-store/src/seed/follow.rs	0
+rust/crates/gbrain-store/src/shared_skill_publication.rs	22
+rust/crates/gbrain-store/src/swap_fence.rs	86

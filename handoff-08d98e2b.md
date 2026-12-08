@@ -75,3 +75,11 @@ Master is an ancestor. All changed paths versus master fall within the original 
 Conservative source size: 2,963 added Rust lines excluding standalone tests but INCLUDING inline tests, comments and blanks. Full diff 264,312 bytes.
 A1 addon build job `b08ab6f1` runs with A1's own target directory. Typecheck and plain push job `aa5ae568` runs.
 Next: cheap guards beside master, all four parity lanes at merged head, real ship receipt with no PR, refreshed draft. No readiness claim for the merged head yet.
+
+A1 merge is pushed. Addon rebuilt successfully, SHA-256 `d807da7944f6284eaee9ef11449d80fa58f660d13c91322e0df6564a1a9bb40a`.
+All 118 guard commands pass at merged A1 and pinned master (236 executions); table in a1m-evidence/pr-cut/guards-compare.md. These run under Bun 1.4.5 and Node 24.23.0, before ship installed pinned Bun 1.4.4 and Node 24.18.0.
+Fresh parity job `de6bf4b7` runs all lanes with pinned runtimes; its PG lanes run sequentially to avoid shared-database collisions.
+Fresh Rust tests job `e2278bb5` runs in the A1 target directory.
+Real ship preflight and audit ran. Ship run `managed-a1-cut-08d98e2b`; budget run `ship-20261208T122549-d496f8`, estimate meter, not host token evidence.
+Ship manifest requires four blocking readers. No reader started because the parent's no-review boundary conflicts with the receipt request. DECISION sent to parent, message 10597727: permit only ship-required readers (recommended), or parent owns the receipt.
+Ship install and launch details are in /var/tmp/m3/a1-cut/gstack-install.txt. Source the exact GSTACK_LAUNCH_FILE it names.

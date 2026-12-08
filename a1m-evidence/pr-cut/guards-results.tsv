@@ -1,0 +1,237 @@
+tree	guard	rc	seconds	command
+head	check:source-config-leak	0	0	bash scripts/check-source-config-leak.sh
+master	check:source-config-leak	0	0	bash scripts/check-source-config-leak.sh
+head	check:no-pii-agent-voice	0	0	bash scripts/check-no-pii-in-agent-voice.sh
+master	check:no-pii-agent-voice	0	0	bash scripts/check-no-pii-in-agent-voice.sh
+head	check:synthetic-corpus-privacy	0	0	bash scripts/check-synthetic-corpus-privacy.sh
+master	check:synthetic-corpus-privacy	0	0	bash scripts/check-synthetic-corpus-privacy.sh
+head	check:system-of-record	0	0	bash scripts/check-system-of-record.sh
+master	check:system-of-record	0	0	bash scripts/check-system-of-record.sh
+head	check:admin-scope-drift	0	0	bash scripts/check-admin-scope-drift.sh
+master	check:admin-scope-drift	0	0	bash scripts/check-admin-scope-drift.sh
+head	check:cli-exec	0	0	bash scripts/check-cli-executable.sh
+master	check:cli-exec	0	0	bash scripts/check-cli-executable.sh
+head	check:engine-dynamic-import	0	1	bash scripts/check-engine-dynamic-import.sh
+master	check:engine-dynamic-import	0	1	bash scripts/check-engine-dynamic-import.sh
+head	check:file-url-pathname	0	1	bash scripts/check-file-url-pathname.sh
+master	check:file-url-pathname	0	0	bash scripts/check-file-url-pathname.sh
+head	check:grok-pin	0	0	bash scripts/check-grok-pin.sh
+master	check:grok-pin	0	0	bash scripts/check-grok-pin.sh
+head	check:opencode-pin	0	0	bash scripts/check-opencode-pin.sh
+master	check:opencode-pin	0	0	bash scripts/check-opencode-pin.sh
+head	check:pin-doc-privacy	0	0	bash scripts/check-pin-doc-privacy.sh
+master	check:pin-doc-privacy	0	0	bash scripts/check-pin-doc-privacy.sh
+head	check:gateway-routed	0	0	bash scripts/check-gateway-routed-no-direct-anthropic.sh
+master	check:gateway-routed	0	0	bash scripts/check-gateway-routed-no-direct-anthropic.sh
+head	check:worker-pool-atomicity	0	1	bash scripts/check-worker-pool-atomicity.sh
+master	check:worker-pool-atomicity	0	0	bash scripts/check-worker-pool-atomicity.sh
+head	check:doc-history	0	1	bash scripts/check-key-files-current-state.sh
+master	check:doc-history	0	1	bash scripts/check-key-files-current-state.sh
+head	check:docs-repo-paths	0	1	bun test --timeout 60000 test/docs-repo-paths.test.ts
+master	check:docs-repo-paths	0	0	bun test --timeout 60000 test/docs-repo-paths.test.ts
+head	check:resolver	0	1	bun src/cli.ts check-resolvable --strict --skills-dir skills/
+master	check:resolver	0	0	bun src/cli.ts check-resolvable --strict --skills-dir skills/
+head	check:skill-brain-first	0	2	bash scripts/check-skill-brain-first.sh
+master	check:skill-brain-first	0	2	bash scripts/check-skill-brain-first.sh
+head	check:skill-publication	0	0	bun scripts/check-skill-publication.ts
+master	check:skill-publication	0	0	bun scripts/check-skill-publication.ts
+head	check:skill-health	0	0	bun scripts/check-skill-health.ts
+master	check:skill-health	0	0	bun scripts/check-skill-health.ts
+head	check:plugin-tree	0	1	bash scripts/check-plugin-tree.sh
+master	check:plugin-tree	0	1	bash scripts/check-plugin-tree.sh
+head	check:wasm	0	4	bash scripts/check-wasm-embedded.sh
+master	check:wasm	0	4	bash scripts/check-wasm-embedded.sh
+head	check:pglite-embedded	0	12	bash scripts/check-pglite-embedded.sh
+master	check:pglite-embedded	0	14	bash scripts/check-pglite-embedded.sh
+head	check:skills-embedded	0	1	bash scripts/check-skills-embedded.sh
+master	check:skills-embedded	0	4	bash scripts/check-skills-embedded.sh
+head	check:image-decoders	0	2	bash scripts/check-image-decoders-embedded.sh
+master	check:image-decoders	0	1	bash scripts/check-image-decoders-embedded.sh
+head	check:newlines	0	22	bash scripts/check-trailing-newline.sh
+master	check:newlines	0	35	bash scripts/check-trailing-newline.sh
+head	check:jsonb	0	1	bash scripts/check-jsonb-pattern.sh
+master	check:jsonb	0	2	bash scripts/check-jsonb-pattern.sh
+head	check:jsonb-params	0	0	node scripts/check-jsonb-params.mjs
+master	check:jsonb-params	0	1	node scripts/check-jsonb-params.mjs
+head	check:search-path	0	58	bash scripts/check-search-path.sh
+master	check:search-path	0	61	bash scripts/check-search-path.sh
+head	check:no-double-retry	0	0	bash scripts/check-no-double-retry.sh
+master	check:no-double-retry	0	0	bash scripts/check-no-double-retry.sh
+head	check:batch-audit-site	0	0	bash scripts/check-batch-audit-site.sh
+master	check:batch-audit-site	0	0	bash scripts/check-batch-audit-site.sh
+head	check:worker-lock-renewal-shape	0	0	bash scripts/check-worker-lock-renewal-shape.sh
+master	check:worker-lock-renewal-shape	0	0	bash scripts/check-worker-lock-renewal-shape.sh
+head	check:bootstrap-tag	0	0	bash scripts/check-bootstrap-tag.sh
+master	check:bootstrap-tag	0	0	bash scripts/check-bootstrap-tag.sh
+head	check:install-ref	0	3	bun scripts/check-install-ref.ts
+master	check:install-ref	0	8	bun scripts/check-install-ref.ts
+head	check:bootstrap-templates	0	0	bash scripts/check-bootstrap-templates.sh
+master	check:bootstrap-templates	0	0	bash scripts/check-bootstrap-templates.sh
+head	check:source-id-projection	0	1	bash scripts/check-source-id-projection.sh
+master	check:source-id-projection	0	1	bash scripts/check-source-id-projection.sh
+head	check:privacy	0	3	bash scripts/check-privacy.sh
+master	check:privacy	0	5	bash scripts/check-privacy.sh
+head	check:proposal-pii	0	0	bash scripts/check-proposal-pii.sh
+master	check:proposal-pii	0	0	bash scripts/check-proposal-pii.sh
+head	check:eval-glossary	0	0	bash scripts/check-eval-glossary-fresh.sh
+master	check:eval-glossary	0	0	bash scripts/check-eval-glossary-fresh.sh
+head	check:cli-reference	0	1	bun scripts/generate-cli-reference.ts --check
+master	check:cli-reference	0	1	bun scripts/generate-cli-reference.ts --check
+head	check:tool-reference	0	0	bun scripts/generate-tool-reference.ts --check
+master	check:tool-reference	0	0	bun scripts/generate-tool-reference.ts --check
+head	check:tool-catalog	0	1	bash scripts/check-tool-catalog-fresh.sh
+master	check:tool-catalog	0	1	bash scripts/check-tool-catalog-fresh.sh
+head	check:skills-manifest	0	0	bash scripts/check-skills-manifest-fresh.sh
+master	check:skills-manifest	0	0	bash scripts/check-skills-manifest-fresh.sh
+head	check:skills-lock-history	0	0	bun scripts/check-skills-lock-history.ts
+master	check:skills-lock-history	0	0	bun scripts/check-skills-lock-history.ts
+head	check:moved-skills	0	0	bun scripts/check-moved-skills.ts
+master	check:moved-skills	0	0	bun scripts/check-moved-skills.ts
+head	check:test-names	0	0	bash scripts/check-test-real-names.sh
+master	check:test-names	0	0	bash scripts/check-test-real-names.sh
+head	check:test-fragment-reads	0	0	bash scripts/check-test-fragment-reads.sh
+master	check:test-fragment-reads	0	0	bash scripts/check-test-fragment-reads.sh
+head	check:progress	0	0	bash scripts/check-progress-to-stdout.sh
+master	check:progress	0	0	bash scripts/check-progress-to-stdout.sh
+head	check:no-tracked-symlinks	0	0	bash scripts/check-no-tracked-symlinks.sh
+master	check:no-tracked-symlinks	0	0	bash scripts/check-no-tracked-symlinks.sh
+head	check:admin-build	0	3	bash scripts/check-admin-build.sh
+master	check:admin-build	0	3	bash scripts/check-admin-build.sh
+head	check:admin-embedded	0	0	bash scripts/check-admin-embedded.sh
+master	check:admin-embedded	0	0	bash scripts/check-admin-embedded.sh
+head	check:test-isolation	0	5	bash scripts/check-test-isolation.sh
+master	check:test-isolation	0	5	bash scripts/check-test-isolation.sh
+head	check:test-env-opt-ins	0	12	bun scripts/check-test-env-opt-ins.ts
+master	check:test-env-opt-ins	0	10	bun scripts/check-test-env-opt-ins.ts
+head	check:postgres-lanes	0	17	bun scripts/check-postgres-lane-coverage.ts
+master	check:postgres-lanes	0	17	bun scripts/check-postgres-lane-coverage.ts
+head	check:no-committed-shard-weights	0	0	bun scripts/check-no-committed-shard-weights.ts
+master	check:no-committed-shard-weights	0	0	bun scripts/check-no-committed-shard-weights.ts
+head	check:recipe-pricing	0	0	bun scripts/check-recipe-pricing.ts
+master	check:recipe-pricing	0	0	bun scripts/check-recipe-pricing.ts
+head	check:fuzz-purity	0	0	bash scripts/check-fuzz-purity.sh
+master	check:fuzz-purity	0	0	bash scripts/check-fuzz-purity.sh
+head	check:operations-filter-bypass	0	0	bash scripts/check-operations-filter-bypass.sh
+master	check:operations-filter-bypass	0	0	bash scripts/check-operations-filter-bypass.sh
+head	check:fixture-privacy	0	0	bash scripts/check-fixture-privacy.sh
+master	check:fixture-privacy	0	0	bash scripts/check-fixture-privacy.sh
+head	check:conversation-parser	0	1	bun src/cli.ts eval conversation-parser test/fixtures/conversation-formats/all.jsonl --no-llm
+master	check:conversation-parser	0	1	bun src/cli.ts eval conversation-parser test/fixtures/conversation-formats/all.jsonl --no-llm
+head	check:eval-chronicle	0	6	bun src/cli.ts eval chronicle
+master	check:eval-chronicle	0	6	bun src/cli.ts eval chronicle
+head	check:eval-canary	0	11	bun run scripts/run-eval-canary.ts
+master	check:eval-canary	0	14	bun run scripts/run-eval-canary.ts
+head	check:pg-url-redaction	0	0	bash scripts/check-pg-url-redaction.sh
+master	check:pg-url-redaction	0	0	bash scripts/check-pg-url-redaction.sh
+head	check:source-scope-onboard	0	0	bash scripts/check-source-scope-onboard.sh
+master	check:source-scope-onboard	0	0	bash scripts/check-source-scope-onboard.sh
+head	check:getpage-scope	0	0	node scripts/check-getpage-scoped-write.mjs
+master	check:getpage-scope	0	0	node scripts/check-getpage-scoped-write.mjs
+head	check:relative-dotdot	0	0	node scripts/check-relative-dotdot.mjs
+master	check:relative-dotdot	0	0	node scripts/check-relative-dotdot.mjs
+head	check:origin-assignment	0	0	node scripts/check-origin-assignment.mjs
+master	check:origin-assignment	0	0	node scripts/check-origin-assignment.mjs
+head	check:skill-refs	0	1	bun scripts/check-skill-refs.mjs
+master	check:skill-refs	0	1	bun scripts/check-skill-refs.mjs
+head	check:guard-self-test	0	25	bash scripts/guard-self-test.sh
+master	check:guard-self-test	0	26	bash scripts/guard-self-test.sh
+head	check:error-codes	0	0	bun scripts/build-error-codes.ts --check
+master	check:error-codes	0	0	bun scripts/build-error-codes.ts --check
+head	check:rust-engine-status	0	1	bun scripts/build-rust-engine-status.ts --check
+master	check:rust-engine-status	0	2	bun scripts/build-rust-engine-status.ts --check
+head	check:write-gate-regex	0	0	bun scripts/check-write-gate-regex.ts
+master	check:write-gate-regex	0	0	bun scripts/check-write-gate-regex.ts
+head	check:agent-protocol	0	0	bun scripts/build-agent-protocol.ts --check
+master	check:agent-protocol	0	0	bun scripts/build-agent-protocol.ts --check
+head	check:agent-contract	0	23	bun scripts/check-agent-contract.ts
+master	check:agent-contract	0	23	bun scripts/check-agent-contract.ts
+head	check:no-legacy-getconnection	0	0	bash scripts/check-no-legacy-getconnection.sh
+master	check:no-legacy-getconnection	0	0	bash scripts/check-no-legacy-getconnection.sh
+head	check:module-size	0	31	bash scripts/check-module-size.sh
+master	check:module-size	0	31	bash scripts/check-module-size.sh
+head	check:core-guard-coverage	0	0	node scripts/check-core-guard-coverage.mjs
+master	check:core-guard-coverage	0	0	node scripts/check-core-guard-coverage.mjs
+head	check:function-size	0	14	bun scripts/check-function-size.ts
+master	check:function-size	0	13	bun scripts/check-function-size.ts
+head	check:item-allowlist-catches	0	11	bun scripts/check-item-allowlist-catches.ts
+master	check:item-allowlist-catches	0	10	bun scripts/check-item-allowlist-catches.ts
+head	check:silent-read-catches	0	14	bun scripts/check-silent-read-catches.ts
+master	check:silent-read-catches	0	14	bun scripts/check-silent-read-catches.ts
+head	check:layering	0	5	bun scripts/check-layering.ts
+master	check:layering	0	4	bun scripts/check-layering.ts
+head	check:ai-sdk-importers	0	13	bun scripts/check-ai-sdk-importers.ts
+master	check:ai-sdk-importers	0	12	bun scripts/check-ai-sdk-importers.ts
+head	check:durable-flush	0	11	bun scripts/check-durable-flush.ts
+master	check:durable-flush	0	11	bun scripts/check-durable-flush.ts
+head	check:schema-error-predicates	0	12	bun scripts/check-schema-error-predicates.ts
+master	check:schema-error-predicates	0	11	bun scripts/check-schema-error-predicates.ts
+head	check:dynamic-ci	0	0	bun scripts/check-dynamic-ci.ts
+master	check:dynamic-ci	0	0	bun scripts/check-dynamic-ci.ts
+head	check:windows-hide	0	13	bun scripts/check-windows-hide.ts
+master	check:windows-hide	0	13	bun scripts/check-windows-hide.ts
+head	check:engine-sql-ratchet	0	1	bun scripts/check-engine-sql-ratchet.ts
+master	check:engine-sql-ratchet	0	1	bun scripts/check-engine-sql-ratchet.ts
+head	check:engine-raw-sql-ratchet	0	11	bun scripts/check-engine-raw-sql-ratchet.ts
+master	check:engine-raw-sql-ratchet	0	11	bun scripts/check-engine-raw-sql-ratchet.ts
+head	check:engine-kind-branches	0	10	bun scripts/check-engine-kind-branches.ts
+master	check:engine-kind-branches	0	11	bun scripts/check-engine-kind-branches.ts
+head	check:core-world-reads	0	9	bun scripts/check-core-world-reads.ts
+master	check:core-world-reads	0	7	bun scripts/check-core-world-reads.ts
+head	check:derived-census	0	0	bun scripts/check-derived-census.ts
+master	check:derived-census	0	0	bun scripts/check-derived-census.ts
+head	check:chunk-visibility	0	14	bun scripts/check-chunk-visibility.ts
+master	check:chunk-visibility	0	15	bun scripts/check-chunk-visibility.ts
+head	check:page-body-readers	0	13	bun scripts/check-page-body-readers.ts
+master	check:page-body-readers	0	13	bun scripts/check-page-body-readers.ts
+head	check:engine-sql-dynamic	0	1	bun scripts/check-engine-sql-dynamic.ts
+master	check:engine-sql-dynamic	0	1	bun scripts/check-engine-sql-dynamic.ts
+head	check:migration-projection	0	0	bun scripts/check-migration-projection.ts
+master	check:migration-projection	0	0	bun scripts/check-migration-projection.ts
+head	check:remote-privacy-reads	0	8	bun scripts/check-remote-privacy-reads.ts
+master	check:remote-privacy-reads	0	8	bun scripts/check-remote-privacy-reads.ts
+head	check:engine-sql-brands	0	2	bun scripts/check-engine-sql-brands.ts
+master	check:engine-sql-brands	0	2	bun scripts/check-engine-sql-brands.ts
+head	check:sync-run-state	0	1	bun scripts/check-sync-run-state.ts
+master	check:sync-run-state	0	0	bun scripts/check-sync-run-state.ts
+head	check:schema-migrations	0	0	bash scripts/check-schema-migrations-fresh.sh
+master	check:schema-migrations	0	0	bash scripts/check-schema-migrations-fresh.sh
+head	check:schema-fresh	0	0	bash scripts/check-schema-fresh.sh
+master	check:schema-fresh	0	0	bash scripts/check-schema-fresh.sh
+head	check:pglite-fresh-schema	0	8	bash scripts/check-pglite-fresh-schema.sh
+master	check:pglite-fresh-schema	0	8	bash scripts/check-pglite-fresh-schema.sh
+head	check:retired-phrases	0	0	bash scripts/check-retired-phrases.sh
+master	check:retired-phrases	0	0	bash scripts/check-retired-phrases.sh
+head	check:shared-tree-git	0	1	bash scripts/check-shared-tree-git.sh
+master	check:shared-tree-git	0	1	bash scripts/check-shared-tree-git.sh
+head	check:bash32	0	3	bash scripts/check-bash32.sh
+master	check:bash32	0	3	bash scripts/check-bash32.sh
+head	check:schema-migration-order	0	0	bun scripts/check-schema-migration-order.ts
+master	check:schema-migration-order	0	0	bun scripts/check-schema-migration-order.ts
+head	check:behavior-since	0	0	bun scripts/check-behavior-since.ts
+master	check:behavior-since	0	0	bun scripts/check-behavior-since.ts
+head	check:public-surface	0	2	bun scripts/check-public-surface.ts
+master	check:public-surface	0	2	bun scripts/check-public-surface.ts
+head	check:changelog-headings	0	0	bun scripts/check-changelog-headings.ts
+master	check:changelog-headings	0	0	bun scripts/check-changelog-headings.ts
+head	check:readme-append	0	0	bun scripts/check-readme-append.ts
+master	check:readme-append	0	0	bun scripts/check-readme-append.ts
+head	check:compile-autoload	0	0	bash scripts/check-compile-autoload.sh
+master	check:compile-autoload	0	0	bash scripts/check-compile-autoload.sh
+head	check:vendor-postgres	0	0	bash scripts/check-vendor-postgres.sh
+master	check:vendor-postgres	0	0	bash scripts/check-vendor-postgres.sh
+head	check:structural-manifest	0	1	bash scripts/check-structural-manifest.sh
+master	check:structural-manifest	0	1	bash scripts/check-structural-manifest.sh
+head	check:regen-all	0	16	bun scripts/regen-all.ts --check
+master	check:regen-all	0	15	bun scripts/regen-all.ts --check
+head	check:orphan-modules	0	4	node scripts/check-orphan-modules.mjs
+master	check:orphan-modules	0	5	node scripts/check-orphan-modules.mjs
+head	check:test-placeholders	0	16	node scripts/check-test-placeholders.mjs
+master	check:test-placeholders	0	16	node scripts/check-test-placeholders.mjs
+head	EXTRA:bun-test-timeout	0	0	bash scripts/check-bun-test-timeout.sh
+master	EXTRA:bun-test-timeout	0	0	bash scripts/check-bun-test-timeout.sh
+head	EXTRA:bytecode-parity	0	82	bun scripts/check-bytecode-parity.ts
+master	EXTRA:bytecode-parity	0	82	bun scripts/check-bytecode-parity.ts
+head	EXTRA:store-boundaries-selftest	0	0	node rust/scripts/check-store-boundaries.mjs --self-test
+master	EXTRA:store-boundaries-selftest	0	0	node rust/scripts/check-store-boundaries.mjs --self-test
+head	EXTRA:store-boundaries	0	7	node rust/scripts/check-store-boundaries.mjs
+master	EXTRA:store-boundaries	0	7	node rust/scripts/check-store-boundaries.mjs

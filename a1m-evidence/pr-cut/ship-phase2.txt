@@ -1,0 +1,12 @@
+RAN: 1/1 exit=0
+BRANCH: vorflux/managed-a1-master base=master
+STATUS: modified=0 untracked=0 (uncommitted changes ship with this run)
+DIFF: 35 files changed, 5834 insertions(+), 107 deletions(-); commits=3; over 200 lines: recommend /plan-eng-review or /autoplan
+PR: none open
+SCOPE: frontend=false
+MERGE: skipped (queue_mode stamp-at-merge: the slot stamp merges the base; docs/ship-policy.md#ship-before-ready)
+DISTRIBUTION: no new artifact paths
+POLICY: bump=patch queue_mode=stamp-at-merge review_scope=frozen history=merge-only (binds Steps 12-16 and history)
+RUNTIME_LINES: 5115 (gstack-ship-budget check --runtime-lines at the Step 9 and 12 boundaries)
+NEXT: Step 4: confirm the test framework, then rerun with --tests-only --lane <label>=<command> per suite (Step 5)
+PHASE: 2 done commands=1 elapsed_s=8 journal=/var/tmp/m3/a1-cut/ship/phases/2/journal.json
