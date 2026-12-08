@@ -1,3 +1,4 @@
+import * as originPurgeReads from './engine-sql/origin-purge-reads.ts';
 import type {McpRequestLogRow} from './engine-sql/telemetry.ts';
 import * as takeProposals from './engine-sql/take-proposals.ts';
 import type {HeldRowsQuery,GuardedTakeRowsQuery} from './engine-sql/trust-fence.ts';
@@ -1785,6 +1786,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   listUntiledSegmentedPages(opts?:repairPlanScansImpl.UntiledPageQuery){ return repairPlanScansImpl.listUntiledSegmentedPages(unscopedExecutor(this.engineSql,'repair tiling scan remains unscoped'),opts); }
   recordDerivationEdges(derived: factsTrustImpl.DerivationEdgeRef, sourceId: string | null, edges: readonly factsTrustImpl.DerivationEdgeRef[]) { return factsTrustImpl.recordDerivationEdges(this.executeRaw.bind(this), derived, sourceId, edges); }
   readSharedSkillServingEpoch() { return this.preparationRead(exec => accessGrantsImpl.readSharedSkillServingEpoch(unscopedExecutor(exec, 'access grants: the serving epoch read ran unscoped through executeRaw'))); }
+  listPurgeOrigins(ids:readonly number[],recheckParked:boolean){return originPurgeReads.listPurgeOrigins(this,ids,recheckParked);}
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }

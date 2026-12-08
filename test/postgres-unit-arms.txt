@@ -265,6 +265,7 @@ test/engine-parity/ontology-writes-direct.test.ts
 test/engine-parity/op-checkpoint.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/origin-pages-direct.test.ts
+test/engine-parity/origin-purge-scan-direct.test.ts
 test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/owner-scans-direct.test.ts
 test/engine-parity/pack-presence-direct.test.ts

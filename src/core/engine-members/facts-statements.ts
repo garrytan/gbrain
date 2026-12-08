@@ -15,6 +15,7 @@ import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts'
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 
 export interface FactsStatementMembers {
+  listPurgeOrigins(ids:readonly number[],recheckParked:boolean):Promise<import('../engine-sql/origin-purge-reads.ts').OriginRefInput[]>;
   readSharedSkillServingEpoch(): Promise<string | null>;
   recordDerivationEdges(derived: FactsTrustSql.DerivationEdgeRef, sourceId: string | null, edges: readonly FactsTrustSql.DerivationEdgeRef[]): Promise<void>;
   matchSavedFacts(q: FactsTrustSql.SavedFactsMatchQuery): Promise<FactsTrustSql.SavedFactMatchRow[]>;
