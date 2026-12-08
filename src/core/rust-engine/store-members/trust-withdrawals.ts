@@ -10,8 +10,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { withDates } from '../store-codec.ts';
-import { storeCall } from './common.ts';
-import type { StoreMember } from './common.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -47,5 +46,19 @@ export const hasFactWithdrawalForSubject: Member<'hasFactWithdrawalForSubject'> 
 export const listFactWithdrawalKeys: Member<'listFactWithdrawalKeys'> = (brain, sourceId, limit) =>
   storeCall({ member: 'listFactWithdrawalKeys', sourceId }, () => brain.listFactWithdrawalKeys(sourceId, limit));
 
+export const readFactCacheWatermark: Member<'readFactCacheWatermark'> = (brain, sourceId) =>
+  storeCall({ member: 'readFactCacheWatermark', sourceId }, () => brain.readFactCacheWatermark(sourceId));
+
+export const readTrustGeneration: Member<'readTrustGeneration'> = (brain) =>
+  storeCall({ member: 'readTrustGeneration' }, () => brain.readTrustGeneration());
+
 export const readSourcePurgeFlags: Member<'readSourcePurgeFlags'> = (brain, sourceId) =>
   storeCall({ member: 'readSourcePurgeFlags', sourceId }, () => brain.readSourcePurgeFlags(sourceId));
+
+/** A row number outside 32 bits fails the SQL's `row_num integer` column; the store reads it as one, so it refuses it here. */
+export const listPurgedTakeRows: Member<'listPurgedTakeRows'> = async (brain, sourceId, takes, subject) => {
+  for (const t of takes) if (!Number.isInteger(t.row_num) || Math.abs(t.row_num) > 2 ** 31 - 1) refuseMember('listPurgedTakeRows', 'a take row number that is not a 32-bit integer');
+  if (!takes.length) return [];
+  return storeCall({ member: 'listPurgedTakeRows', sourceId },
+    () => brain.listPurgedTakeRows(sourceId, takes.map(t => ({ row_num: t.row_num, claim: t.claim })), subject ?? null));
+};

@@ -18,7 +18,19 @@ export const archiveSource: Member<'archiveSource'> = async (brain, sourceId, tt
   return row === null ? null : { ...row, name: row.name ?? row.id };
 };
 
+export const restoreArchivedSource: Member<'restoreArchivedSource'> = (brain, sourceId, federated) =>
+  storeCall({ member: 'restoreArchivedSource', sourceId }, () => brain.restoreArchivedSource(sourceId, federated));
+
 export const listArchivedSourceRows: Member<'listArchivedSourceRows'> = async (brain) => {
   const rows = await storeCall<Array<Omit<ArchivedSourceListRow, 'name'> & { name: string | null }>>({ member: 'listArchivedSourceRows' }, () => brain.listArchivedSourceRows());
   return rows.map((r) => ({ ...r, name: r.name ?? r.id }));
 };
+
+export const listExpiredArchivedSources: Member<'listExpiredArchivedSources'> = (brain) =>
+  storeCall({ member: 'listExpiredArchivedSources' }, () => brain.listExpiredArchivedSources());
+
+export const listUnverifiedArchivedSourceIds: Member<'listUnverifiedArchivedSourceIds'> = (brain) =>
+  storeCall({ member: 'listUnverifiedArchivedSourceIds' }, () => brain.listUnverifiedArchivedSourceIds());
+
+export const listSourceOAuthClients: Member<'listSourceOAuthClients'> = (brain, sourceId) =>
+  storeCall({ member: 'listSourceOAuthClients', sourceId }, () => brain.listSourceOAuthClients(sourceId));

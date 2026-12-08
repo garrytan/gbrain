@@ -353,11 +353,10 @@ function unknownDriftDetail(sourceId: string, { slug, reason }: UnknownDrift): s
  * compared through its hold's file (heldLiveDrift), as --held compares it; without the hold it reads as no_drift.
  */
 async function slugFileDriftHold(engine: BrainEngine, sourceId: string, slug: string): Promise<GitHoldRecord | undefined> {
-  const [row] = await engine.executeRaw<{ record: GitHoldRecord }>(`SELECT h.completed_keys->0 AS record FROM op_checkpoints h
-    JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
-    WHERE h.op=$1 AND s.id=$2 AND h.completed_keys->0->>'code'='file_drift' AND h.completed_keys->0->>'slug'=$3
-    ORDER BY (h.completed_keys->0->>'path') COLLATE "C" LIMIT 1`, [GIT_HOLD_OP, sourceId, slug]);
-  return row?.record;
+  // The source's current-incarnation holds (typed listSourceHoldRecords); the file_drift one of this slug, first by path in byte order.
+  const holds = (await engine.listSourceHoldRecords(GIT_HOLD_OP, { sourceIds: [sourceId] }))
+    .map(row => row.record as unknown as GitHoldRecord).filter(record => record.code === 'file_drift' && record.slug === slug);
+  return holds.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))[0];
 }
 
 async function selectHeld(engine: BrainEngine, sourceId: string, opts: RepairPlanOptions):
@@ -660,7 +659,7 @@ async function applyKeepDeleted(ctx: OperationContext, page: ApprovedPage, artif
     if (error instanceof OperationError && error.code === 'changed_since_preview') return changed(error.message);
     throw error;
   }
-  const [source] = await ctx.engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [page.source_id]);
+  const source = await ctx.engine.readSourceIncarnation(page.source_id);
   const recorded = await ctx.engine.transaction(tx => recordKeepDeleted(tx, { sourceId: page.source_id, incarnation: source!.incarnation, path: pin.path, observedAt: pin.observed_at,
     state: pin.state, decision: { request_id: requestId, decided_at: new Date().toISOString(), page_id: pin.page_id, revision: pin.revision } }));
   if (!recorded) return changed('its hold was re-checked or cleared');
@@ -729,7 +728,7 @@ export async function prepareDriftDetach(engine: BrainEngine, row: WriteRequest)
   return { observedRevision: pin.revision, databaseOnlyReason: 'detached',
     validate: async tx => { await locked(tx); },
     apply: async tx => {
-      await tx.executeRaw('UPDATE pages SET source_path=NULL, source_uri=NULL, database_only_reason=$2 WHERE id=$1', [pin.page_id, DETACHED_REASON]);
+      await tx.detachPageOrigin(pin.page_id, DETACHED_REASON);
       return { status: 'detached', slug: row.slug, source_id: row.source_id, path: pin.path,
         hold_cleared: await clearGitHold(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, path: pin.path, observedAt: pin.observed_at }) };
     } };
@@ -762,7 +761,7 @@ async function applyDeletedSide(ctx: OperationContext, page: ApprovedPage, artif
       const live = await assertDeletedPin(ctx.engine, page.source_id, pin);
       await asLocalCli(ctx.engine, () => submitManagedFileRepair(ctx, { sourceId: page.source_id, requestId, slug: artifact.slug, path: pin.path, sourcePath: pin.source_path,
         content: live.raw.toString('utf8'), beforeHash: pin.raw_file_hash, resultDigest: artifact.import_file.result_digest, ...(pin.revision ? { expected_revision: pin.revision } : {}),
-        noEmbed: !embed, holdObservedAt: pin.observed_at }));
+        noEmbed: !embed, holdObservedAt: pin.observed_at, repairKind: 'file-drift' }));
     }
     return { applied: true, outcome: 'repaired', detail: { request_id: requestId, prefer: artifact.prefer, action, state: pin.state } };
   } catch (error) {
@@ -974,7 +973,7 @@ export const fileDriftRepair: RepairHandler = {
     const targets: Array<{ slug: string | null; held?: HeldTarget }> = held ? held.targets.slice(0, HELD_WINDOW_PAGES).map(target => ({ slug: target.hold.slug, held: target })) : slugs.map(slug => ({ slug }));
     const windowEnd = Math.min(Date.now() + HELD_WINDOW_BUDGET_MS, opts.deadline ?? Infinity);
     let previewed = 0;
-    const [source] = held ? [] : await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [sourceId]);
+    const source = held ? null : await engine.readSourceIncarnation(sourceId);
     const newerPages: string[] = [];
     opts.progress?.start('repair.file_drift.preview', targets.length);
     await asLocalCli(engine, async () => {
