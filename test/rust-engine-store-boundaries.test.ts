@@ -1499,4 +1499,89 @@ return finalSixCases;
     if (c.diagnostic) expect(result.stdout + result.stderr).toContain(c.diagnostic);
   });
 
+  // Pair-review rows. Every fixture compiles with cargo check --offline (serde 1.0.229, serde_json 1.0.154).
+  // Rows fail on the previous checker and pass now; `control` rows already passed and guard the behavior.
+  type PairCase = { id: string; files: Record<string, string>; lib?: string; domains?: Record<string, string>; allow?: string[][]; want: number; diagnostic?: string; absent?: string; control?: boolean };
+  const pairCases: PairCase[] = (
+/* pair-cases:begin */
+[
+  // N-M1: an inner #![cfg(test)] makes the whole module test-only.
+  { id: 'n1-file-inner-test', allow: [['kv', 'facts']], files: { 'kv.rs': 'pub trait Kv {}\n#[cfg(test)]\npub use crate::facts::FactRecord;\n', 'facts.rs': 'pub struct FactRecord;\n', 'pages.rs': 'mod tests;\n', 'pages/tests.rs': '#![cfg(test)]\n#[allow(unused_imports)]\nuse super::*;\nuse crate::kv::FactRecord;\npub fn take(_: FactRecord) {}\n' }, want: 1, diagnostic: 'pages (pages) -> facts (facts)' },
+  { id: 'n1-root-inline-inner-test', allow: [['kv', 'facts']], files: { 'kv.rs': 'pub trait Kv {}\n#[cfg(test)]\npub use crate::facts::FactRecord;\n', 'facts.rs': 'pub struct FactRecord;\n', 'lib.rs': 'mod x {\n    #![cfg(test)]\n    use crate::kv::FactRecord;\n    pub fn take(_: FactRecord) {}\n}\n' }, want: 1, diagnostic: '(root) (core) -> facts (facts)', absent: 'has no domain' },
+  { id: 'n1-root-file-inner-test', allow: [['kv', 'facts']], files: { 'kv.rs': 'pub trait Kv {}\n#[cfg(test)]\npub use crate::facts::FactRecord;\n', 'facts.rs': 'pub struct FactRecord;\n', 'lib.rs': 'mod tests;\n', 'tests.rs': '#![cfg(test)]\nuse crate::kv::FactRecord;\npub fn take(_: FactRecord) {}\n' }, want: 1, diagnostic: '(root) (core) -> facts (facts)', absent: 'has no domain' },
+  // N-M2: cfg-split definitions of one enum keep the variants of both definitions.
+  { id: 'n2-cfg-split-enum-variants', allow: [['kv', 'facts']], files: { 'facts.rs': '#[cfg(unix)]\npub enum Kind { A }\n#[cfg(not(unix))]\npub enum Kind { B }\n', 'kv.rs': 'pub trait Kv {}\npub use crate::facts::Kind::*;\n', 'pages.rs': 'use crate::kv::A;\npub fn first() { let _ = A; }\n' }, want: 1, diagnostic: 'pages (pages) -> facts (facts)' },
+  // N-M3 = C-M3: bound paths into external crates or type parameters are not store edges.
+  { id: 'n3-bound-serialize', files: { 'pages.rs': '#[derive(serde::Serialize)]\n#[serde(bound = "T: serde::Serialize")]\npub struct R<T> { pub a: T }\n' }, want: 0 },
+  { id: 'n3-bound-debug-plus', files: { 'pages.rs': '#[derive(serde::Serialize)]\n#[serde(bound(serialize = "T: std::fmt::Debug + serde::Serialize"))]\npub struct R<T> { pub a: T }\n' }, want: 0 },
+  { id: 'n3-bound-deserialize-de', files: { 'pages.rs': '#[derive(serde::Deserialize)]\n#[serde(bound(deserialize = "T: serde::Deserialize<\'de>"))]\npub struct R<T> { pub a: T }\n' }, want: 0 },
+  { id: 'n3-bound-deserialize-owned', files: { 'pages.rs': '#[derive(serde::Deserialize)]\n#[serde(bound(deserialize = "T: serde::de::DeserializeOwned"))]\npub struct R<T> { pub a: T }\n' }, want: 0 },
+  { id: 'n3-bound-assoc-type', files: { 'pages.rs': '#[derive(serde::Serialize)]\n#[serde(bound = "T: Iterator, T::Item: serde::Serialize")]\npub struct R<T: Iterator> { pub a: Vec<T::Item> }\n' }, want: 0 },
+  // N-M4 + C-M4: serde conversion types may be prelude, primitive, generic, or imported external types.
+  { id: 'n4-from-string', files: { 'pages.rs': '#[derive(serde::Deserialize)]\n#[serde(from = "String")]\npub struct R(pub String);\nimpl From<String> for R { fn from(s: String) -> Self { R(s) } }\n' }, want: 0 },
+  { id: 'n4-into-string', files: { 'pages.rs': '#[derive(serde::Serialize, Clone)]\n#[serde(into = "String")]\npub struct R(pub String);\nimpl From<R> for String { fn from(r: R) -> String { r.0 } }\n' }, want: 0 },
+  { id: 'n4-try-from-into-string', files: { 'pages.rs': '#[derive(serde::Serialize, serde::Deserialize, Clone)]\n#[serde(try_from = "String", into = "String")]\npub struct R(pub String);\nimpl TryFrom<String> for R { type Error = String; fn try_from(s: String) -> Result<Self, String> { Ok(R(s)) } }\nimpl From<R> for String { fn from(r: R) -> String { r.0 } }\n' }, want: 0 },
+  { id: 'n4-from-option-u32', files: { 'pages.rs': '#[derive(serde::Deserialize)]\n#[serde(from = "Option<u32>")]\npub struct R(pub u32);\nimpl From<Option<u32>> for R { fn from(v: Option<u32>) -> Self { R(v.unwrap_or(0)) } }\n' }, want: 0 },
+  { id: 'n4-from-vec-string', files: { 'pages.rs': '#[derive(serde::Deserialize)]\n#[serde(from = "Vec<String>")]\npub struct R(pub usize);\nimpl From<Vec<String>> for R { fn from(v: Vec<String>) -> Self { R(v.len()) } }\n' }, want: 0 },
+  { id: 'n4-from-u64', files: { 'pages.rs': '#[derive(serde::Deserialize)]\n#[serde(from = "u64")]\npub struct R(pub u64);\nimpl From<u64> for R { fn from(v: u64) -> Self { R(v) } }\n' }, want: 0 },
+  { id: 'n4-from-imported-external', files: { 'pages.rs': 'use serde_json::Value;\n#[derive(serde::Deserialize)]\n#[serde(from = "Value")]\npub struct R(pub Value);\nimpl From<Value> for R { fn from(v: Value) -> Self { R(v) } }\n' }, want: 0 },
+  { id: 'n4-remote-duration', files: { 'pages.rs': 'use std::time::Duration;\n#[derive(serde::Serialize)]\n#[serde(remote = "Duration")]\npub struct DurationDef {\n    #[serde(getter = "Duration::as_secs")]\n    secs: u64,\n}\n' }, want: 0 },
+  { id: 'n4-from-local-generic', allow: [['facts', 'pages']], files: { 'facts.rs': '#[derive(serde::Deserialize)]\npub struct Fact;\nimpl From<Vec<Fact>> for crate::pages::R { fn from(v: Vec<Fact>) -> Self { crate::pages::R(v.len()) } }\n', 'pages.rs': '#[derive(serde::Deserialize)]\n#[serde(from = "Vec<crate::facts::Fact>")]\npub struct R(pub usize);\n' }, want: 1, diagnostic: 'pages (pages) -> facts (facts)', absent: 'invalid_attribute_path' },
+  // N-M5: only cfg can remove an item; cfg_attr lint or serde metadata cannot.
+  { id: 'n5a-cfg-attr-derive', allow: [['(root)', 'pages']], files: { 'pages.rs': '#[cfg_attr(test, derive(PartialEq))]\npub struct PageRecord;\n', 'lib.rs': 'pub use pages::PageRecord;\n' }, want: 0 },
+  { id: 'n5a-cfg-attr-serde', allow: [['(root)', 'pages']], files: { 'pages.rs': '#[derive(serde::Serialize)]\n#[cfg_attr(unix, serde(rename = "page_record"))]\npub struct PageRecord;\n', 'lib.rs': 'pub use pages::PageRecord;\n' }, want: 0 },
+  { id: 'n5b-cfg-attr-lint-root-name', files: { 'pages.rs': '#[cfg_attr(not(test), allow(dead_code))]\nfn kv() {}\n' }, want: 0 },
+  { id: 'n5b-cfg-root-name', files: { 'pages.rs': '#[cfg(unix)]\npub fn kv() {}\n' }, want: 0 },
+  { id: 'n5c-static-lifetime', files: { 'pages.rs': 'pub struct Page;\n#[cfg(unix)]\npub fn keep(p: &\'static Page) -> &\'static Page { p }\n' }, want: 0 },
+  { id: 'n5c-const-pointer', files: { 'pages.rs': 'pub struct Page;\n#[cfg(unix)]\npub fn keep(p: *const Page) -> *const Page { p }\n' }, want: 0 },
+  { id: 'n5d-cfg-inside-cfg-attr', files: { 'pages.rs': 'pub struct Page;\n#[cfg_attr(unix, cfg(windows))]\npub struct Page;\n' }, want: 1, diagnostic: 'conditional_binding_shadow', control: true },
+  // N-M6: an identifier named STRING is not a literal.
+  { id: 'n6-cfg-ident-string', files: { 'pages.rs': '#[cfg(all(STRING))]\npub fn f() {}\n' }, want: 0 },
+  { id: 'n6-macro-cfg-ident-string', files: { 'pages.rs': 'macro_rules! make { () => { #[cfg(all(STRING))] pub fn g() {} }; }\nmake!();\n' }, want: 0 },
+  // N-TRICK 1: a crate-root macro body naming super:: is banned.
+  { id: 'ntrick1-root-macro-super', lib: 'macro_rules! reach { () => { pub fn leak(_: super::facts::FactRecord) {} }; }\npub mod kv;\npub mod pages;\npub mod facts;\n', files: { 'facts.rs': 'pub struct FactRecord;\n', 'pages.rs': 'reach!();\n' }, want: 1, diagnostic: 'banned_macro_domain_path' },
+  // C-M1: use items inside macro tokens resolve the paths beside them.
+  { id: 'c1a-thread-local-glob', files: { 'facts.rs': 'pub const DEFAULT_LIMIT: usize = 64;\n', 'pages.rs': 'std::thread_local! { static LIMIT: std::cell::Cell<usize> = { use crate::*; std::cell::Cell::new(facts::DEFAULT_LIMIT) }; }\npub fn current_limit() -> usize { LIMIT.with(|c| c.get()) }\n' }, want: 1, diagnostic: 'pages (pages) -> facts (facts)' },
+  { id: 'c1b-assert-root-alias', files: { 'facts.rs': 'pub fn count() -> usize { 1 }\n', 'pages.rs': 'pub fn verify() { assert_eq!({ use crate as root; root::facts::count() }, 1); }\n' }, want: 1, diagnostic: 'pages (pages) -> facts (facts)' },
+  { id: 'c1c-macro-body-super-glob', files: { 'facts.rs': 'pub struct FactRecord;\npub fn load_fact() -> FactRecord { FactRecord }\n', 'pages.rs': 'macro_rules! check_page { () => {{ use super::*; let _f: facts::FactRecord = facts::load_fact(); }}; }\npub fn run() { check_page!(); }\n' }, want: 1, diagnostic: 'banned_macro_domain_path' },
+  // C-M2: a block-scoped #[path] file module in lib.rs is a top-level module.
+  { id: 'c2-block-path-module-mapped', domains: { extra: 'pages' }, allow: [['(root)', 'facts']], lib: 'pub mod kv;\npub mod pages;\npub mod facts;\npub fn root_edge(_: facts::FactRecord) {}\nconst _: () = {\n    #[path = "extra.rs"]\n    mod extra;\n};\n', files: { 'facts.rs': 'pub struct FactRecord;\n', 'extra.rs': 'use crate::facts::FactRecord;\npub fn cross(_: FactRecord) {}\n' }, want: 1, diagnostic: 'extra (pages) -> facts (facts)' },
+  { id: 'c2-block-path-module-unmapped', allow: [['(root)', 'facts']], lib: 'pub mod kv;\npub mod pages;\npub mod facts;\npub fn root_edge(_: facts::FactRecord) {}\nconst _: () = {\n    #[path = "extra.rs"]\n    mod extra;\n};\n', files: { 'facts.rs': 'pub struct FactRecord;\n', 'extra.rs': 'use crate::facts::FactRecord;\npub fn cross(_: FactRecord) {}\n' }, want: 1, diagnostic: 'top-level module `extra` has no domain' },
+  // C-M5: external re-exports, generated-item scoping, and static mut names.
+  { id: 'c5-external-reexport', domains: { timeline: 'facts' }, files: { 'lib.rs': 'pub mod timeline;\n', 'facts.rs': 'pub use serde_json::Value as FactJson;\n#[cfg(test)]\nmod tests {\n    macro_rules! check_case { ($name:ident, $v:expr) => { #[test] fn $name() { assert_eq!($v, 1); } }; }\n    check_case!(smoke, 1);\n}\n', 'timeline.rs': 'use crate::facts::FactJson;\npub fn parse_empty() -> FactJson { FactJson::Null }\n' }, want: 0 },
+  { id: 'c5-external-glob-scoped', domains: { timeline: 'facts' }, files: { 'lib.rs': 'pub mod timeline;\n', 'facts.rs': 'pub use std::collections::*;\n#[cfg(test)]\nmod tests {\n    macro_rules! check_case { ($name:ident, $v:expr) => { #[test] fn $name() { assert_eq!($v, 1); } }; }\n    check_case!(smoke, 1);\n}\n', 'timeline.rs': 'use crate::facts::HashMap;\npub fn empty() -> HashMap<u8, u8> { HashMap::new() }\n' }, want: 0 },
+  { id: 'c5-static-mut-name', domains: { timeline: 'facts' }, files: { 'lib.rs': 'pub mod timeline;\n', 'facts.rs': 'pub static mut LIMIT: usize = 0;\nmacro_rules! make { ($n:ident) => { pub fn $n() {} }; }\nmake!(go);\n', 'timeline.rs': 'use crate::facts::LIMIT;\npub fn limit() -> usize { unsafe { LIMIT } }\n' }, want: 0 },
+  // C-TRICK 1 and 2: repetition groups that supply a macro name or a path root are banned.
+  { id: 'ctrick1-repetition-include', files: { 'facts.rs': 'pub struct FactRecord;\n', 'hidden.inc': 'pub fn leak(_: crate::facts::FactRecord) {}\n', 'pages.rs': 'macro_rules! call { ($($m:tt)*) => { $($m)* ! ("hidden.inc"); }; }\ncall!(include);\n' }, want: 1, diagnostic: 'banned_macro_loader' },
+  { id: 'ctrick2-repetition-path-root', files: { 'facts.rs': 'pub struct FactRecord;\n', 'pages.rs': 'macro_rules! reach { ($($c:tt)*) => { pub fn leak(_: $($c)* :: facts :: FactRecord) {} }; }\nreach!(crate);\n' }, want: 1, diagnostic: 'banned_macro_metavariable_path' },
+  // Limit 6: keyword-shaped raw identifiers can drop a qualified path, so they are banned.
+  { id: 'limit6-raw-keyword-module', domains: { in: 'facts' }, files: { 'lib.rs': 'pub mod r#in;\n', 'in.rs': 'pub struct FactRecord;\n', 'pages.rs': '#[allow(unused_imports)]\nuse crate::*;\npub fn take(_: r#in::FactRecord) {}\n' }, want: 1, diagnostic: 'banned_raw_keyword_path' },
+  // Automatic review :341 and :366: serde metadata detection and serde crate paths.
+  { id: 'r341-serde-cfg-name', files: { 'pages.rs': '#[cfg(any(serde, feature = "serde-json"))]\npub fn f() {}\n' }, want: 0 },
+  { id: 'r366-serde-crate-absolute', files: { 'pages.rs': '#[derive(serde::Serialize, serde::Deserialize)]\n#[serde(crate = "::serde")]\npub struct R {\n    #[serde(rename(serialize = "a b", deserialize = "c-d"))]\n    pub a: u8,\n}\n' }, want: 0 },
+  { id: 'r366-serde-crate-cfg-attr', files: { 'pages.rs': '#[derive(serde::Serialize)]\n#[cfg_attr(unix, serde(crate = "::serde"))]\npub struct R { pub a: u8 }\n' }, want: 0 },
+  // Automatic review :568: an exported macro compares domains, not modules.
+  { id: 'r568-exported-macro-same-domain', domains: { pages_helper: 'pages' }, files: { 'lib.rs': 'pub mod pages_helper;\n', 'pages_helper.rs': '#[macro_export]\nmacro_rules! helper { () => {}; }\n', 'pages.rs': 'pub fn f() { crate::helper!(); }\n' }, want: 1, diagnostic: 'banned_macro_export', absent: 'macro_export_cross_domain' },
+  // Automatic review :673: crate-root generated items stay banned for import and glob.
+  { id: 'r673-root-generated-import', files: { 'lib.rs': 'macro_rules! make { () => { pub struct Generated; }; }\nmake!();\n', 'pages.rs': 'use crate::Generated;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import', control: true },
+  { id: 'r673-root-generated-glob', files: { 'lib.rs': 'macro_rules! make { () => { pub struct Generated; }; }\nmake!();\n', 'pages.rs': 'use crate::*;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import', control: true },
+]
+/* pair-cases:end */
+  );
+  for (const c of pairCases) it(`pair ${c.id}`, () => {
+    const root = mkdtempSync(join(tmpdir(), 'store-pair-')); tempDirs.push(root);
+    const files: Record<string, string> = { 'kv.rs': 'pub trait Kv {}\n', 'pages.rs': '', 'facts.rs': '', ...c.files };
+    files['lib.rs'] = c.lib ?? 'pub mod kv;\npub mod pages;\npub mod facts;\n' + (c.files['lib.rs'] ?? '');
+    for (const [n, text] of Object.entries(files)) { const p = join(root, STORE_SRC, n); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text); }
+    const data = join(root, 'rust/scripts/store-boundaries'); mkdirSync(data, { recursive: true });
+    const domains = { kv: 'core', pages: 'pages', facts: 'facts', ...c.domains };
+    writeFileSync(join(data, 'domains.tsv'), Object.entries(domains).map(r => r.join('\t')).join('\n') + '\n');
+    for (const n of ['allowlist.tsv', 'baseline.tsv']) writeFileSync(join(data, n), (c.allow ?? []).map(r => r.join('\t')).join('\n') + '\n');
+    const result = run('--root', root);
+    const out = result.stdout + result.stderr;
+    expect(result.code).toBe(c.want);
+    if (c.diagnostic) expect(out).toContain(c.diagnostic);
+    if (c.absent) expect(out).not.toContain(c.absent);
+  });
+
 });
