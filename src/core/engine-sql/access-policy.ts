@@ -19,3 +19,81 @@ export async function listAccessPrefixSlugs(exec: AccessPolicyExec, sourceId: st
     : await exec.executeRaw<{ slug: string }>(PREFIXES_SLUGS_SQL, [sourceId, [...prefixes]]);
   return rows.map(r => r.slug);
 }
+
+export interface AccessRuleRow { rule_id: string; prefix: string; readable_by: string[]; covers_derived: boolean }
+
+export type AccessRevisionQuery =
+  | { by: 'latest'; sourceId: string }
+  | { by: 'revision'; sourceId: string; revision: number }
+  | { by: 'recent'; sourceId: string; limit: number }
+  | { by: 'operation'; operationId: string };
+
+export type AccessRevisionRow = Record<string, unknown>;
+
+export interface AccessCoverageRow { prefix: string; reason: string; revision: number | string | null; detail: unknown }
+
+export interface AccessPolicyMarks {
+  applied: number | null;
+  approved: number | null;
+  operation?: { revision: number; applied_at: unknown; approved_at: unknown } | null;
+}
+
+export const APPLIED_RULES_SQL = 'SELECT rule_id, prefix, readable_by, covers_derived FROM access_rules WHERE source_id = $1 ORDER BY rule_id COLLATE "C"';
+
+export const RECENT_REVISIONS_SQL = 'SELECT * FROM access_policy_revisions WHERE source_id = $1 ORDER BY revision DESC LIMIT $2';
+
+export const LATEST_REVISION_SQL = 'SELECT * FROM access_policy_revisions WHERE source_id = $1 ORDER BY revision DESC LIMIT 1';
+
+export const REVISION_SQL = 'SELECT * FROM access_policy_revisions WHERE source_id = $1 AND revision = $2';
+
+export const OPERATION_REVISION_SQL = 'SELECT * FROM access_policy_revisions WHERE operation_id = $1';
+
+export const COVERAGE_ROWS_SQL = 'SELECT prefix, reason, revision, detail FROM access_pending_coverage WHERE source_id = $1 ORDER BY reason COLLATE "C", prefix COLLATE "C"';
+
+export const STATE_UNREADABLE_SQL = 'SELECT gbrain_access_state_unreadable() AS unreadable';
+
+export const POLICY_STATE_COUNT_SQL = 'SELECT count(*)::int AS n FROM access_policy_state WHERE source_id = $1';
+
+export const POLICY_MARKS_SQL = 'SELECT max(revision) FILTER (WHERE applied_at IS NOT NULL) AS applied, max(revision) FILTER (WHERE approved_at IS NOT NULL) AS approved FROM access_policy_revisions WHERE source_id = $1';
+
+export const OPERATION_MARKS_SQL = 'SELECT revision, applied_at, approved_at FROM access_policy_revisions WHERE source_id = $1 AND operation_id = $2';
+
+const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+
+export async function listAccessRules(exec: AccessPolicyExec, sourceId: string): Promise<AccessRuleRow[]> {
+  const rows = await exec.executeRaw<{ rule_id: string; prefix: string; readable_by: string[] | null; covers_derived: boolean }>(APPLIED_RULES_SQL, [sourceId]);
+  return rows.map(r => ({ rule_id: r.rule_id, prefix: r.prefix, readable_by: [...(r.readable_by ?? [])], covers_derived: r.covers_derived !== false }));
+}
+
+export async function readAccessPolicyRevisions(exec: AccessPolicyExec, query: AccessRevisionQuery): Promise<AccessRevisionRow[]> {
+  switch (query.by) {
+    case 'latest': return exec.executeRaw(LATEST_REVISION_SQL, [query.sourceId]);
+    case 'revision': return exec.executeRaw(REVISION_SQL, [query.sourceId, query.revision]);
+    case 'recent': return exec.executeRaw(RECENT_REVISIONS_SQL, [query.sourceId, query.limit]);
+    case 'operation': return exec.executeRaw(OPERATION_REVISION_SQL, [query.operationId]);
+  }
+}
+
+export async function listAccessCoverage(exec: AccessPolicyExec, sourceId: string): Promise<AccessCoverageRow[]> {
+  return exec.executeRaw<AccessCoverageRow>(COVERAGE_ROWS_SQL, [sourceId]);
+}
+
+export async function readAccessStateUnreadable(exec: AccessPolicyExec): Promise<boolean> {
+  const [row] = await exec.executeRaw<{ unreadable: boolean }>(STATE_UNREADABLE_SQL);
+  return row?.unreadable === true;
+}
+
+export async function hasAccessPolicyState(exec: AccessPolicyExec, sourceId: string): Promise<boolean> {
+  const [row] = await exec.executeRaw<{ n: number }>(POLICY_STATE_COUNT_SQL, [sourceId]);
+  return Number(row?.n ?? 0) > 0;
+}
+
+export async function readAccessPolicyMarks(exec: AccessPolicyExec, sourceId: string, operationId?: string): Promise<AccessPolicyMarks> {
+  const [marks] = await exec.executeRaw<{ applied: number | string | null; approved: number | string | null }>(POLICY_MARKS_SQL, [sourceId]);
+  const out: AccessPolicyMarks = { applied: num(marks?.applied), approved: num(marks?.approved) };
+  if (operationId !== undefined) {
+    const [row] = await exec.executeRaw<{ revision: number | string; applied_at: unknown; approved_at: unknown }>(OPERATION_MARKS_SQL, [sourceId, operationId]);
+    out.operation = row ? { revision: Number(row.revision), applied_at: row.applied_at ?? null, approved_at: row.approved_at ?? null } : null;
+  }
+  return out;
+}

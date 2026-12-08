@@ -46,6 +46,7 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  access_policy_reads_direct: ['listAccessRules', 'readAccessPolicyRevisions', 'listAccessCoverage', 'readAccessStateUnreadable', 'hasAccessPolicyState', 'readAccessPolicyMarks'],
   take_fence_direct: ['listTakeIdsLeavingFence','deleteTakesByIds'],
   page_metadata_direct: ['readPageChunkerVersion','readInlinePageRegions'],
   page_tier_reads_direct: ['readPageTierRef','readPageTierRows','pageHasFrontmatterKey'],

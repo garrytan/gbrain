@@ -3,6 +3,12 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const ACCESS_MEMBERS = {
+  readAccessPolicyMarks: 'access_control',
+  hasAccessPolicyState: 'access_control',
+  readAccessStateUnreadable: 'access_control',
+  listAccessCoverage: 'access_control',
+  readAccessPolicyRevisions: 'access_control',
+  listAccessRules: 'access_control',
   countPeopleFolderPages: 'access_control',
   filterUnarchivedSourceIds: 'access_control',
   listUnboundTokenNames: 'access_control',
