@@ -17,6 +17,7 @@
  */
 import { afterAll, describe } from 'bun:test';
 import { parityArms } from './harness.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../../src/core/search/private-visibility.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { assertNotRefused, call, installFakeEmbedder, put, removeFakeEmbedder, seedEntityBrain, stable } from '../helpers/served-arg-reads.ts';
 
@@ -33,6 +34,12 @@ describe('served parity: pinned questions and entity ranking on a relaxed brain 
     timeout: 120_000,
   }, async (engine) => {
     installFakeEmbedder();
+    // A brain counts as relaxed only while no brain in this process stayed strict (processPrivacyRelaxed, the lean-private
+    // rule). An earlier test file in the same Bun process (CI runs several per process) leaves its strict engines
+    // registered, so the Rust store's no-caller baseline renders the private-page test while the caller's text, read from
+    // its own relaxed record, does not, and getPage refuses (engine_capability_missing). Start from a clean registry, as a
+    // process that serves only this brain does.
+    __resetPrivateVisibilityCacheForTests();
     // The policy is read once per engine: set it before the first remote call.
     await engine.setConfig('search.remote_private_pages', 'visible');
     // No readers-only page: a readers list makes the brain restricted, and a restricted brain is never relaxed.
