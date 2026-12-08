@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PERSISTENCE_MEMBERS = {
+  readTopologyChangeDigest: 'persistence_journal',
+  insertTopologyChange: 'persistence_journal',
   selectClaimableLaneHead: 'managed_persistence',
   stampLaneHeadClaim: 'managed_persistence',
   reclaimReleasedWrite: 'managed_persistence',

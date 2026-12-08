@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 489/731
+# covered: 491/733
+# topology_receipts_direct: 2/2
 # belief_tombstones_direct: 2/2
 # version_purge_reads_direct: 3/3
 # lane_claim_direct: 4/4
@@ -105,6 +106,8 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readTopologyChangeDigest	topology_receipts_direct	yes	2	no	yes	yes	serves
+insertTopologyChange	topology_receipts_direct	yes	2	no	yes	yes	serves
 readBeliefTombstones	belief_tombstones_direct	yes	1	no	yes	yes	serves
 readLegacyClaimFingerprints	belief_tombstones_direct	yes	1	no	yes	yes	serves
 readLatestVersionId	version_purge_reads_direct	yes	1	no	yes	yes	serves
@@ -198,7 +201,7 @@ deletePurgedChunks	fact_purge_writes	yes	1	no	yes	yes	serves
 readWriteRequestProgress	journal_receipt_reads	yes	1	no	yes	yes	serves
 countOutstandingBySource	journal_receipt_reads	yes	1	no	yes	yes	serves
 listTopologyRecoveries	journal_receipt_reads	yes	1	no	yes	yes	serves
-readTopologyChange	journal_receipt_reads	yes	1	no	yes	yes	serves
+readTopologyChange	journal_receipt_reads	yes	2	no	yes	yes	serves
 listLocalWriters	journal_receipt_reads	yes	1	no	yes	yes	serves
 revokeLocalWriterRow	journal_receipt_reads	yes	1	no	yes	yes	serves
 readGitHoldRecords	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves

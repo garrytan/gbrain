@@ -1,3 +1,4 @@
+import type { TopologyChangeInsert } from '../engine-sql/persistence-claims.ts';
 import type { LaneHeadSpec, LaneHeadStamp, TransientCharge } from '../engine-sql/persistence-claims.ts';
 import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary } from '../engine-sql/applied-watermark-reads.ts';
 import type { ConsumerRowRead } from '../engine-sql/persistence-claims.ts';
@@ -34,6 +35,8 @@ import type { GenerationRepairFilter, HeldGenerationListRow } from '../engine-sq
 import type { IncompleteSyncReceiptSpec, OpenPassWorkSpec, IncompleteSyncReceiptRow } from '../engine-sql/checkpoint-validation.ts';
 
 export interface PersistenceMembers {
+  readTopologyChangeDigest(requestId: string, sourceId: string): Promise<string | null>;
+  insertTopologyChange(row: TopologyChangeInsert): Promise<TopologyChange>;
   selectClaimableLaneHead<R = Record<string, unknown>>(spec: LaneHeadSpec): Promise<R | null>;
   stampLaneHeadClaim<R = Record<string, unknown>>(stamp: LaneHeadStamp): Promise<R | null>;
   reclaimReleasedWrite<R = Record<string, unknown>>(stamp: LaneHeadStamp): Promise<R | null>;

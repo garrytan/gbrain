@@ -455,3 +455,26 @@ export async function chargeTransientInterruption(exec: SqlExecutor, charge: Tra
   const [charged] = await exec.executeRaw<{ transient_interruptions: number }>(CHARGE_TRANSIENT_SQL, [charge.id, charge.token, charge.baseMs, charge.maxMs]);
   return charged ?? null;
 }
+
+export interface TopologyChangeInsert {
+  principalId: string; requestId: string; digest: string; operation: string; sourceId: string;
+  sourceIncarnation: string | null; worktreeIds: string[]; state: TopologyChange['state'];
+  recovery?: Record<string, unknown> | null; recoveryBytes?: number; intentBytes?: number; terminalBytes: number;
+  outcome: Record<string, unknown> | null;
+}
+
+export const INSERT_TOPOLOGY_CHANGE_SQL = `INSERT INTO persistence_topology_changes
+    (principal_id,request_id,digest,operation,source_id,source_incarnation,worktree_ids,state,recovery,recovery_bytes,terminal_bytes,outcome,intent_bytes)
+    VALUES($1::uuid,$2::uuid,$3,$4,$5,$6::uuid,$7::uuid[],$8,$9::text::jsonb,$10,$11,$12::text::jsonb,$13) RETURNING *`;
+
+export async function insertTopologyChange(exec: SqlExecutor, row: TopologyChangeInsert): Promise<TopologyChange> {
+  const [inserted] = await exec.executeRaw<TopologyChange>(INSERT_TOPOLOGY_CHANGE_SQL, [row.principalId, row.requestId, row.digest, row.operation,
+    row.sourceId, row.sourceIncarnation, row.worktreeIds, row.state, row.recovery ? JSON.stringify(row.recovery) : null, row.recoveryBytes ?? 0,
+    row.terminalBytes, row.outcome ? JSON.stringify(row.outcome) : null, row.intentBytes ?? 0]);
+  return inserted!;
+}
+
+export async function readTopologyChangeDigest(exec: LegacyUnscopedRead, requestId: string, sourceId: string): Promise<string | null> {
+  const [prior] = await exec.executeRaw<{ digest: string }>('SELECT digest FROM persistence_topology_changes WHERE request_id = $1::uuid AND source_id = $2', [requestId, sourceId]);
+  return prior ? prior.digest : null;
+}

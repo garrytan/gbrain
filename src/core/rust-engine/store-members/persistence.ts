@@ -1,3 +1,4 @@
+import type { TopologyChangeInsert } from '../../engine-sql/persistence-claims.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import { managedServed, heldRefusal } from './managed-hold.ts';
 import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary } from '../../engine-sql/applied-watermark-reads.ts';
@@ -180,3 +181,9 @@ export const chargeTransientInterruption = async function chargeTransientInterru
   if (!managedServed(this)) return heldRefusal(this);
   return storeCall({ member: 'chargeTransientInterruption' }, () => brain.chargeTransientInterruption({ id: charge.id, token: charge.token, baseMs: charge.baseMs, maxMs: charge.maxMs })) as Promise<{ transient_interruptions: number } | null>;
 };
+
+export const readTopologyChangeDigest: StoreMember<[requestId: string, sourceId: string], string | null> = async (brain, requestId, sourceId) =>
+  (await storeCall({ member: 'readTopologyChangeDigest' }, () => brain.readTopologyChangeDigest(requestId, sourceId))) as string | null;
+
+export const insertTopologyChange: StoreMember<[row: TopologyChangeInsert], TopologyChange> = async (brain, row) =>
+  topologyRow(await storeCall({ member: 'insertTopologyChange' }, () => brain.insertTopologyChange(row)))!;
