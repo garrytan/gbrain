@@ -14,6 +14,7 @@ import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts'
 
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 import type * as PagePurgeSql from '../engine-sql/page-purge.ts';
+import type * as PagePurgeSweepSql from '../engine-sql/page-purge-sweep.ts';
 
 export interface FactsStatementMembers {
   deletePurgedPageHolds(sourceId: string, slug: string, pageId?: number | null): Promise<string[]>;
@@ -62,6 +63,20 @@ export interface FactsStatementMembers {
   listPageVersionSourcePaths(pageId: number): Promise<string[]>;
   /** The page's facts (filed on it or extracted from it and filed on none); how many. Writes facts; run it in the purge transaction. */
   deletePurgedPageFacts(sourceId: string, slug: string): Promise<number>;
+  /** The gate receipts that name the page, one of its facts or takes, or one of its held writes (`holdIds`, as text); how many. Writes write_gate_receipts; run it in the purge transaction. */
+  deletePurgedPageGateReceipts(pageId: number, factIds: number[], takeIds: number[], holdIds: string[]): Promise<number>;
+  /** The page's file records (attached to it, or detached and still naming its slug in the source or in none); their storage paths, sorted. Writes files; run it in the purge transaction. */
+  deletePurgedPageFiles(sourceId: string, slug: string, pageId: number): Promise<string[]>;
+  /** The add_timeline_entry receipts of the slugs (and, with `withDiffs`, their edit_page receipts) after a sequence, by sequence, up to `limit`. Reads persistence_requests. */
+  listPageTimelineReceipts(sourceId: string, slugs: readonly string[], limit: number, after: string, withDiffs: boolean): Promise<PagePurgeSweepSql.PageTimelineReceiptRow[]>;
+  /** The sha256 (hex) of every text the page's manifest names or its stagings recorded in the source, once each, sorted. Reads page_body_manifest, page_body_stagings and page_body_staging_texts. */
+  listPageSegmentShas(sourceId: string, slug: string, pageId: number): Promise<string[]>;
+  /** How many manifest rows the page has, staged rows included. Reads page_body_manifest. */
+  countPageManifestRows(pageId: number): Promise<number>;
+  /** The source's stagings of the slug or of the page, with the texts and parts they recorded; how many stagings. Writes page_body_stagings; run it in the purge transaction. */
+  deletePageStagings(sourceId: string, slug: string, pageId: number): Promise<number>;
+  /** One claim-sweep statement (#9743): the unreferenced texts of the source after `cursor` (a sha256 as hex) in sha order, `chunkBytes` of them at most, and those that hold a claim form deleted. Writes page_segment_texts; run it in the purge transaction. */
+  sweepPageTextsForClaims(sourceId: string, cursor: string, forms: readonly string[], chunkBytes: number): Promise<PagePurgeSweepSql.ClaimTextSweep>;
   listRekeyLosers(sourceId: string, move: OntologyRepairSql.RekeyMove): Promise<Array<{ id: number | string; keep: number | string }>>;
   deleteRekeyLosers(ids: number[]): Promise<void>;
   repointSupersededToKept(ids: number[], keeps: number[]): Promise<void>;

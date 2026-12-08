@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 751/989
+# covered: 762/996
+# page_purge_sweep_direct: 7/7
 # page_purge_reads_direct: 13/13
 # handover_counts_direct: 6/6
 # client_mutations_direct: 4/4
@@ -175,10 +176,10 @@
 # cli_reads_ops: 0/2
 # link_reads: 0/2
 # calibration_profiles: 0/3
-# trust: 1/10
+# trust: 3/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 12/43
+# persistence_journal: 14/43
 # facts_recall: 0/1
 # facts_trust: 1/6
 # purge_plan: 0/3
@@ -235,6 +236,13 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+deletePurgedPageGateReceipts	page_purge_sweep_direct	yes	1	no	yes	yes	serves
+deletePurgedPageFiles	page_purge_sweep_direct	yes	1	no	yes	yes	serves
+listPageTimelineReceipts	page_purge_sweep_direct	yes	2	no	yes	yes	serves
+listPageSegmentShas	page_purge_sweep_direct	yes	1	no	yes	yes	serves
+countPageManifestRows	page_purge_sweep_direct	yes	1	no	yes	yes	serves
+deletePageStagings	page_purge_sweep_direct	yes	1	no	yes	yes	serves
+sweepPageTextsForClaims	page_purge_sweep_direct	yes	1	no	yes	yes	serves
 listPurgeClaimFacts	page_purge_reads_direct	yes	2	no	yes	yes	serves
 listPurgeClaimTakes	page_purge_reads_direct	yes	1	no	yes	yes	serves
 listPurgeSegmentClaims	page_purge_reads_direct	yes	1	no	yes	yes	serves
@@ -661,9 +669,9 @@ insertFactWithdrawal	trust	no	0	no	-	-	-
 isFactPurged	trust	yes	1	no	yes	yes	refuses:pages
 readSourcePurgeFlags	trust	no	0	no	-	-	-
 listPurgedTakeRows	trust	no	0	no	-	-	-
-upsertWriteGateReceipt	trust	no	0	no	-	-	-
+upsertWriteGateReceipt	trust	yes	1	no	yes	yes	refuses:pages
 upsertPageWriteGateReceipt	trust	no	0	no	-	-	-
-listWriteGateReceiptsFor	trust	no	0	no	-	-	-
+listWriteGateReceiptsFor	trust	yes	1	no	yes	yes	refuses:pages
 upsertWriteGateHold	trust	no	0	no	-	-	-
 listWriteGateHoldRows	trust	no	0	no	-	-	-
 getWriteGateHoldRow	trust	no	0	no	-	-	-
@@ -697,16 +705,16 @@ readAccessTokenWriteGrant	persistence_journal	no	0	no	-	-	-
 shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
 readCounterRows	persistence_journal	no	0	no	-	-	-
 readAdmissionRate	persistence_journal	no	0	no	-	-	-
-lockPersistenceCounters	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
-insertWriteRequest	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
+lockPersistenceCounters	persistence_journal	yes	2	no	yes	yes	refuses:persistence_journal
+insertWriteRequest	persistence_journal	yes	2	no	yes	yes	refuses:persistence_journal
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
-stampWriteClaim	persistence_journal	no	0	no	-	-	-
+stampWriteClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 lockWriteRequest	persistence_journal	no	0	no	-	-	-
-completeWriteRow	persistence_journal	no	0	no	-	-	-
+completeWriteRow	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
+readSourceMembership	persistence_journal	yes	2	no	yes	yes	refuses:persistence_journal
 findTopologyChanges	persistence_journal	no	0	no	-	-	-
 renewWriteClaim	persistence_journal	no	0	no	-	-	-
 releaseUnpublishedClaim	persistence_journal	no	0	no	-	-	-
@@ -798,7 +806,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	2	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	26	no	yes	yes	serves
+transaction	lifecycle	yes	29	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -806,10 +814,10 @@ getPage	pages	yes	67	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	255	yes	yes	yes	serves
+putPage	pages	yes	257	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
-deletePage	pages	yes	22	yes	yes	yes	serves
+deletePage	pages	yes	23	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
 softDeletePage	pages	yes	64	yes	yes	yes	serves
@@ -958,9 +966,9 @@ discoverOntologyDimensions	ontology	yes	1	no	yes	yes	serves
 findOntologyConflicts	ontology	yes	2	no	yes	yes	serves
 putRawData	raw_files	yes	4	yes	yes	yes	serves
 getRawData	raw_files	yes	3	yes	yes	yes	serves
-upsertFile	raw_files	yes	5	no	yes	yes	serves
+upsertFile	raw_files	yes	6	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
-listFilesForPage	raw_files	yes	1	no	yes	yes	serves
+listFilesForPage	raw_files	yes	2	no	yes	yes	serves
 listFiles	raw_files	no	0	no	-	-	-
 addTakesBatch	takes	yes	30	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	3	no	yes	yes	serves
@@ -1005,8 +1013,8 @@ consolidateFact	facts	yes	3	no	yes	yes	serves
 findTrajectory	facts	yes	4	yes	yes	yes	serves
 getFactsHealth	facts	yes	2	yes	yes	yes	serves
 allocateBodyOccurrenceIds	segmented_body	yes	11	no	yes	yes	serves
-stageSegmentTexts	segmented_body	yes	10	no	yes	yes	serves
-readSegmentTexts	segmented_body	yes	3	no	yes	yes	serves
+stageSegmentTexts	segmented_body	yes	11	no	yes	yes	serves
+readSegmentTexts	segmented_body	yes	4	no	yes	yes	serves
 stageManifestRows	segmented_body	yes	12	no	yes	yes	serves
 readManifest	segmented_body	yes	7	no	yes	yes	serves
 readSegmentedEmbedPage	segmented_body	no	0	no	-	-	-

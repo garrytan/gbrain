@@ -11,6 +11,9 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'listPageTimelineReceipts',
+  'listPageSegmentShas',
+  'countPageManifestRows',
   'listPurgeClaimFacts',
   'listPurgeClaimTakes',
   'listPurgeSegmentClaims',
@@ -242,6 +245,10 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  deletePurgedPageGateReceipts: 'listWriteGateReceiptsFor each named target before another attempt',
+  deletePurgedPageFiles: 'listFilesForPage for the page before another attempt; detached records naming the slug need the operator to inspect the purge receipt',
+  deletePageStagings: 'ask the operator to inspect the purge receipt before another attempt; countPageManifestRows reads the manifest, not the stagings',
+  sweepPageTextsForClaims: 'readSegmentTexts for the swept shas before another attempt',
   insertPageFactPurges: 'ask the operator to inspect the purge receipt before another attempt; listPageMirrorFacts reads the claims, not their tombstones',
   deletePurgedPageFacts: 'listPurgeClaimFacts for the page before another attempt',
   deleteOAuthClient: 'readOauthClientForUpdate for the exact client before another attempt',
