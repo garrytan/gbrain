@@ -481,7 +481,7 @@ describe('context_pack and delta: array and CSV entities handling', () => {
       ];
       const out = await operationsByName.delta!.handler(
         b.ctx as never,
-        { since: t0, beliefs: true, entities },
+        { since: t0, beliefs: true, entities, include_private: true },
       ) as { beliefs?: { changes: Array<{ slug: string }>; truncated: boolean } };
       expect(out.beliefs).toBeDefined();
       expect(out.beliefs!.changes.some(c => c.slug === ninth)).toBe(true);
