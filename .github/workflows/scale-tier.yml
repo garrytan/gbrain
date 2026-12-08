@@ -132,12 +132,16 @@ jobs:
               ;;
             schedule)
               run=true
-              # No fallback: trend.ts already treats unreadable history as empty, so a
-              # non-zero exit is a crash and must fail this job (a swallowed crash kept
-              # every nightly on the default sizes from 2026-10-13 to 2026-12-06).
+              # No fallback anywhere: trend.ts exits non-zero when it cannot read the
+              # nightly history, and that must fail this job (a swallowed crash kept
+              # every nightly on the default sizes from 2026-10-13 to 2026-12-06). A
+              # silent 10k + 20k would also drop a promoted 50k nightly for five nights.
               plan=$(bun scripts/scale/trend.ts --json)
               echo "trend: $plan"
-              pages=$(printf '%s' "$plan" | jq -c '.tiers // [10000,20000]')
+              if ! pages=$(printf '%s' "$plan" | jq -ce '.tiers | select(type == "array" and length > 0 and all(.[]; type == "number" and . > 0 and . == floor))'); then
+                echo "::error::the scale planner gave no usable sizes (want a non-empty .tiers array of positive integers), got: '$plan'"
+                exit 1
+              fi
               ;;
             pull_request)
               if [ "$ACTION" = labeled ]; then

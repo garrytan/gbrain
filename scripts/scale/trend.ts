@@ -21,7 +21,10 @@
  *    50k nightly (sticky: once the latest night ran 50k it stays there).
  *
  * Exit 0 whatever the verdict (it is advice; the workflow reads --json);
- * exit 2 on a usage error.
+ * exit 1 when the nightly history cannot be read (gh failed or --dir is
+ * unreadable): an empty history would silently drop a sticky 50k nightly back to
+ * 10k + 20k, so the workflow's plan job must go red instead; exit 2 on a usage
+ * error.
  */
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -69,15 +72,22 @@ export function assessCeilings(runs: TrendRun[]): { stable: boolean; lines: stri
     const reports = series as TrendReport[];
     const limits: Record<string, number> = { ...ceilingsFor(reports[0]!.pages) };
     for (const [op, budget] of Object.entries(reports[0]!.budgets_ms ?? {})) limits[op] = Math.min(limits[op] ?? Infinity, budget);
+    let checked = 0;
     for (const [op, limit] of Object.entries(limits)) {
       const values = reports.map(rep => rep.ops.find(o => o.op === op)?.p50_ms);
       if (values.some(v => v === undefined)) continue;
+      checked++;
       const xs = values as number[];
       const over = xs.filter(v => v > limit).length;
       const variation = cv(xs);
       const ok = over === 0 && variation <= CV_MAX;
       if (!ok) stable = false;
       lines.push(`${group} ${op}: p50 ${xs.join('/')} ms vs limit ${limit} ms; ${over} over; CV ${Math.round(variation * 100)}% (max ${CV_MAX * 100}%) -> ${ok ? 'stable' : 'not stable'}`);
+    }
+    // Nothing measured against a limit is not evidence of stability.
+    if (checked === 0) {
+      stable = false;
+      lines.push(`${group}: no ceiling or budget was checked (none applies at this size, or no report measured one); not stable.`);
     }
   }
   lines.push(stable
@@ -139,22 +149,22 @@ if (import.meta.main) {
     process.exit(2);
   }
   const dir = flag('--dir');
-  let runs: TrendRun[] = [];
-  let fetchError: string | undefined;
+  let runs: TrendRun[];
   try {
     runs = dir
       ? readdirSync(dir).filter(n => statSync(join(dir, n)).isDirectory()).sort().reverse().slice(0, count).map(id => ({ id, reports: reportsUnder(join(dir, id)) }))
       : fetchRuns(count);
   } catch (e) {
-    fetchError = `could not read nightly reports (${e instanceof Error ? e.message : String(e)}); treating history as empty. `
-      + 'Check that gh is authenticated (GH_TOKEN with actions:read) and that scale-tier.yml has completed nightly runs.';
+    console.error(`[trend] could not read nightly reports (${e instanceof Error ? e.message : String(e)}). `
+      + 'No sizes chosen: an empty history would drop a promoted 50k nightly back to 10k + 20k. '
+      + 'Check that gh is authenticated (GH_TOKEN with actions:read), or that --dir exists.');
+    process.exit(1);
   }
   const ceilings = assessCeilings(runs);
   const cadence = nightlyTiers(runs);
   if (process.argv.includes('--json')) {
-    console.log(JSON.stringify({ runs: runs.map(r => ({ id: r.id, reports: r.reports.length })), ceilings, tiers: cadence.tiers, cadence_reason: cadence.reason, ...(fetchError ? { warning: fetchError } : {}) }));
+    console.log(JSON.stringify({ runs: runs.map(r => ({ id: r.id, reports: r.reports.length })), ceilings, tiers: cadence.tiers, cadence_reason: cadence.reason }));
   } else {
-    if (fetchError) console.log(`[trend] ${fetchError}`);
     console.log(`[trend] ${runs.length} nightly run(s): ${runs.map(r => `${r.id} (${r.reports.length} reports)`).join(', ') || 'none'}`);
     for (const line of ceilings.lines) console.log(`[trend] ${line}`);
     console.log(`[trend] tonight's sizes: ${cadence.tiers.join(', ')} (${cadence.reason})`);

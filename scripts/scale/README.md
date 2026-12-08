@@ -98,7 +98,10 @@ line per batch with its time, dimension and RSS. 20k cells run under a
 130-minute job cap, and `scripts/scale/trend.ts` promotes the nightly size to
 50k only when both engines wrote a 20k report. The nightly plan job runs
 `trend.ts` from a sparse checkout of `scripts/scale` alone, so `trend.ts` and
-`ceilings.ts` import nothing outside it; a planner crash fails the job.
+`ceilings.ts` import nothing outside it; a planner crash, a failed `gh` read
+of the nightly history or a plan without usable sizes fails the job rather
+than fall back to 10k + 20k. "ceilings stable" also needs every engine and
+size to have had at least one ceiling or budget checked.
 `test/scripts/scale-watchdog.test.ts`
 blocks a child's main thread and checks the named failure arrives within the
 limit plus grace.

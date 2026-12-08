@@ -5,7 +5,7 @@
  * passes at 20k five nights in a row, then 50k). Both read only the reports.
  */
 import { expect, test } from 'bun:test';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load as loadYaml } from 'js-yaml';
@@ -60,8 +60,13 @@ test('the nightly planner runs from the plan job\'s sparse checkout, and a plann
     jobs: { plan: { steps: Array<{ id?: string; uses?: string; run?: string; with?: Record<string, string> }> } };
   };
   const steps = workflow.jobs.plan.steps;
-  const sparse = [...new Set(steps.filter(s => s.uses?.startsWith('actions/checkout@'))
-    .flatMap(s => String(s.with?.['sparse-checkout'] ?? '').split('\n').map(p => p.trim()).filter(Boolean)))];
+  // Each checkout attempt (the first and the retry) must fetch the same files, or
+  // the planner works after one attempt and crashes after the other.
+  const lists = steps.filter(s => s.uses?.startsWith('actions/checkout@'))
+    .map(s => String(s.with?.['sparse-checkout'] ?? '').split('\n').map(p => p.trim()).filter(Boolean).sort());
+  expect(lists.length).toBeGreaterThan(0);
+  for (const list of lists) expect(list).toEqual(lists[0]!);
+  const sparse = lists[0]!;
   expect(sparse.length).toBeGreaterThan(0);
   // The schedule branch must not swallow a crash (it hid a missing-module crash for months).
   const plan = steps.find(s => s.id === 'plan')!.run!;
@@ -80,4 +85,96 @@ test('the nightly planner runs from the plan job\'s sparse checkout, and a plann
   } finally {
     rmSync(tree, { recursive: true, force: true });
   }
+});
+
+const workflowRoot = join(import.meta.dir, '../..');
+const planStep = () => {
+  const workflow = loadYaml(readFileSync(join(workflowRoot, '.github/workflows/scale-tier.yml'), 'utf8')) as {
+    jobs: { plan: { steps: Array<{ id?: string; run?: string; 'continue-on-error'?: unknown }> } };
+  };
+  return workflow.jobs.plan.steps.find(s => s.id === 'plan')!;
+};
+
+/**
+ * Runs the plan step's script as the nightly would, with stub `bun` and/or `gh`
+ * binaries first on PATH. Returns the exit code and what it wrote to GITHUB_OUTPUT.
+ */
+function runNightlyPlan(stubs: { bun?: string; gh?: string }): { exitCode: number; output: string; log: string } {
+  const tree = mkdtempSync(join(tmpdir(), 'gbrain-scale-plan-'));
+  try {
+    const bin = join(tree, 'bin');
+    mkdirSync(bin);
+    for (const [name, body] of Object.entries(stubs)) {
+      writeFileSync(join(bin, name), `#!/usr/bin/env bash\n${body}\n`);
+      chmodSync(join(bin, name), 0o755);
+    }
+    if (!stubs.bun) {
+      // The real planner, from the plan job's sparse checkout of scripts/scale.
+      cpSync(join(workflowRoot, 'scripts/scale'), join(tree, 'scripts/scale'), { recursive: true });
+      writeFileSync(join(bin, 'bun'), `#!/usr/bin/env bash\nexec ${JSON.stringify(process.execPath)} "$@"\n`);
+      chmodSync(join(bin, 'bun'), 0o755);
+    }
+    const output = join(tree, 'github-output');
+    writeFileSync(output, '');
+    const r = Bun.spawnSync(['bash', '-c', planStep().run!], {
+      cwd: tree, stdout: 'pipe', stderr: 'pipe',
+      env: { PATH: `${bin}:${process.env.PATH}`, HOME: tree, EVENT: 'schedule', GITHUB_OUTPUT: output, GH_TOKEN: 'stub' },
+    });
+    return { exitCode: r.exitCode ?? -1, output: readFileSync(output, 'utf8'), log: r.stdout.toString() + r.stderr.toString() };
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
+}
+
+test('the plan step itself may not be marked continue-on-error', () => {
+  expect(planStep()['continue-on-error']).toBeUndefined();
+});
+
+test('the nightly plan writes the planner\'s sizes when the planner answers', () => {
+  const r = runNightlyPlan({ bun: `echo '{"tiers":[50000]}'` });
+  expect(r.exitCode).toBe(0);
+  expect(r.output).toContain('pages=[50000]');
+});
+
+test('the nightly plan fails, and writes no sizes, when the planner crashes or gives no usable sizes', () => {
+  // A silent fallback to 10k + 20k would drop a sticky 50k nightly for five nights.
+  for (const bun of ['exit 1', 'echo "{}"', 'true', `echo '{"tiers":null}'`, `echo '{"tiers":[]}'`, `echo '{"tiers":["50000"]}'`, `echo '{"tiers":[0]}'`, 'echo not-json']) {
+    const r = runNightlyPlan({ bun });
+    expect({ bun, exitCode: r.exitCode === 0 ? 0 : 'nonzero' }).toEqual({ bun, exitCode: 'nonzero' });
+    expect({ bun, output: r.output }).toEqual({ bun, output: '' });
+  }
+});
+
+test('the nightly plan fails when gh cannot list the nightly runs', () => {
+  const r = runNightlyPlan({ gh: 'echo "HTTP 401: Bad credentials" >&2; exit 1' });
+  expect(r.exitCode).not.toBe(0);
+  expect(r.output).toBe('');
+  expect(r.log).toContain('Bad credentials');
+});
+
+test('trend.ts exits non-zero when it cannot read the nightly history', () => {
+  const tree = mkdtempSync(join(tmpdir(), 'gbrain-scale-gh-'));
+  try {
+    writeFileSync(join(tree, 'gh'), '#!/usr/bin/env bash\necho "HTTP 401: Bad credentials" >&2\nexit 1\n');
+    chmodSync(join(tree, 'gh'), 0o755);
+    const r = Bun.spawnSync([process.execPath, join(workflowRoot, 'scripts/scale/trend.ts'), '--json'], {
+      stdout: 'pipe', stderr: 'pipe', env: { ...process.env, PATH: `${tree}:${process.env.PATH}` },
+    });
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stdout.toString()).not.toContain('"tiers"');
+    expect(r.stderr.toString()).toContain('Bad credentials');
+    const missing = Bun.spawnSync([process.execPath, join(workflowRoot, 'scripts/scale/trend.ts'), '--json', '--dir', join(tree, 'nope')], { stdout: 'pipe', stderr: 'pipe' });
+    expect(missing.exitCode).not.toBe(0);
+    expect(missing.stdout.toString()).not.toContain('"tiers"');
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
+});
+
+test('ceilings are not called stable when no ceiling or budget was checked', () => {
+  // 50k has no interactive ceilings (ceilingsFor(50000) is empty) and these reports carry no budgets.
+  const verdict = assessCeilings(runs(5, i => [report('pglite', 50_000, 999_999, 999_999 - i)]));
+  expect(verdict.stable).toBe(false);
+  expect(verdict.lines.join('\n')).not.toContain('GBRAIN_SCALE_ENFORCE_CEILINGS=1');
+  expect(verdict.lines.find(l => l.startsWith('pglite:50000'))).toContain('no ceiling or budget');
 });
