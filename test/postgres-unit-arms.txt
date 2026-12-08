@@ -161,6 +161,7 @@ test/engine-parity/access-diagnostics-direct.test.ts
 test/engine-parity/access-group-diagnostics-direct.test.ts
 test/engine-parity/access-groups-direct.test.ts
 test/engine-parity/access-member-insert-direct.test.ts
+test/engine-parity/access-prefix-direct.test.ts
 test/engine-parity/access-store-config-direct.test.ts
 test/engine-parity/admission-setting-direct.test.ts
 test/engine-parity/alias-fanout-reads.test.ts

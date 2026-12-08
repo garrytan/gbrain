@@ -45,3 +45,6 @@ export const readAccessGroups: StoreMember<[id: string | null], AccessGroupRow[]
 
 export const readSharedSourceRows: StoreMember<[], ReadSharedSourceRow[]> = async (brain) =>
   storeCall({ member: 'readSharedSourceRows' }, () => brain.readSharedSourceRows());
+
+export const listAccessPrefixSlugs: StoreMember<[sourceId: string, prefixes: string | readonly string[]], string[]> = (brain, sourceId, prefixes) =>
+  storeCall({ member: 'listAccessPrefixSlugs', sourceId }, () => brain.listAccessPrefixSlugs(sourceId, typeof prefixes === 'string' ? [prefixes] : [...prefixes]));
