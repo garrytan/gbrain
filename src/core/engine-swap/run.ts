@@ -203,8 +203,8 @@ async function managedStep(record: SwapRecord, deps: SwapRunDeps, check: () => P
 /** What a stopped managed carry leaves, by the state it stopped in. */
 function carryConsequence(state: SwapState): string {
   return state === 'checkpointed'
-    ? 'The run stopped before the write fence: nothing was switched and the brain keeps its current engine. Fix what the error names, then run --resume; the copy continues where it stopped.'
-    : 'The primary keeps authority and stays fenced; nothing was switched. Fix what the error names, then run --resume.';
+    ? 'The run stopped before the write fence: nothing was switched and the brain keeps its current engine. Fix what the error names, then run --resume; the copy continues where it stopped. To give the run up instead, run gbrain engine swap --to rust --abort.'
+    : 'The primary keeps authority and stays fenced; nothing was switched. Fix what the error names, then run --resume. If it cannot be fixed behind the fence, give the run up: gbrain engine swap --to rust --abort drops the write fence and the change tracking, and the old engine keeps the brain.';
 }
 
 /** The managed carry plan the gate read this invocation; a managed run whose gate read none cannot carry. */
@@ -332,7 +332,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       } catch (error) {
         fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
         throw swapRefusal('verification_incomplete', `the Rust store fence could not be lifted to verify the managed carry again (${message(error)}).`,
-          'Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume.');
+          `Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume${managed ? ', or give the run up with gbrain engine swap --to rust --abort' : ''}.`);
       }
       record.state = 'fenced';
       writeSwapRecord(deps.recordPath, record, fs);
@@ -344,7 +344,13 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       // The carry's finish left this run's own write fence up (so no native write follows the verification); the final
       // reconcile below writes seed-trust rows with no run scope, and a resume after a failed carry would find them refused.
       // The release is idempotent, and it refuses an accepted fence, which never takes a passed probe back.
-      if (managed) await storeFence(deps, 'release', record.run_id).catch(() => undefined);
+      if (managed) {
+        try { await storeFence(deps, 'release', record.run_id); } catch (error) {
+          fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
+          throw swapRefusal('verification_incomplete', `the Rust store fence could not be lifted before the final verification (${message(error)}).`,
+            'Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume, or give the run up with gbrain engine swap --to rust --abort.');
+        }
+      }
       if (managed) await carryStep(record, deps, gate, d => withholdManagedMode(d));
       const rust = await deps.openRust();
       try {
@@ -357,8 +363,8 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
         fail(record, deps, state, repin ? 'seed_plan_changed' : error instanceof SwapVerifyError ? reason : 'verify_failed', reason);
         throw swapRefusal(reason, `the final verification stopped: ${error instanceof SwapVerifyError ? error.message : 'the Rust store did not answer'}.`,
           repin
-            ? 'The primary keeps authority and stays fenced. Read the plan (gbrain engine swap --to rust --plan), then approve it for this run with gbrain engine swap --to rust --resume --expect <plan hash>: the run then verifies against this build\'s seed plan.'
-            : 'The primary keeps authority and stays fenced; the diagnostics are kept in the run record.');
+            ? 'The primary keeps authority and stays fenced. Read the plan (gbrain engine swap --to rust --plan), then approve it for this run with gbrain engine swap --to rust --resume --expect <plan hash>: the run then verifies against this build\'s seed plan. To give the run up instead, run gbrain engine swap --to rust --abort.'
+            : `The primary keeps authority and stays fenced; the diagnostics are kept in the run record.${managed ? ' If the verification cannot pass, give the run up: gbrain engine swap --to rust --abort drops the write fence and the old engine keeps the brain.' : ''}`);
       } finally {
         await rust.close();
       }

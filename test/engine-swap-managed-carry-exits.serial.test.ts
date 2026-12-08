@@ -21,9 +21,42 @@ import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts'
 import { fencePrimary, primaryFenceState } from '../src/core/engine-swap/fence.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { REAL_FS, type SwapFs, type SwapRecord } from '../src/core/engine-swap/record.ts';
+import { runEngineSwap, type EngineSwapCliDeps } from '../src/commands/engine-swap.ts';
+import { renderCliError } from '../src/core/agent-output.ts';
+import { withEnv } from './helpers/with-env.ts';
+import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { openFollowRig } from './helpers/follow-rig.ts';
-import { readFileSync, rmSync } from 'node:fs';
-import { HAVE_ADDON, configEngine, resume, WT, closeWorlds, managedRows, open, runManaged, storePlan } from './helpers/managed-carry-world.ts';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { HAVE_ADDON, type World, configEngine, editRecord, primaryCount, resume, WT, closeWorlds, managedRows, open, runManaged, storePlan } from './helpers/managed-carry-world.ts';
+
+
+/** `gbrain engine swap --to rust --abort` against the world's config, home and primary (the primary stays open for the checks after). */
+async function abort(w: World, extra: string[] = [], over: Partial<EngineSwapCliDeps> = {}): Promise<{ code: number; stdout: string; error: string }> {
+  let stdout = '';
+  let error = '';
+  const code = await withEnv({ GBRAIN_HOME: w.home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, () => runEngineSwap(['swap', '--to', 'rust', '--abort', ...extra], {
+    openEngine: async () => Object.assign(Object.create(w.primary), { disconnect: async () => undefined }) as BrainEngine,
+    home: w.home, resolveBrain: () => 'host', cliBrain: null,
+    out: t => { stdout += t; }, err: () => undefined,
+    writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? r.stderr ?? ''; return r.exitCode; },
+    run: { brainInUse: () => false, storeFence: (op, runId) => w.rig.rpc('swapFence', { op, runId }) },
+    ...over,
+  }));
+  return { code, stdout, error };
+}
+
+/** Stops the run right after the record that marks the pre-copy done is on disk. */
+const killAfterPrecopy = (): SwapFs => {
+  let armed = true;
+  return { ...REAL_FS, rename: (from, to) => {
+    const stop = armed && to.endsWith('run.json') && (JSON.parse(readFileSync(from, 'utf8')) as SwapRecord).managed_carry?.precopy.done === true;
+    REAL_FS.rename(from, to);
+    if (stop) { armed = false; throw new Error('killed'); }
+  } };
+};
+const canWrite = (primary: PGLiteEngine, n: number): Promise<unknown> => primary.executeRaw(`INSERT INTO persistence_worktrees (id, owner_host_id) VALUES ($1::uuid, gen_random_uuid())`, [WT(n)]);
+const noTracking = async (primary: PGLiteEngine): Promise<boolean> => (await primary.executeRaw<{ s: string | null }>(`SELECT to_regnamespace('gbrain_carry')::text AS s`))[0]!.s === null;
 
 (HAVE_ADDON ? describe : describe.skip)('the managed carry refuses before the fence what it can see before the fence', () => {
   afterEach(closeWorlds);
@@ -126,5 +159,97 @@ import { HAVE_ADDON, configEngine, resume, WT, closeWorlds, managedRows, open, r
     expect(done.state).toBe('succeeded');
     expect(configEngine(w)).toBe('rust');
     expect(done.managed_carry!.seed_id).toBe(w.rig.seedId);
+  }, 240_000);
+
+  test('--abort frees a primary a run left fenced on a row the Rust store cannot carry exactly, and the swap then runs again to its end', async () => {
+    const w = await open({ managedSwapEnv: '1', fs: killAfterPrecopy() });
+    await managedRows(w.primary, { publication: 'registered' });
+    expect((await runManaged(w) as OperationError).reason).toBe('verification_incomplete');
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    // A number with a trailing zero lands between the pre-copy and the fence: the store would round it, so it refuses it.
+    await w.primary.transaction(async tx => {
+      await tx.executeRaw(`SET LOCAL session_replication_role = replica`);
+      await tx.executeRaw(`UPDATE persistence_requests SET outcome = '{"price": 1.50}'::jsonb`);
+    });
+    const stuck = await resume(w);
+    expect((stuck as OperationError).reason).toBe('verification_incomplete');
+    expect(String((stuck as OperationError).why)).toContain('--abort');
+    expect((await primaryFenceState(w.primary, stopped.run_id)).state).toBe('up');
+    await expect(canWrite(w.primary, 7)).rejects.toThrow();
+
+    const aborted = await abort(w);
+    expect(aborted.code).toBe(0);
+    expect(aborted.stdout).toContain('aborted');
+    expect((await primaryFenceState(w.primary, stopped.run_id)).state).toBe('down');
+    await canWrite(w.primary, 7);
+    expect(await noTracking(w.primary)).toBe(true);
+    expect((await readGraduationRow(w.primary))!.state).toBe('abandoned');
+    expect(readSwapRecord(w.deps.recordPath)).toBeNull();
+    expect(await w.rig.rpc('swapFence', { op: 'read', runId: stopped.run_id })).toBeNull();
+    // Nothing was lost: the brain holds what it held, the offending row included.
+    expect(await primaryCount(w.primary, 'persistence_requests')).toBe(1);
+
+    // A repeat is no work, and says so.
+    const again = await abort(w);
+    expect(again.code).toBe(0);
+    expect(again.stdout).toContain('nothing to abort');
+
+    // The row is fixed (a number the store keeps), and a new run takes the brain to Rust.
+    await w.primary.transaction(async tx => {
+      await tx.executeRaw(`SET LOCAL session_replication_role = replica`);
+      await tx.executeRaw(`UPDATE persistence_requests SET outcome = '{}'::jsonb`);
+    });
+    await w.primary.executeRaw(`DELETE FROM persistence_worktrees WHERE id = $1::uuid`, [WT(7)]);
+    // The Rust store still holds the aborted run's carried rows and refuses another run's carry: it is seeded again first.
+    expect(String((await runManaged(w) as OperationError).message)).toContain('invalid_state');
+    const dir = w.deps.shadowDir;
+    await w.rig.close();
+    rmSync(dir, { recursive: true, force: true });
+    w.rig = await openFollowRig(w.primary, w.addon, dir, 'pglite');
+    // The refused run left its record (and its change tracking) behind: it is given up too, then the swap runs.
+    expect((await abort(w)).code).toBe(0);
+    expect(await noTracking(w.primary)).toBe(true);
+    expect(await runManaged(w)).toBeNull();
+    expect(readSwapRecord(w.deps.recordPath)!.state).toBe('succeeded');
+  }, 240_000);
+
+  test('--abort frees a primary fenced behind a reseeded store whose copy the record trusts, and refuses a run past authority or a config that moved', async () => {
+    const w = await open({ managedSwapEnv: '1', fs: killAfterPrecopy() });
+    await managedRows(w.primary, { publication: 'registered' });
+    expect((await runManaged(w) as OperationError).reason).toBe('verification_incomplete');
+    const dir = w.deps.shadowDir;
+    await w.rig.close();
+    rmSync(dir, { recursive: true, force: true });
+    w.rig = await openFollowRig(w.primary, w.addon, dir, 'pglite');
+    // A record an earlier build wrote trusts its copy for any store: it names the new seed, so the copy is not made again.
+    editRecord(w, r => { r.managed_carry.seed_id = w.rig.seedId; });
+    const stuck = await resume(w);
+    expect(String((stuck as OperationError).message)).toContain('the managed carry stopped: ');
+    const record = readSwapRecord(w.deps.recordPath)!;
+    // The store holds none of the copy, so its finish refuses behind the fence (here: no owner registered in the empty store).
+    expect(record.error!.code).toMatch(/^carry_/);
+    expect((await primaryFenceState(w.primary, record.run_id)).state).toBe('up');
+
+    // The config moved to the Rust store: the abort refuses and changes nothing.
+    const configPath = join(w.home, '.gbrain', 'config.json');
+    const original = readFileSync(configPath, 'utf8');
+    writeFileSync(configPath, JSON.stringify({ engine: 'rust', database_path: w.deps.rustStore }));
+    const moved = await abort(w);
+    expect(moved.code).not.toBe(0);
+    expect(moved.error).toContain('no longer names the old primary');
+    writeFileSync(configPath, original);
+    // A run past authority is not aborted either.
+    editRecord(w, r => { r.state = 'switched'; });
+    const past = await abort(w);
+    expect(past.code).not.toBe(0);
+    expect(past.error).toContain('has not moved authority');
+    editRecord(w, r => { r.state = record.state; });
+    expect((await primaryFenceState(w.primary, record.run_id)).state).toBe('up');
+    expect(readSwapRecord(w.deps.recordPath)).not.toBeNull();
+
+    expect((await abort(w, ['--json'])).stdout).toContain('"aborted": true');
+    expect((await primaryFenceState(w.primary, record.run_id)).state).toBe('down');
+    await canWrite(w.primary, 8);
+    expect(await noTracking(w.primary)).toBe(true);
   }, 240_000);
 });
