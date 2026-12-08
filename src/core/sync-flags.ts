@@ -66,6 +66,7 @@ export const SYNC_FLAGS = {
   '--json': managed(local('boolean', 'client', 'client')),
   '--redact-paths': local('boolean'),
   '--yes': local('boolean', 'client', 'client'),
+  '--foreground': local('boolean', 'client', 'client'),
   '--no-delegate': local('boolean', 'client', 'client'),
   '--all': managed(local('boolean')),
   '--watch': local('boolean'),

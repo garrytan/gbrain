@@ -83,13 +83,23 @@ CREATE TABLE IF NOT EXISTS public.gbrain_installations (
   os TEXT CHECK (os IN ('linux', 'darwin', 'win32', 'freebsd', 'other'))
 );
 
+-- Durable withdrawal markers written by gbrain_telemetry_forget so an in-flight
+-- or delayed ingest can never recreate a forgotten install record.
+CREATE TABLE IF NOT EXISTS public.gbrain_forgotten_installations (
+  installation_id UUID PRIMARY KEY,
+  forgotten_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS gbrain_forgotten_installations_at_idx
+  ON public.gbrain_forgotten_installations (forgotten_at);
+
 -- The ingest's global daily ceiling: accepted requests and rows per UTC day,
 -- and how many requests it refused (the pulse reports them).
 CREATE TABLE IF NOT EXISTS public.gbrain_ingest_daily (
   day DATE PRIMARY KEY,
   requests INTEGER NOT NULL DEFAULT 0,
   rows_accepted INTEGER NOT NULL DEFAULT 0,
-  refused INTEGER NOT NULL DEFAULT 0
+  refused INTEGER NOT NULL DEFAULT 0,
+  forgets INTEGER NOT NULL DEFAULT 0
 );
 
 -- The pulse's one-hour cache. attempted_at is the refresh claim: one refresh
@@ -101,6 +111,7 @@ CREATE TABLE IF NOT EXISTS public.gbrain_pulse_cache (
   attempted_at TIMESTAMPTZ
 );
 ALTER TABLE public.gbrain_ingest_daily ADD COLUMN IF NOT EXISTS refused INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.gbrain_ingest_daily ADD COLUMN IF NOT EXISTS forgets INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE public.gbrain_pulse_cache ADD COLUMN IF NOT EXISTS attempted_at TIMESTAMPTZ;
 INSERT INTO public.gbrain_pulse_cache (id, refreshed_at) VALUES (1, 'epoch') ON CONFLICT (id) DO NOTHING;
 
@@ -140,8 +151,103 @@ BEGIN
 END
 $$;
 
--- gbrain telemetry forget: the install's own row goes, and its id is blanked on
--- every stored event (the events stay, as anonymous rows).
+-- Atomic ingest: locks every distinct installation_id in sorted order, refuses
+-- rows whose installation_id carries a withdrawal marker, inserts the rest, and
+-- upserts live installation records inside the same transaction so concurrent
+-- gbrain_telemetry_forget(id) and ingest can never race.
+CREATE OR REPLACE FUNCTION public.gbrain_telemetry_ingest(p_rows JSONB)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_id UUID;
+  v_allowed JSONB;
+  v_accepted INTEGER := 0;
+  v_refused INTEGER := 0;
+BEGIN
+  IF p_rows IS NULL OR jsonb_typeof(p_rows) <> 'array' THEN
+    RETURN jsonb_build_object('accepted', 0, 'refused_forgotten', 0);
+  END IF;
+
+  FOR v_id IN
+    SELECT DISTINCT NULLIF(elem->>'installation_id', '')::uuid AS id
+    FROM jsonb_array_elements(p_rows) AS elem
+    WHERE NULLIF(elem->>'installation_id', '') IS NOT NULL
+    ORDER BY 1
+  LOOP
+    PERFORM pg_advisory_xact_lock(hashtextextended('gbrain_telemetry_install:' || v_id::text, 0));
+  END LOOP;
+
+  SELECT count(*)::int INTO v_refused
+  FROM jsonb_array_elements(p_rows) AS elem
+  WHERE NULLIF(elem->>'installation_id', '') IS NOT NULL
+    AND EXISTS (
+      SELECT 1 FROM public.gbrain_forgotten_installations f
+      WHERE f.installation_id = NULLIF(elem->>'installation_id', '')::uuid
+    );
+
+  SELECT coalesce(jsonb_agg(elem), '[]'::jsonb) INTO v_allowed
+  FROM jsonb_array_elements(p_rows) AS elem
+  WHERE NULLIF(elem->>'installation_id', '') IS NULL
+     OR NOT EXISTS (
+       SELECT 1 FROM public.gbrain_forgotten_installations f
+       WHERE f.installation_id = NULLIF(elem->>'installation_id', '')::uuid
+     );
+
+  IF jsonb_array_length(v_allowed) = 0 THEN
+    RETURN jsonb_build_object('accepted', 0, 'refused_forgotten', v_refused);
+  END IF;
+
+  INSERT INTO public.gbrain_telemetry_events (
+    schema_version, event_type, event_hour, gbrain_version, os, arch,
+    bun_version, install_method, deployment, git_backed, source, tier,
+    installation_id, harness, step, outcome, error_code, embedding, duration_s,
+    from_version, to_version, channel, migrations_applied, failed_migration,
+    wedged, score_band, failing_checks, mode, brain_size_band, rollup_day,
+    transport, command_counts, operation_counts, error_code_counts,
+    crash_counts, answer
+  )
+  SELECT
+    r.schema_version, r.event_type, r.event_hour, r.gbrain_version, r.os, r.arch,
+    r.bun_version, r.install_method, r.deployment, r.git_backed, r.source, r.tier,
+    r.installation_id, r.harness, r.step, r.outcome, r.error_code, r.embedding, r.duration_s,
+    r.from_version, r.to_version, r.channel, r.migrations_applied, r.failed_migration,
+    r.wedged, r.score_band, r.failing_checks, r.mode, r.brain_size_band, r.rollup_day,
+    r.transport, r.command_counts, r.operation_counts, r.error_code_counts,
+    r.crash_counts, r.answer
+  FROM jsonb_populate_recordset(NULL::public.gbrain_telemetry_events, v_allowed) AS r;
+  GET DIAGNOSTICS v_accepted = ROW_COUNT;
+
+  INSERT INTO public.gbrain_installations (installation_id, last_seen, gbrain_version, os)
+  SELECT DISTINCT ON (r.installation_id)
+    r.installation_id,
+    (now() AT TIME ZONE 'utc')::date,
+    r.gbrain_version,
+    r.os
+  FROM jsonb_populate_recordset(NULL::public.gbrain_telemetry_events, v_allowed) AS r
+  WHERE r.installation_id IS NOT NULL
+    AND r.source = 'live'
+  ORDER BY r.installation_id, r.event_hour DESC
+  ON CONFLICT (installation_id) DO UPDATE
+    SET last_seen = EXCLUDED.last_seen,
+        gbrain_version = EXCLUDED.gbrain_version,
+        os = EXCLUDED.os;
+
+  RETURN jsonb_build_object('accepted', v_accepted, 'refused_forgotten', v_refused);
+END
+$$;
+
+-- gbrain telemetry forget: records a durable withdrawal marker, deletes the
+-- install's row, and blanks its id on every stored event (the events stay as
+-- anonymous rows). Shares the per-install advisory lock with ingest so a
+-- concurrent or late ingest can never recreate a forgotten install.
+-- Known installations (present in installs, events, or already forgotten)
+-- always withdraw unconditionally. Brand-new unknown UUIDs (e.g. in-flight
+-- withdrawal before first ingest, or spray) share a separate daily cap of
+-- 10,000 new markers/UTC day in gbrain_ingest_daily.forgets; over that cap
+-- unknown UUIDs return -1 without inserting a marker row.
 CREATE OR REPLACE FUNCTION public.gbrain_telemetry_forget(p_installation_id UUID)
 RETURNS INTEGER
 LANGUAGE plpgsql
@@ -150,7 +256,28 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   n INTEGER;
+  v_known BOOLEAN;
+  v_reserved BOOLEAN;
+  today DATE := (now() AT TIME ZONE 'utc')::date;
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('gbrain_telemetry_install:' || p_installation_id::text, 0));
+  v_known := EXISTS (SELECT 1 FROM public.gbrain_forgotten_installations WHERE installation_id = p_installation_id)
+          OR EXISTS (SELECT 1 FROM public.gbrain_installations WHERE installation_id = p_installation_id)
+          OR EXISTS (SELECT 1 FROM public.gbrain_telemetry_events WHERE installation_id = p_installation_id);
+  IF NOT v_known THEN
+    INSERT INTO public.gbrain_ingest_daily AS d (day, forgets)
+    VALUES (today, 1)
+    ON CONFLICT (day) DO UPDATE
+      SET forgets = d.forgets + 1
+      WHERE d.forgets < 10000
+    RETURNING true INTO v_reserved;
+    IF v_reserved IS NULL THEN
+      RETURN -1;
+    END IF;
+  END IF;
+  INSERT INTO public.gbrain_forgotten_installations (installation_id, forgotten_at)
+  VALUES (p_installation_id, now())
+  ON CONFLICT (installation_id) DO UPDATE SET forgotten_at = EXCLUDED.forgotten_at;
   DELETE FROM public.gbrain_installations WHERE installation_id = p_installation_id;
   UPDATE public.gbrain_telemetry_events
      SET installation_id = NULL, tier = 'anonymous'
@@ -160,8 +287,9 @@ BEGIN
 END
 $$;
 
--- Retention: events and installs unseen for 400 days, ceiling rows after 30.
--- Run daily (pg_cron where enabled: see README.md) or by hand monthly.
+-- Retention: events, installs and withdrawal markers older than 400 days,
+-- ceiling rows after 30. Run daily (pg_cron where enabled: see README.md) or by
+-- hand monthly.
 CREATE OR REPLACE FUNCTION public.gbrain_telemetry_prune()
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -169,7 +297,7 @@ SECURITY INVOKER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  e INTEGER; i INTEGER; d INTEGER;
+  e INTEGER; i INTEGER; d INTEGER; f INTEGER;
 BEGIN
   DELETE FROM public.gbrain_telemetry_events WHERE received_at < now() - interval '400 days';
   GET DIAGNOSTICS e = ROW_COUNT;
@@ -177,7 +305,9 @@ BEGIN
   GET DIAGNOSTICS i = ROW_COUNT;
   DELETE FROM public.gbrain_ingest_daily WHERE day < current_date - 30;
   GET DIAGNOSTICS d = ROW_COUNT;
-  RETURN jsonb_build_object('events', e, 'installations', i, 'ingest_days', d);
+  DELETE FROM public.gbrain_forgotten_installations WHERE forgotten_at < now() - interval '400 days';
+  GET DIAGNOSTICS f = ROW_COUNT;
+  RETURN jsonb_build_object('events', e, 'installations', i, 'ingest_days', d, 'forgotten', f);
 END
 $$;
 
@@ -292,18 +422,19 @@ $$;
 -- EXECUTE (gstack 005's note).
 ALTER TABLE public.gbrain_telemetry_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.gbrain_installations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.gbrain_forgotten_installations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.gbrain_ingest_daily ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.gbrain_pulse_cache ENABLE ROW LEVEL SECURITY;
 
-REVOKE ALL ON public.gbrain_telemetry_events, public.gbrain_installations, public.gbrain_ingest_daily,
-  public.gbrain_pulse_cache, public.gbrain_telemetry_live FROM PUBLIC, anon, authenticated;
-REVOKE EXECUTE ON FUNCTION public.gbrain_ingest_reserve(INTEGER, INTEGER, INTEGER), public.gbrain_telemetry_forget(UUID),
-  public.gbrain_telemetry_prune(), public.gbrain_pulse_summary(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.gbrain_telemetry_events, public.gbrain_installations, public.gbrain_forgotten_installations,
+  public.gbrain_ingest_daily, public.gbrain_pulse_cache, public.gbrain_telemetry_live FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.gbrain_ingest_reserve(INTEGER, INTEGER, INTEGER), public.gbrain_telemetry_ingest(JSONB),
+  public.gbrain_telemetry_forget(UUID), public.gbrain_telemetry_prune(), public.gbrain_pulse_summary(TEXT) FROM PUBLIC, anon, authenticated;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.gbrain_telemetry_events, public.gbrain_installations,
-  public.gbrain_ingest_daily, public.gbrain_pulse_cache TO service_role;
+  public.gbrain_forgotten_installations, public.gbrain_ingest_daily, public.gbrain_pulse_cache TO service_role;
 GRANT SELECT ON public.gbrain_telemetry_live TO service_role;
-GRANT EXECUTE ON FUNCTION public.gbrain_ingest_reserve(INTEGER, INTEGER, INTEGER), public.gbrain_telemetry_forget(UUID),
-  public.gbrain_telemetry_prune(), public.gbrain_pulse_summary(TEXT) TO service_role;
+GRANT EXECUTE ON FUNCTION public.gbrain_ingest_reserve(INTEGER, INTEGER, INTEGER), public.gbrain_telemetry_ingest(JSONB),
+  public.gbrain_telemetry_forget(UUID), public.gbrain_telemetry_prune(), public.gbrain_pulse_summary(TEXT) TO service_role;
 
 COMMIT;

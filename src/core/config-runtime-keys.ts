@@ -34,6 +34,7 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'writer.lint_on_put_page', // output/post-write.ts lint after put_page, default off
   'context.hot_memory.session_only', // facts/meta-hook.ts, read by the turn_context and context_pack IPC handlers: hot memory never falls back to other sessions' facts, default off
   'context.hot_memory.ranking', // facts/reinforcement.ts (GST-5461): hot-memory ranking mode recent (default) | recency_head | reinforced
+  'context.prompt_cache_mode', // context/turn-tail.ts (GST-5467): OpenClaw prompt-cache mode legacy (default) | tail_ephemeral (file plane)
   'serve.cli_socket', // config.ts loadConfigWithEngine (snapshot only) → serve.ts: a Postgres serve answers CLI reads over a private Unix socket, default off
   'sources.refresh_fetch_timeout_ms', 'sources.refresh_drain_wait_ms', // persistence/worktree-refresh.ts: refresh fetch bound (default 120 s) and drain wait (default 60 s), in ms
   'sources.refresh_publish_diverged', // persistence/worktree-refresh.ts (#7686): refresh publishes a diverged checkout's local commits merged with the upstream before fast-forwarding; unset = on when Git durability is on
@@ -54,5 +55,6 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'proposals.retention_days', 'proposals.max_payload_chars', 'proposals.max_reason_chars', // persistence/memory-proposals.ts: closed-row retention (30 d), payload (1,000) and deny-reason (500) character caps
   'ledger.owner_only', // ledger/store.ts (GST-4183): true or on labels every owner ledger entry for the owner member only, default off
   'value.hourly_usd', 'propose.signals.off', // onboard/propose-estimate.ts: the owner's own hourly rate in USD (0 < rate <= 10000; no default, so no dollars) and signals gbrain propose skips (comma list)
+  'ingestion.zip_max_ratio', 'ingestion.max_image_pixels', 'ingestion.snapshot_dir', 'ingestion.inbox_dir', 'ingestion.snapshot_subdir', // converters/guards/{zip-guard,image-guard}.ts & ingestion/snapshot-store.ts (GST-5463): ZIP ratio ceiling (default 200x), HEIC/AVIF pixel ceiling (default 268402689), and inbox snapshot directory overrides
   ...PROPOSE_SIGNALS.map(s => `propose.minutes_per_unit.${s}`), // onboard/propose-estimate.ts: minutes one unit of that job saves (0 < m <= 120; default MINUTES_PER_UNIT)
 ];

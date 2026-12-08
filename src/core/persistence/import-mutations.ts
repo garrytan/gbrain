@@ -315,7 +315,7 @@ async function unchangedManagedImport(ctx: OperationContext, binding: WorktreeBi
     const row = screeningRequest({ source_id: binding.source_id, source_incarnation: binding.source_incarnation, slug: intent.slug,
       page_id: snapshot.page.id, worktree_id: binding.worktree_id, authority, intent, operation: 'put_page' });
     const prepared = await prepareManagedImportMutation(ctx.engine, row, ctx.config, { snapshot });
-    if ((await inspectUnchanged(ctx.engine, { prepared, snapshot, sourcePath: intent.sourcePath, databaseOnly: false })).admitReason) return false;
+    if ((await inspectUnchanged(ctx.engine, { prepared, snapshot, sourcePath: intent.sourcePath, databaseOnly: !prepared.file })).admitReason) return false;
     await prepared.validate?.(ctx.engine);
     if (intent.plainDirectorySync) await recordPlainDirectoryAgreement(ctx.engine, binding.source_id, binding.source_incarnation, snapshot);
     return true;

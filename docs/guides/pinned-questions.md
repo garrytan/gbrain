@@ -75,7 +75,7 @@ Every pin, list, status and refresh returns the same fields:
 | `blocked_reason` | Meaning | Next action |
 |---|---|---|
 | `awaiting_consent` | The pin was made over MCP (or imported from `dream.auto_think`) and is not active | The owner runs `gbrain questions pin --id <id>` |
-| `no_model_key` | No chat-model key is configured | The user adds an Anthropic or OpenAI key (`gbrain providers list` shows how) |
+| `no_model_key` | No chat-model key is configured | The user adds a chat provider key (`PARTICLE_API_KEY` covers full refreshes; Anthropic or OpenAI covers incremental refreshes too; `gbrain providers list` shows how) |
 | `budget_exhausted` | This run's refresh budget is spent | Raise `cycle.standing_questions.budget_usd`, or wait for the next run |
 | `answer_too_long` | The answer did not fit the refresh output cap, so the last refresh failed (a full refresh fails the same way); scheduled refreshes skip the pin until the cap is raised | The owner raises `cycle.standing_questions.max_output_tokens`, or narrows the question |
 | `refresh_failed` | The last refresh failed; the previous answer is kept with its stale flags | `questions_refresh {id, full: true}` |
@@ -211,10 +211,10 @@ Scheduled refreshes run in the `standing_questions` cycle phase (part of
 | `cycle.standing_questions.budget_usd` | `1.00` | Spend cap per run (`0` spends nothing) |
 | `cycle.standing_questions.max_per_cycle` | `5` | Refreshes per run |
 | `cycle.standing_questions.cooldown_days` | `1` | Minimum days between scheduled refreshes of one pin |
-| `cycle.standing_questions.max_output_tokens` | `8192` | Output cap of one refresh call (also reserved up front by the budget meter, fitting ~5 Opus 5.5 refreshes per $1.00 run; raise `consent.preapprove.paid.max_usd_per_run` if below ~$0.20 or lower this cap); an answer longer than this fails `answer_too_long` |
+| `cycle.standing_questions.max_output_tokens` | `8192` | Output cap of one refresh call (also reserved up front by the budget meter, fitting ~5 Opus 5.5 refreshes or ~95 `particle:particle-1` full refreshes per $1.00 run; raise `consent.preapprove.paid.max_usd_per_run` if below the reserved estimate or lower this cap); an answer longer than this fails `answer_too_long` |
 | `cycle.standing_questions.allow_unpriced` | `false` | Let a model with no known price run uncapped |
 | `cycle.standing_questions.enabled` | `true` | `false` stops the phase |
-| `models.standing_questions` | deep tier | The answer model |
+| `models.standing_questions` | `particle:particle-1` on full refreshes when `PARTICLE_API_KEY` is set, else deep tier | The answer model (explicit config, per-pin model, `models.tier.deep`, `models.default`, `GBRAIN_MODEL`, and a servable `chat_model` pin in `~/.gbrain/config.json` when no Anthropic or OpenAI key is set always win; incremental refreshes stay on the deep tier) |
 
 A draft-only pin (`publish_mode: draft`) is refreshed but not served by
 `context_pack`; `gbrain questions pin --id <id> --publish` publishes it.
