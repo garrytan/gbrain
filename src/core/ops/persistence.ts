@@ -230,6 +230,17 @@ function proposalAsReceiptRow(proposal: import('../persistence/memory-proposals.
   };
 }
 
+/**
+ * OV8 for an approved proposal: its journal receipt keeps memory_propose as the attested operation, which the credential's
+ * current grants and attest operations may no longer name. Reading it is a receipt operation, so the caller's grant is
+ * checked for that one, exactly as for a held proposal; the principal, actor, source and page fences stay as accepted.
+ */
+function approvedAsReceiptRow(row: WriteRequest, operation: ReceiptOperation): WriteRequest {
+  if (row.authority?.attestedOp !== 'memory_propose') return row;
+  const { attestedOp: _attestedOp, operations: _operations, ...authority } = row.authority;
+  return { ...row, operation, authority: { ...authority, operations: [operation] } };
+}
+
 async function ownProposal(ctx: OperationContext, principal: Principal, requestId: string, operation: ReceiptOperation) {
   const { getProposal } = await import('../persistence/memory-proposals.ts');
   const proposal = await getProposal(ctx.engine, principal, requestId).catch(async error => {
@@ -276,7 +287,7 @@ export const persistenceOperations: Operation[] = [
       const { principal } = access;
       const { getWriteRequest, writeHealthFacts } = await import('../persistence/journal.ts');
       const own = await getWriteRequest(ctx.engine, principal, id);
-      if (own && !await visible(ctx, own)) throw missing(callerSource(ctx));
+      if (own && !await visible(ctx, approvedAsReceiptRow(own, 'get_write_request'))) throw missing(callerSource(ctx));
       let row = own;
       if (!row) {
         const proposal = await ownProposal(ctx, principal, id, 'get_write_request');
