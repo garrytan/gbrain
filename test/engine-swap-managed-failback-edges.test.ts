@@ -502,7 +502,9 @@ for (const arm of arms) {
       await rustManaged(w.rust);
       const plan = await inHome(w, () => planFailback(w.deps));
       stranded.armed = true;
-      await expect(inHome(w, () => runFailback(w.deps, plan.plan_hash))).rejects.toThrow('stopped');
+      const error = await rejection(inHome(w, () => runFailback(w.deps, plan.plan_hash)));
+      expect(error.code).toBe('permission_denied');
+      expect(error.message).not.toContain('stopped');
       expect([readSwapRecord(w.deps.recordPath)!.failback!.state, configEngine(w)]).toEqual(['verified', arm.previous.engine]);
       return plan.plan_hash;
     };
