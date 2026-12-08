@@ -1906,6 +1906,7 @@ mod older_build_tests {
             20,
             FORMAT_VERSION,
             26,
+            27,
             format::SEEDED_FORMAT_VERSION,
         ]);
         assert_eq!(FORMAT_VERSIONS, own.as_slice());
