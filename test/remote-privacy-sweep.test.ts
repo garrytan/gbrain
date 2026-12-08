@@ -258,6 +258,8 @@ const COORDINATED_WRITES = new Set(['put_page', 'put_pages', 'capture', 'delete_
 const EXPECTED_BY_SHAPE: Record<string, Partial<Record<Shape, Outcome>>> = {
   whoami: { scalar: 'error', federated: 'ok' },
   list_jobs: { scalar: 'error', federated: 'ok' },
+  // Job statistics take the same owner fence as list_jobs (agentOwnerFence): no credential identity, no read.
+  get_job_stats: { scalar: 'error', federated: 'ok' },
   // The switch needs a connection that can call remember: the read-only federated grant cannot.
   memory_conversation_mode: { scalar: 'ok', federated: 'error' },
   // known_names_unavailable/source_bound: the scalar default read cannot reach every source that holds pages.
