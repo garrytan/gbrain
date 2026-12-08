@@ -114,3 +114,14 @@ fn ship_restore_does_not_leave_a_carried_owner_active() {
     );
     assert_ne!(row["state"], "active");
 }
+
+#[test]
+fn ship_accept_refuses_a_carry_batch_that_invalidated_finish() {
+    let s = store();
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
+    finish(&s);
+    put_one(&s, "persistence_requests", request(&s, U3, U4, "1", "queued"));
+    let error = s.accept_swap_fence(RUN).unwrap_err();
+    assert_eq!(error.code, INVALID_STATE);
+    assert_eq!(s.swap_fence().unwrap().unwrap().state, crate::swap_fence::SwapFenceState::Fenced);
+}
