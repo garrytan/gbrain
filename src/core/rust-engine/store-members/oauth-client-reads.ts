@@ -50,3 +50,11 @@ export const persistOauthClientGrant: StoreMember<[grant: OauthClientGrantPersis
 
 export const readLatestCatalogProvenanceAudit: StoreMember<[clientId: string], unknown | null> = (brain, clientId) =>
   storeCall({ member: 'readLatestCatalogProvenanceAudit' }, () => brain.readLatestCatalogProvenanceAudit(clientId)) as Promise<unknown | null>;
+
+export const oauthClientLive: StoreMember<[clientId: string], boolean> = (brain, clientId) =>
+  storeCall({ member: 'oauthClientLive' }, () => brain.oauthClientLive(clientId)) as Promise<boolean>;
+
+export const setOauthClientTokenTtl: StoreMember<[clientId: string, ttlSeconds: number], boolean> = (brain, clientId, ttlSeconds) =>
+  refusing('setOauthClientTokenTtl', () => brain.setOauthClientTokenTtl(clientId, ttlSeconds)) as Promise<boolean>;
+
+export const readTokenLifetimeClampedClients: StoreMember<[], string[]> = async () => [];

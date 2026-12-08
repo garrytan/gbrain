@@ -22,6 +22,9 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  readTokenLifetimeClampedClients(): Promise<string[]>;
+  setOauthClientTokenTtl(clientId: string, ttlSeconds: number): Promise<boolean>;
+  oauthClientLive(clientId: string): Promise<boolean>;
   replaceAccessInvalidCoverage(sourceId: string, prefixes: readonly string[], detail: unknown): Promise<void>;
   finishAccessRestamp(sourceId: string): Promise<number>;
   restampAccessWindow(sourceId: string, after: number, batch: number): Promise<AccessRestampWindow>;

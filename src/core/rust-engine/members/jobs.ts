@@ -3,6 +3,9 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const JOBS_MEMBERS = {
+  readTokenLifetimeClampedClients: 'minion_queue',
+  setOauthClientTokenTtl: 'minion_queue',
+  oauthClientLive: 'minion_queue',
   readLatestCatalogProvenanceAudit: 'minion_queue',
   persistOauthClientGrant: 'minion_queue',
   listAccessTokenRows: 'minion_queue',

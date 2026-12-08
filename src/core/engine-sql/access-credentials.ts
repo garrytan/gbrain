@@ -273,3 +273,16 @@ export async function insertOauthToken(tx: Raw, row: OauthTokenInsert): Promise<
 export async function issueOauthTokens(tx: Raw, rows: readonly OauthTokenInsert[]): Promise<void> {
   for (const row of rows) await insertOauthToken(tx, row);
 }
+
+export async function oauthClientLive(tx: Raw, clientId: string): Promise<boolean> {
+  return (await tx.executeRaw(CREDENTIAL_SQL.client_live, [clientId])).length > 0;
+}
+
+export async function setOauthClientTokenTtl(tx: Raw, clientId: string, ttlSeconds: number): Promise<boolean> {
+  return (await tx.executeRaw(CREDENTIAL_SQL.client_token_ttl, [ttlSeconds, clientId])).length > 0;
+}
+
+export async function readTokenLifetimeClampedClients(tx: Raw): Promise<string[]> {
+  const rows = await tx.executeRaw<{ client_id: string }>(CREDENTIAL_SQL.clamped_clients);
+  return rows.map(r => r.client_id);
+}

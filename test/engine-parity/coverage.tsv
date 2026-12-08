@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 639/881
+# covered: 642/884
+# client_lifetime_direct: 3/3
 # access_policy_mutations_direct: 4/4
 # access_policy_revisions_direct: 3/3
 # access_policy_state_direct: 3/3
@@ -199,6 +200,9 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readTokenLifetimeClampedClients	client_lifetime_direct	yes	1	no	yes	yes	serves
+setOauthClientTokenTtl	client_lifetime_direct	yes	2	no	yes	yes	serves
+oauthClientLive	client_lifetime_direct	yes	2	no	yes	yes	serves
 replaceAccessInvalidCoverage	access_policy_mutations_direct	yes	1	no	yes	yes	serves
 finishAccessRestamp	access_policy_mutations_direct	yes	1	no	yes	yes	serves
 restampAccessWindow	access_policy_mutations_direct	yes	1	no	yes	yes	serves
