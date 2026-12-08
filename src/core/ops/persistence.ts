@@ -8,6 +8,7 @@ import { hasScope } from '../scope.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { publicWriteReceipt, isWriteErrorCode } from '../persistence/types.ts';
+import type { BrainEngine } from '../engine.ts';
 import type { Principal, WriteRequest } from '../persistence/model.ts';
 import type { WriteHealthFacts } from '../persistence/health.ts';
 
