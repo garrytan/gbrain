@@ -1,3 +1,4 @@
+import type * as DoctorPersistenceSql from '../engine-sql/doctor-persistence.ts';
 import type { CandidateRecord } from '../fence-repair/census-store.ts';
 import type { DerivedOriginPark } from '../persistence/derived-origin-hold.ts';
 import type * as FenceCensusSql from '../engine-sql/fence-census.ts';
