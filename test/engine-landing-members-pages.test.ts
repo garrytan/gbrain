@@ -597,7 +597,7 @@ describe('trust scan and core pages', () => {
     expect(all.map((r) => [r.source_id, r.slug])).toEqual([['default', 'core/a'], ['default', 'core/c'], ['default', 'core/low'], ['default', 'core/segmented'], ['other', 'core/b']]);
     expect(all[0]).toEqual({
       id: a.id, source_id: 'default', slug: 'core/a', title: 'core/a', compiled_truth: 'Core page a.', frontmatter: core,
-      segmented: false, body_bytes: null, withdrawn: false,
+      segmented: false, body_bytes: null, revision: expect.any(String), withdrawn: false,
     });
     const seg = all.find((r) => r.slug === 'core/segmented')!;
     expect(seg.segmented).toBe(true);

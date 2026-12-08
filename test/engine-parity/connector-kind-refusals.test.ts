@@ -51,7 +51,9 @@ const { parityTest } = parityArms(testBackends());
 const GIT_ID = ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid'];
 const SOURCE = 'kind';
 
-type UnservedKind = Exclude<ConnectorKind, 'github'>;
+/** published-works is left out: its sync refuses on every non-SQL engine through its own gate (published-works/lock.ts
+ * assertPublishedWorksSqlCapability) before it fetches, so it never reaches the managed connector stop. */
+type UnservedKind = Exclude<ConnectorKind, 'github' | 'published-works'>;
 
 /** Each unserved kind's registered config (`home` holds the Apple Contacts token file). */
 const CONFIGS: Record<UnservedKind, (home: string) => Record<string, unknown>> = {
