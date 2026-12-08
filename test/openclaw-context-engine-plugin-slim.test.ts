@@ -613,14 +613,21 @@ console.log(JSON.stringify({
       JSON.stringify({
         name: dottedName,
         extends: 'base-donor',
-        borrow_from: [{ pack: 'extra-donor', types: ['deal'] }],
+        borrow_from: [
+          { pack: 'extra-donor', types: ['deal', 'inherited_only'] },
+          { pack: 'links-only-donor' },
+          { pack: 'empty-types-donor', types: [] },
+        ],
         page_types: [{ name: 'custom_entity', primitive: 'entity', aliases: ['ce'] }],
       }),
     );
 
     const stubCode = buildSchemaPackResolverStub({
       'base-donor': { name: 'base-donor', extends: null, page_types: [{ name: 'person', primitive: 'entity' }] },
-      'extra-donor': { name: 'extra-donor', extends: null, page_types: [{ name: 'deal', primitive: 'entity' }, { name: 'ignored_type', primitive: 'note' }] },
+      'donor-parent': { name: 'donor-parent', extends: null, page_types: [{ name: 'inherited_only', primitive: 'entity' }] },
+      'extra-donor': { name: 'extra-donor', extends: 'donor-parent', page_types: [{ name: 'deal', primitive: 'entity' }, { name: 'ignored_type', primitive: 'note' }] },
+      'links-only-donor': { name: 'links-only-donor', extends: null, page_types: [{ name: 'must_not_borrow_links_only', primitive: 'entity' }] },
+      'empty-types-donor': { name: 'empty-types-donor', extends: null, page_types: [{ name: 'must_not_borrow_empty', primitive: 'entity' }] },
     });
     const jsYamlEntry = join(ROOT, 'node_modules/js-yaml/dist/js-yaml.mjs');
     const stubFile = join(tempHome, 'resolver.mjs');
