@@ -854,11 +854,11 @@ export function loadData(root) {
   const allowed = new Set(allowRows.map(([from, to]) => `${from}\t${to}`));
   const policy = [];
   if (allowed.size !== allowRows.length) policy.push('duplicate_allowance: allowlist.tsv contains duplicate rows');
-  if (allowRows.length > 685) policy.push('allowance_cap: allowlist.tsv exceeds the frozen 685-row ceiling');
+  if (allowRows.length > 684) policy.push('allowance_cap: allowlist.tsv exceeds the frozen 684-row ceiling');
   if (!baselineRows) policy.push('missing_baseline: baseline.tsv is required');
   else {
     const baseline = new Set(baselineRows.map(([from, to]) => `${from}\t${to}`));
-    if (baselineRows.some(row => row.length !== 2 || row.some(cell => !cell.trim())) || baseline.size !== baselineRows.length || baselineRows.length > 685) {
+    if (baselineRows.some(row => row.length !== 2 || row.some(cell => !cell.trim())) || baseline.size !== baselineRows.length || baselineRows.length > 684) {
       policy.push('invalid_baseline: baseline.tsv must contain unique two-field rows within the frozen ceiling');
     }
     for (const pair of allowed) if (!baseline.has(pair)) policy.push(`outside_baseline: ${pair.replaceAll('\t', ' -> ')}`);

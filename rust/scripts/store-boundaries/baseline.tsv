@@ -215,7 +215,6 @@ generations	cli_reads
 generations	dream
 generations	facts
 generations	links
-generations	seed
 generations	takes
 generations	telemetry
 generations	timeline
@@ -304,7 +303,6 @@ link_queries	page_body
 link_queries	pages
 link_queries	persistence
 link_queries	search
-link_queries	seed
 link_queries	sources
 link_queries	stats
 link_queries	takes
@@ -436,6 +434,7 @@ persistence	page_body
 persistence	page_ops
 persistence	pages
 persistence	raw_files
+persistence	seed
 persistence	shared_skill_publication
 persistence	sources
 persistence	timeline

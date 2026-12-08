@@ -85,37 +85,37 @@ graph TD
 
 ## 4. Today's cross-domain imports
 
-Today the store is one dense graph: every pair of domains imports in both directions. The
-allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **685 module pairs** with
-**8,585 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+Today the store is one dense graph: every pair of domains but links → sync imports in both
+directions. The allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **684 module pairs** with
+**8,716 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
 | From \ to | pages | access | links | search | facts | sync | ops |
 |---|---|---|---|---|---|---|---|
 | core | **21** | **9** | **2** | **10** | **1** | **2** | **5** |
-| pages | · | **33** | **21** | **20** | **30** | **2** | **20** |
+| pages | · | **33** | **21** | **20** | **30** | **1** | **20** |
 | access | 35 | · | **7** | **3** | **22** | **2** | **17** |
-| links | 27 | 1 | · | **5** | **13** | **1** | **6** |
+| links | 27 | 1 | · | **5** | **13** | 0 | **6** |
 | search | 29 | 6 | **3** | · | **10** | **1** | **1** |
 | facts | 46 | 33 | 16 | 9 | · | **1** | **21** |
 | sync | 23 | 14 | 6 | 8 | 8 | · | **11** |
-| ops | 50 | 16 | 19 | 11 | 27 | 1 | · |
+| ops | 50 | 16 | 19 | 11 | 27 | 2 | · |
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,145 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 386 | 6,278 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 324 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 106 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
-| Against the order, other functions imported | 191 | 1,843 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+| Against the order, other functions imported | 189 | 1,841 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
 
 Appendix A lists every pair with the crate it lands in.
 
 ### 4.1 The patterns behind the back edges
 
-Most of the 300 pairs against the order follow four patterns. The split step for a domain
+Most of the 298 pairs against the order follow four patterns. The split step for a domain
 fixes the pattern once rather than pair by pair.
 
 - **Delete cascade.** `cascade` names every family a page or source delete removes, so it
@@ -256,12 +256,14 @@ node rust/scripts/check-store-boundaries.mjs --root <tree> --allowlist
 on each tree (a directory holding `rust/crates/gbrain-store` and
 `rust/scripts/store-boundaries/*.tsv`), then sort and merge the outputs.
 
-**Allowance ratchet.** `baseline.tsv` freezes the 685 pairs known at this guard's baseline. CI
+**Allowance ratchet.** `baseline.tsv` freezes the 684 allowed pairs. CI
 requires the live allowlist to be an exact, in-use subset of that file: it rejects duplicate
 allowlist or Appendix pairs, requires every allowlist pair to have a live resolved import,
-requires exact pair-set equality between the allowlist and Appendix A, and caps the set at 685.
+requires exact pair-set equality between the allowlist and Appendix A, and caps the set at 684.
 Thus a change cannot replace a removed allowance with an unrelated pair, and the set can only
-shrink. Removing an old import is not disallowed: remove its matching allowlist and Appendix A
+shrink. A new pair that the plan agrees with under **Adding a pair** changes `baseline.tsv` in
+the same PR, with its Appendix A row, and the PR body names the pair. Removing an old import
+is not disallowed: remove its matching allowlist and Appendix A
 rows in the same change, and the smaller matching set passes. The frozen subset alone cannot
 detect removal followed by reintroduction of the same baseline-allowed pair; that needs a
 comparison with the Git base reference. The baseline corrects the old count from 680 to 685;
@@ -501,11 +503,10 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `write_guards` | `facts` | 1 | `facts::privacy::EDGE_SPACE` | core (type moves down) |
 | `write_misc` | `facts` | 2 | `facts::privacy::access_readers` | facade (call moves up) |
 
-### pages → sync (2 module pairs, against the target order)
+### pages → sync (1 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `generations` | `seed` | 1 | `seed::raise_counter` | facade (call moves up) |
 | `list_reads` | `import_members` | 2 (test) | `import_members::PageOriginRefresh` | facade tests |
 
 ### pages → ops (20 module pairs, against the target order)
@@ -714,12 +715,6 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `mention_state` | `facts` | 8 | `facts::like`, `facts::purge_probe::ProbeCell`, `facts::purge_probe::ProbeRow` | core (helper moves down) |
 | `remote_links` | `facts` | 8 | `facts::PrivacyPolicy`, `facts::page_hidden`, `facts::privacy_allows` | facade (call moves up) |
 | `wanted_links` | `facts` | 2 | `facts::PrivacyPolicy`, `facts::page_hidden` | facade (call moves up) |
-
-### links → sync (1 module pairs, against the target order)
-
-| From module | To module | Sites | Imported items (first 4) | Lands in |
-|---|---|---:|---|---|
-| `link_queries` | `seed` | 1 | `seed::raise_counter` | facade (call moves up) |
 
 ### links → ops (6 module pairs, against the target order)
 
@@ -1093,7 +1088,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `persistence` | `page_ops` | 4 | `page_ops::PurgeHolds` | dep ops → pages |
 | `persistence` | `pages` | 201 | `pages::PageInput`, `pages::PageRecord`, `pages::PageText::null`, `pages::PutPageOptions`, +5 | dep ops → pages |
 | `persistence` | `raw_files` | 2 | `raw_files::jsonb_order` | dep ops → pages |
-| `persistence` | `sources` | 155 | `sources::SourceInput`, `sources::SourceInput::default`, `sources::SourceRecord`, `sources::all_source_pages`, +12 | dep ops → pages |
+| `persistence` | `sources` | 157 | `sources::SourceInput`, `sources::SourceInput::default`, `sources::SourceRecord`, `sources::all_source_pages`, +12 | dep ops → pages |
 | `repair_attribution` | `pages` | 2 | `pages::all_pages` | dep ops → pages |
 | `repair_fence_scans` | `page_body` | 2 | `page_body::manifest_rows` | dep ops → pages |
 | `repair_fence_scans` | `pages` | 15 | `pages::PageRecord`, `pages::all_pages` | dep ops → pages |
@@ -1134,7 +1129,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `persistence` | `guest_sources` | 2 | `guest_sources::refuse_local_path_on_guest` | dep ops → access |
 | `persistence` | `owner_only` | 1 | `owner_only::owner_only_config` | dep ops → access |
 | `persistence` | `owner_only_marks` | 1 | `owner_only_marks::hold` | dep ops → access |
-| `persistence` | `shared_skill_publication` | 1 | `shared_skill_publication::publication_flag_in` | dep ops → access |
+| `persistence` | `shared_skill_publication` | 7 | `shared_skill_publication::publication_flag_in`, `shared_skill_publication::set_publication_flag_in` | dep ops → access |
 | `repair_attribution` | `trust` | 2 | `trust::tier_reads::all_versions` | dep ops → access |
 | `repair_scans` | `owner_only` | 2 | `owner_only::OwnerOnlySources` | dep ops → access |
 | `repair_scans` | `trust` | 2 | `trust::withdrawals::has_subject_withdrawal` | dep ops → access |
@@ -1216,7 +1211,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `jobs` | `seed` | 1 | `seed::MANIFEST` | dep ops → sync |
-| `persistence` | `seed` | 9 | `seed::SeedRow`, `seed::Row`, `seed::DigestInput`, `seed::carry_claim`, +5 | dep ops → sync (the managed carry decodes and digests seed rows) |
+| `persistence` | `seed` | 125 | `seed::DigestInput`, `seed::IntervalDigest`, `seed::Row`, `seed::SeedRow`, +5 | dep ops → sync |
 
 ### Corrected pre-existing owner pairs
 

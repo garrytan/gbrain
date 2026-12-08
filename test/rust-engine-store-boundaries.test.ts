@@ -356,11 +356,11 @@ describe('check-store-boundaries.mjs', () => {
     }
   });
 
-  it('keeps the allowlist at 685 used rows and exactly synchronized with Appendix A', () => {
+  it('keeps the allowlist at 684 used rows and exactly synchronized with Appendix A', () => {
     const rows = tsvRows(join(DATA, 'allowlist.tsv'));
     const allowlist = new Set(rows.map(([from, to]) => `${from}\t${to}`));
     expect(allowlist.size).toBe(rows.length);
-    expect(allowlist.size).toBeLessThanOrEqual(685);
+    expect(allowlist.size).toBeLessThanOrEqual(684);
     const data = loadData(REPO_ROOT);
     expect(data).not.toBeNull();
     if (!data || 'error' in data) throw new Error('boundary data must load');
@@ -373,9 +373,9 @@ describe('check-store-boundaries.mjs', () => {
     expect(appendixRows).toEqual(allowlist);
   });
 
-  it('review 10: freezes the production 685-pair baseline at the reviewed allowance digest', () => {
+  it('review 10: freezes the production 684-pair baseline at the reviewed allowance digest', () => {
     const normalized = tsvRows(join(DATA, 'baseline.tsv')).map((row) => row.join('\t')).sort().join('\n') + '\n';
-    expect(createHash('sha256').update(normalized).digest('hex')).toBe('4847e5100d04710e8cfb9f6a5000df9f893b0b660bfe5ca6090b97739ba1120c');
+    expect(createHash('sha256').update(normalized).digest('hex')).toBe('01cb5d171c6a712dd2c43c6a3e30beeae6d994be79eb9052611a290e60e6817b');
   });
 
   it('review 10: rejects duplicate, cap-breaking, and baseline-unbacked allowance rows', () => {

@@ -181,7 +181,6 @@ write_guards	facts
 write_misc	facts
 
 # pages -> sync
-generations	seed
 list_reads	import_members
 
 # pages -> ops
@@ -357,9 +356,6 @@ links	facts
 mention_state	facts
 remote_links	facts
 wanted_links	facts
-
-# links -> sync
-link_queries	seed
 
 # links -> ops
 identity_reviews	cli_reads
