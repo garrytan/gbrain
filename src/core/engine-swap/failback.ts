@@ -104,6 +104,20 @@ function unavailable(message: string): OperationError {
   return swapRefusal('failback_unavailable', message, 'Failback undoes a finished swap only; read `gbrain engine swap --status`. Nothing was written.');
 }
 
+/**
+ * True when a run stopped after restoreAuthority moved the config back to the old engine and before the record said
+ * `switched`: the record is at `verified`, the config names the old engine, and the old primary is still fenced.
+ * Neither engine takes writes then, so runFailback finishes the run from its last check instead of refusing.
+ */
+function strandedAfterRestore(record: SwapRecord): boolean {
+  if (record.failback?.state !== 'verified' || !record.switch) return false;
+  const file = loadConfigFileOnly();
+  const previous = record.switch.previous;
+  if (!file || String(file.engine ?? '') !== previous.engine) return false;
+  if (!previous.database_path) return true;
+  return typeof file.database_path === 'string' && resolve(file.database_path) === resolve(previous.database_path);
+}
+
 /** The swap record, checked: a succeeded swap with a recorded switch whose old primary still records the run. */
 async function checkedRecord(deps: FailbackDeps): Promise<SwapRecord> {
   const record = readSwapRecord(deps.recordPath);
@@ -112,7 +126,7 @@ async function checkedRecord(deps: FailbackDeps): Promise<SwapRecord> {
   }
   const switched = record.failback?.state === 'switched';
   const engine = String(loadConfigFileOnly()?.engine ?? '');
-  if (!switched && engine !== 'rust') throw unavailable(`the config names the ${engine || 'unknown'} engine, not rust.`);
+  if (!switched && engine !== 'rust' && !strandedAfterRestore(record)) throw unavailable(`the config names the ${engine || 'unknown'} engine, not rust.`);
   const row = await readGraduationRow(deps.primary);
   // After the switch a stop can land after the fence was dropped: the row then already records rolled_back.
   if (!row || row.role !== 'source' || row.run_id !== record.run_id || !(row.state === 'cutover' || (switched && row.state === 'rolled_back'))) {
@@ -226,12 +240,61 @@ function probeOk(p: RouteProbe, previous: { engine: string; database_path: strin
   return !previous.database_path || (p.database_path !== null && resolve(p.database_path) === resolve(previous.database_path));
 }
 
-/** Runs failback for the plan whose hash is `expect`; returns the record at `succeeded`. Resumes a run stopped after the switch. */
+/** An untyped error in a managed step is recorded and refused by name; the unmanaged steps keep their own handling. */
+function guardOf(record: SwapRecord, deps: FailbackDeps, ctx: ManagedCtx | null): <T>(step: () => Promise<T>) => Promise<T> {
+  return async <T>(step: () => Promise<T>): Promise<T> => {
+    try {
+      return await step();
+    } catch (error) {
+      const stop = managedStop(error);
+      if (!ctx || !stop) throw error;
+      fail(record, deps, stop.code, 'failback_unavailable');
+      throw stop.refusal;
+    }
+  };
+}
+
+/**
+ * Runs with the config naming the old engine. Nothing new routes to the Rust engine now; a write that reached it in
+ * between shows here, and the switch is undone. Saves `switched` when both engines still read the same.
+ */
+async function lastCheck(record: SwapRecord, deps: FailbackDeps, ctx: ManagedCtx | null, saved: { runDir: string; runId: string }): Promise<void> {
+  const guard = guardOf(record, deps, ctx);
+  const failback = record.failback!;
+  const last = mismatchesOf(await readDiff(deps));
+  let lastManaged: string[] = [];
+  if (ctx) {
+    try {
+      lastManaged = await verifyManaged(ctx, true);
+    } catch (error) {
+      switchAuthority(record.rust_store, saved);
+      failback.state = 'copied';
+      return await guard<void>(() => Promise.reject(error));
+    }
+  }
+  if (last.length || lastManaged.length) {
+    switchAuthority(record.rust_store, saved);
+    failback.state = 'copied';
+    if (!last.length) {
+      fail(record, deps, 'failback_managed_mismatch', 'failback_mismatch');
+      throw managedMismatch(lastManaged, 'after the switch; the switch was undone');
+    }
+    fail(record, deps, 'failback_mismatch', 'failback_mismatch');
+    throw swapRefusal('failback_mismatch', `${describe(last)} after the switch; the switch was undone.`,
+      'A writer reached the Rust engine during failback. The Rust engine keeps authority; stop that writer and run failback again.');
+  }
+  save(record, deps, 'switched');
+}
+
+/**
+ * Runs failback for the plan whose hash is `expect`; returns the record at `succeeded`. Resumes a run stopped after
+ * the switch, or after the config moved back and before the record said `switched`.
+ */
 export async function runFailback(deps: FailbackDeps, expect: string): Promise<SwapRecord> {
   const record = await checkedRecord(deps);
   const previous = record.switch!.previous;
   const saved = { runDir: deps.runDir, runId: record.run_id };
-  if (record.failback?.state !== 'switched') {
+  if (record.failback?.state !== 'switched' && !strandedAfterRestore(record)) {
     const writer = await writerRefusal(deps);
     if (writer) throw writer;
     const route = deps.routeCheck?.();
@@ -244,17 +307,7 @@ export async function runFailback(deps: FailbackDeps, expect: string): Promise<S
     }
     const at = (deps.now?.() ?? new Date()).toISOString();
     const ctx = managed ? managedCtx(deps, record) : null;
-    // An untyped error in a managed step is recorded and refused by name; the unmanaged steps keep their own handling.
-    const guard = async <T>(step: () => Promise<T>): Promise<T> => {
-      try {
-        return await step();
-      } catch (error) {
-        const stop = managedStop(error);
-        if (!ctx || !stop) throw error;
-        fail(record, deps, stop.code, 'failback_unavailable');
-        throw stop.refusal;
-      }
-    };
+    const guard = guardOf(record, deps, ctx);
     record.failback = { state: 'planned', plan_hash: plan.plan_hash, target: previous.engine, started_at: at, updated_at: at, error: null,
       ...(managed ? { managed: { relations: [], mode: null, page_ids_cleared: 0, at } } : {}) };
     save(record, deps, 'planned');
@@ -295,30 +348,12 @@ export async function runFailback(deps: FailbackDeps, expect: string): Promise<S
     const late = await writerRefusal(deps);
     if (late) { fail(record, deps, 'brain_in_use', 'brain_in_use'); throw late; }
     restoreAuthority(previous, saved);
-    // Nothing new routes to the Rust engine now; a write that reached it in between shows here, and the switch is undone.
-    const last = mismatchesOf(await readDiff(deps));
-    let lastManaged: string[] = [];
-    if (ctx) {
-      try {
-        lastManaged = await verifyManaged(ctx, true);
-      } catch (error) {
-        switchAuthority(record.rust_store, saved);
-        record.failback.state = 'copied';
-        return await guard(() => Promise.reject(error));
-      }
-    }
-    if (last.length || lastManaged.length) {
-      switchAuthority(record.rust_store, saved);
-      record.failback.state = 'copied';
-      if (!last.length) {
-        fail(record, deps, 'failback_managed_mismatch', 'failback_mismatch');
-        throw managedMismatch(lastManaged, 'after the switch; the switch was undone');
-      }
-      fail(record, deps, 'failback_mismatch', 'failback_mismatch');
-      throw swapRefusal('failback_mismatch', `${describe(last)} after the switch; the switch was undone.`,
-        'A writer reached the Rust engine during failback. The Rust engine keeps authority; stop that writer and run failback again.');
-    }
-    save(record, deps, 'switched');
+    await lastCheck(record, deps, ctx, saved);
+  } else if (record.failback?.state !== 'switched') {
+    // Stopped after the config moved back and before `switched` was saved: finish from the last check.
+    const writer = await writerRefusal(deps);
+    if (writer) { fail(record, deps, 'brain_in_use', 'brain_in_use'); throw writer; }
+    await lastCheck(record, deps, record.failback?.managed ? managedCtx(deps, record) : null, saved);
   }
   await withGraduationRun(deps.primary, record.run_id, async tx => {
     await dropGraduationFence(tx);

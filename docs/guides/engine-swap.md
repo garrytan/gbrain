@@ -339,7 +339,9 @@ tables the Rust engine changed since the swap: `persistence_brain` (the mode rec
   [`failback_mismatch`](#failback_mismatch) with code `failback_managed_mismatch`; the mode record is compared again after
   the switch, and a difference there undoes the switch.
 - **Stops.** A stop at any step is finished by running the plan and the run again; a stop after the switch is finished
-  with `--resume`. A copy that stops with an error names its Postgres code in the record and refuses
+  with `--resume`. A stop after the config names the old engine again and before the record says `switched` is
+  finished with `--resume` too: the last check runs again, and a write that reached the Rust engine
+  in between gives authority back to Rust with `failback_mismatch`. A copy that stops with an error names its Postgres code in the record and refuses
   `failback_unavailable`; the rows written before the stop stay on the fenced old primary.
 
 A managed failback refuses `failback_unavailable` when it cannot copy safely. The reason is the first word of the message:

@@ -6,6 +6,9 @@
 - `failback_unavailable` names six managed reasons: `managed_not_drained`, `managed_identity_changed`, `managed_publication_changed`, `managed_source_identity`, `managed_unbounded` and `managed_export_unserved`.
 - The failback plan prints a "Managed mode" section: the relations it copies, the ones it does not, `request_page_id_cleared`, and the known limits. `gbrain engine swap --status` shows managed relation counts.
 
+### Fixed
+- A failback that stopped after the config named the old engine again, and before its record said `switched`, left neither engine writable: the rerun and `--resume` both refused `failback_unavailable`. Now `--resume` finishes it from the last check; a write that reached the Rust engine in between gives authority back to Rust with `failback_mismatch`. This applies to managed and unmanaged brains.
+
 ### Changed
 - A managed brain's failback with the switch off now refuses `managed_storage` at stage `failback` and writes nothing. An unmanaged brain's failback, plan and output are unchanged.
 
