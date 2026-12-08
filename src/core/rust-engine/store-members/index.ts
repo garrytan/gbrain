@@ -1,3 +1,4 @@
+import * as factsQuoted from './facts-quoted.ts';
 import * as factRelinkAttempts from './fact-relink-attempts.ts';
 /**
  * The BrainEngine members the Rust engine serves from its store, keyed by member name. `RustEngine` installs each on its
@@ -222,6 +223,7 @@ const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelea
 const { readManagedSyncOrphanRows: _orphanRowsHelper, ...managedSyncOrphanMembers } = managedSyncOrphans;
 
 export const STORE_MEMBERS = {
+  ...factsQuoted,
   ...factRelinkAttempts,
   // The mention pass and the gazetteer, extract snapshot and explain reads (rust/docs/store/mention-state.md).
   ...mentionPass,

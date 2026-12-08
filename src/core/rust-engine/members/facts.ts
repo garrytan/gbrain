@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
+  listReadablePageSlugs: 'facts',
   upsertFactRelinkAttempt: 'facts',
   listFactRelinkOutcomes: 'facts',
   deleteFactRelinkMemos: 'facts',

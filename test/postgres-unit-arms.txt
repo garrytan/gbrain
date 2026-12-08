@@ -296,6 +296,7 @@ test/engine-parity/private-page-reads.test.ts
 test/engine-parity/put-source-fork.test.ts
 test/engine-parity/raw-sql.test.ts
 test/engine-parity/read-shared-revision.test.ts
+test/engine-parity/readable-fact-pages.test.ts
 test/engine-parity/reads-privacy.test.ts
 test/engine-parity/referrer-reads.test.ts
 test/engine-parity/repair-frontmatter-holds.test.ts
@@ -327,6 +328,7 @@ test/engine-parity/sync-checkpoint-callers.test.ts
 test/engine-parity/sync-import-provenance.test.ts
 test/engine-parity/sync-restored-file-holds.test.ts
 test/engine-parity/sync-stamp.test.ts
+test/engine-parity/take-horizon-foundation.test.ts
 test/engine-parity/takes-prepare.test.ts
 test/engine-parity/takes.test.ts
 test/engine-parity/timeline-reads.test.ts
