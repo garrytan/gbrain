@@ -238,6 +238,17 @@ test('a byte-identical move is not an undo, but a delete of a duplicate or a spl
   f = fixture(); f.git('merge', '--ff-only', 'master'); f.git('rm', '-q', 'keep.txt'); f.commit('a.txt', 'master'); f.commit('b.txt', ' two');
   r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION "keep.txt"');
 });
+test('one moved copy cannot excuse deleting two identical master paths', () => {
+  const f = fixture(); f.git('switch', '-q', 'master'); f.commit('copy.txt', 'master two'); f.git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+  f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master'); f.git('rm', '-q', 'keep.txt', 'copy.txt'); f.commit('moved.txt', 'master two');
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION "keep.txt"'); expect(r.stdout.toString()).toContain('UNLISTED_DELETION "copy.txt"');
+});
+test('content mainline held earlier still counts as discarded by a later side-picking merge', () => {
+  const f = fixture(); f.git('switch', '-q', '-c', 'side', f.first); f.commit('keep.txt', 'side z'); f.commit('keep.txt', 'master one');
+  f.git('switch', '-q', 'master'); f.git('merge', '-q', '-s', 'ours', '--no-edit', 'side'); f.git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+  f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'master one');
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('STALE_COPY');
+});
 test('a non-ancestor allowlist row is reported and ignored, not an abort', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); const stray = f.commit('stray.txt', 'not on master'); trustedPolicy(f, null);
   f.git('switch', '-q', 'master'); const row = JSON.parse(f.git('show', 'HEAD:scripts/master-preserved-allowlist.json'))[0];

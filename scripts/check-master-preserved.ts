@@ -139,12 +139,12 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     if (fields[4]?.startsWith('R')) { const old = path; const deleted = histories.get(old) ?? []; deleted.push({ commit, mode: '000000', blob: '0'.repeat(40), oldBlob: fields[2]!, oldMode: fields[0]!.slice(1) }); histories.set(old, deleted); path = tokens[++i]!; const sources = renamed.get(path) ?? new Set<string>(); sources.add(old); renamed.set(path, sources); } const blob = fields[3]!; const mode = fields[1]!;
     const rows = histories.get(path) ?? []; rows.push({ commit, blob, mode, oldBlob: fields[2]!, oldMode: fields[0]!.slice(1) }); histories.set(path, rows);
   }
-  // A byte-identical move is not an undo: the same mode and blob still live at a path where the other tree differs.
-  // Splits and plain deletes still fail; the empty blob never counts as a move.
-  const byEntry = (entries: Map<string, string>) => { const index = new Map<string, string[]>(); for (const [p, e] of entries) index.set(e, [...index.get(e) ?? [], p]); return index; };
-  const headEntries = byEntry(headTree); const masterEntries = byEntry(masterTree);
-  const moved = (entry: string, into: Map<string, string[]>, other: Map<string, string>) =>
-    !entry.endsWith(' e69de29bb2d1d6434b8b29ae775ad8c2e48c5391') && (into.get(entry) ?? []).some(p => other.get(p) !== entry);
+  // A byte-identical move is not an undo: the same mode and blob live at a path the other tree lacks.
+  // One-to-one: an entry's removed paths may not outnumber its added paths. Splits, plain deletes and the empty blob still fail.
+  const only = (a: Map<string, string>, b: Map<string, string>) => { const n = new Map<string, number>(); for (const [p, e] of a) if (!b.has(p)) n.set(e, (n.get(e) ?? 0) + 1); return n; };
+  const masterOnly = only(masterTree, headTree); const headOnly = only(headTree, masterTree);
+  const moved = (entry: string, from: Map<string, number>, into: Map<string, number>) =>
+    !entry.endsWith(' e69de29bb2d1d6434b8b29ae775ad8c2e48c5391') && (from.get(entry) ?? 0) <= (into.get(entry) ?? 0);
   for (const path of differences) {
     const current = masterTree.get(path); const candidate = headTree.get(path);
     // Include merged side branches and old paths across master renames.
@@ -161,13 +161,13 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
       && !git(root, '--literal-pathspecs', 'rev-list', '--full-history', '--no-merges', '-n', '1', `${row.masterCommit}..${master}`, '--', path).trim()
       && !git(root, '--literal-pathspecs', 'log', '--merges', '--full-history', '--cc', '--format=', '--name-only', `${row.masterCommit}..${master}`, '--', path).trim());
     if (current && !candidate) {
-      if (moved(current, headEntries, masterTree)) continue;
+      if (moved(current, masterOnly, headOnly)) continue;
       if (!unchangedSince()) { unlistedDeletions.push(path); if (history[0]) record(history[0].commit, path); }
       continue;
     }
     if (!candidate || candidate === current) continue;
     if (!current && latest?.mode === '000000') {
-      if (moved(candidate, masterEntries, headTree)) continue;
+      if (moved(candidate, headOnly, masterOnly)) continue;
       if (!unchangedSince()) { staleCopies.push(path); record(latest.commit, path); }
       continue;
     }
@@ -178,8 +178,8 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     // First-parent rows omit a merge that kept its first parent over a side carrying this revision; it discarded it.
     const ancestor = (a: string, b: string) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd: root }).status === 0;
     const same = (a: string, b: string) => spawnSync('git', ['--literal-pathspecs', 'diff', '--quiet', a, b, '--', path], { cwd: root }).status === 0;
-    // Only content mainline never held can have been discarded; this skips the walk for nearly every match.
-    const discards = (revision: string) => history.some(row => row.blob === blob && row.mode === mode && mainline().has(row.commit)) ? [] : git(root, '--literal-pathspecs', 'log', '--merges', '--full-history', '--ancestry-path', '--format=%H %P', `${revision}..${master}`, '--', path)
+    // A revision on mainline cannot have been discarded by a later merge; only side revisions need the walk.
+    const discards = (revision: string) => mainline().has(revision) ? [] : git(root, '--literal-pathspecs', 'log', '--merges', '--full-history', '--ancestry-path', '--format=%H %P', `${revision}..${master}`, '--', path)
       .trim().split('\n').filter(Boolean).map(line => line.split(' ')).filter(([merge, first, ...sides]) => !ancestor(revision, first!)
         && same(first!, merge!) && sides.some(side => ancestor(revision, side) && !same(side, merge!))).map(([merge]) => merge!);
     const newer: string[] = [];
