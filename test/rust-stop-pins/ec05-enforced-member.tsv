@@ -1,0 +1,2 @@
+# Parity cases that stop on a typed refusal on the Rust arm although the Rust engine serves the member. Edited by hand.
+# Columns (tab separated): parity file, case name, member that refused, owner, due date (YYYY-MM-DD, UTC), what Rust declines.

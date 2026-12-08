@@ -14,6 +14,7 @@ use crate::aliases::alias_row_targets;
 use crate::chunks::read_chunks;
 use crate::error::Result;
 use crate::facts::like;
+use crate::generations::page_marked;
 use crate::get_json;
 use crate::kv::KvRead;
 use crate::link_queries::retrieval_coverage::served;
@@ -218,6 +219,8 @@ impl Store {
                 .as_ref()
                 .is_some_and(|ids| !ids.contains(&page.source_id))
                 || !served(&page)
+                // A page a purge marked needs_rederive is hidden from search, so the audit does not count it (buildVisibilityClause).
+                || page_marked(&*read, page.id)?
                 || page.frontmatter.contains_key("quarantine")
                 || page.frontmatter.contains_key("pinned_question")
                 || read_source(&*read, &page.source_id)?.is_none_or(|s| s.archived)

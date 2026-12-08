@@ -82,6 +82,19 @@ impl Brain {
         })
     }
 
+    /// `listFactQuotedPageMatches(query)`: resolves each quoted page a fact was taken from, by fact id then page id.
+    #[napi]
+    pub fn list_fact_quoted_page_matches<'env>(
+        &self,
+        env: &'env Env,
+        query: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: QuotedPagesQuery = required(query, "listFactQuotedPageMatches query")?;
+            s.list_fact_quoted_page_matches(&a)
+        })
+    }
+
     /// `listOwnerTierFacts(query)`: resolves the fact ids at or above the floor, ascending.
     #[napi]
     pub fn list_owner_tier_facts<'env>(
