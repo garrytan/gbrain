@@ -83,7 +83,7 @@ export function identityLookupUnavailable(error: unknown): OperationError | null
 }
 
 /** An engine that reads a live member: a typed engine, or a narrow executeRaw caller (the same SQL over it). */
-export type LiveMemberEngine = (Pick<BrainEngine, 'readLiveMember' | 'readCredentialMemberId'> | Pick<BrainEngine, 'executeRaw' | 'readCredentialMemberId'>) & Partial<Pick<BrainEngine, 'readAccessMembers'>>;
+export type LiveMemberEngine = (Pick<BrainEngine, 'readLiveMember'> | Pick<BrainEngine, 'executeRaw'>) & Partial<Pick<BrainEngine, 'readAccessMembers' | 'readCredentialMemberId'>>;
 /** The typed-only form (a Rust brain without raw SQL, every persistence SqlEngine view): this line's name for what LiveMemberEngine accepts first. */
 export type MemberLookupEngine = Pick<BrainEngine, 'readLiveMember'>;
 
@@ -150,7 +150,7 @@ export async function memberIdentityFor(engine: LiveMemberEngine, auth: Pick<Aut
   const principal = auth?.principal;
   if (auth?.member !== undefined) {
     if (!auth.member) return [];
-    if ((principal?.kind === 'legacy_token' || principal?.kind === 'oauth_client')
+    if ((principal?.kind === 'legacy_token' || principal?.kind === 'oauth_client') && engine.readCredentialMemberId
       && await engine.readCredentialMemberId({ kind: principal.kind === 'legacy_token' ? 'token' : 'client', id: principal.id }) !== auth.member.id) return [];
     return liveIdentity(engine, 'member', auth.member.id);
   }
