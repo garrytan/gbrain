@@ -292,6 +292,15 @@ test('a discarded side restore does not hide a later master body or mode change 
   f.commit('keep.txt', 'master three');
   r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain(executable);
 });
+test('a merge that keeps master\'s mode but writes a third body still discards the side mode, so a chmod rollback fails', () => {
+  const f = fixture(); f.git('switch', '-q', 'master'); f.git('branch', 'side');
+  chmodSync(join(f.root, 'keep.txt'), 0o755); f.git('add', '--', 'keep.txt'); f.git('commit', '-qm', 'executable'); const executable = f.git('rev-parse', 'HEAD');
+  f.git('switch', '-q', 'side'); f.commit('keep.txt', 'side body'); f.git('switch', '-q', 'master');
+  f.git('merge', '-q', '-s', 'ours', '--no-commit', 'side'); writeFileSync(join(f.root, 'keep.txt'), 'third body'); f.git('add', '--', 'keep.txt'); f.git('commit', '-qm', 'merge');
+  expect(f.git('ls-files', '-s', 'keep.txt')).toStartWith('100755'); f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part');
+  f.commit('keep.txt', 'novel body'); expect(f.git('ls-files', '-s', 'keep.txt')).toStartWith('100644');
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain(executable);
+});
 test('a non-ancestor allowlist row is reported and ignored, not an abort', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); const stray = f.commit('stray.txt', 'not on master'); trustedPolicy(f, null);
   f.git('switch', '-q', 'master'); const row = JSON.parse(f.git('show', 'HEAD:scripts/master-preserved-allowlist.json'))[0];

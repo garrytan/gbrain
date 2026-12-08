@@ -180,16 +180,19 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     const ancestor = (a: string, b: string) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd: root }).status === 0;
     const same = (a: string, b: string) => spawnSync('git', ['--literal-pathspecs', 'diff', '--quiet', a, b, '--', path], { cwd: root }).status === 0;
     // A revision on mainline cannot have been discarded by a later merge; only side revisions need the walk.
-    const discards = (revision: string) => mainline().has(revision) ? [] : git(root, '--literal-pathspecs', 'log', '--merges', '--full-history', '--ancestry-path', '--format=%H %P', `${revision}..${master}`, '--', path)
+    // A component check compares only the mode (field 0) or blob (field 2): a merge that kept master's mode but wrote a third body still discarded the side's mode.
+    const field = (commit: string, at: 0 | 2) => git(root, '--literal-pathspecs', 'ls-tree', '-z', '--full-tree', commit, '--', path).split(/\s/)[at] ?? '';
+    const keeps = (a: string, b: string, at?: 0 | 2) => at === undefined ? same(a, b) : field(a, at) === field(b, at);
+    const discards = (revision: string, at?: 0 | 2) => mainline().has(revision) ? [] : git(root, '--literal-pathspecs', 'log', '--merges', '--full-history', '--ancestry-path', '--format=%H %P', `${revision}..${master}`, '--', path)
       .trim().split('\n').filter(Boolean).map(line => line.split(' ')).filter(([merge, first, ...sides]) => !ancestor(revision, first!)
-        && same(first!, merge!) && sides.some(side => ancestor(revision, side) && !same(side, merge!))).map(([merge]) => merge!);
+        && keeps(first!, merge!, at) && sides.some(side => ancestor(revision, side) && !keeps(side, merge!, at))).map(([merge]) => merge!);
     // Content and mode also roll back alone: a later chmod must not hide a restored old body, nor a later edit a restored old mode.
     const [currentMode, , currentBlob] = (current ?? '').split(' ');
     if (current && !history.some(row => row.blob === blob && row.mode === mode)) {
-      for (const [held, changed] of [[(row: typeof history[number]) => row.blob === blob && blob !== currentBlob, (row: typeof history[number]) => row.oldBlob !== row.blob],
-        [(row: typeof history[number]) => row.mode === mode && mode !== currentMode, (row: typeof history[number]) => row.oldMode !== row.mode]] as const) {
-        // A side row that a later merge discarded is not master's effective history: it neither holds nor changes a component.
-        const kept = (row: typeof history[number]) => discards(row.commit).length === 0;
+      for (const [held, changed, part] of [[(row: typeof history[number]) => row.blob === blob && blob !== currentBlob, (row: typeof history[number]) => row.oldBlob !== row.blob, 2],
+        [(row: typeof history[number]) => row.mode === mode && mode !== currentMode, (row: typeof history[number]) => row.oldMode !== row.mode, 0]] as const) {
+        // A side row whose component a later merge discarded is not master's effective history: it neither holds nor changes that component.
+        const kept = (row: typeof history[number]) => discards(row.commit, part).length === 0;
         const at = history.findIndex(row => held(row) && kept(row));
         const denied = at < 0 ? [] : history.slice(0, at).filter(row => changed(row) && kept(row)).map(row => row.commit).filter(undone => !names(undone));
         if (denied.length) { if (!staleCopies.includes(path)) staleCopies.push(path); for (const undone of denied) record(undone, path); }
