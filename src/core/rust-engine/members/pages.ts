@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PAGES_MEMBERS = {
+  resolveChainAnchorRows: 'pages',
   listLiveSlugSourceIds: 'pages',
   nextLivePageAfter: 'pages',
   readDatabaseClock: 'pages',

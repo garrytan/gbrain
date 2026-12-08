@@ -1,3 +1,23 @@
+import type { PageReadPolicy } from '../../types.ts';
+import type { PageSourceIdRow } from '../../engine-sql/list-reads.ts';
+import { takeOptions } from './common.ts';
+import { storePagePolicy } from './private-provenance.ts';
 import { storeCall, type StoreMember } from './common.ts';
 export const listLiveSlugSourceIds: StoreMember<[slug: string], string[]> = async (brain, slug) =>
   (await storeCall({ member: 'listLiveSlugSourceIds' }, () => brain.listLiveSlugSourceIds(slug))) as string[];
+
+function policyScope(member: string, policy: PageReadPolicy | undefined): Record<string, unknown> {
+  if (policy === undefined || policy === null) return { live: true };
+  const taken = takeOptions(member, policy, ['sourceId', 'sourceIds', 'excludePrivate', 'minTrust', 'suppressFlagged'], ['requireSafeChunks', 'takesHoldersAllowList']);
+  return {
+    sourceId: taken.sourceId, sourceIds: taken.sourceIds, live: true,
+    excludePrivate: storePagePolicy(member, taken.excludePrivate, { callerReaders: true }) ?? null,
+    minTrust: taken.minTrust || null,
+    suppressFlagged: taken.suppressFlagged === true,
+  };
+}
+
+export const resolveChainAnchorRows: StoreMember<[slug: string, policy: PageReadPolicy], PageSourceIdRow[]> = async (brain, slug, policy) => {
+  const rows = (await storeCall({ member: 'resolveChainAnchorRows' }, () => brain.resolveChainAnchorRows(slug, policyScope('resolveChainAnchorRows', policy)))) as PageSourceIdRow[];
+  return rows.map(r => ({ id: Number(r.id), source_id: r.source_id }));
+};
