@@ -1,0 +1,53 @@
+{
+  "head": "308325ac693bafaa2670c1ac1af1c34d4ba2c759",
+  "plan_base": "308325ac693bafaa2670c1ac1af1c34d4ba2c759",
+  "merge_base": "308325ac693bafaa2670c1ac1af1c34d4ba2c759",
+  "master_commits_after_base": 0,
+  "version": "0.60.818.0",
+  "merge_base_version": "0.60.818.0",
+  "checks": {
+    "plan_base_current": true,
+    "store_boundary_script": true,
+    "migration_v349": true,
+    "gskills_dependency": true,
+    "version_not_below_merge_base": true
+  },
+  "status": "PASS"
+}
+
+blob check 5.1i: 2552 of 2552 copied files match their source blob; 157 rebuilt hub files; 1186 absent
+bounded check 5.1i: 0 findings
+member check 5.1i: 0 findings
+{
+  "head": "308325ac693bafaa2670c1ac1af1c34d4ba2c759",
+  "plan_base": "308325ac693bafaa2670c1ac1af1c34d4ba2c759",
+  "merge_base": "308325ac693bafaa2670c1ac1af1c34d4ba2c759",
+  "master_commits_after_base": 0,
+  "version": "0.60.818.0",
+  "merge_base_version": "0.60.818.0",
+  "checks": {
+    "plan_base_current": true,
+    "store_boundary_script": true,
+    "migration_v349": true,
+    "gskills_dependency": true,
+    "version_not_below_merge_base": true
+  },
+  "status": "PASS"
+}
+
+{
+  "cut": "5.1i",
+  "head": "308325ac693bafaa2670c1ac1af1c34d4ba2c759",
+  "merge_base": "308325ac693bafaa2670c1ac1af1c34d4ba2c759",
+  "part_ref": "refs/remotes/origin/vorflux/part5-1-5.1a-5.1c",
+  "part_head": "dd8c6495a9ca090ecb613612551ad7b0e9cacf09",
+  "part_merge_base": "ceb4a251ace61e500ee84242e656b122ccebaf3b",
+  "failures": [],
+  "allowed": [],
+  "status": "PASS"
+}
+
+hub check 5.1i: 0 findings
+owner boundary check 5.1i: 0 findings
+stub check 5.1i: 0 findings; actual emitted tree; exhaustive=false
+cut 5.1i: master 308325ac69 + 12 PRs (PR-A PR-B PR-8 5.1a 5.1b 5.1c 5.1d 5.1e 5.1f 5.1g 5.1h 5.1i) -> /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a (1160 written, 0 removed)

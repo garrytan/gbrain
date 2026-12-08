@@ -1,0 +1,1050 @@
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/alias-fanout-reads.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1962.40ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.48s]
+rust-tally: test/engine-parity/alias-fanout-reads.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/b1-owned-d-only-parity.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1983.87ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.50s]
+rust-tally: test/engine-parity/b1-owned-d-only-parity.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/backlinks-hidden-target.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1972.20ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.61s]
+rust-tally: test/engine-parity/backlinks-hidden-target.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/belief-ledger.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1969.44ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.48s]
+rust-tally: test/engine-parity/belief-ledger.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/belief-purge-ledger.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1931.35ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.44s]
+rust-tally: test/engine-parity/belief-purge-ledger.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/belief-purge-probes.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [2005.20ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.51s]
+rust-tally: test/engine-parity/belief-purge-probes.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/belief-purge-whitespace-claims.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1985.87ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.60s]
+rust-tally: test/engine-parity/belief-purge-whitespace-claims.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/checkpoint-first-write.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1956.99ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.48s]
+rust-tally: test/engine-parity/checkpoint-first-write.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/checkpoint-validation.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1954.32ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.47s]
+rust-tally: test/engine-parity/checkpoint-validation.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/chunk-page-segmented.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1926.04ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.45s]
+rust-tally: test/engine-parity/chunk-page-segmented.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/chunk-safe-fence.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [2003.08ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.52s]
+rust-tally: test/engine-parity/chunk-safe-fence.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/chunk-vector-overflow.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1983.12ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.52s]
+rust-tally: test/engine-parity/chunk-vector-overflow.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/chunks.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1911.57ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.44s]
+rust-tally: test/engine-parity/chunks.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/cli-reads-export.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1972.33ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.50s]
+rust-tally: test/engine-parity/cli-reads-export.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/cli-reads-import.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1960.94ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.48s]
+rust-tally: test/engine-parity/cli-reads-import.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/cli-reads-ops.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1999.58ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.51s]
+rust-tally: test/engine-parity/cli-reads-ops.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/code-eval-salience.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1998.60ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.51s]
+rust-tally: test/engine-parity/code-eval-salience.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/collate-aggregated-lists.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1981.36ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.48s]
+rust-tally: test/engine-parity/collate-aggregated-lists.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/collate-doctor-access.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1988.94ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.52s]
+rust-tally: test/engine-parity/collate-doctor-access.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/collate-engine-sql.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1965.76ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.49s]
+rust-tally: test/engine-parity/collate-engine-sql.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/collate-ontology-config.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1953.85ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.47s]
+rust-tally: test/engine-parity/collate-ontology-config.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/collate-persistence-b.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1989.80ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.56s]
+rust-tally: test/engine-parity/collate-persistence-b.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/collate-referrer-ties.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [2018.05ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.53s]
+rust-tally: test/engine-parity/collate-referrer-ties.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/collate-repair-scans.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1968.00ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.48s]
+rust-tally: test/engine-parity/collate-repair-scans.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/collate-schema-pack-samples.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1979.63ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.50s]
+rust-tally: test/engine-parity/collate-schema-pack-samples.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/collate-slug-sources.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [2027.15ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.56s]
+rust-tally: test/engine-parity/collate-slug-sources.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/collate-ties.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [2003.22ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.52s]
+rust-tally: test/engine-parity/collate-ties.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/config-ingest.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1957.08ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.47s]
+rust-tally: test/engine-parity/config-ingest.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/connect-gate.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1961.85ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.47s]
+rust-tally: test/engine-parity/connect-gate.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/connector-statements-on-rust.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1962.60ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.48s]
+rust-tally: test/engine-parity/connector-statements-on-rust.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [388.50ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [268.04ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [129.36ms]
+49 |     const lanes = new Set(readFileSync(join(dir, '..', 'postgres-unit-arms.txt'), 'utf8').split('\n').map((l) => l.trim()));
+50 |     for (const file of files) {
+51 |       const text = readFileSync(join(dir, file), 'utf8');
+52 |       const row = `test/engine-parity/${file}`;
+53 |       expect({ file, selectsArms: text.includes('parityArms(testBackends())'), laned: lanes.has(row) })
+54 |         .toEqual({ file, selectsArms: true, laned: true });
+              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "file": "b1-owned-d-only-parity.test.ts",
+-   "laned": true,
++   "laned": false,
+    "selectsArms": true,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/coverage.test.ts:54:10)
+(fail) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [0.85ms]
+(pass) engine parity coverage list > arm capabilities: every arm runs managed persistence (Rust on a single-host store), only the SQL arms raw SQL, only Postgres holds the schema lock [0.13ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.15ms]
+
+ 5 pass
+ 1 fail
+ 1491 expect() calls
+Ran 6 tests across 1 file. [1396.00ms]
+rust-tally: test/engine-parity/coverage.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/cycle-locks.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1961.55ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.47s]
+rust-tally: test/engine-parity/cycle-locks.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/decide-proposals.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1991.04ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.51s]
+rust-tally: test/engine-parity/decide-proposals.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/decide-store.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1955.16ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.71s]
+rust-tally: test/engine-parity/decide-store.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/derivation-sweep.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1963.71ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.50s]
+rust-tally: test/engine-parity/derivation-sweep.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/derived-parks-direct.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1957.20ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.48s]
+rust-tally: test/engine-parity/derived-parks-direct.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/doctor-acc.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1979.29ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.50s]
+rust-tally: test/engine-parity/doctor-acc.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/doctor-checkpoints.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1964.67ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.47s]
+rust-tally: test/engine-parity/doctor-checkpoints.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/doctor-fence-census.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [2002.90ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.51s]
+rust-tally: test/engine-parity/doctor-fence-census.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/duplicate-import.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1950.24ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.47s]
+rust-tally: test/engine-parity/duplicate-import.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/eval-harness-reads.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1979.83ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.49s]
+rust-tally: test/engine-parity/eval-harness-reads.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/extraction.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1992.80ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.51s]
+rust-tally: test/engine-parity/extraction.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/fact-fingerprint-ambiguous.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1999.27ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.51s]
+rust-tally: test/engine-parity/fact-fingerprint-ambiguous.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/fact-future-order.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1934.88ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.46s]
+rust-tally: test/engine-parity/fact-future-order.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/fact-purge-sites.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1939.32ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.45s]
+rust-tally: test/engine-parity/fact-purge-sites.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/facts-cycle.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1931.50ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.45s]
+rust-tally: test/engine-parity/facts-cycle.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/facts-repair-sites.test.ts:
+  Setting up brain schema (v355)...
+55 | }
+56 | 
+57 | /** Loads the arm's addon, once; a missing addon fails the run (an arm that was asked for never skips). */
+58 | export async function loadRustArmAddon(): Promise<RustAddon> {
+59 |   const path = rustArmAddonPath();
+60 |   if (!existsSync(path)) throw new Error(`${RUST_ARM_FLAG}=1 needs the Rust addon, and ${path} does not exist; run bun run rust:build`);
+                                        ^
+error: GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and /var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/rust/target/addon/gbrain_engine.linux-x64-glibc.node does not exist; run bun run rust:build
+      at loadRustArmAddon (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:60:36)
+      at openRustBrain (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/rust-arm.ts:76:9)
+      at openRustArm (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:115:24)
+      at <anonymous> (/var/tmp/p164/blob-audit-ember/g-whole-closure/i-hub-legal-v22-5.1i-repairs-a/test/engine-parity/harness.ts:649:57)
+(fail) (unnamed) [1957.36ms]
+
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file. [2.47s]
+rust-tally: test/engine-parity/facts-repair-sites.test.ts failed
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/facts-rest-sites.test.ts:
