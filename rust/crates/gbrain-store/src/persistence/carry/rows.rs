@@ -362,8 +362,14 @@ fn put_effect(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
         &state,
         &["queued", "running", "committed", "failed"],
     )?;
+    let id = req_i64(row, "id")?;
+    if id < 0 {
+        return Err(StoreError::invalid(format!(
+            "carry persistence_effects.id: {id} is negative; signed effect IDs are not supported",
+        )));
+    }
     let record = EffectRecord {
-        id: req_i64(row, "id")?,
+        id,
         request_id: req_uuid(row, "request_id")?,
         kind: row.req("kind")?,
         revision: uuid(row, "revision")?,
