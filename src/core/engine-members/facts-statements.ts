@@ -1,3 +1,4 @@
+import type * as PurgeStoresSql from '../engine-sql/purge-stores.ts';
 
 import type { DurablePersistenceSettings } from '../engine-sql/persistence-declaration.ts';
 import type * as FactsCycleSql from '../engine-sql/facts-cycle.ts';
@@ -10,6 +11,9 @@ import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts'
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 
 export interface FactsStatementMembers {
+  deletePurgedFeedbackRows(sourceId: string, slugs: readonly string[]): Promise<PurgeStoresSql.PurgedFeedbackRows>;
+  deletePurgedNameStoreRows(sourceId: string, slugs: readonly string[]): Promise<PurgeStoresSql.PurgedNameStoreRows>;
+  clearQueryCache(sourceId?: string): Promise<number | null>;
   listLivePageTitles(sourceId: string, slugs: string[]): Promise<Array<{ slug: string; title: string | null }>>;
   computeFactFingerprints(texts: string[]): Promise<string[]>;
   listRequestsForSlugs(sourceId: string, slugs: readonly string[], limit: number, after: string): Promise<PagePurgeJournalSql.SlugRequestRow[]>;

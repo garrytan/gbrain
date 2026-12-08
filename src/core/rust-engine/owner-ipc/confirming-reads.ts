@@ -77,6 +77,9 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  deletePurgedFeedbackRows: 'inspect purge receipt counts before another attempt',
+  deletePurgedNameStoreRows: 'inspect purge receipt counts before another attempt',
+  clearQueryCache: 'inspect purge receipt counts before another attempt',
   writeSyncAdmissionStamp: 'readOpCheckpointRecord for the same operation and fingerprint before another attempt',
   clearTieHeldGenerationRows: 'listHeldGenerationRows for the source and owner prefix before another attempt',
   holdPageEmbedding: 'readSourceRow and readPageSizeRows for the affected source; confirm before another attempt',

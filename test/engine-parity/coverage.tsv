@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 469/711
+# covered: 472/714
+# page_purge_scrubs_direct: 3/3
 # sync_admission_direct: 3/3
 # fact_write_reads_direct: 2/2
 # receipt_diagnostics_direct: 3/3
@@ -99,6 +100,9 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+deletePurgedFeedbackRows	page_purge_scrubs_direct	yes	1	no	yes	yes	serves
+deletePurgedNameStoreRows	page_purge_scrubs_direct	yes	1	no	yes	yes	serves
+clearQueryCache	page_purge_scrubs_direct	yes	1	no	yes	yes	serves
 readAdmittedWriteRequests	sync_admission_direct	yes	1	no	yes	yes	serves
 writeSyncAdmissionStamp	sync_admission_direct	yes	1	no	yes	yes	serves
 readSyncAdmissionEffects	sync_admission_direct	yes	1	no	yes	yes	serves
@@ -392,7 +396,7 @@ getPage	pages	yes	64	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	238	yes	yes	yes	serves
+putPage	pages	yes	239	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -668,8 +672,8 @@ getEdgesByChunk	code_edges	yes	2	no	yes	yes	serves
 getCodeTraversalCache	code_edges	yes	4	no	yes	yes	refuses:code_edges
 putCodeTraversalCache	code_edges	yes	4	no	yes	yes	refuses:code_edges
 clearCodeTraversalCache	code_edges	yes	2	no	yes	yes	refuses:code_edges
-logEvalCandidate	eval_capture	yes	2	no	yes	yes	serves
-listEvalCandidates	eval_capture	yes	2	no	yes	yes	serves
+logEvalCandidate	eval_capture	yes	3	no	yes	yes	serves
+listEvalCandidates	eval_capture	yes	3	no	yes	yes	serves
 deleteEvalCandidatesBefore	eval_capture	yes	1	no	yes	yes	serves
 logEvalCaptureFailure	eval_capture	yes	1	no	yes	yes	serves
 listEvalCaptureFailures	eval_capture	yes	1	no	yes	yes	serves

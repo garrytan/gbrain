@@ -3,6 +3,9 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
+  deletePurgedFeedbackRows: 'eval_capture',
+  deletePurgedNameStoreRows: 'pages',
+  clearQueryCache: 'pages',
   listLivePageTitles: 'facts',
   computeFactFingerprints: 'facts',
   listRequestsForSlugs: 'persistence_journal',
