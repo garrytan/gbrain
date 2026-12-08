@@ -1,0 +1,270 @@
+/**
+ * Wave 1B (GST-5756): Independent second harness — Local Claude Code native
+ * JSONL transcript + OTel log ingestor, run_key / event_id cross-observer
+ * deduplication, and closed-window reconciliation against synthetic fixtures.
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  importClaudeCodeUsage,
+  reconcileClaudeCodeWindow,
+  queryRuns,
+  querySessionDetail,
+  querySummary,
+} from '../src/core/usage-ledger/index.ts';
+import { runCli } from './helpers/cli-spawn.ts';
+
+const ROOT = mkdtempSync(join(tmpdir(), 'gbrain-usage-cc-'));
+afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
+
+function makeDir(name: string): string {
+  const dir = join(ROOT, name);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+describe('Wave 1B local Claude Code ingestor & closed-window reconciliation', () => {
+  test('collapses streaming duplicate chunks, dedupes JSONL + OTel overlap via run_key/event_id, and reconciles closed window to 0 drift', () => {
+    const home = makeDir('cc-home');
+    const projectsDir = makeDir('cc-projects/acme-example');
+    const otelDir = makeDir('cc-otel');
+
+    // Synthetic Claude Code JSONL transcript (100% generic synthetic fixture)
+    // Includes streaming partial chunk + final chunk sharing message.id / requestId!
+    const transcriptLines = [
+      JSON.stringify({
+        type: 'user',
+        uuid: 'u-1',
+        sessionId: 'cc-sess-100',
+        timestamp: '2026-12-08T00:01:00.000Z',
+        message: { role: 'user', content: 'Inspect acme-example module layout' },
+      }),
+      // Partial streaming chunk for req_01 (must NOT be double-counted with final chunk below!)
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'a-1-partial',
+        sessionId: 'cc-sess-100',
+        requestId: 'req-cc-001',
+        timestamp: '2026-12-08T00:01:02.000Z',
+        message: {
+          id: 'msg-cc-001',
+          role: 'assistant',
+          model: 'claude-haiku-5-5',
+          content: [{ type: 'text', text: 'Checking...' }],
+          usage: {
+            input_tokens: 25000,
+            output_tokens: 500,
+            cache_read_input_tokens: 80000,
+            cache_creation_input_tokens: 0,
+          },
+        },
+      }),
+      // Final chunk for req-cc-001 (haiku-5-5 > 100k long prompt tier: $0.0265)
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'a-1-final',
+        sessionId: 'cc-sess-100',
+        requestId: 'req-cc-001',
+        timestamp: '2026-12-08T00:01:05.000Z',
+        message: {
+          id: 'msg-cc-001',
+          role: 'assistant',
+          model: 'claude-haiku-5-5',
+          content: [{ type: 'tool_use', id: 'tu-cc-1', name: 'Read', input: { path: 'src/app.ts' } }],
+          usage: {
+            input_tokens: 25000,
+            output_tokens: 4000,
+            cache_read_input_tokens: 80000,
+            cache_creation_input_tokens: 0,
+          },
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        uuid: 'u-2',
+        sessionId: 'cc-sess-100',
+        timestamp: '2026-12-08T00:01:06.000Z',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'tu-cc-1', is_error: false, content: 'ok' }],
+        },
+      }),
+      // Second turn: opus-5-5 ($0.121)
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'a-2-final',
+        sessionId: 'cc-sess-100',
+        requestId: 'req-cc-002',
+        timestamp: '2026-12-08T00:01:15.000Z',
+        message: {
+          id: 'msg-cc-002',
+          role: 'assistant',
+          model: 'claude-opus-5-5',
+          content: [{ type: 'tool_use', id: 'tu-cc-2', name: 'Bash', input: { command: 'bun test' } }],
+          usage: {
+            input_tokens: 10000,
+            output_tokens: 2000,
+            cache_read_input_tokens: 80000,
+            cache_creation_input_tokens: 5000,
+          },
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        uuid: 'u-3',
+        sessionId: 'cc-sess-100',
+        timestamp: '2026-12-08T00:01:17.000Z',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'tu-cc-2', is_error: true, content: 'exit 1' }],
+        },
+      }),
+    ];
+    writeFileSync(join(projectsDir, 'cc-sess-100.jsonl'), `${transcriptLines.join('\n')}\n`, 'utf8');
+
+    // Synthetic OTel log export containing:
+    //  - OVERLAPPING req-cc-001 (must deduplicate cleanly!)
+    //  - NEW req-cc-003 (sonnet-5-5: 12000 in, 3000 out -> $0.054)
+    const otelPayload = {
+      resourceLogs: [
+        {
+          scopeLogs: [
+            {
+              logRecords: [
+                {
+                  timeUnixNano: String(Date.parse('2026-12-08T00:01:05.000Z') * 1_000_000),
+                  body: { stringValue: 'claude_code.api_request' },
+                  attributes: [
+                    { key: 'event.name', value: { stringValue: 'claude_code.api_request' } },
+                    { key: 'session.id', value: { stringValue: 'cc-sess-100' } },
+                    { key: 'request.id', value: { stringValue: 'req-cc-001' } },
+                    { key: 'model', value: { stringValue: 'claude-haiku-5-5' } },
+                    { key: 'input_tokens', value: { intValue: '25000' } },
+                    { key: 'output_tokens', value: { intValue: '4000' } },
+                    { key: 'cache_read_tokens', value: { intValue: '80000' } },
+                    { key: 'cache_creation_tokens', value: { intValue: '0' } },
+                  ],
+                },
+                {
+                  timeUnixNano: String(Date.parse('2026-12-08T00:02:00.000Z') * 1_000_000),
+                  body: { stringValue: 'claude_code.api_request' },
+                  attributes: [
+                    { key: 'event.name', value: { stringValue: 'claude_code.api_request' } },
+                    { key: 'session.id', value: { stringValue: 'cc-sess-100' } },
+                    { key: 'request.id', value: { stringValue: 'req-cc-003' } },
+                    { key: 'model', value: { stringValue: 'claude-sonnet-5-5' } },
+                    { key: 'input_tokens', value: { intValue: '12000' } },
+                    { key: 'output_tokens', value: { intValue: '3000' } },
+                    { key: 'cache_read_tokens', value: { intValue: '0' } },
+                    { key: 'cache_creation_tokens', value: { intValue: '0' } },
+                  ],
+                },
+                {
+                  timeUnixNano: String(Date.parse('2026-12-08T00:02:01.000Z') * 1_000_000),
+                  body: { stringValue: 'claude_code.tool_result' },
+                  attributes: [
+                    { key: 'event.name', value: { stringValue: 'claude_code.tool_result' } },
+                    { key: 'session.id', value: { stringValue: 'cc-sess-100' } },
+                    { key: 'tool_call_id', value: { stringValue: 'tu-cc-3' } },
+                    { key: 'tool_name', value: { stringValue: 'Edit' } },
+                    { key: 'success', value: { boolValue: true } },
+                    { key: 'duration_ms', value: { intValue: '38' } },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const otelFile = join(otelDir, 'claude-code-otel.json');
+    writeFileSync(otelFile, JSON.stringify(otelPayload, null, 2), 'utf8');
+
+    // Step 1: Import JSONL transcript
+    const impJsonl = importClaudeCodeUsage(projectsDir, { gbrainHome: home, format: 'jsonl' });
+    expect(impJsonl.import.usage_events.inserted).toBe(2);
+    expect(impJsonl.import.tool_events.inserted).toBe(2);
+    expect(impJsonl.import.agent_runs.upserted).toBe(1);
+
+    // Step 2: Re-import same JSONL transcript -> idempotent no-op
+    const impJsonlAgain = importClaudeCodeUsage(projectsDir, { gbrainHome: home, format: 'jsonl' });
+    expect(impJsonlAgain.import.usage_events.inserted).toBe(0);
+    expect(impJsonlAgain.import.usage_events.deduplicated).toBe(2);
+
+    // Step 3: Import overlapping OTel export -> req-cc-001 deduped, req-cc-003 inserted!
+    const impOtel = importClaudeCodeUsage(otelFile, { gbrainHome: home, format: 'otel' });
+    expect(impOtel.import.usage_events.inserted).toBe(1);
+    expect(impOtel.import.usage_events.deduplicated).toBe(1);
+    expect(impOtel.import.tool_events.inserted).toBe(1);
+
+    // Step 4: Closed-window reconciliation against expected source-of-truth totals
+    const fromMs = Date.parse('2026-12-08T00:00:00.000Z');
+    const toMs = Date.parse('2026-12-08T00:05:00.000Z');
+    const recon = reconcileClaudeCodeWindow({
+      gbrainHome: home,
+      fromMs,
+      toMs,
+      expected: {
+        turn_count: 3,
+        input_tokens: 25000 + 10000 + 12000,
+        output_tokens: 4000 + 2000 + 3000,
+        cache_read_tokens: 80000 + 80000 + 0,
+        cache_write_tokens: 0 + 5000 + 0,
+        total_tokens: 109000 + 97000 + 15000,
+        known_cost_usd: 0.0265 + 0.121 + 0.054,
+      },
+    });
+    expect(recon.reconciled).toBe(true);
+    expect(recon.token_drift).toBe(0);
+    expect(recon.turn_drift).toBe(0);
+    expect(Math.abs(recon.cost_drift_usd)).toBeLessThan(1e-9);
+
+    // Verify runs + session detail + zero prompt text stored
+    const runs = queryRuns({ gbrainHome: home, harness: 'claude_code' });
+    expect(runs.runs).toHaveLength(1);
+    expect(runs.runs[0].run_key).toBe('claude_code:cc-sess-100');
+    expect(JSON.stringify(runs)).not.toContain('Inspect acme-example module layout');
+
+    const detail = querySessionDetail('claude_code:session:cc-sess-100', { gbrainHome: home, harness: 'claude_code' });
+    expect(detail.session).not.toBeNull();
+    expect(detail.session!.toolUsage).toHaveLength(3);
+    const bashTool = detail.session!.toolUsage.find(t => t.toolName === 'Bash');
+    expect(bashTool?.errorCount).toBe(1);
+
+    const summary = querySummary({ gbrainHome: home, harness: 'claude_code', days: 30, timeZone: 'UTC', nowMs: toMs });
+    expect(summary.summary.totals.turnCount).toBe(3);
+    expect(Math.abs((summary.summary.totals.costUsd as number) - 0.2015)).toBeLessThan(1e-9);
+  });
+
+  test('CLI gbrain usage import-claude-code works end-to-end', async () => {
+    const home = makeDir('cc-cli-home');
+    const dir = makeDir('cc-cli-src');
+    const ts = new Date().toISOString();
+    writeFileSync(
+      join(dir, 'sess-cli.jsonl'),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'a-cli-1',
+        sessionId: 'sess-cli',
+        requestId: 'req-cli-1',
+        timestamp: ts,
+        message: {
+          id: 'msg-cli-1',
+          role: 'assistant',
+          model: 'claude-sonnet-5-5',
+          content: [],
+          usage: { input_tokens: 10000, output_tokens: 2000, cache_read_input_tokens: 5000, cache_creation_input_tokens: 0 },
+        },
+      }) + '\n',
+      'utf8',
+    );
+
+    const res = await runCli(['usage', 'import-claude-code', dir, '--json', '--contract', 'v1'], { home });
+    expect(res.exitCode).toBe(0);
+    const parsed = JSON.parse(res.stdout);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.import.usage_events.inserted).toBe(1);
+  });
+});

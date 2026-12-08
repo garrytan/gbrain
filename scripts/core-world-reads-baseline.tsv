@@ -1320,3 +1320,9 @@ src/core/facts/noise-scrubber-config.ts	process_env	1	W6: settings plane out of 
 src/core/converters/budget.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-5463: per-conversion sticky-latch wall-clock/output budget preventing state bleed across concurrent document conversions)
 src/core/converters/guards/image-guard.ts	spawn_import	1	W7: killable subprocess isolation for HEIC/AVIF decode wall-clock timeout (GST-5463)
 src/core/ingestion/snapshot-store.ts	fs_import	2	W7: filesystem boundary moves to the local app (GST-5463: private 0600 content-addressed .snapshots/ store for InboxFolderSource and ingest_capture)
+src/core/usage-ledger/claude-code-ingestor.ts	fs_import	1	GST-5756 standalone local usage.sqlite sidecar outside BrainEngine: reads local Claude Code JSONL/OTel files; stays
+src/core/usage-ledger/import-alphaclaw.ts	fs_import	1	GST-5756 standalone local usage.sqlite sidecar outside BrainEngine: WAL-snapshot copy of local AlphaClaw usage.db; stays
+src/core/usage-ledger/paths.ts	fs_import	1	GST-5756 standalone local usage.sqlite sidecar outside BrainEngine: creates 0700 dirs and 0600 usage.sqlite permissions; stays
+src/core/usage-ledger/paths.ts	process_env	1	GST-5756 standalone local usage.sqlite sidecar outside BrainEngine: defaults env when callers omit opts.env to resolve GBRAIN_HOME; stays
+src/core/usage-ledger/queries.ts	fs_import	1	GST-5756 standalone local usage.sqlite sidecar outside BrainEngine: reads on-disk spool-state.json drop counters for status; stays
+src/core/usage-ledger/spool.ts	fs_import	1	GST-5756 standalone local usage.sqlite sidecar outside BrainEngine: manages bounded 0700/0600 JSONL harness spool files; stays

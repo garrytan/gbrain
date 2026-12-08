@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 986 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 990 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -386,6 +386,10 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="upload_expired"></a>[`upload_expired`](../reference/error-codes-catalog.md#upload_expired) | caller | 1 | The upload session passed its idle or hard deadline before it was committed, so its parts were discarded and nothing was written. |
 | <a id="upload_not_found"></a>[`upload_not_found`](../reference/error-codes-catalog.md#upload_not_found) | caller | 1 | No open upload session matches this upload_id for this connection. |
 | <a id="upload_protected_content"></a>[`upload_protected_content`](../reference/error-codes-catalog.md#upload_protected_content) | caller | 1 | A remote replace upload over 24 MiB was refused because the page holds content it cannot carry over: a takes fence or facts rows remote reads hide, or timeline rows. |
+| <a id="usage_contract_mismatch"></a>[`usage_contract_mismatch`](../reference/error-codes-catalog.md#usage_contract_mismatch) | caller | 1 | The usage command or event payload used an unsupported contract version, subcommand, flag, or field value. |
+| <a id="usage_ledger_timeout"></a>[`usage_ledger_timeout`](../reference/error-codes-catalog.md#usage_ledger_timeout) | unavailable | 1 | The local usage ledger sidecar timed out waiting for a SQLite lock. |
+| <a id="usage_ledger_unavailable"></a>[`usage_ledger_unavailable`](../reference/error-codes-catalog.md#usage_ledger_unavailable) | unavailable | 1 | The local usage ledger sidecar (~/.gbrain/usage.sqlite) could not be opened or read, or the requested route is restricted to loopback. |
+| <a id="usage_schema_too_new"></a>[`usage_schema_too_new`](../reference/error-codes-catalog.md#usage_schema_too_new) | unavailable | 1 | The local usage.sqlite database has a schema version newer than this gbrain binary supports. |
 | <a id="verification_failed"></a>[`verification_failed`](../reference/error-codes-catalog.md#verification_failed) | server | 1 | Source content or relationships changed during verification. |
 | <a id="withdrawal_capacity"></a>[`withdrawal_capacity`](../reference/error-codes-catalog.md#withdrawal_capacity) | caller | 1 | Withdrawal capacity. |
 | <a id="withdrawal_mirror_failed"></a>[`withdrawal_mirror_failed`](../reference/error-codes-catalog.md#withdrawal_mirror_failed) | unavailable | 1 | A page's Git or embedding work is withheld because its withdrawal mirror failed before rewriting the page's file; the file may still hold the withdrawn text. |
