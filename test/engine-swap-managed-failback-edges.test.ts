@@ -481,6 +481,23 @@ for (const arm of arms) {
       expect(await primaryFenced(w.primary, RUN)).toBe(true);
       expect(readSwapRecord(w.deps.recordPath)!.failback!.error!.reason).toBe('brain_in_use');
     }, () => ({ fs: stopBeforeSwitched(stranded) }));
+    scenario(arm, 'B: a stranded run refuses a replacement confirmation hash', async w => {
+      await strand(w);
+      await execReplica(w.rust, 'UPDATE persistence_counters SET lifetime_ids = lifetime_ids + 1');
+      const preview = await inHome(w, () => planFailback(w.deps));
+      expect((await rejection(inHome(w, () => runFailback(w.deps, preview.plan_hash)))).reason).toBe('plan_changed');
+      expect(configEngine(w)).toBe('rust');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    }, () => ({ fs: stopBeforeSwitched(stranded) }));
+    if (arm.previous.engine === 'postgres') scenario(arm, 'B: a stranded Postgres config without a database URL proves no destination identity', async w => {
+      await strand(w);
+      const path = join(w.home, '.gbrain', 'config.json');
+      const config = JSON.parse(readFileSync(path, 'utf8'));
+      delete config.database_url;
+      writeFileSync(path, JSON.stringify(config));
+      expect(await inHome(w, async () => failback.strandedAfterRestore(readSwapRecord(w.deps.recordPath)!))).toBe(false);
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    }, () => ({ fs: stopBeforeSwitched(stranded) }));
     if (arm.previous.engine === 'pglite') scenario(arm, 'C10: a plain CLI rerun restores Rust when a late request prevents planning', async w => {
       const hash = await strand(w);
       await execReplica(w.rust, `UPDATE persistence_requests SET state = 'queued' WHERE request_id = $1::uuid`, [REQ(1)]);
