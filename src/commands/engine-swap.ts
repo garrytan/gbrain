@@ -431,13 +431,19 @@ async function abortRun(parsed: EngineSwapArgs, deps: EngineSwapCliDeps, out: (t
       out(parsed.json ? JSON.stringify({ schema_version: 1, aborted: false, run: null }, null, 2) : 'No engine swap run is recorded for this brain: nothing to abort (a run already aborted, or none started).');
       return 0;
     }
-    assertAbortable(record, loadConfigFileOnly());
+    assertAbortable(record, loadConfigFileOnly(), config);
     const inUse = toEngineConfig(config).database_path;
     if (inUse && (deps.run?.brainInUse ?? ((p: string) => inspectLockHolder(p).held))(inUse)) {
       throw swapRefusal('brain_in_use', 'another process holds this brain (a gbrain serve, a shadow-serving process or a running command).',
         'The abort changes the brain\'s write fence, so the writer must stop first. Stop it (gbrain serve stop, or end the command), then run the abort again.');
     }
     engine = await (deps.openEngine ?? openConfiguredEngine)();
+    // As a run refuses (runEngineSwap): a process on the database could be running this swap, and dropping the fence under it
+    // would let writes in that its switch then leaves behind.
+    if (swapSourceKind(config) === 'postgres' && (await (deps.run?.postgresSessions ?? postgresSessionsInUse)(engine)) > 0) {
+      throw swapRefusal('brain_in_use', 'another gbrain process is connected to this brain\'s database (a gbrain serve, a worker, a shadow-serving process or a running command).',
+        'The abort changes the brain\'s write fence, so the other process must stop first. Stop it (gbrain serve, gbrain jobs work, autopilot, or a running swap), then run the abort again.');
+    }
     const storeFence = deps.run?.storeFence ?? defaultStoreFence(record.rust_store);
     const result = await abortSwap(record, { primary: engine, recordPath: path, fs: deps.run?.fs, releaseStoreFence: runId => storeFence('release', runId) });
     err(`engine swap: run ${result.run_id} (${result.state}) aborted; the record is kept at ${result.record}`);

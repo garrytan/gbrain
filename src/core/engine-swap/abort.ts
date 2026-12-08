@@ -14,15 +14,17 @@
  * Known limit: after a managed carry that refused at its finish, the Rust shadow store may keep the carried brain-mode row.
  * The abort does not clear it; the next run clears it before its own carry (`withholdManagedMode`).
  */
-import { dirname, resolve } from 'node:path';
+import { dirname } from 'node:path';
 import { flushDirectory } from '../fs-durable.ts';
-import type { GBrainConfig } from '../config.ts';
+import { toEngineConfig, type GBrainConfig } from '../config.ts';
+import { shadowBrainKey } from '../../shadow/state.ts';
 import type { BrainEngine } from '../engine.ts';
 import { CarryTrackingError, dropCarryTracking } from '../engine-sql/managed-carry-tracking.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { abandonSourceRow, dropGraduationFence, readGraduationRow, withGraduationRun } from '../persistence/graduation-schema.ts';
 import { configNamesStore } from './route.ts';
 import { primaryFenceState } from './fence.ts';
+import { swapSourceKind } from './source.ts';
 import { REAL_FS, type SwapFs, type SwapRecord, type SwapState } from './record.ts';
 
 const ABORTABLE: readonly SwapState[] = ['planned', 'checkpointed', 'fenced', 'verified'];
@@ -34,29 +36,24 @@ function abortRefusal(message: string, suggestion: string): OperationError {
 /** Where the record goes: next to it, under a name nothing reads, so `--status` and `--resume` see no run. */
 export const abortedRecordPath = (recordPath: string, runId: string): string => recordPath.replace(/run\.json$/, `run.aborted-${runId}.json`);
 
-/**
- * Whether `config` points at the same store as `record.brain`, given that both name one engine: a PGLite brain is a file, so its
- * path must match; a server engine is named by its kind alone. The switch is exhaustive: a new engine kind fails to compile here.
- */
-function sameStoreLocation(config: Pick<GBrainConfig, 'engine' | 'database_path'>, record: SwapRecord): boolean {
-  switch (config.engine) {
-    case 'pglite': return typeof config.database_path === 'string' && resolve(config.database_path) === resolve(record.brain.database_path);
-    case 'postgres':
-    case 'rust': return true;
-    default: { const unreachable: never = config.engine; void unreachable; return true; }
-  }
+/** The brain key `config` opens (the shadow directory name, as the run recorded it); null when the config names no store. */
+function configBrainKey(config: GBrainConfig): string | null {
+  return shadowBrainKey(toEngineConfig(config));
 }
 
 /**
- * Throws unless `record` may be aborted now: its state is before the switch and `config` (the config file as it is) still names
- * the old primary of the run, not the Rust store. Reads nothing else, so it runs before any engine is opened.
+ * Throws unless `record` may be aborted now: its state is before the switch, and both the config file as it is (`file`) and
+ * the config this process resolved (`loaded`, the file plus the environment) name the old primary of the run by its brain
+ * key, not the Rust store and not another database. Reads nothing else, so it runs before any engine is opened.
  */
-export function assertAbortable(record: SwapRecord, config: Pick<GBrainConfig, 'engine' | 'database_path'> | null): void {
+export function assertAbortable(record: SwapRecord, file: GBrainConfig | null, loaded: GBrainConfig): void {
   if (!ABORTABLE.includes(record.state)) {
     throw abortRefusal(`The recorded swap run ${record.run_id} is ${record.state}; --abort applies only to a run that has not moved authority (${ABORTABLE.join(', ')}).`,
       record.state === 'succeeded' ? `The swap finished: to go back, run gbrain engine swap --to ${record.brain.engine} --plan.` : 'Finish the run with gbrain engine swap --to rust --resume.');
   }
-  const names = !!config && config.engine === record.brain.engine && sameStoreLocation(config, record);
+  const fileKey = file ? configBrainKey(file) : null;
+  const names = !!file && swapSourceKind(file) === record.brain.engine && (fileKey === null || fileKey === record.brain.key)
+    && configBrainKey(loaded) === record.brain.key;
   if (configNamesStore(record.rust_store) || !names) {
     throw abortRefusal(`The config no longer names the old primary of swap run ${record.run_id} (${record.brain.engine}), so nothing was changed.`,
       'Read gbrain engine swap --status; a run whose config names the Rust store finishes with --resume or goes back with a failback.');
@@ -102,7 +99,9 @@ export async function abortSwap(record: SwapRecord, deps: AbortDeps): Promise<Ab
     }
     return { fenceDropped, trackingDropped };
   });
-  if (record.managed === true) {
+  // An unmanaged run fences the Rust store at `verified` too (src/core/engine-swap/run.ts), and a run stopped there
+  // (route_probe_failed, or a kill after store_fenced) keeps that fence; releasing an absent fence is no work.
+  if (record.managed === true || record.state === 'verified') {
     try { await deps.releaseStoreFence(runId); } catch (error) {
       throw abortRefusal(`The old primary takes writes again, but the Rust store fence of swap run ${runId} could not be released (${(error as Error).message}).`,
         'Run gbrain engine swap --to rust --abort again: every step is repeatable.');
