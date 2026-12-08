@@ -7,8 +7,8 @@
 //! - no page_aliases rows: the whois alias arm finds nothing;
 //! - no `body_storage` / `body_bytes`: a page has body text when `compiled_truth` or `timeline` is
 //!   not empty;
-//! - no private visibility, trust tier or safe-chunk fence: the TypeScript members refuse the
-//!   options that need them (`excludePrivate`, `minTrust`, a remote exact scan).
+//! - no trust tier or safe-chunk fence: the TypeScript members refuse the options that need them
+//!   (`minTrust`, a remote exact scan).
 //!
 //! Keys: none of its own. It reads the page, page-id, chunk, link and source records.
 
@@ -498,6 +498,8 @@ fn fold_reason(fm: &Map<String, Value>) -> &'static str {
 pub struct ExtractionPendingInput {
     pub source_ids: Option<Vec<String>>,
     pub source_id: Option<String>,
+    /// `excludePrivate`: the caller's page policy (`storePagePolicy` with caller readers).
+    pub exclude_private: Option<PrivacyPolicy>,
     pub limit: i64,
     pub offset: i64,
 }
@@ -916,8 +918,9 @@ impl Store {
         let offset = row_count(input.offset, "OFFSET")?;
         let read = self.read()?;
         let mut sources = Sources::new(&*read);
+        // An empty `sourceIds` names no source (it is read before `sourceId`): no page, not the unscoped read.
         let scope: Option<Vec<String>> = match (&input.source_ids, &input.source_id) {
-            (Some(ids), _) if !ids.is_empty() => Some(ids.clone()),
+            (Some(ids), _) => Some(ids.clone()),
             (_, Some(id)) if !id.is_empty() => Some(vec![id.clone()]),
             _ => None,
         };
@@ -937,6 +940,11 @@ impl Store {
                 || page_marked(&*read, page.id)?
             {
                 continue;
+            }
+            if let Some(policy) = &input.exclude_private {
+                if page_hidden(&*read, &page, policy)? {
+                    continue;
+                }
             }
             found.push(page);
         }

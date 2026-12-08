@@ -4,7 +4,10 @@
  * page trust) and what each member answers for it: rust/docs/store/cli-reads-import.md. readSyncDispatchRow builds the
  * sync routing row from readSourceState and hasCompanyBrainReceipt.
  */
-import type { GuestSourceLookupRow, LinkPageMetadataRow, PageTrustLookup, PageTrustRow, RowTrustLookup, RowTrustRow, SourceIncarnationRow, SourceRecordRow, StoredTimelineRow } from '../../engine.ts';
+import type {
+  GuestSourceLookupRow, LinkPageMetadataRow, PageAtRevisionRef, PageTrustLookup, PageTrustRow, RowTrustLookup, RowTrustRow,
+  SourceIncarnationRow, SourceRecordRow, StoredTimelineRow,
+} from '../../engine.ts';
 import type { SyncDispatchRow } from '../../engine-sql/sync-dispatch.ts';
 import type { SourceStateRow } from '../../engine-sql/write-misc.ts';
 import { withDates } from '../store-codec.ts';
@@ -77,3 +80,7 @@ export const listAttendedOriginSlugs: StoreMember<[sourceId: string, slugs?: rea
 
 export const listStoredTimelineRows: StoreMember<[sourceId: string, slug: string], StoredTimelineRow[]> = (brain, sourceId, slug) =>
   storeCall({ member: 'listStoredTimelineRows', sourceId, slug }, () => brain.listStoredTimelineRows(sourceId, slug));
+
+export const filterPagesAtRevision: StoreMember<[refs: readonly PageAtRevisionRef[]], Array<{ slug: string; source_id: string }>> =
+  async (brain, refs) =>
+    refs.length === 0 ? [] : storeCall({ member: 'filterPagesAtRevision' }, () => brain.filterPagesAtRevision([...refs]));
