@@ -1,3 +1,5 @@
+import type {BrainEngine} from '../engine.ts';
+import {renderFragment} from './fragment.ts';
 import {openedFactRowSql} from '../persistence/context.ts';
 import {trustRankSql} from '../trust/tier.ts';
 import type {LegacyUnscopedRead} from './brands.ts';
@@ -26,4 +28,42 @@ export async function listFenceFactRows(exec: LegacyUnscopedRead, target: FenceR
         AND (${above} OR (${held}) OR ${opened})
       ORDER BY f.row_num FOR UPDATE OF f`)).rows;
   return rows;
+}
+
+const OCCUPIED_ROWS_SQL = 'SELECT row_num FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL AND expired_at IS NULL';
+
+const LIVE_ROW_AT_SQL = `SELECT id, trust_tier FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num = $3 AND expired_at IS NULL`;
+
+export interface FenceRestatement { row_num: number; fact: string; entity: string | null }
+
+export interface TrustedPrivateCopy { row_num: number; id: number; visibility: string; trust_tier: string }
+
+export async function listOccupiedFenceRowNums(raw: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string): Promise<number[]> {
+  return (await raw.executeRaw<{ row_num: number }>(OCCUPIED_ROWS_SQL, [sourceId, slug])).map(r => Number(r.row_num));
+}
+
+export async function listTrustedPrivateCopies(raw: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, restated: readonly FenceRestatement[]): Promise<TrustedPrivateCopy[]> {
+  const { text, params } = renderFragment(sqlFragment`${trustedSql(`SELECT DISTINCT ON (r.row_num) r.row_num, f.id, f.visibility, f.trust_tier
+      FROM jsonb_to_recordset($3::text::jsonb) AS r(row_num integer, fact text, entity text)
+      JOIN facts f ON f.source_id = $1 AND f.expired_at IS NULL AND (f.source_markdown_slug = $2 OR f.entity_slug = r.entity)
+        AND f.fact = r.fact AND f.visibility <> 'world' AND `)}${trustedSql(trustRankSql('f.trust_tier'))}${trustedSql(' > ')}${trustedSql(WRITER_RANK_SQL)}${trustedSql(`
+      WHERE (f.source_markdown_slug = $2
+          AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = $1 AND w.source_markdown_slug = $2 AND w.expired_at IS NULL AND w.visibility = 'world' AND w.fact = f.fact))
+        OR (f.entity_slug = r.entity AND f.source_markdown_slug IS DISTINCT FROM $2 AND (f.valid_until IS NULL OR f.valid_until > now())
+          AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = $1 AND w.entity_slug = r.entity AND w.expired_at IS NULL AND w.visibility = 'world'
+            AND w.fact = f.fact AND (w.valid_until IS NULL OR w.valid_until > now())))
+      ORDER BY r.row_num, COALESCE(f.source_markdown_slug = $2, false) DESC, f.id`)}`);
+  if (params.length) throw new Error('listTrustedPrivateCopies: the statement must bind no fragment values');
+  return raw.executeRaw<TrustedPrivateCopy>(text, [sourceId, slug, JSON.stringify(restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity ?? null })))]);
+}
+
+export async function readLiveFenceFactAt(raw: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, rowNum: number): Promise<{ id: number; trust_tier: string } | null> {
+  return (await raw.executeRaw<{ id: number; trust_tier: string }>(LIVE_ROW_AT_SQL, [sourceId, slug, rowNum]))[0] ?? null;
+}
+
+export async function listFactsAboveWriter(raw: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string): Promise<Array<{ id: number; trust_tier: string }>> {
+  const { text, params } = renderFragment(sqlFragment`${trustedSql(`SELECT id, trust_tier FROM facts WHERE source_id = $1 AND source_markdown_slug = $2
+      AND row_num IS NOT NULL AND expired_at IS NULL AND `)}${trustedSql(trustRankSql('trust_tier'))}${trustedSql(' > ')}${trustedSql(WRITER_RANK_SQL)}`);
+  if (params.length) throw new Error('listFactsAboveWriter: the statement must bind no fragment values');
+  return raw.executeRaw<{ id: number; trust_tier: string }>(text, [sourceId, slug]);
 }

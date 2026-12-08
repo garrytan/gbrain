@@ -3,6 +3,10 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
+  listFactsAboveWriter: 'facts',
+  readLiveFenceFactAt: 'facts',
+  listTrustedPrivateCopies: 'facts',
+  listOccupiedFenceRowNums: 'facts',
   hasPositionedPageFacts: 'facts',
   listPageFenceFactCells: 'facts',
   matchSavedFacts: 'facts',

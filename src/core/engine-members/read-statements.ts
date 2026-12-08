@@ -26,6 +26,10 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  listFactsAboveWriter(sourceId: string, slug: string): Promise<Array<{ id: number; trust_tier: string }>>;
+  readLiveFenceFactAt(sourceId: string, slug: string, rowNum: number): Promise<{ id: number; trust_tier: string } | null>;
+  listTrustedPrivateCopies(sourceId: string, slug: string, restated: readonly import('../engine-sql/trust-fence.ts').FenceRestatement[]): Promise<import('../engine-sql/trust-fence.ts').TrustedPrivateCopy[]>;
+  listOccupiedFenceRowNums(sourceId: string, slug: string): Promise<number[]>;
   listPageTakeRowNums(pageId: number): Promise<number[]>;
   hasFenceAbsentHold(sourceId: string, kind: string, ownerKey: string): Promise<boolean>;
   hasPositionedPageFacts(sourceId: string, slug: string): Promise<boolean>;

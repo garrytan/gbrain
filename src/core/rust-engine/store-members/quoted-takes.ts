@@ -21,3 +21,22 @@ export const hasFenceAbsentHold: Member<'hasFenceAbsentHold'> = (brain, sourceId
 
 export const listPageTakeRowNums: Member<'listPageTakeRowNums'> = async (brain, pageId) =>
   nums(await storeCall({ member: 'listPageTakeRowNums' }, () => brain.listPageTakeRowNums(pageId)));
+
+const tierRow = (row: { id: number; trust_tier: string } | null) => row && { id: Number(row.id), trust_tier: row.trust_tier };
+
+export const listOccupiedFenceRowNums: Member<'listOccupiedFenceRowNums'> = async (brain, sourceId, slug) =>
+  nums(await storeCall({ member: 'listOccupiedFenceRowNums', slug, sourceId }, () => brain.listOccupiedFenceRowNums(sourceId, slug)));
+
+export const listTrustedPrivateCopies: Member<'listTrustedPrivateCopies'> = async (brain, sourceId, slug, restated) => {
+  const rows: Array<{ row_num: number; id: number; visibility: string; trust_tier: string }> = await storeCall({ member: 'listTrustedPrivateCopies', slug, sourceId },
+    () => brain.listTrustedPrivateCopies(sourceId, slug, JSON.stringify(restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity ?? null })))));
+  return rows.map(r => ({ row_num: Number(r.row_num), id: Number(r.id), visibility: r.visibility, trust_tier: r.trust_tier }));
+};
+
+export const readLiveFenceFactAt: Member<'readLiveFenceFactAt'> = async (brain, sourceId, slug, rowNum) =>
+  tierRow(await storeCall({ member: 'readLiveFenceFactAt', slug, sourceId }, () => brain.readLiveFenceFactAt(sourceId, slug, rowNum)));
+
+export const listFactsAboveWriter: Member<'listFactsAboveWriter'> = async (brain, sourceId, slug) => {
+  const rows: Array<{ id: number; trust_tier: string }> = await storeCall({ member: 'listFactsAboveWriter', slug, sourceId }, () => brain.listFactsAboveWriter(sourceId, slug));
+  return rows.map(r => ({ id: Number(r.id), trust_tier: r.trust_tier }));
+};

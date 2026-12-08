@@ -214,6 +214,7 @@ test/engine-parity/fence-facts-direct.test.ts
 test/engine-parity/fence-holds-direct.test.ts
 test/engine-parity/fence-projection-reads-direct.test.ts
 test/engine-parity/fence-retire-direct.test.ts
+test/engine-parity/fence-trust-reads-direct.test.ts
 test/engine-parity/field-usage.test.ts
 test/engine-parity/generation-reads-direct.test.ts
 test/engine-parity/git-durability-store-direct.test.ts
