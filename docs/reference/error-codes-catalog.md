@@ -6217,7 +6217,7 @@ Reasons: `access_denied`, `damaged`, `oversized`, `symlink`.
 |---|---|---|---|---|---|---|
 | The partial shadow seed does not match this brain, store or gbrain build, so it was not resumed and nothing was changed. | A resume is safe only against the same store directory, the same brain database (system identifier, database, schema, timeline), the same copy plan and addon build, and a store that holds exactly what the progress file says. `legacy_partial` is a partial store an older gbrain left with no progress file. | Run the seed again with the same store, the same brain and the same version of gbrain, or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store). | user | `repeat the read that failed` | 1 | no |
 
-Reasons: `detached_store`, `identity_changed`, `identity_unavailable`, `incompatible_build`, `inventory`, `legacy_partial`, `store_ahead`.
+Reasons: `detached_store`, `fingerprint_context_missing`, `identity_changed`, `identity_unavailable`, `incompatible_build`, `inventory`, `legacy_partial`, `store_ahead`.
 
 <a id="seed_progress_orphan"></a>
 ### seed_progress_orphan

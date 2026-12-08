@@ -15,8 +15,9 @@ const NATIVE_LINE_KNOWN: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 20];
 /// The formats the build before format 25 opens: it knows the seeded number 19 but not 26, so it must refuse a store
 /// this build seeded or moved to 26, which carries the segment-text index it would not keep up to date.
 const PREVIOUS_BUILD_KNOWN: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20];
-/// The last build before fingerprint context knows seeded format 26 but cannot enforce its new text rules.
+/// The unmerged build before the matcher knows format 27 but writes purge hashes with native text rules.
 const BEFORE_MATCHER_KNOWN: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20, 25, 26, 27];
+/// The last build before fingerprint context knows seeded format 26 but cannot enforce its new text rules.
 const BEFORE_CONTEXT_KNOWN: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20, 25, 26];
 
 fn fresh_dir(name: &str) -> PathBuf {

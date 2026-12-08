@@ -675,9 +675,8 @@ fn a_failed_format_write_after_the_hold_record_is_repaired_by_the_retry_on_the_s
     });
 }
 
-/// Many seed calls publishing the seeded number at once on one handle: the handle sat at the native number because an earlier publish
-/// failed (an obstacle where `format::write` puts its temporary file), the seed record is committed, and every call
-/// then finds the native number. Each call must succeed, whichever of them writes `FORMAT`, and `FORMAT` must end at the seeded number.
+/// Many seed calls publish the seeded number at once after a failed barrier write.
+/// The failed call keeps no context, and each concurrent retry must succeed.
 #[test]
 fn concurrent_publications_of_the_seeded_number_all_succeed() {
     const THREADS: usize = 8;
@@ -695,7 +694,7 @@ fn concurrent_publications_of_the_seeded_number_all_succeed() {
                 .map(|_| {
                     scope.spawn(|| {
                         barrier.wait();
-                        store.publish_seeded_format()
+                        configure_native_result(&store, "seed-1")
                     })
                 })
                 .collect();
@@ -774,6 +773,8 @@ fn a_missing_format_file_fails_the_seed_call_and_leaves_the_handle_at_the_native
     drop(store);
     let store = open(&dir);
     assert!(dir.join(FORMAT_FILE).exists());
+    assert!(store.stored_seed_id().unwrap().is_none());
+    configure_native(&store, "seed-1");
     store
         .import_relation("seed-1", "config", vec![config_row("k", "v")])
         .unwrap();
@@ -1852,4 +1853,78 @@ fn an_open_that_keeps_the_format_number_refuses_before_its_open_time_writes() {
             clean(&closed);
         }
     }
+}
+
+#[test]
+fn the_rollback_barrier_is_published_before_any_upgrade_record_write() {
+    for missing in [false, true] {
+        let dir = seeded_dir(&format!("barrier-before-upgrade-{missing}"));
+        set_record_raw(&dir, 27);
+        if missing {
+            fs::remove_file(dir.join(FORMAT_FILE)).unwrap();
+        }
+        crate::AFTER_SEEDED_BARRIER.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|| panic!("interrupted after barrier")))
+        });
+        let result = std::panic::catch_unwind(|| Store::open_dir(&dir, OpenOptions::default()));
+        assert!(result.is_err());
+        assert_eq!(
+            crate::format::read(&dir).unwrap().unwrap().format_version,
+            28
+        );
+        assert_eq!(record_number(&dir), 27);
+        assert_eq!(open(&dir).info().format_version, 28);
+        clean(&dir);
+    }
+}
+
+#[test]
+fn a_failed_barrier_publication_cannot_commit_seed_context() {
+    for bound in [false, true] {
+        let dir = fresh_dir(&format!("failed-seed-barrier-{bound}")).join("brain");
+        let store = open(&dir);
+        let tx = bound.then(|| store.begin_transaction(false).unwrap());
+        let handle = tx.as_ref().unwrap_or(&store);
+        if bound {
+            configure_native(handle, "seed-1");
+        }
+        fs::create_dir(dir.join("FORMAT.tmp")).unwrap();
+        let failed = if bound {
+            handle.commit_transaction().map(|_| ())
+        } else {
+            handle.configure_seed_fingerprint_context("seed-1", "native-v1")
+        };
+        assert!(failed.is_err());
+        assert_eq!(
+            crate::format::read(&dir).unwrap().unwrap().format_version,
+            FORMAT_VERSION
+        );
+        assert!(store.stored_seed_id().unwrap().is_none());
+        fs::remove_dir(dir.join("FORMAT.tmp")).unwrap();
+        if bound {
+            handle.rollback_transaction().unwrap();
+        }
+        drop(tx);
+        drop(store);
+        assert_eq!(numbers(&dir), (FORMAT_VERSION, FORMAT_VERSION));
+        clean(&dir);
+    }
+}
+
+#[test]
+fn an_upgrade_barrier_failure_leaves_both_old_files_untouched() {
+    let dir = seeded_dir("failed-upgrade-barrier");
+    set_record_raw(&dir, 27);
+    let before: Vec<_> = [FORMAT_FILE, crate::format::RECORDS_FILE]
+        .map(|f| fs::read(dir.join(f)).unwrap())
+        .into();
+    fs::create_dir(dir.join("FORMAT.tmp")).unwrap();
+    assert!(Store::open_dir(&dir, OpenOptions::default()).is_err());
+    let after: Vec<_> = [FORMAT_FILE, crate::format::RECORDS_FILE]
+        .map(|f| fs::read(dir.join(f)).unwrap())
+        .into();
+    assert_eq!(before, after);
+    fs::remove_dir(dir.join("FORMAT.tmp")).unwrap();
+    assert_eq!(open(&dir).info().format_version, 28);
+    clean(&dir);
 }

@@ -273,8 +273,8 @@ impl Store {
             // same transaction, before the context can commit.
             put_json(tx, &keys::meta(MANIFEST), &manifest)
         })?;
-        // A bound transaction publishes its stored format only when that transaction commits.
-        // Publishing here would expose its uncommitted context and break rollback atomicity.
+        // A bound transaction publishes its compatibility barrier at commit, never at this statement.
+        // The manifest stays transactional; the handle changes only after the records commit.
         if self.bound.is_none() {
             self.publish_seeded_format()?;
         }
@@ -539,6 +539,32 @@ pub(crate) fn mark_seeded_at_open(
 static PUBLISH_FORMAT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl Store {
+    /// Publish only the compatibility barrier before a seed commit, never uncommitted seed data.
+    /// A failed commit may leave a conservative barrier; reopening repairs it from committed records.
+    pub(crate) fn prepare_seeded_format(&self, read: &dyn KvRead) -> Result<()> {
+        if self.info().format_version == format::SEEDED_FORMAT_VERSION {
+            return Ok(());
+        }
+        let stored: Option<StoredFormat> = get_json(read, &keys::meta("format"))?;
+        if !stored.is_some_and(|s| s.format_version == format::SEEDED_FORMAT_VERSION) {
+            return Ok(());
+        }
+        if let Some(dir) = &self.dir {
+            let _publishing = PUBLISH_FORMAT.lock().unwrap_or_else(|e| e.into_inner());
+            let mut barrier = format::read(dir)?.ok_or_else(|| {
+                StoreError::new(STORE_IO, "FORMAT is missing; seed commit refused")
+            })?;
+            if barrier.brain_id != self.brain_id() {
+                return Err(StoreError::new(
+                    STORE_IO,
+                    "FORMAT names a different brain; seed commit refused",
+                ));
+            }
+            barrier.format_version = format::SEEDED_FORMAT_VERSION;
+            format::write(dir, &barrier)?;
+        }
+        Ok(())
+    }
     /// After a seed call committed: `FORMAT` follows the committed record by atomic rename (as a restore's brain id
     /// does), then the open handle reports the seeded-store number; the next open repairs `FORMAT` if this is cut short.
     /// A failure to write `FORMAT`, or a `FORMAT` that is missing, fails the call (`STORE_IO`) and leaves the handle at

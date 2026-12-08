@@ -924,6 +924,10 @@ describe('fingerprint probe v2: per-code-point answers', () => {
   });
 });
 
+test('the actual-store probe includes a vertical-tab claim from the full fingerprint sample', () => {
+  expect(PROBE_CORPUS.some(text => text.includes('\u000b'))).toBe(true);
+});
+
 describe('follow status', () => {
   const NOW = new Date('2026-01-02T00:00:00.000Z');
   function withFile(dir: string, over: Record<string, unknown>) {

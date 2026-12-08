@@ -952,6 +952,7 @@ impl Store {
         while let Some(layer) = state.savepoints.pop() {
             state.merge_down(layer)?;
         }
+        self.prepare_seeded_format(&**state.base.as_ref().ok_or_else(closed)?)?;
         let base = state.base.take().ok_or_else(closed)?;
         state.root_locks.clear();
         state.counters.clear();

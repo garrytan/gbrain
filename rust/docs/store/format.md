@@ -12,26 +12,25 @@ native format is upgraded to `FORMAT_VERSION` when it opens, every step in one w
 (`upgrade_format` in `crates/gbrain-store/src/lib.rs`); a brain at a newer format, or at a format the build
 does not list, is refused.
 
-A store the seed writes is moved to 28 in the transaction that writes its seed manifest or its
-owner-only hold (`seed::claim`, `seed_owner_only_held`, `import_rows`), so a reseed into a new store
-writes 28 too. A store that holds a manifest and sits at a native format (an earlier build seeded it) is
-upgraded to `FORMAT_VERSION` and moved to 28 in the upgrade's one write transaction, so a crash between the
-two cannot leave it at the native number where a build of the native line would read it without its row marks
-(`seed::format_tests::a_crash_after_the_native_upgrade_commits_never_leaves_a_seeded_store_at_the_native_number`).
-One already at `FORMAT_VERSION` is moved by this build's next writable open (`seed::mark_seeded_at_open`), unless the caller opens with `OpenOptions::keep_seed_format` (the shadow seed
-does, when it may resume a partial store): that open leaves the number alone and never upgrades a store (one this build
-would upgrade is refused with `format_upgrade_refused` and no record is written; the format is read from the records, never
-from `FORMAT` alone, a record file another handle holds is `store_locked`, and a seed record with no format record is
-`store_corrupt`), and the seed's first write
-(`seed::claim`, a follow writer, `replace_interval`) moves it to 28. A store at the older seeded numbers 19 or 26 is upgraded on its next writable open only after its manifest context validates: the
-native steps from 20 (the format its records are at) to `FORMAT_VERSION` run and the number moves to 28, all in one
-exclusive write transaction, so a crash leaves it at 19 with no new entry, and a build that knows only 19 refuses
-the upgraded store. A seeded store holds the records of
-`FORMAT_VERSION`: a native format change that rewrites records must upgrade a seeded store too. A read-only
-open writes nothing and reads the store as it is. A seed call inside a transaction publishes the number
-(`FORMAT` and the open handle) when the transaction commits, and not before; publishing runs one call at a
-time, and if `FORMAT` is missing from the directory of an open store the call fails with `store_io` and the
-handle keeps its number until the next open rebuilds the file (a transaction's commit does not fail for it: the handle keeps the number `FORMAT` holds and the next writable open repairs `FORMAT`); a rollback leaves both at the native number.
+A seed commits format 28 in the same transaction as its seed manifest or owner-only hold
+(`seed::claim`, `seed_owner_only_held`, `import_rows`). Before that commit, the store durably publishes
+`FORMAT` at 28. The sidecar is a conservative rollback barrier, not evidence that the seed committed.
+An older binary rejects the sidecar before opening `records.redb` writable. The new binary validates
+the committed seed context and repairs a sidecar left ahead of the records after an interrupted upgrade.
+A sidecar publication failure prevents the records commit. If publication succeeds but the commit fails,
+the sidecar can stay at 28 until the next writable open repairs it; committed seed data remains unchanged.
+
+A store with a seed manifest at an older native or seeded number validates its context and publishes
+the format-28 barrier before its next writable upgrade. The native migration and seeded record number
+then commit in one transaction. The open handle changes only after the records commit. A read-only
+open writes nothing. `OpenOptions::keep_seed_format` refuses a required upgrade without changing records;
+a later seed write still publishes its barrier before committing. A missing or incompatible seed context
+refuses before format repair or scans, so a non-destructive reseed retains the original bytes.
+
+A seed call inside a transaction does not publish the barrier at the statement. Commit publishes the
+barrier before records; an ordinary rollback before commit leaves the native number unchanged. A missing
+`FORMAT` or failed sidecar write refuses commit with `store_io`, leaving the transaction available for rollback.
+Concurrent barrier publication runs one call at a time.
 A restore of a backup of such a store at a native number compares the archived number with the one it
 verified before its own open, so the restored store ends at the seeded number and the restore still succeeds. A native brain
 without a manifest never moves to a seeded number. A follow or digest pass leaves a store already at 28 there, and a snapshot copy (the drill's too) carries the number of the records it pinned ([`snapshot.md`](snapshot.md)). A missing, unknown, or incompatible context is refused before upgrades, format repair, or scans, so its bytes remain unchanged for a non-destructive reseed.

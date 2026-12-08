@@ -568,6 +568,7 @@ fn judge_kept_store(
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static AFTER_SEEDED_BARRIER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// Runs once after an open that keeps the format number has classified the store (`classify_kept_dir`) and before
     /// it opens the record file for writing: the seam a test uses to change the store between the two.
     pub(crate) static AFTER_KEPT_LOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
@@ -741,6 +742,47 @@ impl Store {
                 Some(redb_kv::RecordsLook::Read(snapshot)) => {
                     if let Some(read) = snapshot.records() {
                         withdrawal_context::context(read)?;
+                        if read.get(&keys::meta(seed::MANIFEST))?.is_some()
+                            && existing
+                                .as_ref()
+                                .is_none_or(|f| f.format_version < format::SEEDED_FORMAT_VERSION)
+                        {
+                            let stored: StoredFormat = get_json(read, &keys::meta("format"))?
+                                .ok_or_else(|| {
+                                    StoreError::new(error::STORE_CORRUPT, "missing format record")
+                                })?;
+                            format::check_version_in(stored.format_version, known)?;
+                            if existing.as_ref().is_some_and(|f| {
+                                stored.brain_id != f.brain_id
+                                    && stored.rotated_from.as_deref() != Some(f.brain_id.as_str())
+                            }) {
+                                return Err(StoreError::new(
+                                    error::STORE_CORRUPT,
+                                    "FORMAT names a different brain than the record file",
+                                ));
+                            }
+                            // Publish the rollback barrier first. An interrupted upgrade is repairable by this build,
+                            // but the old build refuses before it can open redb writable and change housekeeping.
+                            let schema_version = config::read_config(read, "version")?
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(options.schema_version);
+                            let mut barrier = existing.clone().unwrap_or_else(|| FormatRecord {
+                                format_version: stored.format_version,
+                                engine_abi: options.engine_abi,
+                                catalog_version: options.catalog_version,
+                                schema_version,
+                                brain_id: stored.brain_id.clone(),
+                                created_by: options.created_by.clone(),
+                            });
+                            barrier.format_version = format::SEEDED_FORMAT_VERSION;
+                            barrier.brain_id = stored.brain_id;
+                            format::write(dir, &barrier)?;
+                            #[cfg(test)]
+                            if let Some(hook) = AFTER_SEEDED_BARRIER.with(|h| h.borrow_mut().take())
+                            {
+                                hook();
+                            }
+                        }
                     }
                 }
                 _ => {} // Existing creation, lock and corruption checks remain authoritative.
@@ -1239,6 +1281,7 @@ impl Store {
                 match write_chain(&mut *tx, &scope, upkeep, &mut f) {
                     Ok(value) => {
                         commit_profile::note_write_body(body);
+                        self.prepare_seeded_format(&*tx)?;
                         tx.commit().map(|_| value)
                     }
                     Err(e) => Err(e),
