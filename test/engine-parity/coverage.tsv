@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 554/796
+# covered: 555/797
+# rekey_losers_direct: 1/1
 # ontology_writes_direct: 3/3
 # sibling_reads_direct: 3/3
 # access_diagnostics_direct: 3/3
@@ -147,6 +148,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listRekeyLosers	rekey_losers_direct	yes	2	no	yes	yes	serves
 deleteRekeyLosers	ontology_writes_direct	yes	2	no	yes	yes	serves
 repointSupersededToKept	ontology_writes_direct	yes	2	no	yes	yes	serves
 clearOntologySlots	ontology_writes_direct	yes	2	no	yes	yes	serves

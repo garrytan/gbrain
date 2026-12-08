@@ -1,3 +1,4 @@
+import type * as OntologyRepairSql from '../engine-sql/ontology-repair.ts';
 import type * as PurgeReceiptSql from '../engine-sql/purge-receipt.ts';
 import type * as SegmentedPurgeWritesSql from '../engine-sql/segmented-purge-writes.ts';
 import type * as PurgeStoresSql from '../engine-sql/purge-stores.ts';
@@ -13,6 +14,7 @@ import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts'
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 
 export interface FactsStatementMembers {
+  listRekeyLosers(sourceId: string, move: OntologyRepairSql.RekeyMove): Promise<Array<{ id: number | string; keep: number | string }>>;
   deleteRekeyLosers(ids: number[]): Promise<void>;
   repointSupersededToKept(ids: number[], keeps: number[]): Promise<void>;
   clearOntologySlots(ids: number[]): Promise<void>;

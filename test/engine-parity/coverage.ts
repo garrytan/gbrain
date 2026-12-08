@@ -46,6 +46,7 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  rekey_losers_direct: ['listRekeyLosers'],
   ontology_writes_direct: ['clearOntologySlots','repointSupersededToKept','deleteRekeyLosers'],
   sibling_reads_direct: ['findExactSlug','readIdentitySiblingCandidates','readSiblingGroupRows'],
   access_diagnostics_direct: ['isAccessStateUnreadable','listAccessMemberRows','readFeedbackStatus'],
