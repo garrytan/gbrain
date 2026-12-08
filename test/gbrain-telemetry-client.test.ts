@@ -1105,6 +1105,31 @@ describe('gbrain telemetry client: a consent change is final for what came befor
         setTier('community');
         expect(readSettings().installation_id).toBeTruthy();
         expect(readSettings().installation_id).not.toBe(retiredId);
+
+        // Also test community -> off -> community mid-flight: refused_forgotten clears the community queue bound to the retired id
+        const secondRetiredId = readSettings().installation_id!;
+        recordEvent({ event_type: 'setup', outcome: 'success' });
+        let release2!: () => void;
+        const held2 = new Promise<void>((r) => { release2 = r; });
+        let arrived2!: () => void;
+        const posted2 = new Promise<void>((r) => { arrived2 = r; });
+        const server2 = Bun.serve({ port: 0, async fetch() { arrived2(); await held2; return Response.json({ accepted: 0, rejected: 1, refused_forgotten: 1 }); } });
+        try {
+          await withEnv({ GBRAIN_TELEMETRY_URL: `http://127.0.0.1:${server2.port}` }, async () => {
+            const sending2 = syncTelemetry({ force: true });
+            await posted2;
+            setTier('off');
+            setTier('community');
+            expect(readSettings().installation_id).toBe(secondRetiredId);
+            recordEvent({ event_type: 'upgrade', from_version: '0.1.0', outcome: 'success' });
+            release2();
+            expect((await sending2).status).toBe('refused_forgotten');
+            expect(readSettings().installation_id).toBeUndefined();
+            expect(queue()).toEqual([]);
+          });
+        } finally {
+          server2.stop(true);
+        }
       });
     } finally {
       server.stop(true);

@@ -118,7 +118,7 @@ function acquire(name: string, attempts: number, waitForLiveHolder = false): str
   const path = file(name);
   mkdirSync(telemetryDir(), { recursive: true, mode: 0o700 });
   const deadline = Date.now() + LOCK_STALE_MS;
-  for (let i = 0; i < attempts || (waitForLiveHolder && Date.now() < deadline && isHeldByOtherLiveProcess(path)); i++) {
+  for (let i = 0; ; i++) {
     try {
       const fd = openSync(path, 'wx', 0o600);
       try { writeFileSync(fd, `${process.pid}\n`); } finally { closeSync(fd); }
@@ -127,10 +127,11 @@ function acquire(name: string, attempts: number, waitForLiveHolder = false): str
       try {
         if (Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS) unlinkSync(path);
       } catch { /* gone already */ }
-      if (i + 1 < attempts || (waitForLiveHolder && Date.now() < deadline && isHeldByOtherLiveProcess(path))) sleepSync(20);
+      const keepWaiting = i + 1 < attempts || (waitForLiveHolder && Date.now() < deadline && isHeldByOtherLiveProcess(path));
+      if (!keepWaiting) return null;
+      sleepSync(20);
     }
   }
-  return null;
 }
 function release(path: string): void {
   try { unlinkSync(path); } catch { /* gone already */ }
@@ -740,17 +741,17 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
       const refusedForgotten = typeof ingestBody?.refused_forgotten === 'number' && ingestBody.refused_forgotten > 0 ? ingestBody.refused_forgotten : 0;
       const accepted = typeof ingestBody?.accepted === 'number' ? ingestBody.accepted : batch.events.length;
       if (refusedForgotten > 0) {
-        let sameEpoch = false;
+        let shouldClear = false;
         updateSettings((s) => {
           if (!settings.installation_id || s.installation_id !== settings.installation_id) return null;
-          sameEpoch = epochOf(s) === epoch;
+          shouldClear = epochOf(s) === epoch || s.tier === 'community';
           const { installation_id: _retired, ...rest } = s;
-          return sameEpoch ? { ...rest, epoch: epochOf(s) + 1 } : rest;
+          return shouldClear ? { ...rest, epoch: epochOf(s) + 1 } : rest;
         }, true, () => {
-          if (sameEpoch) clearFiles(SENDABLE_FILES);
+          if (shouldClear) clearFiles(SENDABLE_FILES);
         });
         tierCache = null;
-        if (sameEpoch && !forcedOff()) {
+        if (shouldClear && !forcedOff()) {
           writeJson('state.json', { ...base, ...(accepted > 0 ? { last_sent_at: new Date(now).toISOString() } : {}), client_errors: 0 });
         }
         return { status: 'refused_forgotten', http, events: batch.events.length };
