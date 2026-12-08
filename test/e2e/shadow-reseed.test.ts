@@ -73,13 +73,13 @@ d('gbrain engine shadow reseed on Postgres', () => {
   const reseedCase = (): SeedBudgetCase =>
     ({ primary: engine, addon, home: tempDir(), config: { engine: 'postgres', database_url: 'postgresql://example.invalid/brain' } });
 
-  /** A seeded store and shadow mode on with settings that differ from every default. */
+  /** A seeded store with non-default read sampling and queue size; opt-in brains compare every write. */
   async function seededAndOn(c: SeedBudgetCase, dir: string): Promise<string> {
     await fillSeedFixture(engine);
     await expectFinishedSeed(c, dir, await runSeedCommand(c, ['seed']));
-    const plan = await runSeedCommand(c, ['start', '--plan', '--sample-rate', '0.3', '--write-sample-rate', '0.02', '--queue-bound', '64']);
+    const plan = await runSeedCommand(c, ['start', '--plan', '--sample-rate', '0.3', '--write-sample-rate', '1', '--queue-bound', '64']);
     expect(plan.code, plan.err).toBe(0);
-    const go = await runSeedCommand(c, ['start', '--yes', '--expect', hashOf(plan.out), '--sample-rate', '0.3', '--write-sample-rate', '0.02', '--queue-bound', '64']);
+    const go = await runSeedCommand(c, ['start', '--yes', '--expect', hashOf(plan.out), '--sample-rate', '0.3', '--write-sample-rate', '1', '--queue-bound', '64']);
     expect(go.code, go.err).toBe(0);
     expect(readShadowState(dir)?.enabled).toBe(true);
     return readSeedRecord(dir)!.seed_id;
@@ -120,7 +120,7 @@ d('gbrain engine shadow reseed on Postgres', () => {
       const state = readShadowState(dir)!;
       expect(state.enabled).toBe(true);
       expect(state.sample_rate).toBe(0.3);
-      expect(state.write_sample_rate).toBe(0.02);
+      expect(state.write_sample_rate).toBe(1);
       expect(state.queue_bound).toBe(64);
       expect(existsSync(join(dir, 'reseed.json'))).toBe(false);
       // The command ran once: the plan hash of a finished reseed is spent (the old seed is gone).
