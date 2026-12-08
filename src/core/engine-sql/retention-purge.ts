@@ -11,7 +11,7 @@
  * transaction the write is part of it.
  */
 import type { BrainEngine } from '../engine.ts';
-import { identityDowngradePurgeHold } from '../sync-identity-downgrades.ts';
+import { identityDowngradePurgeHold } from './identity-downgrade-purge-hold.ts';
 import { atomRetirementPurgeHold } from '../persistence/atom-retirement-hold.ts';
 import { derivedRetirementPurgeHold } from '../persistence/derived-retirement-hold.ts';
 
@@ -36,7 +36,7 @@ const LIVE_TOMBSTONE = `EXISTS (SELECT 1 FROM pages p WHERE p.source_id=o.comple
 
 /** derived-origin-hold.ts readOwedPurges; `$1` the owed-purge op. */
 export const OWED_PURGES_SQL = `SELECT o.completed_keys->0 AS owed FROM op_checkpoints o WHERE o.op=$1 AND ${OWED_TOMBSTONE}
-    ORDER BY o.fingerprint`;
+    ORDER BY o.fingerprint COLLATE "C"`;
 /** derived-origin-hold.ts pruneOwedPurges; `$1` the owed-purge op. */
 export const PRUNE_OWED_PURGES_SQL = `DELETE FROM op_checkpoints o WHERE o.op=$1 AND NOT ${OWED_TOMBSTONE}`;
 /** derived-origin-hold.ts pruneDerivedOriginParks; `$1` the park op. */

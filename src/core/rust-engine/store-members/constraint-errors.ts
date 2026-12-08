@@ -12,6 +12,8 @@ const PG_REFUSALS: ReadonlyArray<{ re: RegExp; code: string; names: (m: RegExpEx
   { re: /^insert or update on table "([^"]+)" violates foreign key constraint "([^"]+)"$/, code: '23503', names: m => [m[1]!, m[2]!] },
   // A delete of a referenced row: the error's table is the referencing one, as Postgres reports it.
   { re: /^update or delete on table "[^"]+" violates foreign key constraint "([^"]+)" on table "([^"]+)"$/, code: '23503', names: m => [m[2]!, m[1]!] },
+  { re: /^(wake_[a-z_]+): new row violates check constraint "([a-z_]+)"$/, code: '23514', names: m => [m[1]!, `${m[1]}_${m[2]}_check`] },
+  { re: /^a topology change of principal [0-9a-f-]+ already uses request [0-9a-f-]+$/, code: '23505', names: () => ['persistence_topology_changes', 'persistence_topology_changes_principal_id_request_id_key'] },
 ];
 
 /** A `constraint_violation` of the store as the error PGLite (`constraint`, `table`) and postgres.js (`constraint_name`, `table_name`) raise. */

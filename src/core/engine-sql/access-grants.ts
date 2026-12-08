@@ -6,6 +6,7 @@ export interface ReceiptClientGrant { scope: string; deleted_at: unknown; allowe
 export interface ReceiptTokenGrant { scopes: unknown; revoked_at: unknown }
 
 const lockSuffix = (lock: boolean | undefined) => lock ? trustedSql(' FOR SHARE') : sqlFragment``;
+function tokenGrantColumnsSql(columns: string): string { return columns; }
 
 export async function readOAuthClientReceiptGrant(exec: LegacyUnscopedRead, clientId: string, opts: { lock?: boolean } = {}): Promise<ReceiptClientGrant | undefined> {
   const { rows: [row] } = await exec.run<ReceiptClientGrant>(
@@ -23,7 +24,7 @@ export async function readAccessTokenReceiptGrant(exec: LegacyUnscopedRead, toke
 export async function readAccessTokenMemberGrant(exec: LegacyUnscopedRead, tokenId: string, opts: { lock?: boolean } = {}): Promise<MemberTokenGrant | undefined> {
   const columns = await tokenGrantRowSelect(exec);
   const { rows: [row] } = await exec.run<MemberTokenGrant>(
-    sqlFragment`SELECT ${trustedSql(columns)} FROM access_tokens WHERE id=${tokenId} AND revoked_at IS NULL${lockSuffix(opts.lock !== false)}`);
+    sqlFragment`SELECT ${trustedSql(tokenGrantColumnsSql(columns))} FROM access_tokens WHERE id=${tokenId} AND revoked_at IS NULL${lockSuffix(opts.lock !== false)}`);
   return row;
 }
 

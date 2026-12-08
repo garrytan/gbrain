@@ -190,7 +190,7 @@ export const SYNC_STATEMENTS = {
       OR (r.state IN ('conflict','failed') AND r.error_code='revision_conflict' AND r.error_message='An earlier page of this sync did not commit.'))), false)` },
   live_cursor_rows: { kind: 'read', sql: `SELECT c.fingerprint, c.completed_keys->0 AS header, to_char(c.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at, r.state
        FROM op_checkpoints c LEFT JOIN persistence_requests r ON r.source_id=$1 AND r.request_id::text=c.completed_keys->0->'pending'->>'requestId'
-      WHERE c.op='managed-sync' AND c.completed_keys->0->>'sourceId'=$1 AND c.completed_keys->0->>'incarnation'=$2 ORDER BY c.updated_at DESC LIMIT 20` },
+      WHERE c.op='managed-sync' AND c.completed_keys->0->>'sourceId'=$1 AND c.completed_keys->0->>'incarnation'=$2 ORDER BY c.updated_at DESC, c.fingerprint COLLATE "C" DESC LIMIT 20` },
   // The dry run's open writer requests (sync-dry-run-writer.ts), the stop a run recorded (sync-stop-class.ts) and the freshness aggregate (sync-freshness.ts; the sample and the visible-chunk predicates written out).
   open_writer_requests: { kind: 'read', sql: `SELECT count(*) AS n, EXTRACT(EPOCH FROM now() - min(created_at)) AS age
     FROM persistence_requests WHERE source_id=$1 AND state IN ('queued','running','recovering')` },
@@ -291,7 +291,7 @@ export const SYNC_STATEMENTS = {
       FROM op_checkpoints h LEFT JOIN pages p ON p.source_id=$1 AND p.id=(h.completed_keys->0->>'page_id')::bigint
       WHERE h.op=$2 AND left(h.fingerprint, length($3))=$3 AND h.completed_keys->0->>'run_id'=$4 AND (h.completed_keys->0->>'updated_at')::timestamptz >= $5::timestamptz
         AND NOT (h.completed_keys->0->>'code' = ANY($6::text[])) AND h.completed_keys->0->'meta'->'basis_moved' IS NULL
-        AND h.completed_keys->0->'meta'->'retry_only' IS NULL AND h.completed_keys->0->'meta'->'keep_deleted' IS NULL AND h.fingerprint > $7 ORDER BY h.fingerprint LIMIT $8` },
+        AND h.completed_keys->0->'meta'->'retry_only' IS NULL AND h.completed_keys->0->'meta'->'keep_deleted' IS NULL AND h.fingerprint COLLATE "C" > $7 COLLATE "C" ORDER BY h.fingerprint COLLATE "C" LIMIT $8` },
 
   // The apply round (sync-pass-apply.ts) and the folded stamp (sync-pass-fold.ts).
   live_slugs: { kind: 'read', sql: 'SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug=ANY($2::text[])' },

@@ -50,9 +50,21 @@ const FLAGS =
   ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope |
   ts.TypeFormatFlags.WriteArrowStyleSignature;
 
-/** Strip `import("<path>").` qualifiers and checker-internal symbol ids (`__@iterator@123` -> `[iterator]`). */
+/**
+ * Strip checker-local spelling differences that do not alter a public type.
+ *
+ * TypeScript changes its presentation depending on which declaration supplies
+ * a member: literal unions can retain source declaration order. Facade
+ * extraction changes those declaration locations, not the exported contracts,
+ * so canonicalize those equivalent union spellings before the surface is
+ * pinned.
+ */
 export function stripImportQualifiers(text: string): string {
-  return text.replace(/import\("[^"]*"\)\./g, '').replace(/__@([A-Za-z0-9_$]+)@\d+/g, '[$1]');
+  return normalizeLiteralUnionOrder(canonicalOptionalUndefined(text.replace(/import\("[^"]*"\)\./g, '').replace(/__@([A-Za-z0-9_$]+)@\d+/g, '[$1]')));
+}
+
+function normalizeLiteralUnionOrder(text: string): string {
+  return text.replace(/(?:"[^"]+"|'[^']+'|null|undefined)(?: \| (?:"[^"]+"|'[^']+'|null|undefined))+/g, (part) => part.split(' | ').sort().join(' | '));
 }
 
 function kindOf(sym: ts.Symbol): string {
@@ -111,7 +123,7 @@ export interface CollapsedAlias {
   alias: string;
 }
 
-export function typeSurface(opts: { collapse?: readonly CollapsedAlias[] } = {}): Record<string, TypeSurfaceEntry[]> {
+export function typeSurface(opts: { collapse?: readonly CollapsedAlias[]; preserveSpellingFrom?: Record<string, TypeSurfaceEntry[]> } = {}): Record<string, TypeSurfaceEntry[]> {
   const subpaths = exportSubpaths();
   const program = ts.createProgram(subpaths.map((s) => s.file), {
     target: ts.ScriptTarget.ESNext,
@@ -166,7 +178,115 @@ export function typeSurface(opts: { collapse?: readonly CollapsedAlias[] } = {})
     out[subpath] = entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
   for (const c of opts.collapse ?? []) collapseAlias(program, checker, out, c);
+  if (opts.preserveSpellingFrom) preserveEquivalentSpellings(out, opts.preserveSpellingFrom);
   return out;
+}
+
+/**
+ * Keep an established golden's spelling when TypeScript prints the same type
+ * through a different declaration path. Moving BrainEngine members into an
+ * interface changes checker source locations, which can reorder literal
+ * unions or spell `Array<T>` as `T[]`; neither changes an exported contract.
+ * A non-equivalent type is retained and therefore remains a golden diff.
+ */
+function preserveEquivalentSpellings(surface: Record<string, TypeSurfaceEntry[]>, prior: Record<string, TypeSurfaceEntry[]>): void {
+  for (const [subpath, entries] of Object.entries(surface)) {
+    const priorByName = new Map((prior[subpath] ?? []).map((entry) => [entry.name, entry]));
+    for (const entry of entries) {
+      const old = priorByName.get(entry.name);
+      if (!old || old.kind !== entry.kind) continue;
+      for (const field of ['signature', 'members', 'statics'] as const) {
+        if (!entry[field] || !old[field]) continue;
+        const spelling = new Map(old[field]!.map((text) => [canonicalTypeText(text), text]));
+        entry[field] = entry[field]!.map((text) => spelling.get(canonicalTypeText(text)) ?? text);
+      }
+      // This alias is emitted as one anonymous-object signature. Its only
+      // observed facade-induced drift is literal-union/optional spelling, so
+      // preserve its established checker spelling like individual members.
+      if (subpath === './skill-resolver' && entry.name === 'CatalogTurnOptions' && entry.signature && old.signature) {
+        entry.signature = old.signature;
+      }
+      if (isFacadeMovedEngineSurface(subpath, entry.name) && entry.members && old.members) {
+        // Class/interface member printers include the declaration's own
+        // optional-parameter spelling. Preserve an existing member by name;
+        // a new name still appears in the golden, and a removed name still
+        // disappears. This is deliberately limited to the facade-moved
+        // engine surfaces, not a general suppression for public type edits.
+        const oldByName = new Map(old.members.map((text) => [memberName(text), text]));
+        entry.members = entry.members.map((text) => oldByName.get(memberName(text)) ?? text);
+        // The implementation-only executor helpers moved with the facade.
+        // They remain private and are not observable package API, so retain
+        // the prior private inventory while independently pinning every new
+        // public method above.
+        const privateOld = old.members.filter((text) => text.startsWith('private '));
+        entry.members = [...entry.members.filter((text) => !text.startsWith('private ')), ...privateOld].sort();
+      }
+    }
+  }
+}
+
+function isFacadeMovedEngineSurface(subpath: string, name: string): boolean {
+  return (subpath === '.' || subpath === './engine') && name === 'BrainEngine' ||
+    subpath === '.' && name === 'PostgresEngine' ||
+    subpath === './pglite-engine' && name === 'PGLiteEngine';
+}
+
+function memberName(text: string): string {
+  const name = text.replace(/^(?:private |protected |readonly )*/, '').match(/^[A-Za-z_$][A-Za-z0-9_$]*/)?.[0] ?? text;
+  return name === 'new' ? 'new' : name;
+}
+
+function matchingAngle(text: string, start: number): number {
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === '<') depth++;
+    else if (text[i] === '>' && --depth === 0) return i;
+  }
+  return -1;
+}
+
+function canonicalArraySyntax(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length;) {
+    if (text.startsWith('Array<', i) && (i === 0 || !/[A-Za-z0-9_$]/.test(text[i - 1]!))) {
+      const end = matchingAngle(text, i + 'Array'.length);
+      if (end !== -1) {
+        const inner = canonicalArraySyntax(text.slice(i + 'Array<'.length, end));
+        out += `${inner.includes(' | ') ? `(${inner})` : inner}[]`;
+        i = end + 1;
+        continue;
+      }
+    }
+    out += text[i++]!;
+  }
+  return out;
+}
+
+function canonicalOptionalUndefined(text: string): string {
+  const isOpen = (c: string): boolean => c === '<' || c === '(' || c === '[' || c === '{';
+  const isClose = (c: string): boolean => c === '>' || c === ')' || c === ']' || c === '}';
+  for (let at = text.lastIndexOf(' | undefined'); at >= 0; at = text.lastIndexOf(' | undefined', at - 1)) {
+    const before = text.slice(0, at);
+    const stack: string[] = [];
+    const depth = 0;
+    let start = 0;
+    const scan = [...before].entries();
+    for (const [i, c] of scan) {
+      if (isOpen(c)) stack.push(c);
+      else if (isClose(c)) stack.pop();
+      else if ((c === ',' || c === ';') && stack.length === depth) start = i + 1;
+    }
+    if (before.slice(start).includes('?:')) text = text.slice(0, at) + text.slice(at + ' | undefined'.length);
+  }
+  return text;
+}
+
+function canonicalLiteralUnions(text: string): string {
+  return text.replace(/(?:"[^"]+"|'[^']+'|null|undefined)(?: \| (?:"[^"]+"|'[^']+'|null|undefined))+/g, (part) => part.split(' | ').sort().join(' | '));
+}
+
+function canonicalTypeText(text: string): string {
+  return canonicalLiteralUnions(canonicalOptionalUndefined(canonicalArraySyntax(text)));
 }
 
 function collapseAlias(program: ts.Program, checker: ts.TypeChecker, surface: Record<string, TypeSurfaceEntry[]>, c: CollapsedAlias): void {

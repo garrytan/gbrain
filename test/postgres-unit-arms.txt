@@ -80,6 +80,7 @@ test/belief-mention-disable-9548.test.ts
 test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
+test/carbon-en-us-sql-collation.test.ts
 test/chronicle-backfill-max-usd.test.ts
 test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
@@ -293,6 +294,7 @@ test/engine-parity/page-vector-overflow.test.ts
 test/engine-parity/page-write-readers.test.ts
 test/engine-parity/pages.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
+test/engine-parity/persistence-watermark-dates-direct.test.ts
 test/engine-parity/pooled-fact-rows-direct.test.ts
 test/engine-parity/private-only-slugs-direct.test.ts
 test/engine-parity/private-page-reads.test.ts

@@ -838,7 +838,6 @@ impl WriterRecord {
         })
     }
 
-
     fn to_row(&self) -> Value {
         json!({
             "id": self.id,

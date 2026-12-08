@@ -3,6 +3,10 @@ import { expect } from 'bun:test';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
+async function refusal(run: () => Promise<unknown>): Promise<never> {
+  try { await run(); } catch (error) { expect(error).toMatchObject({ code: 'engine_capability_missing' }); throw error; }
+  throw new Error('expected engine_capability_missing');
+}
 parityTest('purge planning page reads retain source and missing-page fences', {
   methods: ['putPage', 'getPage', 'purgeSubjectPageLive', 'listPurgePagesById'],
 }, async engine => {
@@ -17,13 +21,19 @@ parityTest('purge planning page reads retain source and missing-page fences', {
   expect(await engine.listPurgePagesById('default', [])).toEqual([]);
   return rows.map(r => ({ slug: r.slug, hasRevision: typeof r.revision === 'string' }));
 });
+parityTest('staging part-edge reads refuse when Rust has no staging store', {
+  methods: ['listStagingPartEdges'],
+}, async (engine, backend) => {
+  if (backend === 'rust') return refusal(() => engine.listStagingPartEdges('default', 12, { id: '00000000-0000-4000-8000-000000000000', part: 0 }));
+  expect(await engine.listStagingPartEdges('default', 12, { id: '00000000-0000-4000-8000-000000000000', part: 0 })).toEqual([]);
+  return [];
+});
 parityTest('purge planning staged-body and request scans return no false matches', {
-  methods: ['listStagingPartEdges', 'listStagingsHoldingClaim', 'listPurgeMatchCandidates', 'listRequestsCarryingClaim'],
+  methods: ['listStagingsHoldingClaim', 'listPurgeMatchCandidates', 'listRequestsCarryingClaim'],
 }, async engine => {
-  const rows = { edges: await engine.listStagingPartEdges('default', 12, { id: '00000000-0000-4000-8000-000000000000', part: 0 }),
-    stagings: await engine.listStagingsHoldingClaim('default', 'Fixture claim'),
+  const rows = { stagings: await engine.listStagingsHoldingClaim('default', 'Fixture claim'),
     candidates: await engine.listPurgeMatchCandidates('default', 'fixture'),
     requests: await engine.listRequestsCarryingClaim({ sourceId: 'default', claimLower: 'fixture', claimJson: 'fixture', reason: 'fixture', limit: 10 }) };
-  expect(rows).toEqual({ edges: [], stagings: [], candidates: [], requests: [] });
+  expect(rows).toEqual({ stagings: [], candidates: [], requests: [] });
   return rows;
 });

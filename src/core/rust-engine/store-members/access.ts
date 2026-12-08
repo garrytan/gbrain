@@ -1,5 +1,5 @@
 import type {AccessMemberLinkRow,CredentialTarget,CredentialBindingRow,CredentialBinding} from '../../engine-sql/access-members.ts';
-import {withDates} from '../store-codec.ts';
+import {uuidText,withDates} from '../store-codec.ts';
 import type {AccessMemberKind} from '../../engine-sql/access-members.ts';
 import type {MemberTokenGrant} from '../../engine-sql/access-grants.ts';
 import {TOKEN_GRANT_ROW_COLUMNS} from '../../grants/model.ts';
@@ -57,7 +57,7 @@ export const listAccessPrefixSlugs: StoreMember<[sourceId: string, prefixes: str
 export const listUnboundTokenNames: StoreMember<[], string[]> = (brain) =>
   storeCall({ member: 'listUnboundTokenNames' }, () => brain.listUnboundTokenNames()) as Promise<string[]>;
 
-export const readAccessTokenMemberGrant:StoreMember<[tokenId:string,opts?:{lock?:boolean}],MemberTokenGrant|undefined>=async(brain,tokenId)=>{const row=await storeCall({member:'readAccessTokenMemberGrant'},()=>brain.readAccessToken(tokenId)) as Record<string,unknown>|null;if(!row||row.revoked_at!=null)return undefined;return Object.fromEntries(TOKEN_GRANT_ROW_COLUMNS.map(c=>[c,row[c]])) as MemberTokenGrant;};
+export const readAccessTokenMemberGrant:StoreMember<[tokenId:string,opts?:{lock?:boolean}],MemberTokenGrant|undefined>=async(brain,tokenId)=>{const id=uuidText(tokenId);const row=await storeCall({member:'readAccessTokenMemberGrant'},()=>brain.readAccessToken(id)) as Record<string,unknown>|null;if(!row||row.revoked_at!=null)return undefined;return Object.fromEntries(TOKEN_GRANT_ROW_COLUMNS.map(c=>[c,row[c]])) as MemberTokenGrant;};
 
 export const setAccessMemberDisabled: StoreMember<[id: string, disabled: boolean], void> = async (brain, id, disabled) => {
   await write('setAccessMemberDisabled', () => brain.setAccessMemberDisabled(id, disabled));

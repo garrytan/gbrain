@@ -379,7 +379,7 @@ export async function writeAccessTokenGrant(tx: Raw, id: string, write: AccessTo
   const lit = (v: string[] | null) => (v === null ? null : pgArray(v));
   const c = write.columns;
   const [row] = await executeRawJsonb<{ grant_revision: number }>(tx, TOKEN_GRANT_WRITE_SQL.grant,
-    [id, c.source_grant, c.source_id, lit(c.federated_read), lit(c.allowed_operations), lit(c.takes_holders), write.scopes === null ? null : `{${write.scopes.join(',')}}`],
+    [id, c.source_grant, c.source_id, lit(c.federated_read), lit(c.allowed_operations), lit(c.takes_holders), write.scopes === null ? null : pgArray(write.scopes)],
     [write.permissions]);
   return row ? Number(row.grant_revision) : null;
 }

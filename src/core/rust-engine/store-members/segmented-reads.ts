@@ -2,7 +2,8 @@ import type {ResolvedColumn} from '../../types.ts';
 import type {SegmentedVectorInstall} from '../../engine-sql/segmented-writes.ts';
 import type {RustEngine} from '../../rust-engine.ts';
 import type {StoreBrain} from '../store.ts';
-import {mapStoreError} from '../store-errors.ts';
+import { withDates } from '../store-codec.ts';
+import {applyTransactionSettings} from './transactions.ts';
 import type {SegmentedLivePageRow,SegmentedRechunkPageRow,SegmentedRewritePageRow,SegmentedStaleRowsOpts,SegmentedStaleRowRow,LiveEmbedSegmentRow,SegmentChunkRowRow} from '../../engine-sql/segmented-writes.ts';
 import {refuseMember,storeCall,type StoreMember} from './common.ts';
 export const readSegmentedLivePage: StoreMember<[pageId: number], SegmentedLivePageRow | null> = (brain, pageId) =>
@@ -12,11 +13,15 @@ function storeColumn(member: string, column: string): void {
   if (column !== 'embedding') refuseMember(member, `column ${column}`);
 }
 
-export const readSegmentedRechunkPage: StoreMember<[pageId: number], SegmentedRechunkPageRow | null> = (brain, pageId) =>
-  storeCall({ member: 'readSegmentedRechunkPage' }, () => brain.readSegmentedRechunkPage(pageId));
+export const readSegmentedRechunkPage: StoreMember<[pageId: number], SegmentedRechunkPageRow | null> = async (brain, pageId) => {
+  const row = await storeCall({ member: 'readSegmentedRechunkPage' }, () => brain.readSegmentedRechunkPage(pageId)) as SegmentedRechunkPageRow | null;
+  return row === null ? null : withDates(row, ['deleted_at']);
+};
 
-export const readSegmentedRewritePage: StoreMember<[pageId: number], SegmentedRewritePageRow | null> = (brain, pageId) =>
-  storeCall({ member: 'readSegmentedRewritePage' }, () => brain.readSegmentedRewritePage(pageId));
+export const readSegmentedRewritePage: StoreMember<[pageId: number], SegmentedRewritePageRow | null> = async (brain, pageId) => {
+  const row = await storeCall({ member: 'readSegmentedRewritePage' }, () => brain.readSegmentedRewritePage(pageId)) as SegmentedRewritePageRow | null;
+  return row === null ? null : withDates(row, ['deleted_at']);
+};
 
 export const hasLiveSegmentedPage: StoreMember<[sourceId: string, slug: string], boolean> = (brain, sourceId, slug) =>
   storeCall({ member: 'hasLiveSegmentedPage', sourceId, slug }, () => brain.hasLiveSegmentedPage(sourceId, slug));
@@ -68,10 +73,8 @@ export const setSegmentedVersionHash: StoreMember<[pageId: number, generation: n
     await storeCall({ member: 'setSegmentedVersionHash' }, () => brain.setSegmentedVersionHash(pageId, generation, contentHash, bodyBytes));
   };
 
-export const setMaterializingRevision = async function setMaterializingRevision(this: RustEngine, _brain: StoreBrain, revision: string): Promise<void> {
-  const scope = this._txScope;
-  if (scope?.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'setMaterializingRevision' });
-  scope?.settings.set(MATERIALIZING_REVISION, revision);
+export const setMaterializingRevision = async function setMaterializingRevision(this: RustEngine, brain: StoreBrain, revision: string): Promise<void> {
+  await applyTransactionSettings.call(this, brain, [MATERIALIZING_REVISION], [revision]);
 };
 
 export const installSegmentedVectors: StoreMember<[pageId: number, column: ResolvedColumn, model: string | null, vectors: readonly SegmentedVectorInstall[]], number> =

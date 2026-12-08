@@ -91,11 +91,12 @@ export async function sweepJournalChunk(engine: Raw, q: JournalChunkQuery): Prom
 
 /** The bytes the request's effect rows hold on its receipt (`EFFECT_BYTES_SQL` each); 0 when it has none. */
 export async function readEffectBytes(engine: Raw, requestId: string): Promise<number> {
-  const sql = renderFragment(sqlFragment`SELECT COALESCE(SUM(${trustedSql(EFFECT_BYTES_SQL)}),0)::text AS bytes
+  const sql = renderFragment(sqlFragment`SELECT COALESCE(SUM(${trustedSql(effectBytesSql())}),0)::text AS bytes
       FROM persistence_effects WHERE request_id=${requestId}::uuid`);
   const [effects] = await engine.executeRaw<{ bytes: string }>(sql.text, sql.params);
   return Number(effects!.bytes);
 }
+function effectBytesSql(): string { return EFFECT_BYTES_SQL; }
 
 /**
  * Redacts one request row: its intent and error message removed, marked compacted, its terminal reservation, outcome and error

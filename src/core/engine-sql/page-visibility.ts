@@ -60,7 +60,7 @@ export interface PrivateOnlySlugScope { sourceId?: string; sourceIds?: string[] 
 
 export async function readPrivateOnlySlugs(exec: TimedRawRead, slugs: readonly string[], scope: PrivateOnlySlugScope = {},
   opts: { includeDeleted?: boolean } = {}): Promise<string[]> {
-  if (slugs.length === 0) return [];
+  if (slugs.length === 0 || Array.isArray(scope.sourceIds) && scope.sourceIds.length === 0) return [];
   const scoped = scope.sourceIds && scope.sourceIds.length > 0 ? sqlFragment`AND p.source_id = ANY(${scope.sourceIds}::text[])`
     : scope.sourceId ? sqlFragment`AND p.source_id = ${scope.sourceId}` : sqlFragment``;
   const { text, params } = renderFragment(sqlFragment`SELECT p.slug FROM pages p
@@ -74,12 +74,15 @@ export async function readPrivateOnlySlugs(exec: TimedRawRead, slugs: readonly s
 }
 
 export type PagePolicyPart = 'read' | 'access';
+function pagePolicySql(policy: PagePolicyPart, alias: 'p' | 'pages'): string {
+  return policy === 'access' ? callerAccessAllowedSql(alias) : privatePagesFilterForCaller(alias);
+}
 
 export interface CallerPageAccessRow { source_id: string; slug: string; readable: boolean }
 
 export async function readPageHiddenFromCaller(exec: LegacyUnscopedRead, sourceId: string, slug: string, opts: { policy: PagePolicyPart }): Promise<boolean> {
   const { rows } = await exec.run(
-    sqlFragment`SELECT 1 FROM pages WHERE source_id=${sourceId} AND slug=${slug} AND NOT ${trustedSql(opts.policy === 'access' ? callerAccessAllowedSql('pages') : privatePagesFilterForCaller('pages'))} LIMIT 1`);
+    sqlFragment`SELECT 1 FROM pages WHERE source_id=${sourceId} AND slug=${slug} AND NOT ${trustedSql(pagePolicySql(opts.policy, 'pages'))} LIMIT 1`);
   return rows.length > 0;
 }
 
@@ -91,7 +94,7 @@ export async function readPageWorldVisible(exec: LegacyUnscopedRead, sourceId: s
 
 export async function readCallerPageAccess(exec: LegacyUnscopedRead, pages: readonly { source_id: string; slug: string }[], opts: { policy: PagePolicyPart }): Promise<CallerPageAccessRow[]> {
   const { rows } = await exec.run<CallerPageAccessRow>(sqlFragment`SELECT p.source_id, p.slug,
-      bool_or(p.deleted_at IS NULL AND ${trustedSql(opts.policy === 'access' ? callerAccessAllowedSql('p') : privatePagesFilterForCaller('p'))}) AS readable FROM pages p
+      bool_or(p.deleted_at IS NULL AND ${trustedSql(pagePolicySql(opts.policy, 'p'))}) AS readable FROM pages p
     JOIN unnest(${pages.map(p => p.source_id)}::text[], ${pages.map(p => p.slug)}::text[]) AS t(source_id, slug) ON p.source_id = t.source_id AND p.slug = t.slug
     GROUP BY p.source_id, p.slug`);
   return rows.map(r => ({ source_id: r.source_id, slug: r.slug, readable: r.readable === true }));

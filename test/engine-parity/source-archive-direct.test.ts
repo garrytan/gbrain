@@ -10,8 +10,10 @@ parityTest('source archive retains live and deleted page counts and its recovery
   await engine.softDeletePage('notes/b',{sourceId:'work'});
   const row = await engine.archiveSource('work',24);
   expect(row?.id).toBe('work');
+  expect(row?.archived_at).toBeInstanceOf(Date);expect(row?.archive_expires_at).toBeInstanceOf(Date);
   expect(Date.parse(String(row?.archive_expires_at))-Date.parse(String(row?.archived_at))).toBe(86400000);
   const rows = await engine.listArchivedSourceRows();
+  expect(rows[0]?.archived_at).toBeInstanceOf(Date);expect(rows[0]?.archive_expires_at).toBeInstanceOf(Date);
   expect(rows.map(r => [r.id,r.page_count])).toEqual([['work',2]]);
   return rows.map(r => ({id:r.id,name:r.name,page_count:r.page_count}));
 });

@@ -3,6 +3,7 @@ import {expect} from 'bun:test';
 import {parityArms} from './harness.ts';
 import {testBackends} from '../helpers/test-backends.ts';
 const {parityTest}=parityArms(testBackends());
+async function refusal(run:()=>Promise<unknown>):Promise<never>{try{await run();}catch(error){expect(error).toMatchObject({code:'engine_capability_missing'});throw error;}throw new Error('expected engine_capability_missing');}
 const page=(title:string)=>({type:'note' as const,title,compiled_truth:'fixture',timeline:'',frontmatter:{}});
 parityTest('handover counts read live pages and their facts by exact slug',{methods:['countMemberPage','countMemberPageFacts','countMemberBoundCredentials']},async engine=>{
  await engine.putPage('memory/members/alice-example',page('Alice'));await engine.putPage('memory/members/alice-example-2',page('Other'));
@@ -22,8 +23,13 @@ parityTest('handover prefix pages match the exact slug or every live slug under 
  expect(out).toEqual({folder:['notes/a'],exact:['notes'],none:[],otherSource:0});
  return out;
 });
-parityTest('handover row reads of an unknown member, id or plan hash read none',{methods:['readLastUndoneHandoverId','readHandoverRow']},async engine=>{
+parityTest('handover record reads refuse when Rust has no handover store',{methods:['readLastUndoneHandoverId','readHandoverRow']},async(engine,backend)=>{
+ if(backend==='rust')return refusal(()=>engine.readLastUndoneHandoverId('alice-example'));
  const out={undone:await engine.readLastUndoneHandoverId('alice-example'),byId:await engine.readHandoverRow('id','no-such-handover'),byHash:await engine.readHandoverRow('plan_hash','no-such-hash')};
  expect(out).toEqual({undone:null,byId:null,byHash:null});
  return out;
+});
+parityTest('handover row lookup refuses when Rust has no handover store',{methods:['readHandoverRow']},async(engine,backend)=>{
+ if(backend==='rust')return refusal(()=>engine.readHandoverRow('id','no-such-handover'));
+ expect(await engine.readHandoverRow('id','no-such-handover')).toBeNull();return null;
 });

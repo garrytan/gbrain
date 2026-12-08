@@ -2,7 +2,7 @@ import type { PrivateOnlySlugScope } from '../../engine-sql/page-visibility.ts';
 import type { WantedPageRow } from '../../engine-sql/cli-reads-ops.ts';
 import type { ExactScanOpts, ExactBatchRow } from '../../search/exact-scan.ts';
 import { takeOptions } from './common.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 import { storeCall, type StoreMember } from './common.ts';
 export const nextLivePageAfter: StoreMember<[afterPageId: number], { id: number; slug: string; source_id: string } | null> =
   (brain, afterPageId) => storeCall({ member: 'nextLivePageAfter' }, () => brain.nextLivePageAfter(afterPageId));
@@ -36,8 +36,9 @@ export const readPrivateOnlySlugs: StoreMember<[slugs: readonly string[], scope?
   async (brain, slugs, scope, opts) => {
     const taken = takeOptions('readPrivateOnlySlugs', scope, ['sourceId', 'sourceIds']);
     const { includeDeleted } = takeOptions('readPrivateOnlySlugs', opts, ['includeDeleted']);
-    if (slugs.length === 0) return [];
+    if (slugs.length === 0 || Array.isArray(taken.sourceIds) && taken.sourceIds.length === 0) return [];
     const policy = storePagePolicy('readPrivateOnlySlugs', true, { callerReaders: true })!;
+    await refuseUnmodelledLineage(brain, 'readPrivateOnlySlugs', policy);
     const sourceIds = Array.isArray(taken.sourceIds) && taken.sourceIds.length > 0 ? [...taken.sourceIds as string[]] : null;
     const sourceId = sourceIds === null && typeof taken.sourceId === 'string' && taken.sourceId !== '' ? taken.sourceId : null;
     return storeCall({ member: 'readPrivateOnlySlugs', sourceId: sourceId ?? undefined }, () =>

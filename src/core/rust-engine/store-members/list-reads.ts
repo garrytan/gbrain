@@ -1,6 +1,6 @@
 import type {ChatCensusRow} from '../../engine-sql/list-reads.ts';
 import {privatePagesFilterFragment} from '../../search/private-visibility.ts';
-import {storePageTextPolicy} from './private-provenance.ts';
+import {refuseUnmodelledLineage,storePageTextPolicy,type StorePrivacyPolicy} from './private-provenance.ts';
 import type { PageReadPolicy } from '../../types.ts';
 import type { PageSourceIdRow } from '../../engine-sql/list-reads.ts';
 import { takeOptions } from './common.ts';
@@ -21,7 +21,9 @@ function policyScope(member: string, policy: PageReadPolicy | undefined): Record
 }
 
 export const resolveChainAnchorRows: StoreMember<[slug: string, policy: PageReadPolicy], PageSourceIdRow[]> = async (brain, slug, policy) => {
-  const rows = (await storeCall({ member: 'resolveChainAnchorRows' }, () => brain.resolveChainAnchorRows(slug, policyScope('resolveChainAnchorRows', policy)))) as PageSourceIdRow[];
+  const scope = policyScope('resolveChainAnchorRows', policy);
+  await refuseUnmodelledLineage(brain, 'resolveChainAnchorRows', scope.excludePrivate as StorePrivacyPolicy | undefined, {slug});
+  const rows = (await storeCall({ member: 'resolveChainAnchorRows' }, () => brain.resolveChainAnchorRows(slug, scope))) as PageSourceIdRow[];
   return rows.map(r => ({ id: Number(r.id), source_id: r.source_id }));
 };
 
@@ -30,5 +32,6 @@ export const readRetainedSources: StoreMember<[sourceIds: readonly string[]], st
 
 export const readChatCensusRows: StoreMember<[sourceIds: readonly string[], chatTypes: readonly string[], dmTypes: readonly string[], hidePrivate: boolean], ChatCensusRow[]> = async (brain, sourceIds, chatTypes, dmTypes, hidePrivate) => {
   const excludePrivate = hidePrivate ? storePageTextPolicy('readChatCensusRows', () => privatePagesFilterFragment('p')) : null;
+  await refuseUnmodelledLineage(brain, 'readChatCensusRows', excludePrivate ?? undefined);
   return (await storeCall({ member: 'readChatCensusRows' }, () => brain.readChatCensusRows({ sourceIds: [...sourceIds], chatTypes: [...chatTypes], dmTypes: [...dmTypes], excludePrivate }))) as ChatCensusRow[];
 };

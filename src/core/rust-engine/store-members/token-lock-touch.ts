@@ -9,7 +9,7 @@ export const lockActiveAccessTokens: StoreMember<[target: ActiveTokenTarget], Re
 };
 
 export const touchAccessTokenLastUsed: StoreMember<[id: string, unified: boolean], void> = async (brain, id, unified) => {
-  await storeCall({ member: 'touchAccessTokenLastUsed' }, () => brain.touchAccessTokenLastUsed(id, unified));
+  await storeCall({ member: 'touchAccessTokenLastUsed' }, () => brain.touchAccessTokenLastUsed(uuidText(id), unified));
 };
 
 export const lockLegacyAccessTokens: StoreMember<[], Record<string, unknown>[]> = async (brain) => {

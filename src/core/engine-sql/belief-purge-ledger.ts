@@ -72,8 +72,8 @@ export async function listBeliefCarrierEvents(exec: LegacyUnscopedRead, sourceId
 }
 
 /** One event's value, value hash and redacted fields, or null. `sourceId` names the event's source; the statement reads by id. */
-export async function readBeliefEventValue(exec: LegacyUnscopedRead, _sourceId: string, id: number): Promise<BeliefEventValue | null> {
-  const [row] = await exec.executeRaw<BeliefEventValue>('SELECT value, value_hash, redacted_fields FROM belief_events WHERE id = $1', [id]);
+export async function readBeliefEventValue(exec: LegacyUnscopedRead, sourceId: string, id: number): Promise<BeliefEventValue | null> {
+  const [row] = await exec.executeRaw<BeliefEventValue>('SELECT value, value_hash, redacted_fields FROM belief_events WHERE source_id = $1 AND id = $2', [sourceId, id]);
   return row ?? null;
 }
 
@@ -134,9 +134,9 @@ export async function listPageVersionFenceBodies(exec: LegacyUnscopedRead, pageI
  * The next 1000 fact and take events of the lifetimes after `after`, in id order: id, recorded claim (`fact`, else
  * `claim`) and fingerprint. `sourceId` names the lifetimes' source; the statement reads by lifetime.
  */
-export async function listLifetimeClaimEvents(exec: LegacyUnscopedRead, _sourceId: string, lifetimes: readonly string[], after: number): Promise<Array<{ id: number; claim: string | null; claim_fp: string | null }>> {
+export async function listLifetimeClaimEvents(exec: LegacyUnscopedRead, sourceId: string, lifetimes: readonly string[], after: number): Promise<Array<{ id: number; claim: string | null; claim_fp: string | null }>> {
   return exec.executeRaw<{ id: number; claim: string | null; claim_fp: string | null }>(`SELECT id, COALESCE(value->>'fact', value->>'claim') AS claim, claim_fp
-      FROM belief_events WHERE page_lifetime = ANY($1::uuid[]) AND subject_kind IN ('fact','take') AND id > $2 ORDER BY id LIMIT 1000`, [[...lifetimes], after]);
+      FROM belief_events WHERE source_id = $1 AND page_lifetime = ANY($2::uuid[]) AND subject_kind IN ('fact','take') AND id > $3 ORDER BY id LIMIT 1000`, [sourceId, [...lifetimes], after]);
 }
 
 /** The versions of the source among `versionIds`, in id order, with their page, its slug and whether it passes the no-caller page policy. */

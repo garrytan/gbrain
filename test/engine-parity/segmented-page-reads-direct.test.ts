@@ -2,7 +2,35 @@
 import {expect} from 'bun:test';
 import {parityArms} from './harness.ts';
 import {testBackends} from '../helpers/test-backends.ts';
+import { createSource } from './harness.ts';
+import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
 const {parityTest}=parityArms(testBackends());
+parityTest('segmented projections retain deleted timestamps and populated occurrence rows', {
+ methods: ['readSegmentedRechunkPage', 'readSegmentedRewritePage', 'readSegmentedLivePage', 'hasLiveSegmentedPage',
+  'countSegmentedEmbedRows', 'listSegmentedStaleRows', 'readSegmentChunkInputHashes', 'listLiveEmbedSegments', 'listSegmentChunkRows'],
+}, async (engine, backend) => {
+ await createSource(engine, backend, 'other');
+ const texts = [segmentText('A populated segment.\n')];
+ const { pageId, occurrences } = await publishSegmentedPage(engine, 'notes/populated', texts, { chunkTexts: true });
+ await publishSegmentedPage(engine, 'notes/populated', texts, { sourceId: 'other', chunkTexts: true });
+ await engine.sealSegmentedPage(pageId, { timelineLead: '' });
+ expect((await engine.readSegmentedLivePage(pageId))?.body_storage).toBe('segmented');
+ expect(await engine.hasLiveSegmentedPage('default', 'notes/populated')).toBe(true);
+ expect(await engine.hasLiveSegmentedPage('missing', 'notes/populated')).toBe(false);
+ expect(await engine.countSegmentedEmbedRows(pageId, 'embedding')).toEqual({ total: 1, stale: 1 });
+ const stale = await engine.listSegmentedStaleRows(pageId, 'embedding', { beforeChunkIndex: null, limit: 10 });
+ expect(stale).toHaveLength(1);
+ expect(await engine.readSegmentChunkInputHashes(pageId, [stale[0]!.chunk_index])).toHaveLength(1);
+ expect(await engine.listLiveEmbedSegments(pageId)).toHaveLength(1);
+ expect(await engine.listSegmentChunkRows(pageId, occurrences[0]!)).toHaveLength(1);
+ expect(await engine.listSegmentChunkRows(pageId, 999999)).toEqual([]);
+ await engine.restorePageDeletedAt(pageId, '2020-01-01T00:00:00.000Z');
+ const rechunk = (await engine.readSegmentedRechunkPage(pageId))!;
+ const rewrite = (await engine.readSegmentedRewritePage(pageId))!;
+ expect(rechunk.deleted_at).toBeInstanceOf(Date);
+ expect(rewrite.deleted_at).toBeInstanceOf(Date);
+ return { rechunkDeleted: new Date(rechunk.deleted_at!).toISOString(), rewriteDeleted: new Date(rewrite.deleted_at!).toISOString() };
+});
 for(const present of [false,true])parityTest(`segmented read cohort inspects ${present?'inline':'missing'} page`,{methods:['readSegmentedLivePage','readSegmentedRechunkPage','readSegmentedRewritePage','hasLiveSegmentedPage','countSegmentedEmbedRows','listSegmentedStaleRows','readSegmentChunkInputHashes','listLiveEmbedSegments','listSegmentChunkRows']},async engine=>{
  const p=await engine.putPage('notes/fixture',{type:'note',title:'Fixture',compiled_truth:'body'});const id=present?Number(p.id):999999;
  const live=await engine.readSegmentedLivePage(id);const rewrite=await engine.readSegmentedRewritePage(id);expect(live?.title??null).toBe(present?'Fixture':null);expect(rewrite?.slug??null).toBe(present?'notes/fixture':null);expect(await engine.readSegmentedRechunkPage(id)).toBeNull();expect(await engine.hasLiveSegmentedPage('default','notes/fixture')).toBe(false);expect(await engine.hasLiveSegmentedPage('other','notes/fixture')).toBe(false);

@@ -31,6 +31,7 @@ export const DOCTOR_PERSISTENCE_MEMBERS: readonly string[] = [
   'listRecentWriterVersions', 'listRecentPurgeRequests', 'listStuckWorktreeRefreshes',
   'listSourceBindingsForMovement', 'listRunningClaimOwners', 'listOwnerBindings', 'listConsumerOwners', 'listOverwriteCandidates',
   'listCallerRefusalRows', 'countCompactedCallerRefusals', 'listLocalEditAdoptions', 'listDerivationPurgeSweeps',
+  'readRequestIndexStates',
 ];
 
 /** A principal's counter key `principal:<kind>:<id>` as the two values the request reads filter on. */

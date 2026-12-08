@@ -21,6 +21,7 @@ import type { SourceStateRow } from '../../engine-sql/write-misc.ts';
 import type { SourceRow } from '../../engine.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
+import { withDates } from '../store-codec.ts';
 
 /** One op checkpoint row as the store returns it. */
 interface CheckpointRow { fingerprint: string; completed_keys: unknown; updated_at: string }
@@ -77,9 +78,12 @@ export const lockGitHoldSummary: StoreMember<[sourceId: string, incarnation: str
   const fingerprint = summaryFingerprint(sourceId, incarnation);
   const row = await readRow(brain, member, GIT_HOLD_SUMMARY_OP, fingerprint);
   // An existing row is re-stamped only while unchanged, so the touch never undoes an adjustment that landed between.
-  if (row) await storeCall({ member, sourceId }, () => brain.replaceOpCheckpointRow(GIT_HOLD_SUMMARY_OP, fingerprint, row.completed_keys, row.completed_keys));
-  else await storeCall({ member, sourceId }, () => brain.putOpCheckpointRow(GIT_HOLD_SUMMARY_OP, fingerprint, [{ source_id: sourceId, incarnation, count: 0, stale: 0 }]));
-  return counter(first(row), 'count');
+  if (row) {
+    await storeCall({ member, sourceId }, () => brain.replaceOpCheckpointRow(GIT_HOLD_SUMMARY_OP, fingerprint, row.completed_keys, row.completed_keys));
+    return counter(first(row), 'count');
+  }
+  if (await storeCall({ member, sourceId }, () => brain.insertOpCheckpointIfAbsent(GIT_HOLD_SUMMARY_OP, fingerprint, [{ source_id: sourceId, incarnation, count: 0, stale: 0 }]))) return 0;
+  return counter(first(await readRow(brain, member, GIT_HOLD_SUMMARY_OP, fingerprint)), 'count');
 };
 
 /** Adds `delta` to the count and each weight to its counter, none below zero; no summary row, no write. */
@@ -119,7 +123,7 @@ export const countGitHolds: StoreMember<[sourceId: string, incarnation: string],
   counter(first(await readRow(brain, 'countGitHolds', GIT_HOLD_SUMMARY_OP, summaryFingerprint(sourceId, incarnation))), 'count');
 
 const passRead = <V>(row: CheckpointRow, readAt: string): SyncPassRowRead<V> =>
-  ({ value: first(row) as V | null, updated_at: row.updated_at, read_at: readAt });
+  withDates({ value: first(row) as V | null, updated_at: row.updated_at, read_at: readAt }, ['updated_at', 'read_at']);
 
 export const readSyncPassRow: StoreMember<[sourceId: string, incarnation: string], SyncPassRowRead<never> | null> = async (brain, sourceId, incarnation) => {
   const row = await readRow(brain, 'readSyncPassRow', MANAGED_SYNC_PASS_OP, summaryFingerprint(sourceId, incarnation));
@@ -154,7 +158,7 @@ export const writeSyncPassRow: StoreMember<[sourceId: string, incarnation: strin
     let next: JsonObject = value as JsonObject;
     const telemetry = next.telemetry;
     if (opts.clock && telemetry !== null && typeof telemetry === 'object' && !Array.isArray(telemetry)) {
-      next = { ...next, telemetry: { ...(telemetry as JsonObject), started_at: new Date().toISOString() } };
+      next = { ...next, telemetry: { ...(telemetry as JsonObject), started_at: await storeCall({ member, sourceId }, () => brain.readDatabaseClock()) } };
     }
     let row = await readRow(brain, member, MANAGED_SYNC_PASS_OP, fingerprint);
     while (!row) {
@@ -164,11 +168,18 @@ export const writeSyncPassRow: StoreMember<[sourceId: string, incarnation: strin
       if (await storeCall({ member, sourceId }, () => brain.insertOpCheckpointIfAbsent(MANAGED_SYNC_PASS_OP, fingerprint, [next]))) return true;
       row = await readRow(brain, member, MANAGED_SYNC_PASS_OP, fingerprint);
     }
-    const stored = first(row);
-    const fenced = opts.pin === true || (value.lease_token !== undefined && value.lease_token !== null && text(stored?.lease_token) === String(value.lease_token));
-    const open = !opts.onlyOpen || text((stored?.telemetry as JsonObject | undefined)?.outcome) === 'open';
-    if (!fenced || !open) return false;
-    return storeCall({ member, sourceId }, () => brain.replaceOpCheckpointRow(MANAGED_SYNC_PASS_OP, fingerprint, row.completed_keys, [next]));
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const current = row;
+      if (!current) return false;
+      const stored = first(current);
+      const fenced = opts.pin === true || (value.lease_token !== undefined && value.lease_token !== null && text(stored?.lease_token) === String(value.lease_token));
+      const open = !opts.onlyOpen || text((stored?.telemetry as JsonObject | undefined)?.outcome) === 'open';
+      if (!fenced || !open) return false;
+      if (await storeCall({ member, sourceId }, () => brain.replaceOpCheckpointRow(MANAGED_SYNC_PASS_OP, fingerprint, current.completed_keys, [next]))) return true;
+      row = await readRow(brain, member, MANAGED_SYNC_PASS_OP, fingerprint);
+      if (!row) return false;
+    }
+    return false;
   };
 
 /** The current-incarnation hold rows naming these page ids, each with its page's revision (any source, deleted too). */

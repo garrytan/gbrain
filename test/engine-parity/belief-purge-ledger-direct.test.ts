@@ -7,7 +7,7 @@ import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { BeliefEventInsertRow } from '../../src/core/engine-sql/belief-ledger.ts';
-import { parityArms } from './harness.ts';
+import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
 const life = 'e0000000-0000-4000-8000-000000000001';
@@ -36,10 +36,15 @@ parityTest('belief ledger redaction is source filtered and idempotent', {
     'redactPurgedBeliefKeys', 'listKnownBeliefSubjectKeys', 'listLifetimeClaimEvents'],
 }, async (engine, backend) => {
   await seed(engine, backend, inc => [event(inc, 1), event(inc, 2, { subject_kind: 'link', subject_key: 'link:fixture' })]);
+  await createSource(engine, backend, 'other');
+  await seed(engine, backend, inc => [event(inc, 3, { source_id: 'other', source_incarnation: inc })]);
   const carriers = await engine.listBeliefCarrierEvents('default', 0);
   expect(carriers.length).toBe(2);
   expect(await engine.listBeliefCarrierEvents('missing', 0)).toEqual([]);
   expect((await engine.listLifetimeClaimEvents('default', [life], 0)).length).toBe(1);
+  const otherCarrier = (await engine.listBeliefCarrierEvents('other', 0))[0]!;
+  expect(await engine.readBeliefEventValue('default', otherCarrier.id)).toBeNull();
+  expect(await engine.listLifetimeClaimEvents('default', [life], 0)).toHaveLength(1);
   expect(await engine.listKnownBeliefSubjectKeys('default', ['absent', 'fact:fixture'])).toEqual(['fact:fixture']);
   const input = { sourceId: 'default', claimFps: ['fixture-fp'], lifetimes: [], legacyClaims: ['Fixture claim'] };
   expect(await engine.redactPurgedBeliefKeys({ ...input, sourceId: 'missing' })).toBe(0);

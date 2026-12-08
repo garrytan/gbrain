@@ -3,6 +3,13 @@ import { expect } from 'bun:test';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
+parityTest('request index diagnostics distinguish a missing index from an installed index', {
+  methods: ['readRequestIndexStates'],
+}, async engine => {
+  const rows = await engine.readRequestIndexStates(['missing_fixture_index', 'persistence_requests_pending']);
+  expect(rows.map(row => row.valid)).toEqual([null, true]);
+  return rows;
+});
 parityTest('request index diagnostics report actual healthy installed indexes in requested order', {
   methods: ['readRequestIndexStates'],
 }, async engine => {

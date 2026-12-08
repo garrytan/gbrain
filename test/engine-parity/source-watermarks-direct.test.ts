@@ -3,6 +3,48 @@ import { expect } from 'bun:test';
 import { parityArms, createSource } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
+parityTest('unembedded summaries count populated embedding holds only in the selected source', {
+  methods: ['readUnembeddedPageSummary', 'holdPageEmbedding'],
+}, async (engine, backend) => {
+  await createSource(engine, backend, 'other-holds');
+  for (const sourceId of ['default', 'other-holds']) {
+    await engine.putPage('notes/held', { type: 'note', title: 'Held', compiled_truth: 'populated', timeline: '' }, { sourceId });
+    const page = (await engine.getPage('notes/held', { sourceId }))!;
+    await engine.sealChunks('notes/held', [{ chunk_index: 0, chunk_text: 'populated', chunk_source: 'compiled_truth' }], { sourceId });
+    await engine.holdPageEmbedding(Number(page.id), 'call_import');
+  }
+  const summary = await engine.readUnembeddedPageSummary('default', 'embedding');
+  expect(Number(summary.held)).toBe(1);
+  expect(Number((await engine.readUnembeddedPageSummary('missing', 'embedding')).held)).toBe(0);
+  return { held: Number(summary.held) };
+});
+parityTest('host-specific checkout reads refuse rather than ignore a requested host', {
+  methods: ['readSourceCheckoutRoot'],
+}, async (engine, backend) => {
+  await createSource(engine, backend, 'host-source', {}, '/fixture/source');
+  if (backend === 'rust') {
+    try { await engine.readSourceCheckoutRoot('host-source', '11111111-1111-4111-8111-111111111111'); }
+    catch (error) { expect(error).toMatchObject({ code: 'engine_capability_missing' }); throw error; }
+    throw new Error('Rust must refuse a host-specific checkout read');
+  } else {
+    expect((await engine.readSourceCheckoutRoot('host-source', '11111111-1111-4111-8111-111111111111'))?.root)
+      .toBe('/fixture/source');
+  }
+  return true;
+});
+parityTest('embedding summaries refuse unsupported columns rather than scan the default', {
+  methods: ['readUnembeddedPageSummary'],
+}, async (engine, backend) => {
+  await engine.putPage('notes/column', { type: 'note', title: 'Column', compiled_truth: 'populated' });
+  if (backend === 'rust') {
+    try { await engine.readUnembeddedPageSummary('default', 'embedding_image'); }
+    catch (error) { expect(error).toMatchObject({ code: 'engine_capability_missing' }); throw error; }
+    throw new Error('Rust must refuse an unsupported embedding column');
+  } else {
+    expect(Number((await engine.readUnembeddedPageSummary('default', 'embedding_image')).pages)).toBe(0);
+  }
+  return true;
+});
 parityTest('watermarks and checkout roots preserve missing source sentinels and configured source paths', {
   methods: ['readWriteWatermarkRow', 'readSourceCheckoutRoot'],
 }, async (engine, backend) => {

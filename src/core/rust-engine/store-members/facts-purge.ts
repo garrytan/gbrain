@@ -33,7 +33,8 @@ export const deletePurgeWriteGateHolds: Member<'deletePurgeWriteGateHolds'> = (b
 export const deletePurgeWriteGateReceipts: Member<'deletePurgeWriteGateReceipts'> = (brain, factIds, takeIds, holdIds) =>
   storeCall({ member: 'deletePurgeWriteGateReceipts' }, () => brain.deletePurgeWriteGateReceipts([...factIds], [...takeIds], [...holdIds]));
 
-export const blankPurgeCoreEditNotices: Member<'blankPurgeCoreEditNotices'> = async () => 0;
+export const blankPurgeCoreEditNotices: Member<'blankPurgeCoreEditNotices'> = async () =>
+  refuseMember('blankPurgeCoreEditNotices', 'core edit notices, which the store does not retain');
 
 export const deletePurgedFacts: Member<'deletePurgedFacts'> = (brain, factIds, sourceId) =>
   storeCall({ member: 'deletePurgedFacts', sourceId }, () => brain.deletePurgedFacts(purgeIds('deletePurgedFacts', factIds), sourceId));

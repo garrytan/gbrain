@@ -18,6 +18,7 @@ import { describe, expect } from 'bun:test';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine, NewFact } from '../../src/core/engine.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { TERMINAL_AUDIT_SOURCE } from '../../src/core/facts/audit-sources.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -99,14 +100,15 @@ async function seed(engine: BrainEngine, backend: Parameters<typeof createSource
   // Tombstones of two page purges: the page's own, and another slug's. A case that reads none of them leaves them out, so
   // it runs on the Rust arm too (its store keeps no purge tombstones yet).
   if (!purges) return { doomed: doomed.id, keeper: keeper.id };
-  await engine.upsertPagePurges({ sourceId: SRC, contentHashes: ['hash-doomed-1', 'hash-doomed-2'], slug: 'notes/doomed', requestId: REQ });
-  await engine.upsertPagePurges({ sourceId: SRC, contentHashes: ['hash-gone-1'], slug: 'notes/gone', requestId: REQ2 });
-  await engine.upsertPagePurges({ sourceId: 'other', contentHashes: ['hash-doomed-1'], slug: 'notes/doomed', requestId: null });
-  await engine.insertFactPurge({ sourceId: SRC, visibility: 'world', subject: '*', factHash: 'fact-hash-1', requestId: REQ, actor: 'parity', reason: 'page purge' });
-  await engine.insertFactPurge({ sourceId: SRC, visibility: 'private', subject: 'people/alice', factHash: 'fact-hash-2', requestId: REQ, actor: 'parity', reason: 'page purge' });
-  await engine.insertFactPurge({ sourceId: SRC, visibility: 'world', subject: '*', factHash: 'fact-hash-3', requestId: REQ2, actor: 'parity', reason: 'page purge' });
-  await engine.insertTakePurge({ sourceId: SRC, subject: 'notes/doomed', claimHash: 'take-hash-1', requestId: REQ });
-  await engine.insertTakePurge({ sourceId: SRC, subject: 'notes/gone', claimHash: 'take-hash-2', requestId: REQ2 });
+  const target = backend === 'rust' ? (engine as RustEngine).openStore('insertPageFactPurges').brain : engine;
+  await target.upsertPagePurges({ sourceId: SRC, contentHashes: ['hash-doomed-1', 'hash-doomed-2'], slug: 'notes/doomed', requestId: REQ });
+  await target.upsertPagePurges({ sourceId: SRC, contentHashes: ['hash-gone-1'], slug: 'notes/gone', requestId: REQ2 });
+  await target.upsertPagePurges({ sourceId: 'other', contentHashes: ['hash-doomed-1'], slug: 'notes/doomed', requestId: null });
+  await target.insertFactPurge({ sourceId: SRC, visibility: 'world', subject: '*', factHash: 'fact-hash-1', requestId: REQ, actor: 'parity', reason: 'page purge' });
+  await target.insertFactPurge({ sourceId: SRC, visibility: 'private', subject: 'people/alice', factHash: 'fact-hash-2', requestId: REQ, actor: 'parity', reason: 'page purge' });
+  await target.insertFactPurge({ sourceId: SRC, visibility: 'world', subject: '*', factHash: 'fact-hash-3', requestId: REQ2, actor: 'parity', reason: 'page purge' });
+  await target.insertTakePurge({ sourceId: SRC, subject: 'notes/doomed', claimHash: 'take-hash-1', requestId: REQ });
+  await target.insertTakePurge({ sourceId: SRC, subject: 'notes/gone', claimHash: 'take-hash-2', requestId: REQ2 });
   return { doomed: doomed.id, keeper: keeper.id };
 }
 
@@ -144,17 +146,18 @@ describe('engine parity: page purge members, called directly', () => {
   });
 
   parityTest('listQueuedPagePurges lists the queued purge requests of a source after a sequence, by sequence, each with its page', {
-    methods: ['putPage', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest', 'listQueuedPagePurges'],
+    methods: ['putPage', 'listQueuedPagePurges'],
   }, async (engine, backend) => {
     await createSource(engine, backend, 'other');
     const doomed = await engine.putPage('notes/doomed', note('Doomed', 'Doomed notes.'));
     const sequences: Record<string, string> = {};
     const admit = async (requestId: string, over: { operation?: string; slug?: string; intent?: unknown; sourceId?: string }, name: string) => {
       const sourceId = over.sourceId ?? SRC;
-      const source = await engine.readSourceMembership(sourceId);
-      await engine.lockPersistenceCounters(JOURNAL_KEYS);
+      const native = backend === 'rust' ? (engine as RustEngine).openStore('listQueuedPagePurges').brain : engine;
+      const source = backend === 'rust' ? await native.readSourceState(sourceId) : await engine.readSourceMembership(sourceId);
+      await native.lockPersistenceCounters(JOURNAL_KEYS);
       const slug = over.slug ?? 'notes/doomed';
-      const row = await engine.insertWriteRequest({
+      const row = await native.insertWriteRequest({
         principalKind: 'local_cli', principalId: 'parity-writer', requestId, operation: over.operation ?? 'delete_page', sourceId,
         sourceIncarnation: source!.incarnation, pageId: null, slug, worktreeId: null, topologyGeneration: null,
         digest: 'd'.repeat(64), intent: over.intent ?? { kind: 'delete_page', slug, purge: true }, authority: { scopes: ['write'] }, intentBytes: 100,
@@ -242,9 +245,11 @@ describe('engine parity: page purge members, called directly', () => {
     const after = await probe();
     await engine.insertPageFactPurges(SRC, 'notes/empty', REQ, 'owner:local');
     await engine.insertPageFactPurges('nobody', 'notes/empty', REQ, 'owner:local');
-    const refused = await engine.insertPageFactPurges(SRC, 'notes/doomed', 'not-a-uuid', 'owner:local').then(() => 'allowed', () => 'refused');
+    const refused = await engine.insertPageFactPurges(SRC, 'notes/doomed', 'not-a-uuid', 'owner:local')
+      .then(() => 'allowed', error => ({ code: error.code, message: error.message }));
     expect(Object.values(before).some(Boolean)).toBe(false);
     expect(after).toEqual({ filed: true, repeat: true, entity: true, entityOtherSubject: false, extracted: true, marker: false, otherPage: false, otherSource: false });
+    expect(refused).toMatchObject({ code: '22P02' });
     return { before, after, refused };
   });
 

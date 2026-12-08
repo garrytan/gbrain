@@ -22,6 +22,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { WakePrincipalKind } from '../../src/core/engine-sql/jobs-wake.ts';
 
 const { parityTest } = parityArms(testBackends());
+async function refusal(run: () => Promise<unknown>) { try { await run(); return null; } catch (error) { const e = error as {code?: unknown; constraint?: unknown; constraint_name?: unknown}; return {code:e.code,constraint:e.constraint_name ?? e.constraint}; } }
 
 const USER = (n: number) => n.toString(16).padStart(32, '0');
 const VERSION = 'a1b2c3d4e5f60718';
@@ -57,12 +58,12 @@ describe('engine parity: Wakeshift watch, terms and forget members, called direc
       sameId: again === first,
       otherId: other !== first,
       rows: await watches(engine, 'oauth_client', 'client-a', null, names),
-      // Whether a bad event name is refused; the error's code differs (Postgres 23514, the store constraint_violation).
-      refusedEvent: await engine.openWakeWatch({ event: 'not-an-event', target: 't', targetRef: null, principalKind: 'oauth_client', principalId: 'client-a',
-        memberId: null, wakeUser: USER(2), wsSubscriptionId: 'ws-3', expiresAt: '2027-01-01T00:00:00.000Z' }).then(() => false, () => true),
+      refusedEvent: await refusal(() => engine.openWakeWatch({ event: 'not-an-event', target: 't', targetRef: null, principalKind: 'oauth_client', principalId: 'client-a',
+        memberId: null, wakeUser: USER(2), wsSubscriptionId: 'ws-3', expiresAt: '2027-01-01T00:00:00.000Z' })),
     };
     expect(out.sameId).toBe(true);
     expect(out.rows.length).toBe(2);
+    expect(out.refusedEvent).toEqual({ code: '23514', constraint: 'wake_subscriptions_event_check' });
     return out;
   });
 
@@ -72,6 +73,8 @@ describe('engine parity: Wakeshift watch, terms and forget members, called direc
     const before = await engine.hasWakeTermsAcceptance('member:m-1', VERSION);
     await engine.recordWakeTermsAcceptance('member:m-1', VERSION);
     await engine.recordWakeTermsAcceptance('member:m-1', VERSION);
+    expect(await refusal(() => engine.recordWakeTermsAcceptance('member:m-invalid', 'NOT-HEX'))).toEqual({ code: '23514', constraint: 'wake_terms_acceptances_terms_version_check' });
+    expect(await engine.hasWakeTermsAcceptance('member:m-', `1${VERSION}`)).toBe(false);
     const out = {
       before,
       after: await engine.hasWakeTermsAcceptance('member:m-1', VERSION),

@@ -9,6 +9,7 @@ parityTest('entity relevance reads match the source entity and grep filter', {me
   const rows = await engine.listFactsForRelevance({arm:'entity',scope:{sourceId:'default',worldOnly:false,excludePrivate:false},filters:{grep:'alpha'},vector:null,entity:{sourceId:'default',slug:'notes/entity'},limit:10});
   expect(rows.map(r => r.fact)).toEqual(['Fixture alpha claim']);
   expect(rows[0]?.similarity).toBeNull();
+  expect(await engine.listFactsForRelevance({arm:'entity',scope:{sourceId:'default',sourceIds:[],worldOnly:false,excludePrivate:false},filters:{grep:'alpha'},vector:null,entity:{sourceId:'default',slug:'notes/entity'},limit:10})).toEqual([]);
   return rows.map(r => ({fact:r.fact,source_id:r.source_id,entity_slug:r.entity_slug,similarity:r.similarity}));
 });
 parityTest('entity relevance reads exclude expired rows and absent entities', {methods:['listFactsForRelevance']}, async engine => {

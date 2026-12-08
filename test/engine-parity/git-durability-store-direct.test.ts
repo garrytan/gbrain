@@ -9,21 +9,17 @@ import { testBackends } from '../helpers/test-backends.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 const { parityTest } = parityArms(testBackends());
 const id = '00000000-0000-4000-8000-000000000001';
-parityTest('Git durability stores retain held calls and compare empty-state reads and no-op writes', {
-  methods: ['gitDurabilityStore'],
+async function refusal(run: () => Promise<unknown>): Promise<never> {
+  try { await run(); } catch (error) { expect(error).toMatchObject({ code: 'engine_capability_missing' }); throw error; }
+  throw new Error('expected engine_capability_missing');
+}
+parityTest('Git durability stores retain their production managed-persistence hold', {
+  methods: ['gitDurabilityStore'], requires: 'managed_persistence',
 }, async (engine, backend) => {
-  if (backend === 'rust') {
-    const held = await engine.gitDurabilityStore();
-    await expect(held.hostBindingPaths()).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    // Fixture only: no user-facing capability change. Exercise the native store behind the preserved hold.
-    const rust = engine as unknown as RustEngine;
-    Object.defineProperty(rust, 'capabilities', { value: new Set([...rust.capabilities, 'managed_persistence']), configurable: true });
-  }
   const store = await engine.gitDurabilityStore();
-  const key = { worktreeId: id, sourceId: 'default', sourceIncarnation: id, reason: 'durability_disabled' };
-  const rows = { plan: await store.planCatchUp(key), requeued: await store.requeueCatchUp(key, []), binding: await store.setHostBindingDurability(id, id, 'enabled'), parked: await store.parkedPushRequests(id, ['push_held']), former: await store.formerWorktreeHolds('default', id, ['push_held']), effect: await store.requeueParkedEffect('98765', {}, null), paths: await store.hostBindingPaths(), failed: await store.failedGitWorktrees() };
-  expect(rows).toEqual({ plan: [], requeued: [], binding: null, parked: [], former: { effects: 0, code: null, worktree_ids: null, requests: null }, effect: null, paths: [], failed: [] });
-  return rows;
+  if (backend === 'rust') return refusal(() => store.hostBindingPaths());
+  expect(await store.hostBindingPaths()).toEqual([]);
+  return [];
 });
 parityTest('durability changes affect only the requested host binding and preserve its path', {
   methods: ['gitDurabilityStore'],

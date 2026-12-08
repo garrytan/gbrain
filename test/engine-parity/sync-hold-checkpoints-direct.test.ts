@@ -37,13 +37,15 @@ parityTest('pass row leases and conversions retain newest current-incarnation st
   methods: ['readSourceIncarnation', 'writeSyncPassRow', 'readSyncPassRow', 'readLiveSyncPassRows', 'recordSyncConversion', 'readSyncConversionRows'],
 }, async engine => {
   const inc = (await engine.readSourceIncarnation('default'))!.incarnation;
-  const value = { source_id: 'default', incarnation: inc, lease_token: 'first', telemetry: { outcome: 'open' }, step: 1 };
+  const value: { source_id: string; incarnation: string; lease_token: string; telemetry: { outcome: string; started_at?: string }; step: number } = { source_id: 'default', incarnation: inc, lease_token: 'first', telemetry: { outcome: 'open' }, step: 1 };
   expect(await engine.writeSyncPassRow('default', inc, value, { onlyOpen: true })).toBe(false);
-  expect(await engine.writeSyncPassRow('default', inc, value, { pin: true })).toBe(true);
+  expect(await engine.writeSyncPassRow('default', inc, value, { pin: true, clock: true })).toBe(true);
+  expect((await engine.readSyncPassRow<typeof value>('default', inc))!.value!.telemetry.started_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   expect(await engine.writeSyncPassRow('default', inc, { ...value, lease_token: 'other' })).toBe(false);
-  expect(await engine.writeSyncPassRow('default', inc, Object.assign({}, value, { step: 2 }))).toBe(true);
+  expect(await engine.writeSyncPassRow('default', inc, Object.assign({}, value, { step: 2, telemetry: { outcome: 'open', started_at: 'kept' } }))).toBe(true);
   const row = await engine.readSyncPassRow<typeof value>('default', inc);
   expect(row!.value!.step).toBe(2);
+  expect(row!.updated_at).toBeInstanceOf(Date);expect(row!.read_at).toBeInstanceOf(Date);
   expect((await engine.readLiveSyncPassRows(['default'])).length).toBe(1);
   for (const n of [1,2]) await engine.recordSyncConversion('default', inc, { request_id: `r${n}`, path: null, slug: null, run_id: 'run', outcome: 'held', converted_at: '2026-11-01T00:00:00.000Z' });
   const rows = await engine.readSyncConversionRows<{ request_id: string }>(['default']);

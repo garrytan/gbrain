@@ -1,11 +1,12 @@
 import type {LegacyTokenGrantColumns,AccessTokenGrantWrite,AccessTokenPrivateAxis} from '../../engine-sql/access-credentials.ts';
-import {uuidText} from '../store-codec.ts';
+import {uuidText,withDates} from '../store-codec.ts';
 import {refusing} from './constraint-errors.ts';
 import {storeCall,type StoreMember} from './common.ts';
 export const convertLegacyAccessTokenGrant: StoreMember<[id: string, columns: LegacyTokenGrantColumns], Record<string, unknown> | null> =
   async (brain, id, columns) => {
-    const raw = await storeCall({ member: 'convertLegacyAccessTokenGrant' }, () => brain.convertLegacyAccessTokenGrant(id, columns)) as Record<string, unknown> | null;
-    return raw ? { ...raw, created_at: new Date(String(raw.created_at)) } : null;
+    const uuid = uuidText(id);
+    const raw = await refusing('convertLegacyAccessTokenGrant', () => brain.convertLegacyAccessTokenGrant(uuid, columns)) as Record<string, unknown> | null;
+    return raw ? withDates(raw, ['created_at', 'last_used_at', 'revoked_at', 'reads_unscoped']) : null;
   };
 
 export const writeAccessTokenGrant: StoreMember<[id: string, write: AccessTokenGrantWrite], number | null> = async (brain, id, write) => {

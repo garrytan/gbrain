@@ -12,7 +12,7 @@
 import type { RustEngine } from '../../rust-engine.ts';
 import { heldStore } from './managed-hold.ts';
 import type { PersistenceUpkeepStore } from '../../engine-sql/persistence-upkeep.ts';
-import { requestRow } from '../store-codec.ts';
+import { requestRow, withDates } from '../store-codec.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall } from './common.ts';
 
@@ -28,7 +28,10 @@ export const persistenceUpkeepStore = async function(this: RustEngine, brain: St
     requestEffectBytes: (requestId) => call<string>('requestEffectBytes', requestId),
     markReceiptCompacted: async (id, retained) => { await call('markReceiptCompacted', id, retained); },
     releaseTerminalBytes: async (keys, freed) => { await call('releaseTerminalBytes', [...keys], freed); },
-    lockRearmableEffects: (requestIds, code) => call('lockRearmableEffects', [...requestIds], code),
+    async lockRearmableEffects<R = Record<string, unknown>>(requestIds: readonly string[], code: string): Promise<R[]> {
+      return (await call<Record<string, unknown>[]>('lockRearmableEffects', [...requestIds], code)).map(row =>
+        withDates(row, ['updated_at', 'claim_expires_at', 'next_attempt_at']) as R);
+    },
     rearmEffect: async (id, dataJson) => { await call('rearmEffect', id, dataJson); },
     renewHeldEffectClaim: (id, token) => call<boolean>('renewHeldEffectClaim', id, token),
     floorPreparationAttempts: async (id, limit) => { await call('floorPreparationAttempts', id, limit); },

@@ -10,7 +10,7 @@
 import type { BrainEngine } from '../../engine.ts';
 import { privatePagesFilterFragment } from '../../search/private-visibility.ts';
 import { storeCall, type StoreMember } from './common.ts';
-import { pagePolicyFlags } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storePageTextPolicy } from './private-provenance.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -54,9 +54,11 @@ export const listPageVersionFenceBodies: Member<'listPageVersionFenceBodies'> = 
 export const listLifetimeClaimEvents: Member<'listLifetimeClaimEvents'> = (brain, sourceId, lifetimes, after) =>
   storeCall({ member: 'listLifetimeClaimEvents', sourceId }, () => brain.listLifetimeClaimEvents(sourceId, [...lifetimes], Number(after)));
 
-export const listPurgeCarrierVersions: Member<'listPurgeCarrierVersions'> = (brain, sourceId, versionIds) =>
-  storeCall({ member: 'listPurgeCarrierVersions', sourceId }, () => brain.listPurgeCarrierVersions({ sourceId, versionIds: versionIds.map(Number),
-    visibility: pagePolicyFlags('listPurgeCarrierVersions', privatePagesFilterFragment('p')) }));
+export const listPurgeCarrierVersions: Member<'listPurgeCarrierVersions'> = async (brain, sourceId, versionIds) => {
+  const visibility = storePageTextPolicy('listPurgeCarrierVersions', () => privatePagesFilterFragment('p'));
+  await refuseUnmodelledLineage(brain, 'listPurgeCarrierVersions', visibility);
+  return storeCall({ member: 'listPurgeCarrierVersions', sourceId }, () => brain.listPurgeCarrierVersions({ sourceId, versionIds: versionIds.map(Number), visibility }));
+};
 
 export const listKnownBeliefSubjectKeys: Member<'listKnownBeliefSubjectKeys'> = (brain, sourceId, keys) =>
   storeCall({ member: 'listKnownBeliefSubjectKeys', sourceId }, () => brain.listKnownBeliefSubjectKeys(sourceId, [...keys]));

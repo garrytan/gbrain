@@ -34,6 +34,7 @@ parityTest('effect claim stamps the selected row token owner and attempt count',
   expect(claimed?.state).toBe('running');
   expect(claimed?.execution_token).toBe(token);
   expect(claimed?.claim_owner).toEqual({ fixture:true });
+  expect(claimed?.updated_at).toBeInstanceOf(Date);expect(claimed?.claim_expires_at).toBeInstanceOf(Date);expect(claimed?.next_attempt_at).toBeInstanceOf(Date);
   expect(Number(claimed?.attempts)).toBe(1);
   const states = backend === 'rust' ? await (engine as RustEngine).openStore('stampEffectClaim').brain.readRequestEffects(row.id,null) : await engine.readRequestEffects(row.id);
   expect(states.some((r: { state:string }) => r.state === 'running')).toBe(true);

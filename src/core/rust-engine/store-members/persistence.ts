@@ -4,15 +4,16 @@ import { withdrawalEffectsData, type WithdrawalEffectsSpec } from '../../engine-
 import type { TopologyChangeInsert } from '../../engine-sql/persistence-claims.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import { managedServed, heldRefusal } from './managed-hold.ts';
+import { refusing } from './constraint-errors.ts';
 import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary } from '../../engine-sql/applied-watermark-reads.ts';
 import type { SourceStateRow } from '../../engine-sql/write-misc.ts';
 import type { SourceDetailRow } from '../../engine.ts';
-import { requireTextColumn } from './common.ts';
+import { refuseMember, requireTextColumn } from './common.ts';
 import type { WriteRequest } from '../../persistence/model.ts';
 import type { LocalWriterListRow } from '../../engine-sql/persistence-state.ts';
 import type { WriteRequestProgress, OutstandingBySource } from '../../engine-sql/persistence-journal.ts';
 import type { TopologyChange } from '../../engine-sql/persistence-claims.ts';
-import { uuidText, requestRow, topologyRow } from '../store-codec.ts';
+import { uuidText, requestRow, topologyRow, withDates } from '../store-codec.ts';
 /**
  * The persistence state members the import and put paths reach (BrainEngine readManagedModeRows, ownsSchemaTables,
  * readLocalWriterRow, insertLocalWriterRow): the one brain row's stored mode, the store owning its
@@ -135,7 +136,9 @@ export const selectClaimableWrite: StoreMember<[spec: ClaimHeadSpec], WriteReque
     hostId: spec.hostId, excludeRoots: spec.excludeRoots, fifoRoots: spec.fifoRoots, laneRoots: spec.laneRoots, nonce: spec.nonce,
     syncSeen: spec.syncSeen, priority: spec.priority, leaseHolder: spec.leaseHolder })));
 
-export const listHostConsumerRows: StoreMember<[hostId: string, opts?: { signal?: AbortSignal; direct?: boolean }], ConsumerRowRead[]> = async () => [];
+/** The store has no persistence-consumer lease rows, so it must not falsely report an idle host. */
+export const listHostConsumerRows: StoreMember<[hostId: string, opts?: { signal?: AbortSignal; direct?: boolean }], ConsumerRowRead[]> = async () =>
+  refuseMember('listHostConsumerRows', 'persistence consumer lease rows are not retained');
 
 export const stampWorktreeHeartbeats: StoreMember<[hostId: string, opts?: { signal?: AbortSignal }], void> = async (brain, hostId, opts) => {
   opts?.signal?.throwIfAborted();
@@ -147,15 +150,17 @@ export const readWriteWatermarkRow: StoreMember<[sourceId: string], WriteWaterma
   const source: SourceDetailRow | null = await storeCall({ member, sourceId }, () => brain.getSource(sourceId));
   const state: SourceStateRow | null = source ? await storeCall({ member, sourceId }, () => brain.readSourceState(sourceId)) : null;
   const journal = await storeCall({ member, sourceId }, () => brain.readRequestWatermark(sourceId, state?.incarnation ?? null)) as Pick<WriteWatermarkRow, 'pending_min' | 'pending_count' | 'pending_since' | 'newest_sequence'>;
-  return { last_commit: source?.last_commit ?? null, last_sync_at: source?.last_sync_at ?? null, ...journal };
+  return withDates({ last_commit: source?.last_commit ?? null, last_sync_at: source?.last_sync_at ?? null, ...journal }, ['last_sync_at', 'pending_since']);
 };
 
-export const readSourceCheckoutRoot: StoreMember<[sourceId: string, hostId: string | null], SourceCheckoutRoot | null> = async (brain, sourceId) => {
+export const readSourceCheckoutRoot: StoreMember<[sourceId: string, hostId: string | null], SourceCheckoutRoot | null> = async (brain, sourceId, hostId) => {
+  if (hostId !== null) refuseMember('readSourceCheckoutRoot', 'host-specific checkout bindings are not served');
   const state: SourceStateRow | null = await storeCall({ member: 'readSourceCheckoutRoot', sourceId }, () => brain.readSourceState(sourceId));
   return state ? { incarnation: state.incarnation, root: state.local_path } : null;
 };
 
-export const readUnembeddedPageSummary: StoreMember<[sourceId: string, column: string], UnembeddedPageSummary> = async (brain, sourceId) => {
+export const readUnembeddedPageSummary: StoreMember<[sourceId: string, column: string], UnembeddedPageSummary> = async (brain, sourceId, column) => {
+  if (column !== 'embedding') refuseMember('readUnembeddedPageSummary', `column ${column}`);
   await requireTextColumn(brain, 'readUnembeddedPageSummary');
   const row: UnembeddedPageSummary = await storeCall({ member: 'readUnembeddedPageSummary', sourceId }, () => brain.readUnembeddedPageSummary(sourceId));
   return { ...row, oldest: row.oldest == null ? null : new Date(String(row.oldest)) };
@@ -189,7 +194,7 @@ export const readTopologyChangeDigest: StoreMember<[requestId: string, sourceId:
   (await storeCall({ member: 'readTopologyChangeDigest' }, () => brain.readTopologyChangeDigest(requestId, sourceId))) as string | null;
 
 export const insertTopologyChange: StoreMember<[row: TopologyChangeInsert], TopologyChange> = async (brain, row) =>
-  topologyRow(await storeCall({ member: 'insertTopologyChange' }, () => brain.insertTopologyChange(row)))!;
+  topologyRow(await refusing('insertTopologyChange', () => brain.insertTopologyChange(row)))!;
 
 export const insertWithdrawalEffects: StoreMember<[spec: WithdrawalEffectsSpec], void> = async (brain, spec) => {
   await storeCall({ member: 'insertWithdrawalEffects' }, () => brain.insertWithdrawalEffects({ requestId: spec.requestId, sourceId: spec.sourceId,
@@ -203,4 +208,5 @@ export const insertRemirrorEffects: StoreMember<[requestId: string, sourceId: st
 export const readRemirrorEffects: StoreMember<[requestId: string], RemirrorEffectState[]> = (brain, requestId) =>
   storeCall({ member: 'readRemirrorEffects' }, () => brain.readRemirrorEffects(requestId)) as Promise<RemirrorEffectState[]>;
 
-export const readGraduationGateRow: StoreMember<[opts?: { withRunSetting?: boolean }], GraduationGateRow | null> = async () => null;
+export const readGraduationGateRow: StoreMember<[opts?: { withRunSetting?: boolean }], GraduationGateRow | null> = async () =>
+  refuseMember('readGraduationGateRow', 'graduation custody records, which the store does not retain');

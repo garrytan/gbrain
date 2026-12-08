@@ -17,7 +17,7 @@ import type { WriteRequest } from '../persistence/model.ts';
 import type { TopologyChange } from './persistence-claims.ts';
 import { removedSourceRescrubStatement, sourceIncarnationDeleteStatement } from './sources.ts';
 import { sqlContentReceiptStore, type ContentReceiptStore } from './writer-admin.ts';
-import { scrubCapturedPages } from '../persistence/capture-scrub.ts';
+import { scrubCapturedPages, scrubCapturedSource } from '../persistence/capture-scrub.ts';
 
 type RawSql = Pick<BrainEngine, 'executeRaw'>;
 
@@ -385,6 +385,8 @@ export function sqlTopologyStore(exec: RawSql): TopologyStore {
       await exec.executeRaw(gone.text, gone.params);
     },
     async rescrubRemovedSource(sourceId) {
+      // A source removed while a capture writer was active can leave page images after the SQL receipt scrub.
+      await scrubCapturedSource(exec, sourceId);
       const rescrub = removedSourceRescrubStatement(sourceId);
       await exec.executeRaw(rescrub.text, rescrub.params);
     },

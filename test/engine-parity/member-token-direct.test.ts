@@ -10,6 +10,7 @@ parityTest('member token reads preserve a live grant with either lock option',{m
  else id=(await engine.executeRaw<{id:string}>("INSERT INTO access_tokens(name,token_hash,scopes,source_grant,source_id,grant_revision) VALUES('fixture','fixture-hash',ARRAY['read'],'scalar','default',1) RETURNING id"))[0]!.id;
  const row=await engine.readAccessTokenMemberGrant(id,{lock:true});expect(row).toMatchObject({id,scopes:['read'],source_grant:'scalar',source_id:'default'});
  expect(await engine.readAccessTokenMemberGrant(id,{lock:false})).toEqual(row);
+ expect(engine.readAccessTokenMemberGrant('not-a-uuid')).rejects.toThrow('invalid input syntax for type uuid');
  const {id:opaque,...grant}=row!;return grant;
 });
 parityTest('member token reads return undefined for revoked or missing UUIDs',{methods:['readAccessTokenMemberGrant']},async(engine,backend)=>{

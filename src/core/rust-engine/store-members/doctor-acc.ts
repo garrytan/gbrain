@@ -3,7 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import { withDates } from '../store-codec.ts';
 import { storeCall,type StoreMember } from './common.ts';
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A,R> : never;
-export const isAccessStateUnreadable: Member<'isAccessStateUnreadable'> = async () => false;
+export const isAccessStateUnreadable: Member<'isAccessStateUnreadable'> = (brain) =>
+  storeCall({ member: 'isAccessStateUnreadable' }, () => brain.readAccessStateUnreadable());
 
 export const listAccessMemberRows: Member<'listAccessMemberRows'> = async (brain, includeRemoved) =>
   ((await storeCall({ member: 'listAccessMemberRows' }, () => brain.readAccessMembers({ includeRemoved }))) as Array<Record<string, unknown>>)

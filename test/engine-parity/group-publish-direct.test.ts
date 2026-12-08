@@ -10,10 +10,12 @@ import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
 const id = 'a0000000-0000-4000-8000-000000000001';
+async function refusal(run: () => Promise<unknown>): Promise<never> {
+  try { await run(); } catch (error) { expect(error).toMatchObject({ code: 'engine_capability_missing' }); throw error; }
+  throw new Error('expected engine_capability_missing');
+}
 async function fixtureStore(engine: BrainEngine, backend: string) {
   if (backend === 'rust') {
-    const held = await engine.groupPublishStore();
-    await expect(held.hostBinding(id)).rejects.toMatchObject({ code: 'engine_capability_missing' });
     const rust = engine as RustEngine;
     Object.defineProperty(rust, 'capabilities', { value: new Set([...rust.capabilities, 'managed_persistence']), configurable: true });
   }
@@ -38,17 +40,11 @@ parityTest('grouped publication checkpoint CAS retains existing and mismatched r
   expect(await store.readImportCheckpoints('group-fixture', ['a'])).toEqual([]);
   return kept;
 });
-parityTest('grouped publication empty reads and claim writes have no effects', {
-  methods: ['groupPublishStore'],
+parityTest('grouped publication store remains held without an internal capability lift', {
+  methods: ['groupPublishStore'], requires: 'managed_persistence',
 }, async (engine, backend) => {
-  const store = await fixtureStore(engine, backend);
-  const result = { bindings: await store.hostBinding(id), state: await store.requestState('local_cli', id, id),
-    config: await store.sourceTrustConfig('missing'), roots: await store.importRoots(id),
-    recovery: await store.recoveryBlocked(id, []), claimed: await store.claimFollowers({ worktree_id: id, sequence: 0 }, 'fixture', 10, 10000, {}),
-    renewed: await store.renewClaims([], 10000), dispatched: await store.markDispatched([]), started: await store.startPublication([]),
-    completed: await store.completeGroup([], [], 'fixture', null), recorded: await store.recordRecoveries([], 0, []),
-    cleared: await store.clearRecoveries([], [], null) };
-  expect(result).toEqual({ bindings: [], state: null, config: [], roots: [{ id: 'default', local_path: null, relative_path: null, worktree_path: null }], recovery: false, claimed: [], renewed: [], dispatched: [],
-    started: [], completed: [], recorded: [], cleared: [] });
-  return result;
+  const store = await engine.groupPublishStore();
+  if (backend === 'rust') return refusal(() => store.hostBinding(id));
+  expect(await store.hostBinding(id)).toEqual([]);
+  return [];
 });

@@ -20,7 +20,7 @@ export const revokeAccessTokensNamed: StoreMember<[name: string], string[]> = (b
   refusing('revokeAccessTokensNamed', () => brain.revokeAccessTokensNamed(name)) as Promise<string[]>;
 
 export const revokeAccessToken: StoreMember<[id: string], string | null> = (brain, id) =>
-  refusing('revokeAccessToken', () => brain.revokeAccessToken(id)) as Promise<string | null>;
+  refusing('revokeAccessToken', () => brain.revokeAccessToken(uuidText(id))) as Promise<string | null>;
 
 /** The bearer check's OAuth token read: the store's `[row]` (the bearer projection at this rung) or `[]`; an expired token is returned, the caller refuses it. */
 export const readOauthAccessTokenRows: StoreMember<[hash: string, rung: OauthTokenRung], Record<string, unknown>[]> = (brain, hash, rung) =>
@@ -32,7 +32,7 @@ export const readOauthAccessTokenRows: StoreMember<[hash: string, rung: OauthTok
  */
 export const readActiveAccessTokenByHash: StoreMember<[hash: string, caller: TokenByHashCaller], Record<string, unknown> | null> = async (brain, hash) => {
   const raw = await storeCall({ member: 'readActiveAccessTokenByHash' }, () => brain.readActiveAccessTokenByHash(hash)) as Record<string, unknown> | null;
-  return raw ? { ...raw, token_hash: hash, created_at: new Date(String(raw.created_at)), last_used_at: raw.last_used_at == null ? null : new Date(String(raw.last_used_at)) } : null;
+  return raw ? { ...withDates(raw, ['created_at', 'last_used_at', 'revoked_at', 'reads_unscoped']), token_hash: hash } : null;
 };
 
 /** The OAuth tokens and codes that expired before `now` are deleted; the count of both. */

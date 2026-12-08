@@ -22,7 +22,7 @@ import { factVisibilitySql } from '../../access/member-facts.ts';
 import { ensureWellFormed } from '../../text-safe.ts';
 import { getFtsLanguage } from '../../fts-language.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { storePrivacyPolicy } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storePrivacyPolicy } from './private-provenance.ts';
 import { privateProvenanceFilterUnderPolicy } from '../../search/private-visibility.ts';
 import { withDates } from '../store-codec.ts';
 import { facetOfMetric } from '../../profile/facets.ts';
@@ -270,13 +270,18 @@ export const findTrajectory: Member<'findTrajectory'> = async (brain, opts) => {
   if (worldOnly && factVisibilitySql('facts', ['world']) !== "facts.visibility IN ('world')") {
     refuseMember('findTrajectory', 'visibility widened by member pages or grants');
   }
+  if (Array.isArray(o.sourceIds) && o.sourceIds.length === 0) {
+    refuseMember('findTrajectory', 'an explicit empty sourceIds scope: the store cannot represent it without widening to sourceId or default', 'empty_source_scope');
+  }
+  const excludePrivate = factPolicy('findTrajectory', o.excludePrivate);
+  await refuseUnmodelledLineage(brain, 'findTrajectory', excludePrivate);
   const sourceIds = Array.isArray(o.sourceIds) && o.sourceIds.length > 0 ? [...new Set(o.sourceIds)] : [o.sourceId ?? 'default'];
   const limit = clampSearchLimit(o.limit, 100, 500);
   const read = (until: string | undefined): Promise<Row[]> => storeCall({ member: 'findTrajectory' }, () => brain.findTrajectory({
     sourceIds, entitySlug: o.entitySlug, worldOnly, metric: o.metric ?? undefined, kind: o.kind ?? 'all',
     since: o.since ? new Date(o.since).toISOString() : undefined, until,
     limit: TRAJECTORY_NATIVE_PAGE,
-    excludePrivate: factPolicy('findTrajectory', o.excludePrivate),
+    excludePrivate,
   }));
   // Lane 3 P1: profile.<facet> claims are never trajectory points (engine-sql/facts.ts filters them in SQL). The native read
   // has no metric filter and returns the newest rows in date order, so it is paged back in time (until: the oldest row read,

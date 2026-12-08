@@ -18,7 +18,7 @@ export async function deletePurgedPageHolds(engine: Raw, sourceId: string, slug:
   // table exists (a brain whose v337 migration has not run yet still purges).
   const [notes] = await engine.executeRaw<{ ok: boolean }>("SELECT pg_catalog.to_regclass('write_gate_hold_rechecks') IS NOT NULL AS ok");
   // The purged page's source, id and slug ride in one CTE, so the statement holds no hand-numbered placeholder.
-  const noted = notes?.ok ? `, ${noteKeptHoldsCte('(SELECT src FROM d)', 'd.pid', 'd.slug', q => `${q}.id = (SELECT pid FROM d)`, 'FROM d')}` : '';
+  const noted = notes?.ok ? noteKeptHoldsSql(`, ${noteKeptHoldsCte('(SELECT src FROM d)', 'd.pid', 'd.slug', q => `${q}.id = (SELECT pid FROM d)`, 'FROM d')}`) : '';
   const { text, params } = renderFragment(sqlFragment`WITH d(src, pid, slug) AS (SELECT ${sourceId}::text, ${pageId}::bigint, ${slug}::text)${trustedSql(noted)}
     DELETE FROM write_gate_holds h USING d WHERE h.source_id = d.src AND ${trustedSql(holdOwnedByDeletedPageSql('h', 'd.pid', 'd.slug'))} RETURNING h.id::text AS id`);
   const rows = await engine.executeRaw<{ id: string }>(text, params);
@@ -26,6 +26,7 @@ export async function deletePurgedPageHolds(engine: Raw, sourceId: string, slug:
   rows.push(...(await dropPurgedCandidates(engine, sourceId, pageId === null ? [] : [{ id: pageId }])).map(id => ({ id })));
   return rows.map(h => h.id).sort(byId);
 }
+function noteKeptHoldsSql(text: string): string { return text; }
 
 const P = { p1: '$1', p2: '$2', p3: '$3', p4: '$4' } as const;
 

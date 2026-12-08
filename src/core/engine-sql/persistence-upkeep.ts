@@ -80,7 +80,7 @@ export const PERSISTENCE_UPKEEP_SQL = {
         WHERE r.worktree_id IS NULL AND r.source_incarnation=CASE WHEN roots.root LIKE 'db:%' THEN substring(roots.root FROM 4)::uuid END
         AND r.state IN ('queued','running','recovering') ORDER BY r.sequence LIMIT 1)
     ) head ON true`,
-  nextScanSlug: `SELECT slug FROM pages WHERE source_id=$1 AND ($2::text IS NULL OR slug>$2) ORDER BY slug LIMIT 1`,
+  nextScanSlug: `SELECT slug FROM pages WHERE source_id=$1 AND ($2::text IS NULL OR slug COLLATE "C">$2 COLLATE "C") ORDER BY slug COLLATE "C" LIMIT 1`,
   effectRecovering: `SELECT recovery IS NOT NULL AS recovering FROM persistence_effects WHERE id=$1`,
   recordSkippedTarget: `UPDATE persistence_effects SET data=jsonb_set(data,'{skipped}',COALESCE(data->'skipped','[]'::jsonb)||$3::text::jsonb)
     WHERE id=$1 AND execution_token=$2::uuid AND jsonb_array_length(COALESCE(data->'skipped','[]'::jsonb))<$4`,

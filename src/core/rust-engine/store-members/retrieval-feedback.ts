@@ -1,4 +1,5 @@
 import type { RetrievalEventInsert, RetrievalEventRead, RetrievalRatingBatch, AppliedRatingRow } from '../../engine-sql/retrieval-feedback.ts';
+import { withDates } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
 export const insertRetrievalEvents: StoreMember<[events: RetrievalEventInsert[]], void> = async (brain, events) => {
   if (!events.length) return;
@@ -9,8 +10,10 @@ export const insertRetrievalEvents: StoreMember<[events: RetrievalEventInsert[]]
   }))));
 };
 
-export const readRetrievalEvent: StoreMember<[id: string], RetrievalEventRead | null> = async (brain, id) =>
-  await storeCall({ member: 'readRetrievalEvent' }, () => brain.readRetrievalEvent(id)) as RetrievalEventRead | null;
+export const readRetrievalEvent: StoreMember<[id: string], RetrievalEventRead | null> = async (brain, id) => {
+  const row = await storeCall({ member: 'readRetrievalEvent' }, () => brain.readRetrievalEvent(id)) as RetrievalEventRead | null;
+  return row === null ? null : withDates(row, ['created_at']);
+};
 
 export const applyRetrievalRatings: StoreMember<[args: RetrievalRatingBatch], AppliedRatingRow[]> = async (brain, args) => {
   if (!args.targets.length) return [];

@@ -4,6 +4,7 @@ import type {WakeForgetClaim,WakeForgetSettle} from '../../engine-sql/jobs-wake.
 import type {WakeWatchFilter,WakeWatchRow} from '../../engine-sql/jobs-wake.ts';
 import type { WakeCredentialKind, WakeWatchInsert } from '../../engine-sql/jobs-wake.ts';
 import {withDates} from '../store-codec.ts';
+import {refusing} from './constraint-errors.ts';
 import {storeCall,type StoreMember} from './common.ts';
 const call=<T>(member:string,run:()=>Promise<T>)=>storeCall({member},run);
 export const listWakeWatches: StoreMember<[filter: WakeWatchFilter], WakeWatchRow[]> = async (brain, filter) =>
@@ -43,13 +44,13 @@ const isoText = (at: string): string => {
 };
 
 export const openWakeWatch: StoreMember<[watch: WakeWatchInsert], number> = (brain, watch) =>
-  call('openWakeWatch', () => brain.openWakeWatch({ ...watch, expiresAt: isoText(watch.expiresAt) }));
+  refusing('openWakeWatch', () => brain.openWakeWatch({ ...watch, expiresAt: isoText(watch.expiresAt) }));
 
 export const hasWakeTermsAcceptance: StoreMember<[principalKey: string, termsVersion: string], boolean> = (brain, principalKey, termsVersion) =>
   call('hasWakeTermsAcceptance', () => brain.hasWakeTermsAcceptance(principalKey, termsVersion));
 
 export const recordWakeTermsAcceptance: StoreMember<[principalKey: string, termsVersion: string], void> = async (brain, principalKey, termsVersion) => {
-  await call('recordWakeTermsAcceptance', () => brain.recordWakeTermsAcceptance(principalKey, termsVersion));
+  await refusing('recordWakeTermsAcceptance', () => brain.recordWakeTermsAcceptance(principalKey, termsVersion));
 };
 
 export const forgetWakeMember: StoreMember<[memberId: string], { ended: number; queued: number }> = (brain, memberId) =>

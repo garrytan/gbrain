@@ -51,7 +51,7 @@ const STORE_SETTINGS: ReadonlySet<string> = new Set([...TRUST_SETTINGS, ...WRITE
  * writer quiescence declaration skill activation sets (`gbrain.writer_quiesced`).
  */
 const SCOPE_SETTINGS: ReadonlySet<string> = new Set([
-  'gbrain.persistence_protocol', 'gbrain.writer_quiesced',
+  'gbrain.persistence_protocol', 'gbrain.writer_quiesced', 'gbrain.materializing_revision',
 ]);
 /**
  * Planner settings the transaction keeps in TypeScript, as PGLite reads them when unset and the values it accepts
@@ -78,7 +78,7 @@ function seen(engine: RustEngine): Set<string> {
  * and this one.
  */
 const SCHEMA_READ_SETTINGS: ReadonlySet<string> = new Set([
-  'gbrain.materializing_revision', 'gbrain.refresh_barrier',
+  'gbrain.refresh_barrier',
   'gbrain.trust_generation_bumped', 'gbrain.guest_note', 'gbrain.graduation_run',
 ]);
 /** Postgres's custom setting name: two or more simple identifiers separated by dots, here under `gbrain`. */

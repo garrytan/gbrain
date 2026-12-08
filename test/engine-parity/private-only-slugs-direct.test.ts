@@ -14,7 +14,9 @@ parityTest('private-only slugs require every scoped live row to be hidden', {met
   const scoped = (await engine.readPrivateOnlySlugs(names,{sourceId:'default'})).sort();
   expect(scoped).toEqual(['notes/only','notes/shared']);
   expect(await engine.readPrivateOnlySlugs(names,{sourceId:'default',sourceIds:['work']})).toEqual([]);
-  return {all,scoped};
+  const empty = await engine.readPrivateOnlySlugs(names,{sourceId:'default',sourceIds:[]});
+  expect(empty).toEqual([]);
+  return {all,scoped,empty};
 });
 parityTest('private-only slugs obey deletion visibility and empty input', {methods:['readPrivateOnlySlugs']}, async engine => {
   await engine.putPage('notes/private',{type:'note',title:'Private',compiled_truth:'fixture',frontmatter:{visibility:'private'}});

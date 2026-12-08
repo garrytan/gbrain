@@ -18,6 +18,7 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  'isFactPurged', 'listWriteGateReceiptsFor',
   'readDreamJobStatus',
   'lockDreamMapConfigRow',
   'hasWakeTermsAcceptance',
@@ -62,7 +63,6 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readSegmentedRewritePage',
   'readSegmentedRechunkPage',
   'readSegmentedLivePage',
-  'readSharedSkillCatalogIdentity',
   'listNearestFacts',
   'listCallOffCueFacts',
   'listPooledFactRows',
@@ -259,6 +259,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'readSharedSkillCatalogIdentity',
   'ensureDreamMapConfigRow',
   'writeDreamMapConfigRow',
   'openWakeWatch',

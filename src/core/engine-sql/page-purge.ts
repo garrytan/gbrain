@@ -20,6 +20,7 @@ type RawSql = Pick<BrainEngine, 'executeRaw'>;
 const P = { p1: '$1', p2: '$2', p3: '$3', p4: '$4' } as const;
 
 export const PAGE_FACTS = `(source_markdown_slug=${P.p2} OR ${extractedFromPageSql('facts', P.p2)})`;
+function pageFactsSql(): string { return PAGE_FACTS; }
 
 export interface PurgeClaimFactRow { id: number; fact: string; source: string | null }
 
@@ -38,7 +39,8 @@ export type PageVersionPurgeRow = Record<string, unknown>;
 export const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 export async function listPurgeClaimFacts(engine: RawSql, sourceId: string, slug: string): Promise<PurgeClaimFactRow[]> {
-  const rows = await engine.executeRaw<{ id: number; fact: string; source: string | null }>(`SELECT id,fact,source FROM facts WHERE source_id=${P.p1} AND ${PAGE_FACTS} ORDER BY id LIMIT 1000`, [sourceId, slug]);
+  const { text } = renderFragment(sqlFragment`SELECT id,fact,source FROM facts WHERE source_id=${trustedSql(P.p1)} AND ${trustedSql(pageFactsSql())} ORDER BY id LIMIT 1000`);
+  const rows = await engine.executeRaw<{ id: number; fact: string; source: string | null }>(text, [sourceId, slug]);
   return rows.map(r => ({ id: Number(r.id), fact: r.fact, source: r.source ?? null }));
 }
 
@@ -48,7 +50,7 @@ export async function listPurgeClaimTakes(engine: RawSql, pageId: number): Promi
 }
 
 export async function listPurgeSegmentClaims(engine: RawSql, sourceId: string, slug: string, pageId: number): Promise<string[]> {
-  const { text } = renderFragment(sqlFragment`SELECT fact AS c FROM facts WHERE source_id=${trustedSql(P.p1)} AND ${trustedSql(PAGE_FACTS)} AND NOT ${trustedSql(outcomeMarkerSql('facts'))} UNION SELECT claim FROM takes WHERE page_id=${trustedSql(P.p3)}`);
+  const { text } = renderFragment(sqlFragment`SELECT fact AS c FROM facts WHERE source_id=${trustedSql(P.p1)} AND ${trustedSql(pageFactsSql())} AND NOT ${trustedSql(outcomeMarkerSql('facts'))} UNION SELECT claim FROM takes WHERE page_id=${trustedSql(P.p3)}`);
   const rows = await engine.executeRaw<{ c: string }>(text, [sourceId, slug, pageId]);
   return [...new Set(rows.map(r => r.c))].sort(byText);
 }
@@ -68,14 +70,14 @@ export async function listPageLinkStreams(engine: RawSql, sourceId: string, page
 }
 
 export async function deletePurgedPageFacts(engine: RawSql, sourceId: string, slug: string): Promise<number> {
-  const { text } = renderFragment(sqlFragment`DELETE FROM facts WHERE source_id=${trustedSql(P.p1)} AND ${trustedSql(PAGE_FACTS)} RETURNING 1`);
+  const { text } = renderFragment(sqlFragment`DELETE FROM facts WHERE source_id=${trustedSql(P.p1)} AND ${trustedSql(pageFactsSql())} RETURNING 1`);
   return (await engine.executeRaw(text, [sourceId, slug])).length;
 }
 
 export async function insertPageFactPurges(engine: RawSql, sourceId: string, slug: string, requestId: string, actor: string): Promise<void> {
   const { text } = renderFragment(sqlFragment`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason)
     SELECT DISTINCT source_id,visibility,COALESCE(entity_slug,'*'),gbrain_fact_fingerprint(fact),${trustedSql(P.p3)}::uuid,${trustedSql(P.p4)},'page purge'
-    FROM facts WHERE source_id=${trustedSql(P.p1)} AND ${trustedSql(PAGE_FACTS)} AND NOT ${trustedSql(outcomeMarkerSql('facts'))} ON CONFLICT DO NOTHING`);
+    FROM facts WHERE source_id=${trustedSql(P.p1)} AND ${trustedSql(pageFactsSql())} AND NOT ${trustedSql(outcomeMarkerSql('facts'))} ON CONFLICT DO NOTHING`);
   await engine.executeRaw(text, [sourceId, slug, requestId, actor]);
 }
 
@@ -91,7 +93,7 @@ export async function readPurgePageBody(engine: RawSql, pageId: number): Promise
 
 export async function listPageMirrorFacts(engine: RawSql, sourceId: string, slug: string): Promise<PageMirrorFactRow[]> {
   const { text } = renderFragment(sqlFragment`SELECT DISTINCT gbrain_fact_fingerprint(fact) AS fact_hash,
-    visibility, COALESCE(entity_slug,'*') AS subject FROM facts WHERE source_id=${trustedSql(P.p1)} AND ${trustedSql(PAGE_FACTS)} AND NOT ${trustedSql(outcomeMarkerSql('facts'))}`);
+    visibility, COALESCE(entity_slug,'*') AS subject FROM facts WHERE source_id=${trustedSql(P.p1)} AND ${trustedSql(pageFactsSql())} AND NOT ${trustedSql(outcomeMarkerSql('facts'))}`);
   const rows = await engine.executeRaw<PageMirrorFactRow>(text, [sourceId, slug]);
   return rows.map(r => ({ fact_hash: r.fact_hash, visibility: r.visibility, subject: r.subject }))
     .sort((a, b) => byText(a.fact_hash, b.fact_hash) || byText(a.visibility, b.visibility) || byText(a.subject, b.subject));

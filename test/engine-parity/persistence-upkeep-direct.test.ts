@@ -10,6 +10,10 @@ import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
 const id = 'c0000000-0000-4000-8000-000000000001';
+async function refusal(run: () => Promise<unknown>): Promise<never> {
+  try { await run(); } catch (error) { expect(error).toMatchObject({ code: 'engine_capability_missing' }); throw error; }
+  throw new Error('expected engine_capability_missing');
+}
 async function fixtureStore(engine: BrainEngine, backend: string) {
   if (backend === 'rust') {
     const rust = engine as RustEngine;
@@ -22,6 +26,7 @@ async function fixtureStore(engine: BrainEngine, backend: string) {
 parityTest('journal upkeep missing targets have no effects or invented receipts', {
   methods: ['persistenceUpkeepStore'],
 }, async (engine, backend) => {
+  if (backend === 'rust') return refusal(async () => (await engine.persistenceUpkeepStore()).nextScanSlug('default', null));
   const store = await fixtureStore(engine, backend);
   const rows = {
     receipt: await store.lockCompactionReceipt(id, null), unfinished: await store.hasUnfinishedEffect(id),
@@ -43,12 +48,12 @@ parityTest('journal upkeep scan is ordered and source filtered', {
   methods: ['persistenceUpkeepStore', 'putPage'],
 }, async (engine, backend) => {
   const store = await fixtureStore(engine, backend);
-  await engine.putPage('notes/b', { type: 'note', title: 'B', compiled_truth: 'B', timeline: '' });
-  await engine.putPage('notes/a', { type: 'note', title: 'A', compiled_truth: 'A', timeline: '' });
+  await engine.putPage('notes/z', { type: 'note', title: 'Z', compiled_truth: 'Z', timeline: '' });
+  await engine.putPage('notes/ä', { type: 'note', title: 'A umlaut', compiled_truth: 'A umlaut', timeline: '' });
   const first = await store.nextScanSlug('default', null);
   const second = await store.nextScanSlug('default', first);
   const end = await store.nextScanSlug('default', second);
   const other = await store.nextScanSlug('missing', null);
-  expect([first, second, end, other]).toEqual(['notes/a', 'notes/b', null, null]);
+  expect([first, second, end, other]).toEqual(['notes/z', 'notes/ä', null, null]);
   return [first, second, end, other];
 });

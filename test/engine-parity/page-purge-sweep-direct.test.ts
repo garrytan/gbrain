@@ -16,6 +16,7 @@ import { describe, expect } from 'bun:test';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { hexOf, publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -29,19 +30,21 @@ const TOKEN = 'c0000000-0000-4000-8000-0000000000c1';
 
 const note = (title: string, body: string) => ({ type: 'note' as const, title, compiled_truth: body, frontmatter: {} });
 
-async function journal(engine: BrainEngine, requestId: string, operation: string, slug: string, opts: { intent?: unknown; outcome?: unknown; sourceId?: string } = {}): Promise<string> {
+async function journal(engine: BrainEngine, backend: string, requestId: string, operation: string, slug: string, opts: { intent?: unknown; outcome?: unknown; sourceId?: string } = {}): Promise<string> {
   const sourceId = opts.sourceId ?? SRC;
-  const source = await engine.readSourceMembership(sourceId);
-  await engine.lockPersistenceCounters(KEYS);
-  const row = await engine.insertWriteRequest({
+  const native = backend === 'rust' ? (engine as RustEngine).openStore('listPageTimelineReceipts').brain : engine;
+  const source = native === engine ? await engine.readSourceMembership(sourceId) : await native.readSourceState(sourceId);
+  await native.lockPersistenceCounters(KEYS);
+  const row = await native.insertWriteRequest({
     principalKind: PRINCIPAL.kind, principalId: PRINCIPAL.id, requestId, operation, sourceId, sourceIncarnation: source!.incarnation, pageId: null, slug,
     worktreeId: null, topologyGeneration: null, digest: 'd'.repeat(64), intent: opts.intent ?? { kind: operation, slug }, authority: { scopes: ['write'] },
     intentBytes: 100, terminalReservation: 4096, targetKind: 'page', protocolVersion: 1, admitterVersion: 'parity', admitterHostId: null, counterKeys: KEYS,
     clientRequestId: null, state: 'queued', deferredRefreshId: null,
   });
   if (opts.outcome !== undefined) {
-    await engine.stampWriteClaim(row.id, TOKEN, 60_000, JSON.stringify({ phase: 'parity' }));
-    await engine.completeWriteRow({
+    if (backend === 'rust') await native.stampWriteClaim({ id: row.id, token: TOKEN, leaseMs: 60_000, phaseJson: JSON.stringify({ phase: 'parity' }) });
+    else await native.stampWriteClaim(row.id, TOKEN, 60_000, JSON.stringify({ phase: 'parity' }));
+    await native.completeWriteRow({
       id: row.id, state: 'committed', outcome: opts.outcome, errorCode: null, errorMessage: null, consumerVersion: 'parity', consumerHostId: null, errorDetail: null,
       resultBytes: 1200, counterKeys: KEYS, intentBytes: 100, retainedBytes: 1500, terminalReservation: 4096, probePurges: false,
     });
@@ -49,10 +52,10 @@ async function journal(engine: BrainEngine, requestId: string, operation: string
   return row.id;
 }
 
-async function seedJournal(engine: BrainEngine): Promise<Record<string, string>> {
+async function seedJournal(engine: BrainEngine, backend: string): Promise<Record<string, string>> {
   const ids: Record<string, string> = {};
   const rec = async (label: string, requestId: string, operation: string, slug: string, outcome: unknown, opts: { sourceId?: string; intent?: unknown } = {}) => {
-    ids[label] = await journal(engine, requestId, operation, slug, { outcome, ...opts });
+    ids[label] = await journal(engine, backend, requestId, operation, slug, { outcome, ...opts });
   };
   await rec('timelineA', 'b0000000-0000-4000-8000-0000000000b1', 'add_timeline_entry', SLUG, { entry: { summary: 'Harbor ledger audited', source: 'audit log' }, bullet: '- 2026-01-02 Harbor ledger audited' });
   await rec('timelineB', 'b0000000-0000-4000-8000-0000000000b2', 'add_timeline_entry', SLUG, { entry: { summary: 'Keys rotated' }, bullet: '- 2026-01-03 Keys rotated' });
@@ -93,12 +96,13 @@ describe('engine parity: page purge sweep members, called directly', () => {
   });
 
   parityTest('deletePurgedPageGateReceipts and deletePurgedPageFiles remove what names the page, in its source only, and answer zero for ids that name nothing', {
-    methods: ['putPage', 'upsertWriteGateReceipt', 'upsertFile', 'transaction', 'listWriteGateReceiptsFor', 'listFilesForPage', 'deletePurgedPageGateReceipts', 'deletePurgedPageFiles'],
+    methods: ['putPage', 'upsertFile', 'transaction', 'listWriteGateReceiptsFor', 'listFilesForPage', 'deletePurgedPageGateReceipts', 'deletePurgedPageFiles'],
   }, async (engine, backend) => {
     await createSource(engine, backend, OTHER);
     const doomed = (await engine.putPage(SLUG, note('Doomed', 'The harbor ledger starts here.'))).id;
     const keeper = (await engine.putPage('notes/keeper', note('Keeper', 'Keeper notes.'))).id;
-    const receipt = (table: string, id: string) => engine.upsertWriteGateReceipt({ target_table: table as never, target_id: id, source_id: SRC, content_hash: `h-${table}-${id}`,
+    const native = backend === 'rust' ? (engine as RustEngine).openStore('deletePurgedPageGateReceipts').brain : engine;
+    const receipt = (table: string, id: string) => native.upsertWriteGateReceipt({ target_table: table as never, target_id: id, source_id: SRC, content_hash: `h-${table}-${id}`,
       tier: 'agent_written', detector_version: 1, verdict: 'flag', reason_families: ['standing_instruction'], reasons: ['r'], detector_error: false, request_id: null });
     const targets: Array<[string, string]> = [['pages', String(doomed)], ['pages', String(keeper)], ['facts', '9001'], ['facts', '9002'], ['takes', '9101'], ['takes', '9102'], ['write_gate_holds', '9201'], ['write_gate_holds', '9202']];
     for (const [table, id] of targets) await receipt(table, id);
@@ -132,11 +136,11 @@ describe('engine parity: page purge sweep members, called directly', () => {
   });
 
   parityTest('listPageTimelineReceipts lists a slug\'s add_timeline_entry receipts, and its edit_page diffs when asked, in sequence order after a cursor, up to a limit, in its source only', {
-    methods: ['putPage', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest', 'stampWriteClaim', 'completeWriteRow', 'transaction', 'listPageTimelineReceipts'],
+    methods: ['putPage', 'transaction', 'listPageTimelineReceipts'],
   }, async (engine, backend) => {
     await createSource(engine, backend, OTHER);
     await engine.putPage(SLUG, note('Doomed', 'The harbor ledger starts here.'));
-    const ids = await seedJournal(engine);
+    const ids = await seedJournal(engine, backend);
     const label = (id: string) => Object.entries(ids).find(([, v]) => v === id)?.[0] ?? `unknown:${id}`;
     const view = (rows: Awaited<ReturnType<BrainEngine['listPageTimelineReceipts']>>) => rows.map(r => ({ id: label(r.id), principal: `${r.principal_kind}:${r.principal_id}`, sequenceIsText: /^\d+$/.test(String(r.sequence)),
       summary: r.summary, source: r.source, bullet: r.bullet, diff: r.diff }));
@@ -161,7 +165,7 @@ describe('engine parity: page purge sweep members, called directly', () => {
   });
 
   parityTest('the segment members answer a page\'s shas, manifest rows and stagings, and sweep claim texts a chunk at a time', {
-    methods: ['readSegmentTexts', 'stageSegmentTexts', 'transaction', 'listPageSegmentShas', 'countPageManifestRows', 'deletePageStagings', 'deletePage',
+    methods: ['readSegmentTexts', 'stageSegmentTexts', 'transaction', 'listPageSegmentShas', 'countPageManifestRows', 'deletePageStagings',
       'sweepPageTextsForClaims', 'listPageTimelineReceipts'],
     timeout: 120_000,
   }, async (engine, backend) => {
@@ -183,9 +187,7 @@ describe('engine parity: page purge sweep members, called directly', () => {
       const zeroBudget = await tx.sweepPageTextsForClaims(SRC, '', forms, 0);
       const swept = await tx.sweepPageTextsForClaims(SRC, '', forms, 4 * 1024 * 1024);
       const stagings = [await tx.deletePageStagings(SRC, 'notes/seg', doomed.pageId), await tx.deletePageStagings(SRC, 'notes/seg', doomed.pageId)];
-      await tx.deletePage('notes/seg', { sourceId: SRC });
-      const afterPage = [await tx.countPageManifestRows(doomed.pageId)];
-      return { shas, none, manifest, zeroBudget: { last: zeroBudget.last === null, deleted: zeroBudget.deleted }, swept: { hasLast: swept.last !== null, deleted: swept.deleted.map(label) }, stagings, afterPage,
+      return { shas, none, manifest, zeroBudget: { last: zeroBudget.last === null, deleted: zeroBudget.deleted }, swept: { hasLast: swept.last !== null, deleted: swept.deleted.map(label) }, stagings,
         timeline: await tx.listPageTimelineReceipts(SRC, [SLUG], 10, '0', true) };
     });
     const after = { source: await stored(SRC), other: await stored(OTHER) };

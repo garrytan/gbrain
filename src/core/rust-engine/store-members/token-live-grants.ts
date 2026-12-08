@@ -3,7 +3,7 @@ import {uuidText} from '../store-codec.ts';
 import {refusing} from './constraint-errors.ts';
 import {storeCall,type StoreMember} from './common.ts';
 export const readActiveAccessTokenGrant: StoreMember<[id: string, field: ActiveTokenGrantField], { value: unknown } | null> = async (brain, id, field) => {
-  const raw = await storeCall({ member: 'readActiveAccessTokenGrant' }, () => brain.readActiveAccessTokenGrant(id)) as Record<string, unknown> | null;
+  const raw = await storeCall({ member: 'readActiveAccessTokenGrant' }, () => brain.readActiveAccessTokenGrant(uuidText(id))) as Record<string, unknown> | null;
   return raw ? { value: raw[field] } : null;
 };
 

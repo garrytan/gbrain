@@ -13,6 +13,7 @@ parityTest('retrieval events retain live page references and ignore duplicate ev
   expect(row?.client_id).toBe(event.client_id);
   expect(row?.pages).toEqual(event.pages);
   expect(row?.links).toEqual([]);
+  expect(row?.created_at).toBeInstanceOf(Date);
   expect(Number.isFinite(Date.parse(String(row?.created_at)))).toBe(true);
   expect(await engine.readRetrievalEvent('fixture-missing')).toBeNull();
   return {id:row!.id,pages:row!.pages,links:row!.links};

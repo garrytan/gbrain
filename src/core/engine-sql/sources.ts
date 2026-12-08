@@ -14,6 +14,7 @@ import type { RawQuery } from './executor.ts';
 import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { renderFragment } from './fragment.ts';
 import { ANY_OWNER_ONLY_SQL, OWNER_ONLY_LINEAGE_PRESENT_SQL } from '../access/owner-only.ts';
+import { scrubCapturedSource } from '../persistence/capture-scrub.ts';
 
 function parseSourceConfig(raw: unknown): Record<string, unknown> {
   if (typeof raw === 'string') {
@@ -461,6 +462,8 @@ export async function deleteSourceRecord(exec: SqlExecutor, id: string, opts: { 
   const stranded = rows.find(row => row.id === null);
   if (stranded) return { deleted: false, stranded: Number(stranded.stranded) };
   if (!rows.length) return { deleted: false, stranded: 0 };
+  // The source cascade's Postgres shadow capture can still retain old page bodies after the source row is gone.
+  await scrubCapturedSource(exec, id);
   await exec.run(sqlFragment`WITH ${removedSourceScrubCtes(id, sqlFragment`NOT EXISTS (SELECT 1 FROM sources WHERE id = ${id})`)} SELECT 1`);
   return { deleted: true, stranded: 0 };
 }

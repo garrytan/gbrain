@@ -1,14 +1,3 @@
-import type {SegmentedVectorInstall} from './engine-sql/segmented-writes.ts';
-import type * as DreamCycleSql from './engine-sql/dream-cycle.ts';
-import * as SegmentedWritesSql from './engine-sql/segmented-writes.ts';
-import * as segmentedWritesImpl from './engine-sql/segmented-writes.ts';
-import type {SegmentedLivePageRow,SegmentedRechunkPageRow,SegmentedRewritePageRow,SegmentedStaleRowsOpts,SegmentedStaleRowRow,LiveEmbedSegmentRow,SegmentChunkRowRow} from './engine-sql/segmented-writes.ts';
-import type { FenceProjectionTarget } from './engine-sql/facts.ts';
-import type { RevivalPageRow } from './engine-sql/write-guards.ts';
-import type { SyncCheckpointAdvance } from './engine-sql/sources.ts';
-import type { FactPreimage } from './engine-sql/facts.ts';
-import type { WriteRequest } from './persistence/model.ts';
-import type { SyncAdmissionEffectsInput } from './engine-sql/sync-admission.ts';
 import type { CoreEditNoticeRow } from './engine-sql/trust-tier-reads.ts';
 import type { ExportPageKey, ExportPageKeyQuery, ExportPageRow, ExportWithdrawalRow, NormalizedFenceLines, SegmentedPageHead, BodyManifestRow, BodyManifestMeta, BodyManifestOutline } from './engine-sql/export-reads.ts';
 import type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions } from './page-state/types.ts';
@@ -77,22 +66,6 @@ import type {
   EnrichCandidatesOpts, EnrichCandidate,
 } from './types.ts';
 
-/**
- * v0.27.1: file row for binary-asset metadata. Mirrors the `files` table
- * shape on both engines (Postgres has had it since v0.18; PGLite gets it
- * via migration v36).
- */
-/**
- * Options for `traverseGraph`.
- *
- * `frontierCap`: when set, each breadth-first layer adds at most N new
- * pages, chosen after deduplication in (slug, id) order. Default: unset = no
- * per-layer cap (the walk is still bounded by TRAVERSE_WALK_ROW_CAP).
- *
- * NOTE: no truncation signal is exposed yet. The per-layer cap now dedupes
- * before it limits, which was the precondition in TODOS.md → "T8 truncation
- * signal"; restoring the callback is still open there.
- */
 /**
  * v0.38: bare row shape returned by `BrainEngine.listAllSources()`.
  * Kept lean (no per-source page_count) so the autopilot tick stays O(1)
@@ -493,6 +466,7 @@ import type { BodyFlipInput, BodyFlipResult, BodyRegion, BodyStagingInput, BodyS
   SegmentedPageMeta, SegmentSweepOptions, SegmentSweepResult, SegmentTextInput } from './page-body/types.ts';
 import type { SegmentDerivationInput, SegmentDerivationKind, SegmentDerivationRow } from './page-body/derivations.ts';
 import type { ListReadMembers } from './engine-members/list-reads.ts';
+import type { Part5FacadeMembers } from './engine-members/part5-facade-members.ts';
 import type { ReadStatementMembers } from './engine-members/read-statements.ts';
 import type { FactsStatementMembers } from './engine-members/facts-statements.ts';
 import type { PersistenceMembers } from './engine-members/persistence.ts';
@@ -1028,18 +1002,11 @@ export interface SourceRecordRow {
   created_at: Date; archived?: boolean; newest_content_at?: Date | null;
 }
 
-export interface BrainEngine extends ListReadMembers, ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers {
+export interface BrainEngine extends Part5FacadeMembers, ListReadMembers, ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
   readonly kind: 'postgres' | 'pglite' | 'rust';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind
 
-  lockSourceForUpdate(sourceId: string): Promise<void>;
-  readAdmittedWriteRequests(principalKind: string, principalId: string, requestIds: readonly string[], committedOnly: boolean): Promise<WriteRequest[]>;
-  writeSyncAdmissionStamp(op: string, fingerprint: string, value: string): Promise<string>;
-  readSyncAdmissionEffects(input: SyncAdmissionEffectsInput): Promise<{ pinned: boolean; destructive: boolean }>;
-  insertSource(row: import('./engine-sql/sources.ts').SourceInsert): Promise<void>;
-  readPageSizeRows(sourceId: string, maxBytes: number, slugs: readonly string[] | null): Promise<import('./engine-sql/sources.ts').PageSizeRow[]>;
-  holdPageEmbedding(pageId: number, reason: string): Promise<void>;
   // Lifecycle
   connect(config: EngineConfig): Promise<void>;
   disconnect(): Promise<void>;
@@ -1497,15 +1464,6 @@ export interface BrainEngine extends ListReadMembers, ReadStatementMembers, Fact
   readOpCheckpointKeys(op: string, fingerprint: string): Promise<{ keys: string[]; corruptParent: boolean }>;
   /** The checkpoint parent deleted, its paths with it; a missing row is a no-op (op-checkpoint.ts clearOpCheckpoint). */
   deleteOpCheckpoint(op: string, fingerprint: string): Promise<void>;
-  writeOpCheckpointKeys(op: string, fingerprint: string, keys: string[]): Promise<void>;
-  appendOpCheckpointPaths(op: string, fingerprint: string, paths: string[]): Promise<void>;
-  deleteOpCheckpointPaths(op: string, fingerprint: string): Promise<void>;
-
-  /** Checkpoint JSON records, scoped by operation and fingerprint. */
-  readOpCheckpointRecords(op: string, fingerprints: readonly string[]): Promise<unknown[]>;
-  writeOpCheckpointRecords(op: string, rows: ReadonlyArray<{ fingerprint: string; record: unknown }>): Promise<void>;
-  readOpCheckpointRecord(op: string, fingerprint: string, opts?: { freshWithinDays?: number }): Promise<OpCheckpointRecord | null>;
-
   /** The get_health memo's page clock: a string that changes whenever a page is written (health-memo.ts). */
   readHealthMemoClock(): Promise<string>;
   /** The live sources whose own contextual-retrieval mode is per_chunk_synopsis, by id (synopsis-sweep.ts). */
@@ -2549,15 +2507,6 @@ export interface BrainEngine extends ListReadMembers, ReadStatementMembers, Fact
    * housekeeping — reads already treat expired rows as misses (#4069).
    */
   sweepDreamVerdicts(): Promise<number>;
-  /** The status of one job, or null when it is gone (the retriage pre-cancel re-check). Reads minion_jobs. */
-  readDreamJobStatus(id: number): Promise<{ status: string } | null>;
-  /** Creates the config row `key` holding an empty map when it is missing (dream breaker and write deferrals; run in a transaction). */
-  ensureDreamMapConfigRow(key: string): Promise<void>;
-  /** Locks the config row `key` until the transaction ends; returns its value and the database clock, or null when it is missing. */
-  lockDreamMapConfigRow(key: string): Promise<DreamCycleSql.DreamMapConfigRow | null>;
-  /** Writes the config row `key` (dream breaker and write deferrals). */
-  writeDreamMapConfigRow(key: string, value: string): Promise<void>;
-
   // ============================================================
   // v0.32.6 Contradiction probe — batched takes fetch + cache + trends
   // ============================================================
@@ -2960,45 +2909,6 @@ export interface BrainEngine extends ListReadMembers, ReadStatementMembers, Fact
    * first when the slug exists across multiple sources.
    */
   /** `preimage` (#5984): the caller's own read of the page under its page guard in this transaction; versioned without a re-read. `reason`/`historyGap` (GBRA-217, sync imports): the snapshot's change reason and the page's history-gap marker. */
-  readLatestVersionId(pageId: number): Promise<number | null>;
-  stampVersionChangeReason(spec: { pageId: number; afterVersionId: number; reason: string }): Promise<number>;
-  readFactPreimages(sourceId: string, ids: readonly number[]): Promise<FactPreimage[]>;
-  restoreFactPreimage(sourceId: string, preimage: Record<string, unknown>): Promise<boolean>;
-  listFactIdsBySourcePrefix(sourceId: string, slug: string, sourcePrefix: string): Promise<number[]>;
-  expireFactRows(sourceId: string, ids: readonly number[]): Promise<void>;
-  advanceSyncCheckpoint(input: SyncCheckpointAdvance): Promise<{ advanced: boolean; pinnedSlugMode: string | null }>;
-  hasSegmentStorage(): Promise<boolean>;
-  listRevivalPages(slug: string, sourceId: string | null): Promise<RevivalPageRow[]>;
-  readDatabaseClock(): Promise<string>;
-  listFenceRetireCandidates(target: FenceProjectionTarget): Promise<FactPreimage[]>;
-  hasSharedSkillPack(sourceId: string, incarnation: string): Promise<boolean>;
-  requestGitHoldRetry(sourceId: string, incarnation: string, paths: readonly string[], requestedAt: string): Promise<void>;
-  setAccessMemberDisabled(id: string, disabled: boolean): Promise<void>;
-  setAccessMemberEmail(id: string, email: string | null): Promise<boolean>;
-  setAccessMemberKind(id: string, kind: AccessMembersSql.AccessMemberKind): Promise<void>;
-  tombstoneAccessMember(id: string): Promise<void>;
-  addAccessGroupMembers(groupId: string, memberIds: readonly string[]): Promise<boolean>;
-  removeAccessGroupMembers(groupId: string, memberIds: readonly string[]): Promise<void>;
-  deleteAccessGroup(id: string): Promise<void>;
-  readSegmentedLivePage(pageId: number): Promise<SegmentedLivePageRow | null>;
-  readSegmentedRechunkPage(pageId: number): Promise<SegmentedRechunkPageRow | null>;
-  readSegmentedRewritePage(pageId: number): Promise<SegmentedRewritePageRow | null>;
-  hasLiveSegmentedPage(sourceId: string, slug: string): Promise<boolean>;
-  countSegmentedEmbedRows(pageId: number, column: string): Promise<{ total: number; stale: number }>;
-  listSegmentedStaleRows(pageId: number, column: string, opts: SegmentedStaleRowsOpts): Promise<SegmentedStaleRowRow[]>;
-  readSegmentChunkInputHashes(pageId: number, chunkIndexes: readonly number[]): Promise<Array<{ chunk_index: number; embedding_input_hash: string | null }>>;
-  listLiveEmbedSegments(pageId: number): Promise<LiveEmbedSegmentRow[]>;
-  listSegmentChunkRows(pageId: number, occurrenceId: number): Promise<SegmentChunkRowRow[]>;
-  restorePageUpdatedAt(pageId: number, updatedUs: string): Promise<void>;
-  restorePageDeletedAt(pageId: number, deletedAt: string): Promise<void>;
-  splitManifestGeneration(pageId: number, generation: number, stagingId: string): Promise<void>;
-  setSegmentedVersionHash(pageId: number, generation: number, contentHash: string, bodyBytes: number): Promise<void>;
-  setMaterializingRevision(revision: string): Promise<void>;
-  installSegmentedVectors(pageId: number, column: ResolvedColumn, model: string | null, vectors: readonly SegmentedVectorInstall[]): Promise<number>;
-  listAccessMemberLinks(memberId: string | null): Promise<AccessMembersSql.AccessMemberLinkRow[]>;
-  readCredentialBindingForUpdate(target: AccessMembersSql.CredentialTarget, opts: { readsUnscoped: boolean }): Promise<AccessMembersSql.CredentialBindingRow | undefined>;
-  writeCredentialBinding(target: AccessMembersSql.CredentialTarget, binding: AccessMembersSql.CredentialBinding): Promise<void>;
-  writeCredentialReadsUnscoped(target: AccessMembersSql.CredentialTarget, readsUnscoped: boolean): Promise<void>;
   createVersion(slug: string, opts?: { sourceId?: string; preimage?: PageSnapshot } & import('./page-state/versions.ts').VersionHistory): Promise<PageVersion>;
   /**
    * v0.31.8 (D12 + D16): `opts.sourceId` source-scopes the page-id lookup.

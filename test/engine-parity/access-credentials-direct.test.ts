@@ -95,14 +95,17 @@ describe('engine parity: access token and OAuth credential members, called direc
     expect(out.byName).toEqual(['twin-a', 'twin-b']);
     expect(out.byId).toBe('solo');
     expect(out.after).toEqual({ 'twin-a': false, 'twin-b': false, solo: false, keep: true });
+    await expect(engine.revokeAccessToken('not-a-uuid')).rejects.toThrow('invalid input syntax for type uuid');
     return out;
   });
 
   parityTest('readActiveAccessTokenByHash reads the whole row of an active token for either caller, with the hash it was given, and none for a revoked or unknown hash', {
-    methods: ['insertAccessToken', 'readActiveAccessTokenByHash', 'revokeAccessToken'],
+    methods: ['insertAccessToken', 'readActiveAccessTokenByHash', 'revokeAccessToken', 'touchAccessTokenLastUsed', 'writeCredentialReadsUnscoped'],
   }, async (engine) => {
     const reader = await token(engine, 'reader', 'tok-reader');
     const writer = await token(engine, 'writer', 'tok-writer', { scopes: ['read', 'write'], source_grant: 'federated', source_id: 'default', federated_read: ['default'] });
+    await engine.touchAccessTokenLastUsed(reader.id, true);
+    await engine.writeCredentialReadsUnscoped({ kind: 'token', id: reader.id }, true);
     const names = new Map([[reader.id, 'reader'], [writer.id, 'writer']]);
     const read = async (secret: string, caller: 'provider' | 'transport') => {
       const row = await engine.readActiveAccessTokenByHash(hashToken(secret), caller);
@@ -110,7 +113,8 @@ describe('engine parity: access token and OAuth credential members, called direc
       return {
         id: names.get(String(row.id)), name: row.name, scopes: row.scopes, source_grant: row.source_grant, source_id: row.source_id,
         federated_read: row.federated_read, permissions: row.permissions, revoked_at: row.revoked_at,
-        sameHash: row.token_hash === hashToken(secret), createdIsDate: row.created_at instanceof Date, last_used_at: row.last_used_at,
+        sameHash: row.token_hash === hashToken(secret), createdIsDate: row.created_at instanceof Date, lastUsedIsDate: row.last_used_at instanceof Date,
+        readsUnscopedIsDate: row.reads_unscoped instanceof Date,
       };
     };
     const out: Record<string, unknown> = {
@@ -122,7 +126,10 @@ describe('engine parity: access token and OAuth credential members, called direc
     await engine.revokeAccessToken(writer.id);
     out.revoked = await read('tok-writer', 'provider');
     expect(out.reader).not.toBeNull();
+    expect((out.reader as { lastUsedIsDate: boolean; readsUnscopedIsDate: boolean }).lastUsedIsDate).toBe(true);
+    expect((out.reader as { lastUsedIsDate: boolean; readsUnscopedIsDate: boolean }).readsUnscopedIsDate).toBe(true);
     expect(out.revoked).toBeNull();
+    await expect(engine.touchAccessTokenLastUsed('not-a-uuid', true)).rejects.toThrow('invalid input syntax for type uuid');
     return out;
   });
 
