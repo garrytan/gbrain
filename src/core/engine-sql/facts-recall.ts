@@ -60,3 +60,5 @@ export async function listPooledFactRows(raw: EngineRawRead, scope: FactPoolScop
   const { text, params } = renderFragment(sqlFragment`SELECT f.* FROM facts f WHERE ${poolWhere(scope, filters)} AND f.id = ANY(${[...ids]}::bigint[])`);
   return raw<FactRowSqlShape>(text, params);
 }
+
+export type {FactRowSqlShape};
