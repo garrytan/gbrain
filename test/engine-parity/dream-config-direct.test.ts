@@ -1,0 +1,64 @@
+/**
+ * BrainEngine parity — the dream breaker's and write deferrals' config map and the retriage job status re-check
+ * (engine-sql/dream-cycle.ts), called directly.
+ *
+ * Authoring gate (docs/TESTING.md#authoring-gate):
+ *  - Contract: ensureDreamMapConfigRow, lockDreamMapConfigRow, writeDreamMapConfigRow and readDreamJobStatus answer
+ *    the same on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1).
+ *  - Regression: an engine that answers one of these differently resets a breaker map that exists, loses a written map,
+ *    creates a row on a write to a missing key, or reports a job that is gone.
+ *  - Seam: the engine members, called with the arm's engine, each inside a transaction as the callers run them. The
+ *    database clock the lock returns is compared by its form only.
+ *  - Not covered: the callers (cycle/dream-breaker.ts, cycle/dream-write-deferral.ts, commands/dream-retriage.ts), which
+ *    still run their own statements. readDreamJobStatus is compared only for a job that does not exist: no typed member
+ *    the Rust store serves can create a minion job, so the found-job answer is checked on the SQL arms' own tests only.
+ */
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const CLOCK = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const lockRow = (row: { value: string; now: string } | null) => row && { value: row.value, clockForm: CLOCK.test(row.now) };
+
+describe('engine parity: dream config map and job status members, called directly', () => {
+  parityTest('ensureDreamMapConfigRow creates an empty map once, writeDreamMapConfigRow replaces it, and lockDreamMapConfigRow reads it with the database clock', {
+    methods: ['ensureDreamMapConfigRow', 'lockDreamMapConfigRow', 'writeDreamMapConfigRow'],
+  }, async (engine) => {
+    const key = 'dream.breaker.contained-example';
+    const out = {
+      missing: lockRow(await engine.lockDreamMapConfigRow(key)),
+      created: await engine.transaction(async (tx) => {
+        await tx.ensureDreamMapConfigRow(key);
+        return lockRow(await tx.lockDreamMapConfigRow(key));
+      }),
+      written: await engine.transaction(async (tx) => {
+        await tx.ensureDreamMapConfigRow(key);
+        await tx.lockDreamMapConfigRow(key);
+        await tx.writeDreamMapConfigRow(key, JSON.stringify({ 'phase-a': '2026-12-08T00:00:00.000Z' }));
+        return lockRow(await tx.lockDreamMapConfigRow(key));
+      }),
+      ensuredAgain: await engine.transaction(async (tx) => {
+        await tx.ensureDreamMapConfigRow(key);
+        return lockRow(await tx.lockDreamMapConfigRow(key));
+      }),
+      writeMissing: await engine.transaction(async (tx) => {
+        await tx.writeDreamMapConfigRow('dream.write-deferrals.missing-example', '{"x":1}');
+        return lockRow(await tx.lockDreamMapConfigRow('dream.write-deferrals.missing-example'));
+      }),
+    };
+    expect(out.created).toEqual({ value: '{}', clockForm: true });
+    expect(out.ensuredAgain?.value).toBe('{"phase-a":"2026-12-08T00:00:00.000Z"}');
+    expect(out.writeMissing).toBeNull();
+    return out;
+  });
+
+  parityTest('readDreamJobStatus answers null for a job that does not exist', {
+    methods: ['readDreamJobStatus'],
+  }, async (engine) => {
+    const out = { gone: await engine.readDreamJobStatus(987_654_321), zero: await engine.readDreamJobStatus(0) };
+    expect(out).toEqual({ gone: null, zero: null });
+    return out;
+  });
+});

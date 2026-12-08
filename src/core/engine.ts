@@ -1,4 +1,5 @@
 import type {SegmentedVectorInstall} from './engine-sql/segmented-writes.ts';
+import type * as DreamCycleSql from './engine-sql/dream-cycle.ts';
 import * as SegmentedWritesSql from './engine-sql/segmented-writes.ts';
 import * as segmentedWritesImpl from './engine-sql/segmented-writes.ts';
 import type {SegmentedLivePageRow,SegmentedRechunkPageRow,SegmentedRewritePageRow,SegmentedStaleRowsOpts,SegmentedStaleRowRow,LiveEmbedSegmentRow,SegmentChunkRowRow} from './engine-sql/segmented-writes.ts';
@@ -2548,6 +2549,14 @@ export interface BrainEngine extends ListReadMembers, ReadStatementMembers, Fact
    * housekeeping — reads already treat expired rows as misses (#4069).
    */
   sweepDreamVerdicts(): Promise<number>;
+  /** The status of one job, or null when it is gone (the retriage pre-cancel re-check). Reads minion_jobs. */
+  readDreamJobStatus(id: number): Promise<{ status: string } | null>;
+  /** Creates the config row `key` holding an empty map when it is missing (dream breaker and write deferrals; run in a transaction). */
+  ensureDreamMapConfigRow(key: string): Promise<void>;
+  /** Locks the config row `key` until the transaction ends; returns its value and the database clock, or null when it is missing. */
+  lockDreamMapConfigRow(key: string): Promise<DreamCycleSql.DreamMapConfigRow | null>;
+  /** Writes the config row `key` (dream breaker and write deferrals). */
+  writeDreamMapConfigRow(key: string, value: string): Promise<void>;
 
   // ============================================================
   // v0.32.6 Contradiction probe — batched takes fetch + cache + trends

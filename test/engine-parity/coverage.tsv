@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 787/1021
+# covered: 791/1025
+# dream_config_direct: 4/4
 # wake_forget_direct: 5/5
 # access_credentials_direct: 9/9
 # retention_purge_direct: 11/11
@@ -239,6 +240,10 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readDreamJobStatus	dream_config_direct	yes	1	no	yes	yes	serves
+ensureDreamMapConfigRow	dream_config_direct	yes	1	no	yes	yes	serves
+lockDreamMapConfigRow	dream_config_direct	yes	1	no	yes	yes	serves
+writeDreamMapConfigRow	dream_config_direct	yes	1	no	yes	yes	serves
 openWakeWatch	wake_forget_direct	yes	3	no	yes	yes	serves
 hasWakeTermsAcceptance	wake_forget_direct	yes	3	no	yes	yes	serves
 recordWakeTermsAcceptance	wake_forget_direct	yes	3	no	yes	yes	serves
