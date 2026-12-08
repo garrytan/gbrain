@@ -1592,6 +1592,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     return idleProbeImpl.probeIdleWork(exec, spec, { signal: opts?.signal });
   }
   relationExists(table: string) { return purgeReceiptImpl.relationExists(this, table); }
+  listWantedPages(opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number }) { return cliReadsOpsImpl.listWantedPages(this.executeRaw.bind(this), opts); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }

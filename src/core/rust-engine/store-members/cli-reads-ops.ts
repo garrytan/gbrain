@@ -1,3 +1,4 @@
+import type { WantedPageRow } from '../../engine-sql/cli-reads-ops.ts';
 import type { ExactScanOpts, ExactBatchRow } from '../../search/exact-scan.ts';
 import { takeOptions } from './common.ts';
 import { storePagePolicy } from './private-provenance.ts';
@@ -21,3 +22,11 @@ export const scanExactBatch: StoreMember<[opts: ExactScanOpts, afterPageId: numb
       remote: taken.remote === true, excludePrivate: excludePrivate ?? null,
     }));
   };
+
+type WantedPagesOptions = { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number };
+
+export const listWantedPages: StoreMember<[opts: WantedPagesOptions], { total: number; rows: WantedPageRow[] }> = (brain, opts) => {
+  const query = takeOptions('listWantedPages', opts, ['sourceId', 'sourceIds', 'limit', 'offset', 'excludePrivate']);
+  const excludePrivate = storePagePolicy('listWantedPages', query.excludePrivate, { callerReaders: true }) ?? null;
+  return storeCall({ member: 'listWantedPages' }, () => brain.listWantedPages({ ...query, excludePrivate }));
+};

@@ -46,6 +46,7 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  wanted_pages_direct: ['listWantedPages'],
   relation_probe_direct: ['relationExists'],
   idle_probe_direct: ['probeIdleWork'],
   effect_claim_stamp_direct: ['stampEffectClaim'],

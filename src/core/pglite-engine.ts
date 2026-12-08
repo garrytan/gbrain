@@ -1906,6 +1906,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     return idleProbeImpl.probeIdleWork(opts?.lane ?? this, spec, { signal: opts?.signal });
   }
   relationExists(table: string) { return purgeReceiptImpl.relationExists(this, table); }
+  listWantedPages(opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number }) { return cliReadsOpsImpl.listWantedPages(this.rawRead, opts); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }
