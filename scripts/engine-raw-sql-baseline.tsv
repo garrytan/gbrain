@@ -387,7 +387,9 @@ src/core/persistence/database-write.ts	execute_raw	2
 src/core/persistence/detached-pages.ts	execute_raw	3
 src/core/persistence/diagnostics.ts	execute_raw	1
 src/core/persistence/drift-conflicts.ts	execute_raw	4
-src/core/persistence/effect-journal.ts	execute_raw	2
+src/core/persistence/effect-journal.ts	execute_raw	3	master fast-import: read the oldest unresolved Git HEAD pin; Rust keeps the raw-SQL refusal
+src/core/persistence/dirty-horizon.ts	execute_raw	2	GST-5715: durable per-path dirty-file horizon upsert/delete in op_checkpoints (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
+src/core/persistence/drift-classify.ts	execute_raw	6	GST-5715: three-way (DB, HEAD, disk) fence and precedence-ordered drift classifier SQL (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
 src/core/persistence/effect-recovery.ts	execute_raw	16
 src/core/persistence/effect-retry.ts	execute_raw	9
 src/core/persistence/effect-settle.ts	execute_raw	7
@@ -397,6 +399,7 @@ src/core/persistence/embedding-settlement.ts	execute_raw	6
 src/core/persistence/engine-graduation.ts	execute_raw	18
 src/core/persistence/facts-maintenance.ts	execute_raw	4
 src/core/persistence/facts-prepare.ts	execute_raw	5
+src/core/persistence/fast-import-head.ts	execute_raw	9	GST-5715: structurally fenced single-page inline fast-import caller lock, claim, O(1) op_checkpoints crash-recovery pointer, and outcome queries (guarded by !lacksRawSql; zero Rust edits)
 src/core/persistence/filesystem-guard.ts	execute_raw	1
 src/core/persistence/forget-prepare.ts	execute_raw	1	GBRA-574 F #9674 (opened before this ratchet): +1 forget reads whether the claim sits on an unbacked name tag
 src/core/persistence/git-conversion.ts	execute_raw	16
@@ -417,7 +420,7 @@ src/core/persistence/journal.ts	execute_raw	3
 src/core/persistence/legacy-sync-failures.ts	execute_raw	1
 src/core/persistence/limits.ts	execute_raw	1
 src/core/persistence/links-extraction-holds.ts	execute_raw	2
-src/core/persistence/local-edit-adoption.ts	execute_raw	6
+src/core/persistence/local-edit-adoption.ts	execute_raw	7	master fast-import: requeue a mid-settle commit inside the release transaction
 src/core/persistence/managed-mode.ts	execute_raw	4	the shared-skills columns writer status reports moved here from administration.ts (its row fell by 3), so a Rust brain answers them from its brain row; SQL engines keep the one statement (raised 3 -> 4 by unbound-claim-rust 58d310f948; its row was taken from the trunk in the batch 10 merge and is restored here)
 src/core/persistence/managed-sources.ts	execute_raw	1
 src/core/persistence/memory-proposals.ts	execute_raw	9
@@ -459,7 +462,8 @@ src/core/persistence/sync-hold-reconcile.ts	execute_raw	3	master #11083 (GST-516
 src/core/persistence/sync-pass-confirm.ts	execute_raw	8
 src/core/persistence/sync-run.ts	execute_raw	7
 src/core/persistence/unbound-source.ts	execute_raw	3
-src/core/persistence/unimported-file.ts	execute_raw	1
+src/core/persistence/unimported-file.ts	execute_raw	2	master fast-import: check committed receipt outcomes for previously written file hashes
+src/core/persistence/uncommitted-precheck.ts	execute_raw	1	GST-5715: consumer fallback probe marks uncommitted_probe_attempted inside release transaction (guarded by !lacksRawSql)
 src/core/persistence/unindexed-files.ts	execute_raw	8
 src/core/persistence/upload-streamed.ts	execute_raw	1
 src/core/persistence/worktree-refresh.ts	execute_raw	2	P-0: +1 the refusal path's bounded lookup issues the writer-binding statement (WORKTREE_BINDING_SQL) through its bounded executeRaw, as master did, so the stalled read keeps master's 3 s statement bound and abort signal; the typed getWorktreeBinding runs on the engine's own connection outside that bound

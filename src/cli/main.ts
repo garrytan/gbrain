@@ -746,7 +746,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
         throw e;
       }
     } else {
-      rawResult = await withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params)));
+      rawResult = await (await import('../core/persistence/write-wait.ts')).runDirectOpWithWriteWait(op, params, () => withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params))));
       if (op.mutating) await captureCapacityNotices(engine); // #6696 (A4)
       if (enforced && enforcedClass === 'write') await enforced.recordEnforcedReceipts(op.name, rawResult, params);
     }

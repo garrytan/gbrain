@@ -37,6 +37,7 @@ export interface WriterDiagnosticFailureRow {
   request_id: string; operation: string; source_id: string; state: string; error_code: string | null; error_detail: Record<string, unknown>; completed_at: Time | null;
 }
 export interface WriterDiagnosticRows {
+  fast_import_active_count?: number; pinned_git_effects_active_count?: number;
   worktrees: WriterDiagnosticWorktreeRow[]; counters: WriterDiagnosticCounterRow[]; blockers: WriterDiagnosticBlockerRow[];
   queue: WriterDiagnosticQueueRow[]; effects: WriterDiagnosticEffectRow[]; failures: WriterDiagnosticFailureRow[];
 }
@@ -74,7 +75,7 @@ export interface ActiveWorktreeRefreshRow {
  * The writer diagnostics row sets. `abandonedCutoff` (ISO, or null) marks a running claim not updated since then as
  * abandoned; `excludedOrigins` are the `error_detail.origin` values the failure list leaves out.
  */
-export async function readWriterDiagnosticRows(engine: RawSql, abandonedCutoff: string | null, excludedOrigins: readonly string[]): Promise<WriterDiagnosticRows> {
+export async function readWriterDiagnosticRows(engine: RawSql, abandonedCutoff: string | null, excludedOrigins: readonly string[], opts?: { includeImportCounts?: boolean }): Promise<WriterDiagnosticRows> {
   const worktrees = await engine.executeRaw<WriterDiagnosticWorktreeRow>(`SELECT w.id,w.owner_host_id,w.owner_epoch::text AS owner_epoch,w.topology_generation::text AS topology_generation,w.state,w.heartbeat_at,
     COUNT(r.id) FILTER (WHERE r.state='queued')::integer AS queued,
     COUNT(r.id) FILTER (WHERE r.state='running')::integer AS running,
@@ -102,6 +103,18 @@ export async function readWriterDiagnosticRows(engine: RawSql, abandonedCutoff: 
   const failures = await engine.executeRaw<WriterDiagnosticFailureRow>(
     `SELECT request_id,operation,source_id,state,error_code,error_detail,completed_at FROM persistence_requests
     WHERE error_detail IS NOT NULL AND NOT COALESCE(error_detail->>'origin','')=ANY($1::text[]) ORDER BY sequence DESC LIMIT 20`, [[...excludedOrigins]]);
+  if (opts?.includeImportCounts) {
+    const [fastImportActive] = await engine.executeRaw<{ count: number | string }>(
+      `SELECT COUNT(*)::integer AS count FROM persistence_requests
+       WHERE operation='fast_import_head' AND (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL)`,
+    );
+    const [pinned] = await engine.executeRaw<{ count: number | string }>(
+      `SELECT COUNT(*)::integer AS count FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id
+       WHERE e.state<>'committed' AND NOT (e.data ? 'settled') AND e.kind='git' AND (e.data ? 'head_pin' OR e.data ? 'head_pins')`,
+    );
+    return { worktrees, counters, blockers, queue, effects, failures,
+      fast_import_active_count: Number(fastImportActive?.count ?? 0), pinned_git_effects_active_count: Number(pinned?.count ?? 0) };
+  }
   return { worktrees, counters, blockers, queue, effects, failures };
 }
 

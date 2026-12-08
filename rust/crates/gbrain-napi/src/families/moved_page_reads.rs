@@ -66,6 +66,7 @@ impl Brain {
     /// `{ slug, by_email, exact, has_email }` rows of the live person pages of the source the attendee can mean
     /// (`gbrain_store::meeting_pages`).
     #[napi]
+    #[allow(clippy::too_many_arguments)] // The N-API arguments match the existing typed engine member.
     pub fn list_attendance_matches<'env>(
         &self,
         env: &'env Env,

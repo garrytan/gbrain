@@ -271,7 +271,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/git-gap-census.ts", "88d15e268262ebb242ef00dc6008df7f4bf38895ede0a23dc4bc63327dd1ca1b"],
 
-  ["store-members/git-holds.ts", "df684e5ec480e3d583be5ca2102f2b1a73525e398f0a15df45b15ca0a8ef2824"],
+  ["store-members/git-holds.ts", "429c9a5e5ee58c2d2ec6f1a81f092b9ce561b1430ff4262e99163ea17935cc5c"],
 
   ["store-members/graduation-catalog.ts", "177b6cab830e40f47ea5142204c54014c61ecd67dd9285d68393a42ecf4beaaf"],
 
@@ -571,7 +571,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/writer-release.ts", "f63f13a4c5d909cc01ec41d3cf09bba602692c2cece772ca333b8aac8df2e203"],
 
-  ["store-members/writer-status.ts", "9e53918a3be06ae6989fce1a1e4b1451f1fdc628c907a8a22bcfd4feca685479"],
+  ["store-members/writer-status.ts", "12ef9b87c789f880357cfd51440f6bf1c21f971858b1210f07e8c8808cebe7f7"],
 
   ["store.ts", "93bdca564780328241ada3f7ef94a71e979367929e5328aee25fbe42bab37453"],
 ];

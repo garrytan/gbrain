@@ -216,7 +216,9 @@ impl Store {
 /// directory, and a `note` page whose `legacy_type` says so.
 fn attendance_meta_page(p: &PageRecord) -> bool {
     let says_meeting = |key: &str| {
-        let v = fm_text(&p.frontmatter, key).map(|t| pg_lower(&t)).unwrap_or_default();
+        let v = fm_text(&p.frontmatter, key)
+            .map(|t| pg_lower(&t))
+            .unwrap_or_default();
         matches!(v.as_str(), "meeting" | "transcript" | "call")
     };
     match p.page_type.as_str() {
@@ -224,9 +226,15 @@ fn attendance_meta_page(p: &PageRecord) -> bool {
             let slug = pg_lower(&p.slug);
             says_meeting("subtype")
                 || says_meeting("legacy_type")
-                || ["meetings/", "meeting/", "transcripts/", "transcript/", "calls/"]
-                    .iter()
-                    .any(|prefix| slug.starts_with(prefix))
+                || [
+                    "meetings/",
+                    "meeting/",
+                    "transcripts/",
+                    "transcript/",
+                    "calls/",
+                ]
+                .iter()
+                .any(|prefix| slug.starts_with(prefix))
         }
         "note" => says_meeting("legacy_type"),
         _ => false,

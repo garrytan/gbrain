@@ -194,21 +194,30 @@ fn a_purge_tombstone_marks_the_core_pages_it_covers_and_every_row_carries_its_re
     core(&b, "default", "core/purged", None, json!({}));
     core(&b, "other", "core/b", None, json!({}));
     core(&b, "other", "core/c", None, json!({}));
-    let tombstone = |source: &str, subject: &str| gbrain_store::facts::purge_ledger::FactPurgeInsert {
-        source_id: source.into(),
-        visibility: "world".into(),
-        subject: subject.into(),
-        fact_hash: format!("hash-{source}-{subject}"),
-        request_id: None,
-        actor: None,
-        reason: None,
-    };
-    assert!(b.insert_fact_purge(&tombstone("default", "core/purged")).unwrap());
+    let tombstone =
+        |source: &str, subject: &str| gbrain_store::facts::purge_ledger::FactPurgeInsert {
+            source_id: source.into(),
+            visibility: "world".into(),
+            subject: subject.into(),
+            fact_hash: format!("hash-{source}-{subject}"),
+            request_id: None,
+            actor: None,
+            reason: None,
+        };
+    assert!(
+        b.insert_fact_purge(&tombstone("default", "core/purged"))
+            .unwrap()
+    );
     assert!(b.insert_fact_purge(&tombstone("other", "*")).unwrap());
     let rows = core_rows(&b, json!({}));
     let marks: Vec<(String, bool)> = rows
         .iter()
-        .map(|r| (r["slug"].as_str().unwrap().to_owned(), r["withdrawn"] == json!(true)))
+        .map(|r| {
+            (
+                r["slug"].as_str().unwrap().to_owned(),
+                r["withdrawn"] == json!(true),
+            )
+        })
         .collect();
     assert_eq!(
         marks,

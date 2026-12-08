@@ -598,7 +598,9 @@ fn fact_trust_rows_carry_the_fence_mark_and_the_markdown_slug_but_take_rows_do_n
     assert_eq!(json_row["fenced"], json!(false));
     assert!(json_row["source_markdown_slug"].is_null());
     // A take or timeline row has neither key.
-    let page_id = page(&store, "default", "p", json!({}))["id"].as_u64().unwrap();
+    let page_id = page(&store, "default", "p", json!({}))["id"]
+        .as_u64()
+        .unwrap();
     takes(&store, json!([take(page_id, 1, "c", 0.5)]));
     let take_ids = take_ids(&store, page_id);
     let take_rows = store

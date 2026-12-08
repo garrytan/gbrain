@@ -1750,7 +1750,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   /** A worktree's recorded manifest, read before a transfer accept's transaction; null when it has none or is missing. */
   readWorktreeManifest(worktreeId: string): Promise<StoredWorktreeManifest | null>;
   /** Writer status's diagnostics rows (engine-sql/writer-status.ts): a running claim untouched since `abandonedCutoff` (ISO) is abandoned. */
-  readWriterDiagnosticRows(abandonedCutoff: string | null, excludedOrigins: readonly string[]): Promise<WriterDiagnosticRows>;
+  readWriterDiagnosticRows(abandonedCutoff: string | null, excludedOrigins: readonly string[], opts?: { includeImportCounts?: boolean }): Promise<WriterDiagnosticRows>;
   /** Writer status's source bindings with `hostId`'s root, and its stopped retire requests (one source, or all). */
   readWriterStatusRows(hostId: string | null, sourceId: string | null): Promise<WriterStatusRows>;
   /** The active sources (one, or all) the writer onboarding preflight reads, by id in byte order. */
@@ -1998,7 +1998,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   /** Adds paths to a Git source's retry request, once each in byte order, stamped `requestedAt` (engine-sql/git-holds.ts). */
   requestGitHoldRetry(sourceId: string, incarnation: string, paths: readonly string[], requestedAt: string): Promise<void>;
   /** A repair's busy-set rows: the source's open requests, its unfinished sync cursors and held paths (engine-sql/repair-busy.ts). */
-  readRepairBusyRows(sourceId: string, incarnation: string): Promise<RepairBusyRows>;
+  readRepairBusyRows(sourceId: string, incarnation: string, opts?: import('./engine-sql/repair-busy.ts').RepairBusyOptions): Promise<RepairBusyRows>;
   /** The checkpoints stamped more than `ttlDays` days ago and not exempt deleted with their paths; how many (op-checkpoint.ts purgeStaleCheckpoints). */
   purgeStaleCheckpoints(ttlDays: number): Promise<number>;
   /** The request, OAuth client, legacy token and local writer rows that name write attributions (ops/attribution.ts). */

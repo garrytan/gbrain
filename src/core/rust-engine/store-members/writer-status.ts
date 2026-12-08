@@ -14,14 +14,15 @@ import type {
   ActiveWorktreeRefreshRow, BlockingEffectRow, OnboardingSourceRow, WriterDiagnosticRows, WriterStatusRows,
 } from '../../engine-sql/writer-status.ts';
 import type { StoreBrain } from '../store.ts';
-import { storeCall } from './common.ts';
+import { storeCall, takeOptions } from './common.ts';
 import { managedServed } from './managed-hold.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 
 const at = (value: string | Date | null): Date | null => (value === null ? null : new Date(value));
 
 /** `readWriterDiagnosticRows(abandonedCutoff, excludedOrigins)`. */
-export const readWriterDiagnosticRows = async function readWriterDiagnosticRows(brain: StoreBrain, abandonedCutoff: string | null, excludedOrigins: readonly string[]): Promise<WriterDiagnosticRows> {
+export const readWriterDiagnosticRows = async function readWriterDiagnosticRows(brain: StoreBrain, abandonedCutoff: string | null, excludedOrigins: readonly string[], opts?: { includeImportCounts?: boolean }): Promise<WriterDiagnosticRows> {
+  takeOptions('readWriterDiagnosticRows', opts, []);
   const rows = await storeCall<WriterDiagnosticRows>({ member: 'readWriterDiagnosticRows' }, () => brain.writerDiagnosticRows(abandonedCutoff, [...excludedOrigins]));
   return {
     worktrees: rows.worktrees.map(row => ({ ...row, heartbeat_at: at(row.heartbeat_at), oldest_request_at: at(row.oldest_request_at) })),

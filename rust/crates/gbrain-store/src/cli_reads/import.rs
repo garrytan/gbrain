@@ -404,7 +404,9 @@ impl Store {
                         )?;
                         let fact = (
                             f.row_num.is_some(),
-                            f.source_markdown_slug.clone().map_or(Value::Null, Value::String),
+                            f.source_markdown_slug
+                                .clone()
+                                .map_or(Value::Null, Value::String),
                         );
                         found.push((id, trust, Some(precedence.to_owned()), Some(fact)));
                     }
