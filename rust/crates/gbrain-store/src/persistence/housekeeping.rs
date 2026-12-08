@@ -18,6 +18,7 @@
 //! session.
 
 use super::effects::request_effects;
+use super::receipt_compaction::{first_records, in_open_pass, in_open_run, newest_sync_receipts};
 use super::{
     add_true_up_clamped, all_counters, all_requests, extra_bool, extra_i64, extra_is_null,
     read_counter, request_by_id, sql_like, uuid_param, write_counter,
@@ -402,8 +403,9 @@ fn unresolved_caller_refusal(r: &RequestRecord, all: &[RequestRecord]) -> bool {
 /// `listCompactableReceipts(retentionDays)`: compactable receipts completed more than
 /// `retentionDays` ago with all effects committed and not an unresolved caller refusal,
 /// ordered by `(completed_at, sequence)`, at most 100.
-/// The open-sync-cursor and newest-sync-receipt exclusions never match here: this engine has no
-/// managed-sync checkpoint rows and no worktree.
+/// A receipt of a managed-sync run or pass whose cursor is still open is kept, and so is a worktree's newest committed
+/// managed-sync receipt (`OPEN_SYNC_CURSOR_EXCLUSION`, `NEWEST_SYNC_RECEIPT_EXCLUSION`); both match only on a store a
+/// managed carry filled. The superseding terms about `submit_job` never match: the refusal needs a page operation.
 pub(crate) fn list_compactable_receipts_in(
     read: &dyn KvRead,
     env: &dyn Env,
@@ -411,12 +413,19 @@ pub(crate) fn list_compactable_receipts_in(
 ) -> Result<Vec<Value>> {
     let before = days_before(env, retention_days);
     let all = all_requests(read)?;
+    let runs = first_records(read, "managed-sync")?;
+    let passes = first_records(read, "managed-sync-pass")?;
+    let newest = newest_sync_receipts(&all);
     let mut candidates: Vec<&RequestRecord> = all
         .iter()
         .filter(|r| {
             compactable(r)
                 && r.completed_at_us.is_some_and(|t| t < before)
                 && !unresolved_caller_refusal(r, &all)
+                && !in_open_run(r, &runs)
+                && !in_open_pass(r, &passes)
+                && !(newest.contains(&r.id)
+                    && (jsonb_has(&r.intent, "runId") || jsonb_has(&r.intent, "passId")))
         })
         .collect();
     candidates.sort_by_key(|r| (r.completed_at_us, r.sequence));
