@@ -8,6 +8,7 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  countOauthAccessTokens(from: number, to: number | null): Promise<number>;
   readBeliefTombstones(sourceId: string, factFps: readonly string[], takeFps: readonly string[]): Promise<string[]>;
   readLegacyClaimFingerprints(sourceId: string, claims: readonly string[]): Promise<BeliefLedgerSql.LegacyClaimFingerprintRow[]>;
   readBeliefRedactions(sourceId: string, subjectKeys: readonly string[], fieldHashes: readonly string[]): Promise<BeliefLedgerSql.BeliefSuppression[]>;

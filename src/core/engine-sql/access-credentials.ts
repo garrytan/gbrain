@@ -123,3 +123,13 @@ export function readScopeSourceConfigs(tx: Raw, ids: readonly string[], lock?: S
   const text = lock === 'update' ? CREDENTIAL_SQL.scope_sources_update : lock === 'share' ? CREDENTIAL_SQL.scope_sources_share : CREDENTIAL_SQL.scope_sources;
   return tx.executeRaw<{ id: string; config: unknown }>(text, [JSON.stringify([...new Set(ids)])]);
 }
+
+const OAUTH_TOKEN_COUNT_SQL = {
+  between: "SELECT count(*)::int as count FROM oauth_tokens WHERE token_type = 'access' AND expires_at BETWEEN $1 AND $2",
+  after: "SELECT count(*)::int as count FROM oauth_tokens WHERE token_type = 'access' AND expires_at > $1",
+} as const;
+
+export async function countOauthAccessTokens(tx: Raw, from: number, to: number | null): Promise<number> {
+  const rows = await tx.executeRaw<{ count: number | string }>(to === null ? OAUTH_TOKEN_COUNT_SQL.after : OAUTH_TOKEN_COUNT_SQL.between, to === null ? [from] : [from, to]);
+  return Number(rows[0]?.count ?? 0);
+}

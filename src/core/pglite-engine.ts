@@ -1916,6 +1916,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   readPageWorldVisible(sourceId: string, slug: string) { return pageVisibilityImpl.readPageWorldVisible(unscopedExecutor(this.engineSql, 'page visibility: world-visibility read ran unscoped through executeRaw'), sourceId, slug); }
   moveFactWithdrawalSubject(sourceId: string, oldSlug: string, newSlug: string) { return trustWithdrawalsImpl.moveFactWithdrawalSubject(this.engineSql, sourceId, oldSlug, newSlug); }
   async readFactWithdrawalClaim(spec: import('./engine.ts').FactWithdrawalClaimSpec) { return memoryMutationReads.readFactWithdrawalClaim(this, spec); }
+  countOauthAccessTokens(from: number, to: number | null) { return accessCredentials.countOauthAccessTokens(this, from, to); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }
