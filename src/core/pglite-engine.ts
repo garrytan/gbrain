@@ -1,3 +1,4 @@
+import * as jobsWake from './engine-sql/jobs-wake.ts';
 import * as timelineRepairImpl from './engine-sql/timeline-repair-reads.ts';
 import * as oauthRevocation from './engine-sql/oauth-revocation.ts';
 import * as connectorAttempts from './engine-sql/connector-attempts.ts';
@@ -1989,6 +1990,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   oauthClientHoldsAuthorization(clientId: string) { return clientGrants.oauthClientHoldsAuthorization(this, clientId); }
   readOauthRefreshTokenForUpdate(tokenHash: string, clientId: string) { return accessCredentials.readOauthRefreshTokenForUpdate(this, tokenHash, clientId); }
   deleteOauthRefreshToken(tokenHash: string, clientId: string) { return accessCredentials.deleteOauthRefreshToken(this, tokenHash, clientId); }
+  listWakeWatches(filter: jobsWake.WakeWatchFilter) { return jobsWake.listWakeWatches(this, filter); }
+  countPendingWakeForgets() { return jobsWake.countPendingWakeForgets(this); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }

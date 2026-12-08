@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 590/832
+# covered: 592/834
+# wake_reads_direct: 2/2
 # oauth_refresh_direct: 2/2
 # oauth_authorization_direct: 1/1
 # timeline_history_direct: 1/1
@@ -174,6 +175,8 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+countPendingWakeForgets	wake_reads_direct	yes	1	no	yes	yes	serves
+listWakeWatches	wake_reads_direct	yes	1	no	yes	yes	serves
 deleteOauthRefreshToken	oauth_refresh_direct	yes	1	no	yes	yes	serves
 readOauthRefreshTokenForUpdate	oauth_refresh_direct	yes	2	no	yes	yes	serves
 oauthClientHoldsAuthorization	oauth_authorization_direct	yes	2	no	yes	yes	serves
