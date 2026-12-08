@@ -1,0 +1,1 @@
+{"status":"unavailable","provider":"codex-cli","model":"gpt-6.2-sol","family":"openai","native_family":"anthropic","reason":"Provider safety-filter refusal on prior receipt attempt. User prohibits retry. No second-model review on final head; named missing-coverage limit, not a pass."}

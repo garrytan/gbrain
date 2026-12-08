@@ -1,0 +1,237 @@
+{
+ "version": 1,
+ "pass": "final-artifacts",
+ "out": "/var/tmp/m3/digests-receipt",
+ "ledger": "/var/tmp/m3/digests-receipt/review-ledger.jsonl",
+ "merged": "/var/tmp/m3/digests-receipt/merged.jsonl",
+ "base": "master",
+ "diff_base": "fc230935d6c07712f6d236e37d4236230dbe9fea",
+ "stack": "node",
+ "test_fw": "unknown",
+ "learnings": null,
+ "checklist_root": "/home/ubuntu/.local/share/gstack",
+ "next": "full",
+ "plan_lines": [
+  "REVIEW_CLASS: code (code: rust/crates/gbrain-napi/src/families/managed_carry.rs; risk: money line: rust/crates/gbrain-store/src/journal.rs; risk: security line: rust/crates/gbrain-store/src/persistence/carry.rs)",
+  "REVIEW_DEPTH: full runtime_lines=6396 rules=81dbe6d226e4212a reasons=risk:money,risk:security,risk:data,runtime=6396 codes=none",
+  "GATE_SCAN: tagged=0 head=57fd0ad9c3edefe5fd4bc023af26a056d43641de",
+  "REVIEW_BASE: origin/master fc230935d6c0",
+  "TARGETED: classes=money rules=28a7f7bb37a3f1bd brief=11e787e14e2e0f793358c8486a66dac20358dde9a875fc139d63a6d909143892 targeted_patch_id=201c2a4a5cd56510f56c1dd7962178951ad6564e reasons=money line: rust/crates/gbrain-store/src/journal.rs",
+  "REVIEW_EXCLUDE: patterns=1/6 excluded=1 bytes=13697 kept=6 content=docs:1 source=origin/master@fc230935d6c0 digest=3ee57d162c022133b1701bb74ee7abc3730d59ffa8aa46e52321f6110ba9405d unmatched=test/fixtures/goldens/**,rust/crates/gbrain-store/tests/fixtures/english_stem.tsv,rust/crates/gbrain-store/tests/fixtures/ts_parse.json,rust/crates/gbrain-store/tests/fixtures/tsearch.json",
+  "REVIEW_EXCLUDE_KEPT: named-by-code docs/designs/RUST_STORE_CRATE_BOUNDARIES.md",
+  "REVIEW_EXCLUDE_KEPT: named-by-code docs/guides/engine-swap.md",
+  "REVIEW_EXCLUDE_KEPT: named-by-code rust/docs/store/persistence.md",
+  "REVIEW_EXCLUDE_KEPT: named-by-code rust/docs/store/seed.md",
+  "REVIEW_EXCLUDE_KEPT: named-by-code rust/docs/store/shared-skill-members.md",
+  "REVIEW_EXCLUDE_KEPT: named-by-code rust/docs/store/swap-fence.md",
+  "REVIEW_EXCLUDE_REFERENCE: rust/docs/ is named by rust/crates/gbrain-napi/src/families/access_members.rs, rust/crates/gbrain-napi/src/families/access_rules.rs, rust/crates/gbrain-napi/src/families/alias_fanout_reads.rs (+372 more); the files stay excluded, so readers see that code without the files it reads (REVIEW_EXCLUDE_REFERENCE)",
+  "READERS: default (fetch rule only)",
+  "REVIEW_MODE: panel panel=all reader_model=lane platform=off",
+  "REVIEW_PLAN: class=code pass=1 pr_rounds=2 next=full dispatches=5 numbers=yes(6) fingerprint=895915e992b360a6 reason=\"read-only final review (R51): this PR already had 2 full review rounds on earlier heads, so this head gets one full review with no fix round; a blocker goes to the lane's Captain as a decision and the count does not reopen\"",
+  "NEXT: full (read-only final review (R51): this PR already had 2 full review rounds on earlier heads, so this head gets one full review with no fix round; a blocker goes to the lane's Captain as a decision and the count does not reopen)",
+  "PASS_COUNT: finished=0 next_pass=1 (after pass 1 finishes, plan again with --pass 1 --last full)",
+  "DISPATCH: specialist batched effort=medium checklists=testing,security,state-machines",
+  "DIFF_CMD: batched git diff <diff-base> -- . ':(top,exclude,glob)rust/docs/**'",
+  "DIFF_KEEP: batched git diff <diff-base> -- ':(top,literal)rust/docs/store/persistence.md' ':(top,literal)rust/docs/store/seed.md' ':(top,literal)rust/docs/store/shared-skill-members.md' ':(top,literal)rust/docs/store/swap-fence.md'",
+  "DISPATCH: red-team red-team effort=full",
+  "DIFF_CMD: red-team git diff <diff-base> -- . ':(top,exclude,glob)rust/docs/**'",
+  "DIFF_KEEP: red-team git diff <diff-base> -- ':(top,literal)rust/docs/store/persistence.md' ':(top,literal)rust/docs/store/seed.md' ':(top,literal)rust/docs/store/shared-skill-members.md' ':(top,literal)rust/docs/store/swap-fence.md'",
+  "DISPATCH: adversarial-native adversarial effort=full",
+  "DIFF_CMD: adversarial git diff <diff-base> -- . ':(top,exclude,glob)rust/docs/**'",
+  "DIFF_KEEP: adversarial git diff <diff-base> -- ':(top,literal)rust/docs/store/persistence.md' ':(top,literal)rust/docs/store/seed.md' ':(top,literal)rust/docs/store/shared-skill-members.md' ':(top,literal)rust/docs/store/swap-fence.md'",
+  "DISPATCH: outside-voice outside-voice effort=host",
+  "DIFF_CMD: outside-voice git diff <diff-base> -- . ':(top,exclude,glob)rust/docs/**'",
+  "DIFF_KEEP: outside-voice git diff <diff-base> -- ':(top,literal)rust/docs/store/persistence.md' ':(top,literal)rust/docs/store/seed.md' ':(top,literal)rust/docs/store/shared-skill-members.md' ':(top,literal)rust/docs/store/swap-fence.md'",
+  "DISPATCH: targeted targeted effort=full",
+  "DIFF_CMD: targeted git diff <diff-base> -- . ':(top,exclude,glob)rust/docs/**'",
+  "DIFF_KEEP: targeted git diff <diff-base> -- ':(top,literal)rust/docs/store/persistence.md' ':(top,literal)rust/docs/store/seed.md' ':(top,literal)rust/docs/store/shared-skill-members.md' ':(top,literal)rust/docs/store/swap-fence.md'",
+  "SKIP: maintainability, performance, simplification (lean ensemble: read only when forced)",
+  "AUDIT_EFFORT: light (coverage, plan-completion and docs audits, decision-trail reviewers, watchers; reviewers above run at their effort=)",
+  "READ_ONLY: the final review reads the whole PR diff from the merge base; no fix round follows it"
+ ],
+ "readers": [
+  {
+   "reader": "specialist-batched",
+   "stage": "specialists",
+   "title": "ship final-artifacts specialist-batched",
+   "state": "collected",
+   "role": "specialist-batched",
+   "effort": "medium",
+   "exclude": "-- . ':(top,exclude,glob)rust/docs/**'",
+   "checklists": [
+    "testing",
+    "security",
+    "state-machines"
+   ],
+   "policy_exclude": "':(top,exclude,glob)rust/docs/**'",
+   "keep": [
+    ":(top,literal)rust/docs/store/persistence.md",
+    ":(top,literal)rust/docs/store/seed.md",
+    ":(top,literal)rust/docs/store/shared-skill-members.md",
+    ":(top,literal)rust/docs/store/swap-fence.md"
+   ],
+   "file": "/var/tmp/m3/digests-receipt/briefs/specialist-batched.prompt.md",
+   "sha256": "b432b1bf8989f2d8d54c8105c857d0ac9cf7806382d908bc6deacef6b8915d96",
+   "bytes": 5111,
+   "chunks": 1,
+   "tree": "f8405e43826d1e8d4dbb196f9aab9a5b6ec6ac3e /var/tmp/m3/a1m",
+   "state_at": "2026-12-08T17:30:56.070Z",
+   "path": "digests-receipt-specialist",
+   "output": "/var/tmp/m3/digests-receipt/specialist-output.txt"
+  },
+  {
+   "reader": "red-team",
+   "stage": "red-team",
+   "title": "ship final-artifacts red-team",
+   "state": "collected",
+   "role": "red-team",
+   "effort": "full",
+   "exclude": "-- . ':(top,exclude,glob)rust/docs/**'",
+   "policy_exclude": "':(top,exclude,glob)rust/docs/**'",
+   "keep": [
+    ":(top,literal)rust/docs/store/persistence.md",
+    ":(top,literal)rust/docs/store/seed.md",
+    ":(top,literal)rust/docs/store/shared-skill-members.md",
+    ":(top,literal)rust/docs/store/swap-fence.md"
+   ],
+   "file": "/var/tmp/m3/digests-receipt/briefs/red-team.prompt.md",
+   "sha256": "027b87feb0835e9553f870d7e44bde0068235f1a0830780ce1b36efb35fb5b2d",
+   "bytes": 4896,
+   "chunks": 1,
+   "tree": "f8405e43826d1e8d4dbb196f9aab9a5b6ec6ac3e /var/tmp/m3/a1m",
+   "findings_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "state_at": "2026-12-08T17:36:31.220Z",
+   "path": "digests-receipt-redteam",
+   "output": "/var/tmp/m3/digests-receipt/redteam-output.txt"
+  },
+  {
+   "reader": "adversarial-native",
+   "stage": "voices",
+   "title": "ship final-artifacts adversarial-native",
+   "state": "collected",
+   "role": "adversarial-native",
+   "effort": "full",
+   "exclude": "-- . ':(top,exclude,glob)rust/docs/**'",
+   "policy_exclude": "':(top,exclude,glob)rust/docs/**'",
+   "keep": [
+    ":(top,literal)rust/docs/store/persistence.md",
+    ":(top,literal)rust/docs/store/seed.md",
+    ":(top,literal)rust/docs/store/shared-skill-members.md",
+    ":(top,literal)rust/docs/store/swap-fence.md"
+   ],
+   "file": "/var/tmp/m3/digests-receipt/briefs/adversarial-native.prompt.md",
+   "sha256": "ac23cf02e2cb4d14b80f77640f5cdb86a13081820aaf1b98977a3b64c731793e",
+   "bytes": 5702,
+   "chunks": 1,
+   "tree": "f8405e43826d1e8d4dbb196f9aab9a5b6ec6ac3e /var/tmp/m3/a1m",
+   "state_at": "2026-12-08T17:29:18.953Z",
+   "path": "digests-receipt-adversarial",
+   "output": "/var/tmp/m3/digests-receipt/adversarial-output.txt"
+  },
+  {
+   "reader": "outside-voice",
+   "stage": "voices",
+   "title": "ship final-artifacts outside-voice",
+   "state": "rendered",
+   "role": "outside-voice",
+   "effort": "host",
+   "exclude": "-- . ':(top,exclude,glob)rust/docs/**'",
+   "policy_exclude": "':(top,exclude,glob)rust/docs/**'",
+   "keep": [
+    ":(top,literal)rust/docs/store/persistence.md",
+    ":(top,literal)rust/docs/store/seed.md",
+    ":(top,literal)rust/docs/store/shared-skill-members.md",
+    ":(top,literal)rust/docs/store/swap-fence.md"
+   ],
+   "file": "/var/tmp/m3/digests-receipt/briefs/outside-voice.prompt.md",
+   "sha256": "c69e18bab5bf8008b075f095bc108a48d96e711c19cca4e08f1c04035988f61f",
+   "bytes": 4853,
+   "chunks": 1,
+   "tree": "f8405e43826d1e8d4dbb196f9aab9a5b6ec6ac3e /var/tmp/m3/a1m"
+  },
+  {
+   "reader": "targeted",
+   "stage": "voices",
+   "title": "ship final-artifacts targeted",
+   "state": "collected",
+   "role": "targeted",
+   "effort": "full",
+   "exclude": "-- . ':(top,exclude,glob)rust/docs/**'",
+   "policy_exclude": "':(top,exclude,glob)rust/docs/**'",
+   "keep": [
+    ":(top,literal)rust/docs/store/persistence.md",
+    ":(top,literal)rust/docs/store/seed.md",
+    ":(top,literal)rust/docs/store/shared-skill-members.md",
+    ":(top,literal)rust/docs/store/swap-fence.md"
+   ],
+   "classes": [
+    "money"
+   ],
+   "diff_base": "fc230935d6c07712f6d236e37d4236230dbe9fea",
+   "file": "/var/tmp/m3/digests-receipt/briefs/targeted.prompt.md",
+   "sha256": "375d5df965db1ae3ce1df7f988e8b1384b6d1f6133529a1efa55d25ef75fb941",
+   "bytes": 6882,
+   "chunks": 1,
+   "tree": "f8405e43826d1e8d4dbb196f9aab9a5b6ec6ac3e /var/tmp/m3/a1m",
+   "state_at": "2026-12-08T17:27:39.315Z",
+   "path": "digests-receipt-targeted",
+   "output": "/var/tmp/m3/digests-receipt/targeted-output.txt"
+  }
+ ],
+ "review_exclude": {
+  "state": "active",
+  "source": "origin/master@fc230935d6c0",
+  "patterns": [
+   "docs/**",
+   "rust/docs/**",
+   "test/fixtures/goldens/**",
+   "rust/crates/gbrain-store/tests/fixtures/english_stem.tsv",
+   "rust/crates/gbrain-store/tests/fixtures/ts_parse.json",
+   "rust/crates/gbrain-store/tests/fixtures/tsearch.json"
+  ],
+  "applied": [
+   "rust/docs/**"
+  ],
+  "unmatched": [
+   "test/fixtures/goldens/**",
+   "rust/crates/gbrain-store/tests/fixtures/english_stem.tsv",
+   "rust/crates/gbrain-store/tests/fixtures/ts_parse.json",
+   "rust/crates/gbrain-store/tests/fixtures/tsearch.json"
+  ],
+  "excluded": 1,
+  "excluded_bytes": 13697,
+  "kept": 6,
+  "gate_tagged": [],
+  "patterns_sha256": "e4a9dfe0e9af98e9f3fb4f2d9d13b8844a380f3ea2b8fd4d1cd94f6e4c57b297",
+  "list_sha256": "eb34a8ea69ef24a5f60e41e601890e1019142b73a46a7d29e83fb1559a02eb0e",
+  "digest": "3ee57d162c022133b1701bb74ee7abc3730d59ffa8aa46e52321f6110ba9405d",
+  "specs": [
+   ":(top,exclude,glob)rust/docs/**"
+  ],
+  "keep": [
+   ":(top,literal)rust/docs/store/persistence.md",
+   ":(top,literal)rust/docs/store/seed.md",
+   ":(top,literal)rust/docs/store/shared-skill-members.md",
+   ":(top,literal)rust/docs/store/swap-fence.md"
+  ],
+  "excerpt": [],
+  "content": {
+   "binary": 0,
+   "data": 0,
+   "docs": 1,
+   "log": 0,
+   "declared": 0,
+   "vendored": 0,
+   "built": 0
+  }
+ },
+ "disclosure": "Excluded by base policy origin/master@fc230935d6c0 (selection 3ee57d162c022133b1701bb74ee7abc3730d59ffa8aa46e52321f6110ba9405d): 1 files, 13697 bytes on this branch matching rust/docs/**. They are not in your diff; do not report on their absence. Kept despite a match: 6 files (listed in the plan).",
+ "fetch_policy": {
+  "forbid_fetch": [],
+  "forbid_paths": [],
+  "brief_note": null,
+  "digest": "480a259fda90",
+  "base_entries": 0,
+  "head_added": []
+ }
+}

@@ -51,3 +51,14 @@ Reportexact8casesmaster/base/final. Newbest/middle/worstlaststatedDec8 6PMPST/De
 Nofurtherdocsreleaseaudit;priorauditblocked2fixed12f9350dcc,linewisedisclosurerequiredfuturePRbody.
 NativeprovisioningrawSQLunsupportednamedlimit;managedrestoreunsupported;enabledpublicationcarryrefuses.
 Inputtokenratiohostmetricnotavailable;handoffunder200linespreservedbeforesuccessor;donotclaimverifiedrotationbudget.
+
+## Artifact ruling continuation (Dec8 09:25PST)
+Emberdigests-A approvedcontenthashversion, notnumeric, mastermechanism.
+Newpushedhead57fd0ad9c3edefe5fd4bc023af26a056d43641de aftertruemergemasterfc230935d6 via31a7b9eb91.
+Regencommit57fd0ad9c3:7added7deleted artifactlines(digest2+doc5),handwrittenledgerunchanged910/920.
+Repo bun scripts/build-adapter-digests.ts;boundaryrepo node rust/scripts/check-store-boundaries.mjs --edges,docaggregatedfromoutputusingexistingAppendixcategoriesvia scratchrefresh-boundary-totals.py. Noownrepositorydocgeneratorfound;noexpectedtestnumbersedited.
+Eightpriorregressionsnow8/8green,fulltwofiles310/310pass.
+Adapterversionstep:-e00e60332822cb59.rules-7cf5ff9c ->-3edf6c8141d9a726.rules-7cf5ff9c.
+PRreason: Adapter version step: regenerate identity digests after native member changes; this invalidates earlier comparison evidence without changing storage format.
+Landingnote: This step resets shadow comparison evidence for the new adapter identity; at landing it groups with the other evidence-resetting work so the epoch resets once.
+Fullfourparity+118guardsresumedtestingagentjsonnull-final-tests;nativeworkspace/typecheckjobs4342a41a/6e4a2567;receiptpassdigests-receipt threeactivelegitreaders,noGPTretryunavailablecollected.
