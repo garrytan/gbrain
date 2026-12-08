@@ -43,6 +43,12 @@ export const moveFactWithdrawalSubject: Member<'moveFactWithdrawalSubject'> = (b
 export const listFactWithdrawalKeys: Member<'listFactWithdrawalKeys'> = (brain, sourceId, limit) =>
   storeCall({ member: 'listFactWithdrawalKeys', sourceId }, () => brain.listFactWithdrawalKeys(sourceId, limit));
 
+export const readFactCacheWatermark: Member<'readFactCacheWatermark'> = (brain, sourceId) =>
+  storeCall({ member: 'readFactCacheWatermark', sourceId }, () => brain.readFactCacheWatermark(sourceId));
+
+export const readTrustGeneration: Member<'readTrustGeneration'> = (brain) =>
+  storeCall({ member: 'readTrustGeneration' }, () => brain.readTrustGeneration());
+
 export const readSourcePurgeFlags: Member<'readSourcePurgeFlags'> = (brain, sourceId) =>
   storeCall({ member: 'readSourcePurgeFlags', sourceId }, () => brain.readSourcePurgeFlags(sourceId));
 

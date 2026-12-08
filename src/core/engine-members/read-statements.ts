@@ -374,6 +374,18 @@ export interface ReadStatementMembers {
   listTopResolvedTakesForHolder(holder: string, holders?: readonly string[]): Promise<HolderResolvedTakeRow[]>;
   /** The five oldest abandoned high-conviction takes (the calibration abandoned-threads card). */
   listAbandonedTakes(): Promise<AbandonedTakeRow[]>;
+  /** Live pages of the sources with an inactive or `superseded by #` take, by page id. */
+  listTakeSupersessionCandidates(sourceIds: readonly string[]): Promise<Array<{ id: number; source_id: string; slug: string }>>;
+  /** The row number and stored `superseded_by` of every take on a page (engine-sql/takes-reads.ts). */
+  listTakePointers(pageId: number): Promise<Array<{ row_num: number; superseded_by: number | null }>>;
+  /** The `old_row` / `new_row` outcome text of a page's committed `takes_supersede` requests (engine-sql/takes-reads.ts). */
+  listTakeSupersedeReceipts(sourceId: string, pageId: number, slug: string): Promise<Array<{ old_row: string | null; new_row: string | null }>>;
+  /** Sets one take's stored `superseded_by` (null clears it), nothing else (engine-sql/takes-reads.ts). */
+  setTakeSupersededBy(pageId: number, rowNum: number, supersededBy: number | null): Promise<void>;
+  /** repair accepted-takes: accepted take `forget` proposals with the `takes_remove` request that applied each, by proposal id (engine-sql/takes-reads.ts). */
+  listAcceptedTakeRemovals(sourceIds: readonly string[], proposalId: number | null): Promise<import('../engine-sql/takes-reads.ts').AcceptedTakeRemoval[]>;
+  /** The id and stored trust tier of the take in one row of a page, or null (engine-sql/takes-reads.ts). */
+  readTakeRowTier(pageId: number, rowNum: number): Promise<{ id: number; trust_tier: string } | null>;
   /** Pages with an active take and no emotional weight yet, and pages with a weight. */
   countZeroWeightWithTakes(): Promise<{ zero_weight_with_takes: number; nonzero_weight: number }>;
   /** Whether the source owns an unresolved (symbol-target) code edge. */

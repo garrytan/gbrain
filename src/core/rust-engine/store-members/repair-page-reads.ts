@@ -1,11 +1,10 @@
 /**
  * The page repair reads of the access and orphan-children kinds and the origin index (BrainEngine countPageChildOrphans
  * through listOriginTwinCounts, the statements of engine-sql/repair-page-reads.ts). The store holds each invariant
- * those statements look for a breach of, so each member answers from that invariant, not a scan, except
- * `listOriginTwinCounts`, which scans the page records (a brain the store was seeded from can carry twins). Why each
- * answer holds: rust/docs/store/repair-bookkeeping.md, "Page repair reads".
+ * those statements look for a breach of, so each member answers from that invariant, not a scan. Why each answer
+ * holds: rust/docs/store/repair-bookkeeping.md, "Page repair reads".
  */
-import type { OriginIndexState, OriginTwinCount, TornPages } from '../../engine-sql/repair-page-reads.ts';
+import type { OriginIndexState, OriginTwinCount, PageRef, TornPages } from '../../engine-sql/repair-page-reads.ts';
 import { pageChildTarget } from '../../engine-sql/repair-page-reads.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
@@ -33,17 +32,19 @@ export const clearPageChildOrphans: StoreMember<[target: { table: string; col: s
 
 /** The store keeps each body in its own record, with no out-of-line value that can tear: none. */
 export const probeTornPages: StoreMember<[], TornPages> = async () => ({ count: 0, named: [] });
+
+/**
+ * The store keeps no `page_readers` column: every read derives the readers from the page's frontmatter (the facts
+ * privacy reader), so stored and named readers cannot differ. None, 0 and false.
+ */
+export const listAccessReaderDrift: StoreMember<[sourceIds: readonly string[], afterId: number], PageRef[]> = async () => [];
 export const countAccessReaderDrift: StoreMember<[], number> = async () => 0;
+export const deriveAccessReaders: StoreMember<[pageId: number], boolean> = async () => false;
 
 /**
  * The store refuses a second live page of one source recording one source path (ORIGIN_CLAIMED, keys::page_origin), the
- * invariant `pages_live_origin_key` holds on a SQL brain, so the index is present.
+ * invariant `pages_live_origin_key` holds on a SQL brain, from its first write: present, and no twin group.
  */
 export const readOriginIndexState: StoreMember<[], OriginIndexState> = async () => 'present';
-/**
- * The guard runs in the store's writers, not in the seed: a brain seeded from a Postgres brain whose
- * `pages_live_origin_key` index was missing or invalid carries its twins over. Counted from the page records
- * (repair_twin_counts.rs), as the SQL counts them.
- */
 export const listOriginTwinCounts: StoreMember<[limit: number], OriginTwinCount[]> = async (brain, limit) =>
   await storeCall({ member: 'listOriginTwinCounts' }, () => brain.listOriginTwinCounts(Math.min(Math.max(1, Math.floor(limit)), 0xffff_ffff))) as OriginTwinCount[];
