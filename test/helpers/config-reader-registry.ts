@@ -125,6 +125,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/commands/config.ts', expr: 'key', why: 'gbrain config get <key>: the operator names the key' },
   { file: 'src/core/rust-engine/store-members/managed-sync-orphans.ts', expr: 'key', why: P },
   { file: 'src/core/rust-engine/store-members/facts-rest.ts', expr: 'key', why: P },
+  { file: 'src/core/rust-engine/served/remote-fact-readable.ts', expr: 'key', why: P },
   { file: 'src/core/heal-audit.ts', expr: 'key', why: P },
   { file: 'src/core/ledger/store.ts', expr: 'k', why: P },
   { file: 'src/core/people/candidates.ts', expr: 'key', why: P },
