@@ -351,8 +351,8 @@ test/retrieval-reflex-recipe-routing.test.ts	retrieval-reflex recipe routing is 
 test/run-e2e-seed-env.test.ts	(file-level)	1	readFileSync
 test/runtime-version.test.ts	stated Bun floor	2	readFileSync
 test/rust-engine-status.test.ts	currentFacts	3	readFileSync
-test/rust-served-frame-access-wiring.test.ts	the served session resolves each frame\'s access record by its principal (B3)	3	readFileSync
 test/rust-engine-store-boundaries.test.ts	check-store-boundaries.mjs	74	readFileSync
+test/rust-served-frame-access-wiring.test.ts	the served session resolves each frame\'s access record by its principal (B3)	3	readFileSync
 test/schema-bootstrap-coverage.test.ts	(file-level)	15	source-surface-helper
 test/schema-pack-unify-types-handler.test.ts	#1575 unify-types worker dry-run default	1	source-surface-helper
 test/schema-pack/suggest.test.ts	runSuggest — source-text contract (structural)	1	readFileSync
@@ -437,7 +437,7 @@ test/scripts/require-executed-tests.test.ts	require-executed-tests	9	readFileSyn
 test/scripts/run-verify-parallel.test.ts	guard registration ⇒ execution coverage	1	readFileSync
 test/scripts/run-verify-parallel.test.ts	run-verify-parallel.sh — no-timeout-binary fallback rc capture (regression)	10	readFileSync
 test/scripts/rust-cli-parity-workflow.test.ts	Rust CLI parity workflow	5	readFileSync
-test/scripts/rust-engine-addon-shards-workflow.test.ts	Rust engine addon job: one cell per target part, one pool of test lanes	10	readFileSync
+test/scripts/rust-engine-addon-shards-workflow.test.ts	Rust engine addon job: one cell per target part, one pool of test lanes	11	readFileSync
 test/scripts/rust-engine-addon-shards-workflow.test.ts	Rust engine addon job: the macOS pool is two parallel cells	7	readFileSync
 test/scripts/rust-engine-addon-shards-workflow.test.ts	scripts/rust-engine-pool-split.ts	3	readFileSync
 test/scripts/scale-trend.test.ts	(file-level)	6	readFileSync

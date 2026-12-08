@@ -4412,7 +4412,7 @@
           "listExportPageKeys: (q: ExportPageKeyQuery) => Promise<ExportPageKey[]>",
           "listExportWithdrawals: (sourceId: string) => Promise<ExportWithdrawalRow[]>",
           "listExtractionInputReceipts: () => Promise<ExtractionReceiptRow[]>",
-          "listExtractionPendingPages: (opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number; excludePrivate?: boolean; }) => Promise<ExtractionPendingRow[]>",
+          "listExtractionPendingPages: (opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number; }) => Promise<ExtractionPendingRow[]>",
           "listExtractorFactsForClassification: (sourceIds: string[], slug: string | null) => Promise<ExtractorFactRow[]>",
           "listFactContextsForPurgeProbe: (sourceId: string, after: number) => Promise<{ id: number; context: string; }[]>",
           "listFactHoldingRefs: (ids: readonly number[]) => Promise<FactHoldingRefRow[]>",
@@ -5409,7 +5409,7 @@
           "readGraduationGateRow: (opts?: { withRunSetting?: boolean; }) => Promise<GraduationGateRow | null>",
           "readGroupSpendTotals: (budgetKey: string) => Promise<GroupSpendRow>",
           "readGuestDeleteCheck: (sourceId: string, slug: string) => Promise<GuestDeleteCheckRow | null>",
-          "readGuestDeleteRow: (sourceId: string, slug: string) => Promise<GuestDeleteRow>",
+          "readGuestDeleteRow: (sourceId: string, slug: string) => Promise<GuestDeleteCheckRow>",
           "readGuestMarks: (pageIds: readonly number[]) => Promise<GuestMarkRow[]>",
           "readGuestPromotionKept: (guestPageId: number, targetSource: string, targetSlug: string) => Promise<boolean>",
           "readGuestRefPages: (ids: readonly number[], keys: ReadonlyArray<{ source_id: string; slug: string; }>, excludePrivate: boolean) => Promise<GuestRefPageRow[]>",
@@ -15737,7 +15737,7 @@
           "listExportPageKeys: (q: exportReadsImpl.ExportPageKeyQuery) => Promise<exportReadsImpl.ExportPageKey[]>",
           "listExportWithdrawals: (sourceId: string) => Promise<exportReadsImpl.ExportWithdrawalRow[]>",
           "listExtractionInputReceipts: () => Promise<doctorDerivedImpl.ExtractionReceiptRow[]>",
-          "listExtractionPendingPages: (opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number; excludePrivate?: boolean; }) => Promise<cliReadsOpsImpl.ExtractionPendingRow[]>",
+          "listExtractionPendingPages: (opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number; }) => Promise<cliReadsOpsImpl.ExtractionPendingRow[]>",
           "listExtractorFactsForClassification: (sourceIds: string[], slug: string | null) => Promise<factsRepairImpl.ExtractorFactRow[]>",
           "listFactContextsForPurgeProbe: (sourceId: string, after: number) => Promise<{ id: number; context: string; }[]>",
           "listFactHoldingRefs: (ids: readonly number[]) => Promise<factsRecallImpl.FactHoldingRefRow[]>",
@@ -16712,7 +16712,7 @@
           "readGraduationGateRow: (opts?: { withRunSetting?: boolean; }) => Promise<connectGateImpl.GraduationGateRow | null>",
           "readGroupSpendTotals: (budgetKey: string) => Promise<spendLog.GroupSpendRow>",
           "readGuestDeleteCheck: (sourceId: string, slug: string) => Promise<guestNotesImpl.GuestDeleteCheckRow | null>",
-          "readGuestDeleteRow: (sourceId: string, slug: string) => Promise<GuestDeleteRow>",
+          "readGuestDeleteRow: (sourceId: string, slug: string) => Promise<guestNotesImpl.GuestDeleteCheckRow>",
           "readGuestMarks: (pageIds: readonly number[]) => Promise<guestNotesImpl.GuestMarkRow[]>",
           "readGuestPromotionKept: (guestPageId: number, targetSource: string, targetSlug: string) => Promise<boolean>",
           "readGuestRefPages: (ids: readonly number[], keys: ReadonlyArray<{ source_id: string; slug: string; }>, excludePrivate: boolean) => Promise<guestNotesImpl.GuestRefPageRow[]>",
@@ -19033,7 +19033,7 @@
         "kind": "type",
         "name": "CatalogTurnOptions",
         "signature": [
-          "{ audience?: \"owner\" | \"others\" | undefined; failOpen?: boolean | undefined; deadlineMs?: number | undefined; sessionTokenBudget?: number | undefined; loadHint?: string | undefined; readRoot?: string | undefined; hidden?: readonly string[] | undefined; namesOnly?: boolean | undefined; explainTarget?: string | undefined; router?: boolean | \"openclaw\" | undefined; offline?: boolean | undefined; env?: NodeJS.ProcessEnv | undefined; now?: (() => number) | undefined; }"
+          "{ audience?: \"owner\" | \"others\" | undefined; hidden?: readonly string[] | undefined; failOpen?: boolean | undefined; deadlineMs?: number | undefined; sessionTokenBudget?: number | undefined; loadHint?: string | undefined; readRoot?: string | undefined; namesOnly?: boolean | undefined; explainTarget?: string | undefined; router?: boolean | \"openclaw\" | undefined; offline?: boolean | undefined; env?: NodeJS.ProcessEnv | undefined; now?: (() => number) | undefined; }"
         ]
       },
       {
