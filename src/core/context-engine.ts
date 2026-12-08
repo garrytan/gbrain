@@ -17,10 +17,13 @@ import type { OpenclawBoundaryTail } from './context/corpus-segments.ts';
 import type { BrainEngine } from './engine.ts';
 import { readFileSync, existsSync, statSync } from 'fs';
 import { join } from 'path';
-import { buildReflexAddition, warmReflex, type ResolveEntitiesFn as ReflexResolveEntitiesFn } from './context/reflex.ts';
+import { buildReflexAdditionWithMeta, warmReflex, type ResolveEntitiesFn as ReflexResolveEntitiesFn } from './context/reflex.ts';
 import { backupNagReadOnlyConsult, backupNoticeText, loadBackupStatus } from './backup/status-file.ts';
-import { estimateMessageTokens, openClawCoreLane } from './context/openclaw-core.ts';
+import { openClawCoreLane, type OpenClawCoreLane } from './context/openclaw-core.ts';
 import { assembleMessagesWithFolding, getSharedFoldStore, planCompactWithFolding, resolveContextFoldingConfig, unfoldWithConfig, type ContextFoldingOptions, type ContextFoldStore, type UnfoldResult } from './context/folding.ts';
+import { classifyCompactOwnerScope, type SessionScopePolicy } from './context/session-scope.ts';
+import { TurnMemory, type PromptCacheMode, type TurnTailCoordinator } from './context/turn-tail.ts';
+import { assembleTurn, type CheckpointState, type MemoizedTurnBundle } from './context/assemble-turn.ts';
 import { TURN_CONTEXT_ENVELOPE } from './context/turn-context-envelope.ts';
 import { loadContextModule } from './context/load-warning.ts';
 import { hookSessionCwd } from './session-cwd.ts';
@@ -63,13 +66,14 @@ export interface ContextEngine {
   assemble(params: {
     sessionId: string;
     sessionKey?: string;
+    turnId?: string;
     messages: AgentMessage[];
     tokenBudget?: number;
     availableTools?: Set<string>;
     citationsMode?: string;
     model?: string;
     prompt?: string;
-    runtimeContext?: { transcriptStorage?: { kind: string } };
+    runtimeContext?: { transcriptStorage?: { kind: string }; [key: string]: unknown };
   }): Promise<AssembleResult>;
   compact(params: {
     sessionId: string;
@@ -985,6 +989,13 @@ export function createGBrainContextEngine(ctx: {
   resolveEntities?: ReflexResolveEntitiesFn;
   contextFolding?: boolean | ContextFoldingOptions;
   foldStore?: ContextFoldStore;
+  promptCacheMode?: PromptCacheMode;
+  sessionScopePolicy?: SessionScopePolicy;
+  defaultAgentId?: string | null;
+  defaultSessionKey?: string | null;
+  tailCoordinator?: TurnTailCoordinator;
+  coreLane?: OpenClawCoreLane;
+  turnMemory?: TurnMemory<MemoizedTurnBundle>;
 }): ContextEngine {
   const workspaceDir = ctx.workspaceDir ?? hookSessionCwd();
   const initialFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
@@ -1074,15 +1085,14 @@ export function createGBrainContextEngine(ctx: {
   }
 
 
+  const turnMemory = ctx.turnMemory ?? new TurnMemory<MemoizedTurnBundle>();
+  const lastCoreIdentityBySession = new Map<string, string>();
+  const activeCoreLane = () => ctx.coreLane ?? openClawCoreLane(workspaceDir, CHECKPOINT_POLL_TIMEOUT_MS);
+
   /** assemble()-side: memo-first, hash-keyed polls, settle-and-render. */
-  async function getCheckpointBlock(sessionId: string): Promise<string | null> {
+  async function getCheckpointState(sessionId: string): Promise<CheckpointState> {
     let memo = checkpointMemo.get(sessionId);
     if (!memo) {
-      // First sight of this session (incl. host restart): rehydration poll,
-      // no hash requirement. Only a CONFIRMED answer settles (adversarial
-      // review) — a transient null (serve down, timeout) leaves the memo
-      // unsettled so the restart path gets the same bounded poll budget as
-      // the post-compaction path instead of freezing on one failed read.
       memo = { links: [], polls: 1, expectSeg: null, settled: false };
       memoSet(sessionId, memo);
       const links = await pollManifest(sessionId);
@@ -1099,8 +1109,29 @@ export function createGBrainContextEngine(ctx: {
       }
       if (memo.polls >= CHECKPOINT_POLL_LIMIT) memo.settled = true;
     }
-    if (!memo.links.length) return null;
-    return formatCheckpointBlock(memo.links, TURN_CONTEXT_ENVELOPE);
+    if (!memo.links.length) return { block: null, settled: memo.settled, pending: memo.expectSeg !== null && !memo.settled };
+    return {
+      block: formatCheckpointBlock(memo.links, TURN_CONTEXT_ENVELOPE),
+      settled: memo.settled,
+      pending: !memo.settled,
+    };
+  }
+
+  function readBackupNoticeLine(): string | null {
+    try {
+      const now = Date.now();
+      if (now - _backupCheckedAt > 24 * 60 * 60 * 1000) {
+        _backupCheckedAt = now;
+        const backupStatus = loadBackupStatus();
+        if (backupStatus && backupNagReadOnlyConsult(backupStatus, now)) {
+          const note = backupNoticeText(backupStatus, 'human');
+          if (note) return `- ⚠️ ${note}`;
+        }
+      }
+    } catch { // silent-read-ok: advisory backup notice must never break context assembly
+      /* a notice must never break context assembly */
+    }
+    return null;
   }
 
   /** compact()-side: spool-first checkpoint over the ladder. Never throws. */
@@ -1346,15 +1377,9 @@ export function createGBrainContextEngine(ctx: {
       return { ingested: true };
     },
 
-    async assemble({ sessionId, sessionKey, messages, tokenBudget, availableTools, citationsMode, prompt, runtimeContext }) {
-      // Lazy SDK load on first method call (was top-level await pre-L0-B).
+    async assemble({ sessionId, sessionKey, turnId, messages, tokenBudget, availableTools, citationsMode, prompt, runtimeContext, ...scopeParams }) {
       await ensureSdkLoaded();
-
-      // #2880: fail-open on malformed host payloads. assemble() runs on EVERY
-      // turn; a host that sends messages:undefined (or a non-array) must not
-      // take down the whole context pipeline.
       const msgs = Array.isArray(messages) ? messages : [];
-
       const hasCurrentPrompt = typeof prompt === 'string' && prompt.trim().length > 0;
       const lastMessage = msgs.at(-1);
       const includesCurrentPrompt = runtimeContext?.transcriptStorage?.kind !== 'sqlite'
@@ -1363,121 +1388,92 @@ export function createGBrainContextEngine(ctx: {
       const effectiveMessages = hasCurrentPrompt && !includesCurrentPrompt
         ? [...msgs, { role: 'user', content: prompt }]
         : msgs;
-
-      // 1. Generate deterministic context (<5ms, zero LLM calls)
-      const liveCtx = generateLiveContext(workspaceDir);
-      const contextBlock = formatContextBlock(liveCtx);
-
-      // 1b. Cathedral 5 — checkpoint block. The sessionId↔sessionKey identity
-      // across compact()→assemble() is an UNVERIFIABLE SDK contract (mocked
-      // in tests): absent id ⇒ no block, fail-open always.
-      // SAME normalizer as compact() (adversarial review) — the memo and the
-      // banked manifest live under the sanitized id.
       const checkpointSid = sanitizeEngineSessionId(sessionId ?? sessionKey ?? null);
-      let checkpointBlock: string | null = null;
-      if (checkpointSid) {
-        try {
-          checkpointBlock = await getCheckpointBlock(checkpointSid);
-        } catch {
-          checkpointBlock = null;
-        }
-      }
-
-      // 2. Build memory prompt addition (if memory plugin is active)
-      const memoryAddition = _buildMemorySystemPromptAddition?.({
-        availableTools: availableTools ?? new Set(),
-        citationsMode,
-      });
-
-      // 2b. Retrieval Reflex (#1981): detect salient entities in THIS turn that
-      // resolve to existing brain pages and inject compact pointers. Zero-LLM,
-      // fail-open, time-bounded — returns null (no addition) on any error or when
-      // nothing salient resolves. Detect + point, never auto-dump bodies.
-      const reflexAddition = await buildReflexAddition({
-        workspaceDir,
-        currentUserText: getLastUserText(effectiveMessages),
-        priorContextText: getPriorContextText(effectiveMessages),
-        // v0.43 (#2095): rolling window — assistant-introduced entities and
-        // named-antecedent follow-ups from recent turns now resolve too.
-        windowTurns: getWindowTurns(effectiveMessages),
-        resolveEntities: ctx.resolveEntities,
-      });
-
-      // 3. Combine: live context + checkpoint block (parts index 1 — adjacent
-      // to the Live Context block it augments, position independent of
-      // whether memory/reflex fire) + memory prompt + reflex pointers. No
-      // manifest ⇒ parts untouched ⇒ byte-identical to the pre-cathedral-5
-      // output (pinned).
       const activeFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
-      const assembledMessages = assembleMessagesWithFolding({ store: activeFoldStore(activeFoldingCfg), config: activeFoldingCfg, sessionId, sessionKey, messages: msgs, tokenBudget, availableTools });
-      const parts = [contextBlock, ...await openClawCoreLane(workspaceDir, CHECKPOINT_POLL_TIMEOUT_MS).additions({
-        sessionId: sanitizeEngineSessionId(sessionId ?? sessionKey ?? null), messages: assembledMessages, tokenBudget, availableTools })];
-      if (checkpointBlock) parts.push(checkpointBlock);
-      if (memoryAddition) parts.push(memoryAddition);
-      if (reflexAddition) parts.push(reflexAddition);
-
-      // Monthly backup-coverage warning (⚠ idiom, model-visible). Bounded by
-      // the recording channels' budget without ever spending it; fail-open.
-      try {
-        const now = Date.now();
-        if (now - _backupCheckedAt > 24 * 60 * 60 * 1000) {
-          _backupCheckedAt = now;
-          const backupStatus = loadBackupStatus();
-          if (backupStatus && backupNagReadOnlyConsult(backupStatus, now)) {
-            const note = backupNoticeText(backupStatus, 'human');
-            if (note) parts.push(`- ⚠️ ${note}`);
-          }
-        }
-      } catch {
-        /* a notice must never break context assembly */
-      }
-
-      return {
-        messages: assembledMessages,
-        estimatedTokens: estimateMessageTokens(assembledMessages),
-        systemPromptAddition: parts.join('\n\n'),
-      };
+      return assembleTurn({
+        sessionId, sessionKey, turnId, tokenBudget, availableTools, checkpointSid, workspaceDir,
+        messages: msgs, effectiveMessages, hasCurrentPrompt, scopeParams,
+        runtimeContext: runtimeContext as Record<string, unknown> | undefined,
+        hasHostResolver: typeof ctx.resolveEntities === 'function',
+        promptCacheMode: ctx.promptCacheMode, sessionScopePolicy: ctx.sessionScopePolicy,
+        defaultAgentId: ctx.defaultAgentId, defaultSessionKey: ctx.defaultSessionKey,
+        tailCoordinator: ctx.tailCoordinator,
+        turnMemory,
+        lastCoreIdentityBySession,
+        buildLiveContextBlock: () => formatContextBlock(generateLiveContext(workspaceDir)),
+        getCheckpointState,
+        buildMemoryAddition: () => _buildMemorySystemPromptAddition?.({ availableTools: availableTools ?? new Set(), citationsMode }),
+        buildReflex: (eff) => buildReflexAdditionWithMeta({
+          workspaceDir,
+          currentUserText: getLastUserText(eff),
+          priorContextText: getPriorContextText(eff),
+          windowTurns: getWindowTurns(eff),
+          resolveEntities: ctx.resolveEntities,
+        }),
+        buildCoreParts: (coreMsgs, budget) => activeCoreLane().parts({
+          sessionId: checkpointSid,
+          messages: coreMsgs,
+          tokenBudget: budget,
+          availableTools,
+        }),
+        readBackupNote: readBackupNoticeLine,
+        foldMessages: (foldMsgs, budget) => assembleMessagesWithFolding({
+          store: activeFoldStore(activeFoldingCfg),
+          config: activeFoldingCfg,
+          sessionId,
+          sessionKey,
+          messages: foldMsgs,
+          tokenBudget: budget,
+          availableTools,
+        }),
+      });
     },
 
     async compact(params) {
-      // Lazy SDK load on first method call (was top-level await pre-L0-B).
       await ensureSdkLoaded();
-      openClawCoreLane(workspaceDir, CHECKPOINT_POLL_TIMEOUT_MS).compacted(sanitizeEngineSessionId(params?.sessionId ?? params?.sessionKey ?? null));
-      // Cathedral 5 — time-bounded, FAIL-OPEN checkpoint step BEFORE the
-      // delegate. A checkpoint failure/timeout must never break compaction.
-      // The deadline CANCELS the work (adversarial review): the race alone
-      // would let an abandoned checkpoint keep extracting/writing behind the
-      // delegate; the abort closure stops it at the next step boundary, and
-      // the timer is cleared when the work wins.
-      let gbrainCheckpoint: Record<string, unknown>;
-      const checkpointStart = Date.now();
-      try {
-        const deadline = new AbortController();
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const budget = new Promise<Record<string, unknown>>((resolve) => {
-          timer = setTimeout(() => {
-            deadline.abort();
-            resolve({ status: 'skipped', reason: 'deadline' });
-          }, CHECKPOINT_COMPACT_BUDGET_MS);
-          if (typeof (timer as { unref?: () => void }).unref === 'function') {
-            (timer as unknown as { unref: () => void }).unref();
-          }
-        });
-        try {
-          gbrainCheckpoint = await Promise.race([
-            runCompactCheckpoint(params, () => deadline.signal.aborted),
-            budget,
-          ]);
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
-      } catch {
-        gbrainCheckpoint = { status: 'skipped', reason: 'error' };
-      }
-      await recordOpenclawCompact(gbrainCheckpoint, Date.now() - checkpointStart);
       const activeFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
       const foldSid = params?.sessionId ?? params?.sessionTarget?.sessionId ?? null;
       const foldKey = (typeof params?.sessionKey === 'string' ? params.sessionKey : null) ?? params?.sessionTarget?.sessionKey ?? null;
+      ctx.tailCoordinator?.clearSession({ sessionId: foldSid, sessionKey: foldKey });
+      const compactScope = classifyCompactOwnerScope({
+        topSessionKey: typeof params?.sessionKey === 'string' ? params.sessionKey : null,
+        targetSessionKey: params?.sessionTarget?.sessionKey ?? null,
+        sessionId: foldSid, defaultAgentId: ctx.defaultAgentId, defaultSessionKey: ctx.defaultSessionKey,
+        records: [params?.runtimeContext as Record<string, unknown> | undefined, params?.sessionTarget as Record<string, unknown> | undefined, params as Record<string, unknown> | undefined],
+        policy: ctx.sessionScopePolicy,
+      });
+      if (compactScope.reason === 'agent_excluded') return { ok: true, compacted: false, reason: 'gbrain_context_disabled' };
+      let gbrainCheckpoint: Record<string, unknown>;
+      const checkpointStart = Date.now();
+      if (!compactScope.ownerBrainAllowed) {
+        gbrainCheckpoint = { status: 'skipped', reason: 'non_owner_session' };
+      } else {
+        activeCoreLane().compacted(sanitizeEngineSessionId(params?.sessionId ?? params?.sessionKey ?? null));
+        try {
+          const deadline = new AbortController();
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const budget = new Promise<Record<string, unknown>>((resolve) => {
+            timer = setTimeout(() => {
+              deadline.abort();
+              resolve({ status: 'skipped', reason: 'deadline' });
+            }, CHECKPOINT_COMPACT_BUDGET_MS);
+            if (typeof (timer as { unref?: () => void }).unref === 'function') {
+              (timer as unknown as { unref: () => void }).unref();
+            }
+          });
+          try {
+            gbrainCheckpoint = await Promise.race([
+              runCompactCheckpoint(params, () => deadline.signal.aborted),
+              budget,
+            ]);
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        } catch {
+          gbrainCheckpoint = { status: 'skipped', reason: 'error' };
+        }
+      }
+      await recordOpenclawCompact(gbrainCheckpoint, Date.now() - checkpointStart);
       const plan = planCompactWithFolding({ store: activeFoldStore(activeFoldingCfg), config: activeFoldingCfg, sessionId: foldSid, sessionKey: foldKey, currentTokenCount: params?.currentTokenCount, tokenBudget: params?.tokenBudget, customInstructions: params?.customInstructions, reason: typeof params?.reason === 'string' ? params.reason : undefined, compactionTarget: typeof params?.compactionTarget === 'string' ? params.compactionTarget : undefined });
       if (plan.action === 'fold') {
         return { ok: true, compacted: true, result: { tokensBefore: plan.tokensBefore, gbrain_checkpoint: gbrainCheckpoint, gbrain_fold: { path: 'fold', tokensBefore: plan.tokensBefore, tokenBudget: plan.tokenBudget } } };
