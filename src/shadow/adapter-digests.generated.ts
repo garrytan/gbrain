@@ -21,7 +21,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/jobs.ts", "7ee657cfed6ad5adcd35b2e3e4a3513427818e3151e28befb1a19b4271bca95c"],
 
-  ["members/ledgers.ts", "ea5a7aba51fd5cae04c1e08c0e92da5055e221674fad63629515c8621185fc4b"],
+  ["members/ledgers.ts", "de41af3a010a069176da8e3eb44d36f936568b06ce1959a23a11170f28c823f6"],
 
   ["members/pages.ts", "49ef86d59c2b215f3738a52f5dd09af23f30fa96e4e83e9673448f1b787cd070"],
 
@@ -467,7 +467,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/take-proposals.ts", "2ff989260d076a9673677046cee2cfe848d01c4581c961a895818684e95e925e"],
 
-  ["store-members/takes-reads.ts", "2621d020e2fad689446ed371f4200ebe12cfc9dd5f1eef769bf4419baf2342cf"],
+  ["store-members/takes-reads.ts", "8c59098e2b196d73e7345ad26bc7add988f5d2d8bd80c7380fa79850d51497d3"],
 
   ["store-members/takes.ts", "e868262cf339a2ad9105beb8826feed9b19d9c19bc016c22154adf373397fa61"],
 
