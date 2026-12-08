@@ -3,6 +3,10 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
+  readFactPreimages: 'facts',
+  restoreFactPreimage: 'facts',
+  listFactIdsBySourcePrefix: 'facts',
+  expireFactRows: 'facts',
   expireFactSuperseded: 'facts',
   expireFactAtDate: 'facts',
   listPurgeVersionBodies: 'facts',

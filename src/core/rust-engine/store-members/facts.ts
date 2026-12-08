@@ -1,3 +1,4 @@
+import { checkFactIds, checkFactSourcePrefix, type FactPreimage } from '../../engine-sql/facts.ts';
 /**
  * Facts and their supersession chains (BrainEngine insertFact, insertFacts, deleteFactsForPage, expireFact,
  * listFactsByEntity, listFactsSince, listFactsKeyset, listFactsBySession, listSupersessions, countUnconsolidatedFacts,
@@ -310,4 +311,30 @@ export const expireFactSuperseded: Member<'expireFactSuperseded'> = async (brain
 
 export const expireFactAtDate: Member<'expireFactAtDate'> = async (brain, factId, today) => {
   await storeCall({ member: 'expireFactAtDate' }, () => brain.expireFactUntil({ id: factId, until: today }));
+};
+
+const preimageRows = (rows: Row[]): FactPreimage[] => rows.map((row) => ({
+  ...row, id: Number(row.id),
+  superseded_by: row.superseded_by == null ? null : Number(row.superseded_by),
+  consolidated_into: row.consolidated_into == null ? null : Number(row.consolidated_into),
+})) as unknown as FactPreimage[];
+
+export const readFactPreimages: Member<'readFactPreimages'> = async (brain, sourceId, ids) => {
+  checkFactIds('readFactPreimages', ids);
+  if (!ids.length) return [];
+  return preimageRows(await storeCall({ member: 'readFactPreimages', sourceId }, () => brain.readFactPreimages(sourceId, [...ids])) as Row[]);
+};
+
+export const restoreFactPreimage: Member<'restoreFactPreimage'> = (brain, sourceId, preimage) =>
+  storeCall({ member: 'restoreFactPreimage', sourceId }, () => brain.restoreFactPreimage(sourceId, preimage));
+
+export const listFactIdsBySourcePrefix: Member<'listFactIdsBySourcePrefix'> = async (brain, sourceId, slug, sourcePrefix) => {
+  checkFactSourcePrefix('listFactIdsBySourcePrefix', sourcePrefix);
+  return (await storeCall({ member: 'listFactIdsBySourcePrefix', sourceId }, () => brain.listFactIdsBySourcePrefix({ sourceId, slug, sourcePrefix })) as number[]).map(Number);
+};
+
+export const expireFactRows: Member<'expireFactRows'> = async (brain, sourceId, ids) => {
+  checkFactIds('expireFactRows', ids);
+  if (!ids.length) return;
+  await storeCall({ member: 'expireFactRows', sourceId }, () => brain.expireFactRows(sourceId, [...ids]));
 };

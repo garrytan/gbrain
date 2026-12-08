@@ -46,6 +46,7 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  fact_preimages_direct: ['readFactPreimages', 'restoreFactPreimage', 'listFactIdsBySourcePrefix', 'expireFactRows'],
   fact_expiry_direct: ['expireFactAtDate', 'expireFactSuperseded'],
   remirror_effects_direct: ['insertWithdrawalEffects', 'insertRemirrorEffects', 'readRemirrorEffects'],
   topology_receipts_direct: ['insertTopologyChange', 'readTopologyChangeDigest'],

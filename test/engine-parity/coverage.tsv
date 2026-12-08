@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 496/738
+# covered: 500/742
+# fact_preimages_direct: 4/4
 # fact_expiry_direct: 2/2
 # remirror_effects_direct: 3/3
 # topology_receipts_direct: 2/2
@@ -108,6 +109,10 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readFactPreimages	fact_preimages_direct	yes	2	no	yes	yes	serves
+restoreFactPreimage	fact_preimages_direct	yes	1	no	yes	yes	serves
+listFactIdsBySourcePrefix	fact_preimages_direct	yes	1	no	yes	yes	serves
+expireFactRows	fact_preimages_direct	yes	2	no	yes	yes	serves
 expireFactSuperseded	fact_expiry_direct	yes	1	no	yes	yes	serves
 expireFactAtDate	fact_expiry_direct	yes	1	no	yes	yes	serves
 insertWithdrawalEffects	remirror_effects_direct	yes	2	no	yes	yes	serves
@@ -612,7 +617,7 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	30	yes	yes	yes	serves
+insertFact	facts	yes	31	yes	yes	yes	serves
 insertFacts	facts	yes	14	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	9	no	yes	yes	serves

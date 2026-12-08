@@ -1,3 +1,4 @@
+import type { FactPreimage } from './engine-sql/facts.ts';
 import type { WriteRequest } from './persistence/model.ts';
 import type { SyncAdmissionEffectsInput } from './engine-sql/sync-admission.ts';
 import type { CoreEditNoticeRow } from './engine-sql/trust-tier-reads.ts';
@@ -2944,6 +2945,10 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   /** `preimage` (#5984): the caller's own read of the page under its page guard in this transaction; versioned without a re-read. `reason`/`historyGap` (GBRA-217, sync imports): the snapshot's change reason and the page's history-gap marker. */
   readLatestVersionId(pageId: number): Promise<number | null>;
   stampVersionChangeReason(spec: { pageId: number; afterVersionId: number; reason: string }): Promise<number>;
+  readFactPreimages(sourceId: string, ids: readonly number[]): Promise<FactPreimage[]>;
+  restoreFactPreimage(sourceId: string, preimage: Record<string, unknown>): Promise<boolean>;
+  listFactIdsBySourcePrefix(sourceId: string, slug: string, sourcePrefix: string): Promise<number[]>;
+  expireFactRows(sourceId: string, ids: readonly number[]): Promise<void>;
   createVersion(slug: string, opts?: { sourceId?: string; preimage?: PageSnapshot } & import('./page-state/versions.ts').VersionHistory): Promise<PageVersion>;
   /**
    * v0.31.8 (D12 + D16): `opts.sourceId` source-scopes the page-id lookup.

@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readFactPreimages', 'listFactIdsBySourcePrefix',
   'readRemirrorEffects',
   'readTopologyChangeDigest',
   'readBeliefTombstones', 'readLegacyClaimFingerprints',
@@ -84,6 +85,8 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  restoreFactPreimage: 'readFactPreimages for the affected source and ids before another attempt',
+  expireFactRows: 'readFactPreimages for the affected source and ids before another attempt',
   expireFactAtDate: 'listFactsByEntity for the affected entity before another attempt',
   expireFactSuperseded: 'listFactsByEntity for the affected entity before another attempt',
   insertRemirrorEffects: 'readRemirrorEffects for the same request before another attempt',
