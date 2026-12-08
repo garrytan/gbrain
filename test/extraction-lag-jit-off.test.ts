@@ -6,6 +6,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { heldExtractionReport, readExtractionLag } from '../src/core/extraction-lag.ts';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { deadlineBoundEngine, withStatementDeadline } from '../src/core/statement-deadline.ts';
 
 interface RawOpts {
@@ -75,5 +76,39 @@ describe('extraction-lag census disables Postgres JIT (#11243)', () => {
     );
 
     expect(seenJitOff).toEqual([true, true]);
+  });
+
+  test('PostgresEngine.executeRaw with timeoutMs and jitOff pipelines SET LOCAL jit = off directly without an unbounded needsJitOff pool probe', async () => {
+    const poolQueries: string[] = [];
+    const reservedQueries: string[] = [];
+    const fakeReserved = {
+      unsafe: (sql: string) => {
+        reservedQueries.push(sql);
+        const rows = sql.includes('SELECT 1') ? [{ ok: 1 }] : [];
+        return {
+          simple: () => ({ execute: () => Promise.resolve(rows) }),
+          execute: () => Promise.resolve(rows),
+        };
+      },
+      release: () => {},
+      discard: () => {},
+    };
+    const fakePool = {
+      unsafe: (sql: string) => {
+        poolQueries.push(sql);
+        return Promise.resolve([{ jit: 'on' }]);
+      },
+      reserve: async () => fakeReserved,
+    };
+
+    const pg = new PostgresEngine();
+    (pg as unknown as { _sql: unknown; _pageTransaction: boolean })._sql = fakePool;
+    (pg as unknown as { _pageTransaction: boolean })._pageTransaction = false;
+
+    const rows = await pg.executeRaw<{ ok: number }>('SELECT 1', [], { timeoutMs: 5_000, jitOff: true });
+    expect(rows).toEqual([{ ok: 1 }]);
+    expect(poolQueries).toEqual([]);
+    expect(reservedQueries[0]).toContain('SET LOCAL jit = off');
+    expect(reservedQueries[0]).toContain('SET LOCAL statement_timeout = 5000');
   });
 });

@@ -242,6 +242,7 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
   const MAX_MODEL_DIAGNOSTICS = 5;
   const diagnostics: RelinkModelDiagnostic[] = [];
   const verdicts: ModelVerdict[] = [];
+  let budgetStopped = false;
   let i = 0;
   try {
     await withBudgetTracker(tracker, async () => {
@@ -252,7 +253,13 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
         try {
           verdicts.push(...await judgeBatch(engine, opts.sourceId, model, batch, opts.signal, {
             onDiagnostic: d => { if (diagnostics.length < MAX_MODEL_DIAGNOSTICS) diagnostics.push(d); },
+            onBudgetExhausted: () => { budgetStopped = true; },
           }));
+          if (budgetStopped) {
+            report.stopped = 'budget_exhausted';
+            for (const c of eligible.slice(i + batch.length)) skip('budget_exhausted', c);
+            break;
+          }
         } catch (err) {
           if (err instanceof BudgetExhausted) throw err;
           if ((err as Error)?.name === 'AbortError') throw err;

@@ -263,7 +263,7 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
     const d = 'chronicle_depth', dr = 'chronicle_depth_r';
     const depthCaps = least(frontmatterTrustCapsSql(`${d}.frontmatter`));
     const projected = least([...frontmatterTrustCapsSql(`${d}.frontmatter`), ...pageTerms(d, s, dr)]);
-    const recorded = cols.has('pages', 'write_origin') ? `(${d}.trust_tier <> 'unknown' OR ${explicitlyLoweredOriginSql(d)})` : `${d}.trust_tier <> 'unknown'`;
+    const recorded = cols.has('pages', 'write_origin') ? `(${d}.trust_tier <> 'unknown' OR ${explicitlyLoweredOriginSql(d)} OR ${d}.write_origin->>'channel' = 'managed_sync_import')` : `${d}.trust_tier <> 'unknown'`;
     const storedCap = `LEAST(${trustRankSql(`${d}.trust_tier`)}, ${depthCaps})`;
     const classified = relower
       ? `CASE WHEN ${relowerableSql(d)} THEN LEAST(${storedCap}, COALESCE(${projected}, ${trustRankSql(`${d}.trust_tier`)})) ELSE ${storedCap} END`
@@ -302,7 +302,7 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
     const classified = relower ? `CASE WHEN ${relowerableSql(p)} THEN LEAST(${stored}, COALESCE(${rule}, ${stored})) ELSE ${stored} END` : stored;
     const inherited = `LEAST(${rank('operator_curated')}, ${classified})`;
     if (!hasTrust) return rule;
-    const recorded = cols.has('pages', 'write_origin') ? `(${p}.trust_tier <> 'unknown' OR ${explicitlyLoweredOriginSql(p)})` : `${p}.trust_tier <> 'unknown'`;
+    const recorded = cols.has('pages', 'write_origin') ? `(${p}.trust_tier <> 'unknown' OR ${explicitlyLoweredOriginSql(p)} OR ${p}.write_origin->>'channel' = 'managed_sync_import')` : `${p}.trust_tier <> 'unknown'`;
     return `CASE WHEN ${p}.id IS NULL THEN NULL WHEN ${recorded} THEN ${inherited} ELSE ${rule} END`;
   };
   const pageJoins = (p: string, s: string, r: string, on: string) =>
@@ -746,7 +746,7 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
         if (pass > 0 && table === 'pages' && !hasChronicle) continue;
         const changed = await withTrustBackfill(tx, () => tx.executeRaw<{ id: number | string; source_id: string; slug: string | null; proj_slug: string | null; from_tier: string; to_tier: string }>(
           `WITH b AS (${candidatesSql(table)})
-           UPDATE ${table} t SET trust_tier = b.to_tier, write_origin = $2::text::jsonb FROM b
+           UPDATE ${table} t SET trust_tier = b.to_tier, write_origin = COALESCE(t.write_origin, '{}'::jsonb) || $2::text::jsonb FROM b
             WHERE t.id = b.id AND ${relowerableRowSql(table, 't')} AND t.trust_tier = b.from_tier
            RETURNING t.id, b.source_id, b.slug, b.proj_slug, b.from_tier, b.to_tier`, [claimed, origin]));
         if (!changed.length) continue;

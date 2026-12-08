@@ -9,7 +9,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
-import { __setChatTransportForTests, configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
+import { __setChatTransportForTests, configureGateway, resetGateway, THINKING_MODEL_MAX_OUTPUT_TOKENS, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
+import { BudgetExhausted } from '../src/core/budget/budget-tracker.ts';
 import { judgeBatch, parseSubjects, relinkBatchMaxTokens, type RelinkModelDiagnostic } from '../src/core/facts/relink-model.ts';
 import { runFactsRelink } from '../src/core/facts/relink.ts';
 import { formatRelinkReport } from '../src/commands/facts.ts';
@@ -54,10 +55,20 @@ describe('facts relink parseSubjects tolerance (#11241)', () => {
     expect(parseSubjects(raw, 1)).toBeNull();
   });
 
-  test('recovers complete entries from a truncated subjects array', () => {
-    const raw = '{"subjects":[{"i":0,"subject":"Acme Example"},{"i":1,"subject":null},{"i":2,"subj';
-    const parsed = parseSubjects(raw, 3);
-    expect(parsed).toEqual(new Map([[0, 'Acme Example'], [1, null]]));
+  test('keeps JSON intact when a literal <think> appears inside a subject string rather than at response start', () => {
+    const raw = '{"subjects":[{"i":0,"subject":"<think> note"}]}';
+    expect(parseSubjects(raw, 1)).toEqual(new Map([[0, '<think> note']]));
+  });
+
+  test('recovers complete entries from a truncated top-level subjects array only when allowTruncated is true', () => {
+    const truncated = '{"subjects":[{"i":0,"subject":"Acme Example"},{"i":1,"subject":null},{"i":2,"subj';
+    expect(parseSubjects(truncated, 3)).toBeNull();
+    expect(parseSubjects(truncated, 3, { allowTruncated: true })).toEqual(new Map([[0, 'Acme Example'], [1, null]]));
+
+    // A nested subjects array inside an error/example wrapper on a normal stop must never be accepted as verdicts.
+    const nestedError = '{"error":"invalid","example":{"subjects":[{"i":0,"subject":null}]}}';
+    expect(parseSubjects(nestedError, 1)).toBeNull();
+    expect(parseSubjects(nestedError, 1, { allowTruncated: true })).toBeNull();
   });
 });
 
@@ -153,6 +164,118 @@ describe('facts relink headroom, length retry, and diagnostics (#11241)', () => 
     expect(privateDiagnostics[0]!.snippet).toBeUndefined();
     expect(privateDiagnostics[0]!.stop_reason).toBe('end');
     expect(privateDiagnostics[0]!.output_tokens).toBe(18);
+
+    // Multi-line PEM private key and labeled credentials are redacted BEFORE collapsing line breaks.
+    const secretDiagnostics: RelinkModelDiagnostic[] = [];
+    const pemHeader = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+    const pemAndPassword = [
+      pemHeader,
+      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7example123456',
+      'password: hunter2-example-secret',
+    ].join('\n');
+    __setChatTransportForTests(async () => baseResult({
+      text: pemAndPassword,
+      stopReason: 'end',
+      usage: { input_tokens: 40, output_tokens: 30, cache_read_tokens: 0, cache_creation_tokens: 0 },
+    }));
+    await judgeBatch(
+      {} as BrainEngine,
+      'default',
+      'litellm:test',
+      [{ id: 3, fact: 'Public note', visibility: 'world' }],
+      undefined,
+      { onDiagnostic: d => secretDiagnostics.push(d) },
+    );
+    expect(secretDiagnostics).toHaveLength(1);
+    expect(secretDiagnostics[0]!.snippet).not.toContain('MIIEvQIBADAN');
+    expect(secretDiagnostics[0]!.snippet).not.toContain('hunter2-example-secret');
+  });
+
+  test('skips duplicate length retry when gateway already expands the first call to 32k, and reports the effective cap', async () => {
+    let calls = 0;
+    const diagnostics: RelinkModelDiagnostic[] = [];
+    __setChatTransportForTests(async () => {
+      calls += 1;
+      return baseResult({
+        text: '',
+        stopReason: 'length',
+        usage: { input_tokens: 80, output_tokens: THINKING_MODEL_MAX_OUTPUT_TOKENS, reasoning_tokens: THINKING_MODEL_MAX_OUTPUT_TOKENS, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        model: 'google:gemini-2.5-pro',
+        providerId: 'google',
+      });
+    });
+
+    await judgeBatch(
+      {} as BrainEngine,
+      'default',
+      'google:gemini-2.5-pro',
+      [{ id: 21, fact: 'Note without entity' }],
+      undefined,
+      { onDiagnostic: d => diagnostics.push(d) },
+    );
+    expect(calls).toBe(1);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]!.retried).toBe(false);
+    expect(diagnostics[0]!.max_tokens).toBe(THINKING_MODEL_MAX_OUTPUT_TOKENS);
+  });
+
+  test('falls back once to the compact batch cap if a small-context endpoint rejects expanded max_tokens', async () => {
+    const seenCaps: number[] = [];
+    __setChatTransportForTests(async (opts: ChatOpts) => {
+      seenCaps.push(opts.maxTokens ?? 0);
+      if (seenCaps.length === 1) throw new Error('max_tokens (4096) exceeds context length (4096)');
+      return baseResult({ text: '{"subjects":[{"i":0,"subject":null}]}' });
+    });
+
+    const verdicts = await judgeBatch(
+      {} as BrainEngine,
+      'default',
+      'llama-server:small-4k-model',
+      [{ id: 31, fact: 'Slept seven hours.' }],
+    );
+    expect(seenCaps).toEqual([4096, 64 + 40]);
+    expect(verdicts).toEqual([{ id: 31, slug: null, reason: 'no_subject' }]);
+  });
+
+  test('preserves partial verdicts from attempt 1 when the optional length retry hits BudgetExhausted', async () => {
+    let calls = 0;
+    let budgetSignaled = false;
+    const diagnostics: RelinkModelDiagnostic[] = [];
+    __setChatTransportForTests(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return baseResult({
+          text: '{"subjects":[{"i":0,"subject":null},{"i":1,"subj',
+          stopReason: 'length',
+          usage: { input_tokens: 50, output_tokens: 4096, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        });
+      }
+      throw new BudgetExhausted('cap reached', { reason: 'cost', spent: 1, cap: 1 });
+    });
+
+    const verdicts = await judgeBatch(
+      {} as BrainEngine,
+      'default',
+      'litellm:reasoning-model',
+      [
+        { id: 41, fact: 'Slept seven hours.' },
+        { id: 42, fact: 'Walked the dog.' },
+      ],
+      undefined,
+      {
+        onDiagnostic: d => diagnostics.push(d),
+        onBudgetExhausted: () => { budgetSignaled = true; },
+      },
+    );
+    expect(calls).toBe(2);
+    expect(budgetSignaled).toBe(true);
+    expect(verdicts).toEqual([
+      { id: 41, slug: null, reason: 'no_subject' },
+      { id: 42, slug: null, reason: 'model_unparseable' },
+    ]);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]!.kind).toBe('length_truncated');
+    expect(diagnostics[0]!.retried).toBe(true);
   });
 });
 

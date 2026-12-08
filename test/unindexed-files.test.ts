@@ -332,6 +332,25 @@ test('plain-directory source is skipped as sync_not_applicable without warning o
   }
 }), 240_000);
 
+test('a previously synced Git source that lost its .git directory still reports an error and warn status in unindexed_files phase', () => each(async engine => {
+  const s = await source(engine, { 'notes/a.md': note('Lost Git') });
+  try {
+    await s.sync();
+    rmSync(join(s.repo, '.git'), { recursive: true, force: true });
+    const phase = await runUnindexedFilesPhase(engine, { dryRun: false });
+    expect(phase.status).toBe('warn');
+    expect(phase.details.complete).toBe(false);
+    expect(phase.details.errors).toContainEqual({ source_id: s.id, code: 'sync_not_applicable' });
+    expect(phase.details.skipped).not.toContainEqual({ source_id: s.id, reason: 'sync_not_applicable' });
+  } finally {
+    await unmanaged(engine, async () => {
+      await engine.executeRaw('DELETE FROM persistence_source_bindings WHERE source_id=$1', [s.id]);
+      await engine.executeRaw('DELETE FROM pages WHERE source_id=$1', [s.id]);
+      await engine.executeRaw('DELETE FROM sources WHERE id=$1', [s.id]);
+    });
+  }
+}), 240_000);
+
 test('retry-held --unindexed refuses a connector source with invalid_params', () => each(async engine => {
   const id = `unidx-conn-${randomUUID().slice(0, 8)}`;
   await unmanaged(engine, () => engine.executeRaw(`INSERT INTO sources(id,name,config) VALUES($1,$1,'{"kind":"github"}'::jsonb)`, [id]));
