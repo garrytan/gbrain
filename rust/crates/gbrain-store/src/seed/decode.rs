@@ -184,7 +184,11 @@ pub(crate) fn timestamp_us(text: &str) -> Option<i64> {
         if i > 2 || part.len() != 2 || !part.bytes().all(|c| c.is_ascii_digit()) {
             return None;
         }
-        seconds += part.parse::<i64>().ok()? * [3600, 60, 1][i];
+        let component = part.parse::<i64>().ok()?;
+        if component > if i == 0 { 23 } else { 59 } {
+            return None;
+        }
+        seconds += component * [3600, 60, 1][i];
     }
     Some(iso(base)? - sign * seconds * 1_000_000)
 }
