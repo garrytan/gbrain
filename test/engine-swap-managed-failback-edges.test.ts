@@ -91,14 +91,18 @@ for (const arm of arms) {
         SELECT id, 'git', '{"path": "c.md"}'::jsonb, 'queued', 'work-example' FROM persistence_requests WHERE request_id = $1::uuid`, [REQ(5)]);
       await expectRefused(w, 'failback_unavailable', 'managed_not_drained');
     });
-    scenario(arm, 'C2: a failed effect without recovery still refuses managed_not_drained', async w => {
-      await execReplica(w.rust, `UPDATE persistence_effects SET state = 'failed', recovery = NULL`);
-      await expectRefused(w, 'failback_unavailable', 'managed_not_drained');
-    });
-    scenario(arm, 'C2: a worktree refresh not finished on the Rust engine refuses managed_not_drained', async w => {
-      await execReplica(w.rust, `UPDATE persistence_worktree_refreshes SET state = 'fenced', completed_at = NULL WHERE id = $1::uuid`, [WT(8)]);
-      await expectRefused(w, 'failback_unavailable', 'managed_not_drained');
-    });
+    for (const state of ['queued', 'running', 'failed']) {
+      scenario(arm, `C2: a ${state} effect without recovery still refuses managed_not_drained`, async w => {
+        await execReplica(w.rust, `UPDATE persistence_effects SET state = $1, recovery = NULL`, [state]);
+        await expectRefused(w, 'failback_unavailable', 'managed_not_drained');
+      });
+    }
+    for (const state of ['draining', 'fenced', 'merged', 'syncing', 'recovery_required']) {
+      scenario(arm, `C2: a ${state} worktree refresh refuses managed_not_drained`, async w => {
+        await execReplica(w.rust, `UPDATE persistence_worktree_refreshes SET state = $1, completed_at = NULL WHERE id = $2::uuid`, [state, WT(8)]);
+        await expectRefused(w, 'failback_unavailable', 'managed_not_drained');
+      });
+    }
 
     // C3: a sync hold and an import provenance record name a page id; page ids differ between the engines.
     scenario(arm, 'C3: a sync hold and an import provenance record follow their page to its old-primary id', async w => {
@@ -153,6 +157,15 @@ for (const arm of arms) {
       const error = await rejection(inHome(w, () => planFailback(w.deps)));
       expect(error.message).toContain('managed_unbounded');
       expect(requests).toBe(3);
+    });
+
+    scenario(arm, 'C12: composite checkpoint keys containing the old separator remain distinct and delete cleanly', async w => {
+      for (const [op, fingerprint] of [['part\u0001two', 'three'], ['part', 'two\u0001three']]) {
+        await withGraduationRun(w.primary, RUN, tx => tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys) VALUES ($1, $2, '[]'::jsonb)`, [op, fingerprint]));
+      }
+      await rustManaged(w.rust);
+      expect((await runPlanned(w)).failback!.state).toBe('succeeded');
+      await expectManagedEqual(w.primary, w.rust);
     });
 
     // C4: a request deferred by a refresh the Rust engine finished after the swap.
@@ -277,6 +290,25 @@ for (const arm of arms) {
       const again = await inHome(w, () => planFailback(w.deps));
       expect(again.managed!.export_digest).toBe(plan.managed!.export_digest);
       expect(again.managed!.losses.request_page_id_cleared).toBe(plan.managed!.losses.request_page_id_cleared);
+    });
+    scenario(arm, 'C6: the export digest stays stable after only one of two new pages reaches the primary', async w => {
+      for (const slug of ['notes/a-partial', 'notes/z-partial']) await w.rust.putPage(slug, NOTE(slug), { sourceId: 'work-example' });
+      await rustManaged(w.rust);
+      await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/a-partial', page_id = 5000 WHERE request_id = $1::uuid`, [REQ(1)]);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      const put = w.primary.putPage;
+      w.primary.putPage = (async function (this: BrainEngine, ...args: Parameters<typeof put>) {
+        if (args[0] === 'notes/z-partial') throw new Error('stop_partial_content');
+        return put.apply(this, args);
+      }) as typeof put;
+      try {
+        expect((await rejection(inHome(w, () => runFailback(w.deps, plan.plan_hash)))).message).toContain('stop_partial_content');
+      } finally { w.primary.putPage = put; }
+      expect(await w.primary.getPage('notes/a-partial', { sourceId: 'work-example' })).not.toBeNull();
+      expect(await w.primary.getPage('notes/z-partial', { sourceId: 'work-example' })).toBeNull();
+      const again = await inHome(w, () => planFailback(w.deps));
+      expect(again.managed!.export_digest).toBe(plan.managed!.export_digest);
+      expect(again.managed!.losses).toEqual(plan.managed!.losses);
     });
 
     // C7: a managed brain whose mode record reads unmanaged on both engines is still managed.
