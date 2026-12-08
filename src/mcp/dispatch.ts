@@ -19,7 +19,7 @@ import { loadConfig } from '../core/config.ts';
 import { withRequestConfigSnapshot, withoutRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { currentCallerAccess, withCallerAccess } from '../core/search/private-visibility.ts';
 import { appliedAccessSummary, identityLookupUnavailable, remoteCallerAccess } from '../core/access/caller.ts';
-import { credentialScopeFor, requesterScopeGate, requesterScopeRefuses, requiresRequesterScope, withServesReread, type RequesterScopeNotice } from '../core/access/requester-scope.ts';
+import { boundMemberGone, credentialScopeFor, requesterScopeGate, requesterScopeRefuses, requiresRequesterScope, withServesReread, type RequesterScopeNotice } from '../core/access/requester-scope.ts';
 import type { GuestChannels } from '../core/guests/admission.ts';
 import { assessRoom, readRoomDeclaration, roomResponseCapNotice, type RoomChannels, type RoomDeclaration } from '../core/access/room.ts';
 import { audienceInArguments, audienceInArgumentsError, logAudienceAssertion, parseAudience, type AudienceAuditEvent, type AudienceChannels, type AudiencePrincipal } from '../core/access/audience.ts';
@@ -1073,10 +1073,7 @@ export async function dispatchToolCall(
       // An op this connection cannot reach (hidden by its surface, localOnly off stdio, or cliOnly over MCP) keeps its own refusal instead.
       const reachable = !!op && (!opts.allowedOps || opts.allowedOps.has(name)) && (!op.localOnly || opts.transport === 'stdio') && !op.cliOnly;
       try {
-        // A credential the verifier bound to a member who has since been disabled or removed is not an unbound connection: it keeps its own
-        // refusals (the receipt and job checks), as before the member was read live; its page reads still see what no member is named on.
-        const boundThenGone = !!opts.auth?.member && !access.audience?.length && !(access.identity ?? []).some(p => p.startsWith('member:'));
-        if (!attested?.actor && reachable && !boundThenGone && requiresRequesterScope(op, opts.auth)) {
+        if (!attested?.actor && reachable && !boundMemberGone(opts.auth, access) && requiresRequesterScope(op, opts.auth)) {
           const credential = opts.auth ? await credentialScopeFor(engine, opts.auth) : undefined;
           access = await withServesReread(engine, access, credential);
           scopeNotice = requesterScopeGate(op, access, credential, opts.transport);

@@ -42,6 +42,14 @@ export const REQUESTER_SCOPE_EXEMPT: ReadonlySet<string> = new Set(['whoami', 'g
 export const OWN_JOB_OPS: ReadonlySet<string> = new Set(['get_job', 'wait_job']);
 export const REQUESTER_SCOPE_GRACE_DAYS = 14;
 const GRACE_SECONDS = REQUESTER_SCOPE_GRACE_DAYS * 24 * 3600;
+/**
+ * Whether the verifier bound `auth` to a member who has since been disabled or removed (its live `access` names no member and no
+ * audience). Such a credential is not an unbound connection: it keeps its own refusals (the receipt and job checks), as before the
+ * member was read live, and its page reads still see only what no member is named on.
+ */
+export function boundMemberGone(auth: Pick<AuthInfo, 'member'> | undefined, access: { audience?: readonly unknown[] | null; identity?: readonly string[] }): boolean {
+  return !!auth?.member && !access.audience?.length && !(access.identity ?? []).some(p => p.startsWith('member:'));
+}
 /** Whether `op` needs a scoped requester on a brain that serves several people. */
 export function requiresRequesterScope(op: Pick<Operation, 'name' | 'mutating' | 'scope'> | undefined, auth?: Pick<AuthInfo, 'scopes'>): boolean {
   if (!op || (op.mutating === true && (op.scope ?? 'read') !== 'read') || REQUESTER_SCOPE_EXEMPT.has(op.name)) return false;

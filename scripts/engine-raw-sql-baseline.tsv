@@ -555,7 +555,6 @@ src/core/transcripts/recover.ts	execute_raw	1
 src/core/transcripts/secret-audit.ts	execute_raw	1
 src/core/trust/backfill.ts	execute_raw	7	relowerClaimedRows: the pass-0 candidate scan, propagation passes and apply (#11122) read classifier SQL on raw-SQL engines only; a Rust brain refuses by name after countClaimLiftedRows
 src/core/trust/claim.ts	execute_raw	7
-src/core/trust/derived-gate.ts	execute_raw	1
 src/core/trust/held-removals.ts	execute_raw	4
 src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to by id for the owner release; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
 src/core/trust/label-lowerings.ts	execute_raw	1
