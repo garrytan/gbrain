@@ -222,7 +222,7 @@ describe('engine parity: page purge members, called directly', () => {
     return out;
   });
 
-  parityTest('insertPageFactPurges tombstones each distinct claim of the page once, outcome markers apart, and refuses a request id that is no uuid', {
+  parityTest('insertPageFactPurges tombstones each distinct claim with canonical, compact, and braced UUID request ids, outcome markers apart', {
     methods: ['putPage', 'insertFacts', 'insertFact', 'insertPageFactPurges', 'isFactPurged'],
   }, async (engine, backend) => {
     await seed(engine, backend);
@@ -240,8 +240,8 @@ describe('engine parity: page purge members, called directly', () => {
       otherSource: await purged('other', 'world', 'Doomed harbor ledger fact', null),
     });
     const before = await probe();
-    await engine.insertPageFactPurges(SRC, 'notes/doomed', REQ, 'owner:local');
-    await engine.insertPageFactPurges(SRC, 'notes/doomed', REQ2, 'owner:other');
+    await engine.insertPageFactPurges(SRC, 'notes/doomed', REQ.replaceAll('-', ''), 'owner:local');
+    await engine.insertPageFactPurges(SRC, 'notes/doomed', `{${REQ2}}`, 'owner:other');
     const after = await probe();
     await engine.insertPageFactPurges(SRC, 'notes/empty', REQ, 'owner:local');
     await engine.insertPageFactPurges('nobody', 'notes/empty', REQ, 'owner:local');
