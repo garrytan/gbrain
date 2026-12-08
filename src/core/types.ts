@@ -1392,13 +1392,12 @@ export interface SearchOpts extends PageReadPolicy {
    */
   sourceIds?: string[];
   /**
-   * fix/title-retrieval-arm (D2, Reviewer F1): opt-in AND→OR keyword-recall fallback. When true, `searchKeyword`
-   * retries ONCE with OR-of-terms after the strict websearch AND query returns zero rows (strict rows win when
-   * non-empty); unset = strict-AND only. hybridSearch opts in for its keyword arm; precision consumers
-   * (countMentions, link-extraction resolution, eval paths) MUST NOT: OR-matches inflate mention counts and relax
-   * link resolution ("John Smith" matching every John and every Smith). `searchTitles` ignores this flag.
+   * fix/title-retrieval-arm (D2): opt-in AND→OR keyword-recall fallback after strict-AND returns zero rows.
+   * hybridSearch opts in via search.keywordOrFallback; precision consumers MUST NOT. `searchTitles` ignores this flag.
    */
   orFallback?: boolean;
+  /** #11266: opt-in identifier probe and slug-handle lookup in searchKeyword; defaults to `orFallback` when unset. */
+  recallProbes?: boolean;
   /** GST-2762: with orFallback, run only the OR retry, on the first page, and tag its rows `keyword_relaxed` and `keyword_fill`; the keyless any-word fill's own call, which already holds the strict rows. */
   orFill?: boolean;
   /** #6495: hybrid's keyword arm opts in to the Postgres keyword timeout negative cache (postgres-engine/keyword-timeout-cache.ts); PGLite ignores it. */
