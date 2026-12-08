@@ -151,12 +151,12 @@ export function labelledOnlyOwnerError(member: string, via: 'grant' | 'owner'): 
 }
 
 /**
- * An owner change, made while it holds every source row (FOR UPDATE, in id order, as page writes take them). A member's
+ * An owner change holds every source row exclusively, in id order, as page writes take them. A member's
  * new page is checked against the live owner under its source lock (page-visibility.ts folderReadersStillHold), so the
  * change either waits for that write to commit or commits before the check reads the owner: a page never lands with
  * the readers of an owner that is no longer the owner. A source registered after the change locked the rows is not
- * held, so that check also reads the owner row FOR SHARE, which the change's config write holds until it commits.
- * PGLite and single-user Rust serialize writes; multi-user Rust uses OCC read-set validation and retries. A
+ * held, so that check also holds a shared owner-row fence, which the change's config write holds until it commits.
+ * PGLite and single-user Rust apply their transaction isolation; multi-user Rust validates OCC read sets and retries. A
  * labelled-only change takes the same locks, so it and an owner change check each other's rule one after the other.
  */
 export async function underSourceLocks(engine: BrainEngine, change: (tx: BrainEngine) => Promise<unknown>): Promise<void> {

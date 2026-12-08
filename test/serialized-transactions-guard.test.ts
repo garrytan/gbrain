@@ -207,7 +207,6 @@ const NOT_A_SKIP: Readonly<Record<string, string>> = {
   'rust/crates/gbrain-store/src/facts/entity_order.rs': 'per-entity commit order is a counter in the write (multi-user lane); names the single-writer store, skips no lock',
   'rust/crates/gbrain-store/src/facts/entity_order_tests.rs': 'tests of the per-entity commit order',
   'rust/crates/gbrain-store/src/facts/loops.rs': 'the `lock` option is dropped by readLoopFactState, which asserts',
-  'rust/crates/gbrain-store/src/persistence/retention_purge.rs': 'list_expired_pages serves listExpiredPages, whose FOR UPDATE (master #10776 purge-set check) the TypeScript member asserts (listExpiredPages, MULTIUSER_PROVEN); the store fn skips no lock of its own',
   'rust/crates/gbrain-store/src/facts/purge_journal.rs': 'its reads take no lock; the FOR UPDATE OF e reads are persistence/purge_effects.rs, which assert',
   'rust/crates/gbrain-store/src/facts/write_path.rs': 'lockSourceShared is served in TypeScript (facts-write-path.ts), which asserts',
   'rust/crates/gbrain-store/src/fjall_kv.rs': 'record store infrastructure (the single-writer turn itself)',
