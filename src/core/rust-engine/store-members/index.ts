@@ -7,6 +7,7 @@ import * as factsHoldingPurges from './facts-holding-purges.ts';
 import * as factsPurgeTx from './facts-purge-tx.ts';
 import * as factsHeld from './facts-held.ts';
 import * as factsCycleFence from './facts-cycle-fence.ts';
+import * as edgeProposals from './edge-proposals.ts';
 import * as factRelinkWrites from './fact-relink-writes.ts';
 import * as factsQuoted from './facts-quoted.ts';
 import * as factRelinkAttempts from './fact-relink-attempts.ts';
@@ -283,6 +284,8 @@ export const STORE_MEMBERS = {
   ...accessReadLog,
   // The member handover preview and --status reads (rust/docs/store/handover-reads.md).
   ...handoverReads,
+  // The edge-contradictions dream phase and its proposal ledger (rust/docs/store/edge_proposals.md).
+  ...edgeProposals,
   // The Life Chronicle event statements (rust/crates/gbrain-store/src/generations/chronicle_events.rs).
   ...chronicleEvents, ...chronicleReads,
   // Typed reads of stamped trust tiers (rust/docs/store/trust.md, "Tier reads").

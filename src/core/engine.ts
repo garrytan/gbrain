@@ -3473,10 +3473,50 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
    * cache.ts — keeps the table bounded without requiring a cron.
    */
   sweepContradictionCache(): Promise<number>;
+  /** The live state relationships of subjects with two or more targets of one type, newest groups first. Reads link_relationships, pages. */
+  listEdgeContradictionCandidates(query: ContradictionsCycleSql.EdgeCandidateQuery): Promise<ContradictionsCycleSql.EdgeCandidateRow[]>;
+  /** The proposals of one subject and link type whose evidence hash is among these, with whether each was touched in the last 24 hours. Reads link_edge_proposals. */
+  listKnownEdgeProposals(fromPageId: number, linkType: string, evidenceHashes: string[]): Promise<ContradictionsCycleSql.KnownEdgeProposalRow[]>;
+  /** Up to three distinct non-empty contexts of one link. Reads links. */
+  listLinkContexts(fromPageId: number, toPageId: number, linkType: string): Promise<string[]>;
+  /** Records an edge proposal; an existing row of the same evidence is replaced only while it is an error row. Returns the row id, null when the existing row stood. Writes link_edge_proposals. */
+  recordEdgeProposal(proposal: ContradictionsCycleSql.EdgeProposalInput): Promise<number | null>;
+  /** One edge proposal with its subject and ending slugs, null when none. Reads link_edge_proposals, pages. */
+  readEdgeProposal(id: number): Promise<ContradictionsCycleSql.EdgeProposalRow | null>;
+  /** Whether a dream transition ends this relationship on `closeDate`. Reads link_transitions. */
+  edgeClosureLanded(fromPageId: number, endingToPageId: number | null, linkType: string, closeDate: string | null): Promise<boolean>;
+  /** The evidence hashes the two relationships of a proposal carry now, null when either is gone. Reads link_edge_proposals, link_relationships. */
+  readEdgeProposalEvidence(id: number): Promise<{ a: string; b: string } | null>;
+  /** The evidence hash a proposal was judged on, null when none. Reads link_edge_proposals. */
+  readEdgeProposalHash(id: number): Promise<{ evidence_hash: string } | null>;
+  /** Marks a proposal stale. Writes link_edge_proposals. */
+  markEdgeProposalStale(id: number): Promise<void>;
+  /** Sets a proposal's status. Writes link_edge_proposals. */
+  setEdgeProposalStatus(id: number, status: string): Promise<void>;
+  /** Rejects a proposal that is still open; true when it was. Writes link_edge_proposals. */
+  rejectOpenEdgeProposal(id: number): Promise<boolean>;
+  /** Marks an applied proposal undone. Writes link_edge_proposals. */
+  markEdgeProposalUndone(id: number): Promise<void>;
+  /** Applied proposals whose closure transition is gone become reverted_by_user; returns how many. Writes link_edge_proposals. */
+  markRevertedEdgeProposals(): Promise<number>;
+  /** `gbrain edge-proposals`: the proposals of `filter` with their slugs, newest first, at most `limit` (1 to 1000). Reads link_edge_proposals, pages. */
+  listEdgeProposalCliRows(filter: ContradictionsCycleSql.EdgeProposalCliFilter, limit: number): Promise<ContradictionsCycleSql.EdgeProposalCliRow[]>;
+  /** `gbrain edge-proposals retry --all-held`: deletes the judge errors held after their attempts; the deleted ids. Writes link_edge_proposals. */
+  deleteHeldEdgeProposalErrors(): Promise<Array<{ id: number }>>;
+  /** `gbrain edge-proposals undo --all-applied`: the applied proposals in id order. Reads link_edge_proposals. */
+  listAppliedEdgeProposalIds(): Promise<Array<{ id: number }>>;
+  /** `gbrain edge-proposals retry <id>`: deletes the proposal while it is a judge error; the deleted id. Writes link_edge_proposals. */
+  deleteEdgeProposalError(id: number): Promise<Array<{ id: number }>>;
+  /** `gbrain edge-proposals date`: the proposal's source, null when none. Reads link_edge_proposals. */
+  readEdgeProposalSourceId(id: number): Promise<string | null>;
+  /** `gbrain edge-proposals date`: rejects the proposal the user dated. Writes link_edge_proposals. */
+  markEdgeProposalDated(id: number): Promise<void>;
   /** The live chunks with these ids that the caller's read policy (and trust floor) admits, for the scoped contradiction reader. Reads content_chunks, pages. */
   listLiveChunksByIds(ids: number[], policy: PageReadPolicy, floor: import('./trust/tier.ts').TrustTier | undefined): Promise<ContradictionsCycleSql.LiveChunkRow[]>;
   /** The active takes with these ids that the caller's read policy (holder allow-list, trust floor) admits. Reads takes, pages. */
   listLiveTakesByIds(ids: number[], policy: PageReadPolicy, floor: import('./trust/tier.ts').TrustTier | undefined): Promise<ContradictionsCycleSql.LiveTakeRow[]>;
+  /** The prompt version of the most recent persisted contradiction run, null when none ran. Reads eval_contradictions_runs. */
+  readLastContradictionsPromptVersion(): Promise<string | null>;
 
   // ============================================================
   // v0.31 Hot memory — facts table operations
