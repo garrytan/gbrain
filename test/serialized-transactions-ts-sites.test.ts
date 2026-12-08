@@ -8,6 +8,8 @@
  * true must not refuse. test/serialized-transactions-guard.test.ts counts the sites and requires a row for each.
  */
 import { describe, expect, test } from 'bun:test';
+// Load the engine's member registry before importing individual members from its cyclic module graph.
+import '../src/core/rust-engine.ts';
 import type { OperationError } from '../src/core/ops/contract.ts';
 import type { StoreBrain } from '../src/core/rust-engine/store.ts';
 import type { RustEngine } from '../src/core/rust-engine.ts';

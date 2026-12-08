@@ -82,7 +82,7 @@ type Outcome = { code: string; value: unknown };
 type Row = Record<string, unknown>;
 const settle = (p: Promise<unknown>): Promise<Outcome> => p.then(value => ({ code: 'ok', value }), (e: { code?: string; message?: string }) => ({ code: e.code ?? String(e.message), value: null }));
 /** alice-example's own claim: her legacy token (its id is her client id) and its scalar grant, the source `default`. */
-const aliceClaim = (): MemberClaim => ({ clientId: aliceId, sourceId: 'default', allowedSources: null });
+const aliceClaim = (): MemberClaim => ({ clientId: aliceId, principal: { kind: 'legacy_token', id: aliceId }, sourceId: 'default', allowedSources: null });
 /** A claim whose grant also names the owner-only source `team`. */
 const teamClaim = (): MemberClaim => ({ clientId: aliceId, sourceId: 'default', allowedSources: ['default', 'team'] });
 /** The claim of a caller with no credential (a stdio MCP process): the client id `local`. */
@@ -139,7 +139,7 @@ const CASES: ReadonlyArray<Case> = [
   ['readAdmissionSource: a source outside the grant', 'readAdmissionSource', () => ['team'], present, null],
   ['readAdmissionSource: a granted source', 'readAdmissionSource', () => ['default'], present, 'answered'],
   ['readSourceMembership: a source outside the grant', 'readSourceMembership', () => ['team'], present, null],
-  ['readSourceMembership: a source outside the grant, locked', 'readSourceMembership', () => ['team', { lock: 'update' }], present, null],
+  ['readSourceMembership: a source outside the grant, locked', 'readSourceMembership', () => ['team', { lock: 'update' }], present, 'permission_denied'],
   ['readSourceMembership: a granted source', 'readSourceMembership', () => ['default'], present, 'answered'],
   ['listSharedSkillPackRoots: every source on the host', 'listSharedSkillPackRoots', () => [host], field('source_id'), ['default']],
   ['readOwnerOnlySourceConfig: a source outside the grant', 'readOwnerOnlySourceConfig', () => ['team'], undefined, 'permission_denied'],

@@ -862,8 +862,7 @@ describe('G2 --db-only brain, thin-client bridge, and real CLI subprocess exit c
         // 3. Disabling access.owner_member row must fail CLOSED even for the formerly-owner remote credential!
         await engine.executeRaw("UPDATE access_members SET disabled_at=now() WHERE id=$1", [ownerId]);
         const disabledOwnerCtx = mkRemote('owner-client');
-        const disabledList = await listSharedSkills(disabledOwnerCtx, { source_id: PERSONAL_SKILLS_SOURCE_DEFAULT });
-        expect(disabledList.skills.filter(s => s.source_id === PERSONAL_SKILLS_SOURCE_DEFAULT)).toEqual([]);
+        await expect(listSharedSkills(disabledOwnerCtx, { source_id: PERSONAL_SKILLS_SOURCE_DEFAULT })).rejects.toMatchObject({ code: 'permission_denied' });
         await expect(submitSharedSkillMutation(disabledOwnerCtx, 'put_skill', putArgs('Disabled owner write'))).rejects.toMatchObject({ code: 'permission_denied' });
       } finally {
         await disposePersistenceConsumer(engine);
