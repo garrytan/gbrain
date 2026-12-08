@@ -114,15 +114,13 @@ source_url: "..."              # link back to the source platform, if any
   summarization). Both layers confabulate. Verify before writing anything
   from it into the brain.
 
-Retain the raw transcript when the source provides one: file it as a sidecar
-page with `type: source` at `sources/meetings/YYYY-MM-DD-{slug}-transcript`
-(the default pack files raw evidence as `source` under `sources/`; never
-invent `meeting-transcript`, and don't write the `transcript` alias) or keep
-the source file reachable, and link it from the meeting page. The transcript is the canonical
-evidence for every quote and claim check downstream. Put
-`facts_backstop: false` in the sidecar's frontmatter: automatic fact
-extraction would otherwise mine the raw transcript, garbles and banter
-included, beside the verified meeting page (Phase 5).
+Retain the raw transcript as a sidecar `type: source` page at
+`sources/meetings/YYYY-MM-DD-{slug}-transcript` (never invent
+`meeting-transcript` or the `transcript` alias) linked from the meeting page;
+it is canonical evidence for downstream quotes and claim checks. Put
+`facts_backstop: false` in the sidecar's frontmatter (plus `subtype: transcript`)
+so fact extraction skips raw banter while deterministic `attended` links still
+resolve (backfill: `gbrain repair backfill-attended`).
 
 **Redact before you retain.** A raw transcript routinely captures pasted
 secrets and PII (a read-aloud API key, a screen-shared token, a private phone
@@ -423,14 +421,8 @@ itself, chain into `skills/signal-detector/SKILL.md` after ingestion.
 The pages are already in the brain; this step catches the index up to the
 brain repo checkout. Use the form that matches the brain:
 
-- **Managed brain** (managed persistence on): `gbrain sync --source <id> --no-pull`.
-  A managed checkout moves only through `gbrain sources refresh <id>`, never
-  through sync, so a bare `gbrain sync` there would pull the checkout behind
-  the coordinator's back.
-- **Unmanaged brain:** `gbrain sync`.
-
-If you can't tell which, use `gbrain sync --source <id> --no-pull`: it is
-correct on both and never moves the checkout.
+- **Autopilot / live sync active:** check `gbrain get <slug>` or `gbrain sync status --source <id>` (nudge with `gbrain sync trigger --source <id>` if behind) — never block on bare `gbrain sync`.
+- **Without autopilot:** `gbrain sync --source <id> --no-pull` (safe on both managed and classic brains; never pulls behind `gbrain sources refresh <id>`).
 
 ## Verify before declaring done (HARD GATE)
 

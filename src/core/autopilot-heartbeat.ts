@@ -23,6 +23,8 @@ export interface AutopilotHeartbeat {
   interval_s: number | null;
   base_interval_s: number;
   next_tick_at: string | null;
+  /** Absolute path to the repo checkout this daemon syncs in its cycle (optional for older daemons). */
+  repo_path?: string | null;
 }
 
 /** Best-effort: a heartbeat that cannot be written leaves --status on the flag fallback. */
@@ -40,8 +42,10 @@ export function readAutopilotHeartbeat(path = autopilotHeartbeatPath()): Autopil
     const raw = JSON.parse(readFileSync(path, 'utf-8')) as Partial<AutopilotHeartbeat>;
     if (typeof raw.pid !== 'number' || typeof raw.written_at !== 'string' || (raw.phase !== 'cycle' && raw.phase !== 'sleep')
       || typeof raw.base_interval_s !== 'number') return null;
+    const repoPath = typeof raw.repo_path === 'string' && raw.repo_path.trim().length > 0 ? raw.repo_path.trim() : null;
     return { pid: raw.pid, written_at: raw.written_at, phase: raw.phase, interval_s: typeof raw.interval_s === 'number' ? raw.interval_s : null,
-      base_interval_s: raw.base_interval_s, next_tick_at: typeof raw.next_tick_at === 'string' ? raw.next_tick_at : null };
+      base_interval_s: raw.base_interval_s, next_tick_at: typeof raw.next_tick_at === 'string' ? raw.next_tick_at : null,
+      ...(repoPath ? { repo_path: repoPath } : {}) };
   } catch { return null; }
 }
 

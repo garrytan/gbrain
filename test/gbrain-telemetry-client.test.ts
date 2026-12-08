@@ -6,10 +6,11 @@ import { join } from 'path';
 import { telemetryEndpoint } from '../src/core/telemetry/endpoint.ts';
 import {
   MAX_BATCH_BYTES, MAX_BATCH_EVENTS, buildBatch, countCommand, countCrash, countErrorCode, countOperation, deploymentOf, fetchPulse,
-  flushCounts, forgetInstallation, heldEvents, noteRunVersion, readSettings, recordDoctor, recordEvent, sanitize, scoreBand, setTier, shouldSpawnSync,
+  flushCounts, forgetInstallation, heldEvents, noteRunVersion, readSettings, recordDoctor, recordEvent, sanitize, scoreBand, sentRecords, setTier, shouldSpawnSync,
   sizeBand, syncTelemetry, telemetryDir, telemetryStatus,
 } from '../src/core/telemetry/client.ts';
-import { telemetryAfterCli } from '../src/cli/telemetry-hook.ts';
+import * as telemetryHook from '../src/cli/telemetry-hook.ts';
+const { telemetryAfterCli } = telemetryHook;
 import { CWD_DOTENV_PROTECTED_KEYS } from '../src/core/env-trust.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -285,10 +286,34 @@ describe('gbrain telemetry client: sending', () => {
     }
   });
 
-  it('pulse: a stale or failed answer is never a healthy one', async () => {
+  it('pulse: rejects empty, missing-aggregate, stale, old or failed answers (P1 #10)', async () => {
+    const freshRefreshedAt = new Date().toISOString();
+    const oldRefreshedAt = new Date(Date.now() - 4 * 3_600_000).toISOString();
+    const validPulse = {
+      status: 'ok',
+      window_days: 7,
+      max_version: '0.60.760.0',
+      events: 5,
+      community_installs: 2,
+      ceiling_refusals: 0,
+      setup: [],
+      upgrades: [],
+      error_codes: [],
+      commands: [],
+      doctor_bands: [],
+      doctor_by_size: [],
+      refreshed_at: freshRefreshedAt,
+    };
+    const stalePulse = { ...validPulse, stale: true };
+    const expiredPulse = { ...validPulse, refreshed_at: oldRefreshedAt };
     const cases: Array<[number, Record<string, unknown>, unknown]> = [
-      [200, { status: 'ok', setup: [] }, { ok: true, stale: false, data: { status: 'ok', setup: [] } }],
-      [200, { status: 'ok', stale: true, setup: [] }, { ok: true, stale: true, data: { status: 'ok', stale: true, setup: [] } }],
+      [200, validPulse, { ok: true, stale: false, data: validPulse }],
+      [200, stalePulse, { ok: true, stale: true, data: stalePulse }],
+      [200, expiredPulse, { ok: true, stale: true, data: expiredPulse }],
+      [200, { status: 'ok' }, { ok: false, reason: 'unavailable', http: 200 }],
+      [200, { status: 'ok', setup: [] }, { ok: false, reason: 'unavailable', http: 200 }],
+      [200, { ...validPulse, max_version: null }, { ok: false, reason: 'unavailable', http: 200 }],
+      [200, { ...validPulse, refreshed_at: 'not-a-date' }, { ok: false, reason: 'unavailable', http: 200 }],
       [503, { error: 'pulse_unavailable' }, { ok: false, reason: 'unavailable', http: 503 }],
     ];
     for (const [status, body, want] of cases) {
@@ -703,5 +728,454 @@ describe('gbrain telemetry client: a consent change is final for what came befor
     expect(Object.values(counts).map(b => b.command_counts)).toEqual([{ doctor: 1 }]);
     telemetryAfterCli(0, undefined, ['setup', '--workspace', '/tmp/w', 'claude-code']);
     expect(queue().filter(e => e.event_type === 'setup').map(e => e.harness)).toEqual(['claude_code']);
+  });
+
+  // P1 #3: the once-per-process guard prevents double-recording if both a direct exit and main() settle fire
+  it('recordCliExitOnce records at most once per process even when invoked repeatedly (P1 #3)', () => {
+    const recordCliExitOnce = (telemetryHook as Record<string, unknown>).recordCliExitOnce as ((code: number, crash?: unknown, argv?: readonly string[]) => void) | undefined;
+    const resetOnce = (telemetryHook as Record<string, unknown>)._resetCliTelemetryOnceForTests as (() => void) | undefined;
+    expect(typeof recordCliExitOnce).toBe('function');
+    expect(typeof resetOnce).toBe('function');
+    setTier('anonymous');
+    closeSendWindow();
+    resetOnce!();
+    try {
+      recordCliExitOnce!(1, undefined, ['doctor']);
+      recordCliExitOnce!(1, undefined, ['doctor']);
+      const counts = JSON.parse(readFileSync(join(dir('counts'), `${today()}.json`), 'utf8')) as Record<string, { command_counts?: Record<string, number> }>;
+      expect(Object.values(counts).map(b => b.command_counts)).toEqual([{ doctor: 1 }]);
+    } finally {
+      resetOnce!();
+    }
+  });
+
+  // P1 #4: failed delete during opt-out must never let old-epoch events or counts send under a later opt-in
+  it('consent_epoch isolates leftovers when delete fails during opt-out, so a later yes never sends them (P1 #4)', async () => {
+    setTier('anonymous');
+    recordEvent({ event_type: 'setup', harness: 'codex', outcome: 'success' });
+    countCommand('doctor');
+    flushCounts();
+    const countsDir = dir('counts');
+    const todayFile = join(countsDir, `${today()}.json`);
+    const ydayFile = join(countsDir, `${yesterday()}.json`);
+    writeFileSync(ydayFile, readFileSync(todayFile));
+    const savedEvents = readFileSync(dir('events.jsonl'), 'utf8');
+    const savedCounts = readFileSync(ydayFile, 'utf8');
+
+    // Simulate failed delete during opt-out: settings.json saves off with incremented epoch, files stay on disk.
+    const spy = spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('EBUSY'); });
+    try {
+      expect(() => setTier('off')).toThrow('EBUSY');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(readSettings().tier).toBe('off');
+    expect(existsSync(dir('events.jsonl'))).toBe(true);
+    expect(existsSync(ydayFile)).toBe(true);
+
+    // Later the user opts back in to community. Even if old-epoch files survived (or partially survived),
+    // buildBatch and syncTelemetry must ONLY send the new consent epoch's rows.
+    const s = standIn([200]);
+    try {
+      await withEnv({ GBRAIN_TELEMETRY_URL: s.url }, async () => {
+        setTier('community');
+        // Re-inject the pre-opt-out leftovers alongside the new consent event to prove epoch filtering itself holds even without delete.
+        const freshEvents = readFileSync(dir('events.jsonl'), 'utf8');
+        writeFileSync(dir('events.jsonl'), savedEvents + freshEvents);
+        mkdirSync(countsDir, { recursive: true });
+        writeFileSync(ydayFile, savedCounts);
+
+        const batch = buildBatch();
+        expect(batch.events.map(e => [e.event_type, e.answer])).toEqual([['consent', 'community']]);
+
+        expect(await syncTelemetry({ force: true })).toMatchObject({ status: 'sent', events: 1 });
+        expect(s.posts.length).toBe(1);
+        expect((s.posts[0] as Array<Record<string, unknown>>).map(e => [e.event_type, e.answer])).toEqual([['consent', 'community']]);
+        // Sync settle also pruned the stale-epoch leftovers.
+        expect(existsSync(ydayFile)).toBe(false);
+        expect(queue()).toEqual([]);
+      });
+    } finally {
+      s.stop();
+    }
+  });
+
+  // P1 #5: opt-out or tier switch between buildBatch and fetch must abort before HTTP POST
+  it('rechecks consent_epoch under queue.lock immediately before fetch so a racing opt-out leaks nothing (P1 #5)', async () => {
+    const s = standIn([200]);
+    try {
+      await withEnv({ GBRAIN_TELEMETRY_URL: s.url }, async () => {
+        setTier('community');
+        recordEvent({ event_type: 'setup', harness: 'codex', outcome: 'success' });
+
+        // Intercept the FIRST queue.lock release (right after buildBatch completes) and inject setTier('off').
+        const realUnlink = fs.unlinkSync;
+        let released = 0;
+        let injected = false;
+        const spy = spyOn(fs, 'unlinkSync').mockImplementation(((p: fs.PathLike) => {
+          realUnlink(p);
+          if (!injected && String(p).endsWith('queue.lock') && ++released === 1) {
+            injected = true;
+            setTier('off');
+          }
+        }) as typeof fs.unlinkSync);
+        let outcome;
+        try {
+          outcome = await syncTelemetry({ force: true });
+        } finally {
+          spy.mockRestore();
+        }
+        expect(injected).toBe(true);
+        expect(outcome).toEqual({ status: 'off' });
+        expect(s.posts).toEqual([]);
+      });
+    } finally {
+      s.stop();
+    }
+  });
+
+  // P1 #7: unsendable rows (empty count file, unsanitizable event, single rollup over 45KB) record last_attempt_at and are pruned so shouldSpawnSync stops looping
+  it('records last_attempt_at and prunes unsendable rows (empty count file, unsanitizable event, oversized rollup) so sync stops respawning (P1 #7)', async () => {
+    const s = standIn([200]);
+    try {
+      await withEnv({ GBRAIN_TELEMETRY_URL: s.url }, async () => {
+        setTier('anonymous');
+        const epoch = readSettings().epoch ?? 0;
+        const countsDir = dir('counts');
+        const ydayFile = join(countsDir, `${yesterday()}.json`);
+
+        // Case 1: empty count file + unsanitizable fresh event
+        writeFileSync(dir('events.jsonl'), `${JSON.stringify({ qid: 'bad-1', ts: new Date().toISOString(), consent_epoch: epoch, event_type: 'not_a_real_type', gbrain_version: '0.1.0' })}\n`);
+        mkdirSync(countsDir, { recursive: true });
+        writeFileSync(ydayFile, '{}');
+        expect(shouldSpawnSync()).toBe(true);
+
+        const now = Date.now();
+        expect(await syncTelemetry({ force: true, now })).toEqual({ status: 'empty' });
+        expect(s.posts).toEqual([]);
+        expect(telemetryStatus(now).last_attempt_at).toBe(new Date(now).toISOString());
+        expect(queue()).toEqual([]);
+        expect(existsSync(ydayFile)).toBe(false);
+        expect(shouldSpawnSync(now)).toBe(false);
+        expect(shouldSpawnSync(now + 7 * 3_600_000)).toBe(false);
+
+        // Case 2: single daily_rollup bucket exceeding MAX_BATCH_BYTES (45,000 bytes) on its own
+        const huge: Record<string, number> = {};
+        for (let i = 0; i < 900; i++) huge[`cmd_${'a'.repeat(45)}_${i}`] = 42;
+        mkdirSync(countsDir, { recursive: true });
+        writeFileSync(ydayFile, JSON.stringify({
+          'none|0.60.760.0|test': { consent_epoch: epoch, command_counts: huge },
+        }));
+        const now2 = now + 8 * 3_600_000;
+        expect(shouldSpawnSync(now2)).toBe(true);
+        expect(await syncTelemetry({ force: true, now: now2 })).toEqual({ status: 'empty' });
+        expect(s.posts).toEqual([]);
+        expect(telemetryStatus(now2).last_attempt_at).toBe(new Date(now2).toISOString());
+        expect(existsSync(ydayFile)).toBe(false);
+        expect(shouldSpawnSync(now2 + 7 * 3_600_000)).toBe(false);
+      });
+    } finally {
+      s.stop();
+    }
+  });
+
+  it('armCliTelemetryExitHook skips daemon command serve while recording one-shot process.exit calls', () => {
+    setTier('anonymous');
+    const origArgv = process.argv;
+    const origExit = process.exit;
+    const exits: Array<number | string | null | undefined> = [];
+    try {
+      (process as { exit: typeof process.exit }).exit = ((code?: number | string | null) => {
+        exits.push(code);
+      }) as typeof process.exit;
+      telemetryHook._resetCliTelemetryOnceForTests();
+      telemetryHook.armCliTelemetryExitHook();
+
+      process.argv = ['bun', 'gbrain', 'serve'];
+      process.exit(0);
+      expect(exits).toEqual([0]);
+      const countsAfterServe = existsSync(dir('counts')) ? readdirSync(dir('counts')) : [];
+      expect(countsAfterServe).toEqual([]);
+
+      telemetryHook._resetCliTelemetryOnceForTests();
+      telemetryHook.armCliTelemetryExitHook();
+      process.argv = ['bun', 'gbrain', 'doctor'];
+      process.exit(0);
+      expect(exits).toEqual([0, 0]);
+      const files = readdirSync(dir('counts'));
+      expect(files.length).toBe(1);
+      const data = JSON.parse(readFileSync(join(dir('counts'), files[0]), 'utf8')) as Record<string, { command_counts?: Record<string, number> }>;
+      const totalDoctor = Object.values(data).reduce((n, b) => n + (b.command_counts?.doctor ?? 0), 0);
+      expect(totalDoctor).toBe(1);
+    } finally {
+      process.argv = origArgv;
+      process.exit = origExit;
+      telemetryHook._resetCliTelemetryOnceForTests();
+    }
+  });
+
+  // Step 11 outside-voice #1: opt-out landing during pre-fetch state.json write must abort before fetch
+  it('opt-out landing while sync writes state.json aborts before fetch and posts nothing', async () => {
+    const s = standIn([200]);
+    try {
+      await withEnv({ GBRAIN_TELEMETRY_URL: s.url }, async () => {
+        setTier('community');
+        recordEvent({ event_type: 'setup', outcome: 'success' });
+        const realRename = fs.renameSync;
+        let injected = false;
+        const spy = spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+          realRename(from, to);
+          if (!injected && String(to).endsWith('state.json')) {
+            injected = true;
+            setTier('off');
+          }
+        }) as typeof fs.renameSync);
+        let outcome;
+        try {
+          outcome = await syncTelemetry({ force: true });
+        } finally {
+          spy.mockRestore();
+        }
+        expect(injected).toBe(true);
+        expect(outcome).toEqual({ status: 'off' });
+        expect(s.posts).toEqual([]);
+      });
+    } finally {
+      s.stop();
+    }
+  });
+
+  // Step 11 outside-voice #2: losing or corrupting settings.json must never adopt pre-existing anonymous queue/counts under community
+  it('losing or corrupting settings.json never adopts pre-existing anonymous queue or counts into community', () => {
+    setTier('anonymous');
+    recordEvent({ event_type: 'setup', harness: 'codex', outcome: 'success' });
+    countCommand('doctor');
+    flushCounts();
+    const countsDir = dir('counts');
+    const todayFile = join(countsDir, readdirSync(countsDir)[0]);
+    const ydayFile = join(countsDir, `${yesterday()}.json`);
+    writeFileSync(ydayFile, readFileSync(todayFile));
+    rmSync(todayFile);
+    expect(buildBatch().events.some(e => e.event_type === 'setup')).toBe(true);
+    expect(buildBatch().events.some(e => e.event_type === 'daily_rollup')).toBe(true);
+
+    // Case A: settings.json deleted; choosing community must clear orphaned files and only queue the new consent event
+    rmSync(dir('settings.json'));
+    setTier('community');
+    const batchA = buildBatch().events;
+    expect(batchA.map(e => [e.event_type, e.answer])).toEqual([['consent', 'community']]);
+
+    // Case B: settings.json corrupted AND deleting orphaned files fails (EBUSY); epoch bump still isolates orphaned rows
+    setTier('anonymous');
+    recordEvent({ event_type: 'setup', harness: 'codex', outcome: 'success' });
+    writeFileSync(dir('settings.json'), '{not-valid-json');
+    const rmSpy = spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('EBUSY'); });
+    try {
+      expect(() => setTier('community')).toThrow('EBUSY');
+    } finally {
+      rmSpy.mockRestore();
+    }
+    const batchB = buildBatch().events;
+    expect(batchB.some(e => e.event_type === 'setup')).toBe(false);
+    expect(readSettings().epoch ?? 0).toBeGreaterThan(0);
+  });
+
+  // Step 11 outside-voice #4: 200 { accepted: 0, refused_forgotten: N } retires the local id, bumps epoch, clears queue, and does not log as sent
+  it('reconciles a 200 refused_forgotten response by retiring the local id, clearing the queue, and not recording last_sent_at', async () => {
+    const s = standIn([200], () => ({ accepted: 0, rejected: 2, refused_forgotten: 2 }));
+    try {
+      await withEnv({ GBRAIN_TELEMETRY_URL: s.url }, async () => {
+        setTier('community');
+        const oldId = readSettings().installation_id!;
+        const oldEpoch = readSettings().epoch ?? 0;
+        recordEvent({ event_type: 'setup', outcome: 'success' });
+        const now = Date.now();
+        const outcome = await syncTelemetry({ force: true, now });
+        expect(outcome).toMatchObject({ status: 'refused_forgotten', http: 200 });
+        const after = readSettings();
+        expect(after.installation_id).toBeUndefined();
+        expect(after.epoch ?? 0).toBeGreaterThan(oldEpoch);
+        expect(queue()).toEqual([]);
+        expect(sentRecords()).toEqual([]);
+        expect(telemetryStatus(now).last_sent_at).toBeNull();
+        expect(telemetryStatus(now).last_attempt_at).toBe(new Date(now).toISOString());
+        expect(oldId).toBeTruthy();
+      });
+    } finally {
+      s.stop();
+    }
+  });
+
+  // Step 11 outside-voice #5: transient EACCES read error on a finished count file must NOT unlink valid unsent counts
+  it('preserves valid unsent count files when a transient read error occurs, while still pruning corrupt or empty files', async () => {
+    const s = standIn([200]);
+    try {
+      await withEnv({ GBRAIN_TELEMETRY_URL: s.url }, async () => {
+        setTier('anonymous');
+        const epoch = readSettings().epoch ?? 0;
+        const countsDir = dir('counts');
+        mkdirSync(countsDir, { recursive: true });
+        const ydayFile = join(countsDir, `${yesterday()}.json`);
+        const corruptDay = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+        const corruptFile = join(countsDir, `${corruptDay}.json`);
+        writeFileSync(ydayFile, JSON.stringify({
+          'none|0.60.760.0|test': { consent_epoch: epoch, command_counts: { doctor: 3 } },
+        }));
+        writeFileSync(corruptFile, '{not-json');
+        rmSync(dir('events.jsonl'), { force: true });
+
+        const realRead = fs.readFileSync;
+        const spy = spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+          if (String(p) === ydayFile) {
+            const err = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
+            err.code = 'EACCES';
+            throw err;
+          }
+          return (realRead as (...a: unknown[]) => unknown)(p, ...rest);
+        }) as typeof fs.readFileSync);
+        try {
+          const outcome = await syncTelemetry({ force: true });
+          expect(outcome).toEqual({ status: 'empty' });
+        } finally {
+          spy.mockRestore();
+        }
+        // Unreadable file MUST still exist and be sendable once readable again; corrupt file WAS pruned
+        expect(existsSync(ydayFile)).toBe(true);
+        expect(existsSync(corruptFile)).toBe(false);
+        expect(buildBatch().events.some(e => e.event_type === 'daily_rollup')).toBe(true);
+      });
+    } finally {
+      s.stop();
+    }
+  });
+
+  // Step 11 outside-voice #6: malformed JSONL lines (null, primitive, array) never crash buildBatch and get pruned on settle
+  it('handles malformed JSONL lines (null, numbers, arrays) without crashing and prunes them on settle', async () => {
+    const s = standIn([200]);
+    try {
+      await withEnv({ GBRAIN_TELEMETRY_URL: s.url }, async () => {
+        setTier('anonymous');
+        writeFileSync(dir('events.jsonl'), 'null\n42\n"str"\n[1,2]\n');
+        expect(() => buildBatch()).not.toThrow();
+        expect(buildBatch().events).toEqual([]);
+        const now = Date.now();
+        expect(await syncTelemetry({ force: true, now })).toEqual({ status: 'empty' });
+        expect(telemetryStatus(now).last_attempt_at).toBe(new Date(now).toISOString());
+        expect(readFileSync(dir('events.jsonl'), 'utf8')).toBe('');
+        expect(shouldSpawnSync(now + 7 * 3_600_000)).toBe(false);
+      });
+    } finally {
+      s.stop();
+    }
+  });
+
+  // Step 11 sanity #2/#3/#4: recovery never reuses small in-memory epoch, refused_forgotten still retires id after mid-flight tier switch, flushCounts restores pending on transient read error
+  it('recovery bumps epoch past live small epochs, refused_forgotten retires id even after mid-flight switch, and flushCounts keeps counts on transient read error', async () => {
+    // #2: empty events.jsonl + lost settings -> recovery epoch is strictly greater than any small in-memory epoch (e.g. 1)
+    setTier('anonymous');
+    setTier('off');
+    setTier('anonymous');
+    const prevEpoch = readSettings().epoch ?? 0;
+    writeFileSync(dir('events.jsonl'), '');
+    rmSync(dir('settings.json'));
+    setTier('community');
+    expect(readSettings().epoch ?? 0).toBeGreaterThan(prevEpoch + 1000);
+
+    // #3: mid-flight switch to anonymous while POST is in flight -> refused_forgotten still retires dead installation_id without wiping new anonymous queue
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let arrived!: () => void;
+    const posted = new Promise<void>((r) => { arrived = r; });
+    const server = Bun.serve({ port: 0, async fetch() { arrived(); await held; return Response.json({ accepted: 0, rejected: 1, refused_forgotten: 1 }); } });
+    try {
+      await withEnv({ GBRAIN_TELEMETRY_URL: `http://127.0.0.1:${server.port}` }, async () => {
+        setTier('community');
+        const retiredId = readSettings().installation_id!;
+        recordEvent({ event_type: 'setup', outcome: 'success' });
+        const sending = syncTelemetry({ force: true });
+        await posted;
+        setTier('anonymous');
+        recordEvent({ event_type: 'upgrade', from_version: '0.1.0', outcome: 'success' });
+        release();
+        expect((await sending).status).toBe('refused_forgotten');
+        expect(readSettings().tier).toBe('anonymous');
+        expect(readSettings().installation_id).toBeUndefined();
+        expect(queue().some(e => e.event_type === 'upgrade')).toBe(true);
+        // Switching back to community mints a brand-new installation_id instead of reusing the forgotten one
+        setTier('community');
+        expect(readSettings().installation_id).toBeTruthy();
+        expect(readSettings().installation_id).not.toBe(retiredId);
+
+        // Also test community -> off -> community mid-flight: refused_forgotten clears the community queue bound to the retired id
+        const secondRetiredId = readSettings().installation_id!;
+        recordEvent({ event_type: 'setup', outcome: 'success' });
+        let release2!: () => void;
+        const held2 = new Promise<void>((r) => { release2 = r; });
+        let arrived2!: () => void;
+        const posted2 = new Promise<void>((r) => { arrived2 = r; });
+        const server2 = Bun.serve({ port: 0, async fetch() { arrived2(); await held2; return Response.json({ accepted: 0, rejected: 1, refused_forgotten: 1 }); } });
+        try {
+          await withEnv({ GBRAIN_TELEMETRY_URL: `http://127.0.0.1:${server2.port}` }, async () => {
+            const sending2 = syncTelemetry({ force: true });
+            await posted2;
+            setTier('off');
+            setTier('community');
+            expect(readSettings().installation_id).toBe(secondRetiredId);
+            recordEvent({ event_type: 'upgrade', from_version: '0.1.0', outcome: 'success' });
+            release2();
+            expect((await sending2).status).toBe('refused_forgotten');
+            expect(readSettings().installation_id).toBeUndefined();
+            expect(queue()).toEqual([]);
+          });
+        } finally {
+          server2.stop(true);
+        }
+      });
+    } finally {
+      server.stop(true);
+    }
+
+    // #4: flushCounts restores pending counts on transient EACCES read error so a later flush persists them
+    setTier('anonymous');
+    countCommand('doctor');
+    const todayPath = join(dir('counts'), `${new Date().toISOString().slice(0, 10)}.json`);
+    const realRead = fs.readFileSync;
+    const spy = spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (String(p) === todayPath) {
+        const err = new Error('EACCES') as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        throw err;
+      }
+      return (realRead as (...a: unknown[]) => unknown)(p, ...rest);
+    }) as typeof fs.readFileSync);
+    try {
+      flushCounts();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(existsSync(todayPath)).toBe(false);
+    flushCounts();
+    expect(existsSync(todayPath)).toBe(true);
+    const saved = JSON.parse(readFileSync(todayPath, 'utf8')) as Record<string, { command_counts?: Record<string, number> }>;
+    expect(Object.values(saved).reduce((n, b) => n + (b.command_counts?.doctor ?? 0), 0)).toBe(1);
+
+    // #5: non-EEXIST lock failure (e.g. EROFS on read-only fs) returns immediately without spinning
+    const realOpen = fs.openSync;
+    const openSpy = spyOn(fs, 'openSync').mockImplementation(((p: fs.PathLike, ...rest: unknown[]) => {
+      if (String(p).endsWith('.lock')) {
+        const err = new Error('EROFS: read-only file system') as NodeJS.ErrnoException;
+        err.code = 'EROFS';
+        throw err;
+      }
+      return (realOpen as (...a: unknown[]) => number)(p, ...rest);
+    }) as typeof fs.openSync);
+    const t0 = Date.now();
+    try {
+      const outcome = await syncTelemetry({ force: true });
+      expect(outcome.status).toBe('busy');
+    } finally {
+      openSpy.mockRestore();
+    }
+    expect(Date.now() - t0).toBeLessThan(500);
   });
 });

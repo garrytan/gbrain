@@ -7,6 +7,8 @@
 const RELATIVE = /^(\d+)\s*(s|m|h|d)$/i;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
 const UNIT_MS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+const EARLIEST_MS = Date.parse('0001-01-01T00:00:00Z');
+const LATEST_MS = Date.parse('9999-12-31T23:59:59.999Z');
 
 /** Whether the leading `YYYY-MM-DD` is a real day: `new Date('2026-02-30')` rolls over to March 2 instead of failing. */
 export function isCalendarDay(text: string): boolean {
@@ -20,10 +22,12 @@ export function parseSince(input: string | undefined, flag = '--since', now = Da
   const trimmed = input?.trim();
   if (!trimmed) return undefined;
   const relative = RELATIVE.exec(trimmed);
-  if (relative) return new Date(now - Number(relative[1]) * UNIT_MS[relative[2]!.toLowerCase()]!).toISOString();
-  const at = ISO_DATE.test(trimmed) && isCalendarDay(trimmed) ? new Date(trimmed) : null;
-  if (!at || Number.isNaN(at.getTime())) {
+  const at = relative
+    ? new Date(now - Number(relative[1]) * UNIT_MS[relative[2]!.toLowerCase()]!)
+    : ISO_DATE.test(trimmed) && isCalendarDay(trimmed) ? new Date(trimmed) : null;
+  const ms = at?.getTime() ?? Number.NaN;
+  if (Number.isNaN(ms) || ms < EARLIEST_MS || ms > LATEST_MS) {
     throw new Error(`${flag}: could not parse "${input}" as ISO-8601 (2026-10-01 or 2026-10-01T12:00:00Z) or relative (e.g. "5m", "1h", "7d")`);
   }
-  return at.toISOString();
+  return at!.toISOString();
 }

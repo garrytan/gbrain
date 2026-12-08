@@ -3,7 +3,7 @@ import type { CliHelpSpec } from '../command-table.ts';
 
 export const help: CliHelpSpec = {
   summary: 'Import a directory (or one file) of markdown into the brain.',
-  usage: 'gbrain import <dir> [--source <id> | --source-id <id>] [--no-embed] [--workers <n>] [--fresh] [--include-gitignored] [--allow-noncanonical-root] [--log-noop] [--calls [--prefix <slug prefix>]] [--json]',
+  usage: 'gbrain import <dir|file> [--source <id> | --source-id <id>] [--no-embed] [--workers <n>] [--fresh] [--include-gitignored] [--allow-noncanonical-root] [--convert-documents] [--slug <slug>] [--log-noop] [--calls [--prefix <slug prefix>]] [--json]',
   flags: [
     { name: '--source', type: 'string', desc: 'Write into this source id (must already exist; see `gbrain sources list`).' },
     { name: '--source-id', type: 'string', desc: 'Same as --source; pass one or the other.' },
@@ -12,6 +12,8 @@ export const help: CliHelpSpec = {
     { name: '--fresh', type: 'boolean', desc: 'Ignore the resume checkpoint and walk every file again.' },
     { name: '--include-gitignored', type: 'boolean', desc: 'Also import files git ignores.' },
     { name: '--allow-noncanonical-root', type: 'boolean', desc: 'Import even when the directory is not the source\'s configured root.' },
+    { name: '--convert-documents', type: 'boolean', desc: 'When importing a directory, also convert .docx, .xlsx, .pptx, .csv, .tsv, and .svg files offline into distinct Markdown notes (single-file document imports convert automatically).' },
+    { name: '--slug', type: 'string', desc: 'Target page slug for a single converted document file (overrides the derived <stem>-<ext> slug).' },
     { name: '--log-noop', type: 'boolean', desc: 'Write an ingest_log row even when nothing changed.' },
     { name: '--calls', type: 'boolean', desc: 'Import .txt and .md call or meeting transcripts once each as <prefix>/<date>-<title> pages, credentials redacted, keyword-only.' },
     { name: '--prefix', type: 'string', desc: 'With --calls: the slug folder for the call pages (default calls).' },

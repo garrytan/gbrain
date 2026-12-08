@@ -319,10 +319,12 @@ describe('cross-modal judge-key pinning', () => {
     );
   });
 
-  test('buildPrompt enumerates every dimension key verbatim (no placeholder)', () => {
+  test('buildPrompt enumerates every dimension key verbatim (no placeholder) as strict JSON without a trailing comma', () => {
     const prompt = buildPrompt('task', DEFAULT_DIMENSIONS, 'output');
-    for (const dim of DEFAULT_DIMENSIONS) {
-      expect(prompt).toContain(`"${dimensionScoreKey(dim)}": { "score": N, "feedback": "..." },`);
+    for (let i = 0; i < DEFAULT_DIMENSIONS.length; i++) {
+      const key = dimensionScoreKey(DEFAULT_DIMENSIONS[i]!);
+      const suffix = i < DEFAULT_DIMENSIONS.length - 1 ? ',' : '\n  },';
+      expect(prompt).toContain(`"${key}": { "score": N, "feedback": "..." }${suffix}`);
     }
     expect(prompt).not.toContain('dim_1_name');
     expect(prompt).toContain('using EXACTLY these keys under "scores"');

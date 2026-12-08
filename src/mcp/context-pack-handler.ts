@@ -34,7 +34,6 @@ import { atRiskLineFromEngine, coreTrustIdentity, isV2CoreIdentity, learnedLineF
 import type { TurnContextResult } from '../core/context/turn-context.ts';
 import { attachBrief, briefEnabled, resetBriefLedger, sessionStartBrief, SESSION_BRIEF_CUTOFF_MS, withBriefDeadline } from '../core/context/proactive-brief.ts';
 import { proactiveEligibility } from '../core/eligibility/registry.ts';
-import { readHotMemorySessionOnly } from '../core/facts/meta-hook.ts';
 import { fitSessionStartSections, type SessionStartSection } from '../core/context/session-start-sections.ts';
 import type { FirstSessionLane } from '../core/onboard/first-session.ts';
 
@@ -241,7 +240,6 @@ export function makeContextPackIpcHandler(
       sourceId: sessionSource,
       entities,
       sessionId: sessionId ?? undefined,
-      sessionOnly: await readHotMemorySessionOnly(engine),
       since: state?.last_wake_at ?? undefined,
       maxEntities: PUSH_PACK_MAX_ENTITIES,
       deadlineMs: CONTEXT_PACK_SERVER_BUDGET_MS,

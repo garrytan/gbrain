@@ -58,6 +58,8 @@ import {
 } from './recipes/openrouter.ts';
 import { resolveModelDetailed, resolveEffectiveChatModel, resolveEffectiveExpansionModel } from '../model-config.ts';
 import { readLegacyModelPin } from './legacy-model-pin.ts';
+import { repairToolPairing, recordToolLoopResult, type ToolLoopDoomDecision, type ToolLoopDoomController } from './gateway-tool-pairing.ts';
+export { repairToolPairing, type ToolLoopDoomDecision, type ToolLoopDoomController };
 import { snapshotConfigReader } from '../config-snapshot.ts';
 import { clearGatewayModelSources, gatewayModelSource, setGatewayModelSource } from './gateway-model-sources.ts';
 import { parseLlmJson } from '../llm-json.ts';
@@ -3033,61 +3035,7 @@ export function toModelMessages(
   });
 }
 
-/**
- * Last-resort normalization at the `chat()` boundary: back-fill error stubs for
- * any assistant tool-call that isn't answered by the immediately-following
- * tool-result turn. The subagent handler already balances its own transcript
- * (see reconcileGatewayReplay), so this is a no-op there — it exists for the
- * paths reconcile can't reach: a partially-answered turn, a provider that
- * duplicates or drops tool-call IDs (local vLLM), or a `finishReason:'length'`
- * truncation mid-batch. Without it those histories throw
- * AI_MissingToolResultsError inside `generateText`. No-op on balanced input.
- *
- * @internal exported for tests.
- */
-export function repairToolPairing(messages: ChatMessage[]): ChatMessage[] {
-  const out: ChatMessage[] = [];
-  for (let i = 0; i < messages.length; i++) {
-    const m = messages[i];
-    out.push(m);
-    if (typeof m.content === 'string' || m.role !== 'assistant') continue;
-
-    const calls = m.content.filter(
-      (b): b is Extract<ChatBlock, { type: 'tool-call' }> => b.type === 'tool-call',
-    );
-    if (calls.length === 0) continue;
-
-    // v6 only accepts results in the immediately-following message.
-    const next = messages[i + 1];
-    const nextBlocks = next && typeof next.content !== 'string' ? next.content : [];
-    const resolved = new Set(
-      nextBlocks
-        .filter((b): b is Extract<ChatBlock, { type: 'tool-result' }> => b.type === 'tool-result')
-        .map((b) => b.toolCallId),
-    );
-
-    const missing = calls.filter((c) => !resolved.has(c.toolCallId));
-    if (missing.length === 0) continue;
-
-    const stubs: ChatBlock[] = missing.map((c) => ({
-      type: 'tool-result',
-      toolCallId: c.toolCallId,
-      toolName: c.toolName,
-      output: 'tool result unavailable (recovered after interrupted run)',
-      isError: true,
-    }));
-
-    if (resolved.size > 0) {
-      // A tool-result message follows but is incomplete — merge the stubs in.
-      out.push({ role: next!.role, content: [...(nextBlocks as ChatBlock[]), ...stubs] });
-      i++; // the merged message replaces the original; don't emit it twice.
-    } else {
-      // No following tool-result message at all — synthesize one.
-      out.push({ role: 'user', content: stubs });
-    }
-  }
-  return out;
-}
+// repairToolPairing lives in ./gateway-tool-pairing.ts (re-exported above).
 
 export interface ChatResult {
   /** Final text content concatenated from text blocks. */
@@ -4026,7 +3974,10 @@ export interface ToolLoopOpts {
    * with no matching results and non-Anthropic providers rejected the
    * unbalanced history (AI_MissingToolResultsError). Fires per completed round.
    */
-  onToolResultTurn?: (turnIdx: number, messageIdx: number, blocks: ChatBlock[]) => Promise<void>;
+  onToolResultTurn?: (turnIdx: number, messageIdx: number, blocks: ChatBlock[], meta?: { doomStop?: Record<string, unknown> }) => Promise<void>;
+
+  /** Opt-in doom-loop breaker (GST-5462). Omitted by skillopt rollouts. */
+  doomLoop?: ToolLoopDoomController;
 
   /** Optional per-call heartbeat for observability. */
   onHeartbeat?: (event: string, data: Record<string, unknown>) => void;
@@ -4049,7 +4000,7 @@ export type TurnPermit =
   | (() => Promise<void> | void)
   | { release: () => Promise<void> | void; signal?: AbortSignal };
 
-export type ToolLoopStopReason = 'end' | 'length' | 'max_turns' | 'refusal' | 'content_filter' | 'aborted' | 'unrecoverable' | 'empty_response';
+export type ToolLoopStopReason = 'end' | 'length' | 'max_turns' | 'refusal' | 'content_filter' | 'aborted' | 'unrecoverable' | 'empty_response' | 'doom_loop';
 
 export interface ToolLoopResult {
   finalText: string;
@@ -4058,6 +4009,8 @@ export interface ToolLoopResult {
   stopReason: ToolLoopStopReason;
   /** Final messages array including all assistant + tool results. Caller persists if desired. */
   messages: ChatMessage[];
+  /** Server-owned doom-loop stop metadata when stopReason === 'doom_loop'. */
+  doomStop?: Record<string, unknown>;
 }
 
 /**
@@ -4099,6 +4052,7 @@ export async function toolLoop(opts: ToolLoopOpts): Promise<ToolLoopResult> {
   let messageIdx = opts.replayState?.nextMessageIdx ?? 0;
   let finalText = '';
   let stopReason: ToolLoopStopReason = 'end';
+  let terminalDoomStop: Record<string, unknown> | undefined;
 
   while (turnIdx < maxTurns) {
     if (opts.abortSignal?.aborted) {
@@ -4193,23 +4147,29 @@ export async function toolLoop(opts: ToolLoopOpts): Promise<ToolLoopResult> {
 
     // D11 + write-ordering invariant: persist pending → execute → settle.
     const toolResultBlocks: ChatBlock[] = [];
+    let roundDoomStop: Record<string, unknown> | null = null;
     for (let callIdx = 0; callIdx < toolCalls.length; callIdx++) {
       const call = toolCalls[callIdx];
       if (opts.abortSignal?.aborted) {
         stopReason = 'aborted';
         break;
       }
-
-      const handler = handlers.get(call.toolName);
-      if (!handler) {
-        // Tool not registered. Synthesize an error result; don't persist.
+      if (roundDoomStop) {
         toolResultBlocks.push({
           type: 'tool-result',
           toolCallId: call.toolCallId,
           toolName: call.toolName,
-          output: `tool "${call.toolName}" is not in the registry for this subagent`,
+          output: opts.doomLoop?.skipMessage ?? 'Tool call skipped: subagent stopped after detecting a repeated loop.',
           isError: true,
         });
+        continue;
+      }
+
+      const handler = handlers.get(call.toolName);
+      if (!handler) {
+        // Tool not registered. Synthesize an error result; don't persist.
+        const msg = `tool "${call.toolName}" is not in the registry for this subagent`;
+        roundDoomStop = recordToolLoopResult(toolResultBlocks, call, msg, true, turnIdx, assistantMessageIdx, callIdx, opts.doomLoop);
         opts.onHeartbeat?.('tool_failed', { turn_idx: turnIdx, tool_name: call.toolName, error: 'not_registered' });
         continue;
       }
@@ -4242,23 +4202,12 @@ export async function toolLoop(opts: ToolLoopOpts): Promise<ToolLoopResult> {
       // Replay short-circuit: prior outcome wins, idempotent re-execute allowed.
       const prior = opts.replayState?.priorTools.get(gbrainToolUseId);
       if (prior?.status === 'complete') {
-        toolResultBlocks.push({
-          type: 'tool-result',
-          toolCallId: call.toolCallId,
-          toolName: call.toolName,
-          output: prior.output,
-        });
+        roundDoomStop = recordToolLoopResult(toolResultBlocks, call, prior.output, false, turnIdx, assistantMessageIdx, callIdx, opts.doomLoop);
         opts.onHeartbeat?.('tool_replay_complete', { turn_idx: turnIdx, tool_name: call.toolName });
         continue;
       }
       if (prior?.status === 'failed') {
-        toolResultBlocks.push({
-          type: 'tool-result',
-          toolCallId: call.toolCallId,
-          toolName: call.toolName,
-          output: prior.error ?? 'tool failed',
-          isError: true,
-        });
+        roundDoomStop = recordToolLoopResult(toolResultBlocks, call, prior.error ?? 'tool failed', true, turnIdx, assistantMessageIdx, callIdx, opts.doomLoop);
         opts.onHeartbeat?.('tool_replay_failed', { turn_idx: turnIdx, tool_name: call.toolName });
         continue;
       }
@@ -4272,30 +4221,22 @@ export async function toolLoop(opts: ToolLoopOpts): Promise<ToolLoopResult> {
 
       // Step 3: execute (side effect).
       opts.onHeartbeat?.('tool_called', { turn_idx: turnIdx, tool_name: call.toolName });
+      let settledOutput: unknown;
+      let settledIsError = false;
       try {
-        const output = await handler.execute(call.input, opts.abortSignal ?? new AbortController().signal);
+        settledOutput = await handler.execute(call.input, opts.abortSignal ?? new AbortController().signal);
         // Step 4: settle complete.
-        await opts.onToolCallComplete?.(gbrainToolUseId, output);
-        toolResultBlocks.push({
-          type: 'tool-result',
-          toolCallId: call.toolCallId,
-          toolName: call.toolName,
-          output,
-        });
+        await opts.onToolCallComplete?.(gbrainToolUseId, settledOutput);
         opts.onHeartbeat?.('tool_result', { turn_idx: turnIdx, tool_name: call.toolName });
       } catch (err) {
         if (isAIInvocationPolicyError(err)) throw err;
-        const errMsg = err instanceof Error ? err.message : String(err);
-        await opts.onToolCallFailed?.(gbrainToolUseId, errMsg);
-        toolResultBlocks.push({
-          type: 'tool-result',
-          toolCallId: call.toolCallId,
-          toolName: call.toolName,
-          output: errMsg,
-          isError: true,
-        });
-        opts.onHeartbeat?.('tool_failed', { turn_idx: turnIdx, tool_name: call.toolName, error: errMsg });
+        settledOutput = err instanceof Error ? err.message : String(err);
+        settledIsError = true;
+        await opts.onToolCallFailed?.(gbrainToolUseId, settledOutput as string);
+        opts.onHeartbeat?.('tool_failed', { turn_idx: turnIdx, tool_name: call.toolName, error: settledOutput });
       }
+      // Step 5: observe outside settlement error handling so tracker throws never overwrite status='complete'.
+      roundDoomStop = recordToolLoopResult(toolResultBlocks, call, settledOutput, settledIsError, turnIdx, assistantMessageIdx, callIdx, opts.doomLoop);
     }
 
     if (stopReason === 'aborted') break;
@@ -4304,17 +4245,29 @@ export async function toolLoop(opts: ToolLoopOpts): Promise<ToolLoopResult> {
     // persist-before-push mirrors onAssistantTurn's write-ordering: a crash
     // after this leaves a balanced transcript for the next resume.
     const userMessageIdx = messageIdx++;
-    await opts.onToolResultTurn?.(turnIdx, userMessageIdx, toolResultBlocks);
+    await opts.onToolResultTurn?.(turnIdx, userMessageIdx, toolResultBlocks, roundDoomStop ? { doomStop: roundDoomStop } : undefined);
     messages.push({ role: 'user', content: toolResultBlocks });
 
     turnIdx++;
+    if (roundDoomStop) {
+      terminalDoomStop = roundDoomStop;
+      stopReason = 'doom_loop';
+      break;
+    }
   }
 
   if (turnIdx >= maxTurns && stopReason === 'end') {
     stopReason = 'max_turns';
   }
 
-  return { finalText, totalTurns: turnIdx, totalUsage, stopReason, messages };
+  return {
+    finalText,
+    totalTurns: turnIdx,
+    totalUsage,
+    stopReason,
+    messages,
+    ...(terminalDoomStop ? { doomStop: terminalDoomStop } : {}),
+  };
 }
 
 // ---- Reranker (v0.35.0.0+) ----
