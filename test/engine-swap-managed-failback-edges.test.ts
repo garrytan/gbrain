@@ -533,7 +533,7 @@ for (const arm of arms) {
 const URL_ = process.env.DATABASE_URL;
 if (URL_) {
   describe('managed failback edges, Postgres primary under row security', () => {
-    test('N4: a row hidden by a policy stops the copy instead of surviving it', async () => {
+    for (const content of [false, true]) test(content ? 'E: content planning must not hide an old-primary-only page' : 'N4: a row hidden by a policy stops the copy instead of surviving it', async () => {
       const captured: { url: string } = { url: '' };
       const arm: FailbackArm = { name: 'Postgres', previous: { key: 'managed-failback-rls', engine: 'postgres', database_path: '' },
         open: async () => { const r = await isolatedPersistencePostgres(URL_, 'instance', 4, { collation: 'icu-en-US' }); captured.url = r.databaseUrl; return { engine: r.engine, close: r.close }; } };
@@ -541,6 +541,7 @@ if (URL_) {
       const role = `failback_rls_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
       const login = new PostgresEngine();
       try {
+        if (content) await withFailbackWrite(w.primary, RUN, ['default'], tx => tx.putPage('notes/hidden-old-only', NOTE('Private old page')));
         await w.primary.executeRaw(`CREATE ROLE ${role} LOGIN PASSWORD 'failback-rls' NOSUPERUSER NOBYPASSRLS`);
         for (const sql of [`GRANT USAGE ON SCHEMA public TO ${role}`, `GRANT ALL ON ALL TABLES IN SCHEMA public TO ${role}`,
           `GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO ${role}`, `GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO ${role}`,
@@ -549,7 +550,8 @@ if (URL_) {
           `DO $$ DECLARE t text; BEGIN FOR t IN SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND c.relrowsecurity LOOP
             EXECUTE format('ALTER TABLE %I DISABLE ROW LEVEL SECURITY', t); END LOOP; END $$`,
-          'ALTER TABLE sync_wanted_markers ENABLE ROW LEVEL SECURITY', `CREATE POLICY hide_default ON sync_wanted_markers USING (source_id <> 'default')`]) {
+          ...(content ? ['ALTER TABLE pages ENABLE ROW LEVEL SECURITY', `CREATE POLICY hide_old_page ON pages USING (slug <> 'notes/hidden-old-only')`]
+            : ['ALTER TABLE sync_wanted_markers ENABLE ROW LEVEL SECURITY', `CREATE POLICY hide_default ON sync_wanted_markers USING (source_id <> 'default')`])]) {
           await w.primary.executeRaw(sql);
         }
         const url = new URL(captured.url);
@@ -559,6 +561,12 @@ if (URL_) {
         w.deps.primary = login;
         await writeManagedAfterSwap(w.rust);
         await rustManaged(w.rust);
+        if (content) {
+          const plan = await inHome(w, () => planFailback(w.deps));
+          // The hidden old-only page must participate in the content image, not survive an apparent equality.
+          expect(plan.pages.removed).toBe(1);
+          return;
+        }
         const error = await rejection(runPlanned(w));
         // The stop is the policy itself (row security off on a role without BYPASSRLS), not a later difference.
         expect(String((error as Error).message)).toContain('row-level security');
