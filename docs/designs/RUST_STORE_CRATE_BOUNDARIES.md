@@ -1160,8 +1160,9 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `telemetry` | `facts` | 3 | `facts::purge_probe::ProbeCell`, `facts::purge_probe::ProbeRow` | dep ops → facts |
 | `volunteer_events` | `facts` | 3 | `facts::purge_probe::ProbeCell`, `facts::purge_probe::ProbeRow` | dep ops → facts |
 
-### ops → sync (1 module pairs, allowed direction)
+### ops → sync (2 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `jobs` | `seed` | 1 | `seed::MANIFEST` | dep ops → sync |
+| `persistence` | `seed` | 9 | `seed::SeedRow`, `seed::Row`, `seed::DigestInput`, `seed::carry_claim`, +5 | dep ops → sync (the managed carry decodes and digests seed rows) |

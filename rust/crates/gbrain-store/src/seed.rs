@@ -552,25 +552,7 @@ fn relation_spec(relation: &str) -> Result<&'static Relation> {
     }
 }
 
-/// Raises the id counter `name` past `id`. An id whose successor does not fit a counter is `invalid_argument`, and the
-/// counter stays as it was.
-pub(crate) fn raise_counter(tx: &mut dyn KvWrite, name: &str, id: u64) -> Result<()> {
-    let key = keys::meta(name);
-    let current = match tx.get(&key)? {
-        Some(bytes) => keys::be8(&bytes)
-            .ok_or_else(|| StoreError::new(crate::error::STORE_CORRUPT, "bad id counter"))?,
-        None => 1,
-    };
-    if id >= current {
-        let next = id.checked_add(1).ok_or_else(|| {
-            StoreError::invalid(format!(
-                "id {id} is beyond the supported id range of {name}"
-            ))
-        })?;
-        tx.put(&key, &next.to_be_bytes())?;
-    }
-    Ok(())
-}
+pub(crate) use crate::journal::raise_counter;
 
 pub(crate) fn require_source(read: &dyn KvRead, id: &str) -> Result<()> {
     match read_source(read, id)? {

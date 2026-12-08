@@ -32,6 +32,32 @@ use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 
+/// The meta record of the managed carry's run (persistence/carry.rs owns its contents: `{"run_id": ...}`).
+pub(crate) const CARRY_STATE: &str = "carry_state";
+/// The meta record the fence's accept writes, in the same transaction, when the store holds a carry: the carry is
+/// sealed for good. It names the accepting run. The fence marker itself can be replaced by a later run's install, so
+/// the seal does not read it. It lives here, in core, so the accept writes it without importing the carry.
+pub(crate) const CARRY_SEAL: &str = "carry_seal";
+
+#[derive(Serialize)]
+struct CarrySeal<'a> {
+    run_id: &'a str,
+}
+
+/// Seals a carried store for `accepted_by`; a store that holds no carry gets no record.
+fn seal_carry(tx: &mut dyn KvWrite, accepted_by: &str) -> Result<()> {
+    if tx.get(&keys::meta(CARRY_STATE))?.is_none() {
+        return Ok(());
+    }
+    put_json(
+        tx,
+        &keys::meta(CARRY_SEAL),
+        &CarrySeal {
+            run_id: accepted_by,
+        },
+    )
+}
+
 /// The meta record name the marker lives under.
 pub const SWAP_FENCE_RECORD: &str = "engine_swap.fence";
 
@@ -179,7 +205,7 @@ impl Store {
                 };
                 put_json(tx, &keys::meta(SWAP_FENCE_RECORD), &fence)?;
                 // The same transaction seals a carried store, so the seal outlives the marker.
-                crate::persistence::seal_carry(tx, run_id)?;
+                seal_carry(tx, run_id)?;
                 Ok(fence)
             }
             Some(f) => Err(StoreError::new(

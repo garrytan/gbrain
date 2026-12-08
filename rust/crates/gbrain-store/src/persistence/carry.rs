@@ -48,13 +48,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The most sort keys one carry call names.
 pub const MAX_SORTS: usize = 5000;
 
-const STATE: &str = "carry_state";
+use crate::swap_fence::{CARRY_SEAL as SEAL, CARRY_STATE as STATE};
 /// The meta record holding what the last finish answered, until a carry write voids it.
 const RECEIPT: &str = "carry_finish";
-/// The meta record the swap fence's accept writes, in the same transaction, when the store holds a carry: the carry is
-/// sealed for good. It names the accepting run. The fence marker itself can be replaced by a later run's install, so
-/// the seal does not read it.
-const SEAL: &str = "carry_seal";
 
 // ---- results -------------------------------------------------------------------------------
 
@@ -364,19 +360,6 @@ fn check_entries(spec: &Spec, rows: &[SeedRow], entries: &[(Vec<u8>, [u8; 32])])
 /// Seals the carry. [`Store::accept_swap_fence`] calls it inside the accept's own transaction: from then on the native
 /// store is the authority and its writers run, whatever a later run does to the fence marker. A store that holds no
 /// carry (a swap that carried nothing) is not sealed.
-pub(crate) fn seal(tx: &mut dyn KvWrite, accepted_by: &str) -> Result<()> {
-    if tx.get(&keys::meta(STATE))?.is_none() {
-        return Ok(());
-    }
-    put_json(
-        tx,
-        &keys::meta(SEAL),
-        &CarryState {
-            run_id: accepted_by.to_owned(),
-        },
-    )
-}
-
 fn sealed(read: &dyn KvRead) -> Result<bool> {
     Ok(read.get(&keys::meta(SEAL))?.is_some())
 }

@@ -67,7 +67,6 @@ use serde_json::{Map, Value, json};
 
 mod binding_reads;
 mod carry;
-pub(crate) use carry::seal as seal_carry;
 mod checkpoint_rows;
 mod checkpoint_validation;
 mod connector_attempts;

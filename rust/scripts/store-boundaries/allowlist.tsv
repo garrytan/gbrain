@@ -781,3 +781,4 @@ volunteer_events	facts
 
 # ops -> sync
 jobs	seed
+persistence	seed
