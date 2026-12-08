@@ -9,8 +9,7 @@
 import { chat, isAvailable } from '../ai/gateway.ts';
 import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import type { BrainEngine } from '../engine.ts';
-import { fallbackSlugify, isFactEntityPage, retiredPageSql } from '../entities/resolve.ts';
-import { privatePagesFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
+import { fallbackSlugify, isFactEntityPage } from '../entities/resolve.ts';
 import { getFactsExtractionModel } from './extract.ts';
 import { normalizeSlot, slotBaseDimension } from './slots.ts';
 
@@ -94,13 +93,6 @@ type TaggableRow = {
   attributed_to?: string | null;
 };
 
-interface EntityPageRow {
-  slug: string;
-  title: string | null;
-  type: string | null;
-  world_readable: boolean;
-}
-
 /**
  * Returns `rows` with a slot on each fact the model tagged (tagged rows are copies). `exact[i]` says row i's entity was
  * named exactly; `unbacked` maps a row whose entity is a name key this window kept to the extractor's name for it, which
@@ -117,11 +109,7 @@ export async function tagSlots<T extends TaggableRow>(engine: BrainEngine, sourc
   const exactSlugs = [...new Set(picked.filter(p => exact[p.i]).map(p => p.row.entity_slug!))];
   const entityPages = new Map<string, { label: string; restricted: boolean }>();
   if (exactSlugs.length) {
-    const worldReadableSql = withoutCallerAccess(() => privatePagesFilterFragment('p'));
-    const pageRows = await engine.executeRaw<EntityPageRow>(
-      `SELECT p.slug, p.title, p.type, (${worldReadableSql}) AS world_readable FROM pages p
-        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) AND NOT ${retiredPageSql('p')}`,
-      [sourceId, exactSlugs]);
+    const pageRows = await engine.listLiveEntityPages(sourceId, exactSlugs);
     for (const p of pageRows) {
       if (!isFactEntityPage(p.slug, p.type)) continue;
       const title = p.title || p.slug;

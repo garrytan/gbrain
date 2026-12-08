@@ -1,4 +1,3 @@
-import type { HorizonBasis, HorizonScanRow, TakeHorizonRow } from '../engine-sql/takes-reads.ts';
 /**
  * The read-command, embedding-catalog, entity, takes, trust-tier and memory-mutation statements of BrainEngine.
  * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.
@@ -26,6 +25,7 @@ import type { WithdrawalDiscoveryKind, WithdrawalDiscoveryRead, WithdrawalDiscov
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 import type * as GraduationCatalogSql from '../engine-sql/graduation-catalog.ts';
 import type { ExtractRollupDelta } from '../engine-sql/extract-bookkeeping.ts';
+import type { HorizonBasis, HorizonScanRow, TakeHorizonRow } from '../engine-sql/takes-reads.ts';
 import type { PageQuoteTier, PageQuoteTierSpec } from '../engine-sql/trust-tier-reads.ts';
 import type { PurgedSlugStoreRows } from '../engine-sql/purge-slug-stores.ts';
 
@@ -284,6 +284,16 @@ export interface ReadStatementMembers {
   listFactProvenance(sourceId: string, ids: number[]): Promise<Array<{ id: number | string; source: string | null }>>;
   /** The takes generation adapter's before-states: the takes a write deletes (`gone`) or replaces at their row number, by row number. */
   readTakePreimages(read: TakePreimageRead): Promise<Array<{ preimage: TakePreimage; gone: boolean }>>;
+  /** `gbrain takes horizon` and the forecast journal (take_horizons; SQL in engine-sql/takes-reads.ts): a take's claim, or null. */
+  readTakeClaim(takeId: number): Promise<string | null>;
+  /** Set or replace a take's horizon, stamped now; a missing take refuses. */
+  upsertTakeHorizon(h: { takeId: number; claimSha256: string; horizonDate: string; basis: HorizonBasis }): Promise<void>;
+  /** Remove a take's horizon; true when it had one. */
+  deleteTakeHorizon(takeId: number): Promise<boolean>;
+  /** The horizons of the takes (null: all), by take id, with each take's claim now. */
+  listTakeHorizons(takeIds: readonly number[] | null): Promise<TakeHorizonRow[]>;
+  /** The takes on live pages of a source (null: all), by id, with their horizons. */
+  listHorizonScanRows(sourceId: string | null): Promise<HorizonScanRow[]>;
   /** The one JSON document an op checkpoint row holds (`completed_keys[0]`), or null. */
   readOpCheckpointDoc(op: string, fingerprint: string): Promise<unknown>;
   /** Add one extract event's deltas to its `(kind, source_id, day)` extract_rollup_7d row (the pre-v141 statement on request). */
@@ -362,6 +372,18 @@ export interface ReadStatementMembers {
   listTopResolvedTakesForHolder(holder: string, holders?: readonly string[]): Promise<HolderResolvedTakeRow[]>;
   /** The five oldest abandoned high-conviction takes (the calibration abandoned-threads card). */
   listAbandonedTakes(): Promise<AbandonedTakeRow[]>;
+  /** Live pages of the sources with an inactive or `superseded by #` take, by page id. */
+  listTakeSupersessionCandidates(sourceIds: readonly string[]): Promise<Array<{ id: number; source_id: string; slug: string }>>;
+  /** The row number and stored `superseded_by` of every take on a page (engine-sql/takes-reads.ts). */
+  listTakePointers(pageId: number): Promise<Array<{ row_num: number; superseded_by: number | null }>>;
+  /** The `old_row` / `new_row` outcome text of a page's committed `takes_supersede` requests (engine-sql/takes-reads.ts). */
+  listTakeSupersedeReceipts(sourceId: string, pageId: number, slug: string): Promise<Array<{ old_row: string | null; new_row: string | null }>>;
+  /** Sets one take's stored `superseded_by` (null clears it), nothing else (engine-sql/takes-reads.ts). */
+  setTakeSupersededBy(pageId: number, rowNum: number, supersededBy: number | null): Promise<void>;
+  /** repair accepted-takes: accepted take `forget` proposals with the `takes_remove` request that applied each, by proposal id (engine-sql/takes-reads.ts). */
+  listAcceptedTakeRemovals(sourceIds: readonly string[], proposalId: number | null): Promise<import('../engine-sql/takes-reads.ts').AcceptedTakeRemoval[]>;
+  /** The id and stored trust tier of the take in one row of a page, or null (engine-sql/takes-reads.ts). */
+  readTakeRowTier(pageId: number, rowNum: number): Promise<{ id: number; trust_tier: string } | null>;
   /** Pages with an active take and no emotional weight yet, and pages with a weight. */
   countZeroWeightWithTakes(): Promise<{ zero_weight_with_takes: number; nonzero_weight: number }>;
   /** Whether the source owns an unresolved (symbol-target) code edge. */
@@ -444,14 +466,4 @@ export interface ReadStatementMembers {
   invalidateWithdrawnPages(sourceId: string, slugs: readonly string[]): Promise<Array<{ id: number; slug: string; knowledge_revision: string }>>;
   /** Whether a withdrawal or purge tombstone covers a claim of a malformed fence, for `subject` or any subject when null (engine-sql/withdrawal-fence.ts). */
   hasWithdrawnFenceClaim(sourceId: string, claims: ReadonlyArray<{ claim: string; visibility: string | null }>, subject: string | null): Promise<boolean>;
-
-upsertTakeHorizon(h: { takeId: number; claimSha256: string; horizonDate: string; basis: HorizonBasis }): Promise<void>;
-
-readTakeClaim(takeId: number): Promise<string | null>;
-
-listTakeHorizons(takeIds: readonly number[] | null): Promise<TakeHorizonRow[]>;
-
-listHorizonScanRows(sourceId: string | null): Promise<HorizonScanRow[]>;
-
-deleteTakeHorizon(takeId: number): Promise<boolean>;
 }
