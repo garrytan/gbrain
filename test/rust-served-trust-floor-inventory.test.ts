@@ -80,7 +80,7 @@ describe('the served trust floor table', () => {
     });
   });
 
-  test('the two pool fact guards enforce the credential floor, while unclassified reads stay refused', async () => {
+  test('every fact-id guarded read enforces the credential floor, while unclassified reads stay refused', async () => {
     const { setRowTier } = await import('../src/core/trust/page-handlers.ts');
     const { withMemberClaim } = await import('../src/core/member-claim.ts');
     const { withRemoteCaller } = await import('../src/core/remote-caller.ts');
@@ -106,13 +106,23 @@ describe('the served trust floor table', () => {
         };
         return remoteMemberPolicy(engine, member, method)(...args);
       })));
-    for (const member of ['listFactHoldingRefs', 'listFactSourcePages'] as const) {
-      const direct = await engine[member]([ids[0]!]);
-      expect(direct).toHaveLength(1); // Positive control: these are actual stored fact/page rows.
-      expect(await read(member, [[ids[0]]])).toEqual(direct);
-      await expect(read(member, [[ids[1]]])).rejects.toMatchObject({ code: 'permission_denied', reason: 'read_out_of_scope' });
-      await expect(read(member, [ids])).rejects.toMatchObject({ code: 'permission_denied', reason: 'read_out_of_scope' });
-      expect(await read(member, [[]])).toEqual([]);
+    // One case per FLOOR_CHECKED_BY_GUARD entry: how each member takes its fact ids, so every guarded read is proven, not two of five.
+    const { quotedPageMatchSpec } = await import('../src/core/search/transcript-quote.ts');
+    const cases: Record<string, (fact: number[]) => unknown[]> = {
+      listFactHoldingRefs: f => [f],
+      listFactSourcePages: f => [f],
+      readFactWrittenDates: f => [f],
+      readOwnMemberFactIds: f => ['default', f],
+      listFactQuotedPageMatches: f => [{ ids: f, ...quotedPageMatchSpec() }],
+    };
+    expect(Object.keys(cases).sort()).toEqual(Object.keys(FLOOR_CHECKED_BY_GUARD).sort());
+    for (const [member, argsFor] of Object.entries(cases)) {
+      const direct = await (engine as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[member]!(...argsFor([ids[0]!]));
+      if (!['listFactQuotedPageMatches', 'readOwnMemberFactIds'].includes(member)) expect(direct).toHaveLength(1); // Positive control: these are actual stored fact/page rows (the other two need a quoting or member page).
+      expect(await read(member, argsFor([ids[0]!]))).toEqual(direct);
+      await expect(read(member, argsFor([ids[1]!]))).rejects.toMatchObject({ code: 'permission_denied', reason: 'read_out_of_scope' });
+      await expect(read(member, argsFor(ids))).rejects.toMatchObject({ code: 'permission_denied', reason: 'read_out_of_scope' });
+      if (member !== 'readOwnMemberFactIds') expect(await read(member, argsFor([]))).toEqual(await (engine as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[member]!(...argsFor([])));
     }
     // A known unclassified read remains denied by the same gate. The reconciliation is not a default allow.
     expect(readsRefusedUnderFloor()).toContain('getPage');
