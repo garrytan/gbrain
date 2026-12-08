@@ -44,11 +44,8 @@ struct CarrySeal<'a> {
     run_id: &'a str,
 }
 
-/// Seals a carried store for `accepted_by`; a store that holds no carry gets no record.
+/// Seals an authoritative store for `accepted_by`, including a seed-only store's first future carry.
 fn seal_carry(tx: &mut dyn KvWrite, accepted_by: &str) -> Result<()> {
-    if tx.get(&keys::meta(CARRY_STATE))?.is_none() {
-        return Ok(());
-    }
     put_json(
         tx,
         &keys::meta(CARRY_SEAL),
