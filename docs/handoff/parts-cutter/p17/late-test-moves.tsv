@@ -1,0 +1,47 @@
+path	key_json	from	to
+test/page-row-deleters-guard-6712.test.ts	"var:REVIEWED / src/core/engine-swap/failback-copy.ts / #shell"	5.1i	9.1
+test/page-row-deleters-guard-6712.test.ts	"var:REVIEWED / src/core/engine-swap/failback-copy.ts / count"	5.1i	9.1
+test/page-row-deleters-guard-6712.test.ts	"var:REVIEWED / src/core/engine-swap/failback-copy.ts / why"	5.1i	9.1
+test/trust-write-gate-drift.test.ts	"var:EXEMPT / src/core/engine-swap/failback-copy.ts"	5.1i	9.1
+test/engine-swap-cli.test.ts	"call:describe:engine swap --plan / call:test.each([\n    [['--to', 'rust', '--yes'], '--yes needs --expect'],\n    [['--to', 'rust', '--plan', '--resume'], 'Use one of'],\n    // Failback resumes on the hash its record approved, so a supplied hash would be ignored: refuse it instead.\n    [['--to', 'pglite', '--resume', '--expect', 'abcd1234abcd1234'], '--resume --expect'],\n    [['--to', 'postgres', '--resume', '--expect', 'abcd1234abcd1234'], '--resume --expect'],\n    [['--to', 'rust', '--bogus'], 'Not a flag of engine swap: --bogus'],\n    [['--to', 'mysql', '--plan'], '--to mysql is not an engine'],\n    [['--plan'], '--to (missing) is not an engine'],\n  ]):%j is refused as usage, before the brain is opened"	5.1i	9.1
+test/engine-swap-cli.test.ts	"call:describe:engine swap --plan / call:test.each([\n    [['--to', 'rust'], 'add --plan'],\n    [['--to', 'rust', '--yes', '--expect', 'abc'], 'not supported yet: --yes --expect'],\n    [['--to', 'postgres', '--plan'], '--to postgres is not available'],\n    [['--plan'], '--to (missing) is not available'],\n  ]):%j is refused as usage, before the brain is opened"	5.1i	9.1
+test/engine-swap-cli.test.ts	"call:describe:engine swap --plan / call:test:prints one JSON plan with names only, never values"	5.1i	9.1
+test/engine-swap-cli.test.ts	"call:describe:engine swap --plan / call:test:the human plan names the verdict, every criterion and the deferred items, and no value"	5.1i	9.1
+test/engine-swap-cli.test.ts	"call:describe:engine swap --plan / call:test:the human plan names the verdict, every criterion, the policy, the capability report and the write pause, and no value"	5.1i	9.1
+test/engine-swap-cli.test.ts	"call:describe:engine swap --plan / call:test:the human plan states the way back, its known limits, what failback does not carry and the fingerprint rule"	5.1i	9.1
+test/engine-swap-cli.test.ts	"call:describe:the swap report names each write type criterion 5 does not compare / var:MIXED_LINES / ...RUST_LOSSES"	5.1i	9.1
+test/engine-swap-cli.test.ts	"call:describe:the swap report names each write type criterion 5 does not compare / var:RUST_LOSSES / #shell"	5.1i	9.1
+test/engine-swap-cli.test.ts	"call:describe:the swap report names each write type criterion 5 does not compare / var:RUST_LOSSES / Named loss: embedding vectors on a Rust brain install only into a plain float vector column; half-precision columns are refused (engine_capability_missing) instead of stored, so such a page stays unembedded. As on the other chunk writes, a batch with a vector of another width than the configured embedding_dimensions (1536 when unset), or with a value too large for a 32-bit float, is refused whole (invalid_argument) and nothing in it is stored."	5.1i	9.1
+test/engine-swap-cli.test.ts	"call:describe:the swap report names each write type criterion 5 does not compare / var:RUST_LOSSES / Named loss: on a Rust brain a write whose process died after it claimed the write and before it committed holds later writes to sources with no owner for its publication lease (365 s by default), because abandoned claims are released at once on PGLite only and dead owners are detected on Postgres only; meanwhile each put ends write_pending (exit 10), and the first write after the lease ends replays the dead write, then the queued ones. Nothing is lost."	5.1i	9.1
+test/engine-swap-cli.test.ts	"call:describe:the swap report names each write type criterion 5 does not compare / var:RUST_LOSSES / Named loss: on a Rust brain that another process holds open (a running gbrain serve or any open engine), a gbrain put, add_tag, remove_tag or import from a second process runs in the process that holds the brain and answers as PGLite does, unless a setting that write reads (the schema pack of the target source, the content checks, the chunk or fence cap, the content classifier) differs between the two processes: then it refuses engine_capability_missing (reason owner_settings) and nothing is written; every other journaled save from a second process (remember, forget, timeline and take writes, delete, restore, append, edit, put_pages, capture, revert) refuses engine_capability_missing (reason transactions) at write admission, because a transaction does not cross the owner socket, and no page is written; add_link and remove_link refuse with reason owner_link_writes. Writes from the process that holds the brain are unaffected."	5.1i	9.1
+test/engine-swap-cli.test.ts	"call:describe:the swap report names each write type criterion 5 does not compare / var:RUST_LOSSES / Named loss: on a Rust brain that holds a page stored under a slug with capitals, deleted or not (a seeded or migrated brain; gbrain put stores slugs in lowercase), a page read by that exact spelling refuses engine_capability_missing, even when a live page with the lowercase slug exists; read the page by its lowercase slug."	5.1i	9.1
+test/engine-swap-cli.test.ts	"call:describe:the swap report names each write type criterion 5 does not compare / var:RUST_LOSSES / Named loss: on a Rust brain, every page read (get_page) checks for sync holds by listing every source, reading the state of each one, one after another, and reading every sync-hold record in the brain before it keeps the ones for that page, so one read costs one store call for the source list, one per source, plus one scan of all hold records."	5.1i	9.1
+test/scripts/rust-cli-parity-workflow.test.ts	"call:describe:Rust CLI parity workflow / #shell"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"call:describe:Rust CLI parity workflow / call:test:a persistence-only change selects the job (the jw3 regression changed only src/core/persistence/coordinator.ts)"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"call:describe:Rust CLI parity workflow / call:test:builds the addon, installs bounded, then runs the parity file with the addon required"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"call:describe:Rust CLI parity workflow / call:test:is classified in the event-parity table"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"call:describe:Rust CLI parity workflow / call:test:push and pull request use one broad path list that covers every input the job runs"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"call:describe:Rust CLI parity workflow / call:test:runs on every Rust lane push, on pull requests to any base and on dispatch"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Job / #shell"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Job / runs-on"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Job / steps"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Job / timeout-minutes"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Step / #shell"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Step / env"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Step / id"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Step / if"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Step / name"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Step / run"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Step / timeout-minutes"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Step / uses"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Workflow / #shell"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Workflow / jobs"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Workflow / on"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"typealias:Workflow / permissions"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"var:file"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"var:index"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"var:job"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"var:root"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"var:steps"	5.1i	9.3
+test/scripts/rust-cli-parity-workflow.test.ts	"var:workflow"	5.1i	9.3
+test/trust-write-gate-drift.test.ts	"var:EXEMPT / src/core/calibration/undo-wave.ts"	5.1i	9.4

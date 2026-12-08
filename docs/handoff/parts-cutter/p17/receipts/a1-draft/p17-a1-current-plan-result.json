@@ -1,0 +1,206 @@
+{
+  "mode": "single-plan",
+  "accountingScope": "mapped-placement-only; source-path overrides excluded",
+  "formula": "whole-file git added lines; hub unit trimmed-line multiset diff; new container shell header; source filter src/rust/scripts/admin excluding test/tests, Markdown, and *.generated.ts",
+  "refs": {
+    "master": "e5bdba554e633c1412118a60ae6ca473e8baa35b",
+    "merged": "b8820dcf10524cd0e27a5f38de3e4b07009617f4"
+  },
+  "mappedPlacement": {
+    "perCut": {
+      "PR-A": 0,
+      "PR-8": 58,
+      "5.1a": 14008,
+      "5.1b": 0,
+      "5.1c": 233,
+      "5.1d": 7449,
+      "5.1e": 3046,
+      "5.1f": 3838,
+      "5.1g": 5596,
+      "5.1h": 4714,
+      "5.1i": 1213,
+      "5.2": 1022,
+      "5.3": 1377,
+      "5.4": 2721,
+      "5.5": 147,
+      "5.6": 1760,
+      "5.7": 1396,
+      "5.8": 2335,
+      "5.9": 1783,
+      "5.10": 3838,
+      "6.1": 2033,
+      "6.2": 275,
+      "6.3": 1517,
+      "6.4": 635,
+      "6.5": 752,
+      "6.6": 146,
+      "6.7": 4229,
+      "6.8": 3835,
+      "7.1": 927,
+      "7.2": 1225,
+      "7.3": 1106,
+      "7.4": 781,
+      "7.5": 885,
+      "7.6": 79,
+      "8.1": 644,
+      "8.2": 1587,
+      "8.3": 856,
+      "8.4": 301,
+      "8.5": 1630,
+      "8.6": 452,
+      "8.7": 190,
+      "9.1": 3891,
+      "9.2": 190,
+      "9.3": 398,
+      "9.4": 2303,
+      "C1-proof": 0
+    },
+    "perGroup": {
+      "PR-A/PR-B/PR-8": 58,
+      "5.1a-5.1c": 14241,
+      "5.1d-5.1f": 14333,
+      "5.1g-5.3": 13922,
+      "5.4-5.10": 13980,
+      "6.1-6.8": 13422,
+      "7.1-7.6": 5003,
+      "8.1-8.7": 5660,
+      "9.1-9.4": 6782
+    },
+    "total": 87401
+  },
+  "exclusions": {
+    "sourcePathOverrides": [
+      {
+        "cut": "5.10",
+        "path": "src/core/persistence/bounded-reads.ts",
+        "blob": "a34f8486ca1d9730f42dc54f34d3c8367ec4eca8"
+      },
+      {
+        "cut": "5.1a",
+        "path": "scripts/page-body-readers-baseline.tsv",
+        "blob": "eae0c5c6abb3245e0ad9008250abb2c15e10c000"
+      },
+      {
+        "cut": "5.1a",
+        "path": "scripts/rust-engine-pool-weights.tsv",
+        "blob": "065728ab2f6f0235ad80179719e27b7206385068"
+      },
+      {
+        "cut": "5.1c",
+        "path": "scripts/structural-suites.tsv",
+        "blob": "8290b99ea82d5bfb32054c28a9057cf4faa8d7f1"
+      },
+      {
+        "cut": "5.1c",
+        "path": "src/core/persistence/bounded-reads.ts",
+        "blob": "0d923b520ae33f42a34e68fad2c60377334c0452"
+      },
+      {
+        "cut": "5.1d",
+        "path": "scripts/page-body-readers-baseline.tsv",
+        "blob": null
+      },
+      {
+        "cut": "5.1e",
+        "path": "src/core/persistence/bounded-reads.ts",
+        "blob": "7e734bf79cbff9735cd1da28080288c8ffa7145d"
+      },
+      {
+        "cut": "5.1g",
+        "path": "src/core/persistence/bounded-reads.ts",
+        "blob": "21f4203d7a83edb0567b1d7eb48569d6b5885cc9"
+      },
+      {
+        "cut": "5.1h",
+        "path": "src/core/persistence/bounded-reads.ts",
+        "blob": "edd2f78264fb6875c4c4e03898cdac53dbe5a965"
+      },
+      {
+        "cut": "5.1i",
+        "path": "scripts/sharding.ts",
+        "blob": "114cf83c95aa6e8b05f34f57f0a4b76591577ce1"
+      },
+      {
+        "cut": "5.1i",
+        "path": "scripts/structural-suites.tsv",
+        "blob": "d85f38a19dcc843f4b5749d5f1440a4c19778452"
+      },
+      {
+        "cut": "5.4",
+        "path": "src/core/persistence/bounded-reads.ts",
+        "blob": "e4a6cd588185eebda9720575ca252ba656e745c3"
+      },
+      {
+        "cut": "5.6",
+        "path": "scripts/structural-suites.tsv",
+        "blob": "8128fd35a6f158664d2774519ac5fecd8d865b7d"
+      },
+      {
+        "cut": "5.8",
+        "path": "scripts/structural-suites.tsv",
+        "blob": "95cb2197572d06a2f6265f8cefcdb4e251cc7fb7"
+      },
+      {
+        "cut": "5.8",
+        "path": "src/core/persistence/bounded-reads.ts",
+        "blob": "5893df55b4baf648c8505eba438083923e9b368b"
+      },
+      {
+        "cut": "6.3",
+        "path": "scripts/structural-suites.tsv",
+        "blob": "3533d3434e14c09d07664803728054c8dc3f93e2"
+      },
+      {
+        "cut": "6.5",
+        "path": "src/core/persistence/bounded-reads.ts",
+        "blob": "cbc253572ede05a2456c4b1f8fd2704d0f68a33f"
+      },
+      {
+        "cut": "6.8",
+        "path": "scripts/structural-suites.tsv",
+        "blob": "a1b00dbb137e521be06849062092902bafba3944"
+      },
+      {
+        "cut": "7.3",
+        "path": "scripts/structural-suites.tsv",
+        "blob": "e9cae099f7092682965f768732f62112bb986e05"
+      },
+      {
+        "cut": "8.3",
+        "path": "scripts/structural-suites.tsv",
+        "blob": "512f085e96a5f556c7d72dc2ed4555ab2f860ea4"
+      },
+      {
+        "cut": "8.6",
+        "path": "scripts/structural-suites.tsv",
+        "blob": "9f0705cd50fae379f4c5207c7eedfb33f0d85d83"
+      },
+      {
+        "cut": "8.7",
+        "path": "scripts/structural-suites.tsv",
+        "blob": "ee4628a5f113af261769fb9bf27a0f16666d663a"
+      },
+      {
+        "cut": "9.2",
+        "path": "scripts/structural-suites.tsv",
+        "blob": "ca02dfce86654bdb8c6678e03eaa37966e7b7c0f"
+      },
+      {
+        "cut": "9.3",
+        "path": "scripts/structural-suites.tsv",
+        "blob": "b518ce0f3d5b080acedfde2c803ca84c0aea16e1"
+      },
+      {
+        "cut": "9.4",
+        "path": "scripts/structural-suites.tsv",
+        "blob": "2213d2316ed5899b27fe6c64f5adfda54419642e"
+      }
+    ],
+    "note": "Override text can change source A1 at its cut; these totals are not current overall A1 or an overall cap verdict."
+  },
+  "validation": {
+    "finalPlanSourceCoverageMissing": 0,
+    "note": "Coverage checks plan mappings only. Official materialized-cut receipt separately proves byte identity."
+  },
+  "raw": "not measured: raw requires materialized merged-PR end trees; no raw threshold conclusion is authorized by this run."
+}

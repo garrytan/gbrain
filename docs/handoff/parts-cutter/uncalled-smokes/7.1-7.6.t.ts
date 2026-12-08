@@ -1571,7 +1571,9 @@
       ];
       for (const [visibility, fact, subject, at] of rows) {
         expect(await engine.insertFactWithdrawal('default', visibility, fact, subject, at)).toBe(true);
-        await engine.expireFactsByWithdrawal('default', visibility, fact, subject);
+        // `expireFactsByWithdrawal` is scheduled later than this cut. Reproduce the fixture's matching expiry directly,
+        // so readClaimWithdrawal's private-backing branch still observes a withdrawn fact without calling that later API.
+        await engine.executeRaw(`UPDATE facts SET expired_at = now(), valid_until = LEAST(COALESCE(valid_until, now()), now()) WHERE source_id = $1 AND visibility = $2 AND fact = $3 AND expired_at IS NULL`, ['default', visibility, fact]);
       }
       const ask = async (visibility: string, fact: string, entitySlug: string | null, ownPage: string | null, excludePrivate?: boolean, sourceId = 'default') => {
         const got = await engine.readClaimWithdrawal({ sourceId, visibility, fact, entitySlug, ownPage, excludePrivate });

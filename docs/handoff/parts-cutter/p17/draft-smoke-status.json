@@ -1,0 +1,27 @@
+{
+  "status": "not-final",
+  "actual_reverse": "scratch-only Object.keys(SMOKES).reverse() declaration transform",
+  "withdrawn_evidence": "regex alternation does not change execution order; earlier reverse claims invalid",
+  "verified_cut_pairs": 35,
+  "planned_cut_pairs": 40,
+  "remaining_failures": {
+    "5.1h normal": [
+      "listManagedPurgeCandidates"
+    ],
+    "5.2 normal": [
+      "listManagedPurgeCandidates"
+    ],
+    "5.10 reverse": [
+      "listManagedPurgeCandidates"
+    ],
+    "6.1 reverse": [
+      "entityGraphCoverage",
+      "countEntityPages"
+    ],
+    "7.2 reverse": [
+      "countRelinkCandidates"
+    ]
+  },
+  "privacy": "original hidden:true,row:null assertions preserved; direct SQL fixture expiry instead of later API",
+  "full_sweep": "/var/tmp/p17-real-reverse-sweep/results.json"
+}

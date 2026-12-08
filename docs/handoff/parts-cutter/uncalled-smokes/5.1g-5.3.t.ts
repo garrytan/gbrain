@@ -778,8 +778,9 @@
     expect(await engine.isDrainClockPast('2000-01-01 00:00:00+00')).toBe(true);
     expect(await engine.isDrainClockPast(new Date(Date.now() + 3_600_000).toISOString())).toBe(false);
     expect(await engine.isDrainClockPast('2999-01-01 00:00:00+00')).toBe(false);
-    // The clock already passed the instant the statement above read.
-    expect(await engine.isDrainClockPast(now)).toBe(true);
+    // Equal timestamps are false; parse the database instant and move one
+    // millisecond back instead of relying on statement scheduling precision.
+    expect(await engine.isDrainClockPast(new Date(new Date(now).getTime() - 1).toISOString())).toBe(true);
   },
 // end smoke: isDrainClockPast
 // smoke: isSharedSkillPackMember
@@ -842,10 +843,7 @@
       for (const id of [b, a]) {
         await engine.insertAccessMember({ id, displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
       }
-      await engine.insertAccessMemberLink('smokelst', 'abc', a);
-      await engine.insertAccessMemberLink('smokelst', 'Zed', a);
-      await engine.insertAccessMemberLink('smokeaaa', 'x', a);
-      await engine.insertAccessMemberLink('smokelst', 'only-b', b);
+      await engine.executeRaw(`INSERT INTO access_member_links(system, external_id, member_id) VALUES ('smokelst', 'abc', $1), ('smokelst', 'Zed', $1), ('smokeaaa', 'x', $1), ('smokelst', 'only-b', $2)`, [a, b]);
       const mine = await engine.listAccessMemberLinks(a);
       expect(mine.map((l) => `${l.system}/${l.external_id}`)).toEqual(['smokeaaa/x', 'smokelst/Zed', 'smokelst/abc']);
       expect(mine.every((l) => l.member_id === a && l.created_at instanceof Date)).toBe(true);
@@ -1274,12 +1272,16 @@
 // smoke: listManagedPurgeCandidates
   listManagedPurgeCandidates: async () => {
     // Expired tombstones of active sources come back oldest first with their cutoff and microsecond delete time; a held id is left out, and a parked origin appears only when released.
+    const source = 'smoke-managed-purge-isolated';
     const base = 'smoke/listmanagedpurgecandidates';
     const ids: Record<string, number> = {};
+    await engine.executeRaw(`INSERT INTO sources(id, name) VALUES ($1, $1)`, [source]);
     for (const name of ['live', 'gone', 'parked', 'held']) {
-      ids[name] = Number((await engine.putPage(`${base}/${name}`, { type: 'note', title: name, compiled_truth: 'x' })).id);
+      ids[name] = Number((await engine.putPage(`${base}/${name}`, { type: 'note', title: name, compiled_truth: 'x' }, { sourceId: source })).id);
     }
-    for (const name of ['gone', 'parked', 'held']) await engine.softDeletePage(`${base}/${name}`);
+    for (const [name, deletedAt] of [['gone', '2000-01-01T00:00:00Z'], ['parked', '2000-01-02T00:00:00Z'], ['held', '2000-01-03T00:00:00Z']] as const) {
+      await engine.executeRaw(`UPDATE pages SET deleted_at = $2::timestamptz WHERE id = $1`, [ids[name]!, deletedAt]);
+    }
     await engine.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint) VALUES ('derived-origin-park', $1)`, [String(ids.parked)]);
     try {
       const mine = async (release: number[], hold: number[]) =>
@@ -1287,7 +1289,7 @@
       const plain = await mine([], []);
       expect(plain.map((r) => r.slug)).toEqual([`${base}/gone`, `${base}/held`]);
       expect(Number(plain[0]!.id)).toBe(ids.gone!);
-      expect(plain[0]!.source_id).toBe('default');
+      expect(plain[0]!.source_id).toBe(source);
       expect(plain[0]!.deleted_us).toMatch(/^\d+$/);
       expect(Number.isNaN(Date.parse(plain[0]!.cutoff))).toBe(false);
       expect((await mine([], [ids.held!])).map((r) => r.slug)).toEqual([`${base}/gone`]);
@@ -1295,6 +1297,7 @@
       expect(await engine.listManagedPurgeCandidates('1000000', [], [])).toEqual([]);
     } finally {
       await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op = 'derived-origin-park' AND fingerprint = $1`, [String(ids.parked)]);
+      await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [source]);
     }
   },
 // end smoke: listManagedPurgeCandidates
@@ -1637,10 +1640,11 @@
     const ids = [held, unmarked, note, live, early].map(String);
     try {
       await engine.softDeletePage(`${base}/early`);
-      await engine.markNeedsRederive('pages', [String(early)], 'default', null, 'input_purged', []);
-      await engine.executeRaw(`UPDATE needs_rederive SET marked_at = marked_at - interval '1 hour' WHERE derived_table = 'pages' AND derived_id = $1`, [String(early)]);
+      await engine.executeRaw(`INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason, marked_at) VALUES ('pages', $1, 'default', 'input_purged', now() - interval '1 hour')`, [String(early)]);
       for (const slug of ['held', 'unmarked', 'note']) await engine.softDeletePage(`${base}/${slug}`);
-      await engine.markNeedsRederive('pages', [String(held), String(note), String(live)], 'default', null, 'input_purged', [String(held), String(note)]);
+      await engine.executeRaw(`INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason, marked_at)
+        SELECT 'pages', id::text, source_id, 'input_purged', deleted_at FROM pages WHERE id = ANY($1::int[])`, [[held, note]]);
+      await engine.executeRaw(`INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'input_purged')`, [String(live)]);
       const mine = (await engine.listRederiveHeldConceptIds()).filter((id) => ids.includes(String(id)));
       expect(mine.map(Number)).toEqual([held]);
     } finally {
@@ -2808,7 +2812,7 @@
       expect(await doc(op, key)).toMatchObject({ failures: 2, reason: 'third reason', version: '3' });
       expect(await doc(op, '["default","smoke/other","1"]')).toBeNull();
     } finally {
-      await engine.deletePurgeParkRecord(op, key);
+      await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op = $1 AND fingerprint = $2`, [op, key]);
     }
     expect(await doc(op, key)).toBeNull();
   },

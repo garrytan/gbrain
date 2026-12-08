@@ -1,0 +1,13 @@
+{
+  "command": [
+    "bash",
+    "-lc",
+    "bun run typecheck"
+  ],
+  "rc": -9,
+  "peak_tree_rss_bytes": 9664086016,
+  "limit_bytes": 9663676416,
+  "killed_by_watchdog": true,
+  "seconds": 117.732,
+  "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+}

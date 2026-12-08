@@ -1,0 +1,311 @@
+{
+  "status": "draft-before-p16.4",
+  "snapshot_count": 16,
+  "passed": 16,
+  "receipts": [
+    {
+      "cut": "7.2",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "7.3",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "7.4",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "7.5",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "7.6",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "8.1",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "8.2",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "8.3",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "8.4",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "8.5",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "8.6",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "8.7",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "9.1",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "9.2",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "9.3",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    },
+    {
+      "cut": "9.4",
+      "command": [
+        "bun",
+        "--no-env-file",
+        "test",
+        "--timeout",
+        "120000",
+        "test/engine-sql-fact-cache-watermark.test.ts"
+      ],
+      "rc": 0,
+      "pass": [
+        "3"
+      ],
+      "fail": [
+        "0"
+      ],
+      "plan_sha256": "df13a153d9613b75fc7a0878bf98f1a06f0d4d61061117655ad1d0bc28b0d465"
+    }
+  ]
+}

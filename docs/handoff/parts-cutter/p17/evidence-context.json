@@ -1,0 +1,24 @@
+{
+  "baseline_plan_head": "99504087d280a3d48beed470edc3f96a319d6989",
+  "master": "e5bdba554e633c1412118a60ae6ca473e8baa35b",
+  "merged": "b8820dcf10524cd0e27a5f38de3e4b07009617f4",
+  "baseline_files": {
+    "8.7": 104,
+    "9.4": 17
+  },
+  "baseline_green_files": {
+    "8.7": 24,
+    "9.4": 8
+  },
+  "late_copy_candidates": 48,
+  "late_copy_green_files": 48,
+  "limits": [
+    "Baseline cut trees were not committed before first runs; doctor eval_drift differs from clean HEAD.",
+    "TMPDIR uses /var/tmp/p17-test-temp under sandbox policy; doctor byte goldens are path-sensitive.",
+    "Non-required addon cases can skip in ordinary files; PGLite-only green does not prove Rust.",
+    "Three files execute concurrently, each alone in its own Bun process.",
+    "9 GiB watchdog samples summed process-tree RSS every 50ms; not a kernel memory cap.",
+    "Draft tests predate p16.4 and are not final acceptance.",
+    "Earlier reverse smoke claims based only on regex alternation order are invalid; actual enumeration-reversal verification is pending."
+  ]
+}

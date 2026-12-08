@@ -855,8 +855,7 @@
       await engine.insertSecretEntry({ ...base, id: 'ss_a6a60000000a', sourceId: a, keyId: '6'.repeat(16), valueMac: '4'.repeat(64) }, 'value');
       await engine.insertSecretEntry({ ...base, id: 'ss_a6a60000000b', sourceId: b, keyId: '7'.repeat(16), valueMac: '5'.repeat(64) }, 'value');
       expect(await engine.listAllowedSecretMacs(a)).toEqual([]);
-      await engine.markSecretEntryAllowed('ss_a6a600000009');
-      await engine.markSecretEntryAllowed('ss_a6a60000000b');
+      await engine.executeRaw(`UPDATE secret_store SET status = 'allowed', updated_at = now() WHERE id IN ('ss_a6a600000009', 'ss_a6a60000000b')`);
       expect(await engine.listAllowedSecretMacs(a)).toEqual([{ key_id: '6'.repeat(16), value_mac: '3'.repeat(64) }]);
       expect(await engine.listAllowedSecretMacs('smoke-p6-g6-src-al-none')).toEqual([]);
       const all = await engine.listAllowedSecretMacs(null);

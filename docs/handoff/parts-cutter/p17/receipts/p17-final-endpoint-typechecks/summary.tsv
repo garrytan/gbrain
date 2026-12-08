@@ -1,0 +1,8 @@
+cut	materialize	fill	typecheck	peak_tree_rss_bytes	seconds	killed_by_watchdog
+5.1f	0	0	0	3844616192	34.743	False
+5.3	0	0	0	3572342784	35.721	False
+5.10	0	0	0	3913068544	36.278	False
+6.8	0	0	0	3773865984	36.833	False
+7.6	0	0	0	3898208256	36.782	False
+8.7	0	0	0	3779203072	37.137	False
+9.4	0	0	0	3781136384	36.9	False

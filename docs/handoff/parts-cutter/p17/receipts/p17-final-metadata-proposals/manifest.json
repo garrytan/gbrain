@@ -1,0 +1,1048 @@
+[
+  {
+    "cut": "5.1d",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1d/coverage.blob",
+        "git_blob_sha1": "47159ec981a99c535e43172c4120c1a5ee09df96",
+        "bytes": 44337,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1d/arms.blob",
+        "git_blob_sha1": "c4835f20866a792ed6d3af8ca830150e4dd271a6",
+        "bytes": 60898,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1d/smokes.blob",
+        "git_blob_sha1": "e16a1665d7d612f5a0f66dcbf636e50296f68a9b",
+        "bytes": 270739,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "5.1e",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1e/coverage.blob",
+        "git_blob_sha1": "6516f67489b7c8baf90058d7cc416dab0b12b7d9",
+        "bytes": 46885,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1e/arms.blob",
+        "git_blob_sha1": "c4835f20866a792ed6d3af8ca830150e4dd271a6",
+        "bytes": 60898,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1e/smokes.blob",
+        "git_blob_sha1": "69cd2136c72988a60f0d5b9f681911b8eaca01d5",
+        "bytes": 349300,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "5.1f",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1f/coverage.blob",
+        "git_blob_sha1": "ea41a4492240308a402bfd76e4caef45d978ef21",
+        "bytes": 50578,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1f/arms.blob",
+        "git_blob_sha1": "c4835f20866a792ed6d3af8ca830150e4dd271a6",
+        "bytes": 60898,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1f/smokes.blob",
+        "git_blob_sha1": "9e8502df32e53683a68479492500dfeab59e80da",
+        "bytes": 451554,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "5.1g",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1g/coverage.blob",
+        "git_blob_sha1": "bd1a94f7792720d8199f48984d9fed320a52d07f",
+        "bytes": 57398,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1g/arms.blob",
+        "git_blob_sha1": "c4835f20866a792ed6d3af8ca830150e4dd271a6",
+        "bytes": 60898,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1g/smokes.blob",
+        "git_blob_sha1": "d1e3f7558f670f096e52b8f48fa37c2d24281e73",
+        "bytes": 631685,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "5.1h",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1h/coverage.blob",
+        "git_blob_sha1": "5a8e0be879c8ef4559cfeb556ef7e147877a3c01",
+        "bytes": 63580,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1h/arms.blob",
+        "git_blob_sha1": "c4835f20866a792ed6d3af8ca830150e4dd271a6",
+        "bytes": 60898,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1h/smokes.blob",
+        "git_blob_sha1": "58d881d184016034069487eafdf4778d33df58a0",
+        "bytes": 789152,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "5.1i",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1i/coverage.blob",
+        "git_blob_sha1": "37602fd9415dee02b93cb916c6a740654298cb8b",
+        "bytes": 64481,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1i/arms.blob",
+        "git_blob_sha1": "c80be4194113985f208913b9217dc3c7190d0bf8",
+        "bytes": 61950,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.1i/smokes.blob",
+        "git_blob_sha1": "d2f014dc5ef3d7739aa598c26f286477abec0c26",
+        "bytes": 736292,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "5.2",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.2/coverage.blob",
+        "git_blob_sha1": "ee8f787565c65fd86592c5b1b7b2e273c85d6c11",
+        "bytes": 66502,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.2/arms.blob",
+        "git_blob_sha1": "c80be4194113985f208913b9217dc3c7190d0bf8",
+        "bytes": 61950,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.2/smokes.blob",
+        "git_blob_sha1": "4a5024892f0822a577f5edf03085eedc32a191a1",
+        "bytes": 776020,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "5.3",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.3/coverage.blob",
+        "git_blob_sha1": "8a3bafefe0316a3bd07e44389fe4d5ac5ebf0c02",
+        "bytes": 69654,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.3/arms.blob",
+        "git_blob_sha1": "adf59442fbbc310a0c950107182cad677b29736e",
+        "bytes": 62422,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.3/smokes.blob",
+        "git_blob_sha1": "0df7b9089e44e17fe37c24e8ae48b02fcee5dd59",
+        "bytes": 788963,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "5.4",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.4/coverage.blob",
+        "git_blob_sha1": "90caf651c21649eeab5fb2f1bc30ddf8f4f1bc47",
+        "bytes": 71278,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.4/arms.blob",
+        "git_blob_sha1": "adf59442fbbc310a0c950107182cad677b29736e",
+        "bytes": 62422,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.4/smokes.blob",
+        "git_blob_sha1": "46a74d5d6b97a1c121f364790ef0b93ebfe577b0",
+        "bytes": 829974,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      },
+      "package": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.4/package.blob",
+        "git_blob_sha1": "32f79fd87af7e494caac62741edd5fbd4722b783",
+        "bytes": 17188,
+        "destination": "package.json"
+      }
+    }
+  },
+  {
+    "cut": "5.5",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.5/coverage.blob",
+        "git_blob_sha1": "996839b31b9f5a343143dd5f82858ebdf8e740c7",
+        "bytes": 71381,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.5/arms.blob",
+        "git_blob_sha1": "adf59442fbbc310a0c950107182cad677b29736e",
+        "bytes": 62422,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.5/smokes.blob",
+        "git_blob_sha1": "f48ad2db889c4995cc2a87e663255a22a4908d4f",
+        "bytes": 830178,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "5.6",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.6/coverage.blob",
+        "git_blob_sha1": "17ad09c21f3c4362cd389550e4f283fcf2b890a9",
+        "bytes": 73797,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.6/arms.blob",
+        "git_blob_sha1": "a7b266a4ec4c178168f9695bbc999c79c5b37b24",
+        "bytes": 62662,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.6/smokes.blob",
+        "git_blob_sha1": "281c167f7e625ae7a6fe92fe64da0e95eab8c024",
+        "bytes": 788410,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "5.7",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.7/coverage.blob",
+        "git_blob_sha1": "fea9faf30c5f3f523f50bdb7c61c9d328b68a258",
+        "bytes": 77072,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.7/arms.blob",
+        "git_blob_sha1": "bf248045f388e36ad2ced4277a29dfa41743ca7c",
+        "bytes": 63093,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.7/smokes.blob",
+        "git_blob_sha1": "93e5a4a6fc0eac0f4ccb8832dfa79c3f95dd3bc9",
+        "bytes": 802001,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "5.8",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.8/coverage.blob",
+        "git_blob_sha1": "5a95db21a3049198b9a639fe83987fd5de47f1c4",
+        "bytes": 81446,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.8/arms.blob",
+        "git_blob_sha1": "49a43091cd7aa3751b1acf3ad625ca4418ce36e6",
+        "bytes": 63672,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.8/smokes.blob",
+        "git_blob_sha1": "3599b0c62952a669bddaee8b70170ab0c1c78770",
+        "bytes": 870600,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "5.9",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.9/coverage.blob",
+        "git_blob_sha1": "0fc2be39471814bf56bc3e6856a7862c43339a99",
+        "bytes": 82138,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.9/arms.blob",
+        "git_blob_sha1": "49a43091cd7aa3751b1acf3ad625ca4418ce36e6",
+        "bytes": 63672,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.9/smokes.blob",
+        "git_blob_sha1": "44ba6cc635b2c6e81d98673d8367cd3c90e3494d",
+        "bytes": 884701,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "5.10",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.10/coverage.blob",
+        "git_blob_sha1": "dc1b5b7e7ffe63ecf928043c9048206b5fc653ab",
+        "bytes": 90545,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.10/arms.blob",
+        "git_blob_sha1": "077ae78981391990b041a23b7fb4805142a11c61",
+        "bytes": 64168,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/5.10/smokes.blob",
+        "git_blob_sha1": "47633eb862b227138ee847664b32e19a68eb1fb6",
+        "bytes": 1029719,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "6.1",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.1/coverage.blob",
+        "git_blob_sha1": "dae22b73320f8936c3380da4df8e08c8165ad6ac",
+        "bytes": 95887,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.1/arms.blob",
+        "git_blob_sha1": "c366aafc9f5b99cc6def3ff40d5faff004a6620b",
+        "bytes": 64442,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.1/smokes.blob",
+        "git_blob_sha1": "79862e0e51c7c78ee11d1bc9cb3f5ad4e8056694",
+        "bytes": 1073556,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "6.2",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.2/coverage.blob",
+        "git_blob_sha1": "7a0b785bb68857dbe592e3856fb5aa99617058e7",
+        "bytes": 96508,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.2/arms.blob",
+        "git_blob_sha1": "cbec5816b303fc6a27e16da8a8603496de21735f",
+        "bytes": 64770,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.2/smokes.blob",
+        "git_blob_sha1": "3b98cc158bccd23e60b2d426253b6f95f4fde995",
+        "bytes": 909018,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "6.3",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.3/coverage.blob",
+        "git_blob_sha1": "412e6ee38edc1db0c589b5f0f18e2010d655e919",
+        "bytes": 100655,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.3/arms.blob",
+        "git_blob_sha1": "13d36ae2b65638d74bed6b5fa492a6072b075db5",
+        "bytes": 64946,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.3/smokes.blob",
+        "git_blob_sha1": "c4fae23cc76a14838ee5fe5c2ef936d6a975f3eb",
+        "bytes": 976693,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "6.4",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.4/coverage.blob",
+        "git_blob_sha1": "6165e1ca87a10cbec01da6b4fd4efb94427ae861",
+        "bytes": 103203,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.4/arms.blob",
+        "git_blob_sha1": "b28f8b2a708824bd3c8abbb62c40aab10e865f11",
+        "bytes": 65715,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.4/smokes.blob",
+        "git_blob_sha1": "e4acde0364bdb88fc52f83dcb767ee674a3ad0c5",
+        "bytes": 857018,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "6.5",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.5/coverage.blob",
+        "git_blob_sha1": "d1c80c2cd8080ea7a549185bdcd9640be4d05b0a",
+        "bytes": 103793,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.5/arms.blob",
+        "git_blob_sha1": "2b212f68ad5441b90fc86cd48a8edd181c906bc0",
+        "bytes": 65910,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.5/smokes.blob",
+        "git_blob_sha1": "db51cd01538b58b6d9e8c940ea21a17c7e34197b",
+        "bytes": 847168,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "6.6",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.6/coverage.blob",
+        "git_blob_sha1": "e05aec289942a936d39dfbe5ca59016a162929d4",
+        "bytes": 103967,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.6/arms.blob",
+        "git_blob_sha1": "2b212f68ad5441b90fc86cd48a8edd181c906bc0",
+        "bytes": 65910,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.6/smokes.blob",
+        "git_blob_sha1": "a2d38126a25451bb9540891d6500b6aa65f72536",
+        "bytes": 847249,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "6.7",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.7/coverage.blob",
+        "git_blob_sha1": "59948d02e5efad7c161a404a853153b5797b71db",
+        "bytes": 111077,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.7/arms.blob",
+        "git_blob_sha1": "bf5b121bba3d801123255dd1be269048413a2f79",
+        "bytes": 66885,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.7/smokes.blob",
+        "git_blob_sha1": "fe9a38da6d61c3e2d7ac10cd6b959d6f9a83907b",
+        "bytes": 959153,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "6.8",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.8/coverage.blob",
+        "git_blob_sha1": "b6313101a14183e0d1e828a236fcc5631a7f3b91",
+        "bytes": 120864,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.8/arms.blob",
+        "git_blob_sha1": "6fd5a6a9848b59a9a56851f08feec0535387ab76",
+        "bytes": 67315,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/6.8/smokes.blob",
+        "git_blob_sha1": "49f41b3b3f07ee5df557d500e6989f8a698c88dc",
+        "bytes": 1058960,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "7.1",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.1/coverage.blob",
+        "git_blob_sha1": "b62f3df4dc8a5f35f258ce80703604f8e84f7b50",
+        "bytes": 126199,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.1/arms.blob",
+        "git_blob_sha1": "b92b57008577ea4e7ca9bda8f80a5ae125d6f204",
+        "bytes": 68113,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.1/smokes.blob",
+        "git_blob_sha1": "74a0cded3cc939b755e1df8289dec9afb0c2223c",
+        "bytes": 1063597,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "7.2",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.2/coverage.blob",
+        "git_blob_sha1": "13867287fbe72e9b309d6c461e9ccff9f83c0002",
+        "bytes": 129680,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.2/arms.blob",
+        "git_blob_sha1": "07f2faef92121e75d2cc9d326c60d4c17a2014a3",
+        "bytes": 68512,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.2/smokes.blob",
+        "git_blob_sha1": "752d4f36f4018a5b5f93bec0459e6ba89d31971b",
+        "bytes": 1037883,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "7.3",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.3/coverage.blob",
+        "git_blob_sha1": "a11a12c8f6795ac255ee2398c8e9275954245d7b",
+        "bytes": 131655,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.3/arms.blob",
+        "git_blob_sha1": "6b09036b91ce476b487e76da5dbb2aaf7700dba1",
+        "bytes": 69402,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.3/smokes.blob",
+        "git_blob_sha1": "ae1c2a479b4131fb4c3c454737ba58618a3554c4",
+        "bytes": 898075,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "7.4",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.4/coverage.blob",
+        "git_blob_sha1": "75ee61fca9e158040f2fd94d88fe596d564eee1b",
+        "bytes": 135524,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.4/arms.blob",
+        "git_blob_sha1": "2a830413e7530a2aa8e09edf9739359bdc11a22f",
+        "bytes": 70018,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.4/smokes.blob",
+        "git_blob_sha1": "985178d151de0794bc6c31384e3d802ce2477215",
+        "bytes": 853910,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "7.5",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.5/coverage.blob",
+        "git_blob_sha1": "b631242d5c5d6d5e9f582afdf09a3dbb46d51ecc",
+        "bytes": 137608,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.5/arms.blob",
+        "git_blob_sha1": "4b83f26b7aa729056ec9d444e4b2e8d19684d099",
+        "bytes": 70513,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.5/smokes.blob",
+        "git_blob_sha1": "d919753fc232679b31d0e8ec05e942f6a33bdaeb",
+        "bytes": 818013,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "7.6",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.6/coverage.blob",
+        "git_blob_sha1": "462028f075c1127b945f7cd168ce26928a97a69d",
+        "bytes": 137815,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.6/arms.blob",
+        "git_blob_sha1": "9081cf9644a8d66ca371ba0572023cb8e08fc337",
+        "bytes": 70560,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/7.6/smokes.blob",
+        "git_blob_sha1": "7b1dedcef623d74a3de01e63fdbfb3353289b21a",
+        "bytes": 825383,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "8.1",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.1/coverage.blob",
+        "git_blob_sha1": "fc374cf7e9c70db5529de075e27cb57e81a1d2de",
+        "bytes": 140245,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.1/arms.blob",
+        "git_blob_sha1": "90b212c0b16ba590e2ab4f14e4065bef8e091add",
+        "bytes": 71356,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.1/smokes.blob",
+        "git_blob_sha1": "bab975c5d54c1b6c82a4e9fefc3cb4ecc71f20d9",
+        "bytes": 773023,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "8.2",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.2/coverage.blob",
+        "git_blob_sha1": "7df5b8e49f3b6de3d95928e8a46b3b878ad54531",
+        "bytes": 142651,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.2/arms.blob",
+        "git_blob_sha1": "c837647d8afd5aed75c18f9b45125632b7f570e6",
+        "bytes": 72768,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.2/smokes.blob",
+        "git_blob_sha1": "3e44a7788c3e5519ea708b4ce5af1a1db7a2c6f7",
+        "bytes": 707837,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "8.3",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.3/coverage.blob",
+        "git_blob_sha1": "56a2a783ffcb33119e2e6edece2c8e22952fc137",
+        "bytes": 146274,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.3/arms.blob",
+        "git_blob_sha1": "d25683f66658debb6428c2b052a275bea82136f1",
+        "bytes": 74066,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.3/smokes.blob",
+        "git_blob_sha1": "cedfe27f5eead00763648a9774c5f97b077adc58",
+        "bytes": 641525,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "8.4",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.4/coverage.blob",
+        "git_blob_sha1": "b371033009887b59d71fe534f52ce59bc7ef4019",
+        "bytes": 147443,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.4/arms.blob",
+        "git_blob_sha1": "947155ef0515521e14bb85b72161376626d572b4",
+        "bytes": 75228,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.4/smokes.blob",
+        "git_blob_sha1": "649a14a4c6bb492dad2de3e508540e3ceec1630a",
+        "bytes": 512281,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "8.5",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.5/coverage.blob",
+        "git_blob_sha1": "e4beef735b15850bff7ee7ae866b53cdd346b05f",
+        "bytes": 153161,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.5/arms.blob",
+        "git_blob_sha1": "d599a06ff224196007278eab44a7531f1aaa7288",
+        "bytes": 78188,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.5/smokes.blob",
+        "git_blob_sha1": "327921d6394b32fdf99f71931ed5f628d6ba2b89",
+        "bytes": 375466,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "8.6",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.6/coverage.blob",
+        "git_blob_sha1": "6b1d7f0becbbcfdc473e95ef6dc229de93b6c294",
+        "bytes": 154804,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.6/arms.blob",
+        "git_blob_sha1": "e9b7f3b41aa2c0a4a5d8f325b9518fe989455055",
+        "bytes": 78920,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.6/smokes.blob",
+        "git_blob_sha1": "9b8d3d2c637c4a90408f36967e0f6433b20dd18b",
+        "bytes": 360453,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "8.7",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.7/coverage.blob",
+        "git_blob_sha1": "5dac252e56b5b4ae020f265e7a141225f4a68d90",
+        "bytes": 157329,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.7/arms.blob",
+        "git_blob_sha1": "f210fe5a3fc6cb9beb9966cc906f1deb81efdaa2",
+        "bytes": 81674,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/8.7/smokes.blob",
+        "git_blob_sha1": "a6c1e296f9fd9d6223f728f3ab723a5a1d46ecc9",
+        "bytes": 242041,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": true,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "9.1",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/9.1/coverage.blob",
+        "git_blob_sha1": "33bffdda27bac56593540d29b15e16a72522b6ed",
+        "bytes": 157340,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/9.1/arms.blob",
+        "git_blob_sha1": "91ad025c6358da3aef08415bb06508b40a460b0d",
+        "bytes": 81717,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/9.1/smokes.blob",
+        "git_blob_sha1": "a6c1e296f9fd9d6223f728f3ab723a5a1d46ecc9",
+        "bytes": 242041,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": true,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "9.2",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/9.2/coverage.blob",
+        "git_blob_sha1": "8394d7b02fe29b6b0ddb697f0013076c985641f2",
+        "bytes": 157676,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/9.2/arms.blob",
+        "git_blob_sha1": "3b436c1fe0d90e9755c635fb64e3849904e2a756",
+        "bytes": 82213,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/9.2/smokes.blob",
+        "git_blob_sha1": "00aafee0e20b1a181061ea48019bae432a40f9ca",
+        "bytes": 240211,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "9.3",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/9.3/coverage.blob",
+        "git_blob_sha1": "dbc90a2569b55fe8c683b26ffadd1afe69d089d8",
+        "bytes": 158216,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/9.3/arms.blob",
+        "git_blob_sha1": "7b751481e6ec93875f98bd39f5f69f1d93fa294c",
+        "bytes": 83373,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/9.3/smokes.blob",
+        "git_blob_sha1": "ebbe934088caa71ba5b8d8e7d07d650d5d09f7e3",
+        "bytes": 210951,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  },
+  {
+    "cut": "9.4",
+    "materialize_exit": 0,
+    "paths": {
+      "coverage": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/9.4/coverage.blob",
+        "git_blob_sha1": "e73b70dc611884772bcb93d9f1ffbee16529f227",
+        "bytes": 159477,
+        "destination": "test/engine-parity/coverage.tsv"
+      },
+      "arms": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/9.4/arms.blob",
+        "git_blob_sha1": "a50edbb4cdf7afbd07ab88d582f1986358ea2d60",
+        "bytes": 85577,
+        "destination": "test/postgres-unit-arms.txt"
+      },
+      "smokes": {
+        "path": "/var/tmp/p17-final-metadata-proposals/blobs/9.4/smokes.blob",
+        "git_blob_sha1": "2212563639ddd076886e836af8523784ca743682",
+        "bytes": 99921,
+        "destination": "test/engine-surface-coverage.test.ts",
+        "no_op": false,
+        "fill_exit": 0
+      }
+    }
+  }
+]

@@ -1,0 +1,191 @@
+[
+  {
+    "cut": "5.1f",
+    "materialize_exit": 0,
+    "fill_exit": 0,
+    "typecheck_exit": 0,
+    "watchdog": {
+      "command": [
+        "timeout",
+        "-k",
+        "30",
+        "900",
+        "node",
+        "--max-old-space-size=14336",
+        "/code/garrytan/gbrain/node_modules/typescript/bin/tsc",
+        "--noEmit",
+        "--project",
+        "/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json"
+      ],
+      "rc": 0,
+      "peak_tree_rss_bytes": 3844616192,
+      "limit_bytes": 17179869184,
+      "killed_by_watchdog": false,
+      "seconds": 34.743,
+      "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+    },
+    "typecheck_tail": "{\"command\": [\"timeout\", \"-k\", \"30\", \"900\", \"node\", \"--max-old-space-size=14336\", \"/code/garrytan/gbrain/node_modules/typescript/bin/tsc\", \"--noEmit\", \"--project\", \"/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json\"], \"rc\": 0, \"peak_tree_rss_bytes\": 3844616192, \"limit_bytes\": 17179869184, \"killed_by_watchdog\": false, \"seconds\": 34.743, \"mechanism\": \"50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap\"}\n"
+  },
+  {
+    "cut": "5.3",
+    "materialize_exit": 0,
+    "fill_exit": 0,
+    "typecheck_exit": 0,
+    "watchdog": {
+      "command": [
+        "timeout",
+        "-k",
+        "30",
+        "900",
+        "node",
+        "--max-old-space-size=14336",
+        "/code/garrytan/gbrain/node_modules/typescript/bin/tsc",
+        "--noEmit",
+        "--project",
+        "/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json"
+      ],
+      "rc": 0,
+      "peak_tree_rss_bytes": 3572342784,
+      "limit_bytes": 17179869184,
+      "killed_by_watchdog": false,
+      "seconds": 35.721,
+      "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+    },
+    "typecheck_tail": "{\"command\": [\"timeout\", \"-k\", \"30\", \"900\", \"node\", \"--max-old-space-size=14336\", \"/code/garrytan/gbrain/node_modules/typescript/bin/tsc\", \"--noEmit\", \"--project\", \"/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json\"], \"rc\": 0, \"peak_tree_rss_bytes\": 3572342784, \"limit_bytes\": 17179869184, \"killed_by_watchdog\": false, \"seconds\": 35.721, \"mechanism\": \"50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap\"}\n"
+  },
+  {
+    "cut": "5.10",
+    "materialize_exit": 0,
+    "fill_exit": 0,
+    "typecheck_exit": 0,
+    "watchdog": {
+      "command": [
+        "timeout",
+        "-k",
+        "30",
+        "900",
+        "node",
+        "--max-old-space-size=14336",
+        "/code/garrytan/gbrain/node_modules/typescript/bin/tsc",
+        "--noEmit",
+        "--project",
+        "/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json"
+      ],
+      "rc": 0,
+      "peak_tree_rss_bytes": 3913068544,
+      "limit_bytes": 17179869184,
+      "killed_by_watchdog": false,
+      "seconds": 36.278,
+      "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+    },
+    "typecheck_tail": "{\"command\": [\"timeout\", \"-k\", \"30\", \"900\", \"node\", \"--max-old-space-size=14336\", \"/code/garrytan/gbrain/node_modules/typescript/bin/tsc\", \"--noEmit\", \"--project\", \"/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json\"], \"rc\": 0, \"peak_tree_rss_bytes\": 3913068544, \"limit_bytes\": 17179869184, \"killed_by_watchdog\": false, \"seconds\": 36.278, \"mechanism\": \"50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap\"}\n"
+  },
+  {
+    "cut": "6.8",
+    "materialize_exit": 0,
+    "fill_exit": 0,
+    "typecheck_exit": 0,
+    "watchdog": {
+      "command": [
+        "timeout",
+        "-k",
+        "30",
+        "900",
+        "node",
+        "--max-old-space-size=14336",
+        "/code/garrytan/gbrain/node_modules/typescript/bin/tsc",
+        "--noEmit",
+        "--project",
+        "/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json"
+      ],
+      "rc": 0,
+      "peak_tree_rss_bytes": 3773865984,
+      "limit_bytes": 17179869184,
+      "killed_by_watchdog": false,
+      "seconds": 36.833,
+      "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+    },
+    "typecheck_tail": "{\"command\": [\"timeout\", \"-k\", \"30\", \"900\", \"node\", \"--max-old-space-size=14336\", \"/code/garrytan/gbrain/node_modules/typescript/bin/tsc\", \"--noEmit\", \"--project\", \"/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json\"], \"rc\": 0, \"peak_tree_rss_bytes\": 3773865984, \"limit_bytes\": 17179869184, \"killed_by_watchdog\": false, \"seconds\": 36.833, \"mechanism\": \"50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap\"}\n"
+  },
+  {
+    "cut": "7.6",
+    "materialize_exit": 0,
+    "fill_exit": 0,
+    "typecheck_exit": 0,
+    "watchdog": {
+      "command": [
+        "timeout",
+        "-k",
+        "30",
+        "900",
+        "node",
+        "--max-old-space-size=14336",
+        "/code/garrytan/gbrain/node_modules/typescript/bin/tsc",
+        "--noEmit",
+        "--project",
+        "/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json"
+      ],
+      "rc": 0,
+      "peak_tree_rss_bytes": 3898208256,
+      "limit_bytes": 17179869184,
+      "killed_by_watchdog": false,
+      "seconds": 36.782,
+      "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+    },
+    "typecheck_tail": "{\"command\": [\"timeout\", \"-k\", \"30\", \"900\", \"node\", \"--max-old-space-size=14336\", \"/code/garrytan/gbrain/node_modules/typescript/bin/tsc\", \"--noEmit\", \"--project\", \"/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json\"], \"rc\": 0, \"peak_tree_rss_bytes\": 3898208256, \"limit_bytes\": 17179869184, \"killed_by_watchdog\": false, \"seconds\": 36.782, \"mechanism\": \"50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap\"}\n"
+  },
+  {
+    "cut": "8.7",
+    "materialize_exit": 0,
+    "fill_exit": 0,
+    "typecheck_exit": 0,
+    "watchdog": {
+      "command": [
+        "timeout",
+        "-k",
+        "30",
+        "900",
+        "node",
+        "--max-old-space-size=14336",
+        "/code/garrytan/gbrain/node_modules/typescript/bin/tsc",
+        "--noEmit",
+        "--project",
+        "/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json"
+      ],
+      "rc": 0,
+      "peak_tree_rss_bytes": 3779203072,
+      "limit_bytes": 17179869184,
+      "killed_by_watchdog": false,
+      "seconds": 37.137,
+      "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+    },
+    "typecheck_tail": "{\"command\": [\"timeout\", \"-k\", \"30\", \"900\", \"node\", \"--max-old-space-size=14336\", \"/code/garrytan/gbrain/node_modules/typescript/bin/tsc\", \"--noEmit\", \"--project\", \"/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json\"], \"rc\": 0, \"peak_tree_rss_bytes\": 3779203072, \"limit_bytes\": 17179869184, \"killed_by_watchdog\": false, \"seconds\": 37.137, \"mechanism\": \"50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap\"}\n"
+  },
+  {
+    "cut": "9.4",
+    "materialize_exit": 0,
+    "fill_exit": 0,
+    "typecheck_exit": 0,
+    "watchdog": {
+      "command": [
+        "timeout",
+        "-k",
+        "30",
+        "900",
+        "node",
+        "--max-old-space-size=14336",
+        "/code/garrytan/gbrain/node_modules/typescript/bin/tsc",
+        "--noEmit",
+        "--project",
+        "/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json"
+      ],
+      "rc": 0,
+      "peak_tree_rss_bytes": 3781136384,
+      "limit_bytes": 17179869184,
+      "killed_by_watchdog": false,
+      "seconds": 36.9,
+      "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+    },
+    "typecheck_tail": "{\"command\": [\"timeout\", \"-k\", \"30\", \"900\", \"node\", \"--max-old-space-size=14336\", \"/code/garrytan/gbrain/node_modules/typescript/bin/tsc\", \"--noEmit\", \"--project\", \"/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json\"], \"rc\": 0, \"peak_tree_rss_bytes\": 3781136384, \"limit_bytes\": 17179869184, \"killed_by_watchdog\": false, \"seconds\": 36.9, \"mechanism\": \"50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap\"}\n"
+  }
+]

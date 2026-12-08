@@ -1,0 +1,20 @@
+{
+  "command": [
+    "timeout",
+    "-k",
+    "30",
+    "900",
+    "node",
+    "--max-old-space-size=14336",
+    "/code/garrytan/gbrain/node_modules/typescript/bin/tsc",
+    "--noEmit",
+    "--project",
+    "/var/tmp/p17-final-type-tree/tsconfig.p17-generated-coverage.json"
+  ],
+  "rc": 0,
+  "peak_tree_rss_bytes": 3781136384,
+  "limit_bytes": 17179869184,
+  "killed_by_watchdog": false,
+  "seconds": 36.9,
+  "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+}

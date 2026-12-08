@@ -1,0 +1,139 @@
+{
+  "status": "draft-before-p16.4",
+  "snapshot_count": 12,
+  "passed": 12,
+  "receipts": [
+    {
+      "cut": "5.1a",
+      "rc": 0,
+      "plan_sha256": "1d886ebbf9cc04e8637cc63ae37f01172fc312e3d3ca65e7f5ea05664f8f6eae",
+      "pass": [
+        "27"
+      ],
+      "fail": [
+        "0"
+      ]
+    },
+    {
+      "cut": "5.7",
+      "rc": 0,
+      "plan_sha256": "1d886ebbf9cc04e8637cc63ae37f01172fc312e3d3ca65e7f5ea05664f8f6eae",
+      "pass": [
+        "27"
+      ],
+      "fail": [
+        "0"
+      ]
+    },
+    {
+      "cut": "7.3",
+      "rc": 0,
+      "plan_sha256": "1d886ebbf9cc04e8637cc63ae37f01172fc312e3d3ca65e7f5ea05664f8f6eae",
+      "pass": [
+        "27"
+      ],
+      "fail": [
+        "0"
+      ]
+    },
+    {
+      "cut": "8.1",
+      "rc": 0,
+      "plan_sha256": "1d886ebbf9cc04e8637cc63ae37f01172fc312e3d3ca65e7f5ea05664f8f6eae",
+      "pass": [
+        "27"
+      ],
+      "fail": [
+        "0"
+      ]
+    },
+    {
+      "cut": "8.3",
+      "rc": 0,
+      "plan_sha256": "1d886ebbf9cc04e8637cc63ae37f01172fc312e3d3ca65e7f5ea05664f8f6eae",
+      "pass": [
+        "27"
+      ],
+      "fail": [
+        "0"
+      ]
+    },
+    {
+      "cut": "8.5",
+      "rc": 0,
+      "plan_sha256": "1d886ebbf9cc04e8637cc63ae37f01172fc312e3d3ca65e7f5ea05664f8f6eae",
+      "pass": [
+        "27"
+      ],
+      "fail": [
+        "0"
+      ]
+    },
+    {
+      "cut": "8.6",
+      "rc": 0,
+      "plan_sha256": "1d886ebbf9cc04e8637cc63ae37f01172fc312e3d3ca65e7f5ea05664f8f6eae",
+      "pass": [
+        "27"
+      ],
+      "fail": [
+        "0"
+      ]
+    },
+    {
+      "cut": "8.7",
+      "rc": 0,
+      "plan_sha256": "1d886ebbf9cc04e8637cc63ae37f01172fc312e3d3ca65e7f5ea05664f8f6eae",
+      "pass": [
+        "27"
+      ],
+      "fail": [
+        "0"
+      ]
+    },
+    {
+      "cut": "9.1",
+      "rc": 0,
+      "plan_sha256": "1d886ebbf9cc04e8637cc63ae37f01172fc312e3d3ca65e7f5ea05664f8f6eae",
+      "pass": [
+        "27"
+      ],
+      "fail": [
+        "0"
+      ]
+    },
+    {
+      "cut": "9.2",
+      "rc": 0,
+      "plan_sha256": "1d886ebbf9cc04e8637cc63ae37f01172fc312e3d3ca65e7f5ea05664f8f6eae",
+      "pass": [
+        "27"
+      ],
+      "fail": [
+        "0"
+      ]
+    },
+    {
+      "cut": "9.3",
+      "rc": 0,
+      "plan_sha256": "1d886ebbf9cc04e8637cc63ae37f01172fc312e3d3ca65e7f5ea05664f8f6eae",
+      "pass": [
+        "27"
+      ],
+      "fail": [
+        "0"
+      ]
+    },
+    {
+      "cut": "9.4",
+      "rc": 0,
+      "plan_sha256": "1d886ebbf9cc04e8637cc63ae37f01172fc312e3d3ca65e7f5ea05664f8f6eae",
+      "pass": [
+        "27"
+      ],
+      "fail": [
+        "0"
+      ]
+    }
+  ]
+}

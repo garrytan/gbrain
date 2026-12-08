@@ -665,6 +665,10 @@
       expect((await engine.listUntiledSegmentedPages({ ...scope, limit: 1 })).map((r) => r.slug)).toEqual([slug('a-gap')]);
       expect(await engine.listUntiledSegmentedPages({ sourceIds: ['smoke-listUntiledSegmentedPages-none'] })).toEqual([]);
     } finally {
+      // Manifest rows retain the segment-text FK, so remove them before their
+      // sources. This leaves the shared seeded engine clean for later smokes.
+      await engine.executeRaw(`DELETE FROM page_body_manifest WHERE source_id = ANY($1::text[])`, [[source, archived]]);
+      await engine.executeRaw(`DELETE FROM page_segment_texts WHERE source_id = ANY($1::text[])`, [[source, archived]]);
       await engine.executeRaw(`DELETE FROM sources WHERE id = ANY($1::text[])`, [[source, archived]]);
     }
   },
@@ -1473,14 +1477,19 @@
     const id = 'smoke-softDeleteOauthClient';
     await engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_name) VALUES ($1, $1), ($2, $2)`, [id, `${id}-other`]);
     await engine.executeRaw(`INSERT INTO oauth_tokens (token_hash, token_type, client_id, expires_at) VALUES ($1, 'access', $2, 4102444800)`, [`${id}-tok`, id]);
-    expect(await engine.oauthClientLive(id)).toBe(true);
-    expect(await engine.softDeleteOauthClient(id)).toBeUndefined();
-    const [row] = await engine.executeRaw<{ deleted_at: Date | null }>(`SELECT deleted_at FROM oauth_clients WHERE client_id = $1`, [id]);
-    expect(row.deleted_at).toBeInstanceOf(Date);
-    expect(await engine.oauthClientLive(id)).toBe(false);
-    expect(await engine.oauthClientLive(`${id}-other`)).toBe(true);
-    expect((await engine.executeRaw(`SELECT 1 FROM oauth_tokens WHERE client_id = $1`, [id])).length).toBe(1);
-    await engine.softDeleteOauthClient(`${id}-nobody`);
+    const live = async (clientId: string) => (await engine.executeRaw<{ live: boolean }>(`SELECT deleted_at IS NULL AS live FROM oauth_clients WHERE client_id = $1`, [clientId]))[0]?.live === true;
+    try {
+      expect(await live(id)).toBe(true);
+      expect(await engine.softDeleteOauthClient(id)).toBeUndefined();
+      const [row] = await engine.executeRaw<{ deleted_at: Date | null }>(`SELECT deleted_at FROM oauth_clients WHERE client_id = $1`, [id]);
+      expect(row.deleted_at).toBeInstanceOf(Date);
+      expect(await live(id)).toBe(false);
+      expect(await live(`${id}-other`)).toBe(true);
+      expect((await engine.executeRaw(`SELECT 1 FROM oauth_tokens WHERE client_id = $1`, [id])).length).toBe(1);
+      await engine.softDeleteOauthClient(`${id}-nobody`);
+    } finally {
+      await engine.executeRaw(`DELETE FROM oauth_clients WHERE client_id IN ($1, $2)`, [id, `${id}-other`]);
+    }
   },
 // end smoke: softDeleteOauthClient
 // smoke: stampWorktreeHeartbeats

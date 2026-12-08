@@ -1,0 +1,9 @@
+{
+  "head": "99504087d280a3d48beed470edc3f96a319d6989",
+  "plan_sha256": "8c91600f22af17dd762473dde4d5b2472184b6f3edaee3e00930a211ee8dc701",
+  "ledger_sha256": "b3778fb9442c38a1108795c8da67e3e6bfa7c01114b90aae80cc3353bd9b02eb",
+  "library_sha256": "76040972ce76ad6eaa5e760ae7f62274ea7337e2454a34bb9b1d2533f6ae48df",
+  "library_files": 34,
+  "library_markers": 1125,
+  "command_template": "python3 /var/tmp/p17-limit16.py RECEIPT timeout -k 30 900 node --max-old-space-size=14336 TSC --noEmit --project tsconfig.p17-generated-coverage.json"
+}

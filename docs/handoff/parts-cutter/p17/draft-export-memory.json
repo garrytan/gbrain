@@ -1,0 +1,1012 @@
+{
+  "status": "draft-before-p16.4",
+  "scope": "5.1d through 9.4",
+  "cuts": 40,
+  "passed": 40,
+  "maximum_cut": "6.7",
+  "maximum_peak_tree_rss_bytes": 8772808704,
+  "limit_bytes": 9663676416,
+  "mechanism": "50ms process-tree sampled RSS watchdog, not kernel hard cap",
+  "receipts": [
+    {
+      "cut": "5.1d",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 6536167424,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 23.918,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "5.1e",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 6892691456,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 20.929,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "5.1f",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 7598575616,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 20.152,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "5.1g",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8354947072,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 20.809,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "5.1h",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8045748224,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 24.914,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "5.1i",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8027852800,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 22.958,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "5.2",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8113819648,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 23.594,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "5.3",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8077090816,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 22.988,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "5.4",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8259026944,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 24.21,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "5.5",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 7912837120,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 23.849,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "5.6",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 7855751168,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 24.296,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "5.7",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 7704752128,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 25.205,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "5.8",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8155394048,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 26.735,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "5.9",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8147419136,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 26.08,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "5.10",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8311926784,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 27.982,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "6.1",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8194564096,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 28.249,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "6.2",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8330485760,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 27.267,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "6.3",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8345481216,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 30.774,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "6.4",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8543428608,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 30.357,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "6.5",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8559235072,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 37.01,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "6.6",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8287690752,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 31.81,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "6.7",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8772808704,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 29.356,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "6.8",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8401223680,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 31.798,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "7.1",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8420671488,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 31.807,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "7.2",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8513507328,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 32.045,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "7.3",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8453320704,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 32.287,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "7.4",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8503209984,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 32.831,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "7.5",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8491466752,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 33.645,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "7.6",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8442699776,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 32.697,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "8.1",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8479444992,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 32.962,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "8.2",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8471953408,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 33.006,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "8.3",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8510312448,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 34.44,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "8.4",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8509300736,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 36.21,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "8.5",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8396853248,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 36.813,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "8.6",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8353140736,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 37.056,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "8.7",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8397516800,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 38.199,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "9.1",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8426606592,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 38.003,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "9.2",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8446996480,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 37.965,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "9.3",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8441868288,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 36.812,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    },
+    {
+      "cut": "9.4",
+      "rc": 0,
+      "plan_sha256": "3fe68faa20d0b42c56c27ad7b55242e92cd5d9ed319de85d22dcab3922172ecb",
+      "memory": {
+        "command": [
+          "timeout",
+          "-k",
+          "10",
+          "240",
+          "bun",
+          "--no-env-file",
+          "test",
+          "--timeout",
+          "120000",
+          "test/export-surface-golden.test.ts"
+        ],
+        "rc": 0,
+        "peak_tree_rss_bytes": 8411250688,
+        "limit_bytes": 9663676416,
+        "killed_by_watchdog": false,
+        "seconds": 37.264,
+        "mechanism": "50ms process-tree RSS watchdog; sampled, not a kernel cgroup cap"
+      }
+    }
+  ]
+}

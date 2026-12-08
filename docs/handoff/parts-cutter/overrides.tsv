@@ -25,7 +25,6 @@ PR-A	test/helpers/rust-reopen.ts	ed74eed6cfa4899bffd016b69c4eae54f46be70f	p15 pl
 5.1c	docs/architecture/system-of-record.md	33ff2e22b085f595c5b641d03a8026f63bebed56	/var/tmp/trunk2/p16/dbg-A/docs/architecture/system-of-record.md	A: named addition for 5.1c
 5.1c	docs/architecture/canonical-writers.tsv	4b675b45bcdfa6438716a32089506943b4b05370	/var/tmp/trunk2/p16/dbg-A/docs/architecture/canonical-writers.tsv	A: named addition for 5.1c
 5.1a	test/postgres-unit-arms.txt	76b6b27d05d92cd38bb5d445139a68da5266316e	/var/tmp/trunk2/p16/dbg-A/test/postgres-unit-arms.txt	A: guard row for the belief-ledger-fingerprint-v3 postgres arm
-PR-B	.github/workflows/rust-engine.yml	1221219ce9dca3a8af7997d40510eb5d8748d313	/var/tmp/trunk2/p16/int/ov-src/rust-engine.yml	p16int/B: masterOnly rust-engine.yml scope step carries the inert "part":"1/1" field on the linux cell (ci-runner-routing); macOS cells and all jobs unchanged
 5.1a	test/fixtures/goldens/exports/runtime.json	bfe45f9625952ee14386b955d78d28ad51ce96ca	/var/tmp/trunk2/p16/int/regen/5.1a/files/test/fixtures/goldens/exports/runtime.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1a tree
 5.1a	test/fixtures/goldens/exports/error-codes.json	09ee3a9484a3a3e22d90b0b85ac7e0e74ec6dc8d	/var/tmp/trunk2/p16/int/regen/5.1a/files/test/fixtures/goldens/exports/error-codes.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1a tree
 5.1a	test/fixtures/goldens/exports/types.json	94d8a856e6a774ff8e091938c63fd2a2e9c405eb	/var/tmp/trunk2/p16/int/regen/5.1a/files/test/fixtures/goldens/exports/types.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1a tree
@@ -47,7 +46,6 @@ PR-B	.github/workflows/rust-engine.yml	1221219ce9dca3a8af7997d40510eb5d8748d313	
 5.1c	test/engine-parity/coverage.tsv	0958889d5970f071c55ad49ad1f8af8121820c50	/var/tmp/trunk2/p16/int/regen/5.1c/files/test/engine-parity/coverage.tsv	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1c tree
 5.1d	docs/architecture/canonical-writers.tsv	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
 5.1d	docs/architecture/system-of-record.md	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
-5.1d	docs/guides/engine-swap.md	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
 5.1d	scripts/page-body-readers-baseline.tsv	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
 5.1d	test/engine-parity/coverage.tsv	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
 5.1d	test/engine-surface-coverage.test.ts	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
@@ -340,3 +338,123 @@ PR-B	.github/workflows/rust-engine.yml	1221219ce9dca3a8af7997d40510eb5d8748d313	
 5.6	test/fixtures/goldens/sql-text/tags.json	75b97f08b8be1156dd1c4f941b9575d42754c640	bun run regen:all --goldens at cut 5.6 (p16.3)	p16.3: generated text the cut changes
 8.6	test/fixtures/goldens/sql-text/takes.json	51247408e86f0e5330a8ca08c8ef3f1e16d9f11a	bun run regen:all --goldens at cut 8.6 (p16.3)	p16.3: generated text the cut changes
 5.1e	test/fixtures/goldens/sql-text/timeline.json	e3ad9f0d3dab7abf28f40f3e3b26741b4a3daadd	bun run regen:all --goldens at cut 5.1e (p16.3)	p16.3: generated text the cut changes
+8.7	test/engine-parity/coverage.tsv	5dac252e56b5b4ae020f265e7a141225f4a68d90	p17_metadata.py coverage at 8.7	p17: exact output from the cut coverage generator
+8.7	test/engine-surface-coverage.test.ts	a6c1e296f9fd9d6223f728f3ab723a5a1d46ecc9	p17_metadata.py uncalled at 8.7	p17: exact uncalled fill from this cut; normal/reverse/typecheck still required
+9.4	test/engine-parity/coverage.tsv	e73b70dc611884772bcb93d9f1ffbee16529f227	p17_metadata.py coverage at 9.4	p17: exact output from the cut coverage generator
+8.7	test/postgres-unit-arms.txt	f210fe5a3fc6cb9beb9966cc906f1deb81efdaa2	p17_metadata.py arms at 8.7	p17: present armedFiles() rows excluding the cut guard ALLOWLIST
+9.4	test/postgres-unit-arms.txt	a50edbb4cdf7afbd07ab88d582f1986358ea2d60	p17_metadata.py arms at 9.4	p17: present armedFiles() rows excluding the cut guard ALLOWLIST
+8.7	test/advisor-cli.test.ts	ea8a26dd115686a421971c0f64840b77777019fb	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/advisor-core.test.ts	3e06db44eb9ec3eb64a6bd2a1dd17346cc92057b	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/ai/unparseable-success-response-9466.test.ts	b5ab95ebe32557cbc529303a8fba757ffeee9038	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/behavior-change-notice.test.ts	42b0d33509731c1ed5452fa1507e0ff862decb3d	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/brain-audience-people.test.ts	b187178ca01ae1d83460c0401c5e5313c6addfde	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/capability-refusal-passthrough.test.ts	7876fd14171744a8f6f00d76cc3e1ef74b5da019	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/cli-socket.test.ts	f294f2b8db60f6aecee58e765b8c86460f5d996c	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/community-wave-2026-11-30-core.test.ts	7ad7460a99e2ef310b8279b1bb904b11d93c594b	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/community-wave-2026-12-01.test.ts	26c7e40f2f9ce636ac6c46db0552f81a9aa13286	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/config-set.test.ts	f8b16a0dd293d398d6d14a2beb3bf827661da216	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/contacts-phone-only-groups-6324.test.ts	0e42dbef12a1fff01ddfdcb26d6caa1b74d9c501	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/corrective-containment.test.ts	47f953a283a6dd998e154dc16de698732e12e0a3	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/cycle-synthesize-slug-collection.test.ts	b8c61c0366907d0225e113ce30a7ae34a485bfe1	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/doctor-calibration-checks.test.ts	a313e9232bb414529baf18ac740a417894bcf5ff	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/doctor-serve-build-drift.test.ts	86127d82a56619e7996ca6720e91111fd51cae17	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/doctor-status-set.test.ts	a243682937669e6a56491a54405242dbaa9d4ea8	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/engine-keyed-caches.test.ts	981e31f1e952a8871b17978f445aeb3f0f57cfd7	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/engine-status.test.ts	2a707269179cc72f9e9f0856c871879606bf3dc0	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/evidence-long-page.test.ts	7f7b0fa5da798a31648c718380456233073034f3	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/fact-observed-date-read-policy.test.ts	e68e9d374ab28c71a9a57c70a5c10cf3279d2e81	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/file-upload-fail-closed.test.ts	9ebe8260d37cb8729eaf280c2055d903efad1285	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/http-transport.test.ts	e349e2f0aa48339b6289b0149fe1d959d6552dae	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/hybrid-arm-rethrow.test.ts	06462113bfd3d1ce60b8bb6151950822b034772b	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/import-capability-refusal.test.ts	213e0c4e45362c047a2f5f6d48d92db038831808	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/last-retrieved.test.ts	395f441418941b53e4175c770171e0081b10edda	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/ops-error-fixes-g3.test.ts	e38094fac55ac6bc19342b400b93e435457ddf0f	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/outside-wave-1e-small-fixes.test.ts	48cc736a2332422fee221e06b18f5215b1624f2f	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/pathological/s-70-classifier-origin.test.ts	845029c7aee668758db5d0997011f9e42a818716	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/policy-carried-notes.test.ts	9e996290edeee5877d2b17983fe14b4217cad804	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/policy-enforcement.test.ts	392db5d60d552e2688e5f21562cdd7ed668727f4	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/publish-redact-unpushed-gst2988.test.ts	bdfb3df4d5afaf3fd4c7628d6d7aef8595ebc0f4	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/readiness-http-cost.test.ts	2bc3aca02b17fef59cde0b3c00939c12bcd5ad39	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/readiness.test.ts	973be93b1f62d28867be6b7f7f650de97763c7a0	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/response-deferral.test.ts	53f297a1a1f56b6c0a0e34182f64e9d217e4297e	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/rust-cli-source-target.test.ts	a3d4847a055e4ea950eec8c51641e89dd19001b7	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/rust-engine-differential.test.ts	b1e55f970aeefa4533dd4fe57e3744ff543958fb	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/rust-engine-private-reads.test.ts	084058a13659f15fbaaf4feed69213fceb44044c	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/rust-engine-withdrawn-lead.test.ts	b2e202758d178f23ee55bb034408b8cd166aa4d4	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/rust-owner-ipc-remote.test.ts	2059e610c96531d6ccfbf5ca50cbe9b04581c4ed	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/schema-pack-type-conformance.test.ts	4e490eaf0a0e79a211decbe8cf95f9799609117a	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/schema-pack/suggest.test.ts	d6b255879a0e345c0c731253efb729511bb5e7aa	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/setup-verify-hardening.test.ts	0da3f6484b8981f9695d644c478c1bf808ff7aa4	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/stats-request-abort.test.ts	5c11108cad85be720d00c784a949244de62b4b5d	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/stored-root-followups-7646.test.ts	f9ed55f97a7adb099656d5732a4880b730a09656	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/supervisor.test.ts	771ae0174582683d107dca7d5c2b777b054caae2	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/terminal-failure-metrics-6650.test.ts	90f38c1d8a0d7ecd6c5f6928f909a958855b5b88	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/tty-agent-suppression.test.ts	9a92c0b88e58ec43ac71915e37cc194a4e205879	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/value-card.test.ts	9fd5a77a9d9c855cd167fbbda1620750daa746eb	G b8820dcf10	p17: Align existing test text with the typed implementation present at this cut; validate alone before acceptance.
+8.7	test/scripts/sql-move-check.test.ts	4d7bb9dcac5462085545d155e3da2510be667696	G b8820dcf10	p17: Use the exact existing guard after its callers use typed engine methods; the earlier copy still searches removed inline SQL.
+5.4	docs/architecture/system-of-record.md	407b3d68cd5f5695cdbff835910b86a6ec10fea6	G b8820dcf10	p17: preserve existing earlier-cut text before bounded inventory repairs
+5.4	docs/architecture/canonical-writers.tsv	b871cd1e6cd69b6cfd413a8bc93a833f756f5a12	G b8820dcf10	p17: preserve existing earlier-cut text before bounded inventory repairs
+8.7	docs/architecture/system-of-record.md	9e99a18364960bf8fbb965d0374212b3b81102b7	p17 inventory snapshot	p17: writer rows follow existing source placement
+9.1	docs/architecture/system-of-record.md	a9d9c272edd6aaaf29815430bc6b4b401a2165d4	p17 inventory snapshot	p17: writer rows follow existing source placement
+8.7	docs/architecture/canonical-writers.tsv	902b3d9181cf64876fa293f96419978722cafb25	p17 inventory snapshot	p17: omit writer absent until 9.1
+9.1	docs/architecture/canonical-writers.tsv	null	-	p17: existing writer and original inventory now land together
+5.1i	scripts/sharding.ts	114cf83c95aa6e8b05f34f57f0a4b76591577ce1	G b8820dcf10	p17: remove the unit-memory row for the existing serial-test rename
+6.7	docs/guides/write-refusals.md	a300e951d1e1853471b44e793634f31c9b5e1964	G existing row	p17: guide row accompanies engine capability refusal vocabulary
+8.7	test/helpers/shadow-write-compare-scenarios.ts	35273cdc8a6e94660cf64c0778a717bfd3e9f6dc	G exact assertion line	p17: pair the existing journal key assertion with the already-present sampler inventory; retain older scenarios until 9.2
+8.3	docs/architecture/key-files/canonical-reconciliation-continued.md	c51b0c2822cc38be50825fe6ca2dbf70f4c53405	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+9.3	docs/architecture/key-files/canonical-reconciliation-continued.md	1f22aabb9cb160e1b535f0ef3dabe4c00201a24d	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+8.3	docs/architecture/key-files/commands-3.md	83fad58854cc9446d3d5f501bc2263349101e1a2	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+9.2	docs/architecture/key-files/commands-3.md	c84b6ca080c5f5d7eee1047bbe88fa6178396c1b	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+6.4	docs/architecture/key-files/commit-notifier.md	96757619bf33cb2cc13dea5d20f2678d73868fad	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+8.3	docs/architecture/key-files/core-ai.md	a47a8f7ea02bd7454029f13ff16e3dd3a684c68f	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+9.3	docs/architecture/key-files/core-ai.md	9446542b7d5a8a21a202229c727324668bbacad6	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+8.3	docs/architecture/key-files/engines-2-continued.md	0d3e5ef20a0efebf7b489dba4a4af50d63b32e1e	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+9.2	docs/architecture/key-files/engines-2-continued.md	26d9bcefc5fcc170e6257e2390e525036222476e	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+9.3	docs/architecture/key-files/engines-2-continued.md	995cdd533ad78f55174fb5ced9699d76175bfea4	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+8.3	docs/architecture/key-files/engines-2-last.md	4d02b029299c46dfeb9570a3da3ac59e76f20a21	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+9.3	docs/architecture/key-files/engines-2-last.md	62a67eabff29da8bdedc93d317d9e4b712266ee0	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+8.3	docs/architecture/key-files/engines-2-more-continued.md	906f9f0b197936e39f95b4cef106894801ca18c8	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+9.2	docs/architecture/key-files/engines-2-more-continued.md	b4f7b867bca15cf7259072d814720be880e8b2b5	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+8.3	docs/architecture/key-files/engines-2-more.md	1a2f7d2fc692c730cfac91d7eb228ce195922f0a	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+9.2	docs/architecture/key-files/engines-2-more.md	0103e48abd50b8b96cc1f12e51a399d2ad3ed160	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+9.3	docs/architecture/key-files/engines-2-more.md	dd0cd5f666953dcb97623da08b613e5ecf082ea1	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+8.3	docs/architecture/key-files/engines-2.md	a2e4f66eba3f3ba47d53ffb0ec1253b7bee8cbdc	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+9.2	docs/architecture/key-files/engines-2.md	1c495fe1125b4046837d2119a300cb35a2813b73	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+8.3	docs/architecture/key-files/files-and-sync-1.md	940c2ac935bedcf6bf787b072dd0e37372b738af	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+7.3	docs/architecture/key-files/memory-purge.md	d4dd20a942174c20f469131e1de10d748eb3e320	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+9.2	docs/architecture/key-files/memory-purge.md	5403c54567e293bbc58aabdafae360befed087f0	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+8.7	docs/architecture/key-files/skills-continued.md	8dd8038ddc7ce7e9569b89f113e364af0671843f	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+9.3	docs/architecture/key-files/skills-continued.md	18ea56f398e0060193743e752fa4e4ae9106524e	p17_docs.py G snapshot	p17: hide only future repository paths until their planned counterpart
+7.3	docs/architecture/key-files/engines-2-purge.md	dc9f798d096804e0d4956aee9c73ccc3866909fe	p17_docs.py G snapshot	p17: preserve a valid navigation page until engines-2-shadow.md lands at 9.1
+5.4	scripts/page-body-readers-baseline.tsv	a32e7ff4557cbfa0378b608498ab414f9ef912c5	p17_docs.py source snapshot	p17: page-body baseline follows the source present in this cut
+9.1	scripts/page-body-readers-baseline.tsv	2c448d32583cfa8c0bd35939533a83ab8ae8d27a	p17_docs.py source snapshot	p17: page-body baseline follows the source present in this cut
+9.3	scripts/page-body-readers-baseline.tsv	28bc77b42c991877862a89001097f013f2236e24	p17_docs.py source snapshot	p17: page-body baseline follows the source present in this cut
+5.1i	.gstack/pregate.json	c04e293462e6f63cfd0c732801196a08f3950887	p17_docs.py master + G row	p17: add only the exact final doctor-golden env.kv allowlist row
+5.1d	docs/guides/engine-swap.md	c12ee1e1518facdf6af7e978873c133de0bbeac9	p17_docs.py exact G section	p17: engine_swap_write_fenced docs anchor without unrelated 9.1 guide content
+5.4	package.json	32f79fd87af7e494caac62741edd5fbd4722b783	p17_metadata.py authorized registration at 5.4	p17: exact merged package text with only check:rust-raw-reads registration
+5.1a	.github/workflows/rust-engine.yml	43bcfdf4702130938b152559a8680bf7e010d9b1	generator/p17_ci.py (4ba7ad3221)	p17 CI split: cumulative lanes whose complete explicit test inputs exist in this cut
+5.1a	test/scripts/rust-engine-addon-shards-workflow.test.ts	b41a19f2a553cf1e81aeed42c470d3e837d3ecf1	generator/p17_ci.py	p17 CI split: partial-cut guard for this exact workflow lane set
+5.7	.github/workflows/rust-engine.yml	40f88b63d3d2ee78bfbdf3af07cbfb093299b1ca	generator/p17_ci.py (4ba7ad3221)	p17 CI split: cumulative lanes whose complete explicit test inputs exist in this cut
+5.7	test/scripts/rust-engine-addon-shards-workflow.test.ts	1c556962ef32769b8fdd851e03d25af059ab40c1	generator/p17_ci.py	p17 CI split: partial-cut guard for this exact workflow lane set
+7.3	.github/workflows/rust-engine.yml	442e6e47cffaf48fb0ef3a56a6eb6a4cb9a613d1	generator/p17_ci.py (4ba7ad3221)	p17 CI split: cumulative lanes whose complete explicit test inputs exist in this cut
+7.3	test/scripts/rust-engine-addon-shards-workflow.test.ts	6c76b968ab191f6871d9c67358c9ac63fee6ddf8	generator/p17_ci.py	p17 CI split: partial-cut guard for this exact workflow lane set
+8.1	.github/workflows/rust-engine.yml	4dce451e81674c7bf55e88b48aab52ef2283f90b	generator/p17_ci.py (4ba7ad3221)	p17 CI split: cumulative lanes whose complete explicit test inputs exist in this cut
+8.1	test/scripts/rust-engine-addon-shards-workflow.test.ts	24d3d120484cb04b7abb4331e5b9c00deb29695f	generator/p17_ci.py	p17 CI split: partial-cut guard for this exact workflow lane set
+8.3	.github/workflows/rust-engine.yml	a9ed7278292edbd270ef23a47f525faddab47af7	generator/p17_ci.py (4ba7ad3221)	p17 CI split: cumulative lanes whose complete explicit test inputs exist in this cut
+8.3	test/scripts/rust-engine-addon-shards-workflow.test.ts	609bf8ddd82911df385cd50ac36a354dd79053ca	generator/p17_ci.py	p17 CI split: partial-cut guard for this exact workflow lane set
+8.5	.github/workflows/rust-engine.yml	a27519ef442ed42bb344f6492db972379d9f765b	generator/p17_ci.py (4ba7ad3221)	p17 CI split: cumulative lanes whose complete explicit test inputs exist in this cut
+8.5	test/scripts/rust-engine-addon-shards-workflow.test.ts	f5ee1c3174ce0b64b6942036baaefedd8c240a80	generator/p17_ci.py	p17 CI split: partial-cut guard for this exact workflow lane set
+8.6	.github/workflows/rust-engine.yml	6e012a66c7b624ca41fdcf4976151254a2b62ac2	generator/p17_ci.py (4ba7ad3221)	p17 CI split: cumulative lanes whose complete explicit test inputs exist in this cut
+8.6	test/scripts/rust-engine-addon-shards-workflow.test.ts	4aa322902592a909c2b0fde6ca9ab86b2d14b205	generator/p17_ci.py	p17 CI split: partial-cut guard for this exact workflow lane set
+8.7	.github/workflows/rust-engine.yml	e94c9f0bda82e2cf3a938fd1406ff80d57e2c508	generator/p17_ci.py (4ba7ad3221)	p17 CI split: cumulative lanes whose complete explicit test inputs exist in this cut
+8.7	test/scripts/rust-engine-addon-shards-workflow.test.ts	7eae448298140abc61d1e4cff83bab4bed235cff	generator/p17_ci.py	p17 CI split: partial-cut guard for this exact workflow lane set
+9.1	.github/workflows/rust-engine.yml	f03e285de57998818d1c96abffad905c65e84147	generator/p17_ci.py (4ba7ad3221)	p17 CI split: cumulative lanes whose complete explicit test inputs exist in this cut
+9.1	test/scripts/rust-engine-addon-shards-workflow.test.ts	06e1e04e959e5ae77bb7a68618cb6f0e5f6b7115	generator/p17_ci.py	p17 CI split: partial-cut guard for this exact workflow lane set
+9.2	.github/workflows/rust-engine.yml	f6cb882a18663c5d271aa7fb0e6282113992edcf	generator/p17_ci.py (4ba7ad3221)	p17 CI split: cumulative lanes whose complete explicit test inputs exist in this cut
+9.2	test/scripts/rust-engine-addon-shards-workflow.test.ts	15914d71c8bfe4962877caa0e7d62a66adebc0cc	generator/p17_ci.py	p17 CI split: partial-cut guard for this exact workflow lane set
+9.3	.github/workflows/rust-engine.yml	57f58f9497ed7a3534ce7620fff647a91272fd50	generator/p17_ci.py (4ba7ad3221)	p17 CI split: cumulative lanes whose complete explicit test inputs exist in this cut
+9.3	test/scripts/rust-engine-addon-shards-workflow.test.ts	de0f51ff6980109daea6cec35a9b45d08464b681	generator/p17_ci.py	p17 CI split: partial-cut guard for this exact workflow lane set
+9.4	.github/workflows/rust-engine.yml	829b4c6d034536ee143ae63b98b22cccf7eaa0df	generator/p17_ci.py (4ba7ad3221)	p17 CI split: cumulative lanes whose complete explicit test inputs exist in this cut
+5.1a	docs/TESTING.md	a8ac2a14b3e8083faf89dd1ca326cebd0a919fe7	267d3da114:docs/TESTING.md	p17 CI split: documented Bun batching from the first split cut
+5.1a	scripts/rust-engine-pool-weights.tsv	065728ab2f6f0235ad80179719e27b7206385068	4ba7ad3221:scripts/rust-engine-pool-weights.tsv	p17 CI split: final deterministic weights are harmless for lanes not yet present
+9.4	test/scripts/rust-engine-addon-shards-workflow.test.ts	ca0aa4ade95aafce40a2a7ff8e47c13519d92642	G b8820dcf10	p17 CI split: all named lane inputs are present; restore the exact merged guard

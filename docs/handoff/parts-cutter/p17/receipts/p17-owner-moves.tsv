@@ -1,0 +1,20 @@
+path	key_json	old	new
+src/core/rust-engine/owner-ipc/server.ts	"interface:OwnerServerOptions / forwardedOperations"	9.3	8.7
+src/core/rust-engine/owner-ipc/server.ts	"interface:PendingCall / seq"	9.3	8.7
+src/core/rust-engine/owner-ipc/server.ts	"interface:PendingCall / lane"	9.3	8.7
+src/core/rust-engine/owner-ipc/server.ts	"function:orphanAhead"	9.3	8.7
+src/core/rust-engine/owner-ipc/server.ts	"typealias:Lanes"	9.3	8.7
+src/core/rust-engine/owner-ipc/server.ts	"function:laneDequeue"	9.3	8.7
+src/core/rust-engine/owner-ipc/server.ts	"function:queuedCount"	9.3	8.7
+src/core/rust-engine/owner-ipc/server.ts	"function:writerHeldCount"	9.3	8.7
+src/core/rust-engine/owner-ipc/server.ts	"function:takeInTurn"	9.3	8.7
+src/core/rust-engine/owner-ipc/server.ts	"function:runnableCall"	9.3	8.7
+src/core/rust-engine/owner-ipc/server.ts	"function:ownerServerLimits"	9.3	8.7
+src/core/rust-engine/owner-ipc/server.ts	"function:serveOwnerEngine"	9.3	8.7
+src/core/rust-engine/owner-ipc/election.ts	"interface:ElectOptions / createStore"	9.3	8.7
+src/core/rust-engine/owner-ipc/election.ts	"interface:ElectOptions / onLock"	9.3	8.7
+src/core/rust-engine/owner-ipc/election.ts	"function:electOwner"	9.3	8.7
+src/core/rust-engine.ts	"class:RustEngine / _openAdmitted"	9.3	8.7
+src/core/rust-engine.ts	"class:RustEngine / _openVerified"	9.3	8.7
+src/core/rust-engine/owner-ipc/confirming-reads.ts	"var:OWNER_IPC_WHOLE_OP_CONFIRMING_READS / runOperation"	9.3	8.7
+src/core/rust-engine/owner-ipc/client.ts	"function:missingOnRustOwner"	9.3	8.7

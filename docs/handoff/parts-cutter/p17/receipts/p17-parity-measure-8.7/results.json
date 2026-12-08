@@ -1,0 +1,4732 @@
+[
+  {
+    "file": "test/engine-parity/access-flag.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.55,
+    "measurement_only": true,
+    "tally": "test/engine-parity/access-flag.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/access-grants.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.22,
+    "measurement_only": true,
+    "tally": "test/engine-parity/access-grants.test.ts\t5\t2\n"
+  },
+  {
+    "file": "test/engine-parity/access-member-reads.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.82,
+    "measurement_only": true,
+    "tally": "test/engine-parity/access-member-reads.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/access-members.test.ts",
+    "rc": 0,
+    "pass": 23,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 8.96,
+    "measurement_only": true,
+    "tally": "test/engine-parity/access-members.test.ts\t18\t1\n"
+  },
+  {
+    "file": "test/engine-parity/access-migrate.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.94,
+    "measurement_only": true,
+    "tally": "test/engine-parity/access-migrate.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/access-policy.test.ts",
+    "rc": 0,
+    "pass": 15,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.02,
+    "measurement_only": true,
+    "tally": "test/engine-parity/access-policy.test.ts\t15\t0\n"
+  },
+  {
+    "file": "test/engine-parity/access-read-log.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.82,
+    "measurement_only": true,
+    "tally": "test/engine-parity/access-read-log.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/access-setup.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.2,
+    "measurement_only": true,
+    "tally": "test/engine-parity/access-setup.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/access-sort-order.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.3,
+    "measurement_only": true,
+    "tally": "test/engine-parity/access-sort-order.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/admin-counts.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.03,
+    "measurement_only": true,
+    "tally": "test/engine-parity/admin-counts.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/alias-fanout-reads.test.ts",
+    "rc": 0,
+    "pass": 12,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.98,
+    "measurement_only": true,
+    "tally": "test/engine-parity/alias-fanout-reads.test.ts\t11\t0\n"
+  },
+  {
+    "file": "test/engine-parity/alias-trust.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.46,
+    "measurement_only": true,
+    "tally": "test/engine-parity/alias-trust.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/attendance-pages.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.61,
+    "measurement_only": true,
+    "tally": "test/engine-parity/attendance-pages.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/attest-rights.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.49,
+    "measurement_only": true,
+    "tally": "test/engine-parity/attest-rights.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/attested-actor-link.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.49,
+    "measurement_only": true,
+    "tally": "test/engine-parity/attested-actor-link.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/backlinks-hidden-target.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.6,
+    "measurement_only": true,
+    "tally": "test/engine-parity/backlinks-hidden-target.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/backup-readiness-callers.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.63,
+    "measurement_only": true,
+    "tally": "test/engine-parity/backup-readiness-callers.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/belief-ledger.test.ts",
+    "rc": 0,
+    "pass": 13,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.16,
+    "measurement_only": true,
+    "tally": "test/engine-parity/belief-ledger.test.ts\t13\t0\n"
+  },
+  {
+    "file": "test/engine-parity/belief-purge-ledger.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.36,
+    "measurement_only": true,
+    "tally": "test/engine-parity/belief-purge-ledger.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/belief-purge-probes.test.ts",
+    "rc": 0,
+    "pass": 8,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.05,
+    "measurement_only": true,
+    "tally": "test/engine-parity/belief-purge-probes.test.ts\t8\t0\n"
+  },
+  {
+    "file": "test/engine-parity/brief-reads.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.09,
+    "measurement_only": true,
+    "tally": "test/engine-parity/brief-reads.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/budget-ledger-writes.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.54,
+    "measurement_only": true,
+    "tally": "test/engine-parity/budget-ledger-writes.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/calibration-profiles.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.89,
+    "measurement_only": true,
+    "tally": "test/engine-parity/calibration-profiles.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/captured-record-fact-reads.test.ts",
+    "rc": 0,
+    "pass": 16,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 14.87,
+    "measurement_only": true,
+    "tally": "test/engine-parity/captured-record-fact-reads.test.ts\t16\t0\n"
+  },
+  {
+    "file": "test/engine-parity/checkpoint-validation.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.29,
+    "measurement_only": true,
+    "tally": "test/engine-parity/checkpoint-validation.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/chronicle-backfill-done.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.81,
+    "measurement_only": true,
+    "tally": "test/engine-parity/chronicle-backfill-done.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/chronicle-backfill.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.62,
+    "measurement_only": true,
+    "tally": "test/engine-parity/chronicle-backfill.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/chronicle-coverage-gap.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.5,
+    "measurement_only": true,
+    "tally": "test/engine-parity/chronicle-coverage-gap.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/chronicle-decision.test.ts",
+    "rc": 0,
+    "pass": 8,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 7.16,
+    "measurement_only": true,
+    "tally": "test/engine-parity/chronicle-decision.test.ts\t7\t1\n"
+  },
+  {
+    "file": "test/engine-parity/chronicle-executor.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.85,
+    "measurement_only": true,
+    "tally": "test/engine-parity/chronicle-executor.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/chronicle-publish-parity.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.02,
+    "measurement_only": true,
+    "tally": "test/engine-parity/chronicle-publish-parity.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/chronicle-reservations.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.57,
+    "measurement_only": true,
+    "tally": "test/engine-parity/chronicle-reservations.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/chunk-page-segmented.test.ts",
+    "rc": 0,
+    "pass": 8,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.93,
+    "measurement_only": true,
+    "tally": "test/engine-parity/chunk-page-segmented.test.ts\t8\t0\n"
+  },
+  {
+    "file": "test/engine-parity/chunk-reads.test.ts",
+    "rc": 0,
+    "pass": 14,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.9,
+    "measurement_only": true,
+    "tally": "test/engine-parity/chunk-reads.test.ts\t14\t0\n"
+  },
+  {
+    "file": "test/engine-parity/chunk-safe-fence.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.0,
+    "measurement_only": true,
+    "tally": "test/engine-parity/chunk-safe-fence.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/chunk-vector-overflow.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.88,
+    "measurement_only": true,
+    "tally": "test/engine-parity/chunk-vector-overflow.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/chunks.test.ts",
+    "rc": 0,
+    "pass": 16,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.8,
+    "measurement_only": true,
+    "tally": "test/engine-parity/chunks.test.ts\t16\t0\n"
+  },
+  {
+    "file": "test/engine-parity/cli-reads-export.test.ts",
+    "rc": 0,
+    "pass": 18,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.46,
+    "measurement_only": true,
+    "tally": "test/engine-parity/cli-reads-export.test.ts\t18\t0\n"
+  },
+  {
+    "file": "test/engine-parity/cli-reads-import.test.ts",
+    "rc": 0,
+    "pass": 21,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.93,
+    "measurement_only": true,
+    "tally": "test/engine-parity/cli-reads-import.test.ts\t21\t0\n"
+  },
+  {
+    "file": "test/engine-parity/cli-reads-ops.test.ts",
+    "rc": 0,
+    "pass": 24,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.47,
+    "measurement_only": true,
+    "tally": "test/engine-parity/cli-reads-ops.test.ts\t24\t0\n"
+  },
+  {
+    "file": "test/engine-parity/code-eval-salience.test.ts",
+    "rc": 0,
+    "pass": 13,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.89,
+    "measurement_only": true,
+    "tally": "test/engine-parity/code-eval-salience.test.ts\t13\t0\n"
+  },
+  {
+    "file": "test/engine-parity/collate-aggregated-lists.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.1,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-aggregated-lists.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/collate-belief-cycle-walks.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.49,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-belief-cycle-walks.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/collate-doctor-access.test.ts",
+    "rc": 0,
+    "pass": 11,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.04,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-doctor-access.test.ts\t11\t0\n"
+  },
+  {
+    "file": "test/engine-parity/collate-doctor.test.ts",
+    "rc": 0,
+    "pass": 11,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.96,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-doctor.test.ts\t10\t1\n"
+  },
+  {
+    "file": "test/engine-parity/collate-engine-sql.test.ts",
+    "rc": 0,
+    "pass": 35,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 7.1,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-engine-sql.test.ts\t35\t0\n"
+  },
+  {
+    "file": "test/engine-parity/collate-facts-home.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.58,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-facts-home.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/collate-ontology-config.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.91,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-ontology-config.test.ts\t4\t1\n"
+  },
+  {
+    "file": "test/engine-parity/collate-outputs.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.49,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-outputs.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/collate-persistence-a.test.ts",
+    "rc": 0,
+    "pass": 25,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.51,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-persistence-a.test.ts\t21\t4\n"
+  },
+  {
+    "file": "test/engine-parity/collate-persistence-b.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.04,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-persistence-b.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/collate-referrer-ties.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.93,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-referrer-ties.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/collate-repair-scans.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.14,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-repair-scans.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/collate-schema-pack-samples.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.05,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-schema-pack-samples.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/collate-slug-sources.test.ts",
+    "rc": 0,
+    "pass": 0,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.37,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-slug-sources.test.ts\t0\t0\n"
+  },
+  {
+    "file": "test/engine-parity/collate-ties.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.74,
+    "measurement_only": true,
+    "tally": "test/engine-parity/collate-ties.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/concept-rebuild.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.29,
+    "measurement_only": true,
+    "tally": "test/engine-parity/concept-rebuild.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/config-ingest.test.ts",
+    "rc": 0,
+    "pass": 10,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.67,
+    "measurement_only": true,
+    "tally": "test/engine-parity/config-ingest.test.ts\t10\t0\n"
+  },
+  {
+    "file": "test/engine-parity/connect-gate.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.97,
+    "measurement_only": true,
+    "tally": "test/engine-parity/connect-gate.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/connector-attempts.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.53,
+    "measurement_only": true,
+    "tally": "test/engine-parity/connector-attempts.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/connector-kind-refusals.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.91,
+    "measurement_only": true,
+    "tally": "test/engine-parity/connector-kind-refusals.test.ts\t0\t5\n"
+  },
+  {
+    "file": "test/engine-parity/connector-retry-rerun.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.79,
+    "measurement_only": true,
+    "tally": "test/engine-parity/connector-retry-rerun.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/connector-statements-on-rust.test.ts",
+    "rc": 0,
+    "pass": 14,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.78,
+    "measurement_only": true,
+    "tally": "test/engine-parity/connector-statements-on-rust.test.ts\t14\t0\n"
+  },
+  {
+    "file": "test/engine-parity/connector-sync-stamp.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.72,
+    "measurement_only": true,
+    "tally": "test/engine-parity/connector-sync-stamp.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/content-setup.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.54,
+    "measurement_only": true,
+    "tally": "test/engine-parity/content-setup.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/count-pages-untrusted.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.21,
+    "measurement_only": true,
+    "tally": "test/engine-parity/count-pages-untrusted.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/credential-grant-writes.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.48,
+    "measurement_only": true,
+    "tally": "test/engine-parity/credential-grant-writes.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/cycle-locks.test.ts",
+    "rc": 0,
+    "pass": 11,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.53,
+    "measurement_only": true,
+    "tally": "test/engine-parity/cycle-locks.test.ts\t11\t0\n"
+  },
+  {
+    "file": "test/engine-parity/cycle-reads.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.94,
+    "measurement_only": true,
+    "tally": "test/engine-parity/cycle-reads.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/cycle-source-window.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.59,
+    "measurement_only": true,
+    "tally": "test/engine-parity/cycle-source-window.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/database-only-page-checks.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.63,
+    "measurement_only": true,
+    "tally": "test/engine-parity/database-only-page-checks.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/decide-proposals.test.ts",
+    "rc": 0,
+    "pass": 8,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.29,
+    "measurement_only": true,
+    "tally": "test/engine-parity/decide-proposals.test.ts\t8\t0\n"
+  },
+  {
+    "file": "test/engine-parity/decide-store.test.ts",
+    "rc": 0,
+    "pass": 44,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.44,
+    "measurement_only": true,
+    "tally": "test/engine-parity/decide-store.test.ts\t44\t0\n"
+  },
+  {
+    "file": "test/engine-parity/delegated-grant.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.74,
+    "measurement_only": true,
+    "tally": "test/engine-parity/delegated-grant.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/delete-page-if-unchanged.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.51,
+    "measurement_only": true,
+    "tally": "test/engine-parity/delete-page-if-unchanged.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/delete-page.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.67,
+    "measurement_only": true,
+    "tally": "test/engine-parity/delete-page.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/derivation-inputs.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.3,
+    "measurement_only": true,
+    "tally": "test/engine-parity/derivation-inputs.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/derivation-purge-record.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.08,
+    "measurement_only": true,
+    "tally": "test/engine-parity/derivation-purge-record.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/derivation-sweep.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.27,
+    "measurement_only": true,
+    "tally": "test/engine-parity/derivation-sweep.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/doctor-acc.test.ts",
+    "rc": 0,
+    "pass": 9,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.54,
+    "measurement_only": true,
+    "tally": "test/engine-parity/doctor-acc.test.ts\t9\t0\n"
+  },
+  {
+    "file": "test/engine-parity/doctor-brain.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.95,
+    "measurement_only": true,
+    "tally": "test/engine-parity/doctor-brain.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/doctor-checkpoints.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.81,
+    "measurement_only": true,
+    "tally": "test/engine-parity/doctor-checkpoints.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/doctor-derived.test.ts",
+    "rc": 0,
+    "pass": 15,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.5,
+    "measurement_only": true,
+    "tally": "test/engine-parity/doctor-derived.test.ts\t15\t0\n"
+  },
+  {
+    "file": "test/engine-parity/doctor-fence-census.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.97,
+    "measurement_only": true,
+    "tally": "test/engine-parity/doctor-fence-census.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/doctor-join-checks.test.ts",
+    "rc": 0,
+    "pass": 8,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.64,
+    "measurement_only": true,
+    "tally": "test/engine-parity/doctor-join-checks.test.ts\t8\t0\n"
+  },
+  {
+    "file": "test/engine-parity/doctor-pages.test.ts",
+    "rc": 0,
+    "pass": 17,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.27,
+    "measurement_only": true,
+    "tally": "test/engine-parity/doctor-pages.test.ts\t17\t0\n"
+  },
+  {
+    "file": "test/engine-parity/doctor-persistence.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.14,
+    "measurement_only": true,
+    "tally": "test/engine-parity/doctor-persistence.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/doctor-raw-sites.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.12,
+    "measurement_only": true,
+    "tally": "test/engine-parity/doctor-raw-sites.test.ts\t3\t1\n"
+  },
+  {
+    "file": "test/engine-parity/doctor-reads.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.1,
+    "measurement_only": true,
+    "tally": "test/engine-parity/doctor-reads.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/doctor-search.test.ts",
+    "rc": 0,
+    "pass": 10,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.15,
+    "measurement_only": true,
+    "tally": "test/engine-parity/doctor-search.test.ts\t10\t0\n"
+  },
+  {
+    "file": "test/engine-parity/doctor-sources.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.65,
+    "measurement_only": true,
+    "tally": "test/engine-parity/doctor-sources.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/doctor-sync.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.52,
+    "measurement_only": true,
+    "tally": "test/engine-parity/doctor-sync.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/doctor-terminal.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.0,
+    "measurement_only": true,
+    "tally": "test/engine-parity/doctor-terminal.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/dream-config-members.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.86,
+    "measurement_only": true,
+    "tally": "test/engine-parity/dream-config-members.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/dream-cycle-sites.test.ts",
+    "rc": 0,
+    "pass": 10,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.8,
+    "measurement_only": true,
+    "tally": "test/engine-parity/dream-cycle-sites.test.ts\t10\t0\n"
+  },
+  {
+    "file": "test/engine-parity/duplicate-import.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.3,
+    "measurement_only": true,
+    "tally": "test/engine-parity/duplicate-import.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/edge-proposals-cli.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.83,
+    "measurement_only": true,
+    "tally": "test/engine-parity/edge-proposals-cli.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/effect-scans.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.72,
+    "measurement_only": true,
+    "tally": "test/engine-parity/effect-scans.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/embed-stale-facts.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.31,
+    "measurement_only": true,
+    "tally": "test/engine-parity/embed-stale-facts.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/embedding-catalog.test.ts",
+    "rc": 0,
+    "pass": 8,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.33,
+    "measurement_only": true,
+    "tally": "test/engine-parity/embedding-catalog.test.ts\t8\t0\n"
+  },
+  {
+    "file": "test/engine-parity/embedding-install.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.7,
+    "measurement_only": true,
+    "tally": "test/engine-parity/embedding-install.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/enclosed-plain-root.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.55,
+    "measurement_only": true,
+    "tally": "test/engine-parity/enclosed-plain-root.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/entity-anchor-reads.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.7,
+    "measurement_only": true,
+    "tally": "test/engine-parity/entity-anchor-reads.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/entity-basename.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.85,
+    "measurement_only": true,
+    "tally": "test/engine-parity/entity-basename.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/entity-card-option-reads.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.02,
+    "measurement_only": true,
+    "tally": "test/engine-parity/entity-card-option-reads.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/entity-card-references.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.26,
+    "measurement_only": true,
+    "tally": "test/engine-parity/entity-card-references.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/entity-card-timeline.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.83,
+    "measurement_only": true,
+    "tally": "test/engine-parity/entity-card-timeline.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/entity-fuzzy.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.44,
+    "measurement_only": true,
+    "tally": "test/engine-parity/entity-fuzzy.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/entity-identities.test.ts",
+    "rc": 0,
+    "pass": 14,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.18,
+    "measurement_only": true,
+    "tally": "test/engine-parity/entity-identities.test.ts\t13\t0\n"
+  },
+  {
+    "file": "test/engine-parity/entity-names-siblings.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.55,
+    "measurement_only": true,
+    "tally": "test/engine-parity/entity-names-siblings.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/entity-reads.test.ts",
+    "rc": 0,
+    "pass": 15,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.48,
+    "measurement_only": true,
+    "tally": "test/engine-parity/entity-reads.test.ts\t15\t0\n"
+  },
+  {
+    "file": "test/engine-parity/entity-variants.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.18,
+    "measurement_only": true,
+    "tally": "test/engine-parity/entity-variants.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/eval-harness-reads.test.ts",
+    "rc": 0,
+    "pass": 35,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 15.37,
+    "measurement_only": true,
+    "tally": "test/engine-parity/eval-harness-reads.test.ts\t35\t0\n"
+  },
+  {
+    "file": "test/engine-parity/extract-all-segmented.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.46,
+    "measurement_only": true,
+    "tally": "test/engine-parity/extract-all-segmented.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/extract-bookkeeping.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.53,
+    "measurement_only": true,
+    "tally": "test/engine-parity/extract-bookkeeping.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/extract-takes.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.83,
+    "measurement_only": true,
+    "tally": "test/engine-parity/extract-takes.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/extraction.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.39,
+    "measurement_only": true,
+    "tally": "test/engine-parity/extraction.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-fingerprint-ambiguous.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.97,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-fingerprint-ambiguous.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-fingerprint-corpus.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.91,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-fingerprint-corpus.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-future-order.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.54,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-future-order.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-insert-guard.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.64,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-insert-guard.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-keys-private-title.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.12,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-keys-private-title.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-page-delete.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.7,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-page-delete.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-pool-widening.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.03,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-pool-widening.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-provenance.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.76,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-provenance.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-purge-commit.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.13,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-purge-commit.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-purge-inventory-probes.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.19,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-purge-inventory-probes.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-purge-ledger.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.87,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-purge-ledger.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-purge-probes.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.49,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-purge-probes.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-purge-receipt-e2e.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 7.18,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-purge-receipt-e2e.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-purge-sites.test.ts",
+    "rc": 0,
+    "pass": 15,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.48,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-purge-sites.test.ts\t13\t2\n"
+  },
+  {
+    "file": "test/engine-parity/fact-recall-pool-widening.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.74,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-recall-pool-widening.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-relink-attempts.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.63,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-relink-attempts.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-relink-writes.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.03,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-relink-writes.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-trajectory-widening.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.18,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-trajectory-widening.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-update-guard.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.86,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-update-guard.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fact-visibility-widening.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.54,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fact-visibility-widening.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/facts-arm-query-strict.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.17,
+    "measurement_only": true,
+    "tally": "test/engine-parity/facts-arm-query-strict.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/facts-conversation-sites.test.ts",
+    "rc": 0,
+    "pass": 24,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.71,
+    "measurement_only": true,
+    "tally": "test/engine-parity/facts-conversation-sites.test.ts\t24\t0\n"
+  },
+  {
+    "file": "test/engine-parity/facts-cycle-sites.test.ts",
+    "rc": 0,
+    "pass": 16,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.41,
+    "measurement_only": true,
+    "tally": "test/engine-parity/facts-cycle-sites.test.ts\t16\t0\n"
+  },
+  {
+    "file": "test/engine-parity/facts-cycle.test.ts",
+    "rc": 0,
+    "pass": 15,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.51,
+    "measurement_only": true,
+    "tally": "test/engine-parity/facts-cycle.test.ts\t15\t0\n"
+  },
+  {
+    "file": "test/engine-parity/facts-doctor.test.ts",
+    "rc": 0,
+    "pass": 17,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.91,
+    "measurement_only": true,
+    "tally": "test/engine-parity/facts-doctor.test.ts\t17\t0\n"
+  },
+  {
+    "file": "test/engine-parity/facts-purge.test.ts",
+    "rc": 0,
+    "pass": 30,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 7.2,
+    "measurement_only": true,
+    "tally": "test/engine-parity/facts-purge.test.ts\t30\t0\n"
+  },
+  {
+    "file": "test/engine-parity/facts-quoted.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.37,
+    "measurement_only": true,
+    "tally": "test/engine-parity/facts-quoted.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/facts-repair-sites.test.ts",
+    "rc": 0,
+    "pass": 20,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.8,
+    "measurement_only": true,
+    "tally": "test/engine-parity/facts-repair-sites.test.ts\t20\t0\n"
+  },
+  {
+    "file": "test/engine-parity/facts-rest-sites.test.ts",
+    "rc": 0,
+    "pass": 31,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 7.5,
+    "measurement_only": true,
+    "tally": "test/engine-parity/facts-rest-sites.test.ts\t30\t1\n"
+  },
+  {
+    "file": "test/engine-parity/facts-superseded-claims.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.48,
+    "measurement_only": true,
+    "tally": "test/engine-parity/facts-superseded-claims.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/facts-trust-owner.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.41,
+    "measurement_only": true,
+    "tally": "test/engine-parity/facts-trust-owner.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/facts-trust.test.ts",
+    "rc": 0,
+    "pass": 13,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.38,
+    "measurement_only": true,
+    "tally": "test/engine-parity/facts-trust.test.ts\t13\t0\n"
+  },
+  {
+    "file": "test/engine-parity/facts-unique-violation.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.73,
+    "measurement_only": true,
+    "tally": "test/engine-parity/facts-unique-violation.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/facts.test.ts",
+    "rc": 0,
+    "pass": 37,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 9.63,
+    "measurement_only": true,
+    "tally": "test/engine-parity/facts.test.ts\t37\t0\n"
+  },
+  {
+    "file": "test/engine-parity/family-tail-sites.test.ts",
+    "rc": 0,
+    "pass": 13,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.65,
+    "measurement_only": true,
+    "tally": "test/engine-parity/family-tail-sites.test.ts\t13\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fence-overlay.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.57,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fence-overlay.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fence-row-trust.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.62,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fence-row-trust.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/fenced-import-purge.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.56,
+    "measurement_only": true,
+    "tally": "test/engine-parity/fenced-import-purge.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/field-usage.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.74,
+    "measurement_only": true,
+    "tally": "test/engine-parity/field-usage.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/file-claims.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.9,
+    "measurement_only": true,
+    "tally": "test/engine-parity/file-claims.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/files-ops-sites.test.ts",
+    "rc": 0,
+    "pass": 9,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.73,
+    "measurement_only": true,
+    "tally": "test/engine-parity/files-ops-sites.test.ts\t9\t0\n"
+  },
+  {
+    "file": "test/engine-parity/folder-rule-fact-reads.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.96,
+    "measurement_only": true,
+    "tally": "test/engine-parity/folder-rule-fact-reads.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/forget-commit.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.01,
+    "measurement_only": true,
+    "tally": "test/engine-parity/forget-commit.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/forget-members.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.74,
+    "measurement_only": true,
+    "tally": "test/engine-parity/forget-members.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/forget-reach-reads.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.22,
+    "measurement_only": true,
+    "tally": "test/engine-parity/forget-reach-reads.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/forget-rebuild.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.68,
+    "measurement_only": true,
+    "tally": "test/engine-parity/forget-rebuild.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/forget-remember.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.57,
+    "measurement_only": true,
+    "tally": "test/engine-parity/forget-remember.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/forget-whole-cli.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.06,
+    "measurement_only": true,
+    "tally": "test/engine-parity/forget-whole-cli.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/forget-whole.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.72,
+    "measurement_only": true,
+    "tally": "test/engine-parity/forget-whole.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/generation-output-parity.test.ts",
+    "rc": 0,
+    "pass": 15,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.16,
+    "measurement_only": true,
+    "tally": "test/engine-parity/generation-output-parity.test.ts\t15\t0\n"
+  },
+  {
+    "file": "test/engine-parity/generation-page-rows-order.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.56,
+    "measurement_only": true,
+    "tally": "test/engine-parity/generation-page-rows-order.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/generation-write-parity.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.06,
+    "measurement_only": true,
+    "tally": "test/engine-parity/generation-write-parity.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/git-durability-credential.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.47,
+    "measurement_only": true,
+    "tally": "test/engine-parity/git-durability-credential.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/git-holds.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.09,
+    "measurement_only": true,
+    "tally": "test/engine-parity/git-holds.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/github-connector-sync-end-to-end.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.41,
+    "measurement_only": true,
+    "tally": "test/engine-parity/github-connector-sync-end-to-end.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/graduation-catalog.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.57,
+    "measurement_only": true,
+    "tally": "test/engine-parity/graduation-catalog.test.ts\t1\t2\n"
+  },
+  {
+    "file": "test/engine-parity/guest-note-save.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.09,
+    "measurement_only": true,
+    "tally": "test/engine-parity/guest-note-save.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/guest-promote.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.29,
+    "measurement_only": true,
+    "tally": "test/engine-parity/guest-promote.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/guest-sources.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.2,
+    "measurement_only": true,
+    "tally": "test/engine-parity/guest-sources.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/guests-grant-owner-clients.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.78,
+    "measurement_only": true,
+    "tally": "test/engine-parity/guests-grant-owner-clients.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/handover-reads.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.95,
+    "measurement_only": true,
+    "tally": "test/engine-parity/handover-reads.test.ts\t2\t1\n"
+  },
+  {
+    "file": "test/engine-parity/harness-consumer-stop.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.17,
+    "measurement_only": true,
+    "tally": "test/engine-parity/harness-consumer-stop.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/held-fact-folder-rule.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.79,
+    "measurement_only": true,
+    "tally": "test/engine-parity/held-fact-folder-rule.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/held-fence-cells.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.06,
+    "measurement_only": true,
+    "tally": "test/engine-parity/held-fence-cells.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/hidden-exact-identity.test.ts",
+    "rc": 0,
+    "pass": 13,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.03,
+    "measurement_only": true,
+    "tally": "test/engine-parity/hidden-exact-identity.test.ts\t10\t0\n"
+  },
+  {
+    "file": "test/engine-parity/hidden-refusals-2.test.ts",
+    "rc": 0,
+    "pass": 12,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.43,
+    "measurement_only": true,
+    "tally": "test/engine-parity/hidden-refusals-2.test.ts\t12\t0\n"
+  },
+  {
+    "file": "test/engine-parity/holding-page-purges.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.73,
+    "measurement_only": true,
+    "tally": "test/engine-parity/holding-page-purges.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/hot-memory-meta.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.73,
+    "measurement_only": true,
+    "tally": "test/engine-parity/hot-memory-meta.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/hot-memory-watermark.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.51,
+    "measurement_only": true,
+    "tally": "test/engine-parity/hot-memory-watermark.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/identity-auto-sweeps.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.84,
+    "measurement_only": true,
+    "tally": "test/engine-parity/identity-auto-sweeps.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/identity-finder.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.07,
+    "measurement_only": true,
+    "tally": "test/engine-parity/identity-finder.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/ignored-privacy-label-reads.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.96,
+    "measurement_only": true,
+    "tally": "test/engine-parity/ignored-privacy-label-reads.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/import-command.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 8.16,
+    "measurement_only": true,
+    "tally": "test/engine-parity/import-command.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/import-folder-stamp.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.31,
+    "measurement_only": true,
+    "tally": "test/engine-parity/import-folder-stamp.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/import-members.test.ts",
+    "rc": 0,
+    "pass": 10,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.37,
+    "measurement_only": true,
+    "tally": "test/engine-parity/import-members.test.ts\t10\t0\n"
+  },
+  {
+    "file": "test/engine-parity/import-path.test.ts",
+    "rc": 0,
+    "pass": 9,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.16,
+    "measurement_only": true,
+    "tally": "test/engine-parity/import-path.test.ts\t9\t0\n"
+  },
+  {
+    "file": "test/engine-parity/import-writes.test.ts",
+    "rc": 0,
+    "pass": 11,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.31,
+    "measurement_only": true,
+    "tally": "test/engine-parity/import-writes.test.ts\t11\t0\n"
+  },
+  {
+    "file": "test/engine-parity/jobs-checks.test.ts",
+    "rc": 0,
+    "pass": 11,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.48,
+    "measurement_only": true,
+    "tally": "test/engine-parity/jobs-checks.test.ts\t11\t0\n"
+  },
+  {
+    "file": "test/engine-parity/jobs-health.test.ts",
+    "rc": 0,
+    "pass": 11,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 14.06,
+    "measurement_only": true,
+    "tally": "test/engine-parity/jobs-health.test.ts\t11\t0\n"
+  },
+  {
+    "file": "test/engine-parity/jobs-insight.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.88,
+    "measurement_only": true,
+    "tally": "test/engine-parity/jobs-insight.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/jobs-queue.test.ts",
+    "rc": 0,
+    "pass": 41,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 13.82,
+    "measurement_only": true,
+    "tally": "test/engine-parity/jobs-queue.test.ts\t41\t0\n"
+  },
+  {
+    "file": "test/engine-parity/jobs-spend.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.4,
+    "measurement_only": true,
+    "tally": "test/engine-parity/jobs-spend.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/jobs-status.test.ts",
+    "rc": 0,
+    "pass": 15,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 13.14,
+    "measurement_only": true,
+    "tally": "test/engine-parity/jobs-status.test.ts\t15\t0\n"
+  },
+  {
+    "file": "test/engine-parity/jobs-subagent.test.ts",
+    "rc": 0,
+    "pass": 16,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.15,
+    "measurement_only": true,
+    "tally": "test/engine-parity/jobs-subagent.test.ts\t16\t0\n"
+  },
+  {
+    "file": "test/engine-parity/jobs-wake.test.ts",
+    "rc": 0,
+    "pass": 20,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.64,
+    "measurement_only": true,
+    "tally": "test/engine-parity/jobs-wake.test.ts\t20\t0\n"
+  },
+  {
+    "file": "test/engine-parity/jobs-worker-liveness.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.27,
+    "measurement_only": true,
+    "tally": "test/engine-parity/jobs-worker-liveness.test.ts\t5\t1\n"
+  },
+  {
+    "file": "test/engine-parity/jobs.test.ts",
+    "rc": 0,
+    "pass": 16,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.13,
+    "measurement_only": true,
+    "tally": "test/engine-parity/jobs.test.ts\t16\t0\n"
+  },
+  {
+    "file": "test/engine-parity/journal-purge-terminal.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.23,
+    "measurement_only": true,
+    "tally": "test/engine-parity/journal-purge-terminal.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/journal-typed-sites.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.92,
+    "measurement_only": true,
+    "tally": "test/engine-parity/journal-typed-sites.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/journal-upkeep-steps.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.97,
+    "measurement_only": true,
+    "tally": "test/engine-parity/journal-upkeep-steps.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/keyword-visibility.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.19,
+    "measurement_only": true,
+    "tally": "test/engine-parity/keyword-visibility.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/known-names.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.42,
+    "measurement_only": true,
+    "tally": "test/engine-parity/known-names.test.ts\t0\t1\n"
+  },
+  {
+    "file": "test/engine-parity/labelled-access-allowed.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.59,
+    "measurement_only": true,
+    "tally": "test/engine-parity/labelled-access-allowed.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/labelled-only-floor-stops.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.29,
+    "measurement_only": true,
+    "tally": "test/engine-parity/labelled-only-floor-stops.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/labelled-only-floors.test.ts",
+    "rc": 0,
+    "pass": 8,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 7.24,
+    "measurement_only": true,
+    "tally": "test/engine-parity/labelled-only-floors.test.ts\t8\t0\n"
+  },
+  {
+    "file": "test/engine-parity/labelled-only-for.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.36,
+    "measurement_only": true,
+    "tally": "test/engine-parity/labelled-only-for.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/labelled-only-reads.test.ts",
+    "rc": 0,
+    "pass": 11,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 13.29,
+    "measurement_only": true,
+    "tally": "test/engine-parity/labelled-only-reads.test.ts\t11\t0\n"
+  },
+  {
+    "file": "test/engine-parity/large-page.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.72,
+    "measurement_only": true,
+    "tally": "test/engine-parity/large-page.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/ledger-reads.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.83,
+    "measurement_only": true,
+    "tally": "test/engine-parity/ledger-reads.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/legacy-slug-spellings-doctor.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.61,
+    "measurement_only": true,
+    "tally": "test/engine-parity/legacy-slug-spellings-doctor.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/lifecycle.test.ts",
+    "rc": 0,
+    "pass": 12,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.35,
+    "measurement_only": true,
+    "tally": "test/engine-parity/lifecycle.test.ts\t10\t1\n"
+  },
+  {
+    "file": "test/engine-parity/lineage-fact-reads.test.ts",
+    "rc": 0,
+    "pass": 14,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 22.74,
+    "measurement_only": true,
+    "tally": "test/engine-parity/lineage-fact-reads.test.ts\t14\t0\n"
+  },
+  {
+    "file": "test/engine-parity/link-read-options.test.ts",
+    "rc": 0,
+    "pass": 17,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.73,
+    "measurement_only": true,
+    "tally": "test/engine-parity/link-read-options.test.ts\t17\t0\n"
+  },
+  {
+    "file": "test/engine-parity/link-reads.test.ts",
+    "rc": 0,
+    "pass": 16,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.51,
+    "measurement_only": true,
+    "tally": "test/engine-parity/link-reads.test.ts\t16\t0\n"
+  },
+  {
+    "file": "test/engine-parity/link-temporal.test.ts",
+    "rc": 0,
+    "pass": 22,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 9.07,
+    "measurement_only": true,
+    "tally": "test/engine-parity/link-temporal.test.ts\t22\t0\n"
+  },
+  {
+    "file": "test/engine-parity/links.test.ts",
+    "rc": 0,
+    "pass": 41,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 10.58,
+    "measurement_only": true,
+    "tally": "test/engine-parity/links.test.ts\t41\t0\n"
+  },
+  {
+    "file": "test/engine-parity/list-reads.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.67,
+    "measurement_only": true,
+    "tally": "test/engine-parity/list-reads.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/local-writer-admin.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.55,
+    "measurement_only": true,
+    "tally": "test/engine-parity/local-writer-admin.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/local-writer-rotate.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.79,
+    "measurement_only": true,
+    "tally": "test/engine-parity/local-writer-rotate.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/loop-mutes.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.12,
+    "measurement_only": true,
+    "tally": "test/engine-parity/loop-mutes.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/managed-claims-on-rust.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.84,
+    "measurement_only": true,
+    "tally": "test/engine-parity/managed-claims-on-rust.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/managed-import-sources-extract.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 8.35,
+    "measurement_only": true,
+    "tally": "test/engine-parity/managed-import-sources-extract.test.ts\t0\t0\n"
+  },
+  {
+    "file": "test/engine-parity/managed-on-rust.test.ts",
+    "rc": 0,
+    "pass": 12,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 8.14,
+    "measurement_only": true,
+    "tally": "test/engine-parity/managed-on-rust.test.ts\t12\t0\n"
+  },
+  {
+    "file": "test/engine-parity/managed-recovery-on-rust.test.ts",
+    "rc": 0,
+    "pass": 8,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 10.1,
+    "measurement_only": true,
+    "tally": "test/engine-parity/managed-recovery-on-rust.test.ts\t8\t0\n"
+  },
+  {
+    "file": "test/engine-parity/managed-refresh-on-rust.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.57,
+    "measurement_only": true,
+    "tally": "test/engine-parity/managed-refresh-on-rust.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/managed-restore-federation.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.91,
+    "measurement_only": true,
+    "tally": "test/engine-parity/managed-restore-federation.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/managed-sync-on-rust.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.89,
+    "measurement_only": true,
+    "tally": "test/engine-parity/managed-sync-on-rust.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/managed-sync-pass-on-rust.test.ts",
+    "rc": 0,
+    "pass": 9,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 15.54,
+    "measurement_only": true,
+    "tally": "test/engine-parity/managed-sync-pass-on-rust.test.ts\t9\t0\n"
+  },
+  {
+    "file": "test/engine-parity/managed-sync-run-on-rust.test.ts",
+    "rc": 0,
+    "pass": 11,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 11.45,
+    "measurement_only": true,
+    "tally": "test/engine-parity/managed-sync-run-on-rust.test.ts\t11\t0\n"
+  },
+  {
+    "file": "test/engine-parity/mcp-get-tags.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.63,
+    "measurement_only": true,
+    "tally": "test/engine-parity/mcp-get-tags.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/meeting-pages.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.58,
+    "measurement_only": true,
+    "tally": "test/engine-parity/meeting-pages.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/meetings-sync.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.64,
+    "measurement_only": true,
+    "tally": "test/engine-parity/meetings-sync.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/memory-mutation-reads.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.7,
+    "measurement_only": true,
+    "tally": "test/engine-parity/memory-mutation-reads.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/memory-proposal-reads.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.57,
+    "measurement_only": true,
+    "tally": "test/engine-parity/memory-proposal-reads.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/memory-recall-dates.test.ts",
+    "rc": 0,
+    "pass": 9,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.1,
+    "measurement_only": true,
+    "tally": "test/engine-parity/memory-recall-dates.test.ts\t9\t0\n"
+  },
+  {
+    "file": "test/engine-parity/mention-coverage-private.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 52.06,
+    "measurement_only": true,
+    "tally": "test/engine-parity/mention-coverage-private.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/mention-coverage.test.ts",
+    "rc": 0,
+    "pass": 9,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.04,
+    "measurement_only": true,
+    "tally": "test/engine-parity/mention-coverage.test.ts\t9\t0\n"
+  },
+  {
+    "file": "test/engine-parity/mention-pass.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.68,
+    "measurement_only": true,
+    "tally": "test/engine-parity/mention-pass.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/migrate-embeddings-usage.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.39,
+    "measurement_only": true,
+    "tally": "test/engine-parity/migrate-embeddings-usage.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/migrate-engine-source.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.75,
+    "measurement_only": true,
+    "tally": "test/engine-parity/migrate-engine-source.test.ts\t1\t1\n"
+  },
+  {
+    "file": "test/engine-parity/mirror-read-only-flag.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.34,
+    "measurement_only": true,
+    "tally": "test/engine-parity/mirror-read-only-flag.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/needs-rederive-pages.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.67,
+    "measurement_only": true,
+    "tally": "test/engine-parity/needs-rederive-pages.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/notifier-freshness.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.66,
+    "measurement_only": true,
+    "tally": "test/engine-parity/notifier-freshness.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/notifier-resident.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.73,
+    "measurement_only": true,
+    "tally": "test/engine-parity/notifier-resident.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/notifier.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.72,
+    "measurement_only": true,
+    "tally": "test/engine-parity/notifier.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/oauth-http.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.78,
+    "measurement_only": true,
+    "tally": "test/engine-parity/oauth-http.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/oauth-lifecycle.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.73,
+    "measurement_only": true,
+    "tally": "test/engine-parity/oauth-lifecycle.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/oauth-revocation.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.8,
+    "measurement_only": true,
+    "tally": "test/engine-parity/oauth-revocation.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/ontology-repair-sites.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.79,
+    "measurement_only": true,
+    "tally": "test/engine-parity/ontology-repair-sites.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/op-checkpoint.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.45,
+    "measurement_only": true,
+    "tally": "test/engine-parity/op-checkpoint.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/open-loops.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.0,
+    "measurement_only": true,
+    "tally": "test/engine-parity/open-loops.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/open-pages.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.65,
+    "measurement_only": true,
+    "tally": "test/engine-parity/open-pages.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/orphan-lifetimes.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.05,
+    "measurement_only": true,
+    "tally": "test/engine-parity/orphan-lifetimes.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/owner-captured-record.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.44,
+    "measurement_only": true,
+    "tally": "test/engine-parity/owner-captured-record.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/owner-lineage-plain-fact-forms.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.63,
+    "measurement_only": true,
+    "tally": "test/engine-parity/owner-lineage-plain-fact-forms.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/owner-only-marks.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.46,
+    "measurement_only": true,
+    "tally": "test/engine-parity/owner-only-marks.test.ts\t1\t1\n"
+  },
+  {
+    "file": "test/engine-parity/owner-only-reads.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.16,
+    "measurement_only": true,
+    "tally": "test/engine-parity/owner-only-reads.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/owner-only-row-delete-marks.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.96,
+    "measurement_only": true,
+    "tally": "test/engine-parity/owner-only-row-delete-marks.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/owner-recovery-scans.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.9,
+    "measurement_only": true,
+    "tally": "test/engine-parity/owner-recovery-scans.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/owner-write-privacy.test.ts",
+    "rc": 0,
+    "pass": 10,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.03,
+    "measurement_only": true,
+    "tally": "test/engine-parity/owner-write-privacy.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-delete-slug-stores.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.74,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-delete-slug-stores.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-embedding-budget.test.ts",
+    "rc": 0,
+    "pass": 9,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.36,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-embedding-budget.test.ts\t9\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-extraction-state.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.98,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-extraction-state.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-fence-writes.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 9.83,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-fence-writes.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-id-draws.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.54,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-id-draws.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-lock-anchors.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.53,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-lock-anchors.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-purge-holds.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.93,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-purge-holds.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-purge-journal.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.92,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-purge-journal.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-purge-probes.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.89,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-purge-probes.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-purge-reads.test.ts",
+    "rc": 0,
+    "pass": 12,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.92,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-purge-reads.test.ts\t12\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-purge-scrubs.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.8,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-purge-scrubs.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-purge-stores.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.03,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-purge-stores.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-purge-sweep.test.ts",
+    "rc": 0,
+    "pass": 8,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.92,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-purge-sweep.test.ts\t8\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-purge.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.5,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-purge.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-read-options.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.31,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-read-options.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-repair-writes.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.41,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-repair-writes.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-snapshot-alias.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.76,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-snapshot-alias.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-twin.test.ts",
+    "rc": 0,
+    "pass": 8,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.26,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-twin.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-vector-flip.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.59,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-vector-flip.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-vector-overflow.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.37,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-vector-overflow.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-visibility.test.ts",
+    "rc": 0,
+    "pass": 8,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.99,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-visibility.test.ts\t8\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-withdrawal-overlay.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.67,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-withdrawal-overlay.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/page-write-readers.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.1,
+    "measurement_only": true,
+    "tally": "test/engine-parity/page-write-readers.test.ts\t5\t1\n"
+  },
+  {
+    "file": "test/engine-parity/pages.test.ts",
+    "rc": 0,
+    "pass": 48,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 12.03,
+    "measurement_only": true,
+    "tally": "test/engine-parity/pages.test.ts\t48\t0\n"
+  },
+  {
+    "file": "test/engine-parity/persistence-binding-reads.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.96,
+    "measurement_only": true,
+    "tally": "test/engine-parity/persistence-binding-reads.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/persistence-declaration.test.ts",
+    "rc": 0,
+    "pass": 13,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.66,
+    "measurement_only": true,
+    "tally": "test/engine-parity/persistence-declaration.test.ts\t13\t0\n"
+  },
+  {
+    "file": "test/engine-parity/persistence.test.ts",
+    "rc": 0,
+    "pass": 72,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 10.65,
+    "measurement_only": true,
+    "tally": "test/engine-parity/persistence.test.ts\t72\t0\n"
+  },
+  {
+    "file": "test/engine-parity/person-duplicates.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.41,
+    "measurement_only": true,
+    "tally": "test/engine-parity/person-duplicates.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/plain-member-reads.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.98,
+    "measurement_only": true,
+    "tally": "test/engine-parity/plain-member-reads.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/privacy-hold-reply.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.72,
+    "measurement_only": true,
+    "tally": "test/engine-parity/privacy-hold-reply.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/private-page-reads.test.ts",
+    "rc": 0,
+    "pass": 25,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 14.5,
+    "measurement_only": true,
+    "tally": "test/engine-parity/private-page-reads.test.ts\t25\t0\n"
+  },
+  {
+    "file": "test/engine-parity/projection-drain-reads.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.34,
+    "measurement_only": true,
+    "tally": "test/engine-parity/projection-drain-reads.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/projection-rebuild-steps.test.ts",
+    "rc": 0,
+    "pass": 14,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.67,
+    "measurement_only": true,
+    "tally": "test/engine-parity/projection-rebuild-steps.test.ts\t14\t0\n"
+  },
+  {
+    "file": "test/engine-parity/projection-reseal.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.75,
+    "measurement_only": true,
+    "tally": "test/engine-parity/projection-reseal.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/publication-retry-limit.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 12.94,
+    "measurement_only": true,
+    "tally": "test/engine-parity/publication-retry-limit.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/publication-source-lock.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.74,
+    "measurement_only": true,
+    "tally": "test/engine-parity/publication-source-lock.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/purge-dry-run.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.83,
+    "measurement_only": true,
+    "tally": "test/engine-parity/purge-dry-run.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/purge-gazetteer.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.93,
+    "measurement_only": true,
+    "tally": "test/engine-parity/purge-gazetteer.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/purge-plan.test.ts",
+    "rc": 0,
+    "pass": 13,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.91,
+    "measurement_only": true,
+    "tally": "test/engine-parity/purge-plan.test.ts\t13\t0\n"
+  },
+  {
+    "file": "test/engine-parity/purge-receipt-members.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.59,
+    "measurement_only": true,
+    "tally": "test/engine-parity/purge-receipt-members.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/purge-slug-stores.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.32,
+    "measurement_only": true,
+    "tally": "test/engine-parity/purge-slug-stores.test.ts\t3\t1\n"
+  },
+  {
+    "file": "test/engine-parity/purge-verify.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.98,
+    "measurement_only": true,
+    "tally": "test/engine-parity/purge-verify.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/purge-writes.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.03,
+    "measurement_only": true,
+    "tally": "test/engine-parity/purge-writes.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/put-page-reason.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.52,
+    "measurement_only": true,
+    "tally": "test/engine-parity/put-page-reason.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/put-source-fork.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.92,
+    "measurement_only": true,
+    "tally": "test/engine-parity/put-source-fork.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/query-filters.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.66,
+    "measurement_only": true,
+    "tally": "test/engine-parity/query-filters.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/question-reads.test.ts",
+    "rc": 0,
+    "pass": 8,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.72,
+    "measurement_only": true,
+    "tally": "test/engine-parity/question-reads.test.ts\t6\t2\n"
+  },
+  {
+    "file": "test/engine-parity/raw-sql.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 1,
+    "seconds": 3.05,
+    "measurement_only": true,
+    "tally": "test/engine-parity/raw-sql.test.ts\t0\t5\n"
+  },
+  {
+    "file": "test/engine-parity/read-shared-revision.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.95,
+    "measurement_only": true,
+    "tally": "test/engine-parity/read-shared-revision.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/read-shared-sources.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.15,
+    "measurement_only": true,
+    "tally": "test/engine-parity/read-shared-sources.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/reads-privacy.test.ts",
+    "rc": 0,
+    "pass": 80,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 53.54,
+    "measurement_only": true,
+    "tally": "test/engine-parity/reads-privacy.test.ts\t78\t1\n"
+  },
+  {
+    "file": "test/engine-parity/recall-members.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.28,
+    "measurement_only": true,
+    "tally": "test/engine-parity/recall-members.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/receipt-compaction-step.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.64,
+    "measurement_only": true,
+    "tally": "test/engine-parity/receipt-compaction-step.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/referrer-reads.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.52,
+    "measurement_only": true,
+    "tally": "test/engine-parity/referrer-reads.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/refusal-blocker-sites.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.19,
+    "measurement_only": true,
+    "tally": "test/engine-parity/refusal-blocker-sites.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/refusal-swallow-sites.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.54,
+    "measurement_only": true,
+    "tally": "test/engine-parity/refusal-swallow-sites.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/relational-reads.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.53,
+    "measurement_only": true,
+    "tally": "test/engine-parity/relational-reads.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/remember-meta.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.8,
+    "measurement_only": true,
+    "tally": "test/engine-parity/remember-meta.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/remember-supersede.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.21,
+    "measurement_only": true,
+    "tally": "test/engine-parity/remember-supersede.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/remember-whole.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.64,
+    "measurement_only": true,
+    "tally": "test/engine-parity/remember-whole.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-aliases.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.69,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-aliases.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-bookkeeping.test.ts",
+    "rc": 0,
+    "pass": 8,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.8,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-bookkeeping.test.ts\t8\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-busy.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.51,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-busy.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-facts-previews-3.test.ts",
+    "rc": 0,
+    "pass": 11,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.17,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-facts-previews-3.test.ts\t11\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-facts-previews-4.test.ts",
+    "rc": 0,
+    "pass": 10,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.86,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-facts-previews-4.test.ts\t10\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-facts-previews.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.12,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-facts-previews.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-fence-kinds.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.65,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-fence-kinds.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-fence-records.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.6,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-fence-records.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-fence-scans.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.36,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-fence-scans.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-frontmatter-holds.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.02,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-frontmatter-holds.test.ts\t0\t1\n"
+  },
+  {
+    "file": "test/engine-parity/repair-generation-kinds.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.88,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-generation-kinds.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-hold-reads.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.78,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-hold-reads.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-owner-kinds.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.98,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-owner-kinds.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-page-reads.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.93,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-page-reads.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-page-scans.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.21,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-page-scans.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-plan-scans.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.86,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-plan-scans.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-secret-spans.test.ts",
+    "rc": 0,
+    "pass": 18,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.87,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-secret-spans.test.ts\t18\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-slug-spelling.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.77,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-slug-spelling.test.ts\t1\t1\n"
+  },
+  {
+    "file": "test/engine-parity/repair-source-reads.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.68,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-source-reads.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/repair-twin-merge.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.16,
+    "measurement_only": true,
+    "tally": "test/engine-parity/repair-twin-merge.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/resident-projection.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.01,
+    "measurement_only": true,
+    "tally": "test/engine-parity/resident-projection.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/resolve-reads.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.78,
+    "measurement_only": true,
+    "tally": "test/engine-parity/resolve-reads.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/restriction-flag-reads.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.28,
+    "measurement_only": true,
+    "tally": "test/engine-parity/restriction-flag-reads.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/retention-purge.test.ts",
+    "rc": 0,
+    "pass": 10,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.33,
+    "measurement_only": true,
+    "tally": "test/engine-parity/retention-purge.test.ts\t10\t0\n"
+  },
+  {
+    "file": "test/engine-parity/retrieval-coverage.test.ts",
+    "rc": 0,
+    "pass": 17,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 38.27,
+    "measurement_only": true,
+    "tally": "test/engine-parity/retrieval-coverage.test.ts\t17\t0\n"
+  },
+  {
+    "file": "test/engine-parity/retrieval-reflex.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.83,
+    "measurement_only": true,
+    "tally": "test/engine-parity/retrieval-reflex.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/schema-detect.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.71,
+    "measurement_only": true,
+    "tally": "test/engine-parity/schema-detect.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/search-cjk.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.9,
+    "measurement_only": true,
+    "tally": "test/engine-parity/search-cjk.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/search-deep-query.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.94,
+    "measurement_only": true,
+    "tally": "test/engine-parity/search-deep-query.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/search-feedback-and-date-headers.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.1,
+    "measurement_only": true,
+    "tally": "test/engine-parity/search-feedback-and-date-headers.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/search-privacy-retention.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.28,
+    "measurement_only": true,
+    "tally": "test/engine-parity/search-privacy-retention.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/search-privacy.test.ts",
+    "rc": 0,
+    "pass": 36,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 13.21,
+    "measurement_only": true,
+    "tally": "test/engine-parity/search-privacy.test.ts\t25\t0\n"
+  },
+  {
+    "file": "test/engine-parity/search-private-fence.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.04,
+    "measurement_only": true,
+    "tally": "test/engine-parity/search-private-fence.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/search-reads.test.ts",
+    "rc": 0,
+    "pass": 21,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.82,
+    "measurement_only": true,
+    "tally": "test/engine-parity/search-reads.test.ts\t21\t0\n"
+  },
+  {
+    "file": "test/engine-parity/search-space-separators.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.52,
+    "measurement_only": true,
+    "tally": "test/engine-parity/search-space-separators.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/search.test.ts",
+    "rc": 0,
+    "pass": 25,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 8.68,
+    "measurement_only": true,
+    "tally": "test/engine-parity/search.test.ts\t24\t0\n"
+  },
+  {
+    "file": "test/engine-parity/segment-pending-stamp.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.42,
+    "measurement_only": true,
+    "tally": "test/engine-parity/segment-pending-stamp.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/segment-regions.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.65,
+    "measurement_only": true,
+    "tally": "test/engine-parity/segment-regions.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/segment-sweep-managed.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.89,
+    "measurement_only": true,
+    "tally": "test/engine-parity/segment-sweep-managed.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/segmented-body.test.ts",
+    "rc": 0,
+    "pass": 22,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.79,
+    "measurement_only": true,
+    "tally": "test/engine-parity/segmented-body.test.ts\t22\t0\n"
+  },
+  {
+    "file": "test/engine-parity/segmented-embedding.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 7.21,
+    "measurement_only": true,
+    "tally": "test/engine-parity/segmented-embedding.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/segmented-fence-staging.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.63,
+    "measurement_only": true,
+    "tally": "test/engine-parity/segmented-fence-staging.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/segmented-ledger-reads.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.14,
+    "measurement_only": true,
+    "tally": "test/engine-parity/segmented-ledger-reads.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/segmented-mirror-effects.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.57,
+    "measurement_only": true,
+    "tally": "test/engine-parity/segmented-mirror-effects.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/segmented-purge-writes.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.36,
+    "measurement_only": true,
+    "tally": "test/engine-parity/segmented-purge-writes.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/segmented-rewrite.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 7.13,
+    "measurement_only": true,
+    "tally": "test/engine-parity/segmented-rewrite.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/session-state-cap.test.ts",
+    "rc": 0,
+    "pass": 13,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.54,
+    "measurement_only": true,
+    "tally": "test/engine-parity/session-state-cap.test.ts\t13\t0\n"
+  },
+  {
+    "file": "test/engine-parity/session-state.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.94,
+    "measurement_only": true,
+    "tally": "test/engine-parity/session-state.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/shared-skill-adoption.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.67,
+    "measurement_only": true,
+    "tally": "test/engine-parity/shared-skill-adoption.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/shared-skill-members.test.ts",
+    "rc": 0,
+    "pass": 11,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.23,
+    "measurement_only": true,
+    "tally": "test/engine-parity/shared-skill-members.test.ts\t10\t1\n"
+  },
+  {
+    "file": "test/engine-parity/skill-pack-roots.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.71,
+    "measurement_only": true,
+    "tally": "test/engine-parity/skill-pack-roots.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/slot-ends-callers.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.04,
+    "measurement_only": true,
+    "tally": "test/engine-parity/slot-ends-callers.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/slot-ends-refusal.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.19,
+    "measurement_only": true,
+    "tally": "test/engine-parity/slot-ends-refusal.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/slot-ends-unslotted-gap.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.86,
+    "measurement_only": true,
+    "tally": "test/engine-parity/slot-ends-unslotted-gap.test.ts\t0\t0\n"
+  },
+  {
+    "file": "test/engine-parity/slug-normalize.test.ts",
+    "rc": 0,
+    "pass": 17,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.62,
+    "measurement_only": true,
+    "tally": "test/engine-parity/slug-normalize.test.ts\t4\t13\n"
+  },
+  {
+    "file": "test/engine-parity/slug-spelling-repair-reads.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.7,
+    "measurement_only": true,
+    "tally": "test/engine-parity/slug-spelling-repair-reads.test.ts\t1\t1\n"
+  },
+  {
+    "file": "test/engine-parity/soak-counter-writes.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.55,
+    "measurement_only": true,
+    "tally": "test/engine-parity/soak-counter-writes.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/source-archive.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.26,
+    "measurement_only": true,
+    "tally": "test/engine-parity/source-archive.test.ts\t3\t3\n"
+  },
+  {
+    "file": "test/engine-parity/source-delete.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.73,
+    "measurement_only": true,
+    "tally": "test/engine-parity/source-delete.test.ts\t2\t3\n"
+  },
+  {
+    "file": "test/engine-parity/source-federate-writes.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.95,
+    "measurement_only": true,
+    "tally": "test/engine-parity/source-federate-writes.test.ts\t1\t2\n"
+  },
+  {
+    "file": "test/engine-parity/source-last-commit.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.59,
+    "measurement_only": true,
+    "tally": "test/engine-parity/source-last-commit.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/source-order-callers.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.92,
+    "measurement_only": true,
+    "tally": "test/engine-parity/source-order-callers.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/source-suggestion.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.54,
+    "measurement_only": true,
+    "tally": "test/engine-parity/source-suggestion.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/source-verify-reads.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.59,
+    "measurement_only": true,
+    "tally": "test/engine-parity/source-verify-reads.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/sources-add-json.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.62,
+    "measurement_only": true,
+    "tally": "test/engine-parity/sources-add-json.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/spend-log.test.ts",
+    "rc": 0,
+    "pass": 11,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.59,
+    "measurement_only": true,
+    "tally": "test/engine-parity/spend-log.test.ts\t11\t0\n"
+  },
+  {
+    "file": "test/engine-parity/stats-pages-by-type-ties.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.58,
+    "measurement_only": true,
+    "tally": "test/engine-parity/stats-pages-by-type-ties.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/stats-vectors.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.86,
+    "measurement_only": true,
+    "tally": "test/engine-parity/stats-vectors.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/stats.test.ts",
+    "rc": 0,
+    "pass": 10,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.26,
+    "measurement_only": true,
+    "tally": "test/engine-parity/stats.test.ts\t10\t0\n"
+  },
+  {
+    "file": "test/engine-parity/stored-slug-spellings.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.58,
+    "measurement_only": true,
+    "tally": "test/engine-parity/stored-slug-spellings.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/surfaced-reads.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.15,
+    "measurement_only": true,
+    "tally": "test/engine-parity/surfaced-reads.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/sweep-reads.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.88,
+    "measurement_only": true,
+    "tally": "test/engine-parity/sweep-reads.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/sync-admission.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.77,
+    "measurement_only": true,
+    "tally": "test/engine-parity/sync-admission.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/sync-aliases.test.ts",
+    "rc": 0,
+    "pass": 11,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.16,
+    "measurement_only": true,
+    "tally": "test/engine-parity/sync-aliases.test.ts\t11\t0\n"
+  },
+  {
+    "file": "test/engine-parity/sync-checkpoint-callers.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.56,
+    "measurement_only": true,
+    "tally": "test/engine-parity/sync-checkpoint-callers.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/sync-import-provenance.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.79,
+    "measurement_only": true,
+    "tally": "test/engine-parity/sync-import-provenance.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/sync-restored-file-holds.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.96,
+    "measurement_only": true,
+    "tally": "test/engine-parity/sync-restored-file-holds.test.ts\t0\t1\n"
+  },
+  {
+    "file": "test/engine-parity/sync-route.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.35,
+    "measurement_only": true,
+    "tally": "test/engine-parity/sync-route.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/sync-run.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.34,
+    "measurement_only": true,
+    "tally": "test/engine-parity/sync-run.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/sync-stamp.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.81,
+    "measurement_only": true,
+    "tally": "test/engine-parity/sync-stamp.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/sync-status-reads.test.ts",
+    "rc": 0,
+    "pass": 10,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.89,
+    "measurement_only": true,
+    "tally": "test/engine-parity/sync-status-reads.test.ts\t10\t0\n"
+  },
+  {
+    "file": "test/engine-parity/sync-swap-reads.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.92,
+    "measurement_only": true,
+    "tally": "test/engine-parity/sync-swap-reads.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/sync20-trust-a.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.53,
+    "measurement_only": true,
+    "tally": "test/engine-parity/sync20-trust-a.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/take-proposals.test.ts",
+    "rc": 0,
+    "pass": 9,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.21,
+    "measurement_only": true,
+    "tally": "test/engine-parity/take-proposals.test.ts\t9\t0\n"
+  },
+  {
+    "file": "test/engine-parity/take-purge-ledger.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.91,
+    "measurement_only": true,
+    "tally": "test/engine-parity/take-purge-ledger.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/take-purge-loop-mute-keys.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.6,
+    "measurement_only": true,
+    "tally": "test/engine-parity/take-purge-loop-mute-keys.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/take-purge-overlay.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.66,
+    "measurement_only": true,
+    "tally": "test/engine-parity/take-purge-overlay.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/take-trust-fields.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.16,
+    "measurement_only": true,
+    "tally": "test/engine-parity/take-trust-fields.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/take-trust-reads.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.69,
+    "measurement_only": true,
+    "tally": "test/engine-parity/take-trust-reads.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/take-vector-search.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.02,
+    "measurement_only": true,
+    "tally": "test/engine-parity/take-vector-search.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/takes-prepare.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.78,
+    "measurement_only": true,
+    "tally": "test/engine-parity/takes-prepare.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/takes.test.ts",
+    "rc": 0,
+    "pass": 33,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 7.01,
+    "measurement_only": true,
+    "tally": "test/engine-parity/takes.test.ts\t33\t0\n"
+  },
+  {
+    "file": "test/engine-parity/telemetry.test.ts",
+    "rc": 0,
+    "pass": 11,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.36,
+    "measurement_only": true,
+    "tally": "test/engine-parity/telemetry.test.ts\t10\t0\n"
+  },
+  {
+    "file": "test/engine-parity/think-gather-takes.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.75,
+    "measurement_only": true,
+    "tally": "test/engine-parity/think-gather-takes.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.04,
+    "measurement_only": true,
+    "tally": "test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/tie-purge-files-links-facts.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.33,
+    "measurement_only": true,
+    "tally": "test/engine-parity/tie-purge-files-links-facts.test.ts\t4\t1\n"
+  },
+  {
+    "file": "test/engine-parity/timeline-add.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.75,
+    "measurement_only": true,
+    "tally": "test/engine-parity/timeline-add.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/timeline-held-rows.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.53,
+    "measurement_only": true,
+    "tally": "test/engine-parity/timeline-held-rows.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/timeline-reads.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.09,
+    "measurement_only": true,
+    "tally": "test/engine-parity/timeline-reads.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/timeline.test.ts",
+    "rc": 0,
+    "pass": 37,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 15.57,
+    "measurement_only": true,
+    "tally": "test/engine-parity/timeline.test.ts\t37\t0\n"
+  },
+  {
+    "file": "test/engine-parity/title-fuzzy-like-bound.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.43,
+    "measurement_only": true,
+    "tally": "test/engine-parity/title-fuzzy-like-bound.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/title-fuzzy-unicode.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.49,
+    "measurement_only": true,
+    "tally": "test/engine-parity/title-fuzzy-unicode.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/topology-named-stop.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.34,
+    "measurement_only": true,
+    "tally": "test/engine-parity/topology-named-stop.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/transaction-settings.test.ts",
+    "rc": 0,
+    "pass": 12,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.75,
+    "measurement_only": true,
+    "tally": "test/engine-parity/transaction-settings.test.ts\t12\t0\n"
+  },
+  {
+    "file": "test/engine-parity/traversal-cache.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.05,
+    "measurement_only": true,
+    "tally": "test/engine-parity/traversal-cache.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/trust-backfill.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.7,
+    "measurement_only": true,
+    "tally": "test/engine-parity/trust-backfill.test.ts\t0\t1\n"
+  },
+  {
+    "file": "test/engine-parity/trust-fence.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.26,
+    "measurement_only": true,
+    "tally": "test/engine-parity/trust-fence.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/trust-floor-refusal.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.48,
+    "measurement_only": true,
+    "tally": "test/engine-parity/trust-floor-refusal.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/trust-keep-ports-sync20.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.81,
+    "measurement_only": true,
+    "tally": "test/engine-parity/trust-keep-ports-sync20.test.ts\t3\t1\n"
+  },
+  {
+    "file": "test/engine-parity/trust-proposals.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.81,
+    "measurement_only": true,
+    "tally": "test/engine-parity/trust-proposals.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/trust-reads.test.ts",
+    "rc": 0,
+    "pass": 13,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 6.27,
+    "measurement_only": true,
+    "tally": "test/engine-parity/trust-reads.test.ts\t13\t0\n"
+  },
+  {
+    "file": "test/engine-parity/trust-tier-reads.test.ts",
+    "rc": 0,
+    "pass": 29,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 7.53,
+    "measurement_only": true,
+    "tally": "test/engine-parity/trust-tier-reads.test.ts\t29\t0\n"
+  },
+  {
+    "file": "test/engine-parity/trust-withdrawals.test.ts",
+    "rc": 0,
+    "pass": 8,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.32,
+    "measurement_only": true,
+    "tally": "test/engine-parity/trust-withdrawals.test.ts\t8\t0\n"
+  },
+  {
+    "file": "test/engine-parity/trust-write-gate.test.ts",
+    "rc": 0,
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.29,
+    "measurement_only": true,
+    "tally": "test/engine-parity/trust-write-gate.test.ts\t7\t0\n"
+  },
+  {
+    "file": "test/engine-parity/twin-merge-rows.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.98,
+    "measurement_only": true,
+    "tally": "test/engine-parity/twin-merge-rows.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/two-pass-symbol-order.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.43,
+    "measurement_only": true,
+    "tally": "test/engine-parity/two-pass-symbol-order.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/typed-config-reads.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.64,
+    "measurement_only": true,
+    "tally": "test/engine-parity/typed-config-reads.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/unrestricted-caller-reads.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.04,
+    "measurement_only": true,
+    "tally": "test/engine-parity/unrestricted-caller-reads.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/unrestricted-fact-list-reads.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.93,
+    "measurement_only": true,
+    "tally": "test/engine-parity/unrestricted-fact-list-reads.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/unrestricted-member-page-reads.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.62,
+    "measurement_only": true,
+    "tally": "test/engine-parity/unrestricted-member-page-reads.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/valid-time-member-reads.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.24,
+    "measurement_only": true,
+    "tally": "test/engine-parity/valid-time-member-reads.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/vector-candidate-window.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.25,
+    "measurement_only": true,
+    "tally": "test/engine-parity/vector-candidate-window.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/vector-options.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.63,
+    "measurement_only": true,
+    "tally": "test/engine-parity/vector-options.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/vector-score-order.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.45,
+    "measurement_only": true,
+    "tally": "test/engine-parity/vector-score-order.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/version-preimage.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.3,
+    "measurement_only": true,
+    "tally": "test/engine-parity/version-preimage.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/versions-raw.test.ts",
+    "rc": 0,
+    "pass": 24,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 7.08,
+    "measurement_only": true,
+    "tally": "test/engine-parity/versions-raw.test.ts\t24\t0\n"
+  },
+  {
+    "file": "test/engine-parity/volunteer-events.test.ts",
+    "rc": 0,
+    "pass": 6,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.13,
+    "measurement_only": true,
+    "tally": "test/engine-parity/volunteer-events.test.ts\t6\t0\n"
+  },
+  {
+    "file": "test/engine-parity/wanted-links.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.86,
+    "measurement_only": true,
+    "tally": "test/engine-parity/wanted-links.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/wanted-markers.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.91,
+    "measurement_only": true,
+    "tally": "test/engine-parity/wanted-markers.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/wedged-reservation.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.68,
+    "measurement_only": true,
+    "tally": "test/engine-parity/wedged-reservation.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/whoami-embedding-fix.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.39,
+    "measurement_only": true,
+    "tally": "test/engine-parity/whoami-embedding-fix.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/withdrawal-discovery-reads.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.71,
+    "measurement_only": true,
+    "tally": "test/engine-parity/withdrawal-discovery-reads.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/withdrawal-fence.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.59,
+    "measurement_only": true,
+    "tally": "test/engine-parity/withdrawal-fence.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/withdrawal-forget.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.75,
+    "measurement_only": true,
+    "tally": "test/engine-parity/withdrawal-forget.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/world-only-spelling-read.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 5.26,
+    "measurement_only": true,
+    "tally": "test/engine-parity/world-only-spelling-read.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/write-attribution.test.ts",
+    "rc": 0,
+    "pass": 11,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.98,
+    "measurement_only": true,
+    "tally": "test/engine-parity/write-attribution.test.ts\t11\t0\n"
+  },
+  {
+    "file": "test/engine-parity/write-guards.test.ts",
+    "rc": 0,
+    "pass": 10,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.48,
+    "measurement_only": true,
+    "tally": "test/engine-parity/write-guards.test.ts\t10\t0\n"
+  },
+  {
+    "file": "test/engine-parity/write-misc.test.ts",
+    "rc": 0,
+    "pass": 82,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 14.18,
+    "measurement_only": true,
+    "tally": "test/engine-parity/write-misc.test.ts\t82\t0\n"
+  },
+  {
+    "file": "test/engine-parity/write-outcome-order.test.ts",
+    "rc": 0,
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.46,
+    "measurement_only": true,
+    "tally": "test/engine-parity/write-outcome-order.test.ts\t1\t0\n"
+  },
+  {
+    "file": "test/engine-parity/write-request-cancel.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.79,
+    "measurement_only": true,
+    "tally": "test/engine-parity/write-request-cancel.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/write-request-reads.test.ts",
+    "rc": 0,
+    "pass": 3,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.73,
+    "measurement_only": true,
+    "tally": "test/engine-parity/write-request-reads.test.ts\t3\t0\n"
+  },
+  {
+    "file": "test/engine-parity/writer-admin.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.17,
+    "measurement_only": true,
+    "tally": "test/engine-parity/writer-admin.test.ts\t5\t0\n"
+  },
+  {
+    "file": "test/engine-parity/writer-registration.test.ts",
+    "rc": 0,
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 2.6,
+    "measurement_only": true,
+    "tally": "test/engine-parity/writer-registration.test.ts\t2\t0\n"
+  },
+  {
+    "file": "test/engine-parity/writer-release.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.82,
+    "measurement_only": true,
+    "tally": "test/engine-parity/writer-release.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/writer-status.test.ts",
+    "rc": 0,
+    "pass": 4,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 3.16,
+    "measurement_only": true,
+    "tally": "test/engine-parity/writer-status.test.ts\t4\t0\n"
+  },
+  {
+    "file": "test/engine-parity/writer-versions.test.ts",
+    "rc": 0,
+    "pass": 5,
+    "fail": 0,
+    "skip": 0,
+    "seconds": 4.75,
+    "measurement_only": true,
+    "tally": "test/engine-parity/writer-versions.test.ts\t5\t0\n"
+  }
+]

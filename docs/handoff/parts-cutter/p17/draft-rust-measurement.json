@@ -1,0 +1,34 @@
+{
+  "status": "rejected-not-pinned",
+  "files": 473,
+  "processes_exit_zero": 473,
+  "rejected_rows": [
+    {
+      "file": "test/engine-parity/collate-slug-sources.test.ts",
+      "equal": "0",
+      "stopped": "0",
+      "expected_divergences": 0,
+      "pass": 0,
+      "reason": "incomplete or divergent measurement"
+    },
+    {
+      "file": "test/engine-parity/managed-import-sources-extract.test.ts",
+      "equal": "0",
+      "stopped": "0",
+      "expected_divergences": 0,
+      "pass": 4,
+      "reason": "incomplete or divergent measurement"
+    },
+    {
+      "file": "test/engine-parity/slot-ends-unslotted-gap.test.ts",
+      "equal": "0",
+      "stopped": "0",
+      "expected_divergences": 1,
+      "pass": 1,
+      "reason": "incomplete or divergent measurement"
+    }
+  ],
+  "normal_enforcement": "not run: complete valid pins unavailable",
+  "input_manifest_sha256": "f3424055409cd9978ba9b5082491d809952221bff9ec2c84a3ae0e2ebe59988b",
+  "record_mode": "measurement only; never accepted as passing enforcement"
+}
