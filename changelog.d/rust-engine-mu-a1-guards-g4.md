@@ -39,14 +39,26 @@
 ### g6
 - A member-only read retry no longer reuses a cached or attached RequestTable outcome: it reauthenticates and reapplies current page visibility and credential state. This leaves write idempotency unchanged.
 - Member replication-timeout diagnostics no longer disclose commit positions; owner diagnostics retain their negotiated replication metadata.
-- Served link-context and entity-card responses now project fence text before serialization, filtering fence-marked forgotten/private text and held rows. These responses also apply the canonical withdrawal/purge overlay. Managed-body and entity-card privacy remain unverified.
+- Served link-context and entity-card responses now project fence text before serialization, filtering fence-marked forgotten/private text and held rows. These responses also apply the canonical withdrawal/purge overlay. Canonical managed-body privacy remains an open pre-merge requirement. Entity-card timeline source filtering now has three-engine regression coverage.
 - Receipt access now checks the current matching write grant and live member binding. This preserves existing caller-ownership and source-grant rules; it does not promise blanket receipt availability.
 - Remote callers cannot take locking forms of source-membership, token write-grant or OAuth client write-grant reads. The request-index state read is now owner-only maintenance metadata.
 
 ### Follow-up fixes
-- Private extraction sources no longer disclose their slug, title or copied context through a member's timeline read. Extraction by a member who cannot read the source stores plain attribution instead of a link to the hidden page. Managed-body and entity-card privacy remain unverified.
+- Private extraction sources no longer disclose their slug, title or copied context through a member's timeline read. Extraction by a member who cannot read the source stores plain attribution instead of a link to the hidden page. Canonical managed-body privacy remains an open pre-merge requirement. Entity-card timeline source filtering now has three-engine regression coverage.
 - The owner's key works on both served-client HTTP surfaces again. Live member checks use the supported exact-id read and preserve preparation deadlines and cancellation.
 - Skill catalog cursors bind to the public and observed grant revisions. An equivalent lazy token conversion preserves enumeration; a real grant change requires a full resync.
 
 ### Verification limits
 - Large-reference documentation coverage is incomplete: the audit read relevant sections, not every line of every large reference.
+
+### Final access-guard corrections
+- Read dispatch checks the credential's current member binding. Reader admission checks that binding again before it validates a submitted reader list.
+- Entity cards and proactive briefs exclude structured timeline entries from unreadable sources. Timeline source checks resolve historical aliases before access checks.
+- Scalar-source retrieval attribution rejects pages and links outside its source. Approved proposal receipts remain discoverable under current receipt permissions, without restoring proposal-write permission.
+
+### Open pre-merge requirements
+- Canonical entity bodies can retain private extraction excerpts. The body-level fix needs coordinated projection work; the three-engine failing regression remains deferred for the next integration owner.
+- Hidden source entries can consume a timeline limit before readable history. The fix must preserve bounded backend reads; the three-engine failing regression remains deferred for the next integration owner.
+- Bounded served previews still load full page snapshots concurrently for withdrawal ledgers. Peak memory remains unmeasured.
+- Canonical pregate stopped after an invalid database setup. Separate file-level continuation does not certify a completed canonical run. Full baseline counts are intentionally unavailable; baseline pairing covers changed paths and head failures or skips only.
+- Rust does not implement the proposal persistence model used by the approved-proposal receipt regression. PGLite and Postgres cover that regression; Rust coverage remains unavailable.
