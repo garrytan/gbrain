@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 990/2253
+# covered: 995/2253
 # lifecycle: 9/12
 # pages: 94/139
 # search: 7/8
@@ -16,7 +16,7 @@
 # search_vector: 0/4
 # retrieval_coverage: 1/5
 # chunks: 41/55
-# extraction: 7/12
+# extraction: 8/12
 # links: 23/23
 # tags: 5/5
 # timeline: 20/28
@@ -45,10 +45,10 @@
 # minion_subagent: 17/17
 # cli_reads_export: 14/15
 # cli_reads_ops: 10/15
-# facts_doctor: 1/14
+# facts_doctor: 3/14
 # graduation_drain: 0/6
 # embedding_catalog: 1/7
-# fact_relink_attempts: 0/3
+# fact_relink_attempts: 1/3
 # fact_relink_writes: 0/0
 # facts_cycle: 1/8
 # facts_cycle_sites: 0/17
@@ -110,7 +110,7 @@
 # shared_skill_members: 0/6
 # brief_reads: 6/6
 # reflex_reads: 0/3
-# doctor_derived: 0/30
+# doctor_derived: 1/30
 # doctor_persistence: 5/37
 # doctor_pages: 19/19
 # doctor_search: 0/11
@@ -403,7 +403,7 @@ markPagesAttendanceBlocked	extraction	yes	2	no	yes	yes	serves
 countStaleFrontmatterKeyPages	extraction	yes	2	no	yes	yes	serves
 listStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
 stripStaleFrontmatterKeys	extraction	yes	1	no	yes	yes	serves
-upsertExtractRollupDay	extraction	no	0	no	-	-	-
+upsertExtractRollupDay	extraction	yes	1	no	yes	yes	serves
 listFactsFencePages	extraction	no	0	no	-	-	-
 listSweepStalePages	extraction	no	0	no	-	-	-
 listSweepDeferredPages	extraction	no	0	no	-	-	-
@@ -574,10 +574,10 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	yes	1	no	yes	yes	serves
-insertFact	facts	yes	49	yes	yes	yes	serves
+insertFact	facts	yes	51	yes	yes	yes	serves
 insertFacts	facts	yes	36	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
-expireFact	facts	yes	12	no	yes	yes	serves
+expireFact	facts	yes	13	no	yes	yes	serves
 listFactsByEntity	facts	yes	23	yes	yes	yes	serves
 listFactsSince	facts	yes	18	yes	yes	yes	serves
 listFactsKeyset	facts	yes	8	no	yes	yes	serves
@@ -1359,8 +1359,8 @@ listOutsideContentFenceCounts	facts_doctor	no	0	no	-	-	-
 countAtomFacts	facts_doctor	no	0	no	-	-	-
 listUnpreviewedTrustFacts	facts_doctor	no	0	no	-	-	-
 countUnlinkedFactsByOrigin	facts_doctor	no	0	no	-	-	-
-countUnlinkedFactStats	facts_doctor	no	0	no	-	-	-
-countFactRelinkOutcomes	facts_doctor	no	0	no	-	-	-
+countUnlinkedFactStats	facts_doctor	yes	2	no	yes	yes	serves
+countFactRelinkOutcomes	facts_doctor	yes	1	no	yes	yes	serves
 listUnlinkedConversationSlugs	facts_doctor	no	0	no	-	-	-
 countFactEmbeddingCoverage	facts_doctor	no	0	no	-	-	-
 countStaleFactEmbeddings	facts_doctor	no	0	no	-	-	-
@@ -1380,7 +1380,7 @@ hasStoredVectors	embedding_catalog	yes	1	no	yes	yes	serves
 countChunkVectorCoverage	embedding_catalog	no	0	no	-	-	-
 readChunkColumnTypes	embedding_catalog	no	0	no	-	-	-
 countChunkColumnCoverage	embedding_catalog	no	0	no	-	-	-
-upsertFactRelinkAttempt	fact_relink_attempts	no	0	no	-	-	-
+upsertFactRelinkAttempt	fact_relink_attempts	yes	2	no	yes	yes	serves
 listFactRelinkOutcomes	fact_relink_attempts	no	0	no	-	-	-
 deleteFactRelinkMemos	fact_relink_attempts	no	0	no	-	-	-
 listActiveFactsForEntity	facts_cycle	no	0	no	-	-	-
@@ -2206,7 +2206,7 @@ listBodyRecheckGroups	doctor_derived	no	0	no	-	-	-
 countReusedManagedAtoms	doctor_derived	no	0	no	-	-	-
 readBodyRecheckPage	doctor_derived	no	0	no	-	-	-
 listBodyRecheckVersions	doctor_derived	no	0	no	-	-	-
-readExtractRollup7d	doctor_derived	no	0	no	-	-	-
+readExtractRollup7d	doctor_derived	yes	1	no	yes	yes	serves
 readExtractKindRollup7d	doctor_derived	no	0	no	-	-	-
 listRecordedHaltReasons7d	doctor_derived	no	0	no	-	-	-
 listCapacityCounters	doctor_persistence	no	0	no	-	-	-

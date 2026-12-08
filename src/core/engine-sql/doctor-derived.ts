@@ -1160,8 +1160,18 @@ const EXTRACT_ROLLUP_NO_EXPECTED_SQL = `SELECT
  * Days are UTC days (the rollup writer's), so the window and the last halt's age do not move with the session time zone
  * (#10356).
  */
-export function readExtractRollup7d(raw: EngineRawRead, withExpected: boolean): Promise<ExtractRollupRow[]> {
-  return raw<ExtractRollupRow>(withExpected ? EXTRACT_ROLLUP_SQL : EXTRACT_ROLLUP_NO_EXPECTED_SQL, []);
+export async function readExtractRollup7d(raw: EngineRawRead, withExpected: boolean): Promise<ExtractRollupRow[]> {
+  const rows = await raw<ExtractRollupRow>(withExpected ? EXTRACT_ROLLUP_SQL : EXTRACT_ROLLUP_NO_EXPECTED_SQL, []);
+  // PostgreSQL returns SUM(integer) as bigint while PGLite returns a number. The public engine contract is numeric.
+  return rows.map(row => ({
+    ...row,
+    eval_pass_count: Number(row.eval_pass_count),
+    eval_fail_count: Number(row.eval_fail_count),
+    halt_count: Number(row.halt_count),
+    round_completed_count: Number(row.round_completed_count),
+    expected_limit_count: Number(row.expected_limit_count),
+    rollup_write_failures: Number(row.rollup_write_failures),
+  }));
 }
 
 /** One kind's 7-day extract rollup aggregate (`extract --explain`): one row, every column null when the kind has none. */

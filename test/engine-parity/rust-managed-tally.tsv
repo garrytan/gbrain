@@ -62,6 +62,7 @@ test/engine-parity/entity-names-siblings.test.ts	1	0
 test/engine-parity/entity-variants.test.ts	4	0
 test/engine-parity/extraction.test.ts	7	0
 test/engine-parity/fact-visibility-widening.test.ts	4	1
+test/engine-parity/facts-doctor-part6.test.ts	4	0
 test/engine-parity/facts.test.ts	34	0
 test/engine-parity/family-tail-sites.test.ts	4	0
 test/engine-parity/field-usage.test.ts	3	0

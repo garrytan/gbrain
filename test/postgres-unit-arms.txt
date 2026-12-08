@@ -232,6 +232,7 @@ test/engine-parity/entity-names-siblings.test.ts
 test/engine-parity/entity-variants.test.ts
 test/engine-parity/extraction.test.ts
 test/engine-parity/fact-visibility-widening.test.ts
+test/engine-parity/facts-doctor-part6.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/family-tail-sites.test.ts
 test/engine-parity/field-usage.test.ts

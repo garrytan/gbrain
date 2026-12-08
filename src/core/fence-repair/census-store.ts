@@ -22,6 +22,7 @@
  * out with it, which is all a 7-day trend needs.
  */
 import type { BrainEngine } from '../engine.ts';
+import { upsertFenceTrendRunRecord } from '../engine-sql/fence-repair-records.ts';
 import type { FenceSection, FenceKind, FenceTier } from './types.ts';
 
 export const FENCE_CANDIDATE_OP = 'fence-candidate';
@@ -118,11 +119,13 @@ export interface TrendEntry { day: string; count: number; by_class: Record<strin
  * One sync run's total, keyed by run id (a rewrite replaces it, so a run is
  * counted once); the row keeps the UTC day of its first write.
  */
-export async function recordSyncRunTrend(engine: Pick<BrainEngine, 'upsertFenceTrendRunRecord'>, input: { sourceId: string; runId: string; day: string; count: number;
+export async function recordSyncRunTrend(engine: Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'kind' | 'upsertFenceTrendRunRecord'>>, input: { sourceId: string; runId: string; day: string; count: number;
   byClass: Record<string, number>; writers: Record<string, number> }): Promise<void> {
   if (!input.count) return;
   const record = { version: 1, source_id: input.sourceId, day: input.day, count: input.count, by_class: input.byClass, writers: input.writers };
-  await engine.upsertFenceTrendRunRecord(FENCE_TREND_OP, `${input.sourceId}:run:${input.runId}`, record);
+  // SQL callers keep the caller's transaction, deadline and recording executor; Rust stays typed.
+  if (engine.kind === 'rust') await engine.upsertFenceTrendRunRecord!(FENCE_TREND_OP, `${input.sourceId}:run:${input.runId}`, record);
+  else await upsertFenceTrendRunRecord(engine, FENCE_TREND_OP, `${input.sourceId}:run:${input.runId}`, record);
 }
 
 /** One normalized page write (put_page, put_pages, remember, takes and fact writers), written once per request. */
