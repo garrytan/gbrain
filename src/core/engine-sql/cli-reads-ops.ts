@@ -1,3 +1,4 @@
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 
 import { activationSuppressedSql } from '../eligibility/sql.ts';
 import { heldRowSql } from '../eligibility/fence-overlay.ts';
@@ -90,4 +91,10 @@ export async function listExtractionPendingPages(raw: EngineRawRead, opts: { sou
        ORDER BY p.created_at DESC
        LIMIT ${opts.limit} OFFSET ${opts.offset}`);
   return raw<ExtractionPendingRow>(text, params);
+}
+
+export async function nextLivePageAfter(raw: EngineRawRead, afterPageId: number): Promise<{ id: number; slug: string; source_id: string } | null> {
+  const { text, params } = renderFragment(sqlFragment`SELECT id, slug, source_id FROM pages WHERE id > ${afterPageId}::int AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))} ORDER BY id LIMIT 1`);
+  const [next] = await raw<{ id: number; slug: string; source_id: string }>(text, params);
+  return next ?? null;
 }

@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 512/754
+# covered: 513/755
+# next_live_page_direct: 1/1
 # derivation_record_direct: 2/2
 # clock_timeout_direct: 2/2
 # revival_guards_direct: 2/2
@@ -116,6 +117,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+nextLivePageAfter	next_live_page_direct	yes	2	no	yes	yes	serves
 readDerivationPurgeState	derivation_record_direct	yes	2	no	yes	yes	serves
 recordDerivationPurgeRow	derivation_record_direct	yes	2	no	yes	yes	serves
 readDatabaseClock	clock_timeout_direct	yes	1	no	yes	yes	serves
@@ -452,13 +454,13 @@ getPage	pages	yes	66	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	242	yes	yes	yes	serves
+putPage	pages	yes	243	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	61	yes	yes	yes	serves
+softDeletePage	pages	yes	62	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	8	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
