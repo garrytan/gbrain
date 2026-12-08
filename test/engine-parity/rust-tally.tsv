@@ -76,6 +76,7 @@ test/engine-parity/entity-names-siblings.test.ts	1	0
 test/engine-parity/entity-reads.test.ts	15	0
 test/engine-parity/entity-variants.test.ts	4	0
 test/engine-parity/extract-bookkeeping.test.ts	2	0
+test/engine-parity/extract-takes-reads.test.ts	9	0
 test/engine-parity/extraction.test.ts	7	0
 test/engine-parity/fact-future-order.test.ts	1	0
 test/engine-parity/fact-insert-guard.test.ts	2	0
@@ -93,8 +94,10 @@ test/engine-parity/facts-conversation-sites.test.ts	23	0
 test/engine-parity/facts-cycle-sites.test.ts	15	1
 test/engine-parity/facts-cycle.test.ts	15	0
 test/engine-parity/facts-doctor.test.ts	17	0
+test/engine-parity/facts-purge-sites.test.ts	30	0
 test/engine-parity/facts-purge.test.ts	30	0
 test/engine-parity/facts-relink-carry-options.test.ts	1	0
+test/engine-parity/facts-repair.test.ts	21	0
 test/engine-parity/facts-unique-violation.test.ts	3	0
 test/engine-parity/facts.test.ts	34	0
 test/engine-parity/family-tail-sites.test.ts	4	0
@@ -108,6 +111,7 @@ test/engine-parity/guest-sources.test.ts	6	0
 test/engine-parity/guests-grant-owner-clients.test.ts	2	0
 test/engine-parity/held-fence-cells.test.ts	5	0
 test/engine-parity/hidden-exact-identity.test.ts	10	0
+test/engine-parity/hidden-refusals.test.ts	5	0
 test/engine-parity/holding-page-purges.test.ts	3	0
 test/engine-parity/identity-auto-sweeps.test.ts	3	0
 test/engine-parity/identity-finder.test.ts	5	0
@@ -171,6 +175,7 @@ test/engine-parity/page-purge-reads.test.ts	12	0
 test/engine-parity/page-purge-scrubs.test.ts	4	0
 test/engine-parity/page-purge-sweep.test.ts	6	2
 test/engine-parity/page-purge.test.ts	1	0
+test/engine-parity/page-purges.test.ts	0	1	insertFactPurge is not yet served by the Rust facts family.
 test/engine-parity/page-read-options.test.ts	3	0
 test/engine-parity/page-repair-writes.test.ts	5	0
 test/engine-parity/page-snapshot-alias.test.ts	2	0
@@ -208,6 +213,7 @@ test/engine-parity/repair-slug-spelling.test.ts	0	1
 test/engine-parity/resolve-reads.test.ts	7	0
 test/engine-parity/restriction-flag-reads.test.ts	3	0
 test/engine-parity/schema-detect.test.ts	4	0
+test/engine-parity/search-caller-refusals.test.ts	4	1
 test/engine-parity/search-deep-query.test.ts	1	0
 test/engine-parity/search-privacy-retention.test.ts	5	0
 test/engine-parity/search-privacy.test.ts	25	0
@@ -237,6 +243,7 @@ test/engine-parity/sync-pass-row-first-lease.test.ts	1	0
 test/engine-parity/sync-restored-file-holds.test.ts	0	1
 test/engine-parity/sync-stamp.test.ts	1	1
 test/engine-parity/sync-status-reads.test.ts	10	0
+test/engine-parity/take-held-rows.test.ts	2	0
 test/engine-parity/take-horizon-foundation.test.ts	1	0
 test/engine-parity/take-proposals.test.ts	9	0
 test/engine-parity/take-purge-ledger.test.ts	4	0
@@ -256,6 +263,7 @@ test/engine-parity/trust-fence.test.ts	4	3
 test/engine-parity/trust-floor-refusal.test.ts	1	0
 test/engine-parity/trust-raise-refusal.test.ts	1	0
 test/engine-parity/trust-tier-reads.test.ts	0	1
+test/engine-parity/unfenced-facts.test.ts	9	0
 test/engine-parity/unrestricted-caller-reads.test.ts	2	0
 test/engine-parity/unrestricted-fact-list-reads.test.ts	2	0
 test/engine-parity/unrestricted-member-page-reads.test.ts	1	0
