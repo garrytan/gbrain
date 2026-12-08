@@ -26,7 +26,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ceilingsFor } from './gates.ts';
+import { ceilingsFor } from './ceilings.ts';
 
 export const STABLE_RUNS = 5;
 export const CV_MAX = 0.15;
