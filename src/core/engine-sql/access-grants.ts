@@ -18,3 +18,8 @@ export async function readAccessTokenMemberGrant(exec: LegacyUnscopedRead, token
     sqlFragment`SELECT ${trustedSql(columns)} FROM access_tokens WHERE id=${tokenId} AND revoked_at IS NULL${lockSuffix(opts.lock !== false)}`);
   return row;
 }
+
+export async function readSharedSkillServingEpoch(exec: LegacyUnscopedRead): Promise<string | null> {
+  const [state] = await exec.executeRaw<{ serving_epoch: string }>('SELECT serving_epoch FROM shared_skill_state WHERE singleton=1');
+  return state ? state.serving_epoch : null;
+}
