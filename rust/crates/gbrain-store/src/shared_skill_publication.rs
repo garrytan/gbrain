@@ -169,7 +169,7 @@ fn disabled() -> crate::error::StoreError {
     )
 }
 
-fn owner_changed() -> crate::error::StoreError {
+pub(crate) fn owner_changed() -> crate::error::StoreError {
     refused(
         "shared_skill_publication",
         "writer_not_quiesced: canonical owner capability must be revalidated".to_string(),
@@ -180,7 +180,11 @@ fn owner_protocol_key(worktree_id: &str) -> Vec<u8> {
     keys::meta(&format!("{OWNER_PROTOCOL}{worktree_id}"))
 }
 
-fn current_owner_protocol(read: &dyn KvRead, source_id: &str, incarnation: &str) -> Result<bool> {
+pub(crate) fn current_owner_protocol(
+    read: &dyn KvRead,
+    source_id: &str,
+    incarnation: &str,
+) -> Result<bool> {
     if !crate::persistence::brain_managed_in(read)? {
         return Ok(true);
     }
@@ -445,6 +449,9 @@ impl Store {
         host_id: &str,
         expected_owner_epoch: i64,
     ) -> Result<()> {
+        // Ids compare and key as the stored rows hold them: a UUID in lower case.
+        let worktree_id = &crate::persistence::uuid_param(worktree_id, "worktreeId")?;
+        let host_id = &crate::persistence::uuid_param(host_id, "hostId")?;
         self.write(|tx| {
             let Some(worktree) = crate::persistence::worktree_owner_in(&*tx, worktree_id)? else {
                 return Err(owner_changed());

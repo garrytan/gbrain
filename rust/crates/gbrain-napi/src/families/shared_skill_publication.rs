@@ -34,17 +34,23 @@ impl Brain {
     }
 
     /// `registerSharedSkillOwnerProtocol(worktreeId, hostId, expectedOwnerEpoch)`: records the
-    /// trusted in-process caller's current owner evidence.
+    /// trusted in-process caller's current owner evidence. The epoch is a bigint's decimal text, so
+    /// one past 2^53 reaches the store exactly.
     #[napi]
     pub fn register_shared_skill_owner_protocol<'env>(
         &self,
         env: &'env Env,
         worktree_id: String,
         host_id: String,
-        expected_owner_epoch: i64,
+        expected_owner_epoch: String,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.register_shared_skill_owner_protocol(&worktree_id, &host_id, expected_owner_epoch)
+            let epoch = expected_owner_epoch.parse::<i64>().map_err(|_| {
+                gbrain_store::StoreError::invalid(format!(
+                    "expectedOwnerEpoch: {expected_owner_epoch:?} is not a bigint"
+                ))
+            })?;
+            s.register_shared_skill_owner_protocol(&worktree_id, &host_id, epoch)
         })
     }
 

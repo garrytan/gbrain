@@ -383,9 +383,20 @@ impl Store {
     }
 
     /// `writeSharedSkillRevision(write)`, in one write: inserts the revision (an existing one is
-    /// the primary key's refusal), then inserts or replaces the head of its skill.
+    /// the primary key's refusal), then inserts or replaces the head of its skill. On a managed brain
+    /// the source's current owner must have registered its native owner protocol, as the publication
+    /// check requires; otherwise the write refuses (`writer_not_quiesced`) with nothing written.
     pub fn write_shared_skill_revision(&self, w: &SharedSkillRevisionWrite) -> Result<()> {
-        self.write(|tx| write_revision_in(tx, now(self), w))
+        self.write(|tx| {
+            if !crate::shared_skill_publication::current_owner_protocol(
+                &*tx,
+                &w.source_id,
+                &uuid(&w.incarnation)?,
+            )? {
+                return Err(crate::shared_skill_publication::owner_changed());
+            }
+            write_revision_in(tx, now(self), w)
+        })
     }
 
     /// `readSharedSkillRevision(key)`: the stored revision that is not deleted, or null.

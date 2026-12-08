@@ -17,6 +17,7 @@ export interface StoreBrain {
   readonly isOpen: boolean;
   open(path: string, options?: { schemaVersion?: number; createdBy?: string; keepSeedFormat?: boolean }): Promise<unknown>;
   close(): Promise<void>;
+  registerSharedSkillOwnerProtocol(worktreeId: string, hostId: string, expectedOwnerEpoch: string): Promise<unknown>;
   // The store's methods are documented in rust/README.md; each member module types what it sends and reads.
   [method: string]: any;
 }

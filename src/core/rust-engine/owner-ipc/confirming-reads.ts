@@ -59,6 +59,7 @@ const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   markSourceSynced: 'getSource for that source id',
+  registerSharedSkillOwnerProtocol: 'nothing: the registration is an idempotent upsert of the owner evidence the call names, so running it again repeats the same write',
   beginSnapshotRead: 'nothing: the setting lasts only for the call, so running it again repeats no write',
   declarePersistence: 'nothing: the setting lasts only for the call, so running it again repeats no write',
   requireSynchronousCommit: 'nothing: the setting lasts only for the call, so running it again repeats no write',
