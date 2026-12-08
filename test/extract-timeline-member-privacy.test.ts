@@ -14,6 +14,7 @@ import { memberKey, rawCall } from './engine-parity/member-hidden-fixture.ts';
 import { FIXTURE_OWNER } from './engine-parity/bound-key.ts';
 import { startServeHttp } from './helpers/live-mcp-servers.ts';
 import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
+import { assembleBrief } from '../src/core/context/proactive-brief.ts';
 
 const HIDDEN = 'meetings/mw-c11-private';
 const ENTITY = 'people/cedar-example';
@@ -95,6 +96,20 @@ for (const arm of arms) test(`${arm}: entity card excludes an unreadable extract
 
     const card = await buildEntityCard(engine, 'default', ENTITY, { remote: true });
     expect(card.card?.open_threads.map(thread => thread.text)).not.toContain('zqentity-card-private-excerpt');
+  } finally { await close(); }
+}, 180_000);
+
+for (const arm of arms) test(`${arm}: proactive brief excludes an unreadable extracted source mention`, async () => {
+  const { engine, close } = await open(arm);
+  try {
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: 'Public person.', timeline: '', frontmatter: {} });
+    await engine.putPage(HIDDEN, { type: 'meeting', title: 'Private meeting', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private' } });
+    await engine.addTimelineEntry(ENTITY, { date: new Date().toISOString().slice(0, 10), source: HIDDEN, summary: 'zqbrief-private-excerpt' }, { sourceId: 'default' });
+
+    const now = Date.now();
+    const brief = await assembleBrief(engine, { trigger: 'pull', local: false,
+      counterparties: [{ slug: ENTITY, source_id: 'default', display: 'Cedar Example', confidence: 1 }], clock: { now, stopAt: now + 30_000 } });
+    expect(brief?.text).not.toContain('zqbrief-private-excerpt');
   } finally { await close(); }
 }, 180_000);
 
