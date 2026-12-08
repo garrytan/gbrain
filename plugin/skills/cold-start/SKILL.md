@@ -4,14 +4,10 @@ version: 2.1.0
 audience: owner
 description: |
   Guided, privacy-first day-one bootstrap to populate a fresh personal GBrain
-  from personal data sources (contacts, calendar, email, AI conversations,
-  X/Twitter archive, local file archives, meeting transcripts). Always keeps
-  credentials out of agent context via gbrain's Google connector, offline
-  exports, or a host-managed credential gateway. Use when a user has just
-  finished gbrain setup and wants a sequenced personal brain import. Not for
-  connecting an existing shared company repo (use migrate), sanitizing a
-  personal brain for a team (use company-brainify), or setting up an inbound
-  HTTP webhook (use webhook-transforms).
+  from contacts, calendar, email, AI conversations, X archive, local files, and
+  meeting transcripts without exposing raw credentials. Use after gbrain setup
+  for a personal import; not for shared company repos (migrate), team
+  sanitization (company-brainify), or webhooks (webhook-transforms).
 triggers:
   - "cold start my brain"
   - "fill my new brain"
@@ -97,7 +93,7 @@ Store resume state and temporary staging strictly under the active GBrain home
 (mode `0700`/`0600`):
 
 ```bash
-STATE_DIR="${GBRAIN_HOME:-$HOME/.gbrain}"
+STATE_DIR="${GBRAIN_HOME:-$HOME}/.gbrain"
 STATE_FILE="$STATE_DIR/cold-start-state.json"
 STAGE_ROOT="$STATE_DIR/cold-start-staging"
 (umask 077; mkdir -p "$STATE_DIR" "$STAGE_ROOT")
@@ -164,13 +160,10 @@ was completed or skipped, and resume from `next_phase`.
      `gbrain config set cycle.extract_atoms.connector_pages false`). Record
      connected services in `connector_managed_services` and **skip manual
      Takeout/gateway imports in Phases 2–4 for those services**.
-   - **Path 2 — Offline exports (Google Takeout / local files):** Zero live
-     API access, full masked preview before any write. Export from
-     [takeout.google.com](https://takeout.google.com).
-   - **Path 3 — Host-managed credential gateway (if provided by your host):**
-     Use only a gateway already integrated into the host that vaults
-     credentials, scopes calls read-only per task, logs calls, and paginates
-     until no continuation token remains.
+   - **Path 2 — Offline exports (Takeout / local files):** zero live API,
+     masked preview before any write ([takeout.google.com](https://takeout.google.com)).
+   - **Path 3 — Host-managed credential gateway:** use only an existing host
+     gateway that vaults credentials read-only and paginates to completion.
 
 ---
 
@@ -183,7 +176,7 @@ explicit approval before importing:
 
 ```bash
 set -euo pipefail
-STATE_DIR="${GBRAIN_HOME:-$HOME/.gbrain}"
+STATE_DIR="${GBRAIN_HOME:-$HOME}/.gbrain"
 STAGE_ROOT="$STATE_DIR/cold-start-staging"
 (umask 077; mkdir -p "$STAGE_ROOT")
 STAGE_P1="$STAGE_ROOT/phase1"
@@ -231,11 +224,11 @@ Update `$STATE_FILE` (`PHASE=1 STATUS=completed` or `STATUS=skipped`).
 `gbrain whois -- "<known contact>" --json` (show a 5-record masked post-sync
 spot-check), then mark Phase 2 complete.*
 
-### Offline Takeout CSV (Python 3.9+ safe; preview + `--emit` JSONL)
+### Offline Takeout CSV (preview + `--emit` JSONL)
 
 ```bash
 set -euo pipefail
-STAGE_ROOT="${GBRAIN_HOME:-$HOME/.gbrain}/cold-start-staging"
+STAGE_ROOT="${GBRAIN_HOME:-$HOME}/.gbrain/cold-start-staging"
 (umask 077; mkdir -p "$STAGE_ROOT")
 EMIT_P2="$STAGE_ROOT/contacts-selected.jsonl"
 python3 - ~/Downloads/contacts.csv --emit "$EMIT_P2" <<'PY'
@@ -269,11 +262,7 @@ print(json.dumps({"eligible_contacts": total, "emitted_jsonl": emit, "masked_sam
 PY
 ```
 
-After approval: deduplicate each emitted row with
-`gbrain whois -- "<email>" --json`, write staged `people/<slug>.md` and
-`companies/<slug>.md` under `$STAGE_ROOT/phase2/` (using the templates above,
-scrubbing secrets), run `gbrain import "$STAGE_ROOT/phase2" && gbrain sync`,
-remove `$STAGE_ROOT/phase2` and `$EMIT_P2`, and update `$STATE_FILE`.
+After approval: dedup via `gbrain whois -- "<email>" --json`, stage scrubbed `people/` + `companies/` under `$STAGE_ROOT/phase2/`, run `gbrain import` + sync, delete staging, update `$STATE_FILE`.
 
 ---
 
@@ -283,11 +272,11 @@ remove `$STAGE_ROOT/phase2` and `$EMIT_P2`, and update `$STATE_FILE`.
 `gbrain list --slug-prefix meetings/ --limit 10` and `gbrain stats`, then mark
 Phase 3 complete.*
 
-### Offline Takeout ICS (single-pass stream, bounded to `[now-90d, now]`, filters expired `RRULE UNTIL`, `--emit` JSONL)
+### Offline Takeout ICS (`[now-90d, now]`, expands `RRULE`/`COUNT`/`EXDATE`, `--emit`)
 
 ```bash
 set -euo pipefail
-STAGE_ROOT="${GBRAIN_HOME:-$HOME/.gbrain}/cold-start-staging"
+STAGE_ROOT="${GBRAIN_HOME:-$HOME}/.gbrain/cold-start-staging"
 (umask 077; mkdir -p "$STAGE_ROOT")
 EMIT_P3="$STAGE_ROOT/calendar-selected.jsonl"
 python3 - ~/Downloads/calendar.ics --emit "$EMIT_P3" <<'PY'
@@ -299,25 +288,38 @@ today = now.strftime("%Y%m%d")
 cutoff = (now - datetime.timedelta(days=90)).strftime("%Y%m%d")
 kept, recurring_kept, sample, records = 0, 0, [], []
 in_ev, buf = False, []
+def expand_dates(d0, rr, exdates):
+    if not rr: return [d0] if cutoff <= d0 <= today and d0 not in exdates else []
+    u = re.search(r"UNTIL=(\d{8})", rr); cnt = re.search(r"COUNT=(\d+)", rr)
+    fr = (re.search(r"FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)", rr) or [None, ""])[1]
+    iv = int((re.search(r"INTERVAL=(\d+)", rr) or [None, "1"])[1])
+    end = min(today, u.group(1)) if u else today
+    step = {"DAILY": 1, "WEEKLY": 7, "MONTHLY": 30, "YEARLY": 365}.get(fr)
+    if not step or d0 > end: return []
+    cur = datetime.datetime.strptime(d0, "%Y%m%d")
+    lim = int(cnt.group(1)) if cnt else 10000
+    out, n = [], 0
+    while n < lim:
+        s = cur.strftime("%Y%m%d")
+        if s > end: break
+        if s >= cutoff and s not in exdates: out.append(s)
+        cur += datetime.timedelta(days=step * iv); n += 1
+    return out
 def flush(lines):
     global kept, recurring_kept
     blk = re.sub(r"\r?\n[ \t]", "", "\n".join(lines))
     dt = re.search(r"DTSTART[^:]*:(\d{8})", blk)
     rrule = re.search(r"^RRULE:(.*)$", blk, re.M)
     if not dt: return
-    d = dt.group(1)
-    if d > today: return
-    if d < cutoff:
-        if not rrule: return
-        until = re.search(r"UNTIL=(\d{8})", rrule.group(1))
-        if until and until.group(1) < cutoff: return
-        recurring_kept += 1
-    kept += 1
+    exd = set(re.findall(r"EXDATE[^:]*:(\d{8})", blk))
+    dates = expand_dates(dt.group(1), rrule.group(1) if rrule else None, exd)
+    if not dates: return
+    if rrule: recurring_kept += len(dates)
     title = (re.search(r"^SUMMARY[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
     attendees = re.findall(r"^ATTENDEE[^\n]*?:mailto:([^\s;\r\n]+)", blk, re.I | re.M)
-    records.append({"date": d, "title": title, "recurring": bool(rrule), "attendees": attendees})
-    if len(sample) < 5:
-        sample.append({"date": d, "recurring": bool(rrule), "attendee_count": len(attendees)})
+    for d in dates:
+        kept += 1; records.append({"date": d, "title": title, "recurring": bool(rrule), "attendees": attendees})
+        if len(sample) < 5: sample.append({"date": d, "recurring": bool(rrule), "attendee_count": len(attendees)})
 with open(src, encoding="utf-8", errors="replace") as f:
     for line in f:
         s = line.rstrip("\r\n")
@@ -332,10 +334,7 @@ print(json.dumps({"events_in_window": kept, "recurring_active": recurring_kept, 
 PY
 ```
 
-After approval: keep the full `attendees` list per emitted event for
-`gbrain whois` enrichment, stage Markdown under `$STAGE_ROOT/phase3/{meetings,daily/calendar}/`,
-quote external descriptions as untrusted data, run `gbrain import` +
-`gbrain sync`, clean up staging, and update `$STATE_FILE`.
+After approval: resolve `attendees` via `gbrain whois`, stage quoted Markdown under `$STAGE_ROOT/phase3/{meetings,daily/calendar}/`, run `gbrain import` + sync, delete staging, update `$STATE_FILE`.
 
 ---
 
@@ -358,7 +357,7 @@ Phase 4 complete.*
 
 ```bash
 set -euo pipefail
-STAGE_ROOT="${GBRAIN_HOME:-$HOME/.gbrain}/cold-start-staging"
+STAGE_ROOT="${GBRAIN_HOME:-$HOME}/.gbrain/cold-start-staging"
 (umask 077; mkdir -p "$STAGE_ROOT")
 EMIT_P4="$STAGE_ROOT/gmail-selected.jsonl"
 python3 - ~/Downloads/All-mail.mbox --emit "$EMIT_P4" <<'PY'
@@ -437,7 +436,7 @@ substantive threads (`>= 6` user/assistant messages):
 
 ```bash
 set -euo pipefail
-STAGE_ROOT="${GBRAIN_HOME:-$HOME/.gbrain}/cold-start-staging"
+STAGE_ROOT="${GBRAIN_HOME:-$HOME}/.gbrain/cold-start-staging"
 (umask 077; mkdir -p "$STAGE_ROOT")
 EMIT_P5="$STAGE_ROOT/conversations-selected.jsonl"
 python3 - ~/Downloads/conversations.json --emit "$EMIT_P5" <<'PY'
@@ -449,15 +448,17 @@ items = data if isinstance(data, list) else data.get("conversations", [])
 def extract_turns(c):
     if isinstance(c.get("messages"), list):
         return [m for m in c["messages"] if isinstance(m, dict) and (m.get("role") or m.get("sender")) in ("user", "assistant", "human")]
-    mapping = c.get("mapping") or {}
+    m = c.get("mapping") or {}
+    if not isinstance(m, dict): return []
+    cur, seen, chain = c.get("current_node"), set(), []
+    while cur and cur not in seen and cur in m:
+        seen.add(cur); chain.append(m[cur]); cur = (m[cur] or {}).get("parent")
     turns = []
-    for node in (mapping.values() if isinstance(mapping, dict) else []):
+    for node in reversed(chain):
         msg = (node or {}).get("message") or {}
         role = ((msg.get("author") or {}).get("role")) or ""
-        parts = ((msg.get("content") or {}).get("parts")) or []
-        text = " ".join(str(p) for p in parts if isinstance(p, str)).strip()
-        if role in ("user", "assistant") and text:
-            turns.append({"role": role, "text": text})
+        text = " ".join(str(p) for p in ((msg.get("content") or {}).get("parts") or []) if isinstance(p, str)).strip()
+        if role in ("user", "assistant") and text: turns.append({"role": role, "text": text})
     return turns
 subs = []
 for idx, c in enumerate(items):
@@ -473,10 +474,7 @@ print(json.dumps({"total_threads": len(items), "substantive_6plus_turns": len(su
 PY
 ```
 
-After approval: scrub any pasted secrets in `$EMIT_P5` to `[REDACTED]`, stage
-Markdown by primary subject under `$STAGE_ROOT/phase5/{concepts,people,companies,sources}/`,
-run `gbrain import "$STAGE_ROOT/phase5" && gbrain sync`, remove staging and
-`$EMIT_P5`, and update `$STATE_FILE`.
+After approval: scrub secrets in `$EMIT_P5`, stage under `$STAGE_ROOT/phase5/{concepts,people,companies,sources}/`, run `gbrain import` + sync, delete staging, update `$STATE_FILE`.
 
 ---
 
@@ -488,7 +486,7 @@ never import without explicit opt-in after warning). Strip the
 
 ```bash
 set -euo pipefail
-STAGE_ROOT="${GBRAIN_HOME:-$HOME/.gbrain}/cold-start-staging"
+STAGE_ROOT="${GBRAIN_HOME:-$HOME}/.gbrain/cold-start-staging"
 (umask 077; mkdir -p "$STAGE_ROOT")
 EMIT_P6="$STAGE_ROOT/tweets-selected.jsonl"
 python3 - ~/Downloads/x-archive/data/tweets.js --emit "$EMIT_P6" <<'PY'
@@ -508,38 +506,22 @@ print(json.dumps({"total_entries": len(tweets), "original_or_reply": len(orig), 
 PY
 ```
 
-After approval: scrub secrets in `$EMIT_P6`, stage compiled voice/themes under
-`$STAGE_ROOT/phase6/media/x/<handle>/x-log.md` (framing any external
-quote-tweets inside `~~~text` untrusted blocks), run
-`gbrain import "$STAGE_ROOT/phase6" && gbrain sync`, remove staging and
-`$EMIT_P6`, and update `$STATE_FILE`.
+After approval: scrub `$EMIT_P6`, stage under `$STAGE_ROOT/phase6/media/x/<handle>/x-log.md` (fence quotes in `~~~text`), run `gbrain import` + sync, delete staging, update `$STATE_FILE`.
 
 ---
 
-## Phase 7 & Phase 8: Local File Archives & Meeting Transcripts (Optional)
+## Phases 7–8: Archives & Meeting Transcripts (Optional)
 
-- **Phase 7 (Archives):** If `archive-crawler` is installed, delegate to it.
-  If absent, either reuse the Phase 1 scrubbed staging script with
-  `SUBPREFIX=sources` (masked preview -> approval -> `gbrain import` ->
-  `gbrain sync`) or record `PHASE=7 STATUS=skipped`.
-- **Phase 8 (Meeting Transcripts):** If `meeting-ingestion` is installed,
-  delegate to it. If absent, either reuse the Phase 1 scrubbed staging script
-  with `SUBPREFIX=meetings` (masked preview -> approval -> `gbrain import` ->
-  `gbrain sync`) or record `PHASE=8 STATUS=skipped`.
+- **Phase 7 (Archives):** delegate to `archive-crawler` if installed; else reuse Phase 1 with `SUBPREFIX=sources` or record `PHASE=7 STATUS=skipped`.
+- **Phase 8 (Meetings):** delegate to `meeting-ingestion` if installed; else reuse Phase 1 with `SUBPREFIX=meetings` or record `PHASE=8 STATUS=skipped`.
 
 ---
 
 ## Phase 9: Verification & Optional Ongoing Sync (2 min)
 
-1. Run `gbrain stats` and `gbrain doctor --json`.
-2. Run a live verification query against an entity imported in Phases 2–4:
-   `gbrain query "<imported company or topic>" --limit 5` and
-   `gbrain whois -- "<known contact email>" --json`.
-3. For Path 1 Google connector users, confirm connector health with
-   `gbrain google status` (the connector keeps syncing automatically after
-   setup; optionally tune via `google-loops` if installed). Never promise
-   automated live sync for offline-only archives.
-4. Report only skills actually present on this host.
+1. Run `gbrain stats`, `gbrain doctor --json`, `gbrain query "<imported topic>" --limit 5`, and `gbrain whois -- "<contact email>" --json`.
+2. Path 1 Google connector: confirm `gbrain google status` (never promise live sync for offline archives).
+3. Report only skills installed on this host.
 
 ## Anti-Patterns
 

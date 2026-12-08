@@ -70,8 +70,8 @@ fidelity, redaction hygiene, exact deduplication, and verified read-back.
 |---|---|---|
 | Brain visibility check | `gbrain status` | `whoami` |
 | Dedup lookup (`source_id`) | `gbrain list --where source_id=<id>` / `gbrain search-exact "<id>"` | `list_pages { where: { source_id: "<id>" } }` / `search { query: "<id>", match: "keyword" }` |
-| Entity lookup (Routes 4–5 & backlinks) | `gbrain whois <name> --json` | `entity { name: "<name>", variants: false }` |
-| Create page (Branch A) | `gbrain put <slug> --file <path>` | `put_page` (pass `content_origin: "tool_output"`) |
+| Entity lookup (Routes 4–5 & backlinks) | `gbrain whois <name> --json` | `entity { name: "<name>" }` (verify exact match; `variants: false` is `full`-surface only) |
+| Create page (Branch A) | `gbrain put <slug> --file <path> --content-origin tool_output` | `put_page` (omit `content_origin` on `core` surface; pass `content_origin: "tool_output"` on `full` surface only) |
 | Append to existing page (Branch B) | `gbrain append <slug> --file <path>` | `edit_page` |
 | Timeline entry | `gbrain timeline-add <slug> <YYYY-MM-DD> "<summary>"` | `add_timeline_entry` |
 | Read-back verification | `gbrain get <slug>` | `get_page` |

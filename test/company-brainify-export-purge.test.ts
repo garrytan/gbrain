@@ -128,7 +128,7 @@ describe('company-brainify Run Setup & fresh-shell env persistence', () => {
     expect(run.stderr).toBe('');
     expect(run.status).toBe(0);
 
-    const pointer = join(personalHome, 'backups', 'brainify-current.env');
+    const pointer = join(personalHome, '.gbrain', 'backups', 'brainify-current.env');
     expect(existsSync(pointer)).toBe(true);
     expect(statSync(pointer).mode & 0o777).toBe(0o600);
 
@@ -136,11 +136,13 @@ describe('company-brainify Run Setup & fresh-shell env persistence', () => {
     const freshUnset = bash(
       `set -euo pipefail
 unset TEAM_BRAIN_HOME SHARED_REPO_URL
-source "$GBRAIN_HOME/backups/brainify-current.env"
+source "$GBRAIN_HOME/.gbrain/backups/brainify-current.env"
 printf 'TBH=[%s]\\n' "$TEAM_BRAIN_HOME"
 printf 'URL=[%s]\\n' "$SHARED_REPO_URL"
 [ "$(norm_url 'git@github.com:Example-Org/Repo.git')" = "$(norm_url 'https://github.com/example-org/repo/')" ]
 [ "$(norm_url 'ssh://git@github.com/Example-Org/Repo.git')" = "$(norm_url 'https://github.com/example-org/repo')" ]
+[ "$(norm_url 'ssh://git@github.com:22/Example-Org/Repo.git')" = "$(norm_url 'https://github.com/example-org/repo')" ]
+[ "$(norm_url 'ssh://github.com/Example-Org/Repo')" = "$(norm_url 'https://github.com/example-org/repo')" ]
 printf 'hello\\n' > "$STAGING/a.md"
 (cd "$STAGING" && hash_one a.md > "$REVIEW_MANIFEST" && verify_manifest "$REVIEW_MANIFEST")
 echo "OK"`,
@@ -158,7 +160,7 @@ echo "OK"`,
       `set -euo pipefail
 export TEAM_BRAIN_HOME="/custom/team home"
 export SHARED_REPO_URL="https://github.com/acme-example/team-brain.git"
-source "$GBRAIN_HOME/backups/brainify-current.env"
+source "$GBRAIN_HOME/.gbrain/backups/brainify-current.env"
 printf 'TBH=[%s]\\nURL=[%s]\\n' "$TEAM_BRAIN_HOME" "$SHARED_REPO_URL"`,
       dir,
       { PATH: pathEnv, GBRAIN_HOME: personalHome },
@@ -192,7 +194,7 @@ describe('company-brainify export: only files that got the read ship', () => {
 
     const writeScope = bash(
       `set -euo pipefail
-source "$GBRAIN_HOME/backups/brainify-current.env"
+source "$GBRAIN_HOME/.gbrain/backups/brainify-current.env"
 printf 'people/alice-example.md\\nmeetings/staff-sync.md\\nconversations/chat.md\\n' > "$SCOPE_FILE"
 echo "STAGING=$STAGING"
 echo "EXPORT_LIST=$EXPORT_LIST"`,
@@ -237,7 +239,7 @@ echo "EXPORT_LIST=$EXPORT_LIST"`,
 
     const prep = bash(
       `set -euo pipefail
-source "$GBRAIN_HOME/backups/brainify-current.env"
+source "$GBRAIN_HOME/.gbrain/backups/brainify-current.env"
 printf 'people/alice-example.md\\n' > "$SCOPE_FILE"`,
       dir,
       { PATH: pathEnv, GBRAIN_HOME: home },
@@ -262,7 +264,7 @@ printf 'people/alice-example.md\\n' > "$SCOPE_FILE"`,
     expect(nonEmpty.stdout).toContain('already has refs');
 
     // 4. Extra unreviewed file dropped into $STAGING -> ABORT via comm -23
-    const stDir = bash(`source "$GBRAIN_HOME/backups/brainify-current.env"; echo "$STAGING"`, dir, { PATH: pathEnv, GBRAIN_HOME: home }).stdout.trim();
+    const stDir = bash(`source "$GBRAIN_HOME/.gbrain/backups/brainify-current.env"; echo "$STAGING"`, dir, { PATH: pathEnv, GBRAIN_HOME: home }).stdout.trim();
     write(stDir, 'people/unreviewed-secret.md', 'Salary 999k.\n');
     const unreviewed = bash(pathA, dir, { PATH: pathEnv, GBRAIN_HOME: home, TEAM_REPO_URL: emptyRemote });
     expect(unreviewed.status).not.toBe(0);
@@ -289,6 +291,9 @@ printf 'people/alice-example.md\\n' > "$SCOPE_FILE"`,
     const setup = fenceContaining('SENSITIVE_RE=');
     const phase4 = fenceContaining('Unified sensitivity + personal-PII sweeps');
     expect(phase4).toContain("grep -v -i '@acme-example\\.com$'");
+    expect(phase4).toContain('unset GBRAIN_DATABASE_URL DATABASE_URL');
+    expect(phase4).toContain('--pglite --no-embedding');
+    expect(phase4).toContain('--no-embed');
     for (const word of ['home address', 'wife', 'medical', 'diagnos', 'lawsuit', 'custody']) {
       expect(setup).toContain(word);
     }
@@ -308,9 +313,13 @@ describe('company-brainify purge: zero remote writes in Step 1, root-file covera
     const step1 = fenceContaining('Step 1 complete (ZERO remote writes)');
     expect(step1).toContain('git ls-remote "$SHARED_REPO_URL" > "$WORK/remote-refs.txt"');
     expect(step1).toContain('git clone --mirror "$SHARED_REPO_URL" "$BACKUP_PATH"');
-    expect(step1).toContain('NF==1');
+    expect(step1).toContain('git log --all --name-only -z');
+    expect(step1).toContain('unexpected custom remote refs');
+    expect(step1).toContain(': "${SOURCE_REV:?');
 
     const card = fenceContaining('DATA DELETION & REMOTE PUBLISH — Confirmation Required');
+    expect(card).toContain('$PURGE_RUN_ENV');
+    expect(card).toContain('$MANIFEST_SHA256');
     expect(card).toContain('$WORK/remote-refs.txt');
     expect(card).toContain('$LEASE');
     expect(card).toContain('Risk while this card waits');
@@ -356,7 +365,7 @@ describe('company-brainify purge: zero remote writes in Step 1, root-file covera
 
     // Stage sanitized people/alice-example.md only (dropping root-secret.md) and lock manifest
     expect(bash(`set -euo pipefail
-source "$GBRAIN_HOME/backups/brainify-current.env"
+source "$GBRAIN_HOME/.gbrain/backups/brainify-current.env"
 printf 'people/alice-example.md\\n' > "$SCOPE_FILE"`, dir, { PATH: pathEnv, GBRAIN_HOME: personalHome }).status).toBe(0);
     expect(bash(fenceContaining('--files-from="$EXPORT_LIST"'), sharedCheckout, { PATH: pathEnv, GBRAIN_HOME: personalHome }).status).toBe(0);
     expect(bash(fenceContaining('hash_one "$f" >> "$REVIEW_MANIFEST"'), sharedCheckout, { PATH: pathEnv, GBRAIN_HOME: personalHome }).status).toBe(0);
@@ -365,9 +374,25 @@ printf 'people/alice-example.md\\n' > "$SCOPE_FILE"`, dir, { PATH: pathEnv, GBRA
     const okStep1 = bash(step1, dir, { PATH: pathEnv, GBRAIN_HOME: personalHome });
     expect(okStep1.stdout).toContain('Step 1 complete (ZERO remote writes)');
     expect(okStep1.status).toBe(0);
-    const purgePathsFile = bash(`source "$GBRAIN_HOME/backups/brainify-current.env"; echo "$PURGE_PATHS_FILE"`, dir, { PATH: pathEnv, GBRAIN_HOME: personalHome }).stdout.trim();
+    const purgeEnvMatch = okStep1.stdout.match(/PURGE_RUN_ENV=(\S+)/);
+    expect(purgeEnvMatch).not.toBeNull();
+    const purgeRunEnv = purgeEnvMatch![1];
+    const purgePathsFile = bash(`source "${purgeRunEnv}"; echo "$PURGE_PATHS_FILE"`, dir, { PATH: pathEnv, GBRAIN_HOME: personalHome }).stdout.trim();
     const purgePaths = readFileSync(purgePathsFile, 'utf8').trim().split('\n').sort();
     expect(purgePaths).toEqual(['people/', 'root-secret.md']);
+
+    // Step 3 must abort if EXPECTED_RUN_ID does not match the bound run
+    const step3 = fenceContaining('--force-with-lease=$ref:$old');
+    const wrongRun = bash(step3, dir, { PATH: pathEnv, PURGE_RUN_ENV: purgeRunEnv, EXPECTED_RUN_ID: 'wrong-run-id', EXPECTED_MANIFEST_SHA: 'deadbeef' });
+    expect(wrongRun.status).not.toBe(0);
+    expect(wrongRun.stdout).toContain('RUN_ID mismatch');
+
+    // Custom remote ref (refs/backup/leak) must abort Step 1 before approval
+    git(seed, 'push', '-q', 'origin', 'main:refs/backup/leak');
+    const customRef = bash(step1, dir, { PATH: pathEnv, GBRAIN_HOME: personalHome });
+    expect(customRef.status).not.toBe(0);
+    expect(customRef.stdout).toContain('unexpected custom remote refs');
+    git(seed, 'push', '-q', 'origin', ':refs/backup/leak');
 
     // Teammate pushes a new commit to shared remote AFTER $SOURCE_REV -> Step 1 MUST ABORT
     write(seed, 'people/new-hire-example.md', 'Joined.\n');

@@ -128,7 +128,7 @@ qsec = re.search(r"^## Quotable Lines\s*$([\s\S]*?)(?=^## |^<details|\Z)", draft
 assert det and qsec, "Missing <details><summary>Raw source</summary> or ## Quotable Lines"
 raw_preserved = norm(det.group(1))
 orig_body = norm(re.sub(r"^---\r?\n[\s\S]*?\r?\n---\r?\n?", "", orig))
-assert raw_preserved and raw_preserved in orig_body, "Preserved <details> raw source was altered"
+assert raw_preserved and raw_preserved == orig_body, "Preserved <details> raw source was altered or truncated"
 lines = [l.strip() for l in qsec.group(1).splitlines() if l.strip()]
 assert 1 <= len(lines), "No quote lines found"
 quotes = []
@@ -148,7 +148,7 @@ PY
 5. **Save with revision guard:**
    - Update frontmatter: set `needs_enrichment: false` and `enrichment: done`.
    - **MCP host:** save via `edit_page` / `put_page` passing the revision captured in step 1; on `revision_conflict`, re-read and merge rather than overwriting blind.
-   - **Local CLI host:** re-check `AFTER_SHA == BEFORE_SHA` before replacing `$FILE` (if changed concurrently, re-read and merge!), commit ONLY the modified article + approved back-linked entity files, and run `gbrain sync --source <id> --no-pull --no-embed` (or `gbrain sync trigger --source <id>` when autopilot is live).
+   - **Local CLI host:** re-check `AFTER_SHA == BEFORE_SHA` before replacing `$FILE` (if changed concurrently, re-read and merge!), publish ONLY the modified article + approved back-linked entity files via `gbrain git commit-push -m "<msg>" -- <paths>` (or `scripts/brain-commit-push.sh`), and after publication succeeds run `gbrain sync --source <id> --no-pull --no-embed` (or `gbrain sync trigger --source <id>` when autopilot is live).
 6. **Cross-link existing entities (opt-in):** only append back-links to already-existing, audience-compatible `people/` and `companies/` pages confirmed via `get_page`.
 
 ## Contract

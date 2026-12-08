@@ -94,11 +94,12 @@ DIR=$(mktemp -d "${TMPDIR:-/tmp}/academic-verify.XXXXXX") && chmod 700 "$DIR" &&
 
 ```bash
 # Call 2 (after writing approved query to <tmp-dir>/query.txt via write tool):
-RESP=$(jq -Rs '{preset:"pro-search",input:.}' < "<tmp-dir>/query.txt" | \
-  curl -sS -w '\n%{http_code}' -X POST "https://api.perplexity.ai/v1/agent" \
-    -H "Authorization: Bearer ${PERPLEXITY_API_KEY}" \
+(umask 077 && jq -Rs '{preset:"pro-search",input:.}' < "<tmp-dir>/query.txt" > "<tmp-dir>/req.json")
+RESP=$(printf 'Authorization: Bearer %s\n' "$PERPLEXITY_API_KEY" | \
+  curl -sS --max-time 60 -w '\n%{http_code}' -X POST "https://api.perplexity.ai/v1/agent" \
+    -H @- \
     -H "Content-Type: application/json" \
-    --data-binary @-)
+    --data-binary @"<tmp-dir>/req.json")
 rc=$?; rm -rf "<tmp-dir>"
 test "$rc" -eq 0 || exit "$rc"
 HTTP_CODE=$(printf '%s' "$RESP" | tail -n 1)

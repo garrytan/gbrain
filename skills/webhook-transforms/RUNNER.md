@@ -19,7 +19,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ALLOWED_SOURCES, MAX_BYTES, verify, transform } from "./transforms/core.mjs";
 
-const BASE = path.join(process.env.GBRAIN_HOME || path.join(os.homedir(), ".gbrain"), "webhook-transforms");
+const BASE = process.env.WEBHOOK_STATE_DIR || path.join(process.env.GBRAIN_HOME || os.homedir(), ".gbrain", "webhook-transforms");
+function resolveSyncSource() {
+  const src = (process.env.GBRAIN_SYNC_SOURCE || "").trim();
+  if (process.env.GBRAIN_AUTOPILOT_LIVE === "1" && !src) throw new Error("GBRAIN_SYNC_SOURCE is required when GBRAIN_AUTOPILOT_LIVE=1");
+  return src || null;
+}
+function writeFileAtomic(filePath, content) {
+  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmp, content, { mode: 0o600 });
+  fs.renameSync(tmp, filePath);
+}
 const LOCK_STALE_MS = 10 * 60 * 1000;
 const GBRAIN_TIMEOUT_MS = Number(process.env.WEBHOOK_GBRAIN_TIMEOUT_MS || 15000);
 
@@ -92,8 +102,14 @@ export function ingest(routeSource, rawBodyBuf, headers) {
   }
 
   const lockPath = path.join(BASE, "locks", `${doc.source}-${doc.eventId}.lock`);
+  const pendingPath = path.join(BASE, "pending", `${doc.source}-${doc.eventId}.json`);
   const lockFd = acquireLock(lockPath);
-  if (lockFd === null) return { http: 202, status: "in_progress" };
+  if (lockFd === null) {
+    const cur = readLedger(doc.source).get(doc.eventId);
+    if (cur?.status === "complete") return { http: 200, status: "duplicate_noop", slug: doc.slug };
+    if (cur?.status === "write_pending" && fs.existsSync(pendingPath)) return { http: 202, status: "write_pending", request_id: cur.request_id };
+    return { http: 503, status: "in_progress_retry" };
+  }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gbrain-wh-"));
   try {
@@ -119,12 +135,14 @@ export function ingest(routeSource, rawBodyBuf, headers) {
       appendLedger(doc.source, prev);
     }
 
-    // 1. Write brain page (title lives in Markdown frontmatter + H1; real CLI takes --file --json)
+    const syncSource = resolveSyncSource();
+    // 1. Write brain page (bound to syncSource when set so put + sync target one source)
     if (prev.status === "new") {
       const stageMd = path.join(tmpDir, "page.md");
       fs.writeFileSync(stageMd, doc.markdown, { mode: 0o600 });
+      const putArgs = ["put", doc.slug, "--file", stageMd, "--content-origin", "tool_output", "--json", ...(syncSource ? ["--source-id", syncSource] : [])];
       try {
-        execFileSync("gbrain", ["put", doc.slug, "--file", stageMd, "--json"], { encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+        execFileSync("gbrain", putArgs, { encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
       } catch (err) {
         if (err.status === 10) {
           let reqId = null;
@@ -133,18 +151,19 @@ export function ingest(routeSource, rawBodyBuf, headers) {
             const dl = writeDeadLetter(doc.source, doc.eventId, "write_request_missing_id");
             return { http: 503, status: "dead_lettered", error_code: "write_request_missing_id", dead_letter: dl };
           }
-          // Persist minimal private continuation metadata so --reconcile finishes timeline + sync without sender redelivery
-          fs.writeFileSync(path.join(BASE, "pending", `${doc.source}-${doc.eventId}.json`), JSON.stringify({ source: doc.source, eventId: doc.eventId, slug: doc.slug, contacts: doc.contacts, request_id: reqId }) + "\n", { mode: 0o600 });
-          appendLedger(doc.source, { ...prev, status: "write_pending", request_id: reqId });
+          // Persist minimal private continuation metadata atomically so --reconcile finishes timeline + sync
+          writeFileAtomic(pendingPath, JSON.stringify({ source: doc.source, eventId: doc.eventId, slug: doc.slug, contacts: doc.contacts, request_id: reqId, sync_source: syncSource }) + "\n");
+          appendLedger(doc.source, { ...prev, status: "write_pending", request_id: reqId, sync_source: syncSource });
           return { http: 202, status: "write_pending", request_id: reqId };
         }
         throw err;
       }
       prev.status = "page_written";
+      prev.sync_source = syncSource;
       appendLedger(doc.source, prev);
     }
 
-    return finishPageAndSync(doc, prev);
+    return finishPageAndSync({ ...doc, sync_source: prev.sync_source ?? syncSource }, prev);
   } catch (err) {
     const c = classifyError(err);
     const dl = writeDeadLetter(doc.source, doc.eventId, c.code);
@@ -157,14 +176,17 @@ export function ingest(routeSource, rawBodyBuf, headers) {
 }
 
 function finishPageAndSync(doc, prev) {
-  // 2. Exact-match person resolution via gbrain whois -> deduplicated by resolved person slug before timeline-add
+  const syncSource = doc.sync_source ?? resolveSyncSource();
+  // 2. Exact-match person resolution via gbrain whois -> verify source alignment + deduplicate by person slug
   const today = new Date().toISOString().slice(0, 10);
   const doneSlugs = new Set(prev.timeline_slugs || []);
   for (const contact of doc.contacts) {
     if (prev.timeline_done.includes(contact)) continue;
     const whoRaw = execFileSync("gbrain", ["whois", "--", contact, "--json"], { encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
     const who = JSON.parse(whoRaw || "{}");
-    const slug = (Array.isArray(who.matches) && who.matches.length === 1 && !who.ambiguous) ? who.matches[0]?.slug : null;
+    const match = (Array.isArray(who.matches) && who.matches.length === 1 && !who.ambiguous) ? who.matches[0] : null;
+    const sameSource = !syncSource || !match?.source_id || match.source_id === syncSource;
+    const slug = (match?.slug && sameSource) ? match.slug : null;
     if (slug && !doneSlugs.has(slug)) {
       execFileSync("gbrain", ["timeline-add", slug, today, `Inbound ${doc.source} (${doc.eventId}) -> ${doc.slug}`], { timeout: GBRAIN_TIMEOUT_MS, stdio: "pipe" });
       doneSlugs.add(slug);
@@ -174,10 +196,9 @@ function finishPageAndSync(doc, prev) {
     appendLedger(doc.source, prev);
   }
 
-  // 3. Sync BEFORE marking complete so sync failure retries cleanly on redelivery
-  const syncSource = process.env.GBRAIN_SYNC_SOURCE;
+  // 3. Sync BEFORE marking complete (require GBRAIN_SYNC_SOURCE when autopilot is live)
   const syncArgs = process.env.GBRAIN_AUTOPILOT_LIVE === "1"
-    ? (syncSource ? ["sync", "trigger", "--source", syncSource] : ["sync", "trigger"])
+    ? ["sync", "trigger", "--source", syncSource]
     : (syncSource ? ["sync", "--source", syncSource, "--no-pull"] : ["sync", "--no-pull"]);
   execFileSync("gbrain", syncArgs, { timeout: GBRAIN_TIMEOUT_MS, stdio: "pipe" });
   fs.rmSync(path.join(BASE, "pending", `${doc.source}-${doc.eventId}.json`), { force: true });
@@ -185,19 +206,28 @@ function finishPageAndSync(doc, prev) {
   return { http: 200, status: "complete", slug: doc.slug };
 }
 
-// Local reconciler for write_pending deliveries (run via `node runner.mjs --reconcile` on a timer; does not depend on sender redelivery after HTTP 202)
+// Local reconciler for write_pending deliveries (isolated per file so one corrupt/expired record never blocks later ones)
 export function reconcilePending() {
   ensureDirs();
   const pendingDir = path.join(BASE, "pending");
   const results = [];
   for (const file of fs.readdirSync(pendingDir).filter((f) => f.endsWith(".json"))) {
     const p = path.join(pendingDir, file);
-    const meta = JSON.parse(fs.readFileSync(p, "utf8"));
+    let meta;
+    try {
+      meta = JSON.parse(fs.readFileSync(p, "utf8"));
+      if (!meta?.source || !meta?.eventId || !meta?.request_id) throw new Error("invalid_pending_meta");
+    } catch {
+      writeDeadLetter("reconcile", file.replace(/\.json$/, ""), "corrupt_pending_record");
+      fs.rmSync(p, { force: true });
+      results.push({ file, status: "dead_lettered", error_code: "corrupt_pending_record" });
+      continue;
+    }
     const lockPath = path.join(BASE, "locks", `${meta.source}-${meta.eventId}.lock`);
     const lockFd = acquireLock(lockPath);
     if (lockFd === null) continue;
     try {
-      const prev = readLedger(meta.source).get(meta.eventId) || { eventId: meta.eventId, status: "write_pending", request_id: meta.request_id, timeline_done: [], timeline_slugs: [] };
+      const prev = readLedger(meta.source).get(meta.eventId) || { eventId: meta.eventId, status: "write_pending", request_id: meta.request_id, sync_source: meta.sync_source ?? null, timeline_done: [], timeline_slugs: [] };
       if (prev.status === "complete") { fs.rmSync(p, { force: true }); continue; }
       const stRaw = execFileSync("gbrain", ["write-request", String(meta.request_id), "--json"], { encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
       const st = JSON.parse(stRaw || "{}");
@@ -212,6 +242,18 @@ export function reconcilePending() {
         results.push(finishPageAndSync(meta, prev));
       } else {
         results.push({ eventId: meta.eventId, status: "write_pending", state: st.state || "queued" });
+      }
+    } catch (err) {
+      const c = classifyError(err);
+      const raw = `${err?.stdout || ""}\n${err?.stderr || ""}`;
+      if (/not_found/i.test(raw)) {
+        writeDeadLetter(meta.source, meta.eventId, "write_request_not_found");
+        appendLedger(meta.source, { eventId: meta.eventId, status: "new", request_id: null, timeline_done: [] });
+        fs.rmSync(p, { force: true });
+        results.push({ eventId: meta.eventId, status: "dead_lettered", error_code: "write_request_not_found" });
+      } else {
+        writeDeadLetter(meta.source, meta.eventId, c.code);
+        results.push({ eventId: meta.eventId, status: "error", error_code: c.code });
       }
     } finally {
       fs.closeSync(lockFd);

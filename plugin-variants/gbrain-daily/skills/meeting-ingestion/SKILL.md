@@ -73,12 +73,12 @@ timeline links.
 |---|---|---|
 | Brain visibility check | `gbrain status` | `whoami` |
 | Dedup lookup (`source_id`) | `gbrain list --slug-prefix meetings/ --where source_id=<id>` (repeat for `sources/meetings/`) | `list_pages { slug_prefix: "meetings/", where: { source_id: "<id>" } }` (or `search { query: "<id>", match: "keyword" }`) |
-| Attendee / company lookup | `gbrain whois <email> --json` (email first, then display name) | `entity { name: "<email or name>", variants: false }` |
-| Create / replace page | `gbrain put <slug> --file <path>` | `put_page` (pass `content_origin: "tool_output"` for external transcripts) |
+| Attendee / company lookup | `gbrain whois <email> --json` (email first, then display name) | `entity { name: "<email or name>" }` (verify exact match; `variants: false` is `full`-surface only) |
+| Create / replace page | `gbrain put <slug> --file <path> --content-origin tool_output` | `put_page` (omit `content_origin` on `core` surface; pass `content_origin: "tool_output"` on `full` surface only) |
 | Update existing entity page | `gbrain append <slug> --file <path>` or `gbrain put <slug> --file <path>` | `edit_page` |
 | Timeline entry | `gbrain timeline-add <slug> <YYYY-MM-DD> "<summary>"` | `add_timeline_entry` |
 | Read-back verification | `gbrain get <slug>` | `get_page` |
-| Cross-day timeline check | `gbrain day <YYYY-MM-DD>` | `get_timeline` (skip if unavailable) |
+| Cross-day timeline check | `gbrain day <YYYY-MM-DD>` | `entity_timeline` (or `get_timeline` on `full` surface; skip if unavailable) |
 | Raw audio retention | `gbrain files upload-raw <audio> --page <slug> --type audio` (read camelCase `storagePath`) | **Unavailable** (`file_upload` is local-stdio-admin only -> text-only; report `Raw audio upload: skipped (hosted transport)`) |
 
 ## Phase 0: Consent, Visibility & Paid-Flow Separation
@@ -129,17 +129,23 @@ timeline links.
    keys, passwords, SSN/financial IDs, and unapproved private contact details
    with `<REDACTED:kind>` before staging. Delete any unredacted temporary
    transcript file once the sanitized record is built (or if the user declines).
-4. **Exact idempotency check:** compute `source_id` from the recording/provider
-   event ID (or SHA-256 of normalized source bytes). Run the exact frontmatter
-   lookup across `meetings/` and `sources/meetings/` (`list_pages { slug_prefix,
-   where: { source_id } }` / `gbrain list --slug-prefix meetings/ --where
-   source_id=<id>`). If already filed, show the existing slug and stop unless
-   the user asks to update it.
+4. **Exact idempotency & resume check:** compute `source_id` from the recording/
+   provider event ID (or SHA-256 of normalized source bytes). Check the local
+   per-effect journal (`~/.cache/meeting-ingestion/<source_id>/journal.json`)
+   FIRST, then run the exact frontmatter lookup across `meetings/` and
+   `sources/meetings/` (`list_pages { slug_prefix, where: { source_id } }` /
+   `gbrain list --slug-prefix meetings/ --where source_id=<id>`). If the
+   meeting already exists but approved entity updates or timeline entries remain
+   incomplete in the journal, resume those missing effects under their original
+   `request_id`s; stop as complete only when all approved effects are done.
 
 ## Phase 2: Read-Only Attendee & Organization Resolution
 
+Read `skills/_brain-filing-rules.md` before creating any new page.
+
 1. Resolve every attendee **email first** (`gbrain whois <email> --json` on CLI;
-   `entity { name, variants: false }` on Hosted MCP), then by display name.
+   `entity { name }` on Hosted MCP `CORE_OPS`, confirming exact email/name match;
+   add `variants: false` only on `full` surface), then by display name.
 2. Before proposing any new `people/` page for a name heard only in a
    transcript, run `phonetic-name-guard` (if installed in the host catalog;
    otherwise compare against `list_pages { slug_prefix: "people/" }`).
@@ -250,7 +256,8 @@ Commit strictly in **referential order**:
 1. **Create approved missing entity stubs only** (`people/`, `companies/` —
    no meeting citations yet).
 2. **Write transcript sidecar** (`sources/meetings/...`, transcript branch
-   only) with `content_origin: "tool_output"` on MCP.
+   only) carrying `subtype: transcript` and `facts_backstop: false` in the sidecar's frontmatter
+   (pass `--content-origin tool_output` on CLI or `full` MCP surface; omit `content_origin` on `CORE_OPS`).
 3. **Write meeting page** (`meetings/...`) and read `facts_backstop` /
    `chronicle_backstop` from the receipt.
 4. **V6 Post-Save Read-Back & Sync:** read back the saved meeting page (and

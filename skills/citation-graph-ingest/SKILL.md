@@ -159,11 +159,12 @@ Do not rely on bare `gbrain list --source <id>` (defaults to 50 pages).
   count and offer a 5-page pilot before reading the entire corpus through an
   LLM.
 - **Before-image (per enumerated `from` page, including ended edges):** call
-  `gbrain links <slug> --source <corpus-source> --all --json` (or MCP
-  `get_links({ slug, source_id: "<corpus-source>", status: "all" })`) for each
-  candidate `from` page, and re-verify immediately before writing so Step 3
-  skips pre-existing `(from, to, link_type)` identities (live or ended) by
-  default and rollback only ever removes edges proven created by this run.
+  `gbrain links <slug> --source <corpus-source> --all --status all --json` (or
+  MCP `get_links({ slug, source_id: "<corpus-source>", status: "all", limit: 500 })`,
+  looping with `cursor: next_cursor` until `next_cursor` is absent) for each
+  candidate `from` page, and re-verify completely immediately before writing so
+  Step 3 skips pre-existing `(from, to, link_type)` identities (live or ended)
+  by default and rollback only ever removes edges proven created by this run.
 
 ### Step 2: Dry-run validation & mandatory consent gate (stop your turn)
 

@@ -76,7 +76,7 @@ traversal, or duplicate redeliveries.
    and get explicit confirmation before connecting any live external sender.
 5. **Atomic, per-step idempotent JSONL ledger (under `$GBRAIN_HOME`):** Store
    modules, ledger, locks, and dead-letter records under
-   `${GBRAIN_HOME:-$HOME/.gbrain}/webhook-transforms/` (mode `0700`/`0600`).
+   `${GBRAIN_HOME:-$HOME}/.gbrain/webhook-transforms/` (mode `0700`/`0600`).
    Acquire an exclusive per-event lock (expiring stale locks >10 min old),
    track `page_written`, `write_pending` (with `request_id`), per-entity
    `timeline_done`, and mark `complete` **only after** `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>` when autopilot is live) succeeds.
@@ -90,7 +90,7 @@ traversal, or duplicate redeliveries.
 ### Phase 1: Scaffold the Transform Module
 
 ```bash
-export WT_DIR="${GBRAIN_HOME:-$HOME/.gbrain}/webhook-transforms"
+export WT_DIR="${GBRAIN_HOME:-$HOME}/.gbrain/webhook-transforms"
 (umask 077; mkdir -p "$WT_DIR/transforms" "$WT_DIR/ledger" "$WT_DIR/dead-letter" "$WT_DIR/locks")
 ```
 
@@ -177,12 +177,14 @@ export function transform(routeSource, payload) {
     throw Object.assign(new Error("invalid_event_id"), { httpStatus: 400 });
   }
 
+  const idHash = crypto.createHash("sha256").update(eventId).digest("hex").slice(0, 8);
+  const slugPart = `${eventId.toLowerCase()}-${idHash}`;
   const body = safeFenceBody(payload.text ?? payload.body ?? "");
   if (routeSource === "sms") {
     const rawSender = String(payload.from_contact || "unknown-sender").trim();
     const sender = escapeInlineMd(rawSender);
     const title = escapeInlineMd(`Inbound SMS from ${rawSender}`);
-    const slug = `inbox/sms-${eventId}`;
+    const slug = `inbox/sms-${slugPart}`;
     const contact = safeContact(payload.from_contact);
     return {
       source: routeSource, eventId, slug, title,
@@ -194,7 +196,7 @@ export function transform(routeSource, payload) {
   const author = escapeInlineMd(rawAuthor);
   const url = safeHttpUrl(payload.url);
   const title = escapeInlineMd(payload.title ? String(payload.title) : `Social mention by ${rawAuthor}`);
-  const slug = `media/mentions/${routeSource}-${eventId}`;
+  const slug = `media/mentions/${routeSource}-${slugPart}`;
   const contacts = Array.isArray(payload.mentions) ? payload.mentions.map(safeContact).filter(Boolean).slice(0, 20) : [];
   return {
     source: routeSource, eventId, slug, title, contacts,
@@ -206,7 +208,7 @@ export function transform(routeSource, payload) {
 ### Phase 2: Runnable Local Dry Run (Node 20.11+ ESM, Zero Brain Writes)
 
 ```bash
-export WT_DIR="${GBRAIN_HOME:-$HOME/.gbrain}/webhook-transforms"
+export WT_DIR="${GBRAIN_HOME:-$HOME}/.gbrain/webhook-transforms"
 node --input-type=module -e '
 import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
@@ -262,7 +264,7 @@ reference runner enforces every Phase 1–5 contract invariant:
 Prune dead-letter records older than 14 days daily:
 
 ```bash
-find "${GBRAIN_HOME:-$HOME/.gbrain}/webhook-transforms/dead-letter" -type f -mtime +14 -delete 2>/dev/null || true
+find "${GBRAIN_HOME:-$HOME}/.gbrain/webhook-transforms/dead-letter" -type f -mtime +14 -delete 2>/dev/null || true
 ```
 
 ## Anti-Patterns

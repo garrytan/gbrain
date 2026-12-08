@@ -233,10 +233,9 @@ tree!) and invoke `gbrain eval cross-modal` with required `--task` and bounded
 TMP_JSON=$(mktemp /tmp/compendium-XXXXXX.json)
 TMP_COMP=$(mktemp /tmp/compendium-XXXXXX.md)
 trap 'rm -f "$TMP_JSON" "$TMP_COMP"' EXIT
-gbrain get research/<topic-slug>/compendium --body full --json > "$TMP_JSON"
-# Confirm revision matches Phase 3 before sending to judges, then extract body:
-jq -r '.revision' "$TMP_JSON"
-jq -r '.content' "$TMP_JSON" > "$TMP_COMP"
+gbrain get research/<topic-slug>/compendium --body full --include-content --json > "$TMP_JSON"
+jq -e '.content | type == "string" and length > 0' "$TMP_JSON" >/dev/null
+jq -r '.revision' "$TMP_JSON" && jq -r '.content' "$TMP_JSON" > "$TMP_COMP"
 gbrain eval cross-modal \
   --task "Synthesize a verified, multi-source research compendium on <Topic> (<level>)" \
   --output "$TMP_COMP" \

@@ -555,6 +555,8 @@ export const BUNDLED_SKILLS: readonly BundledSkillMeta[] = [
     "name": "meeting-ingestion",
     "audience": "downstream",
     "assets": [
+      "_brain-filing-rules.json",
+      "_brain-filing-rules.md",
       "conventions/agent-operator-protocol.md",
       "conventions/model-routing.md"
     ]

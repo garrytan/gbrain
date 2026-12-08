@@ -65,9 +65,8 @@ Validate `PIPELINE` (`^[a-z0-9-]+$`) before touching paths and never interpolate
 PIPELINE="lecture-library-curation"
 [ -n "${BRAIN_DIR:-}" ] && [ -d "$BRAIN_DIR" ] || { echo "BRAIN_DIR unset or missing" >&2; exit 1; }
 [[ "$PIPELINE" =~ ^[a-z0-9-]+$ ]] || { echo "invalid pipeline name" >&2; exit 2; }
-# Commit ONLY explicit manifest + verified output paths (never git add -A):
-git -C "$BRAIN_DIR" add -- "projects/$PIPELINE/manifest.json" "projects/$PIPELINE/MANIFEST.md"
-git -C "$BRAIN_DIR" commit -m "Checkpoint $PIPELINE manifest" -- "projects/$PIPELINE/manifest.json" "projects/$PIPELINE/MANIFEST.md"
+# Publish ONLY explicit manifest + verified output paths via the shared-checkout coordinator (never git add -A):
+(cd "$BRAIN_DIR" && gbrain git commit-push -m "Checkpoint $PIPELINE manifest" -- "projects/$PIPELINE/manifest.json" "projects/$PIPELINE/MANIFEST.md")
 ```
 
 If running on a daemon worker lane (`gbrain jobs`), note that shell-job authorization belongs strictly to the operator running the worker daemon — never attempt to enable it from a job submission. Pre-commit privacy/durability hooks must remain enabled on every checkpoint commit.

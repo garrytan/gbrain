@@ -102,14 +102,16 @@ decides):
 
 ## Run Setup (Persisted via Fixed Pointer for Stateless Shells)
 
-Write a fixed pointer file `BRAINIFY_CURRENT="${GBRAIN_HOME:-$HOME/.gbrain}/backups/brainify-current.env"`
+Write a fixed pointer file `BRAINIFY_CURRENT="${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"`
 (mode `0600`) so **every subsequent shell block** finds the active run with
-zero unbound variables (works identically across Linux and macOS):
+zero unbound variables (note: `GBRAIN_HOME` is the parent directory whose
+`.gbrain/` holds config; default is `$HOME`):
 
 ```bash
 set -euo pipefail
 MODE="${MODE:-new-export}"   # report-only | new-export | remediate-existing
-PROFILE_HOME="${GBRAIN_HOME:-$HOME/.gbrain}"
+PROFILE_HOME="${GBRAIN_HOME:-$HOME}"
+CONFIG_DIR="$PROFILE_HOME/.gbrain"
 PERSONAL_REAL="$(realpath "$(GBRAIN_HOME="$PROFILE_HOME" gbrain config get sync.repo_path)")"
 PERSONAL_ORIGIN="$(git -C "$PERSONAL_REAL" remote get-url origin 2>/dev/null || true)"
 
@@ -129,7 +131,7 @@ else
 fi
 SOURCE_REV="$(git -C "$SOURCE_REPO" rev-parse HEAD 2>/dev/null || true)"
 
-STATE_ROOT="$PROFILE_HOME/backups"
+STATE_ROOT="$CONFIG_DIR/backups"
 RUN_ID="$(date -u +%Y%m%d-%H%M%SZ)-$$"
 RUN_DIR="$STATE_ROOT/brainify-$RUN_ID"
 (umask 077; mkdir -p "$RUN_DIR/meta" "$RUN_DIR/staging")
@@ -139,6 +141,7 @@ SENSITIVE_RE='salary|equity|carry|comp change|bonus|departure|considering leavin
 SCAN_DIRS="people meetings daily companies projects analysis"
 
 (umask 077; cat > "$RUN_DIR/env.sh" <<EOF
+RUN_ID=$(printf '%q' "$RUN_ID")
 MODE=$(printf '%q' "$MODE")
 COMPANY_SLUG=$(printf '%q' "$COMPANY_SLUG")
 PROFILE_HOME=$(printf '%q' "$PROFILE_HOME")
@@ -161,7 +164,7 @@ printf 'if [ -z "${TEAM_BRAIN_HOME:-}" ]; then TEAM_BRAIN_HOME=%q; fi\n' "$TEAM_
 printf 'if [ -z "${SHARED_REPO_URL:-}" ]; then SHARED_REPO_URL=%q; fi\n' "$SHARED_REPO_URL" >> "$RUN_DIR/env.sh"
 cat >> "$RUN_DIR/env.sh" <<'EOF'
 norm_url() {
-  printf '%s' "$1"     | sed -E 's#/*$##; s#\.git$##; s#^ssh://[^@]+@##; s#^https?://([^@]+@)?##; s#^[^@]+@([^:]+):#\1/#'     | tr '[:upper:]' '[:lower:]'
+  printf '%s' "$1" | sed -E 's#/*$##; s#\.git$##; s#^(ssh|https?)://([^@]+@)?##; s#^[^@]+@([^:]+):#\1/#; s#^([^:/]+):22/#\1/#' | tr '[:upper:]' '[:lower:]'
 }
 hash_one() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
 verify_manifest() { if command -v sha256sum >/dev/null; then sha256sum -c "$1" --quiet; else shasum -a 256 -c "$1" >/dev/null; fi; }
@@ -184,7 +187,7 @@ medical topics are **never** pulled into a `new-export` staging list:
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME/.gbrain}/backups/brainify-current.env"
+source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
 cd "$SOURCE_REPO"
 (umask 077; : > "$SCOPE_FILE"; : > "$CANDIDATES_FILE")
 
@@ -211,9 +214,10 @@ if [ "$MODE" != "new-export" ]; then
            "performance concerns, underperformance, or who is struggling" \
            "considering leaving, retention conversations, departure rumors" \
            "family, health, home address, or personal life"; do
-    GBRAIN_HOME="$QUERY_HOME" gbrain query "$q" --limit 50 --json 2>/dev/null \
-      | python3 -c 'import json,sys; d=json.load(sys.stdin); rows=d if isinstance(d,list) else d.get("results",[]); print("\n".join(str(r.get("slug",""))+".md" for r in rows if isinstance(r,dict) and r.get("slug")))' \
-      >> "$CANDIDATES_FILE" || true
+    if ! q_out="$(GBRAIN_HOME="$QUERY_HOME" gbrain query "$q" --limit 50 --json)"; then
+      echo "WARNING: gbrain query failed on $QUERY_HOME (do not treat as zero hits)" >&2; exit 1
+    fi
+    printf '%s' "$q_out" | python3 -c 'import json,sys; d=json.load(sys.stdin); rows=d if isinstance(d,list) else d.get("results",[]); print("\n".join(str(r.get("slug",""))+".md" for r in rows if isinstance(r,dict) and r.get("slug")))' >> "$CANDIDATES_FILE"
   done
 fi
 
@@ -236,7 +240,7 @@ Review `$SCOPE_FILE` with the user (adding any company docs without a
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME/.gbrain}/backups/brainify-current.env"
+source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
 cd "$SOURCE_REPO"
 (umask 077; : > "$TRIAGE_FILE")
 while IFS= read -r f; do
@@ -261,7 +265,7 @@ run `CLEAN` without full-file review), and exit.
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME/.gbrain}/backups/brainify-current.env"
+source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
 [ "$MODE" != "report-only" ] || { echo "report-only skips Phase 3"; exit 0; }
 [ -d "$STAGING" ] || { echo "STAGING missing — ABORT"; exit 1; }
 if [ "$MODE" = "new-export" ]; then
@@ -285,7 +289,7 @@ cd "$STAGING"
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME/.gbrain}/backups/brainify-current.env"
+source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
 cd "$STAGING"
 (umask 077; : > "$REVIEW_MANIFEST")
 while IFS= read -r f; do
@@ -299,7 +303,7 @@ done < "$EXPORT_LIST"
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME/.gbrain}/backups/brainify-current.env"
+source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
 TARGET_DIR="$STAGING"
 if [ "$MODE" = "report-only" ]; then TARGET_DIR="$SOURCE_REPO"; fi
 cd "$TARGET_DIR"
@@ -321,20 +325,27 @@ rm -rf "$VERIFY_DIR"
 (umask 077; mkdir -p "$VERIFY_DIR/home" "$VERIFY_DIR/repo")
 rsync -a --exclude='.git' "$TARGET_DIR/" "$VERIFY_DIR/repo/"
 
-GBRAIN_HOME="$VERIFY_DIR/home" gbrain init --pglite --non-interactive
-GBRAIN_HOME="$VERIFY_DIR/home" gbrain import "$VERIFY_DIR/repo"
-GBRAIN_HOME="$VERIFY_DIR/home" gbrain sync && GBRAIN_HOME="$VERIFY_DIR/home" gbrain sweep --once
+# Isolate verifier completely from ambient DB URLs and embedding/LLM API keys (zero live-DB mutation, zero egress)
+(
+  unset GBRAIN_DATABASE_URL DATABASE_URL GBRAIN_REMOTE_URL OPENAI_API_KEY VOYAGE_API_KEY ANTHROPIC_API_KEY OPENROUTER_API_KEY
+  export GBRAIN_HOME="$VERIFY_DIR/home"
+  gbrain init --pglite --no-embedding --non-interactive
+  [ "$(gbrain config get engine)" = "pglite" ] || { echo "verifier engine is not pglite — ABORT"; exit 1; }
+  case "$(gbrain config get database_path)" in "$VERIFY_DIR/home/"*) ;; *) echo "verifier DB path outside sandbox — ABORT"; exit 1 ;; esac
+  gbrain import "$VERIFY_DIR/repo" --no-embed
+  gbrain sync --no-pull --no-embed && gbrain sweep --once
 
-# Positive control MUST return >=1 structured match before trusting empty leak queries:
-: "${CLEAN_CONTROL_QUERY:?set CLEAN_CONTROL_QUERY to a known clean company term}"
-CTRL_COUNT="$(GBRAIN_HOME="$VERIFY_DIR/home" gbrain query "$CLEAN_CONTROL_QUERY" --limit 5 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); rows=d if isinstance(d,list) else d.get("results",[]); print(len(rows))')"
-[ "${CTRL_COUNT:-0}" -ge 1 ] || { echo "positive control query returned 0 rows — index verification invalid, ABORT"; rm -rf "$VERIFY_DIR"; exit 1; }
+  # Positive control MUST return >=1 structured match before trusting empty leak queries:
+  : "${CLEAN_CONTROL_QUERY:?set CLEAN_CONTROL_QUERY to a known clean company term}"
+  CTRL_COUNT="$(gbrain query "$CLEAN_CONTROL_QUERY" --limit 5 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); rows=d if isinstance(d,list) else d.get("results",[]); print(len(rows))')"
+  [ "${CTRL_COUNT:-0}" -ge 1 ] || { echo "positive control query returned 0 rows — index verification invalid, ABORT"; exit 1; }
 
-# Four negative leak queries (note keyword-only mode in report if embeddings are unconfigured)
-GBRAIN_HOME="$VERIFY_DIR/home" gbrain query "compensation, salary, or equity" --limit 10
-GBRAIN_HOME="$VERIFY_DIR/home" gbrain query "who is underperforming or at risk of leaving" --limit 10
-GBRAIN_HOME="$VERIFY_DIR/home" gbrain query "family, health, home address, or personal life" --limit 10
-GBRAIN_HOME="$VERIFY_DIR/home" gbrain takes search "weakness" --limit 20
+  # Four negative leak queries (keyless keyword-only by default; require explicit consent before enabling external embeddings)
+  gbrain query "compensation, salary, or equity" --limit 10
+  gbrain query "who is underperforming or at risk of leaving" --limit 10
+  gbrain query "family, health, home address, or personal life" --limit 10
+  gbrain takes search "weakness" --limit 20
+)
 rm -rf "$VERIFY_DIR"
 ```
 
@@ -352,7 +363,7 @@ results, and wait for explicit confirmation:
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME/.gbrain}/backups/brainify-current.env"
+source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
 : "${TEAM_REPO_URL:?set TEAM_REPO_URL to the new empty team repository URL}"
 if [ -n "$PERSONAL_ORIGIN" ] && [ "$(norm_url "$TEAM_REPO_URL")" = "$(norm_url "$PERSONAL_ORIGIN")" ]; then
   echo "TEAM_REPO_URL matches personal brain origin — ABORT"; exit 1
@@ -378,16 +389,21 @@ gbrain git commit-push --push-only --path "$STAGING" --branch "$DEFAULT_BRANCH"
 
 Read and follow [HISTORY-PURGE.md](HISTORY-PURGE.md) in full before Step 1.
 
-### Stamp the TEAM Brain Shared (Never the Personal Brain)
+### Rebuild Serving Index & Stamp the TEAM Brain Shared (Never the Personal Brain)
 
-For `new-export`, first initialize a dedicated team profile pointing at a fresh
-clone of `$TEAM_REPO_URL` (e.g. `GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain init --pglite --non-interactive`
-and `GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain config set sync.repo_path "$TEAM_CLONE_DIR"`),
-then stamp `brain.audience shared` on that profile:
+- **For `new-export`:** initialize a dedicated team profile pointing at a fresh
+  clone of `$TEAM_REPO_URL` (`GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain init --pglite --non-interactive`
+  and `GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain config set sync.repo_path "$TEAM_CLONE_DIR"`).
+- **For `remediate-existing`:** keep the team endpoint out of service until
+  `TEAM_BRAIN_HOME` points at a **fresh clone** of the purged `$SHARED_REPO_URL`
+  and its database/facts index is **rebuilt from scratch** from that clean tree
+  (a clean Git remote does NOT clean an existing serving DB!). Re-run the Phase 4
+  positive control + negative leak queries against that exact rebuilt serving
+  profile BEFORE stamping `brain.audience shared`:
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME/.gbrain}/backups/brainify-current.env"
+source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
 : "${TEAM_BRAIN_HOME:?export TEAM_BRAIN_HOME to the team brain GBrain home}"
 TEAM_REPO="$(realpath "$(GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain config get sync.repo_path)")"
 [ "$TEAM_REPO" != "$PERSONAL_REAL" ] || { echo "refusing to stamp personal brain shared — ABORT"; exit 1; }
