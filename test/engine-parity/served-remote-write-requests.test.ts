@@ -167,8 +167,10 @@ test('L3 credential rebound to another enabled member cannot inherit its queued 
       remoteCall(engine, 'list_write_requests', {}, rebound.ctx),
       remoteCall(engine, 'cancel_write_request', { request_id: OWN_3 }, rebound.ctx),
     ]);
-    expect(answers.map(codeOf)).toEqual(['not_found', null, 'not_found']);
-    expect(answers[1].body.requests).toEqual([]);
+    // The snapshot no longer matches the stored binding, so it is nobody: the reads stop at the requester-scope gate
+    // (access/caller.ts memberIdentityFor) and the cancel finds no receipt of its own.
+    expect(answers.map(codeOf)).toEqual(['requester_scope_required', 'requester_scope_required', 'not_found']);
+    expect(answers[1].body.requests).toBeUndefined();
     expect((await engine.readWriteRequest('legacy_token', id, OWN_3))?.state).toBe('queued');
   });
 }, 240_000);
@@ -189,7 +191,7 @@ test('credential binding at receipt admission survives get list cancel and store
     };
     expect(await read()).toEqual({ get: null, ids: [OWN_4] });
     await bindCredential(engine, target, { member: 'dana-member' });
-    expect(await read()).toEqual({ get: 'not_found', ids: [] });
+    expect(await read()).toEqual({ get: 'requester_scope_required', ids: [] });
     const cancel = await remoteCall(engine, 'cancel_write_request', { request_id: OWN_4 }, me.ctx);
     expect(codeOf(cancel)).toBe('not_found');
     await expect(authorizeStoredRequest(engine, row)).rejects.toMatchObject({ code: 'permission_denied' });
@@ -292,7 +294,8 @@ parityTest('a disabled or removed bound token cannot read, list, or cancel its o
     remoteCall(engine, 'list_write_requests', {}, removed.ctx),
     remoteCall(engine, 'cancel_write_request', { request_id: OWN_2 }, removed.ctx),
   ]);
-  expect(answers.map(codeOf)).toEqual(['permission_denied', 'permission_denied', 'permission_denied']);
+  // A removed member's credential has no stored binding left, so its reads stop at the requester-scope gate.
+  expect(answers.map(codeOf)).toEqual(['requester_scope_required', 'requester_scope_required', 'permission_denied']);
   expect((await engine.readWriteRequest((removed.auth.principal as { kind: string }).kind, (removed.auth.principal as { id: string }).id, OWN_2))?.state).toBe('queued');
 
   return { disabled: 3, removed: 3 };

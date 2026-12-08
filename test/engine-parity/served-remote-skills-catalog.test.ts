@@ -190,11 +190,11 @@ describe("a member's claimed grant on a catalog read", () => {
    * A member's catalog read on a served route crosses with its claimed grant, and the brain server checks the claim against
    * the store before the op runs (served/remote-claim.ts verifyRemoteClaim, from owner-ipc/owner-ops.ts runOperation):
    * the honest claim of bob-example's read token lists the catalog; a claim that widens it to write is refused, reason
-   * scope_widened; the same claim after the token is revoked is refused, reason credential_revoked. In process (PGLite,
-   * Postgres, a Rust arm that is not served) dispatch takes the grant it is given, so the widened grant lists the catalog;
-   * the revoked one is refused by the catalog read itself (its reader-token check: permission_denied with no reason,
-   * "The shared skill reader token was revoked."). The MCP HTTP layer verifies the bearer before dispatch and refuses the
-   * revoked one on every arm.
+   * scope_widened. In process (PGLite, Postgres, a Rust arm that is not served) dispatch takes the scopes it is given, so
+   * the widened grant lists the catalog. The revoked grant no longer matches its stored binding (access/caller.ts
+   * memberIdentityFor), so on every arm it is nobody on a brain that serves several people and the requester-scope gate
+   * refuses it before the catalog read runs or the claim is sent (requester_scope_required). The MCP HTTP layer verifies
+   * the bearer before dispatch and refuses the revoked one on every arm.
    */
   test('a served route refuses a widened or revoked member claim before list_skills runs; in process the HTTP layer refuses the revoked bearer', async () => {
     for (const arm of arms()) {
@@ -219,13 +219,16 @@ describe("a member's claimed grant on a catalog read", () => {
         expect(await revokeLegacyTokenById(engine, minted.id)).toBe(true);
         const revoked = await http(engine, 'list_skills', { schema_version: 2 }, honest, seen);
         answers.revoked = listed(revoked);
-        if (!served) expect(String(revoked.body.message)).toBe('The shared skill reader token was revoked.');
+        expect(String(revoked.body.message)).toContain('is bound to nobody, so list_skills was refused and nothing was read');
         answers.bearer = await provider.verifyAccessToken(minted.token).then(() => 'accepted', () => 'refused');
         expect(seen.join('\n')).not.toContain('token_secret');
         const both = { answered: ['notes', 'plans'] };
+        // The dispatch gate refuses the revoked claim on every arm, before a served route sends it (the server's own
+        // credential_revoked refusal is proved on the job reads, served-remote-jobs.test.ts).
+        const gate = { code: 'requester_scope_required', reason: 'created_after' };
         expect(answers).toEqual(served
-          ? { honest: both, widened: { code: 'permission_denied', reason: 'scope_widened' }, revoked: { code: 'permission_denied', reason: 'credential_revoked' }, bearer: 'refused' }
-          : { honest: both, widened: both, revoked: { code: 'permission_denied', reason: null }, bearer: 'refused' });
+          ? { honest: both, widened: { code: 'permission_denied', reason: 'scope_widened' }, revoked: gate, bearer: 'refused' }
+          : { honest: both, widened: both, revoked: gate, bearer: 'refused' });
       });
     }
   }, 240_000);

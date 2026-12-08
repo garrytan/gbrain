@@ -521,9 +521,10 @@ describe("a member's claimed grant on a job read", () => {
    *  - the honest claim of alice-example's admin token answers (the lock as '[redacted]');
    *  - a claim that widens alice-example's read token to admin is refused, reason scope_widened;
    *  - the admin token's claim after the token is revoked is refused, reason credential_revoked.
-   * In process (PGLite, Postgres, a Rust arm that is not served) dispatch takes the grant it is given: the MCP HTTP layer
-   * verifies the bearer before dispatch (GBrainOAuthProvider.verifyAccessToken), so the in-process answer to the same
-   * grant objects is the job, and the revoked bearer itself is refused by that verification on every arm.
+   * In process (PGLite, Postgres, a Rust arm that is not served) dispatch takes the scopes it is given (the MCP HTTP layer
+   * verifies the bearer before dispatch, GBrainOAuthProvider.verifyAccessToken), so the widened grant reads the job. The
+   * member is read again against the credential's stored binding (access/caller.ts memberIdentityFor), so the revoked
+   * grant is nobody: it is fenced to its own jobs and reads none. The revoked bearer itself is refused on every arm.
    */
   test('a served route refuses a widened or revoked member claim before the job read runs; in process the HTTP layer refuses the revoked bearer', async () => {
     for (const arm of arms()) {
@@ -563,7 +564,9 @@ describe("a member's claimed grant on a job read", () => {
           'revoked get_job': refusedFor('credential_revoked'), 'revoked list_jobs': refusedFor('credential_revoked'), bearer: 'refused' }
         : { 'honest get_job': { answered: '[redacted]' }, 'honest list_jobs': { answered: list },
           'widened get_job': { answered: '[redacted]' }, 'widened list_jobs': { answered: list },
-          'revoked get_job': { answered: '[redacted]' }, 'revoked list_jobs': { answered: list }, bearer: 'refused' });
+          // A fenced get_job on the in-process Rust arm stops on its typed refusal, as in the fenced read above.
+          'revoked get_job': arm.backend === 'rust' ? { code: 'engine_capability_missing', reason: 'raw_sql' } : { code: 'not_found', reason: null },
+          'revoked list_jobs': { answered: {} }, bearer: 'refused' });
     }
   }, 240_000);
 });

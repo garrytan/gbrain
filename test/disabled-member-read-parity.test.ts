@@ -1,13 +1,15 @@
 /**
- * A member who was disabled after its credential was verified reads exactly what an ungranted member reads
- * (MUST-4, folded into the N-MUST-1 ruling).
+ * A member who was disabled after its credential was verified reads no more than an ungranted member reads
+ * (MUST-4, folded into the N-MUST-1 ruling): an OAuth client reads exactly what an ungranted member reads, and a legacy
+ * token gets exactly the refusal a token bound to nobody gets (dispatch rechecks the binding, stale-credential-binding.test.ts).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: a remote read (get_page, list_pages, search, query, get_tags, get_links, get_backlinks, get_timeline,
  *    get_chunks, resolve_slugs, get_versions, traverse_graph, whoami) from a credential bound to a member who is disabled after
  *    the credential was verified (a stale AuthInfo that still names the member, its groups and, in the owner variant, the
- *    owner flag) gets, byte for byte, the reply an ungranted live member gets, on the default source and on a granted
- *    source, for a legacy token and an OAuth client. Where the two replies differ only because the ungranted member's reply
+ *    owner flag) gets, byte for byte, on the default source and on a granted source: for an OAuth client, the reply an
+ *    ungranted live member gets; for a legacy token, the reply a token bound to nobody gets (requester_scope_required
+ *    while the brain serves several people). Where the client's two replies differ only because the ungranted member's reply
  *    names its own member (whoami: its member and groups), the disabled member's reply is the one an unbound caller gets (whoami only).
  *    The disabled member never reads a page only it was named on, and no reply names the disabled member.
  *  - Regression: memberIdentityFor trusted the verifier's AuthInfo.member whenever it was present, so a member disabled
@@ -20,7 +22,7 @@
  *
  * Reference differences between an unbound caller (W) and an ungranted member (U), named and not changed here: (1) a legacy token
  * bound to no member is refused with requester_scope_required while the brain serves several people, where U reads (a disabled
- * member's token is not refused: the gate is for connections that were never bound, and D reads as U does); (2) an OAuth
+ * member's token is refused the same way: the gate rereads the binding and finds no live member, so D reads as W does); (2) an OAuth
  * client bound to no member is told, on a get_page not_found, the soft-delete and fuzzy hints a member's credential is never sent;
  * (3) whoami: U names its own member, groups and requester scope, W reads as bound to none with the note that says so.
  *
@@ -146,11 +148,17 @@ describe(`a disabled member reads no more than an ungranted member${owner ? ' (t
       if (c.op === 'whoami') {
         // The ungranted member's whoami names its own member and groups; the disabled member reads as an unbound caller does.
         expect(d).toBe(w);
+      } else if (kind === 'token') {
+        // A legacy token: the requester-scope gate rereads the binding, finds no live member and refuses as it refuses a token bound to
+        // nobody (W), before any read. The ungranted member (U) is not refused, so the disabled member reads less than U.
+        expect(d).toBe(w);
+        expect(JSON.parse(d)).toMatchObject({ code: 'requester_scope_required' });
+        expect(replies.D.isError).toBe(true);
+        expect(u).not.toBe(d);
       } else {
-        // Every other read: the bytes an ungranted member gets, for a token and an OAuth client alike. The requester-scope gate that refuses a
-        // token bound to no member (W) does not apply to a credential the verifier bound to a member who is gone, so D reads as U does.
+        // An OAuth client: the bytes an ungranted member gets.
         expect(d).toBe(u);
-        if (kind === 'client' && w !== u) expect(JSON.parse(w)).toMatchObject({ code: 'page_not_found' });
+        if (w !== u) expect(JSON.parse(w)).toMatchObject({ code: 'page_not_found' });
       }
     }, 240_000);
   }

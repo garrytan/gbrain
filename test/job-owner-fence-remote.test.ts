@@ -153,6 +153,8 @@ describe('who keeps the whole-queue view', () => {
 
   test('an admin credential bound to the brain owner sees every job; on a brain with no owner set it sees only its own', () => isolated(async () => {
     await engine.executeRaw("INSERT INTO access_members (id) VALUES ('owner-example') ON CONFLICT (id) DO NOTHING");
+    // Dispatch rereads the stored binding: a credential that only claims a member is bound to nobody.
+    await engine.executeRaw("UPDATE oauth_clients SET member_id = 'owner-example' WHERE client_id = 'client-owner'");
     const operator = await queue.add('maintenance', { prompt: 'operator-only canary' });
     const theirs = await submit(remote('client-b'));
     const asOwner = credential('client-owner', { member: { id: 'owner-example', groups: [] } });
