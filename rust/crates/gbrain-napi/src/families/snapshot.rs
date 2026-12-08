@@ -60,13 +60,6 @@ fn check_version(v: u32) -> Result<(), StoreError> {
     )))
 }
 
-/// The retire holds this process took (`holdToRetire`), by id: the last id given and the holds.
-type RetireHolds = (u64, HashMap<u64, gbrain_store::retire_hold::RetireHold>);
-fn retire_holds() -> &'static Mutex<RetireHolds> {
-    static HOLDS: OnceLock<Mutex<RetireHolds>> = OnceLock::new();
-    HOLDS.get_or_init(Mutex::default)
-}
-
 /// The snapshots running in this process, by caller-chosen operation id.
 fn running() -> &'static Mutex<HashMap<String, Arc<SnapshotOp>>> {
     static RUNNING: OnceLock<Mutex<HashMap<String, Arc<SnapshotOp>>>> = OnceLock::new();
@@ -224,10 +217,16 @@ impl Pool {
     /// `store_io` and `store_corrupt`.
     #[napi]
     pub fn hold_to_retire<'env>(&self, env: &'env Env, dir: String) -> napi::Result<Object<'env>> {
+        let holds = Arc::clone(&self.retire_holds);
         spawn(env, &self.pool, move || {
             let hold = Store::hold_to_retire(&PathBuf::from(dir)).map_err(task_error)?;
-            let seed_id = hold.seed_id().map_or(Value::Null, |id| Value::String(id.to_string()));
-            let mut holds = retire_holds().lock().unwrap_or_else(|e| e.into_inner());
+            let seed_id = hold
+                .seed_id()
+                .map_or(Value::Null, |id| Value::String(id.to_string()));
+            let mut holds = holds.lock().unwrap_or_else(|e| e.into_inner());
+            if holds.2 {
+                return Err(TaskError::shutdown());
+            }
             holds.0 += 1;
             let id = holds.0;
             holds.1.insert(id, hold);
@@ -242,9 +241,14 @@ impl Pool {
         env: &'env Env,
         hold_id: String,
     ) -> napi::Result<Object<'env>> {
+        let holds = Arc::clone(&self.retire_holds);
         spawn(env, &self.pool, move || {
             let hold = hold_id.parse::<u64>().ok().and_then(|id| {
-                retire_holds().lock().unwrap_or_else(|e| e.into_inner()).1.remove(&id)
+                holds
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .1
+                    .remove(&id)
             });
             drop(hold);
             Ok(())

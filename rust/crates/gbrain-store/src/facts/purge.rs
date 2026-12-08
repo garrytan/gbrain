@@ -20,8 +20,7 @@ use super::embedding::{cosine_distance, float4_out};
 use super::privacy::PrivacyPolicy;
 use super::{
     AUDIT_ROW_SOURCES, FactRecord, OwnerOnlyCache, ROW, bigint, count_arg, fact_by_number,
-    hidden_by_policy, invalid, opt_time, page_rows, real, rows_under,
-    source_rows, write_fact,
+    hidden_by_policy, invalid, opt_time, page_rows, real, rows_under, source_rows, write_fact,
 };
 use crate::Store;
 use crate::env::iso;

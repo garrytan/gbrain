@@ -146,6 +146,7 @@ engine_migration	sync
 git_gap_census	sync
 import_members	sync
 restore	sync
+retire_hold	sync
 seed	sync
 withdrawal_context	core
 synopsis_tier	sync

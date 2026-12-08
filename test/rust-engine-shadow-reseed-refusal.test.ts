@@ -14,6 +14,7 @@ import { shadowBrainKey, shadowDirFor } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { openRustEngine } from '../src/core/rust-engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { fingerprintRow } from './helpers/seed-fingerprint-row.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
@@ -112,7 +113,7 @@ describe('a reseed refused before it changes anything (second-model review)', ()
         // The plan opens the brain to size the new seed (its disk floor); the brain is busy only once --yes runs.
         openPrimary: async () => {
           if (busy) throw Object.assign(new Error('busy'), { code: 'pglite_busy' });
-          return { capabilities: new Set(), disconnect: async () => undefined, executeRaw: async () => [] } as never;
+          return { capabilities: new Set(), disconnect: async () => undefined, executeRaw: async (sql: string) => fingerprintRow(sql) ?? [] } as never;
         },
         out: l => out.push(l), err: l => err.push(l), now: () => new Date('2026-11-29T10:20:30.000Z'), statfs: () => ({ bavail: 10_000_000, bsize: 4096 }),
       };
@@ -152,7 +153,7 @@ describe('a reseed retires a store every normal open refuses (shadow_reseed_requ
         config: () => config, loadAddon: async () => ({ ok: true as const, addon: real as never }),
         openStore: (a, p) => openRustStore(a as RustAddon, p) as never,
         holdToRetire: (a, p) => holdStoreToRetire(a, p),
-        openPrimary: async () => ({ capabilities: new Set(), disconnect: async () => undefined, executeRaw: async () => [] }) as never,
+        openPrimary: async () => ({ capabilities: new Set(), disconnect: async () => undefined, executeRaw: async (sql: string) => fingerprintRow(sql) ?? [] }) as never,
         out: l => out.push(l), err: l => err.push(l), now: () => new Date('2026-11-29T10:20:30.000Z'), statfs: () => ({ bavail: 10_000_000, bsize: 4096 }),
       };
       expect(await runEngineShadow(['reseed', '--plan', '--json'], deps), err.join('\n')).toBe(0);
@@ -192,6 +193,17 @@ describe('a reseed retires a store every normal open refuses (shadow_reseed_requ
       const second = await holdStoreToRetire(addon, dir).then(async h => { await h.close(); return null; }, e => e);
       expect((second as { code?: string }).code).toBe('rust_store_locked');
     } finally { await hold.close(); }
+    await (await holdStoreToRetire(addon, dir)).close();
+  });
+
+  withAddon('a retire hold belongs to the pool that took it: shutting that pool down releases the lock', async () => {
+    addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const dir = oldSeedDir();
+    const { Pool } = addon as unknown as { Pool: new (threads: number) => { holdToRetire(dir: string): Promise<unknown>; shutdown(waitMs: number): Promise<unknown> } };
+    const pool = new Pool(1);
+    await pool.holdToRetire(dir);
+    // The hold is never released by id, as when the worker that asked for it ends before the answer reaches it.
+    await pool.shutdown(1_000);
     await (await holdStoreToRetire(addon, dir)).close();
   });
 });

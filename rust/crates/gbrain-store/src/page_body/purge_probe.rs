@@ -309,9 +309,10 @@ fn like(text: &str, pattern: &str) -> bool {
     p == tokens.len()
 }
 
-/// `foldSql(lower(text)) LIKE ANY (patterns)`: the words of a claim occur in the text in the claim's order.
-pub(super) fn has_words(text: &str, patterns: &[String]) -> bool {
-    let folded = derivation_fold(&pg_lower(text));
+/// `foldSql(lower(text)) LIKE ANY (patterns)`: the words of a claim occur in the text in the claim's order, lowered in the
+/// store's seed fold (the fold `list_derivation_claim_forms` made the patterns in).
+pub(crate) fn has_words(matcher: &WithdrawalMatcher, text: &str, patterns: &[String]) -> bool {
+    let folded = derivation_fold(&matcher.derivation_lower(text));
     patterns.iter().any(|p| like(&folded, p))
 }
 
@@ -341,7 +342,7 @@ pub(super) fn holds_claim(
     strings_of(&d.output, &mut strings);
     strings_of(&d.receipt, &mut strings);
     strings.iter().any(|t| {
-        has_words(t, patterns) && {
+        has_words(matcher, t, patterns) && {
             let form = format!(" {} ", derivation_fold(&matcher.normalize(t)));
             needles.iter().any(|n| form.contains(n.as_str()))
         }
@@ -434,7 +435,7 @@ impl Store {
                 scanned += 1;
                 last = Some((page_id, pipeline, occurrence));
                 let text = format!("{} {}", sql_text(&d.output), sql_text(&d.receipt));
-                if has_words(&text, &q.patterns) {
+                if has_words(&matcher, &text, &q.patterns) {
                     normalized += 1;
                     if holds_claim(&matcher, &d, &q.needles, &q.patterns) {
                         if swept(&*read, &d, &page, occurrence, &rewritten)? {

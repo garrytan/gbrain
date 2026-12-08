@@ -15,7 +15,6 @@
 
 use super::captured::{id_set, named_rows};
 use super::{bigint, entity_rows, read_fact, source_rows, write_fact};
-use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::Store;
 use crate::env::iso;
 use crate::error::{Result, StoreError};
@@ -25,6 +24,7 @@ use crate::persistence::all_requests;
 use crate::persistence::projection_queue::parse_timestamptz;
 use crate::sources::read_source;
 use crate::timeline_queries::jsonb_field_text;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};

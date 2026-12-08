@@ -201,10 +201,12 @@ fn the_stored_seed_id_is_the_seed_that_owns_the_store_and_none_for_an_unseeded_o
 
 #[test]
 fn fact_fingerprints_give_the_normalized_and_the_raw_text_hash() {
-    let both = test_store().fact_fingerprints(&[
-        "Hello,  World.".to_owned(),
-        "Alice Founded  Acme".to_owned(),
-    ]).unwrap();
+    let both = test_store()
+        .fact_fingerprints(&[
+            "Hello,  World.".to_owned(),
+            "Alice Founded  Acme".to_owned(),
+        ])
+        .unwrap();
     assert_eq!(both.len(), 2);
     // v1 only lowercases and collapses white space: punctuation stays.
     assert_eq!(both[0].fingerprint_v1, sha256_hex("hello, world."));

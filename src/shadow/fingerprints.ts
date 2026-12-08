@@ -6,6 +6,7 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import type { FactFingerprints } from '../core/rust-engine/store.ts';
+import { FOLD_TABLE_SQL } from '../core/engine-sql/seed-fingerprint.ts';
 import { NOT_RUN_PROBE, type ProbeRecord } from './follow-status.ts';
 
 export const PROBE_CORPUS: readonly string[] = [
@@ -44,7 +45,9 @@ export async function sqlFingerprints(engine: BrainEngine, texts: readonly strin
 export type ProbeMeta = Omit<ProbeRecord, 'state' | 'checked_at' | 'mismatches'>;
 /** A code point the primary's `lower()` changes or `[[:space:]]` matches: `l` = ascii(lower), `n` its length (-1: the sigma rule). */
 export interface CharRow { cp: number; l: number; n: number; sp: boolean }
-interface Fixture { lower: Array<[number, number]>; space: number[]; rows: Array<{ name: string; text?: string; rep?: [string, number, string]; fingerprint: string; fingerprint_v1: string }> }
+/** One `FOLD_TABLE_SQL` row as numbers (drivers return them as numbers or strings). */
+export const charRow = (r: Record<string, unknown>): CharRow => ({ cp: Number(r.cp), l: Number(r.l), n: Number(r.n), sp: r.sp === true });
+export interface Fixture { lower: Array<[number, number]>; space: number[]; rows: Array<{ name: string; text?: string; rep?: [string, number, string]; fingerprint: string; fingerprint_v1: string }> }
 
 const SAMPLE_EVERY = 6; // every hand row and every sixth seeded row (100 of 600)
 const hex = (cp: number): string => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
@@ -80,12 +83,8 @@ export async function probeOnPrimary(engine: BrainEngine): Promise<{ sql: Finger
     `/* shadow-follow read */ SELECT gbrain_fact_fingerprint(s) AS a, gbrain_fact_fingerprint_v1(s) AS b
        FROM unnest($1::text[]) WITH ORDINALITY AS u(s, n) ORDER BY n`, [[...PROBE_CORPUS]]);
   // lower() and [[:space:]] for every scalar value in one pass; the last arm is the word-final sigma rule.
-  const chars = (await engine.executeRaw<{ cp: number | string; l: number | string; n: number | string; sp: boolean }>(
-    `/* shadow-follow read */ WITH c AS (SELECT cp, lower(chr(cp)) AS l, chr(cp) ~ '[[:space:]]' AS sp
-                                          FROM generate_series(1, 1114111) AS g(cp) WHERE cp < 55296 OR cp > 57343)
-     SELECT cp, ascii(l) AS l, length(l) AS n, sp FROM c WHERE l <> chr(cp) OR sp
-     UNION ALL SELECT 931, 0, -1, false WHERE lower(chr(913) || chr(931)) <> chr(945) || chr(963)`))
-    .map((r) => ({ cp: Number(r.cp), l: Number(r.l), n: Number(r.n), sp: r.sp }));
+  const chars = (await engine.executeRaw<Record<string, unknown>>(
+    `/* shadow-follow read */ ${FOLD_TABLE_SQL}`)).map(charRow);
   const differing = differingCodePoints(chars, ref);
   let seeded = 0;
   const sample = ref.rows.filter((r) => !r.name.startsWith('seeded ') || seeded++ % SAMPLE_EVERY === 0);

@@ -36,10 +36,7 @@
 //! so the trust stamp, the purge refusal and the indexes stay as every other fact write keeps
 //! them; a delete clears `superseded_by` on the rows that named the row.
 
-use super::{
-    AUDIT_ROW_SOURCES, FactRecord, bigint, delete_fact, page_rows, read_fact,
-    write_fact,
-};
+use super::{AUDIT_ROW_SOURCES, FactRecord, bigint, delete_fact, page_rows, read_fact, write_fact};
 use crate::Store;
 use crate::env::iso;
 use crate::error::Result;

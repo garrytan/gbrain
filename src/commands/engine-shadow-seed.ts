@@ -16,7 +16,7 @@ import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
 import type { RustEngineAddonLoad } from '../core/rust-engine/addon-loader.ts';
-import { quoteIdent } from '../core/persistence/graduation-digest.ts';
+import { digestQuery, quoteIdent } from '../core/persistence/graduation-digest.ts';
 import { LIFECYCLE_BUSY_FIX, lifecycleBusyMessage, takeLifecycleLock } from '../shadow/lifecycle-lock.ts';
 import { readManagedStorage, storageLine } from '../shadow/managed-gate.ts';
 import {
@@ -27,6 +27,7 @@ import {
   partialSeedStatus, PGLITE_NO_CAP_WARNING, PGLITE_WARN_ROWS, runPieceSeed, SEED_IMPORT_CALL_ROWS, SEED_PIECE_DEADLINE_MS, SEED_PIECE_MAX_BYTES,
   SeedStop, type PieceSeedRecord, type PieceTarget,
 } from '../shadow/seed-pieces.ts';
+import { probeSeedFingerprintContext } from '../shadow/seed-fingerprint-context.ts';
 import { SeedReadsLimitedError } from '../shadow/seed-reads.ts';
 import { readSeedIncomplete, readSeedProgress, removeSeedIncomplete, removeSeedProgress, seedIncompletePath, seedPartialView, seedProgressPath, writeSeedIncomplete } from '../shadow/seed-progress.ts';
 import { DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, SEED_BUDGET_ENV, seedRecordEntryExists, seedRecordPath } from '../shadow/seed.ts';
@@ -579,6 +580,13 @@ class SeedRun {
     try {
       const load = await this.deps.loadAddon();
       if (!load.ok) return { ok: false, kind: 'addon', code: `${load.code}: ${load.reason}` };
+      // A primary whose fingerprint semantics no store reads is refused here, before a reseed stops shadow mode or moves the store.
+      try {
+        await probeSeedFingerprintContext(digestQuery(primary), { table: true });
+      } catch (e) {
+        if ((e as { code?: unknown } | null)?.code === 'shadow_seed_fingerprint_context') return { ok: false, kind: 'fingerprint', code: String((e as Error).message) };
+        throw e;
+      }
       return { ok: true, estimate: (await this.estimate(primary, load.addon)).estimate };
     } catch (e) {
       return { ok: false, kind: 'sizing', code: shortCode(e, 'sizing_failed') };

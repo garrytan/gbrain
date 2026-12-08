@@ -185,6 +185,19 @@ impl WithdrawalMatcher {
         }
     }
 
+    /// `lower(text)` as a derivation purge's SQL prefilter sees it: PGLite's case table on a native store, and the
+    /// seed's `en_US.utf8` fold on an en-US store, the fold its claim forms and patterns were made in.
+    pub(crate) fn derivation_lower(&self, text: &str) -> String {
+        match self.context {
+            crate::withdrawal_context::SeedFingerprintContext::Native => {
+                crate::cli_reads::pg_text::pg_lower(text)
+            }
+            crate::withdrawal_context::SeedFingerprintContext::EnUs => {
+                text.chars().map(en_us_lower_char).collect()
+            }
+        }
+    }
+
     pub(crate) fn same_claim(&self, a: &str, b: &str) -> bool {
         self.normalize(a) == self.normalize(b)
     }

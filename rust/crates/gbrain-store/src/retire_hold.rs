@@ -27,13 +27,24 @@ impl RetireHold {
 impl crate::Store {
     /// Opens the brain directory `dir` only to retire it. Errors: `store_locked` while another handle or process holds
     /// it, `store_missing` when it has no record file, `format_unknown` for a format this build does not read,
-    /// `store_io` and `store_corrupt`.
+    /// `store_io`, and `store_corrupt` (also when FORMAT names another brain than the record file).
     pub fn hold_to_retire(dir: &Path) -> Result<RetireHold> {
-        format::read(dir)?;
+        let on_disk = format::read(dir)?;
         let kv = crate::redb_kv::RedbKv::open_existing_path(&dir.join(format::RECORDS_FILE))?;
         let read = crate::kv::Kv::snapshot(&kv)?;
         if let Some(stored) = get_json::<StoredFormat>(&*read, &keys::meta("format"))? {
             format::check_version(stored.format_version)?;
+            // As every normal open does: a record file that FORMAT says belongs to another brain is never retired as this
+            // brain's store (a restore that rotated the brain id still names the id it rotated from).
+            if let Some(on_disk) = &on_disk
+                && on_disk.brain_id != stored.brain_id
+                && stored.rotated_from.as_deref() != Some(on_disk.brain_id.as_str())
+            {
+                return Err(StoreError::new(
+                    crate::error::STORE_CORRUPT,
+                    "FORMAT names a different brain than the record file; nothing was changed",
+                ));
+            }
         }
         let manifest = get_json::<serde_json::Value>(&*read, &keys::meta(crate::seed::MANIFEST))?;
         let seed_id = match manifest {

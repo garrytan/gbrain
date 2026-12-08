@@ -666,7 +666,8 @@ class PieceRunner {
     const piece = await this.piece('preflight', 'checking', async tx => {
       const query = digestQuery(tx);
       const [v] = await query('SHOW server_version_num');
-      const fingerprintContext = await probeSeedFingerprintContext(query);
+      // The whole lower()/space table once here; each piece then re-reads only the cheap probe.
+      const fingerprintContext = await probeSeedFingerprintContext(query, { table: true });
       const tables = new Set(await primaryTables(query));
       const reads = new Map<string, RelationRead>();
       for (const { relation, key } of plan.relations) {

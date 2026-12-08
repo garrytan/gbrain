@@ -133,7 +133,9 @@ fn a_seeded_format_without_its_seed_record_refuses_every_open() {
         } else {
             Store::open_dir(&dir, OpenOptions::default())
         };
-        let error = result.err().expect("a seeded format without its seed record must refuse");
+        let error = result
+            .err()
+            .expect("a seeded format without its seed record must refuse");
         assert_eq!(error.code, "shadow_reseed_required", "{}", error.message);
     }
 }
@@ -147,11 +149,51 @@ fn the_retire_hold_opens_a_store_every_open_refuses_and_holds_it_alone() {
     {
         let hold = Store::hold_to_retire(&dir).unwrap();
         assert!(hold.seed_id().is_some_and(|id| !id.is_empty()));
-        assert_eq!(Store::hold_to_retire(&dir).err().unwrap().code, "store_locked");
-        assert_eq!(Store::open_dir(&dir, OpenOptions::default()).err().unwrap().code, "store_locked");
+        assert_eq!(
+            Store::hold_to_retire(&dir).err().unwrap().code,
+            "store_locked"
+        );
+        assert_eq!(
+            Store::open_dir(&dir, OpenOptions::default())
+                .err()
+                .unwrap()
+                .code,
+            "store_locked"
+        );
     }
     drop(Store::hold_to_retire(&dir).unwrap());
     let missing = temp.path().join("nothing");
     std::fs::create_dir_all(&missing).unwrap();
     assert!(Store::hold_to_retire(&missing).is_err());
+}
+
+#[test]
+fn the_retire_hold_refuses_a_record_file_another_brains_format_names() {
+    let temp = TempDir::new("master26-retire-hold-other-brain");
+    let dir = copy_fixture(&temp);
+    let mut record = gbrain_store::format::read(&dir)
+        .unwrap()
+        .expect("the fixture has a FORMAT file");
+    record.brain_id = "00000000-0000-4000-8000-000000000000".to_string();
+    gbrain_store::format::write(&dir, &record).unwrap();
+    // A retire-only open can rewrite redb housekeeping. Compare logical records, not file pages.
+    let records = || {
+        let kv = RedbKv::open_existing_path(&dir.join("records.redb")).unwrap();
+        let read = kv.snapshot().unwrap();
+        let mut rows = Vec::new();
+        read.scan(&[], &[0xFF; 64], false, &mut |key, value| {
+            rows.push((key.to_vec(), value.to_vec()));
+            true
+        })
+        .unwrap();
+        rows
+    };
+    let before = records();
+    let before_format = fs::read(dir.join("FORMAT")).unwrap();
+    let refused = Store::hold_to_retire(&dir)
+        .err()
+        .expect("a FORMAT of another brain must refuse the retire hold");
+    assert_eq!(refused.code, "store_corrupt", "{}", refused.message);
+    assert_eq!(fs::read(dir.join("FORMAT")).unwrap(), before_format);
+    assert_eq!(records(), before);
 }

@@ -26,7 +26,9 @@ fn guarded(path: &Path) -> bool {
 
 /// The source of `fn name` up to the next `pub fn` (or the file's end).
 fn function<'a>(text: &'a str, name: &str) -> &'a str {
-    let start = text.find(&format!("fn {name}(")).expect("function is in the file");
+    let start = text
+        .find(&format!("fn {name}("))
+        .expect("function is in the file");
     let rest = &text[start..];
     let end = rest[1..].find("pub fn ").map_or(rest.len(), |i| i + 1);
     &rest[..end]
@@ -44,7 +46,10 @@ fn native_folds(text: &str) -> Vec<String> {
     let mut at = 0;
     while let Some(i) = text[at..].find("like(") {
         let open = at + i + "like(".len();
-        let preceded = text[..at + i].chars().last().is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let preceded = text[..at + i]
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
         let mut depth = 1;
         let mut end = open;
         for (j, c) in text[open..].char_indices() {
@@ -58,7 +63,13 @@ fn native_folds(text: &str) -> Vec<String> {
                 break;
             }
         }
-        if !preceded && text[open..end].trim_end().trim_end_matches(',').trim_end().ends_with("true") {
+        if !preceded
+            && text[open..end]
+                .trim_end()
+                .trim_end_matches(',')
+                .trim_end()
+                .ends_with("true")
+        {
             found.push(format!("like({})", &text[open..end]));
         }
         at = open;
@@ -84,13 +95,23 @@ fn withdrawal_purge_and_claim_match_code_never_folds_natively() {
     for hit in native_folds(function(&site, "list_withdrawal_chunks")) {
         hits.push(format!("site_reads.rs list_withdrawal_chunks: {hit}"));
     }
-    assert!(scanned >= 20, "the guard found only {scanned} files to scan");
-    assert!(hits.is_empty(), "native folds in withdrawal code:\n{}", hits.join("\n"));
+    assert!(
+        scanned >= 20,
+        "the guard found only {scanned} files to scan"
+    );
+    assert!(
+        hits.is_empty(),
+        "native folds in withdrawal code:\n{}",
+        hits.join("\n")
+    );
 }
 
 #[test]
 fn the_guard_sees_a_native_fold() {
-    assert_eq!(native_folds("let l: String = t.chars().map(pg_lower_char).collect();").len(), 1);
+    assert_eq!(
+        native_folds("let l: String = t.chars().map(pg_lower_char).collect();").len(),
+        1
+    );
     assert_eq!(native_folds("if like(&text, pattern, true)? {").len(), 1);
     assert!(native_folds("if like(&lowered, pattern, false)? {").is_empty());
     assert!(native_folds("// pg_lower_char is the native fold").is_empty());

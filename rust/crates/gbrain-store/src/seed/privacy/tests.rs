@@ -1700,7 +1700,10 @@ fn locale_regression_seeded_backing_matches_each_fact_by_its_own_hashes() {
         json!({"visible":false,"hidden":false})
     );
     // No backing fact matches the ledger row, so the withdrawal itself stays in force, as SQL reads it.
-    assert_eq!(s.read_fact_withdrawn_row(&q).unwrap().unwrap()["subject"], "*");
+    assert_eq!(
+        s.read_fact_withdrawn_row(&q).unwrap().unwrap()["subject"],
+        "*"
+    );
 }
 
 #[test]

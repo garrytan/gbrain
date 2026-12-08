@@ -276,10 +276,10 @@ pub(super) fn count_claim_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::facts::fact_fingerprint;
     use crate::OpenOptions;
     use crate::chunks::{ChunkInput, UpsertChunksOptions};
     use crate::facts::InsertFactsArgs;
+    use crate::facts::fact_fingerprint;
     use crate::kv::counting::Counting;
     use crate::pages::{PageInput, PutPageOptions};
     use crate::takes::{TakeInput, TakeProposalInput};

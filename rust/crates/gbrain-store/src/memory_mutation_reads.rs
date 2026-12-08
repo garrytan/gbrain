@@ -18,9 +18,8 @@ use crate::error::Result;
 use crate::facts::privacy::{FolderCoverage, LabelledOnly, fact_labelled};
 use crate::facts::purge::{outcome_marker, unbacked};
 use crate::facts::{
-    FactRecord, OwnerOnlyCache, access_id, access_readers,
-    hidden_by_deleted_page, hidden_by_policy, hidden_by_provenance_page, hidden_by_quarantine,
-    read_fact, source_rows,
+    FactRecord, OwnerOnlyCache, access_id, access_readers, hidden_by_deleted_page,
+    hidden_by_policy, hidden_by_provenance_page, hidden_by_quarantine, read_fact, source_rows,
 };
 use crate::facts::{PrivacyPolicy, VisibilityWidening, owner_reads_page, world_admits};
 use crate::kv::KvRead;

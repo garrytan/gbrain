@@ -186,20 +186,16 @@ fn judge(
     if !swept(read, d, page, *occurrence, rewritten)? {
         return Ok((false, false, false));
     }
+    let matcher = crate::trust::fingerprint::WithdrawalMatcher::load(read)?;
     let candidate = has_words(
+        &matcher,
         &format!("{} {}", sql_text(&d.output), sql_text(&d.receipt)),
         &record.patterns,
     );
     Ok((
         true,
         candidate,
-        candidate
-            && holds_claim(
-                &crate::trust::fingerprint::WithdrawalMatcher::load(read)?,
-                d,
-                &record.needles,
-                &record.patterns,
-            ),
+        candidate && holds_claim(&matcher, d, &record.needles, &record.patterns),
     ))
 }
 

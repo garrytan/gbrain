@@ -15,8 +15,8 @@ use crate::Store;
 use crate::env::iso;
 use crate::error::Result;
 use crate::facts::{
-    FactRecord, OwnerOnlySources, PrivacyPolicy, entity_rows, page_hidden_with,
-    page_rows, read_fact, real,
+    FactRecord, OwnerOnlySources, PrivacyPolicy, entity_rows, page_hidden_with, page_rows,
+    read_fact, real,
 };
 use crate::kv::KvRead;
 use crate::link_queries::link_temporal::transitions_owned_by;
@@ -243,7 +243,10 @@ impl Store {
             counts: None,
             facts,
             entity_pages: None,
-            takes: takes.iter().map(|k| take_row(&matcher, k, &q.known_fp)).collect(),
+            takes: takes
+                .iter()
+                .map(|k| take_row(&matcher, k, &q.known_fp))
+                .collect(),
             links: links.values().map(link_row).collect(),
             transitions: transitions
                 .iter()

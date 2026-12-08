@@ -283,8 +283,7 @@ pub(crate) fn remove_for_fingerprint(
     let matcher = crate::trust::fingerprint::WithdrawalMatcher::load(&*tx)?;
     let mut removed = 0;
     for record in all_proposals(&*tx)? {
-        if record.source_id == source_id && matcher.current(&record.claim_text) == fact_hash
-        {
+        if record.source_id == source_id && matcher.current(&record.claim_text) == fact_hash {
             delete_proposal(tx, &record)?;
             removed += 1;
         }

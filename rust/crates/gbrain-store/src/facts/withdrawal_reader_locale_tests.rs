@@ -712,10 +712,24 @@ fn locale_must_purge_target_hash_blocks_the_purged_claim() {
 fn locale_must_withdrawn_row_follows_each_facts_own_hashes() {
     let store = crate::test_support::store();
     start_seed(&store, "en-us-v1");
-    page(&store, "notes/private-backing", json!({ "visibility": "private" }));
+    page(
+        &store,
+        "notes/private-backing",
+        json!({ "visibility": "private" }),
+    );
     page(&store, "notes/public-backing", json!({}));
-    let hidden = fact(&store, "Example.", "mcp:put_page", Some("notes/private-backing"));
-    let readable = fact(&store, "Example", "mcp:put_page", Some("notes/public-backing"));
+    let hidden = fact(
+        &store,
+        "Example.",
+        "mcp:put_page",
+        Some("notes/private-backing"),
+    );
+    let readable = fact(
+        &store,
+        "Example",
+        "mcp:put_page",
+        Some("notes/public-backing"),
+    );
     expire(&store, hidden);
     expire(&store, readable);
     ledger(&store, &sha("example."), "*");
@@ -735,7 +749,10 @@ fn locale_must_withdrawn_row_follows_each_facts_own_hashes() {
         "ownedPage": null,
         "remoteFloor": remote_floor(),
     }));
-    assert_eq!(store.read_fact_withdrawn_backing(&backing).unwrap()["visible"], json!(false));
+    assert_eq!(
+        store.read_fact_withdrawn_backing(&backing).unwrap()["visible"],
+        json!(false)
+    );
 }
 
 /// MUST 6: fence and chunk discovery lower text with the seed's fold, so the en-US key finds the circled claim.
@@ -767,7 +784,9 @@ fn locale_must_fence_and_chunk_discovery_use_the_seed_fold() {
     store
         .upsert_chunks(
             "notes/fence",
-            &[args(json!({ "chunk_index": 0, "chunk_text": CLAIM_CIRCLED }))],
+            &[args(
+                json!({ "chunk_index": 0, "chunk_text": CLAIM_CIRCLED }),
+            )],
             &args(json!({})),
         )
         .unwrap();
@@ -839,5 +858,31 @@ fn locale_must_expiry_and_slug_list_use_the_seed_hash() {
             .unwrap()
     };
     assert_eq!(expire_claim("Alpha Beta."), vec![json!({ "id": space })]);
-    assert_eq!(expire_claim("\u{24d0}lpha beta"), vec![json!({ "id": circled })]);
+    assert_eq!(
+        expire_claim("\u{24d0}lpha beta"),
+        vec![json!({ "id": circled })]
+    );
+}
+
+/// Review fix: the derivation purge prefilter lowers stored text in the seed's fold, the same fold the claim forms use,
+/// so an en-US purge of a claim with a circled capital still reaches the derivation that holds it.
+#[test]
+fn locale_must_derivation_prefilter_uses_the_seed_fold() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    let forms = store
+        .list_derivation_claim_forms(&args(json!({ "claims": [CLAIM_CIRCLED] })))
+        .unwrap();
+    assert_eq!(forms, vec!["\u{24d0}lpha beta".to_owned()]);
+    let patterns: Vec<String> = forms
+        .iter()
+        .map(|f| format!("%{}%", f.split(' ').collect::<Vec<_>>().join("%")))
+        .collect();
+    let matcher =
+        crate::trust::fingerprint::WithdrawalMatcher::load(&*store.read().unwrap()).unwrap();
+    assert!(crate::page_body::purge_probe::has_words(
+        &matcher,
+        "Today \u{24b6}lpha Beta. was said",
+        &patterns
+    ));
 }

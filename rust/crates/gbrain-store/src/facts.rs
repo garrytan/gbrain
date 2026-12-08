@@ -124,14 +124,14 @@ pub mod write_path;
 
 pub use crate::owner_only::OwnerOnlyForm;
 pub(crate) use crate::owner_only::OwnerOnlySources;
+/// Tests pin the native fold; store code reaches a fold only through `WithdrawalMatcher`.
+#[cfg(test)]
+pub(crate) use crate::trust::fingerprint::native::{fact_fingerprint, fact_normalize};
 pub(crate) use fence::jsonb_time;
 pub use fence::{FactRestore, FactSourcePrefix, FenceContext, FenceTarget};
 pub use fence_overlay::{FenceOverlayIncomingRow, FenceOverlayInput, FenceRowKey};
 pub use held_cells::{HeldFenceCellKey, HeldFenceCellsInput, HeldFenceMember};
 pub(crate) use page_purges::has_page_purges;
-/// Tests pin the native fold; store code reaches a fold only through `WithdrawalMatcher`.
-#[cfg(test)]
-pub(crate) use crate::trust::fingerprint::native::{fact_fingerprint, fact_normalize};
 pub use page_purges::{PagePurgeScope, PagePurgeUpsert};
 pub use privacy::{LabelledOnly, PrivacyPolicy};
 pub(crate) use privacy::{

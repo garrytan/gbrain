@@ -346,6 +346,8 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
     // Held to the approved schema, when there is one, in a transaction of its own (not the snapshot: its first query would fix it too early).
     const { marks, found } = await inApprovedSchema(primary, opts.schema, async source => {
       const run = outsideQuery(source);
+      // The whole lower()/space table here, outside the locked snapshot; the snapshot re-reads only the cheap probe.
+      await probeSeedFingerprintContext(run, { table: true });
       return { marks: await probeOwnerOnlyMarks(run), found: await discoverSeedTables(run) };
     });
     // A table this login cannot select is refused without a lock attempt on it.
