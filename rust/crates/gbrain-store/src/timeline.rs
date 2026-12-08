@@ -132,6 +132,9 @@ pub struct TimelineOptions {
     /// `excludePrivate`: the page policy (`facts/privacy.rs` `page_hidden`) the TypeScript member
     /// reads from the rendered SQL; null reads every row.
     pub exclude_private: Option<PrivacyPolicy>,
+    /// `hideSourceMentions`: hide an entry whose `source`, read as a slug of its page's source
+    /// (one alias hop), names a page row the policy hides ([`source_mention_hidden`]).
+    pub hide_source_mentions: Option<PrivacyPolicy>,
     /// A read-eligibility policy was given (`eligibility`): hide the rows `projectionEligibleSql`
     /// always hides.
     pub eligible_only: bool,
@@ -667,6 +670,11 @@ impl Store {
                     {
                         return Ok(false);
                     }
+                    if let Some(policy) = &options.hide_source_mentions
+                        && source_mention_hidden(&*read, &page.source_id, &row.source, policy)?
+                    {
+                        return Ok(false);
+                    }
                     match (&options.exclude_private, &owner_only) {
                         // `privateTimelineEventFilterForCaller(te)`: the event page, then the row's own owner-only
                         // test (`ownerOnlyTimelineAllowedSql`), so a row derived from an owner-only row drops.
@@ -693,6 +701,26 @@ impl Store {
         rows.sort_by(|a, b| (&b.date, b.id).cmp(&(&a.date, a.id)));
         rows.truncate(limit);
         Ok(rows.iter().map(TimelineRecord::to_json).collect())
+    }
+}
+
+/// `sourceMentionVisibleSql` (engine-sql/timeline.ts): an entry's `source`, read as a slug of
+/// `source_id` after one `slug_aliases` hop, names a page row (live or soft-deleted) that `policy`
+/// hides. An empty source hides nothing.
+fn source_mention_hidden(
+    read: &dyn KvRead,
+    source_id: &str,
+    source: &str,
+    policy: &PrivacyPolicy,
+) -> Result<bool> {
+    if source.is_empty() {
+        return Ok(false);
+    }
+    let slug = crate::aliases::read_slug_alias(read, source_id, source)?
+        .map_or_else(|| source.to_owned(), |alias| alias.canonical_slug);
+    match read_page(read, source_id, &slug)? {
+        Some(page) => page_hidden(read, &page, policy),
+        None => Ok(false),
     }
 }
 

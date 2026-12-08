@@ -11,6 +11,7 @@ import type { TimelineEntry, TimelineInput, TimelineOpts } from '../../types.ts'
 import { toTimelineEntry } from '../store-codec.ts';
 import type { StoreBrain } from '../store.ts';
 import { afterLegacySpellingCheck, refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
+import { callerPolicy } from './caller-page-policy.ts';
 import { CALLER_RECORD, pageReadOpts, refuseUnmodelledLineage, storeFoldersUnseeded, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 export const addTimelineEntry: StoreMember<[slug: string, entry: TimelineInput, opts?: { skipExistenceCheck?: boolean; sourceId?: string }], boolean> =
@@ -39,7 +40,7 @@ export const addTimelineEntriesBatch: StoreMember<[entries: TimelineBatchInput[]
  */
 function timelineOptions(brain: StoreBrain, opts: TimelineOpts | undefined): Record<string, unknown> & { excludePrivate?: StorePrivacyPolicy } {
   const scope = takeOptions('getTimeline', opts, ['limit', 'after', 'before', 'sourceId', 'sourceIds'],
-    ['excludePrivate', 'eligibility', 'requireSafeChunks', 'takesHoldersAllowList']);
+    ['excludePrivate', 'eligibility', 'requireSafeChunks', 'takesHoldersAllowList', 'hideSourceMentions']);
   const excludePrivate = storePagePolicy('getTimeline', opts?.excludePrivate, pageReadOpts(brain, CALLER_RECORD));
   const eligibility = opts?.eligibility;
   if (eligibility?.suppressFlagged && storeFoldersUnseeded(brain)) {
@@ -48,6 +49,8 @@ function timelineOptions(brain: StoreBrain, opts: TimelineOpts | undefined): Rec
   return {
     ...scope,
     ...(excludePrivate ? { excludePrivate } : {}),
+    // `sourceMentionVisibleSql`: the caller's page policy part, as readPageHiddenFromCaller sends it.
+    ...(opts?.hideSourceMentions ? { hideSourceMentions: callerPolicy('getTimeline', opts.hideSourceMentions) } : {}),
     // The SQL tests the option for truth, so null and undefined add no clause.
     ...(eligibility ? { eligibleOnly: true, minTrust: eligibility.floor || null, ...(eligibility.suppressFlagged ? { suppressFlagged: true } : {}) } : {}),
   };

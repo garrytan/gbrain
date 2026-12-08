@@ -53,7 +53,7 @@ import type { Notice } from '../agent-output.ts';
 import { readCardIdentity, type CardIdentity } from './entity-card-identity.ts';
 import { factEntitySlugs } from '../mentions/siblings.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
-import { quoteTimelineRows } from '../ops/timeline-quote.ts';
+import { quoteTimelineRows, sourceMentionPolicy } from '../ops/timeline-quote.ts';
 import { overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { ENTITY_CARD_COLUMNS_SQL } from '../engine-sql/entity-reads.ts';
 
@@ -639,8 +639,8 @@ async function assembleCard(
     engine
       .countInboundLinks(pageSlug, sourceId, { excludePrivate: !!excludePrivate, originSameSource: !!remote })
       .catch(err => { rethrowCapabilityRefusal(err); return 0; }),
-    engine.getTimeline(pageSlug, { limit: 5, sourceId, excludePrivate, eligibility })
-      .then(rows => quoteTimelineRows({ engine, remote }, pageSlug, rows))
+    sourceMentionPolicy({ engine, remote }).then(mentions => engine.getTimeline(pageSlug, { limit: 5, sourceId, excludePrivate, eligibility, ...mentions }))
+      .then(rows => quoteTimelineRows({ engine, remote }, pageSlug, rows, { sourcesFiltered: true }))
       .catch(failOpen([] as Awaited<ReturnType<BrainEngine['getTimeline']>>)),
     Promise.all(factSlugs.map(slug => engine.listFactsByEntity(sourceId, slug, {
       activeOnly: true,

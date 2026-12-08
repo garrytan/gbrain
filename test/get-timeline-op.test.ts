@@ -57,6 +57,7 @@ describe('get_timeline op', () => {
       opts: {
         sourceIds: ['alpha', 'beta'],
         excludePrivate: true,
+        hideSourceMentions: 'read',
         requireSafeChunks: true,
         takesHoldersAllowList: ['world'],
         after: '2026-01-01',

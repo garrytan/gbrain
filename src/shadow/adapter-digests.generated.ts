@@ -69,6 +69,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/calibration-profiles.ts", "83d9f19d28c258253b6a9b321a70840886e306dc9124d15ea5a7025774e7b054"],
 
+  ["store-members/caller-page-policy.ts", "c9f9ac745a2c66f67b85cd94e387f112b3e07a6a8115db8e18b61a2cd8e64375"],
+
   ["store-members/catalog.ts", "33857760560499846a332b3aa831ce4cb2a5e65a212da010c42063b9cccc69b0"],
 
   ["store-members/checkpoint-validation.ts", "bf71676a0caec5ce75694e2a0656e46b932d4eaefbb44cd966d8d8551a42943e"],
@@ -411,7 +413,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-view-digests.ts", "e97a4709600352f30a1e0fea7e03378bb02adebae2cedaf679e64b3857e1bb49"],
 
-  ["store-members/page-visibility.ts", "b5883e3f8d4ef3f0e418623475d0c36efe833009f4b69575fc13533f81a816f0"],
+  ["store-members/page-visibility.ts", "63f855053421c14bf9b94e692e675644a30b88f1c446f0d1d11c2542ce54d33e"],
 
   ["store-members/pages.ts", "31019df6bd1d3885bca7ea8bd90700aafffe9c58bac6b4a0c4383c4d707b9e15"],
 
@@ -525,7 +527,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/timeline-repair-reads.ts", "cfe4e5960f219997eeb1c61ec3f8394d57d03e2bd65a6d24cb3ab4db2623cd26"],
 
-  ["store-members/timeline.ts", "4edb6d372f853ce428096843962cab79c62e01699c9abd6a1b07adf546a1c9cb"],
+  ["store-members/timeline.ts", "561f098200a23caf2b206498553174e219e65babc1192aee1b0a6b0060257d68"],
 
   ["store-members/topology-store.ts", "de5fb0a8a14eaac4bbf0f90528a9f1c828825b75af5b689e2fe7f5981b78e4c1"],
 

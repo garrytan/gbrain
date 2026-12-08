@@ -7,7 +7,7 @@
  * PGLite renders the caller's page policy in its access record. The store implements the no-caller rendering and a
  * fresh record of only a reader identity and a private-readable grant (`page_hidden` in facts/privacy.rs). The member
  * renders the PGLite fragment over `p` in the current context and serves the read only when it equals one of those:
- * the `read` part through storePageTextPolicy, the `access` part (member access alone) here, with the privacy part
+ * the `read` part through storePageTextPolicy, the `access` part (member access alone) in caller-page-policy.ts, with the privacy part
  * off. A labelled-only grant or a member's lineage read is served with the caller's folder rules (callerReference); any other
  * caller (folder rules alone, an audience) refuses with `engine_capability_missing`, before any read.
  *
@@ -15,45 +15,11 @@
  * ceiling's `slugPrefixes`. What each member answers and why: rust/docs/store/page-visibility.md.
  */
 import type { CallerPageAccessRow, PagePolicyPart, PrivateOnlySlugScope, WriteVisibilityProbe } from '../../engine-sql/page-visibility.ts';
-import { callerAccessAllowedSql, currentCallerAccess, privacyPartSql, privatePagesFilterForCaller, privatePagesFilterFragment, readPolicyFragment, withCallerAccess } from '../../search/private-visibility.ts';
-import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { selfChecked } from '../access-self-check.ts';
+import { currentCallerAccess, privacyPartSql, privatePagesFilterFragment, readPolicyFragment, withCallerAccess } from '../../search/private-visibility.ts';
+import { callerPolicy } from './caller-page-policy.ts';
+import { storeCall, takeOptions, type StoreMember } from './common.ts';
 import { readOauthClient } from './jobs-oauth-clients.ts';
-import { callerFolders, callerReference, judgeWidenedCaller, ownerOnlyFormIn, pagePolicyFlags, privacyPartAliases, renderForStoreCaller, storePageTextPolicy, type StorePrivacyPolicy } from './private-provenance.ts';
-
-/**
- * The store policy for page policy part `part` of the current caller, or a refusal. The caller is judged by
- * judgeWidenedCaller (private-provenance.ts), which also judges a caller on a brain whose config holds no member-access
- * restriction, anonymous or with a reader identity, under the restricted rendering the store implements.
- */
-function callerPolicy(member: string, part: PagePolicyPart): StorePrivacyPolicy {
-  if (part === 'read') return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), { callerReaders: true, fragment: 'caller' });
-  return selfChecked(member, { mode: 'member_access' }, () => callerAccessPolicyRendered(member));
-}
-
-/** The `access` part of {@link callerPolicy}: member access alone, with the privacy part off. */
-function callerAccessPolicyRendered(member: string): StorePrivacyPolicy {
-  const policy = judgeWidenedCaller<StorePrivacyPolicy>(readers => {
-    const text = callerAccessAllowedSql('p');
-    const off = { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyFormIn(text, 'pages', 'p') };
-    if (text === renderForStoreCaller({}, () => callerAccessAllowedSql('p'))) return off;
-    const canonical = renderForStoreCaller({ ...readers, hidePrivate: true }, () => callerAccessAllowedSql('p'));
-    if (text === canonical) return { ...off, ...readers };
-    // The same record with the caller's folder rules (an ordinary member that satisfies a rule too), and with the grants when it has any.
-    const reference = callerReference();
-    if (!reference) return undefined;
-    const folders = callerFolders();
-    const withGrants = renderForStoreCaller({ ...readers, ...folders, ...reference.record, hidePrivate: true }, () => callerAccessAllowedSql('p'));
-    if (text !== withGrants) return undefined;
-    return {
-      ...off, ...readers, callerRecord: true, ...reference.flags,
-      ...(folders.satisfiedRuleIds.length ? { satisfiedRuleIds: folders.satisfiedRuleIds } : {}),
-      ...(folders.folderCoverage.length ? { folderCoverage: folders.folderCoverage } : {}),
-    };
-  });
-  if (policy) return policy;
-  refuseMember(member, 'a caller whose member pages, grants or lineage widen the member-access policy');
-}
+import { pagePolicyFlags, privacyPartAliases, storePageTextPolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 export const readPageHiddenFromCaller: StoreMember<[sourceId: string, slug: string, opts: { policy: PagePolicyPart }], boolean> =
   async (brain, sourceId, slug, opts) => {

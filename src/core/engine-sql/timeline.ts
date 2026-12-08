@@ -18,7 +18,7 @@ import type {
 import { executeRawJsonb } from '../sql-query.ts';
 import { sanitizeForJsonb, buildTimelineRows } from '../batch-rows.ts';
 import { finalizeLastSeen } from '../chronicle/last-seen.ts';
-import { privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from '../search/private-visibility.ts';
+import { callerAccessAllowedSql, privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from '../search/private-visibility.ts';
 import { PageMissingError } from '../engine-errors.ts';
 import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
@@ -90,6 +90,17 @@ export async function addTimelineEntriesBatch(exec: SqlExecutor, entries: Timeli
   }
 
 
+/**
+ * An entry's free-text `source` read as a slug of its own page's source (one `slug_aliases` hop, as
+ * resolveSlugWithAlias) names no page row, live or soft-deleted, that fails `part` of the caller's page policy
+ * (readPageHiddenFromCaller). In the WHERE clause, so a hidden mention never consumes the LIMIT.
+ */
+function sourceMentionVisibleSql(part: 'read' | 'access'): string {
+  return `(COALESCE(te.source, '') = '' OR NOT EXISTS (SELECT 1 FROM pages sp WHERE sp.source_id = p.source_id
+    AND sp.slug = COALESCE((SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = p.source_id AND a.alias_slug = te.source ORDER BY a.id LIMIT 1), te.source)
+    AND NOT (${part === 'access' ? callerAccessAllowedSql('sp') : privatePagesFilterForCaller('sp')})))`;
+}
+
 export async function getTimeline(exec: LegacyUnscopedRead, slug: string, opts?: TimelineOpts): Promise<TimelineEntry[]> {
     const limit = opts?.limit || 100;
     // #2200 (D5A): collapse the former 8-branch (sourceId × after × before)
@@ -122,6 +133,7 @@ export async function getTimeline(exec: LegacyUnscopedRead, slug: string, opts?:
         ${opts?.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}
           AND ${privateTimelineEventFilterForCaller('te')}`) : sqlFragment``}
         AND ${trustedSql(opts?.eligibility ? projectionEligibleSql('timeline_entries', 'te', opts.eligibility) : rederiveHiddenSql('timeline_entries', 'te'))}
+        ${opts?.hideSourceMentions ? trustedSql(`AND ${sourceMentionVisibleSql(opts.hideSourceMentions)}`) : sqlFragment``}
       ORDER BY te.date DESC, te.id DESC LIMIT ${limit}`)).rows;
     return rows as unknown as TimelineEntry[];
   }

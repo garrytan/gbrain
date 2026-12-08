@@ -68,18 +68,23 @@ for (const arm of arms) for (const extractor of ['operator', 'member'] as const)
   }, 180_000);
 }
 
-for (const arm of arms) test.todo(`${arm}: managed entity body excludes an unreadable extracted source mention`, async () => {
+for (const arm of arms) test(`${arm}: managed entity body excludes an unreadable extracted source mention`, async () => {
   const { engine, close } = await open(arm);
   let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
   try {
     await memberKey(engine);
     await engine.putPage(HIDDEN, { type: 'meeting', title: 'Private meeting', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private', readable_by: [FIXTURE_OWNER] } });
-    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: 'Public person.', timeline: `- **2026-12-01** | ${HIDDEN} — ${MARKUP_SECRET}`, frontmatter: {} });
+    await engine.putPage('notes/open-source', { type: 'note', title: 'Open', compiled_truth: 'Open.', timeline: '', frontmatter: {} });
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: 'Public person.', frontmatter: {},
+      timeline: `- **2026-12-01** | ${HIDDEN} — ${MARKUP_SECRET}\n  zqmanaged-detail-private\n- **2026-11-30** | notes/open-source — zqmanaged-public-control` });
     live = await startServeHttp(engine, { surface: 'full' });
 
-    const page = await rawCall(live.base, 'get_page', { slug: ENTITY, include_content: true });
-    expect(page.ok).toBe(true);
-    expect(page.text).not.toContain(MARKUP_SECRET);
+    for (const include_timeline_entries of [false, true]) {
+      const page = await rawCall(live.base, 'get_page', { slug: ENTITY, include_content: true, include_timeline_entries });
+      expect(page.ok).toBe(true);
+      for (const secret of [MARKUP_SECRET, 'zqmanaged-detail-private']) expect(page.text).not.toContain(secret);
+      expect(page.text).toContain('zqmanaged-public-control');
+    }
   } finally { await live?.close(); await close(); }
 }, 180_000);
 
@@ -126,9 +131,8 @@ for (const arm of arms) test(`${arm}: renamed hidden source stays hidden from ti
   } finally { await live?.close(); await close(); }
 }, 180_000);
 
-// TRUNK5: preserve the red repro until all engines apply source visibility before the SQL/Rust limit.
-// Do not fetch an unbounded timeline and filter in the formatter: limit must remain a backend resource bound.
-for (const arm of arms) test.todo(`${arm}: visible timeline history fills a limit after hidden mentions`, async () => {
+// Source visibility applies before the SQL/Rust limit (hideSourceMentions); limit stays a backend resource bound.
+for (const arm of arms) test(`${arm}: visible timeline history fills a limit after hidden mentions`, async () => {
   const { engine, close } = await open(arm);
   let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
   try {

@@ -1808,6 +1808,8 @@ export interface TimelineOpts extends PageReadScope {
    * (union of allowed sources), not just one source. Mirrors `GetPageOpts.sourceIds`.
    */
   sourceIds?: string[];
+  /** Hide an entry whose `source` names a page row this policy part hides, before LIMIT (engine-sql/timeline.ts sourceMentionVisibleSql). */
+  hideSourceMentions?: 'read' | 'access';
 }
 
 // v0.42.x — Life Chronicle (#2390): timeline read surfaces.

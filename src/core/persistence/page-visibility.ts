@@ -308,7 +308,7 @@ export async function remoteReadPolicySql(engine: BrainEngine, pageAlias: string
 }
 
 /** Which part of the page policy remoteReadPolicySql applies, for the typed visibility reads (engine-sql/page-visibility.ts). */
-async function remoteReadPolicyPart(engine: BrainEngine): Promise<PagePolicyPart> {
+export async function remoteReadPolicyPart(engine: BrainEngine): Promise<PagePolicyPart> {
   return await resolveExcludePrivatePages(engine, true) ? 'read' : 'access';
 }
 
