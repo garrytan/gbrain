@@ -128,6 +128,14 @@ export class DedupWindow {
   }
 
   /**
+   * Remove a previously marked key when downstream admission fails (rate limit
+   * or dispatch failure) so a retry is not falsely treated as a dedup hit.
+   */
+  unmark(source_kind: string, content_hash: string): void {
+    this.entries.delete(`${source_kind}:${content_hash}`);
+  }
+
+  /**
    * Sweep entries past their TTL. Caller decides when to run this. The
    * daemon calls it every ~5 minutes as part of the supervisor tick.
    * Returns the count of entries removed for the audit log.

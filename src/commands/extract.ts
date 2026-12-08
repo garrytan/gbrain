@@ -47,7 +47,8 @@ import type { BrainEngine, LinkBatchInput, TimelineBatchInput } from '../core/en
 import { isMissingSchemaObject } from '../core/utils.ts';
 import type { PageType } from '../core/types.ts';
 import { parseMarkdown } from '../core/markdown.ts';
-import { resolveCandidateSources, resolveLinkFallbackDefault, loadLinkPageMetadata, capturedLinkEndpoints, fileLinkOwnership, replaceFileLinks, replacePageFileLinks, type LinkPageMetadata } from '../core/link-reconciliation.ts';
+import { resolveCandidateSources, resolveLinkFallbackDefault, loadLinkPageMetadata, capturedLinkEndpoints, fileLinkOwnership, replaceFileLinks, replacePageFileLinks, isLinkPageMetadataAttendanceOrigin, type LinkPageMetadata } from '../core/link-reconciliation.ts';
+import { extractPlainTextBodyAttendees, isAttendanceOriginPage, isTranscriptLikeOrigin, parseAttendanceEntry } from '../core/attendance-extraction.ts';
 import { collectWantedLinks, isWantedPagesEnabled, wantedReadAt } from '../core/wanted-links.ts';
 import { readLineGrammarSettings, statedRelationTypes } from '../core/line-grammar.ts';
 import { effectiveLinkExtractorWatermark, linkExtractorWatermarkFor } from '../core/link-extraction-watermark.ts';
@@ -102,7 +103,7 @@ import { isQuarantined, quarantinedSlugs } from '../core/quarantine.ts';
 import { runSlidingPool } from '../core/worker-pool.ts';
 import { isAborted } from '../core/abort-check.ts';
 import { parseWorkers, resolveWorkersWithClamp } from '../core/sync-concurrency.ts';
-import { loadAllSources } from '../core/sources-load.ts';
+import { isSourceFederated, loadAllSources, parseSourceConfig } from '../core/sources-load.ts';
 import { plannerStatsForLinkDrain } from '../core/planner-stats.ts';
 import { isSegmentedPage, withoutBody } from '../core/page-body/page-shape.ts';
 import { extractSegmentedPageLinks } from '../core/page-body/segment-links.ts';
@@ -511,7 +512,7 @@ export async function extractLinksFromFile(
   content: string, relPath: string, allSlugs: Set<string>,
   opts?: { includeFrontmatter?: boolean; globalBasename?: boolean; pack?: LinkExtractionPack | null;
     pageTypes?: PageTypeLookup; aliases?: ReadonlyMap<string, string>;
-    lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean } },
+    lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean }; sourceId?: string },
 ): Promise<ExtractedLink[]> {
   const links: ExtractedLink[] = [];
   // Renamed pages: `allSlugs` also holds their old slugs (see
@@ -535,24 +536,18 @@ export async function extractLinksFromFile(
   // `[[name]]` inside a code block doesn't create an FS edge. Mirrors the
   // DB path, which goes through extractEntityRefs (which strips internally).
   const scanContent = stripCodeBlocks(content);
-  const attendanceRanges = attendanceEvidenceRanges(content);
+  const isAttendancePage = isAttendanceOriginPage({ type: guessedPageType, slug, frontmatter: fm });
+  const attendanceRanges = isAttendancePage ? attendanceEvidenceRanges(content) : [];
   const statedType = statedRelationTypes(content, { ...opts?.lineGrammar, declaredVerbs: pack?.link_types.map(lt => lt.name) });
 
   for (const { name, relTarget, index } of extractMarkdownLinks(scanContent, true)) {
     const resolvedSlugs = resolveSlugAll(fileDir, relTarget, allSlugs, { globalBasename });
     if (resolvedSlugs.length === 0) continue;
-    // Single hit on the ancestor path → emit one edge with the inferred
-    // verb type. Multiple hits (only possible when globalBasename is on
-    // AND ancestor walk missed) → emit one edge per match, all tagged
-    // `wikilink_basename` so users can audit via `gbrain graph-query
-    // <slug> --type wikilink_basename`.
     const isBasename = resolvedSlugs.length > 1
       || (globalBasename && resolvedSlugs.length === 1
           && resolveSlug(fileDir, relTarget, allSlugs) === null);
     for (const resolved of resolvedSlugs) {
       const target = canonical(resolved);
-      // Issue #972 (codex [P2]): drop a basename self-loop ([[own-tail]] on
-      // its own page resolving back to itself).
       if (isBasename && target === slug) continue;
       const context = isBasename
         ? `wikilink (basename match): [${name}]`
@@ -561,25 +556,25 @@ export async function extractLinksFromFile(
       const position = index ?? scanContent.indexOf(name);
       const evidence = scanContent.slice(Math.max(0, position - 120), position + 240);
       const stated = statedType(position);
-      let inferred = stated && !(stated === 'attended' && guessedPageType === 'meeting') ? stated
+      let inferred = stated && !(stated === 'attended' && isAttendancePage) ? stated
         : pack ? inferLinkTypeFromPack(pack, guessedPageType, evidence, packBudget, targetType) : null;
-      if (inferred === 'attended' && guessedPageType === 'meeting' && !packOwnsAttendance) inferred = null;
+      if (inferred === 'attended' && isAttendancePage && !packOwnsAttendance) inferred = null;
       const bareTarget = relTarget.endsWith('.md') ? relTarget.slice(0, -3) : relTarget;
-      const ambiguousAttendance = !inferred && guessedPageType === 'meeting' && targetType === 'person'
+      const ambiguousAttendance = !inferred && isAttendancePage && targetType === 'person'
         && !bareTarget.includes('/') && new Set([slugifyPath(bareTarget), normalizeBasename(bareTarget)]
         .map(form => join(dirname(target), form)).filter(candidate => allSlugs.has(candidate)
           && (opts?.pageTypes?.get(candidate) ?? parseMarkdown('', `${candidate}.md`, { activePack }).type) === 'person')).size > 1;
-      const canonicalAttendance = !inferred && guessedPageType === 'meeting' && targetType === 'person'
+      const canonicalAttendance = !inferred && isAttendancePage && targetType === 'person'
         && resolvedSlugs.length === 1 && !ambiguousAttendance
         && !(packOwnsAttendance && pack?.link_types.some(lt => lt.name === 'attended' && (lt.inference?.page_type || lt.inference?.target_type)))
         && hasAttendanceEvidence(attendanceRanges, position);
       if (!inferred) {
-        inferred = guessedPageType === 'meeting' ? (canonicalAttendance ? 'attended' : 'mentions')
+        inferred = canonicalAttendance ? 'attended' : guessedPageType === 'meeting' ? 'mentions'
           : withPageSlug(slug, () => inferLinkType(guessedPageType, evidence, scanContent, target, targetType, position >= 0 ? position - Math.max(0, position - 120) : undefined));
         if (inferred === 'mentions' && !pack && !parsed.typeExplicit) inferred = inferTypeByDir(fileDir, dirname(target), fm);
         if (!canonicalAttendance && pack?.link_types.some(lt => lt.name === inferred && (lt.inference?.page_type || lt.inference?.target_type))) inferred = 'mentions';
       }
-      if (inferred === 'attended' && guessedPageType === 'meeting' && targetType !== 'person') inferred = 'mentions';
+      if (inferred === 'attended' && isAttendancePage && targetType !== 'person') inferred = 'mentions';
       const link: ExtractedLink = {
         from_slug: slug,
         to_slug: target,
@@ -595,18 +590,28 @@ export async function extractLinksFromFile(
     }
   }
 
+  const resolveFsAttendance = (name: string, dirHint?: string | string[]): string | null => {
+    const parsedEntry = parseAttendanceEntry(name);
+    if (parsedEntry.negative || parsedEntry.generic || (parsedEntry.sourcePrefix && parsedEntry.sourcePrefix !== (opts?.sourceId ?? 'default'))) return null;
+    const value = parsedEntry.explicitSlug ?? parsedEntry.name ?? '';
+    if (!value) return null;
+    const hints = Array.isArray(dirHint) ? dirHint : dirHint ? [dirHint] : ['people'];
+    const candidates = value.includes('/') ? [value] : hints.flatMap(hint =>
+      [...new Set([normalizeBasename(value), slugifySegment(value)])].filter(Boolean).map(form => `${hint}/${form}`));
+    const matches = [...new Set(candidates.filter(c => allSlugs.has(c)
+      && (opts?.pageTypes?.get(canonical(c)) ?? parseMarkdown('', `${canonical(c)}.md`, { activePack }).type) === 'person'))];
+    return matches.length === 1 ? canonical(matches[0]) : null;
+  };
+  if (isAttendancePage && !packOwnsAttendance) {
+    for (const item of extractPlainTextBodyAttendees(content, { isTranscriptLike: isTranscriptLikeOrigin({ type: guessedPageType, slug, frontmatter: fm }) })) {
+      const target = resolveFsAttendance(item.raw, 'people');
+      if (target && target !== slug) links.push(orientCanonicalAttendance({ from_slug: slug, to_slug: target, link_type: 'attended', context: item.context, link_source: 'markdown' }));
+    }
+  }
   if (opts?.includeFrontmatter) {
-    // Synthetic sync-ish resolver: only does step 1 (already a slug) and
-    // step 2 (dir-hint + slugify via normalizeBasename — #2367: was an inline
-    // ASCII-only clone that emptied CJK names and mis-folded accents).
     const fsResolver = {
       async resolveAttendance(name: string, dirHint?: string | string[]): Promise<string | null> {
-        const value = name.trim();
-        const hints = Array.isArray(dirHint) ? dirHint : dirHint ? [dirHint] : [];
-        const candidates = value.includes('/') ? [value] : hints.flatMap(hint =>
-          [...new Set([normalizeBasename(value), slugifySegment(value)])].map(form => `${hint}/${form}`));
-        const matches = [...new Set(candidates.filter(candidate => allSlugs.has(candidate)))];
-        return matches.length === 1 ? matches[0] : null;
+        return resolveFsAttendance(name, dirHint);
       },
       async resolve(name: string, dirHint?: string | string[]): Promise<string | null> {
         if (!name) return null;
@@ -1460,12 +1465,12 @@ async function extractForSlugs(
       if (relPath === undefined) return; // deleted file — sync already handled removal
       const fullPath = join(brainDir, relPath);
       try {
-        const snapshot = ownership && (ownership.metadata.get(`${sourceId ?? 'default'}\0${slug}`)?.type === 'meeting' || ownership.origins.has(slug))
+        const snapshot = ownership && (isLinkPageMetadataAttendanceOrigin(ownership.metadata.get(`${sourceId ?? 'default'}\0${slug}`)) || ownership.origins.has(slug))
           ? await engine.readPageSnapshot(slug, { sourceId: sourceId ?? 'default' }) : null;
         const content = readFileSync(fullPath, 'utf-8');
 
         if (doLinks) {
-          const links = await extractLinksFromFile(content, relPath, allSlugs, { globalBasename, includeFrontmatter, pack, pageTypes, aliases });
+          const links = await extractLinksFromFile(content, relPath, allSlugs, { globalBasename, includeFrontmatter, pack, pageTypes, aliases, sourceId: sourceId ?? 'default' });
           if (dryRun) {
             for (const link of links) {
               if (!stdoutQuiet) console.log(`  ${link.from_slug} → ${link.to_slug} (${link.link_type})`);
@@ -1473,7 +1478,7 @@ async function extractForSlugs(
             }
           } else if (ownership) {
             let written: number | null | undefined;
-            if (snapshot?.page.type === 'meeting' || ownership.origins.has(slug) || links.some(link => link.link_type === 'attended' && link.origin_slug === slug && link.to_slug === slug)) {
+            if ((snapshot && isAttendanceOriginPage({ type: snapshot.page.type, slug: snapshot.page.slug, frontmatter: snapshot.page.frontmatter })) || ownership.origins.has(slug) || links.some(link => link.link_type === 'attended' && link.origin_slug === slug && link.to_slug === slug)) {
               if (!snapshot) throw new Error('Link extraction origin is missing');
               written = await extractionWrite('links', links.length, [{ slug, source_id: sourceId ?? 'default' }], () => replaceFileLinks(engine, slug, sourceId ?? 'default', links, includeFrontmatter, snapshot!, ownership!, content, { pack, globalBasename }));
               if (written === null) return;
@@ -1575,13 +1580,13 @@ async function extractLinksFromDir(
       if (quarantined.has(pathToSlug(file.relPath))) return;
       try {
         const slug = pathToSlug(file.relPath);
-        const snapshot = ownership && (ownership.metadata.get(`${sourceId ?? 'default'}\0${slug}`)?.type === 'meeting' || ownership.origins.has(slug))
+        const snapshot = ownership && (isLinkPageMetadataAttendanceOrigin(ownership.metadata.get(`${sourceId ?? 'default'}\0${slug}`)) || ownership.origins.has(slug))
           ? await engine.readPageSnapshot(slug, { sourceId: sourceId ?? 'default' }) : null;
         const content = readFileSync(file.path, 'utf-8');
-        const links = await extractLinksFromFile(content, file.relPath, allSlugs, { globalBasename, pack, pageTypes });
+        const links = await extractLinksFromFile(content, file.relPath, allSlugs, { globalBasename, pack, pageTypes, sourceId: sourceId ?? 'default' });
         if (ownership) {
           const written = await extractionWrite('links', links.length, [{ slug, source_id: sourceId ?? 'default' }], async () => {
-            if (snapshot?.page.type === 'meeting' || ownership.origins.has(slug) || links.some(link => link.link_type === 'attended' && link.origin_slug === slug && link.to_slug === slug)) {
+            if ((snapshot && isAttendanceOriginPage({ type: snapshot.page.type, slug: snapshot.page.slug, frontmatter: snapshot.page.frontmatter })) || ownership.origins.has(slug) || links.some(link => link.link_type === 'attended' && link.origin_slug === slug && link.to_slug === slug)) {
               if (!snapshot) throw new Error('Link extraction origin is missing');
               const replaced = await replaceFileLinks(engine, slug, sourceId ?? 'default', links, false, snapshot, ownership, content, { pack, globalBasename });
               if (replaced !== undefined) return replaced;
@@ -1776,7 +1781,7 @@ export async function extractLinksForSlugs(
     const out: Array<{ slug: string; relPath: string; content: string; links: LinkBatchInput[] } | { slug: string; error: string }> = [];
     for (const file of files) {
       if ('error' in file) { out.push(file); continue; }
-      try { out.push({ ...file, links: await extractLinksFromFile(file.content, file.relPath, allSlugs, { globalBasename, includeFrontmatter, pack, pageTypes, aliases }) }); }
+      try { out.push({ ...file, links: await extractLinksFromFile(file.content, file.relPath, allSlugs, { globalBasename, includeFrontmatter, pack, pageTypes, aliases, sourceId: sourceId ?? 'default' }) }); }
       catch (e) { out.push({ slug: file.slug, error: e instanceof Error ? e.message : String(e) }); }
     }
     return out;
@@ -1793,10 +1798,10 @@ export async function extractLinksForSlugs(
   let attendanceOwnership: Awaited<ReturnType<typeof fileLinkOwnership>> | undefined;
   for (const { slug, content, links } of reads) {
     try {
-      const snapshot = ownership.metadata.get(`${sourceId}\0${slug}`)?.type === 'meeting' || ownership.origins.has(slug)
+      const snapshot = isLinkPageMetadataAttendanceOrigin(ownership.metadata.get(`${sourceId}\0${slug}`)) || ownership.origins.has(slug)
         ? await engine.readPageSnapshot(slug, { sourceId }) : null;
       let written: number | null | undefined;
-      if (snapshot?.page.type === 'meeting' || ownership.origins.has(slug) || links.some(link => link.link_type === 'attended' && link.origin_slug === slug && link.to_slug === slug)) {
+      if ((snapshot && isAttendanceOriginPage({ type: snapshot.page.type, slug: snapshot.page.slug, frontmatter: snapshot.page.frontmatter })) || ownership.origins.has(slug) || links.some(link => link.link_type === 'attended' && link.origin_slug === slug && link.to_slug === slug)) {
         if (!snapshot) throw new Error('Link extraction origin is missing');
         attendanceOwnership ??= await fileLinkOwnership(engine, sourceId);
         written = await replaceFileLinks(engine, slug, sourceId, links, includeFrontmatter, snapshot, attendanceOwnership, content, { pack, globalBasename });
@@ -1932,9 +1937,9 @@ async function extractLinksFromDB(
   // #3478: the 'default' fallback in resolveCandidateSources is a federation
   // feature — an isolated source must not regrow cross-source edges on every
   // sweep. Sources absent from the table (or archived) fail closed to isolated.
-  const federatedSourceIds = new Set(
-    (await loadAllSources(engine, { federatedOnly: true })).map(source => source.id),
-  );
+  const allSourcesForExtract = await loadAllSources(engine);
+  const federatedSourceIds = new Set(allSourcesForExtract.filter(s => isSourceFederated(s.config)).map(s => s.id));
+  const publishedWorksSourceIds = new Set(allSourcesForExtract.filter(s => parseSourceConfig(s.config).kind === 'published-works').map(s => s.id));
   const targetMetadata = new Map((await loadLinkPageMetadata(engine)).map(p => [`${p.source_id}\0${p.slug}`, p]));
   await loadSourceLinkPacks(engine, walkRefs.filter(ref => !typeFilter
     || targetMetadata.get(`${ref.source_id}\0${ref.slug}`)?.type === typeFilter).map(ref => ref.source_id), packs);
@@ -2004,7 +2009,7 @@ async function extractLinksFromDB(
     // user-invoked `gbrain extract links` stays outgoing-only.
     // Issue #972: globalBasename routes bare `[[name]]` wikilinks through
     // basename lookup; off by default for back-compat.
-    const linkOpts = { skipFrontmatter: !includeFrontmatter, globalBasename, pack, lineGrammar, targetType: (targetSlug: string, targetSourceId?: string) => {
+    const linkOpts = { skipFrontmatter: !includeFrontmatter, ...(publishedWorksSourceIds.has(source_id) ? { skipBodyLinks: true } : {}), globalBasename, pack, lineGrammar, targetType: (targetSlug: string, targetSourceId?: string) => {
       const resolved = resolveCandidateSources({ targetSlug, targetSourceId, linkType: '', context: '' }, slug,
         source_id, allSlugs, slugToSources, federatedSourceIds.has(source_id), { crossSource, defaultSourceId: linkDefaultSourceId });
       return !resolved.ok ? undefined : targetSlug === slug && resolved.toSourceId === source_id ? page.type : targetMetadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type;
@@ -2217,9 +2222,9 @@ export async function extractStaleFromDB(
   }
   // #3478: mirrors extractLinksFromDB — only federated sources keep the
   // cross-source 'default' fallback; absent/archived rows fail closed.
-  const federatedSourceIds = new Set(
-    (await loadAllSources(engine, { federatedOnly: true })).map(source => source.id),
-  );
+  const allSourcesStale = await loadAllSources(engine);
+  const federatedSourceIds = new Set(allSourcesStale.filter(s => isSourceFederated(s.config)).map(s => s.id));
+  const publishedWorksSourceIdsStale = new Set(allSourcesStale.filter(s => parseSourceConfig(s.config).kind === 'published-works').map(s => s.id));
   const targetMetadata = new Map((hasWork ? await loadLinkPageMetadata(engine) : []).map(p => [`${p.source_id}\0${p.slug}`, p]));
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
@@ -2269,7 +2274,7 @@ export async function extractStaleFromDB(
         const linkRows: LinkBatchInput[] = [];
         if (!resolvers.has(page.source_id)) resolvers.set(page.source_id, makeResolver(engine, { mode: 'batch', sourceId: page.source_id }));
         const resolver = resolvers.get(page.source_id)!;
-        const pageLinkOpts = { skipFrontmatter: !includeFrontmatter, globalBasename, pack, lineGrammar, targetType: (targetSlug: string, targetSourceId?: string) => {
+        const pageLinkOpts = { skipFrontmatter: !includeFrontmatter, ...(publishedWorksSourceIdsStale.has(page.source_id) ? { skipBodyLinks: true } : {}), globalBasename, pack, lineGrammar, targetType: (targetSlug: string, targetSourceId?: string) => {
           const resolved = resolveCandidateSources({ targetSlug, targetSourceId, linkType: '', context: '' }, page.slug,
             page.source_id, allSlugs, slugToSources, federatedSourceIds.has(page.source_id), { crossSource, defaultSourceId: linkDefaultSourceId });
           return !resolved.ok ? undefined : targetSlug === page.slug && resolved.toSourceId === page.source_id ? snapshot.page.type : targetMetadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type;

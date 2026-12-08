@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
+import { extractPlainTextBodyAttendees } from './attendance-extraction.ts';
 import { extractPageLinks, extractEntityRefs, attendanceEvidenceRanges, hasAttendanceEvidence,
   resolvedLinkCandidate, normalizeBasename, LINK_EXTRACTOR_VERSION_TS,
   type LinkExtractionPack, type SlugResolver } from './link-extraction.ts';
@@ -170,6 +171,7 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
   const needed = new Set<string>(pinnedSlugs);
   const resolver: SlugResolver = { async resolve() { return null; } };
   const content = `${page.compiled_truth}\n${page.timeline ?? ''}`;
+  const hasPlainTextAttendance = extractPlainTextBodyAttendees(content, { isTranscriptLike: true }).length > 0;
   const first = await extractPageLinks(page.slug, content, {}, page.type, resolver,
     { pack, skipFrontmatter: true, targetType: () => 'person' });
   for (const candidate of first.candidates) {
@@ -218,6 +220,7 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
       && endpoint.type === 'person')) return stop('endpoint_unavailable');
     if (owned) {
       if (desired.has(canonicalKey)) { retained.add(canonicalKey); result.unchanged++; }
+      else if (hasPlainTextAttendance) result.skipped++;
       else result.remove.push(edge.id);
     } else if (legacy) {
       if (!desired.has(`${edge.to_page_id}:markdown`)) return stop('legacy_evidence_unproven');

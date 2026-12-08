@@ -125,6 +125,8 @@ export interface RedactedSession {
   imperativesFlagged: number;
   /** Per message: whether it matched an imperative shape (a split part counts its own messages). */
   imperativeFlags?: readonly boolean[];
+  /** Session-wide claimed secret echo dictionary from redactSession, reused for metadata redaction. */
+  echoValues?: EchoDictionary;
 }
 
 export type ImportRedactionPattern = { regex: RegExp; source: string };
@@ -256,7 +258,7 @@ export function redactSession(
     meta.raw = raw;
   }
 
-  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags };
+  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, ...(echoValues.size ? { echoValues } : {}) };
 }
 
 // ── Rendering ────────────────────────────────────────────────────────────────

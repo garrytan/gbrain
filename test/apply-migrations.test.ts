@@ -421,3 +421,27 @@ describe('apply-migrations refuses unsupported --skip-verify (#10997)', () => {
     }
   });
 });
+
+describe('formatDbProbeLine + --require-db flag (#4364)', () => {
+  test('connected → schema/latest summary line', () => {
+    expect(__testing.formatDbProbeLine({ status: 'connected', schemaVer: 7, latest: 9 }))
+      .toBe('Database: connected, schema v7 (latest 9)');
+  });
+
+  test('unreachable → loud UNREACHABLE line carrying the reason', () => {
+    const line = __testing.formatDbProbeLine({ status: 'unreachable', reason: 'connect ECONNREFUSED' });
+    expect(line).toContain('UNREACHABLE');
+    expect(line).toContain('connect ECONNREFUSED');
+  });
+
+  test('skipped → not-probed line carrying the reason', () => {
+    const line = __testing.formatDbProbeLine({ status: 'skipped', reason: 'pglite manages schema in-process' });
+    expect(line).toContain('not probed');
+    expect(line).toContain('pglite');
+  });
+
+  test('--require-db defaults to false and flips true when passed', () => {
+    expect(__testing.parseArgs([]).requireDb).toBe(false);
+    expect(__testing.parseArgs(['--require-db']).requireDb).toBe(true);
+  });
+});

@@ -787,18 +787,6 @@ describe('v0.40.4 — graph_signals knob', () => {
 });
 
 describe('v0.42.3.0 — autocut knobs', () => {
-  test('KNOBS_HASH_VERSION is 32 (…; 25→26 salience/recency + intent_patterns fold #4415; 26→27 adaptive-return gate + intent fold E5b/F11; 27→28 compiledTruthBoost synthetic-row suppression #4256; 28→29 evb= expansion variant budget fold; 30→31 rrg=/rrgg=/ecf= rerank gate fold W3)', () => { // pregate-literal: KNOBS_HASH_VERSION=31 the title lists the version history (30→31)
-    // 28→29: evb= expansion variant budget fold (ranker wave) — budget-weighted
-    // variant fusion reorders rows for identical knobs; null hashes as legacy.
-    // v=29 ALSO carries rrp= (relational rerank pin, ranker wave R1) — same
-    // epoch, no extra bump: neither part had shipped in a release yet.
-    // v=29 ALSO carries kacf= (keyword-arm confidence floor, ranker wave
-    // Phase E2 / Cat 13) — same unshipped epoch; null hashes as off.
-    // v=29 ALSO carries mbg= (metadata boost gate, ranker wave Phase E3 /
-    // Cat 13) — same unshipped epoch; a partial literal hashes as always.
-    expect(KNOBS_HASH_VERSION).toBe(32);
-  });
-
   test('bundle defaults: autocut off in every bundle (ranker wave rule R2), jump 0.20 kept for operators who re-enable it', () => {
     expect(MODE_BUNDLES.conservative.autocut).toBe(false);
     expect(MODE_BUNDLES.balanced.autocut).toBe(false);

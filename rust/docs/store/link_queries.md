@@ -107,7 +107,7 @@ sends every item in one store call. The store checks each origin in order inside
    (`provenance_required`).
 5. Each row's endpoints must be live (`endpoint_missing`), and each `expectedEndpoints` entry must still carry its
    revision (`endpoint_changed`).
-6. Reversed `attended` rows need a meeting origin and revision-bound person endpoints (`attendance_origin`,
+6. Reversed `attended` rows need a meeting or transcript attendance origin (`is_attendance_origin_page`) and revision-bound person endpoints (`attendance_origin`,
    `attendance_person`).
 
 The replace path deletes the origin's links whose producer is listed (authored by the origin, or body producers

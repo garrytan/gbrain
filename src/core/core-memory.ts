@@ -154,7 +154,7 @@ export interface CoreBlock {
   text: string;
   chars_used: number;
   chars_limit: number;
-  pages: Array<{ source_id: string; slug: string; title: string; chars: number }>;
+  pages: Array<{ source_id: string; slug: string; title: string; chars: number; revision?: string | null }>;
   truncated: boolean;
   omitted: Array<{ source_id: string; slug: string; reason: 'budget' | 'page_limit' | 'withheld' }>;
   revision: string;
@@ -215,7 +215,10 @@ export function renderCoreBlock(input: readonly CorePage[], opts: RenderCoreBloc
   const text = `${lines.join('\n')}\n\n${body}${body ? '\n\n' : ''}${CORE_BLOCK_FOOTER}`;
   return {
     text, chars_used: used, chars_limit: opts.maxChars,
-    pages: kept.map(p => ({ source_id: p.source_id, slug: p.slug, title: p.title, chars: p.chars })),
+    pages: kept.map(p => ({
+      source_id: p.source_id, slug: p.slug, title: p.title, chars: p.chars,
+      ...(p.revision !== undefined ? { revision: p.revision } : {}),
+    })),
     truncated: overBudget.length > 0, omitted, revision,
   };
 }
@@ -242,7 +245,7 @@ export interface ListCorePagesOpts {
 }
 
 interface CoreRow { id: number | string; source_id: string; slug: string; title: string | null; compiled_truth: string | null; frontmatter: unknown; withdrawn: boolean;
-  body_storage: string | null; body_bytes: number | string | null;
+  revision: string | null; body_storage: string | null; body_bytes: number | string | null;
   trust_tier?: string; write_origin?: unknown; suppressed?: boolean }
 
 /**
@@ -266,8 +269,10 @@ export async function listCorePages(exec: RawExec, opts: ListCorePagesOpts = {})
   const trustCols = policy
     ? `p.trust_tier, p.write_origin, ${policy.suppressFlagged ? activationSuppressedSql('pages', 'p') : 'false'} AS suppressed,` : '';
   const rows = await exec.executeRaw<CoreRow>(
-    `SELECT p.id, p.source_id, p.slug, p.title, p.compiled_truth, p.frontmatter, p.body_storage, p.body_bytes, ${trustCols}
-        EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = p.source_id AND (w.subject = '*' OR w.subject = p.slug)) AS withdrawn
+    `SELECT p.id, p.source_id, p.slug, p.title, p.compiled_truth, p.frontmatter, p.body_storage, p.body_bytes,
+        p.knowledge_revision::text AS revision, ${trustCols}
+        (EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = p.source_id AND (w.subject = '*' OR w.subject = p.slug))
+          OR EXISTS (SELECT 1 FROM fact_purges fp WHERE fp.source_id = p.source_id AND (fp.subject = '*' OR fp.subject = p.slug))) AS withdrawn
       FROM pages p WHERE ${where.join(' AND ')} ORDER BY p.source_id, p.slug LIMIT ${CORE_MAX_PAGES * 4}`, params);
   const pages: Array<CorePage & { suppressed?: boolean }> = [];
   for (const r of rows) {
@@ -292,6 +297,7 @@ export async function listCorePages(exec: RawExec, opts: ListCorePagesOpts = {})
     pages.push(toCorePage({
       source_id: r.source_id, slug: r.slug, title: r.title ?? r.slug, compiled_truth: compiled, ...(omitRows?.size ? { omitRows } : {}),
       frontmatter: typeof r.frontmatter === 'string' ? JSON.parse(r.frontmatter) : r.frontmatter,
+      revision: r.revision ?? null,
       ...(policy ? trustFields(r.trust_tier, r.write_origin) : {}),
     }));
   }

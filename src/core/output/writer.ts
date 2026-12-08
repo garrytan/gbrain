@@ -107,6 +107,14 @@ export interface PageValidationContext {
   sourceId?: string;
   /** Federated read scope; when non-empty, takes precedence over sourceId. */
   sourceIds?: string[];
+  /** Enforce caller privacy/member-access visibility on target lookups (fail-closed when true). */
+  excludePrivate?: boolean;
+  /** Whether the caller is authorized to read quarantined pages (false treats quarantined targets as unavailable). */
+  canReadQuarantined?: boolean;
+  /** Optional caller-scoped availability predicate (overrides default getPage check). */
+  isTargetAvailable?: (slug: string, explicitSourceId?: string) => Promise<boolean>;
+  /** Skip DB target-existence lookups inside linkValidator (keeps pure-syntax warnings without persisting caller-dependent existence verdicts). */
+  skipTargetLookup?: boolean;
 }
 
 // ---------------------------------------------------------------------------
