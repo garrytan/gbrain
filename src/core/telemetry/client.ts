@@ -102,32 +102,40 @@ const writeJson = (name: string, value: unknown) => writeAtomic(file(name), `${J
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
-function isHeldByOtherLiveProcess(path: string): boolean {
+function lockHolderState(path: string): 'live' | 'gone' | 'dead' {
+  let raw: string;
   try {
-    const raw = readFileSync(path, 'utf8').trim();
-    if (!/^[1-9][0-9]*$/.test(raw)) return false;
-    const pid = Number(raw);
-    if (!Number.isSafeInteger(pid) || pid === process.pid) return false;
-    process.kill(pid, 0);
-    return true;
+    raw = readFileSync(path, 'utf8').trim();
   } catch (e) {
-    return (e as NodeJS.ErrnoException)?.code === 'EPERM';
+    return (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'gone' : 'dead';
+  }
+  if (!/^[1-9][0-9]*$/.test(raw)) return 'dead';
+  const pid = Number(raw);
+  if (!Number.isSafeInteger(pid) || pid === process.pid) return 'dead';
+  try {
+    process.kill(pid, 0);
+    return 'live';
+  } catch (e) {
+    return (e as NodeJS.ErrnoException)?.code === 'EPERM' ? 'live' : 'dead';
   }
 }
 function acquire(name: string, attempts: number, waitForLiveHolder = false): string | null {
   const path = file(name);
   mkdirSync(telemetryDir(), { recursive: true, mode: 0o700 });
-  const deadline = Date.now() + LOCK_STALE_MS;
   for (let i = 0; ; i++) {
     try {
       const fd = openSync(path, 'wx', 0o600);
       try { writeFileSync(fd, `${process.pid}\n`); } finally { closeSync(fd); }
       return path;
     } catch {
-      try {
-        if (Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS) unlinkSync(path);
-      } catch { /* gone already */ }
-      const keepWaiting = i + 1 < attempts || (waitForLiveHolder && Date.now() < deadline && isHeldByOtherLiveProcess(path));
+      const holder = lockHolderState(path);
+      if (holder === 'gone') continue;
+      if (holder !== 'live') {
+        try {
+          if (Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS) unlinkSync(path);
+        } catch { /* gone already */ }
+      }
+      const keepWaiting = i + 1 < attempts || (waitForLiveHolder && holder === 'live');
       if (!keepWaiting) return null;
       sleepSync(20);
     }
