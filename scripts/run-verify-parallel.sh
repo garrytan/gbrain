@@ -174,6 +174,7 @@ CHECKS=(
   "check:worker-lock-renewal-shape"
   "check:bootstrap-tag"
   "check:install-ref"
+  "check:openclaw-plugin"
   "check:plugin-tree"
   "check:skill-refs"
   # Previously reachable ONLY from the deleted check:all (i.e. never run):
