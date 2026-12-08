@@ -46,4 +46,5 @@ export const CYCLE_MEMBERS = {
   sweepContradictionCache: 'contradictions',
   listLiveChunksByIds: 'chunks',
   listLiveTakesByIds: 'takes',
+  listEvalCandidateQueries: 'eval_capture',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

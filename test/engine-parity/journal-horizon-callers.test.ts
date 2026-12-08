@@ -30,6 +30,7 @@ describe('journal and horizon public callers', () => {
   });
 
   parityTest('the journal reads predictions with horizons and filters holders through typed members', {
+    requires: 'raw_sql',
     methods: ['putPage', 'addTakesBatch', 'findTakeId', 'readTakeClaim', 'upsertTakeHorizon', 'readForecastPredictions', 'listTakeHorizons'],
   }, async engine => {
     const page = await engine.putPage('notes/journal-example', { type: 'note', title: 'Example', compiled_truth: 'Body.', timeline: '' });

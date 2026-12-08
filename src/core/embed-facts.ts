@@ -13,10 +13,9 @@ import type { OperationContext } from './ops/contract.ts';
 import { OperationError, opError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
 import { validateEmbedFactsOptions, type EmbedFactsOptions } from './embed-facts-options.ts';
-import { AUDIT_ROW_SOURCES } from './facts/audit-sources.ts';
 import { resolveMaxChunkTokens } from './embedding-input-limit.ts';
 import { estimateTokens } from './chunkers/token-estimate.ts';
-import { eligibleFactEmbedding, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX } from './facts/embedding-identity.ts';
+import { readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX } from './facts/embedding-identity.ts';
 
 export interface EmbedFactsOpts extends EmbedFactsOptions {
   signal?: AbortSignal;
@@ -44,14 +43,6 @@ export interface EmbedFactsResult {
   refused_fix?: string;
 }
 
-interface PendingFact {
-  id: string;
-  fact: string;
-  version: string;
-}
-
-const eligible = `f.source_id = $1 AND ${eligibleFactEmbedding} AND ${staleFactEmbedding}`;
-
 /** #7211: the stderr line a fact run prints when it skipped facts over the embedding input limit. */
 export function refusedFactsLine(result: Pick<EmbedFactsResult, 'refused_oversized' | 'refused_samples' | 'refused_fix'>): string | null {
   if (!result.refused_oversized) return null;
@@ -72,30 +63,31 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
       `The registered CLI writer cannot repair every fact of source ${opts.sourceId}: fact repair needs the local CLI lane with no slug prefixes and a grant covering that source. Show the grant to the user; widening it (gbrain auth local-writer register cli --replace) is their decision.`,
       { fix: readFix('Shows the local writer registrations and their grants, read-only.', { argv: ['gbrain', 'auth', 'local-writer', 'list', '--json'] }) });
   }
-  const [source] = await engine.executeRaw<{ incarnation: string }>(
-    'SELECT incarnation::text FROM sources WHERE id=$1 AND archived=false', [opts.sourceId]);
-  if (!source) throw new Error('Fact backfill requires an active registered source');
+  const source = await engine.readSourceIncarnationArchived(opts.sourceId);
+  if (!source || source.archived) throw new Error('Fact backfill requires an active registered source');
+  // The source is still the one the run started on: present, not archived, the same incarnation.
+  const sameSource = async (target: BrainEngine) => {
+    const current = await target.readSourceIncarnationArchived(opts.sourceId);
+    if (!current || current.archived || current.incarnation !== source.incarnation) {
+      throw new Error('Source identity changed during fact backfill; rerun the scoped preview');
+    }
+  };
   const authority = verified ? await submissionAuthority({ engine, remote: false, sourceId: opts.sourceId } as OperationContext,
     'submit_job', opts.sourceId, source.incarnation, '__fact_embeddings__') : undefined;
   const authorize = async (target: BrainEngine, lock = false) => {
     if (!authority) return;
     await authorizeWrite(target, authority, 'submit_job', '__fact_embeddings__', lock);
-    const [row] = await target.executeRaw<{ unrestricted_slugs: boolean }>(
-      `SELECT grant_ceiling->'slugPrefixes' = 'null'::jsonb AS unrestricted_slugs
-       FROM persistence_local_writers WHERE id=$1::uuid`, [authority.principal.id]);
-    if (row?.unrestricted_slugs !== true) throw opError('permission_denied', 'Fact backfill requires a current source-wide CLI grant',
+    const row = await target.readLocalWriterRow(authority.principal.id);
+    const ceiling = row?.grant_ceiling as unknown as Record<string, unknown> | undefined;
+    if (!ceiling || !Object.hasOwn(ceiling, 'slugPrefixes') || ceiling.slugPrefixes !== null) throw opError('permission_denied', 'Fact backfill requires a current source-wide CLI grant',
       `The current CLI writer registration has slug prefixes, so it cannot repair every fact of source ${opts.sourceId}. Show the grant to the user; replacing it with an unprefixed grant is their decision.`,
       { fix: readFix('Shows the local writer registrations and their grants, read-only.', { argv: ['gbrain', 'auth', 'local-writer', 'list', '--json'] }) });
   };
   await authorize(engine);
   const model = getEmbeddingModel();
   const dims = getEmbeddingDimensions();
-  const params = [opts.sourceId, [...AUDIT_ROW_SOURCES], model, dims];
-  const census = async () => {
-    const [row] = await engine.executeRaw<{ count: string; last_id: string }>(
-      `SELECT count(*)::text AS count, COALESCE(max(f.id),0)::text AS last_id FROM facts f WHERE ${eligible}`, params);
-    return { count: Number(row.count), lastId: row.last_id };
-  };
+  const scan = { sourceId: opts.sourceId, model, dims };
+  const census = () => engine.readStaleFactEmbeddingCensus(scan);
   const initial = await census();
   const maxFacts = migrationDrain ? initial.count : opts.maxFacts ?? 100;
   const maxTokens = resolveMaxChunkTokens();
@@ -150,10 +142,9 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
   while (result.attempted < maxFacts) {
     if (budgetStop()) { result.stopped = 'time_budget'; break; }
     if (signal.aborted) { result.stopped = 'aborted'; result.failures++; break; }
-    const batch = await engine.executeRaw<PendingFact>(
-      `SELECT f.id::text, f.fact, f.xmin::text AS version FROM facts f
-       WHERE ${eligible} AND f.id > $5::bigint AND f.id <= $6::bigint
-       ORDER BY f.id LIMIT $7`, [...params, afterId, initial.lastId, Math.min(batchSize, maxFacts - result.attempted)]);
+    const batch = await engine.listStaleFactEmbeddingBatch({
+      ...scan, afterId, lastId: initial.lastId, limit: Math.min(batchSize, maxFacts - result.attempted),
+    });
     if (!batch.length) break;
     const lastId = batch[batch.length - 1].id;
     const fitting = batch.filter(row => estimateTokens(row.fact) <= maxTokens);
@@ -167,9 +158,7 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
         if (call.kind !== 'embedding') throw new Error('Fact backfill permits embedding calls only');
         await assertEnabled(engine);
         await authorize(engine);
-        const currentSource = await engine.executeRaw('SELECT id FROM sources WHERE id=$1 AND incarnation=$2::uuid AND archived=false',
-          [opts.sourceId, source.incarnation]);
-        if (!currentSource.length) throw new Error('Source identity changed during fact backfill; rerun the scoped preview');
+        await sameSource(engine);
         if (await engine.getConfig('embedding_model') !== dbModel || await engine.getConfig('embedding_dimensions') !== dbDims) {
           throw new Error('Embedding model changed during fact backfill; rerun the scoped preview');
         }
@@ -188,27 +177,22 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
       }
       const installed = await engine.transaction(async tx => {
         await opts.assertOwned?.(tx);
-        const current = await tx.executeRaw('SELECT id FROM sources WHERE id=$1 AND incarnation=$2::uuid AND archived=false FOR SHARE',
-          [opts.sourceId, source.incarnation]);
-        if (!current.length) throw new Error('Source identity changed during fact backfill; rerun the scoped preview');
+        await tx.lockSourceShared(opts.sourceId);
+        await sameSource(tx);
         await authorize(tx, true);
-        await tx.executeRaw("SELECT key FROM config WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key FOR SHARE");
         await assertEnabled(tx);
-        if (await tx.getConfig('embedding_model') !== dbModel || await tx.getConfig('embedding_dimensions') !== dbDims) {
+        signal.throwIfAborted();
+        // The install share-locks the embedding configuration and writes nothing once it moved off dbModel/dbDims.
+        const outcome = await tx.installFactEmbeddings({
+          ...scan, columnType: shape.columnType!, expect: { model: dbModel!, dims: dbDims },
+          rows: fitting.map((row, i) => ({ id: row.id, version: row.version, embedding: `[${Array.from(vectors[i]).join(',')}]` })),
+        });
+        if (outcome.status === 'config_changed') {
+          await assertEnabled(tx);
           throw new Error('Embedding model changed during fact backfill; rerun the scoped preview');
         }
-        let count = 0;
-        for (let i = 0; i < fitting.length; i++) {
-          signal.throwIfAborted();
-          const rows = await tx.executeRaw(
-            `UPDATE facts f SET embedding=$7::${shape.columnType}, embedded_at=now(),
-             embedding_model=$3,embedded_text_hash=md5(f.fact)
-             WHERE ${eligible} AND f.id=$5::bigint AND f.xmin::text=$6 RETURNING f.id::text`,
-            [...params, fitting[i].id, fitting[i].version, `[${Array.from(vectors[i]).join(',')}]`]);
-          count += rows.length;
-        }
         signal.throwIfAborted();
-        return count;
+        return outcome.installed;
       });
       result.embedded += installed;
       if (installed !== fitting.length) {

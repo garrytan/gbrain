@@ -35,7 +35,6 @@ export const RUST_ENGINE_MEMBERS = {
   searchTakes: 'takes',
   searchTakesVector: 'takes',
   getScorecard: 'takes',
-  getRawData: 'raw_data',
   ...FOUNDATION_MEMBERS,
   ...PAGES_MEMBERS,
   ...CONTENT_MEMBERS,

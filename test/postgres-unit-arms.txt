@@ -92,6 +92,7 @@ test/cli-page-writes.test.ts
 test/code-edges-parity.test.ts
 test/collate-agent-session-takes.test.ts
 test/collate-body-tiling.test.ts
+test/collate-core-memory.test.ts
 test/collate-facts-pages.test.ts
 test/collate-forecast-journal.test.ts
 test/collate-git-holds.test.ts
@@ -149,6 +150,7 @@ test/doctor-guard-ledger-checks.test.ts
 test/doctor-image-embedding-coverage.test.ts
 test/doctor-keyword-plan-6495.test.ts
 test/doctor-owner-identity.test.ts
+test/doctor-owner-only-triggers-role.test.ts
 test/doctor-purged-page-facts-count.test.ts
 test/doctor-routing-skill-pack-source.test.ts
 test/doctor-session-lane-gbra133.test.ts
@@ -169,9 +171,11 @@ test/enforced-member-writes-setting.serial.test.ts
 test/enforced-member-writes.serial.test.ts
 test/enforced-member.serial.test.ts
 test/engine-parity/access-flag.test.ts
+test/engine-parity/access-member-reads.test.ts
 test/engine-parity/access-policy.test.ts
 test/engine-parity/access-read-log.test.ts
 test/engine-parity/access-setup.test.ts
+test/engine-parity/access-sort-order.test.ts
 test/engine-parity/admin-counts.test.ts
 test/engine-parity/alias-fanout-reads.test.ts
 test/engine-parity/attest-rights.test.ts
@@ -196,6 +200,7 @@ test/engine-parity/collate-engine-sql.test.ts
 test/engine-parity/collate-ontology-config.test.ts
 test/engine-parity/collate-persistence-b.test.ts
 test/engine-parity/collate-referrer-ties.test.ts
+test/engine-parity/collate-repair-scans.test.ts
 test/engine-parity/collate-schema-pack-samples.test.ts
 test/engine-parity/collate-slug-sources.test.ts
 test/engine-parity/collate-ties.test.ts
@@ -210,6 +215,12 @@ test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
 test/engine-parity/delegated-grant.test.ts
 test/engine-parity/delete-page-if-unchanged.test.ts
+test/engine-parity/doctor-acc.test.ts
+test/engine-parity/doctor-brain.test.ts
+test/engine-parity/doctor-checkpoints.test.ts
+test/engine-parity/doctor-join-checks.test.ts
+test/engine-parity/doctor-pages.test.ts
+test/engine-parity/doctor-sync.test.ts
 test/engine-parity/dream-config-members.test.ts
 test/engine-parity/dream-cycle-sites.test.ts
 test/engine-parity/duplicate-import.test.ts
@@ -223,8 +234,17 @@ test/engine-parity/entity-fuzzy.test.ts
 test/engine-parity/entity-names-siblings.test.ts
 test/engine-parity/entity-variants.test.ts
 test/engine-parity/extraction.test.ts
+test/engine-parity/fact-future-order.test.ts
+test/engine-parity/fact-insert-guard.test.ts
+test/engine-parity/fact-page-delete.test.ts
+test/engine-parity/fact-pool-widening.test.ts
+test/engine-parity/fact-recall-pool-widening.test.ts
 test/engine-parity/fact-relink-attempts.test.ts
+test/engine-parity/fact-relink-writes.test.ts
+test/engine-parity/fact-trajectory-widening.test.ts
 test/engine-parity/fact-visibility-widening.test.ts
+test/engine-parity/facts-conversation-sites.test.ts
+test/engine-parity/facts-cycle.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/family-tail-sites.test.ts
 test/engine-parity/field-usage.test.ts
@@ -263,6 +283,7 @@ test/engine-parity/list-reads.test.ts
 test/engine-parity/local-writer-admin.test.ts
 test/engine-parity/local-writer-rotate.test.ts
 test/engine-parity/loop-mutes.test.ts
+test/engine-parity/managed-claims-on-rust.test.ts
 test/engine-parity/managed-recovery-on-rust.test.ts
 test/engine-parity/managed-restore-federation.test.ts
 test/engine-parity/managed-sync-pass-on-rust.test.ts
@@ -277,6 +298,7 @@ test/engine-parity/oauth-revocation.test.ts
 test/engine-parity/op-checkpoint.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/open-pages.test.ts
+test/engine-parity/owner-lineage-plain-fact-forms.test.ts
 test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/owner-only-reads.test.ts
 test/engine-parity/owner-only-row-delete-marks.test.ts
@@ -292,6 +314,7 @@ test/engine-parity/page-vector-overflow.test.ts
 test/engine-parity/page-visibility.test.ts
 test/engine-parity/page-write-readers.test.ts
 test/engine-parity/pages.test.ts
+test/engine-parity/persistence-binding-reads.test.ts
 test/engine-parity/person-duplicates.test.ts
 test/engine-parity/private-page-reads.test.ts
 test/engine-parity/put-source-fork.test.ts
@@ -327,8 +350,10 @@ test/engine-parity/stored-slug-spellings.test.ts
 test/engine-parity/sync-aliases.test.ts
 test/engine-parity/sync-checkpoint-callers.test.ts
 test/engine-parity/sync-import-provenance.test.ts
+test/engine-parity/sync-pass-row-first-lease.test.ts
 test/engine-parity/sync-restored-file-holds.test.ts
 test/engine-parity/sync-stamp.test.ts
+test/engine-parity/sync-status-reads.test.ts
 test/engine-parity/take-horizon-foundation.test.ts
 test/engine-parity/takes-prepare.test.ts
 test/engine-parity/takes.test.ts
@@ -354,6 +379,7 @@ test/engine-parity/write-request-cancel.test.ts
 test/engine-parity/writer-admin.test.ts
 test/engine-parity/writer-registration.test.ts
 test/engine-parity/writer-status.test.ts
+test/engine-sql-fact-relink-attempts.test.ts
 test/engine-sql-facts-keyset.test.ts
 test/engine-swap-managed-storage.test.ts
 test/engine-swap-refresh-drain.test.ts

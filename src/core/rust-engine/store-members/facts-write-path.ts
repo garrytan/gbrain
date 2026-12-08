@@ -25,6 +25,14 @@ export const computeFactFingerprints: Member<'computeFactFingerprints'> = async 
   return storeCall({ member: 'computeFactFingerprints' }, () => brain.computeFactFingerprints([...texts]));
 };
 
+export const listOversizedStaleFacts: Member<'listOversizedStaleFacts'> = (brain, opts) =>
+  storeCall({ member: 'listOversizedStaleFacts' }, () => brain.listOversizedStaleFacts({
+    ...(opts.sourceId === undefined ? {} : { sourceId: opts.sourceId }),
+    model: opts.model,
+    dims: opts.dims,
+    maxTokens: opts.maxTokens,
+  }));
+
 export const listFenceRowClaims: Member<'listFenceRowClaims'> = (brain, sourceId, slug) =>
   storeCall({ member: 'listFenceRowClaims' }, () => brain.listFenceRowClaims({ sourceId, slug }));
 
@@ -34,3 +42,6 @@ export const adoptFactIntoFence: Member<'adoptFactIntoFence'> = async (brain, so
 
 export const countSegmentedVersionsOfPage: Member<'countSegmentedVersionsOfPage'> = async (brain, sourceId, slug) =>
   Number(await storeCall({ member: 'countSegmentedVersionsOfPage' }, () => brain.countSegmentedVersionsOfPage({ sourceId, slug })));
+
+/** See the module note: the writer gate already serializes writes against the source. */
+export const lockSourceShared: Member<'lockSourceShared'> = async () => undefined;

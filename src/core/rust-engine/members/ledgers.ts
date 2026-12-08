@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
+  // Group D (takes, salience and code-edge reads)
+  countOffGridTakeWeights: 'takes',
   planFactPurgeTakes: 'takes',
   listTakeRowsForPage: 'takes',
   readTakePreimages: 'takes',
@@ -18,6 +20,12 @@ export const LEDGER_MEMBERS = {
   findTakeId: 'takes',
   readChronicleBackfillBatch: 'pages',
   listTakeHoldersAtRows: 'takes',
+  // take_horizons: `gbrain takes horizon` and the forecast journal (store A 0x06, takes/horizons.rs).
+  readTakeClaim: 'takes',
+  upsertTakeHorizon: 'takes',
+  deleteTakeHorizon: 'takes',
+  listTakeHorizons: 'takes',
+  listHorizonScanRows: 'takes',
   readOpCheckpointDoc: 'takes',
   listGuardedTakeRows: 'takes',
   listQuotedTakeRows: 'takes',
@@ -52,13 +60,26 @@ export const LEDGER_MEMBERS = {
   listForeignHostBindings: 'persistence_journal',
   hasOAuthBoundSourceColumn: 'access_control',
   listDanglingOAuthClients: 'access_control',
+  // the memory-trust evals' harness reads (engine-sql/eval-harness-reads.ts)
+  getFactsByIds: 'facts',
+  findLiveFactsByText: 'facts',
+  listPageIdSlugs: 'pages',
+  hasTable: 'schema',
+  hasColumn: 'schema',
+  listTextBearingColumns: 'schema',
+  scanTextColumns: 'schema',
+  pauseManagedPersistence: 'persistence_journal',
+  restoreManagedPersistence: 'persistence_journal',
+  withManagedPersistencePaused: 'implemented',
   listTopResolvedTakesForHolder: 'takes',
   listAbandonedTakes: 'takes',
+  countZeroWeightWithTakes: 'salience',
   hasCodeEdgesSymbol: 'code_edges',
   // Decide family, group B: calibration profiles (the eval_capture capability serves the decide family's Z-tag records).
   getLatestCalibrationProfile: 'eval_capture',
   isCalibrationProfileUnchanged: 'eval_capture',
   insertCalibrationProfile: 'eval_capture',
+  readVoiceGateHealth: 'eval_capture',
   purgeCalibrationProfilesByWave: 'eval_capture',
   // Decide proposals, review queue and sweep retries (group C; rust/docs/store/decide-proposals.md). All use the eval_capture
   // capability, whose key tag holds the records. getDecideProposal and getDecideReviewProposal ignore `lock`: the Rust store
@@ -191,14 +212,4 @@ export const LEDGER_MEMBERS = {
   listManualLinkTransitions: 'links',
   countLiveTimelineEntries: 'timeline',
   readMigrationRederiveState: 'timeline',
-
-upsertTakeHorizon: 'takes',
-
-readTakeClaim: 'takes',
-
-listTakeHorizons: 'takes',
-
-listHorizonScanRows: 'takes',
-
-deleteTakeHorizon: 'takes',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

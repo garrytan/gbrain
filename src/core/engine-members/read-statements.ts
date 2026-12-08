@@ -1,4 +1,3 @@
-import type { HorizonBasis, HorizonScanRow, TakeHorizonRow } from '../engine-sql/takes-reads.ts';
 /**
  * The read-command, embedding-catalog, entity, takes, trust-tier and memory-mutation statements of BrainEngine.
  * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.
@@ -25,7 +24,9 @@ import type { RankCoverageStatementOpts, RankEntitiesStatementOpts, RankEntityRo
 import type { WithdrawalDiscoveryKind, WithdrawalDiscoveryRead, WithdrawalDiscoveryRows } from '../engine-sql/withdrawal-discovery.ts';
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 import type * as GraduationCatalogSql from '../engine-sql/graduation-catalog.ts';
+import type * as EvalHarnessSql from '../engine-sql/eval-harness-reads.ts';
 import type { ExtractRollupDelta } from '../engine-sql/extract-bookkeeping.ts';
+import type { HorizonBasis, HorizonScanRow, TakeHorizonRow } from '../engine-sql/takes-reads.ts';
 import type { PageQuoteTier, PageQuoteTierSpec } from '../engine-sql/trust-tier-reads.ts';
 import type { PurgedSlugStoreRows } from '../engine-sql/purge-slug-stores.ts';
 
@@ -127,12 +128,32 @@ export interface ReadStatementMembers {
   // and PGLite read their catalog; the Rust engine reads its per-vector records (an empty store has no column yet).
   /** A `content_chunks` vector column: whether it exists and its width (null when the type is not a vector type). */
   readChunkVectorColumn(column: string): Promise<EmbeddingCatalogSql.ChunkVectorColumn>;
+  /** migrate embeddings --status: the declared width of `table`.embedding (one row, or none when absent). */
+  readEmbeddingColumnTypmod(table: string): Promise<Array<{ dim: number | null }>>;
+  /** migrate embeddings --status: live pages per stored embedding signature, the five largest groups. */
+  readEmbeddingSignatureCensus(): Promise<Array<{ signature: string | null; pages: number }>>;
+  /** migrate embeddings --status: unexpired facts with no vector outside `excludedSources`. */
+  countUnembeddedLiveFacts(excludedSources: readonly string[]): Promise<number>;
+  /** migrate embeddings --status: live pages on the per-chunk synopsis tier. */
+  countSynopsisTierPages(): Promise<number>;
+  /** migrate embeddings --status: chunks with no vector on embed_skip pages. */
+  countEmbedSkipNullChunks(): Promise<number>;
+  /** #4305: live pages stamped `signature` whose embedded chunks in `column` carry another model, with those chunks. */
+  readFalseStampedChunkCounts(column: string, signature: string, model: string): Promise<{ pages: number; chunks: number; chars: number }>;
   /** The stored embedding identity (model and width of `content_chunks.embedding`); null when the brain has no vector column. Postgres and PGLite throw when the width is unknown. */
   readEmbeddingIdentity(): Promise<EmbeddingCatalogSql.EmbeddingIdentity | null>;
   /** The tables that carry an `embedding` vector column, in PRIMARY_EMBEDDING_TABLES order. */
   listEmbeddingStores(): Promise<EmbeddingCatalogSql.EmbeddingStore[]>;
   /** Whether any row of `store` holds a vector. */
   hasStoredVectors(store: EmbeddingCatalogSql.EmbeddingStore): Promise<boolean>;
+  /** Whether any chunk holds an image vector (`embedding_image`): search's cross-modal image arm reads only that column. */
+  hasChunkImageVectors(): Promise<boolean>;
+  /** Per source with chunks, the chunk count and how many hold a vector in a fixed column (`embedding_image`, `embedding_multimodal`), in source id order. */
+  countChunkVectorCoverage(column: EmbeddingCatalogSql.FixedVectorColumn): Promise<EmbeddingCatalogSql.ChunkVectorCoverageRow[]>;
+  /** doctor embedding_column_registry: the type of each named `content_chunks` column that exists (`vector(1024)`), in no set order. */
+  readChunkColumnTypes(columns: string[]): Promise<EmbeddingCatalogSql.ChunkColumnType[]>;
+  /** doctor embedding_column_registry: every `content_chunks` row and the percent holding a value in `column` (pct null with no row). Throws when the column is missing. */
+  countChunkColumnCoverage(column: string): Promise<EmbeddingCatalogSql.ChunkColumnCoverage>;
   /** The ids among `ids` whose page frontmatter holds every `where` key (search's frontmatter check on finished rows), in no set order. */
   filterPageIdsByFrontmatter(ids: number[], where: FrontmatterWhere): Promise<number[]>;
 
@@ -258,6 +279,10 @@ export interface ReadStatementMembers {
   readBriefTimelineEntry(pageId: number, since: string, opts: BriefReadsSql.BriefEditReadOpts): Promise<BriefReadsSql.BriefTimelineEntryRow | null>;
   /** The brief's newest `limit` revisions of the page snapshotted since `since`, newest first; a body is null past `maxBytes`. */
   readBriefPageVersions(pageId: number, since: string, maxBytes: number, limit: number): Promise<BriefReadsSql.BriefPageVersionRow[]>;
+
+  // Group D (takes, salience and code-edge reads): the counts and lists doctor, onboarding and repair read.
+  /** Takes more than 0.001 off the 0.05 weight grid, of all takes. */
+  countOffGridTakeWeights(): Promise<{ off_grid: number; total: number }>;
   /** The languages of the served chunks of `sourceId` that define `qualified`, in byte order (the code walk's language gate). */
   listSymbolLanguages(sourceId: string, qualified: string): Promise<string[]>;
   /** The chunks among `chunkIds` written in one of `languages`, in id order (the code walk's mixed-language filter). */
@@ -274,6 +299,16 @@ export interface ReadStatementMembers {
   listFactProvenance(sourceId: string, ids: number[]): Promise<Array<{ id: number | string; source: string | null }>>;
   /** The takes generation adapter's before-states: the takes a write deletes (`gone`) or replaces at their row number, by row number. */
   readTakePreimages(read: TakePreimageRead): Promise<Array<{ preimage: TakePreimage; gone: boolean }>>;
+  /** `gbrain takes horizon` and the forecast journal (take_horizons; SQL in engine-sql/takes-reads.ts): a take's claim, or null. */
+  readTakeClaim(takeId: number): Promise<string | null>;
+  /** Set or replace a take's horizon, stamped now; a missing take refuses. */
+  upsertTakeHorizon(h: { takeId: number; claimSha256: string; horizonDate: string; basis: HorizonBasis }): Promise<void>;
+  /** Remove a take's horizon; true when it had one. */
+  deleteTakeHorizon(takeId: number): Promise<boolean>;
+  /** The horizons of the takes (null: all), by take id, with each take's claim now. */
+  listTakeHorizons(takeIds: readonly number[] | null): Promise<TakeHorizonRow[]>;
+  /** The takes on live pages of a source (null: all), by id, with their horizons. */
+  listHorizonScanRows(sourceId: string | null): Promise<HorizonScanRow[]>;
   /** The one JSON document an op checkpoint row holds (`completed_keys[0]`), or null. */
   readOpCheckpointDoc(op: string, fingerprint: string): Promise<unknown>;
   /** Add one extract event's deltas to its `(kind, source_id, day)` extract_rollup_7d row (the pre-v141 statement on request). */
@@ -323,6 +358,38 @@ export interface ReadStatementMembers {
   listCatalogRelations(): Promise<GraduationCatalogSql.CatalogRelations>;
   readCatalogSchemaVersion(): Promise<number | null>;
   listCatalogForeignKeys(): Promise<GraduationCatalogSql.CatalogForeignKey[]>;
+  /**
+   * The memory-trust evals' harness reads (SQL in engine-sql/eval-harness-reads.ts; trusted local, every source).
+   * getFactsByIds: each stored fact of `ids` with its expiry and successor, by id. findLiveFactsByText: the unexpired
+   * facts of one source whose text is exactly one of `texts`, by id. listPageIdSlugs: every page with its id, a
+   * soft-deleted one included, by id.
+   */
+  getFactsByIds(ids: readonly number[]): Promise<EvalHarnessSql.FactStateRow[]>;
+  findLiveFactsByText(sourceId: string, texts: readonly string[]): Promise<Array<{ id: number; fact: string }>>;
+  listPageIdSlugs(): Promise<EvalHarnessSql.PageIdSlugRow[]>;
+  /**
+   * The evals' catalog probes and text scan. hasTable / hasColumn: whether the schema has that table / column (the Rust
+   * store answers for the SQL tables whose records it keeps). listTextBearingColumns: every text-bearing column of every
+   * table (the Rust store: each text field its stored records carry, under the table its records map to or their
+   * keyspace). scanTextColumns: each such value that contains the pattern (case-insensitive), by table, column and
+   * value in UTF-8 byte order; table and column names differ on the Rust store for records no SQL table maps. The SQL
+   * engines refuse when the running role cannot read every row of a scanned table.
+   */
+  hasTable(name: string): Promise<boolean>;
+  hasColumn(table: string, column: string): Promise<boolean>;
+  listTextBearingColumns(): Promise<EvalHarnessSql.TextColumnRow[]>;
+  scanTextColumns(spec: EvalHarnessSql.TextScanSpec): Promise<EvalHarnessSql.TextScanHit[]>;
+  /**
+   * The evals' harness pause (engine-sql/eval-harness-reads.ts): pauseManagedPersistence turns managed persistence off
+   * with no mode_epoch bump and returns the prior enabled, epoch and brain-wide topology change count;
+   * restoreManagedPersistence puts enabled back only while the row is still paused at that epoch with no brain-wide
+   * topology change since (true when it wrote), and refuses a pause token an older gbrain took
+   * (managed_pause_token_outdated), writing nothing. withManagedPersistencePaused runs fn between them and reports paused_state_changed when a real mode change
+   * during fn is kept; a throw is rethrown after the restore. One pause at a time per brain (a nested one is refused).
+   */
+  pauseManagedPersistence(): Promise<EvalHarnessSql.ManagedPausePrior>;
+  restoreManagedPersistence(prior: EvalHarnessSql.ManagedPausePrior): Promise<boolean>;
+  withManagedPersistencePaused<T>(fn: () => Promise<T>): Promise<EvalHarnessSql.ManagedPauseOutcome<T>>;
   /** The page's stored takes by row number while its take_fence generation is held `fence_absent`; none otherwise. */
   listHeldFenceTakeRows(spec: HeldFenceTakeSpec): Promise<HeldFenceTakeRow[]>;
   /** The take at a page's row number with its claim and stored trust tier; null when the page has none there. */
@@ -352,6 +419,8 @@ export interface ReadStatementMembers {
   listTopResolvedTakesForHolder(holder: string, holders?: readonly string[]): Promise<HolderResolvedTakeRow[]>;
   /** The five oldest abandoned high-conviction takes (the calibration abandoned-threads card). */
   listAbandonedTakes(): Promise<AbandonedTakeRow[]>;
+  /** Pages with an active take and no emotional weight yet, and pages with a weight. */
+  countZeroWeightWithTakes(): Promise<{ zero_weight_with_takes: number; nonzero_weight: number }>;
   /** Whether the source owns an unresolved (symbol-target) code edge. */
   hasCodeEdgesSymbol(sourceId: string): Promise<boolean>;
   // Group D (trust tier reads): the stamped-tier reads of core memory, the trust scan, belief history, page history and valid time.
@@ -432,14 +501,4 @@ export interface ReadStatementMembers {
   invalidateWithdrawnPages(sourceId: string, slugs: readonly string[]): Promise<Array<{ id: number; slug: string; knowledge_revision: string }>>;
   /** Whether a withdrawal or purge tombstone covers a claim of a malformed fence, for `subject` or any subject when null (engine-sql/withdrawal-fence.ts). */
   hasWithdrawnFenceClaim(sourceId: string, claims: ReadonlyArray<{ claim: string; visibility: string | null }>, subject: string | null): Promise<boolean>;
-
-upsertTakeHorizon(h: { takeId: number; claimSha256: string; horizonDate: string; basis: HorizonBasis }): Promise<void>;
-
-readTakeClaim(takeId: number): Promise<string | null>;
-
-listTakeHorizons(takeIds: readonly number[] | null): Promise<TakeHorizonRow[]>;
-
-listHorizonScanRows(sourceId: string | null): Promise<HorizonScanRow[]>;
-
-deleteTakeHorizon(takeId: number): Promise<boolean>;
 }

@@ -382,14 +382,8 @@ export async function computeAllSourceMetrics(
 }
 
 async function pageCountsBySource(engine: BrainEngine): Promise<Map<string, number>> {
-  const rows = await engine.executeRaw<{ source_id: string; n: number }>(
-    `SELECT source_id, COUNT(*)::int AS n
-       FROM pages
-      WHERE deleted_at IS NULL
-      GROUP BY source_id`,
-  );
   const m = new Map<string, number>();
-  for (const r of rows) m.set(r.source_id, Number(r.n));
+  for (const r of await engine.countLivePagesBySource()) m.set(r.source_id, Number(r.n));
   return m;
 }
 
@@ -398,20 +392,10 @@ async function chunkCountsBySource(engine: BrainEngine): Promise<Map<string, { t
   // (search_embedding_column != 'embedding') writes vectors elsewhere, and
   // keying the literal legacy column here read 0% forever — a permanently-red
   // doctor check recommending no-op remediations. Fail open to legacy.
-  const { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } = await import('./search/embedding-column.ts');
+  const { resolveActiveEmbeddingColumnFromEngine } = await import('./search/embedding-column.ts');
   const active = await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true });
-  const col = quoteIdentifier(active.name);
-  const rows = await engine.executeRaw<{ source_id: string; total: number; embedded: number }>(
-    `SELECT p.source_id,
-            COUNT(*)::int AS total,
-            COUNT(*) FILTER (WHERE c.${col} IS NOT NULL)::int AS embedded
-       FROM content_chunks c
-       JOIN pages p ON p.id = c.page_id
-      WHERE p.deleted_at IS NULL
-      GROUP BY p.source_id`,
-  );
   const m = new Map<string, { total: number; embedded: number }>();
-  for (const r of rows) m.set(r.source_id, { total: Number(r.total), embedded: Number(r.embedded) });
+  for (const r of await engine.countChunksBySource(active.name)) m.set(r.source_id, { total: Number(r.total), embedded: Number(r.embedded) });
   return m;
 }
 
@@ -420,24 +404,14 @@ type JobStats = { failed_24h: number; queue_depth: number; backfill_active: numb
 async function jobCountsBySource(engine: BrainEngine): Promise<Map<string, JobStats>> {
   // Pre-v0.11 brains don't have minion_jobs; return empty map.
   try {
-    const rows = await engine.executeRaw<{ source_id: string; failed_24h: number; queue_depth: number; backfill_active: number; backfill_queued: number }>(
-      `SELECT data->>'sourceId' AS source_id,
-              COUNT(*) FILTER (WHERE status IN ('failed','dead') AND created_at > NOW() - INTERVAL '24 hours')::int AS failed_24h,
-              COUNT(*) FILTER (WHERE status IN ('waiting','active','delayed'))::int AS queue_depth,
-              COUNT(*) FILTER (WHERE name = 'embed-backfill' AND status = 'active')::int AS backfill_active,
-              COUNT(*) FILTER (WHERE name = 'embed-backfill' AND status IN ('waiting','delayed','waiting-children'))::int AS backfill_queued
-         FROM minion_jobs
-        WHERE name IN ('sync','embed-backfill')
-          AND data->>'sourceId' IS NOT NULL
-        GROUP BY data->>'sourceId'`,
-    );
+    const rows = await engine.readSourceJobCounts(86400);
     const m = new Map<string, JobStats>();
     for (const r of rows) {
       m.set(r.source_id, {
-        failed_24h: Number(r.failed_24h),
-        queue_depth: Number(r.queue_depth),
-        backfill_active: Number(r.backfill_active),
-        backfill_queued: Number(r.backfill_queued),
+        failed_24h: r.failed_24h,
+        queue_depth: r.queue_depth,
+        backfill_active: r.backfill_active,
+        backfill_queued: r.backfill_queued,
       });
     }
     return m;
@@ -466,29 +440,7 @@ export async function loadSyncFreshnessSources(engine: BrainEngine, sourceIds?: 
     upstream_commit: string | null;
     upstream_behind: number | null;
   };
-  const columns = 'id, name, local_path, last_sync_at, last_commit, chunker_version, newest_content_at, config';
-  const scope = sourceIds ? ' AND id = ANY($1::text[])' : '';
-  const params = sourceIds ? [sourceIds] : undefined;
-  let sources: FreshnessSourceRow[];
-  try {
-    sources = await engine.executeRaw<FreshnessSourceRow>(
-      `SELECT ${columns}, upstream_checked_at, upstream_commit, upstream_behind FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE${scope}`,
-      params,
-    );
-  } catch {
-    const noUpstream = 'NULL AS upstream_checked_at, NULL AS upstream_commit, NULL AS upstream_behind';
-    try {
-      sources = await engine.executeRaw<FreshnessSourceRow>(
-        `SELECT ${columns}, ${noUpstream} FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE${scope}`,
-        params,
-      );
-    } catch {
-      sources = await engine.executeRaw<FreshnessSourceRow>(
-        `SELECT ${columns}, ${noUpstream} FROM sources WHERE local_path IS NOT NULL${scope}`,
-        params,
-      );
-    }
-  }
+  const sources: FreshnessSourceRow[] = await engine.readDoctorSources('freshness', { sourceIds });
   return sources.filter((source) => !isSyncDisabledConfig(source.config));
 }
 

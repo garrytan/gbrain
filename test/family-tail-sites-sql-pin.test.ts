@@ -1,19 +1,4 @@
-/**
- * The typed members of the contradiction cycle (src/core/engine-sql/contradictions-cycle.ts), the ontology repair
- * paths (src/core/engine-sql/ontology-repair.ts) and the admin reads (src/core/engine-sql/admin-reads.ts) send Postgres
- * the statement text and binds the edge-contradictions phase, the scoped contradiction reader, the two eval reads,
- * the re-key duplicate drop, `repair ontology-facts`, the admin operations and `gbrain edge-proposals` sent through
- * `executeRaw` before the statements had members. A drift here changes a query plan or a result on Postgres alone, which PGLite parity cannot see.
- *
- * Protects: each member's recorded text and params equal the old statement byte for byte: the candidate query's `$n`
- * numbering (the person-type predicate with and without per-source arms), the live chunk and take re-reads under each
- * read policy (private-page exclusion, safe chunks, trust floor, holder allow-list), the six re-key move shapes the
- * writers pass, the ontology candidate and restore texts that splice the expiry and duplicate tests, and the admin
- * slug read under both page-policy parts. Fails when a member reorders a clause, renumbers a placeholder, binds a value
- * differently, or accepts a re-key move that is not one of the closed shapes. No database: the engine runs on the
- * recording fake. The expected texts are copied from the call sites at 85aa70ba6d.
- */
-import { expect, test } from 'bun:test';
+
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { CONVERSATION_SLOT_SQL } from '../src/core/chronicle/ontology.ts';
 import { UNBACKED_FACT_SQL } from '../src/core/engine-sql/fact-relink-writes.ts';
@@ -24,6 +9,7 @@ import { chunkVisibleFilter, safeChunksFilter } from '../src/core/search/safe-ch
 import type { PageReadPolicy } from '../src/core/types.ts';
 import type { TrustTier } from '../src/core/trust/tier.ts';
 import { makeFakeSql } from './helpers/fake-postgres-sql.ts';
+import { expect, test } from 'bun:test';
 
 function recordingEngine() {
   const fake = makeFakeSql();
@@ -156,6 +142,11 @@ const PINS: Pin[] = [
       sent: [takesText(policy, floor)],
     },
   ])),
+  {
+    from: 'src/commands/eval-suspected-contradictions.ts candidate queries',
+    run: e => e.listEvalCandidateQueries(100),
+    sent: [{ text: `SELECT query FROM eval_candidates WHERE query IS NOT NULL ORDER BY id DESC LIMIT $1`, params: [100] }],
+  },
   ...MOVES.map(({ from, move }) => ({
     from: `${from} drop`,
     run: (e: PostgresEngine) => e.listRekeyLosers('default', move),

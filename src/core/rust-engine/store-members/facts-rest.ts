@@ -12,11 +12,30 @@
  * so `lockAgentWritebackSetting` has nothing to take: it answers as the SQL does, with nothing.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { privateFactFilterForCaller } from '../../search/private-visibility.ts';
+import { privateFactFilterForCaller, remoteReadFloorSql } from '../../search/private-visibility.ts';
 import { storeCall, type StoreMember } from './common.ts';
-import { storePrivacyPolicy } from './private-provenance.ts';
+import { storePageTextPolicy, storePrivacyPolicy } from './private-provenance.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+
+export const listClaimConflictPairs: Member<'listClaimConflictPairs'> = (brain, sourceId, auditSources, cap) =>
+  storeCall({ member: 'listClaimConflictPairs', sourceId }, () => brain.listClaimConflictPairs({ sourceId, auditSources, cap }));
+
+export const countClaimConflictPairs: Member<'countClaimConflictPairs'> = (brain, sourceId, auditSources) =>
+  storeCall({ member: 'countClaimConflictPairs', sourceId }, () => brain.countClaimConflictPairs({ sourceId, auditSources }));
+
+/** The unarchived sources by id: the store's `listActiveSourceIds`, the same `{ id }` rows. */
+export const listAllUnarchivedSourceIds: Member<'listAllUnarchivedSourceIds'> = brain =>
+  storeCall({ member: 'listAllUnarchivedSourceIds' }, () => brain.listActiveSourceIds());
+/** The trust module's read of the same rows (`SELECT id FROM sources WHERE NOT archived ORDER BY id COLLATE "C"`). */
+export const listUnarchivedSourceRows: Member<'listUnarchivedSourceRows'> = brain =>
+  storeCall({ member: 'listUnarchivedSourceRows' }, () => brain.listActiveSourceIds());
+
+export const readLiveFactEntityPage: Member<'readLiveFactEntityPage'> = (brain, sourceId, slug, excludePrivate) => {
+  const member = 'readLiveFactEntityPage';
+  const policy = excludePrivate ? storePageTextPolicy(member, () => remoteReadFloorSql('p')) : undefined;
+  return storeCall({ member, sourceId }, () => brain.readLiveFactEntityPage({ sourceId, slug, policy }));
+};
 
 export const listContestedProposalPairs: Member<'listContestedProposalPairs'> = async (brain, ids, policy) => {
   const member = 'listContestedProposalPairs';
@@ -26,4 +45,11 @@ export const listContestedProposalPairs: Member<'listContestedProposalPairs'> = 
     minTrust: policy.eligibility?.floor || null, suppressFlagged: policy.eligibility?.suppressFlagged === true,
   }));
   return rows as never;
+};
+
+/** The advisory lock serializes writers of one setting; the store runs one writer at a time, so there is nothing to take. */
+export const lockAgentWritebackSetting: Member<'lockAgentWritebackSetting'> = async () => undefined;
+
+export const expireFactsOfGonePages: Member<'expireFactsOfGonePages'> = async (brain, sourceIds, slugs) => {
+  await storeCall({ member: 'expireFactsOfGonePages' }, () => brain.expireFactsOfGonePages({ sourceIds, slugs }));
 };

@@ -1,3 +1,6 @@
+import * as factsHeld from './facts-held.ts';
+import * as factsCycleFence from './facts-cycle-fence.ts';
+import * as factRelinkWrites from './fact-relink-writes.ts';
 import * as factsQuoted from './facts-quoted.ts';
 import * as factRelinkAttempts from './fact-relink-attempts.ts';
 /**
@@ -77,6 +80,7 @@ import * as cliEntities from './cli-entities.ts';
 import * as adminReads from './admin-reads.ts';
 import * as reflexReads from './reflex-reads.ts';
 import * as briefReads from './brief-reads.ts';
+import * as factsDoctor from './facts-doctor.ts';
 import * as embeddingCatalog from './embedding-catalog.ts';
 import * as graduationDrain from './graduation-drain.ts';
 import * as fenceHolds from './fence-holds.ts';
@@ -85,6 +89,7 @@ import * as factsCycle from './facts-cycle.ts';
 import * as factsPhantom from './facts-phantom.ts';
 import * as factsPurge from './facts-purge.ts';
 import * as factsPurgeJournal from './facts-purge-journal.ts';
+import * as factsConversation from './facts-conversation.ts';
 import * as factsPurgeProbe from './facts-purge-probe.ts';
 import * as factsPurgeReceipt from './facts-purge-receipt.ts';
 import * as purgePlan from './purge-plan.ts';
@@ -192,7 +197,9 @@ import * as doctorAcc from './doctor-acc.ts';
 import * as doctorJoin from './doctor-join.ts';
 import * as doctorCheckpoints from './doctor-checkpoints.ts';
 import * as doctorTerminal from './doctor-terminal.ts';
+import * as doctorBrain from './doctor-brain.ts';
 import * as slugSpellingRepair from './slug-spelling-repair.ts';
+import * as doctorSync from './doctor-sync.ts';
 import * as doctorFactsTrust from './doctor-facts-trust.ts';
 import * as fenceCensus from './fence-census.ts';
 import * as doctorSources from './doctor-sources.ts';
@@ -223,6 +230,7 @@ const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelea
 const { readManagedSyncOrphanRows: _orphanRowsHelper, ...managedSyncOrphanMembers } = managedSyncOrphans;
 
 export const STORE_MEMBERS = {
+  ...factRelinkWrites, ...factsCycleFence, ...factsHeld,
   ...factsQuoted,
   ...factRelinkAttempts,
   // The mention pass and the gazetteer, extract snapshot and explain reads (rust/docs/store/mention-state.md).
@@ -249,8 +257,10 @@ export const STORE_MEMBERS = {
   ...cliReadsImport, ...cliReadsOps, ...cliReadsSearchPages, ...sweepReads,
   // The reads gbrain export makes (rust/docs/store/cli-reads-export.md).
   ...cliReadsExport,
-  ...cliEntities, ...adminReads, ...reflexReads, ...briefReads, ...embeddingCatalog, ...graduationDrain, ...fenceHolds, ...derivedGenerations, ...factsCycle, ...factsPurge, ...purgePlan, ...purgeEffects, ...beliefPurge, ...beliefPurgeLedger, ...projectionRebuild, ...factsRepair, ...factsTrust, ...derivationTrust, ...factsTrustReads, ...factsTrustOwner,
-  ...ontologyRepair, ...factsRecall, ...factsRemember, ...factsWritePath, ...factsProvenance, ...factsPhantom, ...factsPurgeReceipt, ...factsPurgeJournal, ...factsPurgeProbe,
+  ...cliEntities, ...adminReads, ...reflexReads, ...briefReads,
+  // Group 5 facts statements (docs/research/rust-cli-contract-map.md).
+  ...factsDoctor, ...embeddingCatalog, ...graduationDrain, ...fenceHolds, ...derivedGenerations, ...factsCycle, ...factsPurge, ...purgePlan, ...purgeEffects, ...beliefPurge, ...beliefPurgeLedger, ...projectionRebuild, ...factsRepair, ...factsTrust, ...derivationTrust, ...factsTrustReads, ...factsTrustOwner, ...factRelinkAttempts,
+  ...ontologyRepair, ...factsRecall, ...factsRemember, ...factsWritePath, ...factsProvenance, ...factsPhantom, ...factsPurgeReceipt, ...factsPurgeJournal, ...factsPurgeProbe, ...factsConversation,
   // The `gbrain schema detect` page-shape reads (rust/docs/store/schema_detect.md).
   ...schemaDetect,
   // The access read log (rust/docs/store/telemetry.md, "Access read log").
@@ -394,8 +404,12 @@ export const STORE_MEMBERS = {
   ...doctorCheckpoints,
   // Doctor terminal reads: the grouped terminal write failure aggregate, its drill-down batch and the open-pass blocker statements doctor ran through executeRaw (rust/docs/store/cli-reads-doctor-terminal.md).
   ...doctorTerminal,
+  // Doctor brain reads: the page, tag, fact, source and checkpoint statements the storage, archive, backup, git-hold and connector checks ran through executeRaw (rust/docs/store/cli-reads-doctor-brain.md).
+  ...doctorBrain,
   // The legacy_slug_spellings doctor check's reads: row security (none in the store) and the candidate page scan (rust/docs/store/slug-spelling-repair.md).
   ...slugSpellingRepair,
+  // Doctor sync reads: the managed-sync cursor, failure and orphan statements doctor ran through executeRaw (rust/docs/store/cli-reads-doctor-sync.md).
+  ...doctorSync,
   // The doctor reads over sources (rust/docs/store/cli-reads-doctor-src.md).
   ...doctorSources,
   // The doctor facts, fence and trust reads (rust/docs/store/cli-reads-doctor-facts-trust.md).
