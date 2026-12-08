@@ -473,6 +473,14 @@ for (const arm of arms) {
       expect(configEngine(w)).toBe('rust');
       expect(await primaryFenced(w.primary, RUN)).toBe(true);
     }, () => ({ fs: stopBeforeSwitched(stranded) }));
+    scenario(arm, 'C: a stranded run with a newly active writer restores the Rust route', async w => {
+      const hash = await strand(w);
+      w.deps.writers = async () => 'example writer';
+      expect((await rejection(inHome(w, () => runFailback(w.deps, hash)))).reason).toBe('brain_in_use');
+      expect(configEngine(w)).toBe('rust');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      expect(readSwapRecord(w.deps.recordPath)!.failback!.error!.reason).toBe('brain_in_use');
+    }, () => ({ fs: stopBeforeSwitched(stranded) }));
     if (arm.previous.engine === 'pglite') scenario(arm, 'C10: a plain CLI rerun restores Rust when a late request prevents planning', async w => {
       const hash = await strand(w);
       await execReplica(w.rust, `UPDATE persistence_requests SET state = 'queued' WHERE request_id = $1::uuid`, [REQ(1)]);
