@@ -4440,7 +4440,15 @@ const PINS: Pin[] = [
   {
     from: 'src/core/link-reconciliation.ts:220 fileLinkOwnership scoped metadata (at 3c72fae727)',
     case: { method: 'listLinkPageMetadataForSlugs', variant: 'default', run: e => e.listLinkPageMetadataForSlugs('default', ['a']) },
-    texts: [`SELECT slug, source_id, type, title, frontmatter->'aliases' AS aliases, knowledge_revision
+    // The ported member (GST-5469) also selects the page_aliases lateral and the
+    // person/classification columns the attendance resolution reads, composed from the source constants.
+    texts: [`SELECT slug, source_id, type, title, frontmatter->'aliases' AS aliases,
+ pa.page_aliases, frontmatter->>'email' AS email, frontmatter->'emails' AS emails,
+ frontmatter->>'subtype' AS subtype, frontmatter->>'legacy_type' AS legacy_type,
+ frontmatter->>'category' AS category, frontmatter->>'source_type' AS source_type,
+ frontmatter->'tags' AS tags, knowledge_revision FROM pages LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm) AS page_aliases FROM page_aliases pa
+ WHERE pa.source_id = pages.source_id AND pa.slug = pages.slug) pa ON true WHERE deleted_at IS NULL AND source_id = $1 AND slug = ANY($2::text[]) ORDER BY slug COLLATE "``],
+
         FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND slug = ANY($2::text[]) ORDER BY slug COLLATE "C"`],
   },
   {
