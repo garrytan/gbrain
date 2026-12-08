@@ -1,0 +1,42 @@
+// AUTHORED by p16 dbg-D (not taken from any part session): seeded-PGLite smokes for the 2 members that cut 5.1c
+// declares on the engines while their only test (test/engine-parity/owner-only-row-delete-marks.test.ts) lands at 5.1i.
+
+// smoke: deletePurgedFacts
+  deletePurgedFacts: async () => {
+    // Deletes only the listed facts of the named source and returns how many went; another source's fact stays.
+    const src = 'smoke-d-purge-facts';
+    await engine.executeRaw(`INSERT INTO sources(id, name) VALUES ($1, $1)`, [src]);
+    try {
+      const a = await engine.insertFact({ fact: 'smoke-d purge a', source: 'smoke-d' }, { source_id: src });
+      const b = await engine.insertFact({ fact: 'smoke-d purge b', source: 'smoke-d' }, { source_id: src });
+      expect(await engine.deletePurgedFacts([a.id, b.id], 'default')).toBe(0);
+      expect(await engine.deletePurgedFacts([a.id], src)).toBe(1);
+      const rows = await engine.executeRaw<{ id: string }>(`SELECT id FROM facts WHERE source_id = $1`, [src]);
+      expect(rows.map((r) => Number(r.id))).toEqual([b.id]);
+    } finally {
+      await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [src]);
+    }
+  },
+// end smoke: deletePurgedFacts
+
+// smoke: deletePurgedTakes
+  deletePurgedTakes: async () => {
+    // Deletes the takes with the listed ids and returns how many went; an unknown id counts nothing.
+    const src = 'smoke-d-purge-takes';
+    await engine.executeRaw(`INSERT INTO sources(id, name) VALUES ($1, $1)`, [src]);
+    try {
+      const page = await engine.putPage('smoke-d/purge-takes', { type: 'note', title: 'Takes', compiled_truth: 'smoke-d takes.' }, { sourceId: src });
+      await engine.addTakesBatch([
+        { page_id: page.id, row_num: 1, claim: 'smoke-d take one', kind: 'take', holder: 'garry' },
+        { page_id: page.id, row_num: 2, claim: 'smoke-d take two', kind: 'take', holder: 'garry' },
+      ]);
+      const ids = (await engine.executeRaw<{ id: string }>(`SELECT id FROM takes WHERE page_id = $1 ORDER BY row_num`, [page.id])).map((r) => Number(r.id));
+      expect(ids).toHaveLength(2);
+      expect(await engine.deletePurgedTakes([ids[0]!, -1])).toBe(1);
+      const left = await engine.executeRaw<{ id: string }>(`SELECT id FROM takes WHERE page_id = $1`, [page.id]);
+      expect(left.map((r) => Number(r.id))).toEqual([ids[1]]);
+    } finally {
+      await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [src]);
+    }
+  },
+// end smoke: deletePurgedTakes

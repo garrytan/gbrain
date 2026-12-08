@@ -1,0 +1,20 @@
+// AUTHORED by p16-int (not taken from any part session): seeded-PGLite smokes for the 2 PGLiteEngine members that
+// plan p16 lands at 5.1c (dbg-E: class:PGLiteEngine units, so the consumer-idle test type-checks) while their real
+// tests (test/persistence-*.test.ts) land at 5.1g and 5.1h. Needs review before it goes into uncalled-smokes/.
+
+// smoke: listPendingSegmentedProjections
+  listPendingSegmentedProjections: async () => {
+    // A fresh brain queues no segmented projection, so the read returns an empty list for any filter.
+    expect(await engine.listPendingSegmentedProjections({ limit: 5 })).toEqual([]);
+    expect(await engine.listPendingSegmentedProjections({ limit: 5, retryCooldown: false, reasons: ['canonical_change'] })).toEqual([]);
+  },
+// end smoke: listPendingSegmentedProjections
+
+// smoke: selectProjectionWindowJobs
+  selectProjectionWindowJobs: async () => {
+    // A fresh brain returns an array: window and recent rows, or one row of nulls that carries the high water.
+    const rows = await engine.selectProjectionWindowJobs({ after: { source_incarnation: '00000000-0000-0000-0000-000000000000', slug: '' }, highWater: null }, true);
+    expect(Array.isArray(rows)).toBe(true);
+    for (const r of rows) expect([null, 'recent', 'window']).toContain(r.lane);
+  },
+// end smoke: selectProjectionWindowJobs

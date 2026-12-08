@@ -1,0 +1,14 @@
+# name	needs	command (run in the cut's tree; `db` rows run only with COUNT_CHECK_DATABASE_URL, a throwaway test database)
+public-surface	-	bun scripts/build-public-surface.ts --check
+cli-reference-doc	-	bun scripts/generate-cli-reference.ts --check
+structural-suites	-	bun scripts/classify-tests.ts --check
+cli-reference	-	bun test test/cli-reference.test.ts
+classify-tests	-	bun test test/scripts/classify-tests.test.ts
+gauge-golden	-	bun test test/postgres-engine-gauge-golden.test.ts
+request-indexes	db	bun test test/e2e/persistence-request-indexes-postgres.test.ts
+claim-committed-probe	db	bun test test/e2e/persistence-claim-committed-probe-7649-postgres.test.ts
+regen-all	-	bun run regen:all --check
+export-surface-golden	-	bun test --timeout=60000 test/export-surface-golden.test.ts
+cli-goldens	-	bun test --timeout=60000 test/cli-goldens.test.ts
+cli-dispatch-phase	-	bun test --timeout=60000 test/cli-dispatch-phase.test.ts
+engine-sql-sql-text	-	bun test --timeout=60000 test/engine-sql-sql-text.test.ts

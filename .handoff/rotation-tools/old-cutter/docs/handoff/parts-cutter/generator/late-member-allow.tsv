@@ -1,0 +1,28 @@
+# Purge-path member registries (decision Option 1, round p15). These rows list members placed at 8.1-8.5 by name.
+# The pre-write check reads the registry and refuses the whole purge on an engine that cannot serve a listed member,
+# so on the Rust arm a purge stops with a typed refusal before any write until the member lands. The late listing is protective.
+src/core/persistence/fact-purge-path-members.ts	clearUnkeptChunkVectors
+src/core/persistence/fact-purge-path-members.ts	createVersion
+src/core/persistence/fact-purge-path-members.ts	getSource
+src/core/persistence/fact-purge-path-members.ts	hasDrainableProjectionJob
+src/core/persistence/fact-purge-path-members.ts	insertBeliefEvents
+src/core/persistence/fact-purge-path-members.ts	markBeliefCommits
+src/core/persistence/fact-purge-path-members.ts	readBeliefFactsById
+src/core/persistence/fact-purge-path-members.ts	readBeliefStateRows
+src/core/persistence/fact-purge-path-members.ts	readChunkKeepState
+src/core/persistence/fact-purge-path-members.ts	readOpenBeliefLifetimes
+src/core/persistence/fact-purge-path-members.ts	readPageTrustRows
+src/core/persistence/fact-purge-path-members.ts	setProjectionChunkerVersion
+src/core/persistence/fact-purge-path-members.ts	writeTextProjectionSeal
+src/core/persistence/purge-path-members.ts	createVersion
+src/core/persistence/purge-path-members.ts	endBeliefLifetime
+src/core/persistence/purge-path-members.ts	getChunkReuseRows
+src/core/persistence/purge-path-members.ts	getSource
+src/core/persistence/purge-path-members.ts	insertBeliefEvents
+src/core/persistence/purge-path-members.ts	markBeliefCommits
+src/core/persistence/purge-path-members.ts	moveChunkIndexes
+src/core/persistence/purge-path-members.ts	readBeliefFactsById
+src/core/persistence/purge-path-members.ts	readBeliefStateRows
+src/core/persistence/purge-path-members.ts	readEmbeddingCompletion
+src/core/persistence/purge-path-members.ts	readOpenBeliefLifetimes
+src/core/persistence/purge-path-members.ts	writeTextProjectionSeal

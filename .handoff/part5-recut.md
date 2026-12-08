@@ -191,3 +191,5 @@ Slice map: n | full head | member additions from classification diff (merge corr
 159 | 41ae114870a5e72b5a1883ac51b592ab03f0c6fb | installSegmentedVectors,setMaterializingRevision,setSegmentedVersionHash,splitManifestGeneration,restorePageDeletedAt,restorePageUpdatedAt | +127/-0
 160 | 4ac69cd98aaeed7e879f961cbe2c5beff331803a | writeCredentialReadsUnscoped,writeCredentialBinding,readCredentialBindingForUpdate,listAudienceAccessMembers,listAccessMemberLinks | +106/-0
 161 | 30c0a21c6670414c22b8df902ee09a5607614802 | deleteOAuthClient,readOauthClientColumns,patchOauthClient,insertOauthClient | +225/-1
+Resume tools: copy .handoff/rotation-tools/* to /var/tmp/p164-recovery/; recreate cut-161 worktree there from remote161. Old-cutter dependencies and inventories are included.
+Every local cut commit is reachable from origin; some cut refs are behind remote descendants (not unpushed). Do not force-update them.
