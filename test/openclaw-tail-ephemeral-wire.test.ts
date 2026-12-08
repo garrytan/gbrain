@@ -2046,5 +2046,124 @@ describe('OpenClaw 2026.12.4 double-assemble() lifecycle regressions (GST-5785)'
     }
   });
 
+  test('preserved mid-turn tail enforces partition isolation, failed core refresh fails closed on one-shot notices, canceled Layout A attempt retries cleanly, and wrapped in-band prompt keeps Layout A', async () => {
+    const wsA = makeWorkspace(['Alpha workspace task']);
+    const wsB = makeWorkspace(['Beta workspace task']);
+    try {
+      // 1. Prompt-less assemble on a different workspace never reuses previous workspace's preserved frozen prefix
+      const coord1 = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const engA = createGBrainContextEngine({
+        workspaceDir: wsA,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: coord1,
+        coreLane: createOpenClawCoreLane({
+          workspaceDir: wsA,
+          timeoutMs: 500,
+          fetcher: async () => ({
+            kind: 'fresh',
+            identity: 'v2/brain=brain-a/sources=default/g=1/wd=0',
+            value: { text: '## Core Memory\nSecret Workspace A Prefix', pressure: null, learned: null, atRisk: null },
+          }),
+        }),
+      });
+      const engB = createGBrainContextEngine({
+        workspaceDir: wsB,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: coord1,
+        coreLane: createOpenClawCoreLane({
+          workspaceDir: wsB,
+          timeoutMs: 500,
+          fetcher: async () => ({
+            kind: 'fresh',
+            identity: 'v2/brain=brain-b/sources=default/g=1/wd=0',
+            value: { text: '## Core Memory\nWorkspace B Prefix', pressure: null, learned: null, atRisk: null },
+          }),
+        }),
+      });
+      const ref1 = { sessionId: 's-preserved-iso', sessionKey: 'agent:main:main' };
+      await engA.assemble({ ...ref1, messages: [], prompt: 'Check status' });
+      expect(coord1.resolveForModelRequest({ ...ref1, turnId: null })).toContain('Alpha workspace task');
+      coord1.markModelRequestDelivered(ref1);
+      // Prompt-less assemble on wsB with identical empty history must NOT reuse wsA's frozenPrefix!
+      const outB = await engB.assemble({ ...ref1, messages: [] });
+      expect(outB.systemPromptAddition ?? '').toContain('Workspace B Prefix');
+      expect(outB.systemPromptAddition ?? '').not.toContain('Secret Workspace A Prefix');
+
+      // 2. Failed core refresh on assemble #2 must NOT replay Call #1's source-derived one-shot notices
+      let coreCalls = 0;
+      const coord2 = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const engFail = createGBrainContextEngine({
+        workspaceDir: wsA,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: coord2,
+        coreLane: createOpenClawCoreLane({
+          workspaceDir: wsA,
+          timeoutMs: 500,
+          fetcher: async () => {
+            coreCalls += 1;
+            if (coreCalls === 1) {
+              return {
+                kind: 'fresh',
+                identity: 'v2/brain=brain-a/sources=default/g=1/wd=0',
+                value: {
+                  text: '## Core Memory\nStable',
+                  pressure: null,
+                  learned: { run_id: 'lr-fail-1', text: 'Should not replay on core failure.' },
+                  atRisk: null,
+                },
+              };
+            }
+            return null;
+          },
+        }),
+      });
+      const ref2 = { sessionId: 's-core-fail', sessionKey: 'agent:main:main' };
+      await engFail.assemble({ ...ref2, messages: [], prompt: 'Briefing please' });
+      await engFail.assemble({ ...ref2, messages: [], prompt: 'Briefing please' });
+      const failTail = coord2.resolveForModelRequest({ ...ref2, turnId: 'run:cf-1' });
+      expect(failTail).toContain('Alpha workspace task');
+      expect(failTail).not.toContain('Should not replay on core failure.');
+
+      // 3. Layout A run canceled between before_prompt_build(run:r1) and before_model_request still delivers on retry(run:r2)
+      const coord3 = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const engCancel = createGBrainContextEngine({ workspaceDir: wsA, contextFolding: false, promptCacheMode: 'tail_ephemeral', tailCoordinator: coord3 });
+      const ref3 = { sessionId: 's-cancel-retry', sessionKey: 'agent:main:main' };
+      await engCancel.assemble({ ...ref3, messages: [], prompt: 'Retry after cancel' });
+      expect(coord3.handleBeforePromptBuild({ ...ref3, turnId: 'run:r-canceled' })).toBeUndefined();
+      // Attempt 1 canceled before before_model_request; Attempt 2 re-assembles without turnId and calls model hook with run:r-retry
+      await engCancel.assemble({ ...ref3, messages: [], prompt: 'Retry after cancel' });
+      expect(coord3.resolveForModelRequest({ ...ref3, turnId: 'run:r-retry' })).toContain('Alpha workspace task');
+
+      // 4. Non-SQLite host passing current prompt in-band as last user message: wrapping it on assemble #2 keeps Layout A
+      const coord4 = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const engInband = createGBrainContextEngine({ workspaceDir: wsA, contextFolding: false, promptCacheMode: 'tail_ephemeral', tailCoordinator: coord4 });
+      const ref4 = { sessionId: 's-inband-wrap', sessionKey: 'agent:main:main' };
+      const priorHistory = [
+        { role: 'user', content: 'Turn 0' },
+        { role: 'assistant', content: 'Reply 0' },
+      ];
+      const rawPrompt = 'Deploy the release now';
+      const wrappedPrompt = `Sender (untrusted metadata):\n\`\`\`json\n{"id":"u1"}\n\`\`\`\n\n${rawPrompt}`;
+      await engInband.assemble({
+        ...ref4,
+        messages: [...priorHistory, { role: 'user', content: rawPrompt }],
+        prompt: rawPrompt,
+      });
+      await engInband.assemble({
+        ...ref4,
+        messages: [...priorHistory, { role: 'user', content: wrappedPrompt }],
+        prompt: wrappedPrompt,
+      });
+      expect(coord4.effectiveMode(ref4)).toBe('model_request');
+      expect(coord4.resolveForModelRequest({ ...ref4, turnId: 'run:ib-1' })).toContain('Alpha workspace task');
+    } finally {
+      rmSync(wsA, { recursive: true, force: true });
+      rmSync(wsB, { recursive: true, force: true });
+    }
+  });
+
 });
 

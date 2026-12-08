@@ -50,6 +50,7 @@ export interface AssembleTurnParams {
   messages: AssembleAgentMessage[];
   effectiveMessages: AssembleAgentMessage[];
   hasCurrentPrompt: boolean;
+  includesCurrentPrompt?: boolean;
   currentPrompt?: string;
   tokenBudget?: number;
   availableTools?: Set<string>;
@@ -125,44 +126,31 @@ function recordCoreIdentity(map: Map<string, string>, key: string, identity: str
   map.set(key, identity);
 }
 
-async function assembleTailEphemeral(
+function buildCoordinatorPartitionKey(workspaceDir: string, partition: TurnMemoryPartition): string {
+  return [
+    workspaceDir,
+    partition.brainId,
+    partition.sourceIncarnation,
+    partition.readerScope,
+    partition.surface,
+    partition.sessionId,
+    String(partition.withdrawalVersion),
+  ].join('\0');
+}
+
+function buildPreBuildPartition(
   params: AssembleTurnParams,
   scope: { sessionClass: string; agentId: string | null },
   deliveryMode: EphemeralDeliveryMode,
-  historyDigest: string,
-  currentPrompt: string | null,
-  attempt = 0,
-): Promise<AssembleTurnResult> {
-  const coordinator = params.tailCoordinator!;
-  const explicitTurnId = extractExplicitTurnId({
-    turnId: params.turnId,
-    runtimeContext: params.runtimeContext,
-    messages: params.effectiveMessages,
-  });
-
-  const preserved = coordinator.getPreservedMidTurnTail({
-    sessionId: params.sessionId,
-    sessionKey: params.sessionKey,
-    turnId: explicitTurnId,
-    hasPrompt: params.hasCurrentPrompt,
-    messageCount: params.messages.length,
-    historyDigest,
-  });
-  if (preserved) {
-    const foldingBudget =
-      params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - preserved.estimatedTailTokens) : undefined;
-    const assembledMessages = params.foldMessages(params.messages, foldingBudget);
-    return {
-      messages: assembledMessages,
-      estimatedTokens: estimateMessageTokens(assembledMessages),
-      ...(preserved.frozenPrefix ? { systemPromptAddition: preserved.frozenPrefix } : {}),
-    };
-  }
-
-  const checkpointState = params.checkpointSid
-    ? await params.getCheckpointState(params.checkpointSid).catch(() => ({ block: null, settled: false, pending: false }))
-    : { block: null, settled: true, pending: false };
-  const memoryAddition = params.buildMemoryAddition();
+): {
+  sessionPartitionId: string;
+  withdrawalVersion: number;
+  knownCoreId: string | null;
+  fileConfig: ReturnType<typeof loadConfigFileOnly>;
+  brainPartition: ReturnType<typeof deriveTurnMemoryBrainPartition>;
+  partition: TurnMemoryPartition;
+  partitionKey: string;
+} {
   const sessionPartitionId = params.checkpointSid ?? (params.sessionKey?.trim() || params.sessionId || 'default');
   const withdrawalVersion = currentWithdrawalVersion();
   const knownCoreId = params.lastCoreIdentityBySession.get(sessionPartitionId) ?? null;
@@ -180,6 +168,67 @@ async function assembleTailEphemeral(
     sessionId: sessionPartitionId,
     withdrawalVersion,
   };
+  return {
+    sessionPartitionId,
+    withdrawalVersion,
+    knownCoreId,
+    fileConfig,
+    brainPartition,
+    partition,
+    partitionKey: buildCoordinatorPartitionKey(params.workspaceDir, partition),
+  };
+}
+
+async function assembleTailEphemeral(
+  params: AssembleTurnParams,
+  scope: { sessionClass: string; agentId: string | null },
+  deliveryMode: EphemeralDeliveryMode,
+  preTurnMessageCount: number,
+  historyDigest: string,
+  currentPrompt: string | null,
+  attempt = 0,
+): Promise<AssembleTurnResult> {
+  const coordinator = params.tailCoordinator!;
+  const explicitTurnId = extractExplicitTurnId({
+    turnId: params.turnId,
+    runtimeContext: params.runtimeContext,
+    messages: params.effectiveMessages,
+  });
+
+  const {
+    sessionPartitionId,
+    withdrawalVersion,
+    knownCoreId,
+    fileConfig,
+    brainPartition,
+    partition,
+    partitionKey: preBuildPartitionKey,
+  } = buildPreBuildPartition(params, scope, deliveryMode);
+
+  const preserved = coordinator.getPreservedMidTurnTail({
+    sessionId: params.sessionId,
+    sessionKey: params.sessionKey,
+    turnId: explicitTurnId,
+    hasPrompt: params.hasCurrentPrompt,
+    messageCount: preTurnMessageCount,
+    historyDigest,
+    partitionKey: preBuildPartitionKey,
+  });
+  if (preserved) {
+    const foldingBudget =
+      params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - preserved.estimatedTailTokens) : undefined;
+    const assembledMessages = params.foldMessages(params.messages, foldingBudget);
+    return {
+      messages: assembledMessages,
+      estimatedTokens: estimateMessageTokens(assembledMessages),
+      ...(preserved.frozenPrefix ? { systemPromptAddition: preserved.frozenPrefix } : {}),
+    };
+  }
+
+  const checkpointState = params.checkpointSid
+    ? await params.getCheckpointState(params.checkpointSid).catch(() => ({ block: null, settled: false, pending: false }))
+    : { block: null, settled: true, pending: false };
+  const memoryAddition = params.buildMemoryAddition();
 
   const bundle = await params.turnMemory.getOrBuild({
     turnId: explicitTurnId,
@@ -203,27 +252,23 @@ async function assembleTailEphemeral(
         brainId: finalBrainPartition.brainId,
         sourceIncarnation: finalBrainPartition.sourceIncarnation,
       };
-      const partitionKey = [
-        resolvedPartition.brainId,
-        resolvedPartition.sourceIncarnation,
-        resolvedPartition.readerScope,
-        resolvedPartition.surface,
-        resolvedPartition.sessionId,
-        String(resolvedPartition.withdrawalVersion),
-      ].join('\0');
+      const partitionKey = buildCoordinatorPartitionKey(params.workspaceDir, resolvedPartition);
 
       const freshOneShotNotices: string[] = [...coreParts.dynamicNotices];
       if (backupNote) freshOneShotNotices.push(backupNote);
-      const carriedNotices = coordinator.getPendingOneShotNotices({
-        sessionId: params.sessionId,
-        sessionKey: params.sessionKey,
-        turnId: explicitTurnId,
-        hasPrompt: params.hasCurrentPrompt,
-        messageCount: params.messages.length,
-        historyDigest,
-        prompt: currentPrompt,
-        partitionKey,
-      });
+      const identityUnverifiable = coreParts.failed || (knownCoreId !== null && coreParts.identity === null);
+      const carriedNotices = identityUnverifiable
+        ? []
+        : coordinator.getPendingOneShotNotices({
+            sessionId: params.sessionId,
+            sessionKey: params.sessionKey,
+            turnId: explicitTurnId,
+            hasPrompt: params.hasCurrentPrompt,
+            messageCount: preTurnMessageCount,
+            historyDigest,
+            prompt: currentPrompt,
+            partitionKey,
+          });
       const mergedOneShotNotices: string[] = [];
       for (const notice of [...carriedNotices, ...freshOneShotNotices]) {
         if (notice && !mergedOneShotNotices.includes(notice)) mergedOneShotNotices.push(notice);
@@ -269,7 +314,7 @@ async function assembleTailEphemeral(
   // by omitting private additions and not staging stale content.
   if (currentWithdrawalVersion() !== withdrawalVersion) {
     if (attempt < 1) {
-      return assembleTailEphemeral(params, scope, deliveryMode, historyDigest, currentPrompt, attempt + 1);
+      return assembleTailEphemeral(params, scope, deliveryMode, preTurnMessageCount, historyDigest, currentPrompt, attempt + 1);
     }
     coordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
     return {
@@ -288,7 +333,7 @@ async function assembleTailEphemeral(
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     turnId: explicitTurnId,
-    preTurnMessageCount: params.messages.length,
+    preTurnMessageCount,
     preTurnHistoryDigest: historyDigest,
     prompt: currentPrompt,
     hasPrompt: params.hasCurrentPrompt,
@@ -356,30 +401,45 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
       runtimeContext: params.runtimeContext,
       messages: params.effectiveMessages,
     });
-    const historyDigest = computePreTurnHistoryDigest(params.messages);
+    const preTurnMessages =
+      params.includesCurrentPrompt && params.messages.length > 0
+        ? params.messages.slice(0, -1)
+        : params.messages;
+    const preTurnMessageCount = preTurnMessages.length;
+    const historyDigest = computePreTurnHistoryDigest(preTurnMessages);
     const currentPrompt = resolveCurrentPromptText(params);
-    const preserved = params.tailCoordinator.getPreservedMidTurnTail({
+    const currentMode = params.tailCoordinator.effectiveMode({
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,
-      turnId: explicitTurnId,
-      hasPrompt: params.hasCurrentPrompt,
-      messageCount: params.messages.length,
-      historyDigest,
     });
+    const preCheckPartitionKey =
+      currentMode !== 'legacy' ? buildPreBuildPartition(params, scope, currentMode).partitionKey : null;
+    const preserved =
+      preCheckPartitionKey !== null
+        ? params.tailCoordinator.getPreservedMidTurnTail({
+            sessionId: params.sessionId,
+            sessionKey: params.sessionKey,
+            turnId: explicitTurnId,
+            hasPrompt: params.hasCurrentPrompt,
+            messageCount: preTurnMessageCount,
+            historyDigest,
+            partitionKey: preCheckPartitionKey,
+          })
+        : null;
     const deliveryMode = preserved
-      ? params.tailCoordinator.effectiveMode({ sessionId: params.sessionId, sessionKey: params.sessionKey })
+      ? currentMode
       : params.tailCoordinator.checkPreviousTurnLiveness(
         { sessionId: params.sessionId, sessionKey: params.sessionKey },
         explicitTurnId,
         {
           hasPrompt: params.hasCurrentPrompt,
-          messageCount: params.messages.length,
+          messageCount: preTurnMessageCount,
           historyDigest,
           prompt: currentPrompt,
         },
       );
     if (deliveryMode !== 'legacy') {
-      return assembleTailEphemeral(params, scope, deliveryMode, historyDigest, currentPrompt);
+      return assembleTailEphemeral(params, scope, deliveryMode, preTurnMessageCount, historyDigest, currentPrompt);
     }
     params.tailCoordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
   }

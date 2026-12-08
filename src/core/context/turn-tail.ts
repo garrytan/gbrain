@@ -469,6 +469,7 @@ export class TurnTailCoordinator {
     hasPrompt: boolean;
     messageCount: number;
     historyDigest?: string | null;
+    partitionKey?: string | null;
   }): StagedTurnTail | null {
     if (params.hasPrompt || params.turnId) return null;
     const existing = this.findEntry(params);
@@ -476,6 +477,9 @@ export class TurnTailCoordinator {
       return null;
     }
     if (existing.withdrawalVersion !== currentWithdrawalVersion()) return null;
+    if (params.partitionKey !== undefined && existing.partitionKey !== params.partitionKey) {
+      return null;
+    }
     if (params.messageCount > existing.preTurnMessageCount) return null;
     if (
       existing.preTurnHistoryDigest !== null &&
@@ -699,8 +703,8 @@ export class TurnTailCoordinator {
       this.clearSession(params);
       return undefined;
     }
-    if (!this.bindVerifyOrRebindRetry(entry, params.turnId)) return undefined;
     if (entry.expectedMode !== 'prompt_build') return undefined;
+    if (!this.bindVerifyOrRebindRetry(entry, params.turnId)) return undefined;
     if (entry.deliveredByPromptBuild || entry.deliveredByModelRequest) return undefined;
     const formatted = formatEphemeralTurnTail(entry.dynamicTail);
     if (!formatted) return undefined;
