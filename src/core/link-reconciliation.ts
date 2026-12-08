@@ -1,9 +1,10 @@
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
 import { extractPageLinks, unwrapWikilink, resolvedLinkCandidate,
   isCrossSourceLinksEnabled, type LinkCandidate, type LinkExtractionPack, type PageLinksResult, type SlugResolver } from './link-extraction.ts';
-import { fetchSource, isSourceFederated } from './sources-load.ts';
+import { fetchSource, isSourceFederated, parseSourceConfig } from './sources-load.ts';
 import { parseMarkdown } from './markdown.ts';
 import { isValidSourceId } from './source-id.ts';
+import { slugifyPath } from './sync.ts';
 import { buildSourceLocalReferenceIndex } from './source-local-reference-index.ts';
 import { collectWantedLinks, isWantedPagesEnabled, wantedReadAt } from './wanted-links.ts';
 import { readLineGrammarSettings } from './line-grammar.ts';
@@ -56,6 +57,12 @@ export async function loadLinkPageMetadata(engine: Pick<BrainEngine, 'executeRaw
 export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sourceId: string): SlugResolver {
   const inSource = pages.filter(page => page.source_id === sourceId);
   const index = buildSourceLocalReferenceIndex(inSource);
+  const slugsBySource = new Map<string, Set<string>>();
+  for (const page of pages) {
+    let set = slugsBySource.get(page.source_id);
+    if (!set) { set = new Set(); slugsBySource.set(page.source_id, set); }
+    set.add(page.slug);
+  }
   const people = inSource.filter(page => page.type === 'person').map(page => ({
     slug: page.slug,
     title: page.title,
@@ -88,6 +95,14 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
       }
       const matches = index.resolveMatches(value, dirHint);
       return matches.length === 1 ? matches[0] : null;
+    },
+    async resolveQualified(targetSourceId, targetSlug) {
+      const set = slugsBySource.get(targetSourceId);
+      if (!set) return null;
+      const trimmed = targetSlug.trim();
+      if (set.has(trimmed)) return trimmed;
+      const slugified = slugifyPath(trimmed);
+      return set.has(slugified) ? slugified : null;
     },
     async resolveBasenameMatches(name) { return index.basenameMatches(name); },
   };
@@ -146,6 +161,7 @@ export async function reconcileSourceLinks(
       const page = snapshot.page;
       const sourcesOf = makeLinkSourceResolver(page.slug, sourceId, endpoints, policy);
       const linkOpts = { pack: opts.pack, globalBasename: opts.globalBasename, lineGrammar,
+        ...(policy.skipBodyLinks ? { skipBodyLinks: true } : {}),
         targetType: (slug: string, source?: string) => {
           const resolved = sourcesOf.resolve({ targetSlug: slug, targetSourceId: source, linkType: '', context: '' });
           return resolved.ok ? metadata.get(`${resolved.toSourceId}\0${slug}`)?.type : undefined;
@@ -294,13 +310,19 @@ export function indexLinkSources(pages: ReadonlyArray<{ slug: string; source_id:
   return { allSlugs, slugToSources };
 }
 
-export interface LinkSourcePolicy { allowCrossSource: boolean; crossSource: boolean; defaultSourceId: string }
+export interface LinkSourcePolicy { allowCrossSource: boolean; crossSource: boolean; defaultSourceId: string; skipBodyLinks?: boolean }
 
 export async function loadLinkSourcePolicy(engine: BrainEngine, sourceId: string): Promise<LinkSourcePolicy> {
   const [source, crossSource, defaultSourceId] = await Promise.all([
     fetchSource(engine, sourceId), isCrossSourceLinksEnabled(engine), resolveLinkFallbackDefault(engine),
   ]);
-  return { allowCrossSource: source !== null && !source.archived && isSourceFederated(source.config), crossSource, defaultSourceId };
+  const kind = source ? parseSourceConfig(source.config).kind : undefined;
+  return {
+    allowCrossSource: source !== null && !source.archived && isSourceFederated(source.config),
+    crossSource,
+    defaultSourceId,
+    ...(kind === 'published-works' ? { skipBodyLinks: true } : {}),
+  };
 }
 
 export type LinkCandidateAdmission = { ok: true; row: LinkBatchInput } | Exclude<CandidateSourceResolution, { ok: true }>;

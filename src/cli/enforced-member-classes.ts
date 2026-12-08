@@ -103,6 +103,7 @@ export const CLI_COMMAND_CLASSES: Readonly<Record<string, EnforcedClass | Enforc
   sync: { default: 'allowed', sub: { status: 'refused' } },
   sources: { default: 'refused', sub: { refresh: 'allowed' } },
   git: { default: 'refused', sub: { 'commit-push': 'write' } },
+  works: 'refused',
   recall: 'read',
   hook: 'silent',
   doctor: 'allowed',

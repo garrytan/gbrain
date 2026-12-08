@@ -77,6 +77,7 @@ satisfied and nobody re-recorded meanwhile; anything left gets one more run.
 Residents also scan the markers every 15 seconds, so a request that lands while
 a sync is finishing is still served.
 
+- Bare `gbrain sync` (or `gbrain sync --json`) while live autopilot or a live managed Postgres resident notifier is active checks freshness, records a wanted marker and queues a single-flight sync job if behind, and exits immediately instead of blocking (pass `--foreground` to force an inline run).
 - gbrain sync trigger --source <id> [--json] records the request and answers
   queued (a job was queued; stdout keeps job_id=N), coalesced (a job for the
   source is already waiting or running), nudged (a running gbrain serve on

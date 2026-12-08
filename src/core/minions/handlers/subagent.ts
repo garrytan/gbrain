@@ -70,9 +70,29 @@ import {
   persistToolExecComplete,
   persistToolExecFailed,
   finalizeWriteAccounting,
-  type PersistedMessage,
-  type PersistedToolExec,
 } from './subagent-persistence.ts';
+import {
+  DoomLoopTracker,
+  doomLoopStopToDiagnostic,
+  extractFrozenDoomLoopConfig,
+  findTerminalDoomLoopStop,
+  isDoomLoopStopBlock,
+  loadDoomLoopDbConfig,
+  makeDoomLoopConfigBlock,
+  resolveDoomLoopConfig,
+  sanitizeAnthropicContentBlocks,
+  type DoomLoopDiagnostic,
+} from '../doom-loop.ts';
+import {
+  adaptContentBlocksToChatBlocks,
+  asStringIfNotObject,
+  buildPersistedDoomLoopResult,
+  dispatchDirectToolRound,
+  makeGatewayDoomLoopController,
+  makeGatewayTurnPermit,
+  reconcileDirectReplay,
+  reconcileGatewayReplay,
+} from './subagent-replay.ts';
 import { randomUUIDv7 } from 'bun';
 import { snapshotFromJob } from '../delegated-policy.ts';
 import { applyDelegatedData, guardDelegatedTools } from '../delegated-tools.ts';
@@ -392,6 +412,8 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       // AND actual text — stricter than the replay rule (#6448: an empty
       // tail replays as 'error' with no provider call), because an empty
       // tail holds no completed work for this exception to protect.
+      const persistedDoomStop = lastRow?.role === 'user' && Array.isArray(lastBlocks) ? lastBlocks.find(isDoomLoopStopBlock) : undefined;
+      if (persistedDoomStop) return buildPersistedDoomLoopResult(engine, ctx.id, persistedDoomStop);
       const alreadyTerminal = lastRow?.role === 'assistant'
         && Array.isArray(lastBlocks)
         && !lastBlocks.some(b => b?.type === 'tool_use' || b?.type === 'tool-call')
@@ -581,6 +603,9 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       }
     }
 
+    const isRemoteJob = submitted !== null
+      || typeof (ctx.data as Record<string, unknown> | undefined)?.__owner_client_id === 'string';
+
     // v0.38 S1.5 — gateway path. Route here when the feature flag is on.
     if (useGatewayLoop) {
       return await runSubagentViaGateway({
@@ -596,41 +621,13 @@ export function makeSubagentHandler(deps: SubagentDeps) {
         leaseKey: gatewayLeaseKey,
         maxConcurrent,
         leaseTtlMs,
+        isRemoteJob,
       });
     }
 
     // ── Load prior state (replay) ───────────────────────────
     const priorMessages = await loadPriorMessages(engine, ctx.id);
     const priorTools = await loadPriorTools(engine, ctx.id);
-    // Keyed by (message_idx, tool_use_id) — raw provider tool_use_ids may
-    // repeat across turns (#4155), so tool_use_id alone could resolve a
-    // sibling turn's execution row. WITHIN a turn this legacy path relies on
-    // the Anthropic-direct invariant that ids are unique per message (the
-    // whole loop is Anthropic-pinned for exactly that stability — see
-    // src/core/ai/capabilities.ts); the gateway path carries D11 ordinals
-    // for providers without that guarantee.
-    const priorToolByUseId = new Map(priorTools.map(t => [`${t.message_idx}:${t.tool_use_id}`, t]));
-
-    // Rebuild the Anthropic messages array from persisted rows.
-    const anthroMessages: Anthropic.MessageParam[] = priorMessages.length > 0
-      ? priorMessages.map(m => ({ role: m.role, content: m.content_blocks as any }))
-      : [{ role: 'user', content: data.prompt }];
-
-    // If we had no prior messages, persist the seed user message.
-    let nextMessageIdx = priorMessages.length;
-    if (priorMessages.length === 0) {
-      await persistMessage(engine, ctx.id, {
-        message_idx: 0,
-        role: 'user',
-        content_blocks: [{ type: 'text', text: data.prompt }],
-        tokens_in: null,
-        tokens_out: null,
-        tokens_cache_read: null,
-        tokens_cache_create: null,
-        model: null,
-      });
-      nextMessageIdx = 1;
-    }
 
     // Token rollup.
     const tokenTotals = { in: 0, out: 0, cache_read: 0, cache_create: 0 };
@@ -644,19 +641,49 @@ export function makeSubagentHandler(deps: SubagentDeps) {
     // Count assistant messages already persisted toward max_turns.
     let assistantTurns = priorMessages.filter(m => m.role === 'assistant').length;
 
+    // Post-stop crash recovery (GST-5462): a persisted server-owned stop marker
+    // on the final closing user turn terminates replay with 0 provider calls.
+    const terminalDoomStop = findTerminalDoomLoopStop(priorMessages);
+    if (terminalDoomStop) {
+      return {
+        result: '',
+        turns_count: assistantTurns,
+        stop_reason: 'doom_loop',
+        tokens: tokenTotals,
+        doom_loop: doomLoopStopToDiagnostic(terminalDoomStop),
+      };
+    }
+
+    // Resolve and freeze the job's doom-loop policy (frozen snapshot on message_idx=0
+    // guarantees mid-job DB config edits never alter crash-replay determinism).
+    const doomLoopConfig = extractFrozenDoomLoopConfig(priorMessages)
+      ?? resolveDoomLoopConfig(await loadDoomLoopDbConfig(engine), data.doom_loop, isRemoteJob);
+    const doomTracker = new DoomLoopTracker(doomLoopConfig, new Set(toolDefs.map(t => t.name)));
+
+    // Rebuild the Anthropic messages array from persisted rows, stripping server-only blocks.
+    const anthroMessages: Anthropic.MessageParam[] = priorMessages.length > 0
+      ? priorMessages.map(m => ({ role: m.role, content: sanitizeAnthropicContentBlocks(m.content_blocks) as any }))
+      : [{ role: 'user', content: data.prompt }];
+
+    // If we had no prior messages, persist the seed user message + frozen doom-loop snapshot.
+    let nextMessageIdx = priorMessages.length;
+    if (priorMessages.length === 0) {
+      await persistMessage(engine, ctx.id, {
+        message_idx: 0,
+        role: 'user',
+        content_blocks: [{ type: 'text', text: data.prompt }, makeDoomLoopConfigBlock(doomLoopConfig)] as ContentBlock[],
+        tokens_in: null,
+        tokens_out: null,
+        tokens_cache_read: null,
+        tokens_cache_create: null,
+        model: null,
+      });
+      nextMessageIdx = 1;
+    }
+
     // ── Replay reconciliation ───────────────────────────────
-    //
-    // If the last persisted message is an assistant with tool_use blocks
-    // AND no subsequent user message has been synthesized yet, we crashed
-    // mid-tool-dispatch. Finish those tools now so the next LLM call sees
-    // a consistent conversation.
-    //
-    // v0.37.7.0 #1151: if the last persisted message is an assistant
-    // with NO tool_use blocks, the prior run already reached terminal
-    // end_turn. Sonnet 4.6+ rejects assistant-prefill, so calling
-    // messages.create here would dead-letter the job despite the work
-    // being already committed. Return immediately with the persisted
-    // text as finalText. Mirrors the live-loop terminal logic below.
+    // v0.37.7.0 #1151: if the last persisted message is an assistant with NO
+    // tool_use blocks, the prior run already reached terminal end_turn.
     const last = priorMessages[priorMessages.length - 1];
     if (last && last.role === 'assistant') {
       const pendingToolUses = last.content_blocks.filter(
@@ -677,79 +704,35 @@ export function makeSubagentHandler(deps: SubagentDeps) {
           tokens: tokenTotals,
         };
       }
-      if (pendingToolUses.length > 0) {
-        const synthesizedResults: ContentBlock[] = [];
-        for (const [useOrdinal, use] of pendingToolUses.entries()) {
-          const prior = priorToolByUseId.get(`${last.message_idx}:${use.id}`);
-          if (prior?.status === 'complete') {
-            synthesizedResults.push({
-              type: 'tool_result',
-              tool_use_id: use.id,
-              content: asStringIfNotObject(prior.output),
-            } as ContentBlock);
-            continue;
-          }
-          if (prior?.status === 'failed') {
-            synthesizedResults.push({
-              type: 'tool_result',
-              tool_use_id: use.id,
-              content: prior.error ?? 'tool failed',
-              is_error: true,
-            } as ContentBlock);
-            continue;
-          }
-          // pending or no row yet — try to dispatch.
-          const toolDef = toolDefs.find(t => t.name === use.name);
-          if (!toolDef) {
-            await persistToolExecFailed(
-              engine, ctx.id, last.message_idx, useOrdinal, use.id, use.name, use.input,
-              `tool "${use.name}" is not in the registry for this subagent`,
-            );
-            synthesizedResults.push({
-              type: 'tool_result', tool_use_id: use.id,
-              content: `tool "${use.name}" is not available`, is_error: true,
-            } as ContentBlock);
-            continue;
-          }
-          if (prior?.status === 'pending' && !toolDef.idempotent) {
-            throw new Error(`non-idempotent tool "${use.name}" pending on resume; cannot safely re-run`);
-          }
-          retainToolWriteRequestId(use.input, ctx.id, last.message_idx, useOrdinal, use.id, use.name);
-          await persistToolExecPending(engine, ctx.id, last.message_idx, useOrdinal, use.id, use.name, use.input);
-          try {
-            const output = await awaitCommittedToolWrite(ctx, use.name, () => toolDef.execute(use.input, {
-              engine, jobId: ctx.id, remote: true, signal: ctx.signal,
-            }));
-            await persistToolExecComplete(engine, ctx.id, last.message_idx, useOrdinal, use.id, output);
-            synthesizedResults.push({
-              type: 'tool_result', tool_use_id: use.id,
-              content: asStringIfNotObject(output),
-            } as ContentBlock);
-          } catch (e) {
-            if (isPendingToolWrite(e)) throw e;
-            const errText = e instanceof Error ? (e.stack ?? e.message) : String(e);
-            await persistToolExecFailed(engine, ctx.id, last.message_idx, useOrdinal, use.id, use.name, use.input, errText);
-            synthesizedResults.push({
-              type: 'tool_result', tool_use_id: use.id,
-              content: errText, is_error: true,
-            } as ContentBlock);
-          }
-        }
-        // Persist the synthesized user turn so next-resume picks up here.
-        const userIdx = nextMessageIdx++;
-        await persistMessage(engine, ctx.id, {
-          message_idx: userIdx,
-          role: 'user',
-          content_blocks: synthesizedResults,
-          tokens_in: null, tokens_out: null, tokens_cache_read: null, tokens_cache_create: null, model: null,
-        });
-        anthroMessages.push({ role: 'user', content: synthesizedResults as any });
-      }
+    }
+
+    const replay = await reconcileDirectReplay({
+      engine,
+      ctx,
+      priorMessages,
+      priorTools,
+      toolDefs,
+      tracker: doomTracker,
+      nextMessageIdx,
+    });
+    nextMessageIdx = replay.nextMessageIdx;
+    if (replay.synthesizedUserBlocks) {
+      anthroMessages.push({ role: 'user', content: replay.synthesizedUserBlocks as any });
+    }
+    if (replay.doomLoopStop) {
+      return {
+        result: '',
+        turns_count: assistantTurns,
+        stop_reason: 'doom_loop',
+        tokens: tokenTotals,
+        doom_loop: doomLoopStopToDiagnostic(replay.doomLoopStop),
+      };
     }
 
     // ── Main loop ───────────────────────────────────────────
     let stopReason: SubagentStopReason = 'error';
     let finalText = '';
+    let doomLoopDiag: DoomLoopDiagnostic | undefined;
 
     while (true) {
       if (assistantTurns >= maxTurns) {
@@ -1000,118 +983,22 @@ export function makeSubagentHandler(deps: SubagentDeps) {
         break;
       }
 
-      // 5. Dispatch each tool_use. Two-phase persist (pending → complete/failed).
-      const toolResults: ContentBlock[] = [];
-      for (const [useOrdinal, use] of toolUses.entries()) {
-        if (ctx.signal.aborted || ctx.shutdownSignal.aborted) {
-          throw new Error('subagent aborted during tool dispatch');
-        }
-
-        const toolName = use.name;
-        const toolDef = toolDefs.find(t => t.name === toolName);
-        if (!toolDef) {
-          // Model called a tool we didn't expose. Mark execution failed
-          // with a clear error and feed the error back in the next turn.
-          await persistToolExecFailed(
-            engine, ctx.id, assistantIdx, useOrdinal, use.id, toolName, use.input,
-            `tool "${toolName}" is not in the registry for this subagent`,
-          );
-          toolResults.push({
-            type: 'tool_result',
-            tool_use_id: use.id,
-            content: `tool "${toolName}" is not available`,
-            is_error: true,
-          } as ContentBlock);
-          logSubagentHeartbeat({
-            job_id: ctx.id,
-            event: 'tool_failed',
-            turn_idx: turnIdx,
-            tool_name: toolName,
-            error: 'not in registry',
-          });
-          continue;
-        }
-
-        // Replay: if we already have a row for this turn's tool_use_id,
-        // trust it unless status='pending' and the tool is idempotent
-        // (re-run). Keyed by (message_idx, tool_use_id) — see #4155.
-        const prior = priorToolByUseId.get(`${assistantIdx}:${use.id}`);
-        if (prior && prior.status === 'complete') {
-          toolResults.push({
-            type: 'tool_result',
-            tool_use_id: use.id,
-            content: asStringIfNotObject(prior.output),
-          } as ContentBlock);
-          continue;
-        }
-        if (prior && prior.status === 'failed') {
-          toolResults.push({
-            type: 'tool_result',
-            tool_use_id: use.id,
-            content: prior.error ?? 'tool failed',
-            is_error: true,
-          } as ContentBlock);
-          continue;
-        }
-        if (prior && prior.status === 'pending' && !toolDef.idempotent) {
-          // Non-idempotent and we don't know the outcome — fail the job.
-          throw new Error(`non-idempotent tool "${toolName}" pending on resume; cannot safely re-run`);
-        }
-
-        // Fresh or idempotent-replay dispatch.
-        retainToolWriteRequestId(use.input, ctx.id, assistantIdx, useOrdinal, use.id, toolName);
-        await persistToolExecPending(engine, ctx.id, assistantIdx, useOrdinal, use.id, toolName, use.input);
-        logSubagentHeartbeat({ job_id: ctx.id, event: 'tool_called', turn_idx: turnIdx, tool_name: toolName });
-
-        const toolStart = Date.now();
-        try {
-          const output = await awaitCommittedToolWrite(ctx, toolName, () => toolDef.execute(use.input, {
-            engine,
-            jobId: ctx.id,
-            remote: true,
-            signal: ctx.signal,
-          }));
-          await persistToolExecComplete(engine, ctx.id, assistantIdx, useOrdinal, use.id, output);
-          logSubagentHeartbeat({
-            job_id: ctx.id,
-            event: 'tool_result',
-            turn_idx: turnIdx,
-            tool_name: toolName,
-            ms_elapsed: Date.now() - toolStart,
-          });
-          toolResults.push({
-            type: 'tool_result',
-            tool_use_id: use.id,
-            content: asStringIfNotObject(output),
-          } as ContentBlock);
-        } catch (e) {
-          if (isPendingToolWrite(e)) throw e;
-          const errText = e instanceof Error
-            ? (e.stack ?? e.message)
-            : String(e);
-          await persistToolExecFailed(engine, ctx.id, assistantIdx, useOrdinal, use.id, toolName, use.input, errText);
-          logSubagentHeartbeat({
-            job_id: ctx.id,
-            event: 'tool_failed',
-            turn_idx: turnIdx,
-            tool_name: toolName,
-            ms_elapsed: Date.now() - toolStart,
-            error: errText,
-          });
-          toolResults.push({
-            type: 'tool_result',
-            tool_use_id: use.id,
-            content: errText,
-            is_error: true,
-          } as ContentBlock);
-        }
-      }
+      // 5. Dispatch each tool_use with two-phase persist + doom-loop tracking.
+      const { toolResults, stopBlock } = await dispatchDirectToolRound({
+        engine,
+        ctx,
+        assistantIdx,
+        turnIdx,
+        toolUses,
+        toolDefs,
+        execIndex: replay.execIndex,
+        tracker: doomTracker,
+        emitToolHeartbeats: true,
+      });
 
       // #2778: a max_tokens stop with tool_use blocks means the API dropped an
-      // incomplete trailing block (e.g. a large put_page body that overflowed
-      // the cap). Tell the model so it re-issues the cut-off call (split, or
-      // smaller pages) instead of assuming the write happened.
-      if (assistantMsg.stop_reason === 'max_tokens') {
+      // incomplete trailing block. Tell the model unless we are already stopping.
+      if (!stopBlock && assistantMsg.stop_reason === 'max_tokens') {
         toolResults.push({
           type: 'text',
           text: `[system] Your previous response hit the ${maxOutputTokens}-token output cap and was truncated; ` +
@@ -1125,13 +1012,16 @@ export function makeSubagentHandler(deps: SubagentDeps) {
         });
       }
 
-      // 6. Append the synthesized user turn (tool_result wrappers) to the
-      //    conversation and persist it so replay picks it up.
+      // 6. Persist closing user turn (with server-owned stop marker when triggered).
       const userIdx = nextMessageIdx++;
+      const persistedUserBlocks: ContentBlock[] = [
+        ...toolResults,
+        ...(stopBlock ? [stopBlock as unknown as ContentBlock] : []),
+      ];
       await persistMessage(engine, ctx.id, {
         message_idx: userIdx,
         role: 'user',
-        content_blocks: toolResults,
+        content_blocks: persistedUserBlocks,
         tokens_in: null,
         tokens_out: null,
         tokens_cache_read: null,
@@ -1139,6 +1029,12 @@ export function makeSubagentHandler(deps: SubagentDeps) {
         model: null,
       });
       anthroMessages.push({ role: 'user', content: toolResults as any });
+
+      if (stopBlock) {
+        stopReason = 'doom_loop';
+        doomLoopDiag = doomLoopStopToDiagnostic(stopBlock);
+        break;
+      }
     }
 
     return {
@@ -1146,6 +1042,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       turns_count: assistantTurns,
       stop_reason: stopReason,
       tokens: tokenTotals,
+      ...(doomLoopDiag ? { doom_loop: doomLoopDiag } : {}),
     };
   };
 }
@@ -1175,6 +1072,7 @@ interface GatewayRunArgs {
   leaseKey: string;
   maxConcurrent: number;
   leaseTtlMs: number;
+  isRemoteJob: boolean;
 }
 
 /**
@@ -1192,7 +1090,7 @@ interface GatewayRunArgs {
  * reconciler sees both shapes uniformly.
  */
 async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResult> {
-  const { engine, ctx, data, model, systemPrompt, toolDefs, maxTurns, maxOutputTokens, turnTimeoutMs, leaseKey, maxConcurrent, leaseTtlMs } = args;
+  const { engine, ctx, data, model, systemPrompt, toolDefs, maxTurns, maxOutputTokens, turnTimeoutMs, leaseKey, maxConcurrent, leaseTtlMs, isRemoteJob } = args;
 
   // Map ToolDef → ChatToolDef (gateway shape). The gateway's chat() bridges
   // this to provider-specific tool definitions via the Vercel AI SDK.
@@ -1253,8 +1151,25 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
   // reconcileGatewayReplay heals every such dangling turn from settled tool
   // executions (mirroring the legacy Anthropic path) and reports the terminal
   // case where the prior run already reached end_turn.
+  // Post-stop crash recovery (GST-5462): a persisted server-owned stop marker
+  // on the final closing user turn returns immediately with 0 provider calls.
+  const terminalDoomStop = findTerminalDoomLoopStop(priorMessages);
+  if (terminalDoomStop) {
+    return {
+      result: '',
+      turns_count: priorMessages.filter(m => m.role === 'assistant').length,
+      stop_reason: 'doom_loop',
+      tokens: priorTokens,
+      doom_loop: doomLoopStopToDiagnostic(terminalDoomStop),
+    };
+  }
+
+  const doomLoopConfig = extractFrozenDoomLoopConfig(priorMessages)
+    ?? resolveDoomLoopConfig(await loadDoomLoopDbConfig(engine), data.doom_loop, isRemoteJob);
+  const doomTracker = new DoomLoopTracker(doomLoopConfig, new Set(toolDefs.map(t => t.name)));
+
   const priorToolsV1 = await loadPriorTools(engine, ctx.id);
-  const { chatMessages: priorChatMessages, nextMessageIdx: reconciledNextIdx, terminalText } =
+  const { chatMessages: priorChatMessages, nextMessageIdx: reconciledNextIdx, terminalText, doomLoopStop: reconciledStop, assistantTurns: reconciledAssistantTurns } =
     await reconcileGatewayReplay({
       engine,
       jobId: ctx.id,
@@ -1263,7 +1178,18 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
       toolDefs,
       signal: ctx.signal,
       jobDeadlineAtMs: ctx.deadlineAtMs,
+      tracker: doomTracker,
     });
+
+  if (reconciledStop) {
+    return {
+      result: '',
+      turns_count: reconciledAssistantTurns,
+      stop_reason: 'doom_loop',
+      tokens: priorTokens,
+      doom_loop: doomLoopStopToDiagnostic(reconciledStop),
+    };
+  }
 
   // Terminal early-return (#1151 parity): the prior run already reached
   // end_turn. Non-Anthropic providers reject a trailing assistant "prefill",
@@ -1272,7 +1198,7 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
     const lastAssistant = [...priorMessages].reverse().find(m => m.role === 'assistant');
     return {
       result: terminalText,
-      turns_count: priorChatMessages.filter(m => m.role === 'assistant').length,
+      turns_count: reconciledAssistantTurns,
       stop_reason: replayTerminalStopReason(lastAssistant?.tokens_out, maxOutputTokens, terminalText),
       tokens: priorTokens,
     };
@@ -1283,15 +1209,13 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
     ? [{ role: 'user', content: data.prompt }]
     : [];
 
-  // Persist seed user message at idx 0 if fresh start. reconciledNextIdx is
-  // max(known message_idx) + 1 (0 when no prior rows), which keeps the loop's
-  // subsequent writes clear of any healed tool-result turn we just inserted.
+  // Persist seed user message + frozen doom-loop snapshot at idx 0 if fresh start.
   let nextMessageIdx = reconciledNextIdx;
   if (priorChatMessages.length === 0) {
     await persistMessage(engine, ctx.id, {
       message_idx: 0,
       role: 'user',
-      content_blocks: [{ type: 'text', text: data.prompt }] as ContentBlock[],
+      content_blocks: [{ type: 'text', text: data.prompt }, makeDoomLoopConfigBlock(doomLoopConfig)] as ContentBlock[],
       tokens_in: null,
       tokens_out: null,
       tokens_cache_read: null,
@@ -1334,48 +1258,14 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
     abortSignal: ctx.signal,
     turnTimeoutMs,
     cacheSystem,
-    // #4194/CDX-7: every provider round-trip holds a rate-lease slot (worker
-    // parity with the legacy loop's per-turn acquisition). Lease-full throws
-    // RateLeaseUnavailableError out of the loop → worker/inline-drain requeue
-    // WITHOUT burning an attempt.
-    acquireTurnPermit: async () => {
-      const lease = await acquireLease(engine, leaseKey, ctx.id, maxConcurrent, { ttlMs: leaseTtlMs });
-      if (!lease.acquired) {
-        throw new RateLeaseUnavailableError(leaseKey, lease.activeCount, lease.maxConcurrent);
-      }
-      // Thinking-model turns (32k output cap, CDX-6) can outlive the base
-      // TTL; heartbeat at ttl/3 so a still-live call's lease is never pruned
-      // and back-filled past maxConcurrent. unref: a heartbeat must never
-      // hold the process open. A FALSE renewal means the row is gone (pruned
-      // /stolen — the slot is already re-admitted): per the
-      // renewLeaseWithBackoff contract the call must ABORT, not keep running
-      // above the ceiling; the loop converts the abort to a lease-full
-      // requeue via leaseLostDuringTurn.
-      const leaseLost = new AbortController();
-      let renewInFlight = false;
-      const renewTimer = setInterval(() => {
-        // Single-flight (R3-2): never stack renewals behind a stalled pool.
-        if (renewInFlight) return;
-        renewInFlight = true;
-        void renewLeaseWithBackoff(engine, lease.leaseId!, leaseTtlMs)
-          .then((ok) => {
-            if (!ok) {
-              leaseLostDuringTurn = true;
-              leaseLost.abort();
-            }
-          })
-          .catch(() => { /* next tick retries */ })
-          .finally(() => { renewInFlight = false; });
-      }, Math.max(5_000, Math.floor(leaseTtlMs / 3)));
-      (renewTimer as unknown as { unref?: () => void }).unref?.();
-      return {
-        release: () => {
-          clearInterval(renewTimer);
-          return releaseLease(engine, lease.leaseId!).catch(() => { /* best-effort */ });
-        },
-        signal: leaseLost.signal,
-      };
-    },
+    acquireTurnPermit: makeGatewayTurnPermit({
+      engine,
+      jobId: ctx.id,
+      leaseKey,
+      maxConcurrent,
+      leaseTtlMs,
+      onLeaseLost: () => { leaseLostDuringTurn = true; },
+    }),
     // ALWAYS pass replayState (even on fresh runs) so the gateway loop's
     // messageIdx counter starts at `nextMessageIdx` (1 on fresh, after the
     // seed user write above). Without this, the loop defaults to messageIdx=0
@@ -1471,11 +1361,15 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
     // transcript. JSON.stringify inside persistMessage ISO-izes any Date in
     // tool output, and the value binds through $N::text::jsonb (never
     // JSON.stringify into a bare ::jsonb).
-    onToolResultTurn: async (_turnIdx, messageIdx, blocks) => {
+    onToolResultTurn: async (_turnIdx, messageIdx, blocks, meta) => {
+      const persistedBlocks: ContentBlock[] = [
+        ...(blocks as unknown as ContentBlock[]),
+        ...(meta?.doomStop ? [meta.doomStop as unknown as ContentBlock] : []),
+      ];
       await persistMessage(engine, ctx.id, {
         message_idx: messageIdx,
         role: 'user',
-        content_blocks: blocks as unknown as ContentBlock[],
+        content_blocks: persistedBlocks,
         tokens_in: null,
         tokens_out: null,
         tokens_cache_read: null,
@@ -1483,6 +1377,7 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
         model: null,
       });
     },
+    doomLoop: makeGatewayDoomLoopController(ctx.id, doomTracker),
     onHeartbeat: heartbeat,
     }),
     () => leaseLostDuringTurn,
@@ -1490,212 +1385,27 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
     maxConcurrent,
   );
 
-  // Map gateway stop reason to SubagentStopReason (../subagent-stop-reason.ts):
-  // 'length' is 'max_tokens' (#2778/#4088: truncation is not a clean finish);
-  // empty_response, aborted and unrecoverable are 'error' (#6448).
+  // Map gateway stop reason to SubagentStopReason (../subagent-stop-reason.ts).
   const stopReason: SubagentStopReason = gatewayStopReason(result.stopReason);
+  const doomLoopDiag = isDoomLoopStopBlock(result.doomStop)
+    ? doomLoopStopToDiagnostic(result.doomStop)
+    : undefined;
 
   return {
     result: result.finalText,
     turns_count: result.totalTurns,
     stop_reason: stopReason,
     tokens: {
-      in: result.totalUsage.input_tokens,
-      out: result.totalUsage.output_tokens,
-      cache_read: result.totalUsage.cache_read_tokens,
-      cache_create: result.totalUsage.cache_creation_tokens,
+      in: priorTokens.in + result.totalUsage.input_tokens,
+      out: priorTokens.out + result.totalUsage.output_tokens,
+      cache_read: priorTokens.cache_read + result.totalUsage.cache_read_tokens,
+      cache_create: priorTokens.cache_create + result.totalUsage.cache_creation_tokens,
     },
+    ...(doomLoopDiag ? { doom_loop: doomLoopDiag } : {}),
   };
 }
 
-interface ReconcileArgs {
-  engine: BrainEngine;
-  jobId: number;
-  priorMessages: PersistedMessage[];
-  priorTools: PersistedToolExec[];
-  toolDefs: ToolDef[];
-  signal: AbortSignal;
-  /** Bounds how long a re-dispatched pending tool write keeps replaying (#5474). */
-  jobDeadlineAtMs: number | null;
-}
-
-interface ReconcileResult {
-  chatMessages: ChatMessage[];
-  /** max(known/healed message_idx) + 1 — 0 when there is no prior transcript. */
-  nextMessageIdx: number;
-  /** Non-null when the transcript already ended on an assistant text turn. */
-  terminalText: string | null;
-}
-
-/**
- * Heal an unbalanced gateway replay transcript before it reaches the provider.
- *
- * The gateway loop persists each assistant turn but historically never
- * persisted the following tool-result user turn, so a resumed job reloaded
- * assistant tool-calls with no matching results. Non-Anthropic (openai-compat)
- * providers reject that with AI_MissingToolResultsError and the job
- * dead-letters. This walks EVERY prior assistant turn that carries tool-call
- * blocks (not just the tail — a pre-fix multi-turn job persisted several
- * consecutive dangling assistant turns) and, if the turn isn't already answered
- * by the following tool-result user turn, synthesizes that turn from the
- * settled `subagent_tool_executions` rows with the same semantics as the legacy
- * Anthropic replay path:
- *   - complete            → stored output
- *   - failed              → stored error (isError)
- *   - idempotent-pending / missing row → re-dispatch, persist, use output
- *   - non-idempotent-pending           → throw (cannot safely re-run)
- *   - tool no longer registered        → persist failed + error stub
- * Each synthesized turn is persisted at `assistant.message_idx + 1` (the free
- * slot the pre-fix loop skipped) via `ON CONFLICT DO NOTHING`, so the next
- * resume stays balanced.
- */
-async function reconcileGatewayReplay(args: ReconcileArgs): Promise<ReconcileResult> {
-  const { engine, jobId, priorMessages, priorTools, toolDefs, signal } = args;
-
-  const work = priorMessages.map(m => {
-    const adapted = adaptContentBlocksToChatBlocks(m.content_blocks);
-    return {
-      message_idx: m.message_idx,
-      role: m.role,
-      blocks: typeof adapted === 'string' ? [{ type: 'text', text: adapted } as ChatBlock] : adapted,
-    };
-  });
-
-  // Settled executions, three lookup structures:
-  //   - execByOrdinal: rows keyed by their PERSISTED (message_idx, ordinal) —
-  //     the true D11 row identity. The block position callIdx equals the
-  //     ordinal stamped at first observation, so this survives both same-id
-  //     repeats within a turn and slot shift when an earlier call never got
-  //     a ledger row.
-  //   - execByKey: (message_idx, tool_use_id) — exact whenever the turn's raw
-  //     ids are unique (single-value: last-write-wins only for the same-id-
-  //     twice shape, which execByOrdinal already resolves first).
-  //   - legacyByMsg: ordinal=NULL rows (pre-stamping writes) in block order,
-  //     for the positional fallback.
-  const execByOrdinal = new Map<string, PersistedToolExec>();
-  const execByKey = new Map<string, PersistedToolExec>();
-  const legacyByMsg = new Map<number, PersistedToolExec[]>();
-  for (const t of priorTools) {
-    execByKey.set(`${t.message_idx}:${t.tool_use_id}`, t);
-    if (t.ordinal != null) {
-      execByOrdinal.set(`${t.message_idx}:${t.ordinal}`, t);
-    } else {
-      const arr = legacyByMsg.get(t.message_idx) ?? [];
-      arr.push(t);
-      legacyByMsg.set(t.message_idx, arr);
-    }
-  }
-
-  let maxIdx = work.reduce((mx, w) => Math.max(mx, w.message_idx), -1);
-
-  for (let i = 0; i < work.length; i++) {
-    const msg = work[i];
-    if (msg.role !== 'assistant') continue;
-    const toolCalls = msg.blocks.filter(
-      (b): b is Extract<ChatBlock, { type: 'tool-call' }> => b.type === 'tool-call',
-    );
-    if (toolCalls.length === 0) continue;
-
-    // Skip if a following tool-result user turn exists AT ALL. A fully-answered
-    // turn is already balanced; a PARTIALLY-answered turn (only reachable from
-    // externally-corrupted data — gbrain persists all of a turn's results in one
-    // message) is left for repairToolPairing() at the chat() boundary, which
-    // back-fills only the missing ids. Synthesizing a full turn here would
-    // duplicate the answered results and collide with the persisted row.
-    const next = work[i + 1];
-    if (next && next.role === 'user' && next.blocks.some(b => b.type === 'tool-result')) continue;
-
-    // Ids that repeat WITHIN this turn are ambiguous as a lookup key — the
-    // single-value execByKey map is last-write-wins for them, so the exact-id
-    // fallback below is disabled for those ids (ordinal identity only).
-    const idCounts = new Map<string, number>();
-    for (const c of toolCalls) idCounts.set(c.toolCallId, (idCounts.get(c.toolCallId) ?? 0) + 1);
-
-    const results: ChatBlock[] = [];
-    for (let callIdx = 0; callIdx < toolCalls.length; callIdx++) {
-      const call = toolCalls[callIdx];
-      // Row resolution order:
-      //   1. The persisted-ordinal row at this block position when its raw id
-      //      matches the call — exact D11 identity (#4155: raw ids may repeat
-      //      within a turn, and an earlier call without a ledger row must not
-      //      shift a later row into its slot).
-      //   2. The exact (message_idx, tool_use_id) key — only when this turn
-      //      uses the id ONCE (a repeated id makes the key ambiguous and the
-      //      call must resolve by ordinal or not at all, else one row's
-      //      outcome would be served to every call sharing the id).
-      //   3. The legacy (ordinal=NULL) positional row, only when it is for
-      //      the SAME tool, so a missing row can't mis-attribute a sibling's
-      //      output.
-      const stamped = execByOrdinal.get(`${msg.message_idx}:${callIdx}`);
-      const idIsUniqueInTurn = (idCounts.get(call.toolCallId) ?? 0) <= 1;
-      const legacyPositional = legacyByMsg.get(msg.message_idx)?.[callIdx];
-      const exec = (stamped && stamped.tool_use_id === call.toolCallId)
-        ? stamped
-        : (idIsUniqueInTurn ? execByKey.get(`${msg.message_idx}:${call.toolCallId}`) : undefined)
-          ?? (legacyPositional && legacyPositional.tool_name === call.toolName ? legacyPositional : undefined);
-      if (exec?.status === 'complete') {
-        results.push({ type: 'tool-result', toolCallId: call.toolCallId, toolName: call.toolName, output: exec.output ?? null });
-        continue;
-      }
-      if (exec?.status === 'failed') {
-        results.push({ type: 'tool-result', toolCallId: call.toolCallId, toolName: call.toolName, output: exec.error ?? 'tool failed', isError: true });
-        continue;
-      }
-      const toolDef = toolDefs.find(t => t.name === call.toolName);
-      if (!toolDef) {
-        await persistToolExecFailed(engine, jobId, msg.message_idx, callIdx, call.toolCallId, call.toolName, call.input, `tool "${call.toolName}" is not in the registry for this subagent`);
-        results.push({ type: 'tool-result', toolCallId: call.toolCallId, toolName: call.toolName, output: `tool "${call.toolName}" is not available`, isError: true });
-        continue;
-      }
-      if (exec?.status === 'pending' && !toolDef.idempotent) {
-        throw new Error(`non-idempotent tool "${call.toolName}" pending on resume; cannot safely re-run`);
-      }
-      retainToolWriteRequestId(call.input, jobId, msg.message_idx, callIdx, call.toolCallId, call.toolName);
-      await persistToolExecPending(engine, jobId, msg.message_idx, callIdx, call.toolCallId, call.toolName, call.input);
-      try {
-        const output = await awaitCommittedToolWrite({ deadlineAtMs: args.jobDeadlineAtMs, signal }, call.toolName,
-          () => toolDef.execute(call.input, { engine, jobId, remote: true, signal }));
-        await persistToolExecComplete(engine, jobId, msg.message_idx, callIdx, call.toolCallId, output);
-        results.push({ type: 'tool-result', toolCallId: call.toolCallId, toolName: call.toolName, output });
-      } catch (e) {
-        if (isPendingToolWrite(e)) throw e;
-        const errText = e instanceof Error ? (e.stack ?? e.message) : String(e);
-        await persistToolExecFailed(engine, jobId, msg.message_idx, callIdx, call.toolCallId, call.toolName, call.input, errText);
-        results.push({ type: 'tool-result', toolCallId: call.toolCallId, toolName: call.toolName, output: errText, isError: true });
-      }
-    }
-
-    const resultIdx = msg.message_idx + 1;
-    await persistMessage(engine, jobId, {
-      message_idx: resultIdx,
-      role: 'user',
-      content_blocks: results as unknown as ContentBlock[],
-      tokens_in: null, tokens_out: null, tokens_cache_read: null, tokens_cache_create: null, model: null,
-    });
-    maxIdx = Math.max(maxIdx, resultIdx);
-    work.splice(i + 1, 0, { message_idx: resultIdx, role: 'user' as const, blocks: results });
-    i++; // skip the turn we just inserted
-  }
-
-  const chatMessages: ChatMessage[] = work.map(w => ({ role: w.role, content: w.blocks }));
-
-  // Terminal case: the transcript already ends on an assistant turn that made
-  // no tool calls (the prior run reached its last turn). Surface its text and
-  // skip the loop. #6448: ANY such tail is terminal, text or not — a
-  // reasoning-only / blank turn re-issued to the provider would end the
-  // request on an assistant message (a prefill Haiku 5.5 rejects with HTTP
-  // 400); the caller maps the empty text to stop_reason 'error' instead.
-  const lastMsg = work[work.length - 1];
-  let terminalText: string | null = null;
-  if (lastMsg && lastMsg.role === 'assistant' && !lastMsg.blocks.some(b => b.type === 'tool-call')) {
-    terminalText = lastMsg.blocks
-      .filter((b): b is Extract<ChatBlock, { type: 'text' }> => b.type === 'text')
-      .map(b => b.text)
-      .join('\n');
-  }
-
-  return { chatMessages, nextMessageIdx: maxIdx + 1, terminalText };
-}
+// reconcileGatewayReplay lives in ./subagent-replay.ts.
 
 function recipeIdFromModel(modelString: string): string {
   const idx = modelString.indexOf(':');
@@ -1724,83 +1434,7 @@ export function stripProviderPrefix(modelString: string): string {
   return idx > 0 ? modelString.slice(idx + 1) : modelString;
 }
 
-/**
- * D5 — adapt v1 Anthropic content blocks to v2 ChatBlock shape on read.
- * Symmetric in the other direction is handled by persisting ChatBlock[] as-is
- * (the JSONB column accepts both shapes; v2 writes carry the new vocabulary).
- */
-function adaptContentBlocksToChatBlocks(blocks: unknown): ChatBlock[] | string {
-  if (typeof blocks === 'string') return blocks;
-  if (!Array.isArray(blocks)) return [];
-  const out: ChatBlock[] = [];
-  for (const b of blocks) {
-    if (!b || typeof b !== 'object') continue;
-    const block = b as Record<string, unknown>;
-    const t = block.type;
-    // #4201: per-part provider state (Gemini thoughtSignature) must survive
-    // crash-replay — this shim rebuilds blocks field-by-field, so an omitted
-    // field here is erased on resume even though the DB row kept it.
-    const meta = block.providerMetadata && typeof block.providerMetadata === 'object'
-      ? { providerMetadata: block.providerMetadata as Record<string, unknown> }
-      : {};
-    if (t === 'text' && typeof block.text === 'string') {
-      out.push({ type: 'text', text: block.text, ...meta });
-    } else if (t === 'reasoning' && typeof block.text === 'string') {
-      // OpenAI Responses API reasoning-item id (providerMetadata.openai.itemId)
-      // — see the ChatBlock doc comment. Must survive crash-replay the same
-      // way tool-call providerMetadata does, or a resumed reasoning-model
-      // tool loop dead-letters on its next turn.
-      out.push({ type: 'reasoning', text: block.text, ...meta });
-    } else if (t === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
-      // v1 Anthropic shape
-      out.push({
-        type: 'tool-call',
-        toolCallId: block.id,
-        toolName: block.name,
-        input: block.input ?? {},
-      });
-    } else if (t === 'tool-call' && typeof block.toolCallId === 'string' && typeof block.toolName === 'string') {
-      // v2 gateway shape (re-read of own writes)
-      out.push({
-        type: 'tool-call',
-        toolCallId: block.toolCallId,
-        toolName: block.toolName,
-        input: block.input ?? {},
-        ...meta,
-      });
-    } else if (t === 'tool_result' && typeof block.tool_use_id === 'string') {
-      // v1 Anthropic shape — tool result block (no toolName in v1; synthesize)
-      out.push({
-        type: 'tool-result',
-        toolCallId: block.tool_use_id,
-        toolName: '__legacy__',
-        output: block.content ?? null,
-        isError: block.is_error === true,
-      });
-    } else if (t === 'tool-result' && typeof block.toolCallId === 'string') {
-      out.push({
-        type: 'tool-result',
-        toolCallId: block.toolCallId,
-        toolName: typeof block.toolName === 'string' ? block.toolName : '__legacy__',
-        output: block.output ?? null,
-        isError: block.isError === true,
-        ...meta,
-      });
-    }
-  }
-  return out;
-}
-
-// ── Internal: helpers ───────────────────────────────────────
-
-function asStringIfNotObject(value: unknown): string {
-  if (typeof value === 'string') return value;
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
-}
+// adaptContentBlocksToChatBlocks and asStringIfNotObject live in ./subagent-replay.ts.
 
 /**
  * Merge two AbortSignals into one. Fires when either source aborts. No-op
