@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 504/746
+# covered: 505/747
+# source_checkpoint_direct: 1/1
 # fact_subject_reads_direct: 2/2
 # fence_holds_direct: 2/2
 # fact_preimages_direct: 4/4
@@ -111,6 +112,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+advanceSyncCheckpoint	source_checkpoint_direct	yes	2	no	yes	yes	serves
 listActiveFactsForEntity	fact_subject_reads_direct	yes	1	no	yes	yes	serves
 readFactSubject	fact_subject_reads_direct	yes	1	no	yes	yes	serves
 listFenceHoldRows	fence_holds_direct	yes	2	no	yes	yes	serves
@@ -136,7 +138,7 @@ stampLaneHeadClaim	lane_claim_direct	yes	2	no	yes	yes	serves
 reclaimReleasedWrite	lane_claim_direct	yes	2	no	yes	yes	serves
 chargeTransientInterruption	lane_claim_direct	yes	2	no	yes	yes	serves
 readWriteWatermarkRow	source_watermarks_direct	yes	1	no	yes	yes	serves
-readSourceCheckoutRoot	source_watermarks_direct	yes	1	no	yes	yes	serves
+readSourceCheckoutRoot	source_watermarks_direct	yes	3	no	yes	yes	serves
 readUnembeddedPageSummary	source_watermarks_direct	yes	1	no	yes	yes	serves
 expireStaleWriteClaims	claim_lifecycle_direct	yes	1	no	yes	yes	serves
 hasClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes	serves
@@ -462,7 +464,7 @@ applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
 listAllPageRefs	pages	yes	1	yes	yes	yes	serves
 listAllSources	pages	yes	5	no	yes	yes	serves
 updateSourceConfig	pages	yes	18	no	yes	yes	serves
-getSource	pages	yes	5	no	yes	yes	serves
+getSource	pages	yes	7	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listLocalPathSources	pages	no	0	no	-	-	-
 listSourceRoutingRows	pages	no	0	no	-	-	-

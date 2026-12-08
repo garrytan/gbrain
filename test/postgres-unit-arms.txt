@@ -235,6 +235,7 @@ test/engine-parity/search-reads.test.ts
 test/engine-parity/search.test.ts
 test/engine-parity/segmented-body.test.ts
 test/engine-parity/slug-normalize.test.ts
+test/engine-parity/source-checkpoint-direct.test.ts
 test/engine-parity/source-creation-holds-direct.test.ts
 test/engine-parity/source-suggestion.test.ts
 test/engine-parity/source-watermarks-direct.test.ts

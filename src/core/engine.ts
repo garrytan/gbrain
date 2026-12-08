@@ -1,3 +1,4 @@
+import type { SyncCheckpointAdvance } from './engine-sql/sources.ts';
 import type { FactPreimage } from './engine-sql/facts.ts';
 import type { WriteRequest } from './persistence/model.ts';
 import type { SyncAdmissionEffectsInput } from './engine-sql/sync-admission.ts';
@@ -2949,6 +2950,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   restoreFactPreimage(sourceId: string, preimage: Record<string, unknown>): Promise<boolean>;
   listFactIdsBySourcePrefix(sourceId: string, slug: string, sourcePrefix: string): Promise<number[]>;
   expireFactRows(sourceId: string, ids: readonly number[]): Promise<void>;
+  advanceSyncCheckpoint(input: SyncCheckpointAdvance): Promise<{ advanced: boolean; pinnedSlugMode: string | null }>;
   createVersion(slug: string, opts?: { sourceId?: string; preimage?: PageSnapshot } & import('./page-state/versions.ts').VersionHistory): Promise<PageVersion>;
   /**
    * v0.31.8 (D12 + D16): `opts.sourceId` source-scopes the page-id lookup.

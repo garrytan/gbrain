@@ -87,6 +87,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  advanceSyncCheckpoint: 'getSource for the same source before another attempt',
   lockGenerationKey: 'listFenceHoldRows for the affected source before another attempt',
   restoreFactPreimage: 'readFactPreimages for the affected source and ids before another attempt',
   expireFactRows: 'readFactPreimages for the affected source and ids before another attempt',
