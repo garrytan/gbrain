@@ -309,7 +309,7 @@ fn a_meeting_title_seed_also_names_the_attendance_meta_pages() {
     for (slug, _, _, named) in &pages {
         let title = format!("t {slug}");
         let by_meeting = store
-            .read_seed_title_slugs("default", &["meeting".to_string()], &title)
+            .read_seed_title_slugs("default", &["meeting".to_string()], &title, None)
             .unwrap();
         assert_eq!(
             by_meeting,
@@ -318,7 +318,7 @@ fn a_meeting_title_seed_also_names_the_attendance_meta_pages() {
         );
         // Without `meeting` among the types only the listed types match.
         let by_company = store
-            .read_seed_title_slugs("default", &["company".to_string()], &title)
+            .read_seed_title_slugs("default", &["company".to_string()], &title, None)
             .unwrap();
         assert!(by_company.is_empty(), "{slug}");
     }

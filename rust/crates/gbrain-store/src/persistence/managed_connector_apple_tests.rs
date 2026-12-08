@@ -3,7 +3,6 @@
 //! (src/core/engine-sql/managed-connector-statements.ts).
 
 use crate::Store;
-use crate::entity_identities::IdentityLink;
 use crate::facts::{InsertFactsArgs, NewFactInput, fact_fingerprint};
 use crate::pages::{PageInput, PutPageOptions};
 use crate::sources::SourceInput;
@@ -68,15 +67,17 @@ fn fact(s: &Store, text: &str, source: &str, edit: impl FnOnce(&mut NewFactInput
 }
 
 fn link(s: &Store, entity: &str, source: &str, slug: &str) {
-    let input = IdentityLink {
-        entity_id: entity.into(),
-        slug: slug.into(),
-        source_id: source.into(),
-        confidence: 1.0,
-        established_by: "test".into(),
-        canonical: None,
-    };
-    s.link_entity_identity(&input).unwrap();
+    s.link_entity_identity(
+        &serde_json::from_value(json!({
+            "entity_id": entity,
+            "slug": slug,
+            "source_id": source,
+            "confidence": 1.0,
+            "established_by": "test",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
 }
 
 #[test]

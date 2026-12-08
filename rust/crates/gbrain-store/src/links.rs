@@ -22,12 +22,12 @@
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, PAGE_NOT_FOUND, Result, StoreError};
 use crate::generations::needs_rederive::page_marked;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
-use crate::pages::{PageRecord, clean, double_option, next_id, read_page};
+use crate::pages::{PageRecord, all_pages, clean, double_option, next_id, read_page};
 use crate::sources::{DEFAULT_SOURCE, all_sources};
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::facts::PrivacyPolicy;
@@ -362,6 +362,64 @@ pub(crate) fn in_links(read: &dyn KvRead, page_id: u64) -> Result<Vec<LinkRecord
 /// The links whose `origin_page_id` is `page_id`, in id order.
 pub(crate) fn origin_page_links(read: &dyn KvRead, page_id: u64) -> Result<Vec<LinkRecord>> {
     indexed_links(read, &keys::link_origin_prefix(page_id))
+}
+
+#[derive(Deserialize)]
+struct ConnectorIdentity {
+    entity_id: String,
+    source_id: String,
+}
+
+/// The managed Apple connector's other live `person` pages in each identity group of a source's
+/// cards. The caller decides which sources are admitted; rows are distinct and ordered by card,
+/// source and slug, as the connector statement requires.
+pub(crate) fn apple_connector_card_people(
+    read: &dyn KvRead,
+    own: &str,
+    admitted: impl Fn(&str) -> bool,
+) -> Result<Vec<Value>> {
+    let prefix = [keys::ENTITY_IDENTITY, 0x01];
+    let mut raw = Vec::new();
+    scan_prefix(read, &prefix, false, &mut |key, value| {
+        if let Ok(id) = <[u8; 8]>::try_from(&key[prefix.len()..]) {
+            raw.push((u64::from_be_bytes(id), value.to_vec()));
+        }
+        true
+    })?;
+    let identities: Vec<(u64, ConnectorIdentity)> = raw
+        .into_iter()
+        .map(|(id, value)| serde_json::from_slice(&value).map(|record| (id, record)))
+        .collect::<std::result::Result<_, _>>()?;
+    let pages: HashMap<u64, PageRecord> = all_pages(read)?
+        .into_iter()
+        .filter(|page| page.deleted_at_us.is_none())
+        .map(|page| (page.id, page))
+        .collect();
+    // Keyed by (card page, source, slug): distinct, in that order.
+    let mut out: BTreeMap<(u64, String, String), Value> = BTreeMap::new();
+    for (card, ec) in identities.iter().filter(|(_, r)| r.source_id == own) {
+        for (page, _) in identities
+            .iter()
+            .filter(|(page, r)| r.entity_id == ec.entity_id && page != card)
+        {
+            let Some(pg) = pages.get(page) else {
+                continue;
+            };
+            if pg.page_type != "person" || !admitted(&pg.source_id) {
+                continue;
+            }
+            out.insert(
+                (*card, pg.source_id.clone(), pg.slug.clone()),
+                Value::Object(pg.frontmatter.clone().into_inner()),
+            );
+        }
+    }
+    Ok(out
+        .into_iter()
+        .map(|((card, source, slug), fm)| {
+            json!({ "card_page": card, "source_id": source, "slug": slug, "frontmatter": fm })
+        })
+        .collect())
 }
 
 /// `ON DELETE CASCADE` for `from_page_id` / `to_page_id` and `ON DELETE SET NULL` for

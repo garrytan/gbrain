@@ -725,7 +725,6 @@ cli_reads	wanted_links
 eval_capture	links
 eval_harness_reads	links
 jobs	links
-persistence	entity_identities
 persistence	link_queries
 persistence	links
 repair_scans	link_queries

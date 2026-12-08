@@ -25,11 +25,19 @@ import { MANAGED_RUST_LOSSES } from '../src/core/engine-swap/plan.ts';
 const engineOf = (kind: string) => ({ kind }) as unknown as BrainEngine;
 
 describe('the managed connector-kind gate', () => {
-  test('every connector kind is served, so no kind refuses on Rust and the swap plan names no managed loss', () => {
-    expect(unservedManagedConnectorKinds()).toEqual([]);
-    expect([...RUST_MANAGED_CONNECTOR_KINDS].sort()).toEqual([...CONNECTOR_SOURCE_KINDS].sort());
-    for (const kind of CONNECTOR_SOURCE_KINDS) expect(() => refuseUnservedManagedConnector(engineOf('rust'), kind)).not.toThrow();
-    expect(MANAGED_RUST_LOSSES).toEqual([]);
+  test('published works refuses on Rust while the six established connector kinds stay served', () => {
+    const served = CONNECTOR_SOURCE_KINDS.filter(kind => kind !== 'published-works');
+    expect(unservedManagedConnectorKinds()).toEqual(['published-works']);
+    expect([...RUST_MANAGED_CONNECTOR_KINDS].sort()).toEqual([...served].sort());
+    for (const kind of served) expect(() => refuseUnservedManagedConnector(engineOf('rust'), kind)).not.toThrow();
+    let refusal: { code?: string; detail?: string } | undefined;
+    try { refuseUnservedManagedConnector(engineOf('rust'), 'published-works'); } catch (error) { refusal = error as typeof refusal; }
+    expect({ code: refusal?.code, detail: refusal?.detail }).toEqual({
+      code: 'engine_capability_missing',
+      detail: 'member=' + managedConnectorSyncMember('published-works') + ' capability=raw_sql outcome=none written=nothing owner="' + MANAGED_CONNECTOR_KIND_STOP.owner + '" due="' + MANAGED_CONNECTOR_KIND_STOP.due + '"',
+    });
+    expect(MANAGED_RUST_LOSSES).toHaveLength(1);
+    expect(MANAGED_RUST_LOSSES[0]).toContain('published works');
   });
 
   test('a kind outside the served set refuses on Rust before anything runs, and passes on PGLite and Postgres', () => {
@@ -38,7 +46,7 @@ describe('the managed connector-kind gate', () => {
     try { refuseUnservedManagedConnector(engineOf('rust'), future); } catch (error) { refusal = error as typeof refusal; }
     expect({ code: refusal?.code, detail: refusal?.detail }).toEqual({
       code: 'engine_capability_missing',
-      detail: `member=${managedConnectorSyncMember(future)} capability=raw_sql outcome=none written=nothing owner="${MANAGED_CONNECTOR_KIND_STOP.owner}" due="${MANAGED_CONNECTOR_KIND_STOP.due}"`,
+      detail: 'member=' + managedConnectorSyncMember(future) + ' capability=raw_sql outcome=none written=nothing owner="' + MANAGED_CONNECTOR_KIND_STOP.owner + '" due="' + MANAGED_CONNECTOR_KIND_STOP.due + '"',
     });
     for (const kind of ['pglite', 'postgres']) expect(() => refuseUnservedManagedConnector(engineOf(kind), future)).not.toThrow();
   });

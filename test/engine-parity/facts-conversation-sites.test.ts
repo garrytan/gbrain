@@ -463,7 +463,7 @@ describe('engine parity: group 5 facts conversation publication and relink state
     for (const [slug, frontmatter] of pages) await engine.putPage(slug, note(slug, 'body', frontmatter));
     await derived(engine, `${day}/chat-1`, 'EXTRACTION_COMPLETE', { source: TERMINAL });
     await derived(engine, `${day}/cron-weekly-report-89abcdef-p2`, 'EXTRACTION_COMPLETE', { source: TERMINAL });
-    const count = (force: boolean, exclude: boolean, allow: string[] = []) => engine.countConversationPagesToExtract(SRC, ['note'], force, exclude, allow);
+    const count = (force: boolean, exclude: boolean, allow: string[] = []) => engine.countConversationPagesToExtract(SRC, ['note'], force, { exclude, allowedJobs: allow });
     const out = {
       notTold: await count(true, false),
       omitted: await engine.countConversationPagesToExtract(SRC, ['note'], true),

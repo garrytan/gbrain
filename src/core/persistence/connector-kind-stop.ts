@@ -1,12 +1,12 @@
 /**
- * The managed connector kinds a Rust brain syncs (internal/docs/designs/RUST_ENGINE.md row 74a, closed). A managed sync of a
- * served kind runs on a Rust brain: its statements are named (engine-sql/managed-connector-statements.ts) or typed, and
- * the Rust store answers them. Every kind is served today, so the stop refuses nothing. It stays as the gate for a kind
- * added later: until that kind's statements are named, its sync could send raw SQL at sites reached only after it asks
- * its provider for data, so it would fetch and only then refuse. The stop runs before the sync lock, the provider and
- * any write, so nothing runs and nothing is written. PGLite, Postgres and an unmanaged sync never reach it. A kind joins
- * the served set in the commit that adds its end-to-end pin; the swap plan's known loss (engine-swap/plan.ts) is built
- * from the unserved kinds and is empty while every kind is served.
+ * The managed connector kinds a Rust brain syncs (internal/docs/designs/RUST_ENGINE.md row 74a). The six established
+ * kinds run on a Rust brain because their statements are named (engine-sql/managed-connector-statements.ts) or typed,
+ * and the Rust store answers them. Published works is deliberately outside that set: its sync still reaches raw-SQL
+ * receipt, item and cursor work that the Rust engine does not serve.
+ *
+ * The stop runs before the sync lock, provider and any write, so a published-works managed sync refuses before it fetches
+ * anything. PGLite, Postgres and an unmanaged sync never reach it. A kind joins the served set only with its Rust
+ * statements and end-to-end pin; the swap plan names every currently unserved kind as a managed known loss.
  */
 import type { BrainEngine } from '../engine.ts';
 import { CONNECTOR_SOURCE_KINDS, type ConnectorKind } from './connector-kinds.ts';
@@ -32,6 +32,7 @@ export function connectorKindLabel(kind: ConnectorKind): string {
     case 'slack': return 'Slack';
     case 'imessage': return 'iMessage';
     case 'apple-contacts': return 'Apple Contacts';
+    case 'published-works': return 'published works';
     default: { const unhandled: never = kind; throw new Error(`Unhandled connector kind: ${String(unhandled)}`); }
   }
 }

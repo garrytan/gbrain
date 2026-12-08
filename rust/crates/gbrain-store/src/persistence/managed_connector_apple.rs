@@ -11,18 +11,17 @@
 //! The connector kinds the source filters exclude arrive as `$2`. Postgres picks any row for a `LIMIT 1` with no
 //! `ORDER BY`; the store answers in page id order. Text orders in byte order (the C collation), as each text asks.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
 use super::managed_sync_store::{rows, text, texts};
 use crate::cli_reads::entities::arrow_text;
-use crate::entity_identities::all_records;
 use crate::env::Env;
 use crate::error::Result;
 use crate::facts::{FactRecord, fact_fingerprint, source_rows};
 use crate::kv::KvRead;
-use crate::pages::{PageRecord, all_pages, read_page_by_id};
+use crate::pages::{PageRecord, all_pages};
 use crate::sources::{SourceRecord, all_sources};
 
 /// The page key that holds a contact id.
@@ -151,42 +150,13 @@ pub(super) fn read(
         // whose kind is not one of `$2`, distinct, by card page, then person source and slug.
         "apple_contacts_card_people" => {
             let (own, kinds) = (text(p, 0)?, texts(p, 1)?);
-            let identities = all_records(read)?;
             let sources = all_sources(read)?;
             let admitted = |source: &str| {
                 sources
                     .iter()
                     .any(|s| s.id == source && !s.archived && !kinds.contains(&kind(s)))
             };
-            // Keyed by (card page, source, slug): distinct, in that order.
-            let mut out: BTreeMap<(u64, String, String), Value> = BTreeMap::new();
-            for (card, ec) in identities.iter().filter(|(_, r)| r.source_id == own) {
-                for (page, _) in identities
-                    .iter()
-                    .filter(|(page, r)| r.entity_id == ec.entity_id && page != card)
-                {
-                    let Some(pg) = read_page_by_id(read, *page)? else {
-                        continue;
-                    };
-                    if pg.deleted_at_us.is_some()
-                        || pg.page_type != "person"
-                        || !admitted(&pg.source_id)
-                    {
-                        continue;
-                    }
-                    out.insert(
-                        (*card, pg.source_id, pg.slug),
-                        Value::Object(pg.frontmatter.into_inner()),
-                    );
-                }
-            }
-            rows(
-                out.into_iter()
-                    .map(|((card, source, slug), fm)| {
-                        json!({ "card_page": card, "source_id": source, "slug": slug, "frontmatter": fm })
-                    })
-                    .collect(),
-            )
+            rows(crate::links::apple_connector_card_people(read, &own, admitted)?)
         }
         // The active facts of the page `$2` in source `$1` that neither an Apple Contacts source nor `$3` wrote, in id
         // order, with the stored trust tier and write origin.
