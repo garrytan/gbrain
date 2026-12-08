@@ -1,0 +1,24 @@
+NO FINDINGS
+
+No demonstrable new MUST defects in the ruling diff. Seed claims and follow mutations check the seal inside their write transactions; carry mutation callers retain their own checks, while accepted finish retries preserve the receipt-return bypass. All four specified JSON-null shapes refuse atomically without changing SQL NULL handling.
+
+Scope: supplementary testing/security/state-machine pass only, comparing verified local base d1bda93ee757167bd4778817ed73343e6b506b65 with head 7d2d7faf3480eeec12a048f3be97cbe9c6a752aa. Not a whole-A1 or clean whole-PR gstack review. No provisioning changes assessed; unsupported TypeScript provisioning remains outside this ruling.
+
+Verification: inspected the six new tests, existing accepted-finish retry coverage, direct callers and transaction handling. Did not run tests or independently reproduce the supplied red/green results. Working tree remained clean. The gstack install check could not run because scripts/install.sh is absent; this was a direct checklist review, not a gstack workflow run.
+
+## Risk Assessment
+
+The ruling is small and adds fail-closed checks at existing transaction boundaries, without schema, format or migration changes. Persistent-data safety warrants care, but no new unsafe path was demonstrated.
+
+**Risk score:** 3/10
+**Overall risk:** Low
+
+### Concerns
+
+No material concerns found within this ruling; runtime test results were not independently verified.
+
+### Verdict
+
+**Safe to ship** this ruling based on the scoped static review; this is not whole-A1 approval.
+
+https://github.com/garrytan/gbrain/compare/d1bda93ee757167bd4778817ed73343e6b506b65...7d2d7faf3480eeec12a048f3be97cbe9c6a752aa

@@ -1,0 +1,15 @@
+BRIEF specialist-batched MATCH rendered=61e5946e88d7 sent=61e5946e88d7
+BRIEF adversarial-native MATCH rendered=c17b098b8364 sent=c17b098b8364
+BRIEF outside-voice NOT_COLLECTED rendered=751677feb793 sent=751677feb793
+BRIEF targeted MATCH rendered=458913886bb5 sent=458913886bb5
+OUTPUT targeted MATCH sha=7ced6bf9f549 findings=0
+OUTPUT specialist-batched MATCH sha=7906b263fd2a findings=1
+OUTPUT adversarial-native MATCH sha=77149ea18baf findings=2
+JUDGE - OK dropped=[] downgraded=[] added=0 promoted=0 folded=0
+VERDICT targeted AGREES declared=0 parsed=0
+VERDICT specialist-batched AGREES declared=1 parsed=1
+VERDICT adversarial-native AGREES declared=2 parsed=2
+TARGETED_RECORD: classes=money status=done findings=0 brief=11e787e14e2e rules=28a7f7bb37a3f1bd read=7d2d7faf3480
+REVIEW_EXCLUDE_RECORD: digest=3ee57d162c022133b1701bb74ee7abc3730d59ffa8aa46e52321f6110ba9405d (gstack-ship-receipt write --review-exclude 3ee57d162c022133b1701bb74ee7abc3730d59ffa8aa46e52321f6110ba9405d)
+VERIFY_VERDICT: agree=3 asked=3 (informational: a disagreeing count already counts its blockers; docs/review-policy.md#verdict-line)
+VERIFY: dirty briefs=4 outputs=3 voided=0

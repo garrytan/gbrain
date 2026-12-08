@@ -1,0 +1,20 @@
+REVIEWED_TREE: b1102a9282b29e148b345af01f734d3dc81ef6db /var/tmp/m3/a1m
+REVIEW_VERDICT: blocking=2 at=rust/crates/gbrain-store/src/persistence/carry/rows.rs:589,rust/crates/gbrain-store/src/restore.rs:648
+
+gstack: ok 1.109.1.0 for=ship (behind=4 (latest: 1.109.1.0); fix: bash /code/garrytan/gstack/capy/skill/gstack/scripts/install.sh --for ship)
+
+Fixtures were reviewed in summary mode only: 25 changed test/coverage files cover carry validation, batching, accounting, overflow, fencing, restore refusal and publication-owner registration. Their implementations were not inspected. Generated output was skipped. No tests, fetches or source edits were performed.
+
+1. FIXABLE — Remaining nullable JSON columns silently lose their value during carry.
+   Location: rust/crates/gbrain-store/src/persistence/carry/rows.rs:589; the same conversion occurs at lines 445 and 448.
+   The new JSON-null refusal covers request outcome/authority/error_detail and worktree manifest, but topology outcome and effect outcome/claim_owner still accept JSON null and filter it to None. Finish fingerprints the already-converted record and retains the original input digest, so it certifies this loss. This changes production behavior: topology_store.rs:1298-1305 drops a subsequent CommitChange outcome patch entirely when the imported outcome became None, whereas SQL JSON-null concatenation retains the patch. Purge probes also lose the column's text because None becomes ProbeCell::Null rather than the JSON text. Preserve SQL-null versus JSON-null explicitly, or atomically refuse these remaining unsupported shapes before writing.
+   Severity: Medium
+   Blocks: yes
+
+2. FIXABLE — Managed restore refusal misses a brain with only its managed-mode record.
+   Location: rust/crates/gbrain-store/src/restore.rs:648-655.
+   This change classifies the entire persistence 0x09 family as supported, but managed_relations checks only its worktree/host/source subtypes 0x01-0x03, not the brain-mode subtype 0x04. The public native setBrainEnabled(true) can create that record without bindings or carry_state. Such a store previously refused as unclassified persistence state; it now passes the new managed-state refusal and can rotate identity and quarantine sources while retaining enabled=true and the old mode epoch. That violates the stated all-managed-restore refusal and leaves the restored brain managed without restored ownership. Include the enabled brain-mode record in the refusal census before any restore mutation.
+   Severity: Medium
+   Blocks: yes
+
+Recommendation: Block merge because finding 1 lets carry finish certify altered JSON state and subsequently discard topology outcome updates.
