@@ -30,6 +30,7 @@ import { readBrainIdentityText } from '../src/core/engine-sql/managed-failback-s
 import { isoTimestamp } from '../src/core/persistence/graduation-digest.ts';
 import { readHeldPages } from '../src/core/persistence/held-reads.ts';
 import { withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { HOST, openFailbackWorld, RUN, type FailbackArm, type FailbackWorld } from './helpers/failback-world.ts';
@@ -562,9 +563,27 @@ if (URL_) {
         await writeManagedAfterSwap(w.rust);
         await rustManaged(w.rust);
         if (content) {
+          const logs: string[] = [];
+          w.deps.progress = line => logs.push(line);
+          const ownerDeps = { ...w.deps, openOwnerPrimary: async () => ({ engine: w.primary, close: async () => {} }) };
+          let opened = false;
+          const denied = await rejection(withCallerAccess({ owner: false, identity: ['member:other-example'] }, () => planFailback({
+            ...ownerDeps, openOwnerPrimary: async () => { opened = true; return { engine: w.primary, close: async () => {} }; },
+          })));
+          expect(denied.code).toBe('permission_denied');
+          expect(opened).toBe(false);
+          expect(await login.getPage('notes/hidden-old-only')).toBeNull();
+          w.deps.openOwnerPrimary = ownerDeps.openOwnerPrimary;
           const plan = await inHome(w, () => planFailback(w.deps));
           // The hidden old-only page must participate in the content image, not survive an apparent equality.
           expect(plan.pages.removed).toBe(1);
+          const get = w.primary.getPage;
+          w.primary.getPage = async () => { throw new Error('Private old page'); };
+          try {
+            const error = await rejection(inHome(w, () => planFailback(w.deps)));
+            expect(JSON.stringify(error) + error.message + logs.join('')).not.toContain('Private old page');
+          } finally { w.primary.getPage = get; }
+          expect(await login.getPage('notes/hidden-old-only')).toBeNull();
           return;
         }
         const error = await rejection(runPlanned(w));
