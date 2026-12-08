@@ -476,7 +476,7 @@ interface Mentioned { timelineAdded: boolean; backlinkCreated: boolean }
 async function unmanagedMention(engine: BrainEngine, ctx: OperationContext | undefined, opts: EnrichmentTrustOptions | undefined,
   request: EnrichmentRequest, sourceId: string, scope: { sourceId: string } | undefined, slugNow: () => string,
   derivation: Awaited<ReturnType<typeof deriveTrust>>): Promise<(tx: BrainEngine) => Promise<Mentioned>> {
-  const entry = timelineEntryFor(request.sourceSlug, request.context, opts?.sourceRedacted === undefined);
+  const entry = timelineEntryFor(request.sourceSlug, request.context, !sourceUnlinkable(opts));
   // #5575 B3: the caller's context lands on the entity page, so it passes the write gate at the derived tier.
   const assessment = assessTimelineForGate(entry, derivedGateInput(derivation.trust), await derivedGateConfig(engine));
   const remoteCaller = ctx !== undefined && ctx.remote !== false;

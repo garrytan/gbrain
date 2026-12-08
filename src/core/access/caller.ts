@@ -83,14 +83,18 @@ export function identityLookupUnavailable(error: unknown): OperationError | null
 }
 
 /** An engine that reads a live member: a typed engine, or a narrow executeRaw caller (the same SQL over it). */
-export type LiveMemberEngine = Pick<BrainEngine, 'readLiveMember'> | Pick<BrainEngine, 'executeRaw'>;
+export type LiveMemberEngine = (Pick<BrainEngine, 'readLiveMember'> | Pick<BrainEngine, 'executeRaw'>) & Partial<Pick<BrainEngine, 'readAccessMembers'>>;
 /** The typed-only form (a Rust brain without raw SQL, every persistence SqlEngine view): this line's name for what LiveMemberEngine accepts first. */
 export type MemberLookupEngine = Pick<BrainEngine, 'readLiveMember'>;
 
 async function liveIdentity(engine: LiveMemberEngine, via: MemberBindingVia, key: string): Promise<string[]> {
   let row: LiveMemberRow | null;
   try {
-    row = 'readLiveMember' in engine ? await engine.readLiveMember(via, key) : await readLiveMemberOver(engine, via, key);
+    if (via === 'member' && typeof engine.readAccessMembers === 'function') {
+      // The served wire supports the exact-id read, not readLiveMember; keep the live-state check on both paths.
+      const [member] = await engine.readAccessMembers({ id: key });
+      row = member && member.disabled_at == null && member.tombstoned_at == null ? member : null;
+    } else row = 'readLiveMember' in engine ? await engine.readLiveMember(via, key) : await readLiveMemberOver(engine, via, key);
   } catch (error) {
     memberLookupFailed(error);
     return [];
