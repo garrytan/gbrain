@@ -43,6 +43,7 @@ import { ENGINE_SELECTING_ENV, managedApproved, managedLossesDigest, MANAGED_SWA
 import {
   managedReapprovalError, managedResumeError, mountedBrainError, nothingToResumeError, swapRefusal, SWAP_RECOVERY, type ResumeFence,
 } from '../core/engine-swap/refusals.ts';
+import { abortSwap, assertAbortable } from '../core/engine-swap/abort.ts';
 import { primaryFenceState } from '../core/engine-swap/fence.ts';
 import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { failbackRecordPath, runEngineFailback, type FailbackCliDeps } from './engine-swap-failback.ts';
@@ -50,11 +51,11 @@ import { resolveBrainId } from '../core/brain-resolver.ts';
 
 export interface EngineSwapArgs {
   to?: string; brain?: string; plan: boolean; json: boolean; help: boolean; yes: boolean; expect?: string;
-  resume: boolean; status: boolean; unsupported: string[];
+  resume: boolean; status: boolean; abort: boolean; unsupported: string[];
 }
 
 export function parseEngineSwapArgs(args: readonly string[]): EngineSwapArgs {
-  const out: EngineSwapArgs = { plan: false, json: false, help: false, yes: false, resume: false, status: false, unsupported: [] };
+  const out: EngineSwapArgs = { plan: false, json: false, help: false, yes: false, resume: false, status: false, abort: false, unsupported: [] };
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === 'swap') continue;
@@ -67,6 +68,7 @@ export function parseEngineSwapArgs(args: readonly string[]): EngineSwapArgs {
     if (a === '--expect') { out.expect = args[++i]; continue; }
     if (a === '--resume') { out.resume = true; continue; }
     if (a === '--status') { out.status = true; continue; }
+    if (a === '--abort') { out.abort = true; continue; }
     out.unsupported.push(a);
   }
   return out;
@@ -412,6 +414,39 @@ async function resumeRecord(existing: SwapRecord, expect: string | undefined, c:
   return existing;
 }
 
+/**
+ * `--to rust --abort` (src/core/engine-swap/abort.ts): the recorded run is found like `--status` finds it, checked against the
+ * config before any engine opens, then undone on the old primary. No record is not an error: a repeat abort has nothing left.
+ */
+async function abortRun(parsed: EngineSwapArgs, deps: EngineSwapCliDeps, out: (t: string) => void, err: (t: string) => void, writeError: (e: unknown, o: { json: boolean }) => number): Promise<number> {
+  let engine: BrainEngine | null = null;
+  try {
+    const config = loadedConfig();
+    const path = failbackRecordPath(config) ?? swapRecordPath(brainKeyOf(config));
+    const record = readSwapRecord(path);
+    if (!record) {
+      out(parsed.json ? JSON.stringify({ schema_version: 1, aborted: false, run: null }, null, 2) : 'No engine swap run is recorded for this brain: nothing to abort (a run already aborted, or none started).');
+      return 0;
+    }
+    assertAbortable(record, loadConfigFileOnly());
+    const inUse = toEngineConfig(config).database_path;
+    if (inUse && (deps.run?.brainInUse ?? ((p: string) => inspectLockHolder(p).held))(inUse)) {
+      throw swapRefusal('brain_in_use', 'another process holds this brain (a gbrain serve, a shadow-serving process or a running command).',
+        'The abort changes the brain\'s write fence, so the writer must stop first. Stop it (gbrain serve stop, or end the command), then run the abort again.');
+    }
+    engine = await (deps.openEngine ?? openConfiguredEngine)();
+    const storeFence = deps.run?.storeFence ?? defaultStoreFence(record.rust_store);
+    const result = await abortSwap(record, { primary: engine, recordPath: path, fs: deps.run?.fs, releaseStoreFence: runId => storeFence('release', runId) });
+    err(`engine swap: run ${result.run_id} (${result.state}) aborted; the record is kept at ${result.record}`);
+    out(parsed.json ? JSON.stringify({ schema_version: 1, aborted: true, ...result }, null, 2) : `Engine swap run ${result.run_id} aborted at ${result.state}: the write fence is ${result.fence_dropped ? 'dropped' : 'not up'} and the old engine takes writes. The shadow store still holds this run's carried rows and refuses another run's carry: seed it again (gbrain engine shadow reseed) before the next swap.`);
+    return 0;
+  } catch (e) {
+    return writeError(e, parsed);
+  } finally {
+    if (engine) await engine.disconnect().catch(() => undefined);
+  }
+}
+
 /** Runs the command; returns the exit code. */
 export async function runEngineSwap(args: readonly string[], deps: EngineSwapCliDeps = {}): Promise<number> {
   const parsed = parseEngineSwapArgs(args);
@@ -421,8 +456,9 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
   if (parsed.help) { out(HELP.trimEnd()); return 0; }
   if (parsed.unsupported.length) return writeError(usage(`Not a flag of engine swap: ${parsed.unsupported.join(' ')}.`), parsed);
   // `--resume --expect <hash>` approves the managed plan for a recorded run (managedReapprovalError); --expect is its own mode otherwise.
-  const modes = [parsed.plan, parsed.yes || (parsed.expect !== undefined && !parsed.resume), parsed.resume, parsed.status].filter(Boolean).length;
+  const modes = [parsed.plan, parsed.yes || (parsed.expect !== undefined && !parsed.resume), parsed.resume, parsed.status, parsed.abort].filter(Boolean).length;
   if (modes > 1) return writeError(usage('Use one of --plan, --yes --expect <hash>, --resume or --status.'), parsed);
+  if (parsed.abort && parsed.to !== 'rust') return writeError(usage('--abort goes with --to rust: gbrain engine swap --to rust --abort.'), parsed);
   if (!parsed.status && parsed.to !== 'rust' && parsed.to !== 'pglite' && parsed.to !== 'postgres') {
     return writeError(usage(`--to ${parsed.to ?? '(missing)'} is not an engine: use rust, or pglite / postgres to fail back.`), parsed);
   }
@@ -436,6 +472,7 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
   const explicitBrain = parsed.brain ?? (deps.cliBrain !== undefined ? deps.cliBrain : getCliOptions().brain) ?? null;
   try { brainId = (deps.resolveBrain ?? resolveBrainId)(explicitBrain); } catch (e) { return writeError(e, parsed); }
   if (brainId !== HOST_BRAIN_ID) return writeError(mountedBrainError(brainId), parsed);
+  if (parsed.abort) return abortRun(parsed, deps, out, err, writeError);
   if (parsed.status) {
     try {
       const statusPath = failbackRecordPath(loadConfigFileOnly() ?? loadedConfig()) ?? swapRecordPath(brainKeyOf(loadedConfig()));

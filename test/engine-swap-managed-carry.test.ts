@@ -13,13 +13,13 @@
  *  - Seam: the store's RPC (the fake below); the primary is a real PGLite brain with its own triggers.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { createHash } from 'node:crypto';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { CARRY_SCHEMA, CARRY_ROW_TRIGGER, MANAGED_CARRY_KEYS, MANAGED_CARRY_RELATIONS, installCarryTracking } from '../src/core/engine-sql/managed-carry-tracking.ts';
 import {
   CarryError, MODE_RELATION, carryAndVerifyManaged, dropManagedTracking, managedCarryPlanDigest, planCarriesManagedMode, precopyManaged, type CarryDeps, type ManagedCarryPlan,
 } from '../src/core/engine-swap/managed-carry.ts';
 import type { SwapRecord } from '../src/core/engine-swap/record.ts';
+import { intervalDigest } from '../src/shadow/follow-digest.ts';
 import { carryingPlan } from './helpers/managed-carry-plan.ts';
 
 const RUN = '00000000-0000-4000-8000-00000000cc01';
@@ -56,9 +56,9 @@ function fakeStore() {
     if (method === 'carryManagedFinish') {
       return { relations: MANAGED_CARRY_RELATIONS.map(r => {
         const m = table(r);
-        const h = createHash('sha256');
-        for (const k of [...m.keys()].sort()) h.update(`${k}:${m.get(k)}\n`);
-        return { relation: r, rows: m.size, digest: h.digest('hex') };
+        // The store's interval digest: sha256 over each entry in sort-key order, `u32be(len sort) sort digest`.
+        const digest = intervalDigest([...m.keys()].sort().map(k => ({ sort: Buffer.from(k, 'hex'), digest: Buffer.from(m.get(k)!, 'hex') }))).toString('hex');
+        return { relation: r, rows: m.size, digest };
       }) } as T;
     }
     throw new Error(`unexpected call ${method}`);
@@ -208,6 +208,27 @@ describe('managed carry (PGLite primary, fake store)', () => {
     } };
     const error = await carryAndVerifyManaged(tampering, r, carryingPlan()).then(() => null, (e: unknown) => e);
     expect((error as CarryError).code).toBe('carry_verify_failed');
+  });
+
+  test('a relation copied whole behind the fence refuses when the store\'s digest of it is not the digest of the rows sent', async () => {
+    await worktrees(1, 2);
+    const store = fakeStore();
+    const r = record();
+    await precopyManaged(deps(store), r, carryingPlan());
+    const rpc = store.rpc;
+    // Same row count, different content: the count check alone cannot see it.
+    const tampering: CarryDeps = { ...deps(store), rpc: async <T,>(m: string, a?: Record<string, unknown>) => {
+      const out = await rpc<T>(m, a);
+      if (m !== 'carryManagedFinish') return out;
+      const f = out as { relations: Array<{ relation: string; digest: string }> };
+      return { relations: f.relations.map(x => x.relation === MODE_RELATION ? { ...x, digest: 'ee' } : x) } as T;
+    } };
+    const error = await carryAndVerifyManaged(tampering, r, carryingPlan()).then(() => null, (e: unknown) => e);
+    expect((error as CarryError).code).toBe('carry_verify_failed');
+    expect((error as CarryError).message).toContain(`${MODE_RELATION}: the rows copied from the primary`);
+    expect(r.managed_carry!.verified).toBeUndefined();
+    // The same run against the honest store verifies.
+    await carryAndVerifyManaged(deps(fakeStore()), record(), carryingPlan());
   });
 
   test('a cursor from another carry plan starts the pre-copy over, and a fenced run with no pre-copy copies behind the fence', async () => {

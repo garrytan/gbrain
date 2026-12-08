@@ -236,12 +236,22 @@ export async function setSourceState(tx: BrainEngine, runId: string, to: SourceR
   }
   if (row.role !== 'source') throw new Error('This database records a graduation target row; it cannot become a graduation source.');
   if (row.run_id !== runId) {
-    if (row.state !== 'rolled_back' || to !== 'quiesced') throw new Error(`The source row belongs to graduation run ${row.run_id}, not ${runId}.`);
+    // A source row an earlier run left `rolled_back` (failback) or `abandoned` (`engine swap --abort`) is reused by the next run.
+    if ((row.state !== 'rolled_back' && row.state !== 'abandoned') || to !== 'quiesced') throw new Error(`The source row belongs to graduation run ${row.run_id}, not ${runId}.`);
     await writeRow(tx, 'source', runId, to, { cutoverSequence: null, ...patch }, true);
     return;
   }
   if (row.state !== to) assertTransition(SOURCE_TRANSITIONS, row.state as SourceRowState, to);
   await writeRow(tx, 'source', runId, to, patch, false);
+}
+
+/**
+ * Marks the source row of `runId` `abandoned`: the run gave up before authority moved (`gbrain engine swap --to rust --abort`),
+ * so the row no longer holds the brain for it. The state is not in `SOURCE_ROW_STATES` (that list is the graduation's own); the database's check allows it.
+ * Touches nothing when the row names another run. Call inside the run's transaction (`withGraduationRun`).
+ */
+export async function abandonSourceRow(tx: BrainEngine, runId: string): Promise<void> {
+  await tx.executeRaw(`UPDATE persistence_graduation SET state = 'abandoned', updated_at = now() WHERE singleton = 1 AND role = 'source' AND run_id = $1::uuid`, [runId]);
 }
 
 const FENCED_TABLES_SQL = `SELECT c.oid AS relid, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

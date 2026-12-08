@@ -43,6 +43,7 @@ import {
 import type { SwapFenceMarker } from '../rust-engine/store.ts';
 import { SwapVerifyError, verifyEngines, type Rpc } from './verify.ts';
 import type { ReadSource } from '../../shadow/read-pool.ts';
+import { readSeedRecord } from '../../shadow/seed.ts';
 
 /** The Rust side of state 3: the shadow store's RPC and a read source on the primary. */
 export interface RustSide { rpc: Rpc; reads: ReadSource; close(): Promise<void> }
@@ -162,6 +163,11 @@ async function fenceStep(record: SwapRecord, deps: SwapRunDeps, gate: ManagedRun
       fail(record, deps, state, 'storage_error', null);
       throw error;
     }
+    if (error instanceof CarryError) {
+      // A carry precondition the fence transaction found (the shared skill publication): the fence rolled back with it.
+      fail(record, deps, state, error.code, 'verification_incomplete');
+      throw swapRefusal('verification_incomplete', `the managed carry stopped: ${error.message}.`, carryConsequence(state));
+    }
     fail(record, deps, state, error instanceof DrainBlockedError ? 'drain_blocked' : 'fence_failed', 'verification_incomplete');
     throw swapRefusal('verification_incomplete', `the write fence could not be put in place (${(error as Error).message}).`,
       'The drain must finish every admitted request before the fence; nothing was copied or switched.');
@@ -197,8 +203,8 @@ async function managedStep(record: SwapRecord, deps: SwapRunDeps, check: () => P
 /** What a stopped managed carry leaves, by the state it stopped in. */
 function carryConsequence(state: SwapState): string {
   return state === 'checkpointed'
-    ? 'The run stopped before the write fence: nothing was switched and the brain keeps its current engine. Fix what the error names, then run --resume; the copy continues where it stopped.'
-    : 'The primary keeps authority and stays fenced; nothing was switched. Fix what the error names, then run --resume.';
+    ? 'The run stopped before the write fence: nothing was switched and the brain keeps its current engine. Fix what the error names, then run --resume; the copy continues where it stopped. To give the run up instead, run gbrain engine swap --to rust --abort.'
+    : 'The primary keeps authority and stays fenced; nothing was switched. Fix what the error names, then run --resume. If it cannot be fixed behind the fence, give the run up: gbrain engine swap --to rust --abort drops the write fence and the change tracking, and the old engine keeps the brain.';
 }
 
 /** The managed carry plan the gate read this invocation; a managed run whose gate read none cannot carry. */
@@ -219,7 +225,7 @@ async function carryStep(record: SwapRecord, deps: SwapRunDeps, gate: ManagedRun
     }
     try {
       await step({
-        primary: deps.primary, rpc: rust.rpc, runId: record.run_id, now: () => deps.now?.() ?? new Date(), progress: deps.progress,
+        primary: deps.primary, rpc: rust.rpc, runId: record.run_id, seedId: readSeedRecord(deps.shadowDir)?.seed_id ?? null, now: () => deps.now?.() ?? new Date(), progress: deps.progress,
         save: () => { record.updated_at = (deps.now?.() ?? new Date()).toISOString(); writeSwapRecord(deps.recordPath, record, deps.fs ?? REAL_FS); },
       }, plan);
     } catch (error) {
@@ -326,7 +332,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       } catch (error) {
         fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
         throw swapRefusal('verification_incomplete', `the Rust store fence could not be lifted to verify the managed carry again (${message(error)}).`,
-          'Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume.');
+          `Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume${managed ? ', or give the run up with gbrain engine swap --to rust --abort' : ''}.`);
       }
       record.state = 'fenced';
       writeSwapRecord(deps.recordPath, record, fs);
@@ -338,7 +344,13 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       // The carry's finish left this run's own write fence up (so no native write follows the verification); the final
       // reconcile below writes seed-trust rows with no run scope, and a resume after a failed carry would find them refused.
       // The release is idempotent, and it refuses an accepted fence, which never takes a passed probe back.
-      if (managed) await storeFence(deps, 'release', record.run_id).catch(() => undefined);
+      if (managed) {
+        try { await storeFence(deps, 'release', record.run_id); } catch (error) {
+          fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
+          throw swapRefusal('verification_incomplete', `the Rust store fence could not be lifted before the final verification (${message(error)}).`,
+            'Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume, or give the run up with gbrain engine swap --to rust --abort.');
+        }
+      }
       if (managed) await carryStep(record, deps, gate, d => withholdManagedMode(d));
       const rust = await deps.openRust();
       try {
@@ -351,8 +363,8 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
         fail(record, deps, state, repin ? 'seed_plan_changed' : error instanceof SwapVerifyError ? reason : 'verify_failed', reason);
         throw swapRefusal(reason, `the final verification stopped: ${error instanceof SwapVerifyError ? error.message : 'the Rust store did not answer'}.`,
           repin
-            ? 'The primary keeps authority and stays fenced. Read the plan (gbrain engine swap --to rust --plan), then approve it for this run with gbrain engine swap --to rust --resume --expect <plan hash>: the run then verifies against this build\'s seed plan.'
-            : 'The primary keeps authority and stays fenced; the diagnostics are kept in the run record.');
+            ? 'The primary keeps authority and stays fenced. Read the plan (gbrain engine swap --to rust --plan), then approve it for this run with gbrain engine swap --to rust --resume --expect <plan hash>: the run then verifies against this build\'s seed plan. To give the run up instead, run gbrain engine swap --to rust --abort.'
+            : `The primary keeps authority and stays fenced; the diagnostics are kept in the run record.${managed ? ' If the verification cannot pass, give the run up: gbrain engine swap --to rust --abort drops the write fence and the old engine keeps the brain.' : ''}`);
       } finally {
         await rust.close();
       }
@@ -437,11 +449,17 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       // `accepted` is the proof the probe passed: from here the run only finishes, never rolls back.
       await markPrimaryCutover(deps.primary, record.run_id);
       deps.onStep?.('primary_cutover');
+      // The change tracking is not read once the primary is cut over, and it writes a row for every write of the old engine
+      // (a failback's included): it is removed before the run is reported finished, and a run that cannot remove it stays
+      // switched, so --resume removes it and finishes.
+      if (managed) {
+        try { await dropManagedTracking(deps.primary, record.run_id); } catch (error) {
+          fail(record, deps, state, 'carry_tracking_drop_failed', 'verification_incomplete');
+          throw swapRefusal('verification_incomplete', `the managed carry's change tracking could not be removed from the old engine (${message(error)}).`,
+            'The Rust engine has authority and the swap is done but for this. Fix what the error names, then run --resume: it removes the tracking and finishes.');
+        }
+      }
       advance(record, deps, 'succeeded');
-      // The change tracking is no longer read once the primary is cut over; a failed drop leaves only the evidence schema.
-      if (managed) await dropManagedTracking(deps.primary, record.run_id).catch((error: unknown) => {
-        deps.progress?.(`engine swap: the managed carry's change tracking could not be removed from the old engine (${message(error)})`);
-      });
       continue;
     }
   }

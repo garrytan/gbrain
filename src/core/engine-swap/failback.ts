@@ -22,6 +22,7 @@ import { resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { loadConfigFileOnly } from '../config.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
+import { dropCarryTracking } from '../engine-sql/managed-carry-tracking.ts';
 import { dropGraduationFence, readGraduationRow, setSourceState, withGraduationRun } from '../persistence/graduation-schema.ts';
 import { hasFingerprintFunctions, probeOnPrimary } from '../../shadow/fingerprints.ts';
 import { readSwapRecord, REAL_FS, writeSwapRecord, type FailbackState, type SwapFs, type SwapRecord } from './record.ts';
@@ -265,6 +266,10 @@ export async function runFailback(deps: FailbackDeps, expect: string): Promise<S
     await dropGraduationFence(tx);
     await setSourceState(tx, record.run_id, 'rolled_back');
   });
+  // A managed run's change tracking is removed before it succeeds; one an earlier build left writes a row for every write the old engine takes.
+  if (record.managed === true) {
+    await dropCarryTracking(deps.primary, record.run_id).catch((error: unknown) => deps.progress?.(`engine swap: the managed carry's change tracking could not be removed from the old engine (${(error as Error).message})`));
+  }
   await deps.beforeProbe?.();
   const probe = await deps.prober();
   record.failback!.probe = { ...probe, at: (deps.now?.() ?? new Date()).toISOString() };

@@ -1036,7 +1036,11 @@ Which relations are `rows` and which are `derived`:
 The `rows` and `digest` it returns per relation are computed from the digest entries the caller sent, not from the native
 records re-encoded as Postgres text; the native-record check above ties the two together by existence, count and the
 fingerprint of each record. Several relations are lossy natively, so a re-encode could not match the
-primary's digest; the run compares these with the primary's own digests. Foreign keys other than the ones named above
+primary's digest. The run therefore checks the finish result in two ways: for a relation it copied whole behind the fence
+(the mode record, a relation whose tracking was lost or that was truncated), it hashes the entries as it sends them and
+requires the store's `digest` to equal that hash; for every other relation it checks the row count and the entry of each
+key that changed since the pre-copy, and does not compare the store's whole-relation `digest` with a digest of the primary.
+Foreign keys other than the ones named above
 (request to worktree, binding to worktree) are not checked.
 
 ### Entries are derived
@@ -1102,6 +1106,12 @@ finish digest equals the primary's. Without `primaryNow` every row counts as liv
 The records hold the bare JSON value, which keeps a number as an `f64` or a 64-bit integer. A jsonb column with a number
 that would lose digits (`1.50`, `18446744073709551617`, more than about 17 significant digits) is refused with
 `invalid_argument` and a message that starts `carry_json_inexact: <relation>.<column>:`; nothing is rounded.
+
+The check is made by the store on each row it receives. A row that holds such a number when the pre-copy reads it
+refuses the run before the write fence. A row that gets one after the pre-copy, or any row of a run with no pre-copy,
+is first seen behind the fence: the run refuses there with this message and keeps the fence, and the way out is
+`gbrain engine swap --abort` (see `docs/guides/engine-swap.md#abort`). The run does not check the number's text on the
+primary before the fence, so it cannot refuse that row earlier.
 
 ### Store format
 

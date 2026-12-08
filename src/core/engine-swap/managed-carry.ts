@@ -17,7 +17,7 @@
  *
  * Every failure is thrown as a `CarryError` with a refusal reason; run.ts records it and refuses with the fence kept.
  */
-import { createHash } from 'node:crypto';
+import { createHash, type Hash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { quoteIdent, readKeysetRows, withDigestSession, type DigestPlan, type KeysetRow } from '../persistence/graduation-digest.ts';
 import { relationRead } from '../../shadow/seed.ts';
@@ -100,6 +100,8 @@ export interface CarryDeps {
   primary: BrainEngine;
   rpc: Rpc;
   runId: string;
+  /** The seed of the Rust store (its seed record's id), null when it has none: the pre-copy is kept only for the store it went into. */
+  seedId?: string | null;
   /** Persists the record after each step (the cursor of the pre-copy). */
   save: () => void;
   now: () => Date;
@@ -110,8 +112,16 @@ export interface CarryDeps {
 /** The carry reads the relation itself and never its inheritance children (a child's rows are not the relation's: the install refuses a layout that has one). */
 const onlyRelation = (relation: string): string => `ONLY ${quoteIdent(relation)}`;
 
+/**
+ * A read session of the carry: the digest session with row-level security off for the transaction. A role that policies hide
+ * rows from then fails the read, where it would otherwise carry fewer rows than the primary holds (and the count check, which
+ * reads the same rows, would agree with it).
+ */
+const withCarrySession = <T>(primary: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> =>
+  withDigestSession(primary, async tx => { await tx.executeRaw(`SELECT set_config('row_security', 'off', true)`); return fn(tx); });
+
 async function readPlan(primary: BrainEngine, r: ManagedCarryRelationPlan): Promise<DigestPlan> {
-  const plan = await withDigestSession(primary, tx => relationRead(tx, r.relation, r.key, [], onlyRelation));
+  const plan = await withCarrySession(primary, tx => relationRead(tx, r.relation, r.key, [], onlyRelation));
   const unsupported = sortKeyUnsupported(plan.key);
   if (unsupported) throw new CarryError('carry_key_unsupported', `${r.relation}: ${unsupported}`);
   return plan;
@@ -126,16 +136,20 @@ async function sendRows(d: CarryDeps, plan: DigestPlan, rows: readonly KeysetRow
   await d.rpc('carryManagedRows', { runId: d.runId, relation: plan.relation, rows: rows.map(r => r.values), digests: digests(plan, rows) }, CALL_MS);
 }
 
-/** Copies `r` from after `after` to its end, saving the cursor after each batch. `clear` empties it in the store first. */
-async function copyRelation(d: CarryDeps, carry: ManagedCarryRecord, r: ManagedCarryRelationPlan, clear: boolean): Promise<number> {
+const u32be = (n: number): Buffer => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+
+/** Copies `r` from after `after` to its end, saving the cursor after each batch. `clear` empties it in the store first. `interval`, for a copy from the start, takes the interval digest of every row sent. */
+async function copyRelation(d: CarryDeps, carry: ManagedCarryRecord, r: ManagedCarryRelationPlan, clear: boolean,
+  interval?: Hash): Promise<number> {
   const plan = await readPlan(d.primary, r);
   if (clear) await d.rpc('carryManagedClear', { runId: d.runId, relation: r.relation }, CALL_MS);
   const batch = d.batchRows ?? CARRY_BATCH_ROWS;
   let after: readonly string[] | null = carry.precopy.relation === r.relation ? carry.precopy.after : null;
   let copied = 0;
   for (;;) {
-    const rows = await withDigestSession(d.primary, tx => readKeysetRows(tx, plan, after, batch));
+    const rows = await withCarrySession(d.primary, tx => readKeysetRows(tx, plan, after, batch));
     await sendRows(d, plan, rows);
+    if (interval) for (const e of digests(plan, rows)) { const sort = Buffer.from(e.sort, 'hex'); interval.update(u32be(sort.length)).update(sort).update(Buffer.from(e.digest, 'hex')); }
     copied += rows.length;
     if (rows.length) after = rows[rows.length - 1]!.key;
     if (!carry.precopy.done) {
@@ -165,11 +179,13 @@ export async function precopyManaged(d: CarryDeps, record: SwapRecord, plan: Man
     ({ installId } = await installCarryTracking(d.primary, d.runId).catch((e: unknown) => { throw trackingError(e); }));
     carry = undefined;
   }
-  // A cursor from another carry plan (another build's) points into relations that may not match, and one recorded under another
-  // installation of the tracking (replaced, even by the same run) covers changes this installation never saw: start over.
-  if (!carry || carry.plan_digest !== digest || carry.install_id !== installId) {
+  // A cursor from another carry plan (another build's) points into relations that may not match, one recorded under another
+  // installation of the tracking (replaced, even by the same run) covers changes this installation never saw, and a copy made into
+  // a store since seeded again is not in the store any more: start over.
+  if (!carry || carry.plan_digest !== digest || carry.install_id !== installId || seedChanged(d, carry)) {
     carry = fresh();
     carry.install_id = installId;
+    if (d.seedId) carry.seed_id = d.seedId;
     record.managed_carry = carry;
     d.save();
   }
@@ -185,6 +201,9 @@ export async function precopyManaged(d: CarryDeps, record: SwapRecord, plan: Man
   carry.precopy = { ...carry.precopy, relation: null, after: null, done: true, at: d.now().toISOString() };
   d.save();
 }
+
+/** Whether the Rust store was seeded again since the pre-copy in `carry` went into it. */
+const seedChanged = (d: CarryDeps, carry: ManagedCarryRecord): boolean => (carry.seed_id ?? null) !== (d.seedId ?? null);
 
 function trackingError(error: unknown): CarryError {
   if (error instanceof CarryError) return error;
@@ -207,10 +226,11 @@ async function readRowsByKey(primary: BrainEngine, plan: DigestPlan, keys: reado
   for (let i = 0; i < keys.length; i += CARRY_BATCH_ROWS) {
     const part = keys.slice(i, i + CARRY_BATCH_ROWS);
     const params: string[] = [];
-    const tuples = part.map(k => `(${k.map(v => { params.push(v); return `$${params.length}`; }).join(', ')})`);
-    const cols = `(${plan.key.map(k => `t.${quoteIdent(k.name)}::text`).join(', ')})`;
+    // Typed parameters against the key columns themselves (never `::text` of the column), so the primary key's index serves the read.
+    const tuples = part.map(k => `(${k.map((v, j) => { params.push(v); return `$${params.length}::${plan.key[j]!.type}`; }).join(', ')})`);
+    const cols = `(${plan.key.map(k => `t.${quoteIdent(k.name)}`).join(', ')})`;
     const sql = `${plan.select} WHERE ${plan.filter ? `(${plan.filter}) AND ` : ''}${cols} IN (${tuples.join(', ')})`;
-    const rows = await withDigestSession(primary, tx => tx.executeRaw<Record<string, string | null>>(sql, params));
+    const rows = await withCarrySession(primary, tx => tx.executeRaw<Record<string, string | null>>(sql, params));
     for (const r of rows) {
       const values: Record<string, string | null> = {};
       plan.columns.forEach((c, j) => { values[c.name] = r[`c${j}`] ?? null; });
@@ -227,7 +247,7 @@ async function primaryNow(primary: BrainEngine): Promise<string> {
 }
 
 async function primaryCount(primary: BrainEngine, relation: string): Promise<number> {
-  const [row] = await primary.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${onlyRelation(relation)}`);
+  const [row] = await withCarrySession(primary, tx => tx.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${onlyRelation(relation)}`));
   return Number(row?.n ?? 0);
 }
 
@@ -240,7 +260,7 @@ export async function carryAndVerifyManaged(d: CarryDeps, record: SwapRecord, pl
   const digest = managedCarryPlanDigest(plan);
   // A run fenced before its pre-copy finished (an earlier build, or a pre-copy for another carry plan) copies it here,
   // behind the fence: with every writer fenced the copy is complete without the tracking, and the delta after it is empty.
-  if (!record.managed_carry?.precopy.done || record.managed_carry.plan_digest !== digest) await precopyManaged(d, record, plan);
+  if (!record.managed_carry?.precopy.done || record.managed_carry.plan_digest !== digest || seedChanged(d, record.managed_carry)) await precopyManaged(d, record, plan);
   const carry = record.managed_carry!;
   const relations = relationsOf(plan);
   // The carry reads each relation without its children; a child or partition now would have rows it cannot see.
@@ -269,9 +289,13 @@ export async function carryAndVerifyManaged(d: CarryDeps, record: SwapRecord, pl
   let carried = 0;
   let deleted = 0;
   const checked = new Map<string, Array<{ sort: string; digest: string | null }>>();
+  const recopied = new Map<string, string>();
   for (const r of relations) {
     if (recopy.has(r.relation)) {
-      await copyRelation(d, { ...carry, precopy: { ...carry.precopy, relation: null, after: null } }, r, true);
+      // Copied whole behind the fence: the digest of what was sent is the interval digest `intervalDigest` gives, so the store's own must equal it.
+      const sent = createHash('sha256');
+      await copyRelation(d, { ...carry, precopy: { ...carry.precopy, relation: null, after: null } }, r, true, sent);
+      recopied.set(r.relation, sent.digest('hex'));
       continue;
     }
     const list = changed.get(r.relation);
@@ -303,6 +327,8 @@ export async function carryAndVerifyManaged(d: CarryDeps, record: SwapRecord, pl
     if (!f) throw new CarryError('carry_verify_failed', `the Rust store did not report ${r.relation} after the managed carry`);
     const rows = await primaryCount(d.primary, r.relation);
     if (f.rows !== rows) throw new CarryError('carry_verify_failed', `${r.relation} has ${rows} row(s) on the primary and ${f.rows} in the Rust store after the managed carry`);
+    const sent = recopied.get(r.relation);
+    if (sent !== undefined && sent !== f.digest) throw new CarryError('carry_verify_failed', `${r.relation}: the rows copied from the primary and the Rust store's digest of them differ after the managed carry`);
     const want = checked.get(r.relation) ?? [];
     for (let i = 0; i < want.length; i += CARRY_BATCH_ROWS) {
       const part = want.slice(i, i + CARRY_BATCH_ROWS);

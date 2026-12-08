@@ -22,6 +22,7 @@ import { servedCapabilities } from '../rust-engine/store-capabilities.ts';
 import { planCarriesManagedMode, type ManagedCarryPlan } from './managed-carry.ts';
 import { capabilityReport, estimateWritePause, type CapabilityReport, type WritePauseEstimate } from './capability.ts';
 import { swapBlockers, type SwapBlocker } from './gates.ts';
+import { refuseGitCanonicalMismatch, refuseUnadoptedOwners } from './managed-carry-publication.ts';
 import { policyInForce, READINESS_POLICY, type PolicyInForce, type ReadinessPolicy } from './policy.ts';
 import { evidenceEpochChangedError, managedStorageError, refreshUnsettledError, type ManagedRefusalStage, type SwapRefusalReason, type UnsettledRefresh } from './refusals.ts';
 
@@ -275,6 +276,10 @@ export function managedRunGate(managedSwapEnv: string | undefined, carries: () =
     if (!approvedManaged) throw managedStorageError('not_approved', { stage, ...use });
     if (plan === undefined && phase !== 'in_fence') plan = await carries();
     if (!plan || !planCarriesManagedMode(plan)) throw managedStorageError('not_carried', { stage, ...use });
+    // The carry's finish refuses a publication the store could not adopt, but only behind the fence, with no way out: refuse
+    // here, before the checkpoint, before the drain and inside the fence transaction (a refusal there rolls the fence back).
+    // Likewise the Git-canonical count the finish compares with the sources.
+    if (phase !== 'fenced') { await refuseUnadoptedOwners(engine); await refuseGitCanonicalMismatch(engine); }
   };
   return Object.assign(gate, { carryPlan: () => plan ?? null });
 }
@@ -314,7 +319,7 @@ function planHash(p: Omit<SwapPlan, 'plan_hash' | 'seed'>): string {
  * after it, synchronously: a different epoch id refuses `evidence_epoch_changed` (retryable), so the plan never judges a
  * superseded epoch. The verdict is then computed with no wait, from the one status read it judges (the newest it read). */
 export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs = {}): Promise<SwapPlan> {
-  await assertNotManaged(engine, deps.managedSwapEnv);
+  const managedAtStart = await assertNotManaged(engine, deps.managedSwapEnv);
   await assertRefreshesSettled(engine);
   const status = await readSettledStatus(engine, deps);
   const seed = await seedBlock(engine, status?.seed, deps.readGapEvidence);
@@ -324,7 +329,7 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
   const brainId = await engine.readPersistenceBrainId();
   const capability_report = capabilityReport(String(engine.kind));
   const write_pause = await estimateWritePause(engine);
-  const blockers = await swapBlockers(engine, { remoteMcpConfigured: !!deps.remoteMcpConfigured, rustServes: deps.rustServes });
+  const blockers = await swapBlockers(engine, { remoteMcpConfigured: !!deps.remoteMcpConfigured, rustServes: deps.rustServes, managed: managedAtStart !== null });
   const way_back = await wayBack(engine);
   const managedNow = await assertNotManaged(engine, deps.managedSwapEnv);
   // No await from here to the return: the storage mode just read and the epoch id below hold at the verdict.
