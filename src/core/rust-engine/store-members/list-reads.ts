@@ -21,3 +21,6 @@ export const resolveChainAnchorRows: StoreMember<[slug: string, policy: PageRead
   const rows = (await storeCall({ member: 'resolveChainAnchorRows' }, () => brain.resolveChainAnchorRows(slug, policyScope('resolveChainAnchorRows', policy)))) as PageSourceIdRow[];
   return rows.map(r => ({ id: Number(r.id), source_id: r.source_id }));
 };
+
+export const readRetainedSources: StoreMember<[sourceIds: readonly string[]], string[]> = async (brain, sourceIds) =>
+  (await storeCall({ member: 'readRetainedSources' }, () => brain.readRetainedSources([...sourceIds]))) as string[];

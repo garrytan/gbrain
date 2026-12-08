@@ -259,6 +259,7 @@ test/engine-parity/rename-alias-direct.test.ts
 test/engine-parity/repair-frontmatter-holds.test.ts
 test/engine-parity/repair-slug-spelling.test.ts
 test/engine-parity/request-index-direct.test.ts
+test/engine-parity/retained-sources-direct.test.ts
 test/engine-parity/retrieval-feedback-direct.test.ts
 test/engine-parity/revival-guards-direct.test.ts
 test/engine-parity/search-deep-query.test.ts

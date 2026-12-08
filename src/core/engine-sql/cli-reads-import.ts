@@ -161,3 +161,12 @@ export async function readDatabaseClock(exec: LegacyUnscopedRead): Promise<strin
     `SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`);
   return row!.at;
 }
+
+export async function readRetainedSources(exec: LegacyUnscopedRead, sourceIds: readonly string[]): Promise<string[]> {
+  if (sourceIds.length === 0) return [];
+  const rows = await exec.executeRaw<{ id: string }>(
+    `SELECT id FROM sources WHERE id=ANY($1::text[]) AND EXISTS (SELECT 1 FROM persistence_source_bindings b
+       JOIN persistence_requests r ON r.worktree_id=b.worktree_id WHERE b.source_id=sources.id AND r.recovery IS NOT NULL)
+     ORDER BY id COLLATE "C"`, [[...sourceIds]]);
+  return rows.map(r => r.id);
+}
