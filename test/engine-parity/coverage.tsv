@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 681/925
+# covered: 683/925
 # derivation_edges_write_direct: 1/1
 # untiled_scan_direct: 1/1
 # chat_census_direct: 1/1
@@ -109,7 +109,7 @@
 # current_write_trust_direct: 1/1
 # fact_activity_direct: 1/1
 # next_live_page_direct: 1/1
-# derivation_record_direct: 0/2
+# derivation_record_direct: 2/2
 # clock_timeout_direct: 2/2
 # revival_guards_direct: 2/2
 # admission_setting_direct: 1/1
@@ -389,8 +389,8 @@ listLiveSlugSourceIds	live_slug_sources_direct	yes	2	no	yes	yes	serves
 readCurrentWriteTrust	current_write_trust_direct	yes	2	no	yes	yes	serves
 readFactActivity	fact_activity_direct	yes	2	no	yes	yes	serves
 nextLivePageAfter	next_live_page_direct	yes	2	no	yes	yes	serves
-readDerivationPurgeState	derivation_record_direct	no	0	no	-	-	-
-recordDerivationPurgeRow	derivation_record_direct	no	0	no	-	-	-
+readDerivationPurgeState	derivation_record_direct	yes	2	no	yes	yes	serves
+recordDerivationPurgeRow	derivation_record_direct	yes	2	no	yes	yes	serves
 readDatabaseClock	clock_timeout_direct	yes	1	no	yes	yes	serves
 setLocalStatementTimeout	clock_timeout_direct	yes	1	no	yes	yes	serves
 hasSegmentStorage	revival_guards_direct	yes	1	no	yes	yes	serves

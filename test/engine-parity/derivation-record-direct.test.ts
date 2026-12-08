@@ -1,9 +1,26 @@
-/** Contract: derivation recording deduplicates repeated input edges and preserves exact frontier identity. */
-import type {RustEngine} from '../../src/core/rust-engine.ts';
-import {expect} from 'bun:test';
-import {parityArms} from './harness.ts';
-import {testBackends} from '../helpers/test-backends.ts';
-const {parityTest}=parityArms(testBackends());
-for(const empty of [false,true])parityTest(`derivation edges preserve ${empty?'empty':'duplicate'} input sets`,{methods:['recordDerivationEdges']},async(engine,backend)=>{
- const derived={table:'facts',id:'20'},input={table:'facts',id:'10'};await engine.recordDerivationEdges(derived,'default',empty?[]:[input,input]);await engine.recordDerivationEdges(derived,'default',empty?[]:[input]);const read=(frontier:typeof input[])=>backend==='rust'?(engine as RustEngine).openStore('recordDerivationEdges').brain.listDerivedRows({frontier,limit:10}):engine.listDerivedRows(frontier,10);const rows=await read([input]);expect(rows).toEqual(empty?[]:[{derived_table:'facts',derived_id:'20'}]);expect(await read([{table:'facts',id:'missing'}])).toEqual([]);return rows;
+/** Contract: derivation purge records are idempotent by request and read as pending until their sweep finishes. */
+import { expect } from 'bun:test';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+const { parityTest } = parityArms(testBackends());
+parityTest('derivation purge records read pending and repeated requests remain pending', {
+  methods: ['readDerivationPurgeState', 'recordDerivationPurgeRow'],
+}, async engine => {
+  const requestId = '11111111-2222-4333-8444-555555555555';
+  expect(await engine.readDerivationPurgeState(requestId)).toBeNull();
+  await engine.recordDerivationPurgeRow({ requestId, sourceId:'default', needles:['fixture'], patterns:['%fixture%'], pageIds:[] });
+  expect(await engine.readDerivationPurgeState(requestId)).toEqual({ state:'pending', reason:null });
+  await engine.recordDerivationPurgeRow({ requestId, sourceId:'default', needles:['replacement'], patterns:[], pageIds:[] });
+  return await engine.readDerivationPurgeState(requestId);
+});
+parityTest('derivation purge request states remain independent across sources and missing request IDs', {
+  methods: ['readDerivationPurgeState', 'recordDerivationPurgeRow'],
+}, async (engine, backend) => {
+  await createSource(engine, backend, 'other');
+  const requestId = '22222222-2222-4333-8444-555555555555';
+  const missing = '33333333-2222-4333-8444-555555555555';
+  await engine.recordDerivationPurgeRow({ requestId, sourceId:'other', needles:[], patterns:[], pageIds:[] });
+  expect(await engine.readDerivationPurgeState(missing)).toBeNull();
+  expect(await engine.readDerivationPurgeState(requestId)).toEqual({ state:'pending', reason:null });
+  return { present:await engine.readDerivationPurgeState(requestId), absent:await engine.readDerivationPurgeState(missing) };
 });
