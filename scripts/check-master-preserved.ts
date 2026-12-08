@@ -18,7 +18,11 @@
  * checkout changes. This does not implement cutter stale-base/test-delete rules.
  */
 import { spawnSync } from 'node:child_process';
-import { posix } from 'node:path';
+import { createRequire } from 'node:module';
+import { join, posix } from 'node:path';
+import type * as ts from 'typescript';
+
+type TypeScript = typeof ts;
 
 const PLAN = 'docs/handoff/parts-cutter/cut-plan.json';
 const ALLOWLIST = 'scripts/master-preserved-allowlist.json';
@@ -270,22 +274,97 @@ function routingOptions(root: string, ref: string) {
   return options;
 }
 
+let typescript: TypeScript | undefined;
+// CI runs a copy of this checker outside the checkout, so resolve the locked compiler from the checker's own tree,
+// then from the trusted --repo checkout, where the workflows install master's frozen lockfile. createRequire never auto-installs.
+function loadTypeScript(root: string): TypeScript {
+  if (typescript) return typescript;
+  for (const anchor of [import.meta.path, join(root, 'package.json')]) {
+    try { return typescript = createRequire(anchor)('typescript/lib/typescript.js') as TypeScript; } catch { /* try the next anchor */ }
+  }
+  throw new Error('typescript_unavailable: run bun install --frozen-lockfile in the trusted checkout');
+}
+
+// Every module path a parsed file can name: import/export declarations (type-only too), import-equals,
+// `typeof import()`, triple-slash path references, and every argument of any call or `new` (import(), require and
+// require.resolve in any spelling, module.require, import.meta.resolve, createRequire()(), new URL()).
+// Strings, templates, `+` and values bound to a same-file name fold to text; the parser decodes escapes and line continuations.
+// `unresolved` is set when such an argument does not fold but holds `addon-loader` text, so a computed path selects (fails safe).
+function loadedSpecifiers(tsc: TypeScript, path: string, source: string): { specifiers: string[]; unresolved: boolean } {
+  const kind = /\.tsx$/.test(path) ? tsc.ScriptKind.TSX : /\.jsx$/.test(path) ? tsc.ScriptKind.JSX : /\.[cm]?js$/.test(path) ? tsc.ScriptKind.JS : tsc.ScriptKind.TS;
+  const file = tsc.createSourceFile(path, source, tsc.ScriptTarget.Latest, true, kind);
+  const bindings = new Map<string, ts.Expression[]>();
+  const bind = (name: string, value: ts.Expression) => bindings.set(name, [...bindings.get(name) ?? [], value]);
+  const collect = (node: ts.Node): void => {
+    if (tsc.isVariableDeclaration(node) && tsc.isIdentifier(node.name) && node.initializer) bind(node.name.text, node.initializer);
+    else if (tsc.isBinaryExpression(node) && node.operatorToken.kind === tsc.SyntaxKind.EqualsToken && tsc.isIdentifier(node.left)) bind(node.left.text, node.right);
+    tsc.forEachChild(node, collect);
+  };
+  collect(file);
+  const bare = (node: ts.Expression): ts.Expression => {
+    while (tsc.isParenthesizedExpression(node) || tsc.isNonNullExpression(node) || tsc.isAsExpression(node) || tsc.isSatisfiesExpression(node)
+      || tsc.isTypeAssertionExpression(node) || (tsc.isBinaryExpression(node) && node.operatorToken.kind === tsc.SyntaxKind.CommaToken))
+      node = tsc.isBinaryExpression(node) ? node.right : node.expression;
+    return node;
+  };
+  // Every text the expression can take, or undefined when a part is not a compile-time string or the set grows past 64.
+  // Names are memoized (a name still being folded reads as unknown), so minified bundles stay linear.
+  const named = new Map<string, string[] | undefined>();
+  const fold = (node: ts.Expression): string[] | undefined => {
+    node = bare(node);
+    const cross = (a: string[] | undefined, b: string[] | undefined) => a && b && a.length * b.length <= 64 ? a.flatMap(x => b.map(y => x + y)) : undefined;
+    if (tsc.isStringLiteralLike(node)) return [node.text];
+    if (tsc.isTemplateExpression(node)) return node.templateSpans.reduce<string[] | undefined>((texts, span) => cross(cross(texts, fold(span.expression)), [span.literal.text]), [node.head.text]);
+    if (tsc.isBinaryExpression(node) && node.operatorToken.kind === tsc.SyntaxKind.PlusToken) return cross(fold(node.left), fold(node.right));
+    if (!tsc.isIdentifier(node) || !bindings.has(node.text)) return undefined;
+    const name = node.text;
+    if (!named.has(name)) {
+      named.set(name, undefined); let texts: string[] | undefined = [];
+      for (const value of bindings.get(name)!) { const folded = fold(value); if (!folded || texts.push(...folded) > 64) { texts = undefined; break; } }
+      named.set(name, texts);
+    }
+    return named.get(name);
+  };
+  const mentions = new Map<string, boolean>();
+  const namesLoader = (node: ts.Node): boolean => {
+    if (tsc.isStringLiteralLike(node) || tsc.isTemplateLiteralToken(node)) return node.text.includes('addon-loader');
+    if (tsc.isIdentifier(node)) {
+      if (!mentions.has(node.text)) { mentions.set(node.text, false); mentions.set(node.text, (bindings.get(node.text) ?? []).some(namesLoader)); }
+      return mentions.get(node.text)!;
+    }
+    // A callback argument is code, not a path: its body never names the loaded module.
+    return !tsc.isFunctionLike(node) && !tsc.isClassLike(node) && tsc.forEachChild(node, child => namesLoader(child) || undefined) === true;
+  };
+  const specifiers = file.referencedFiles.map(ref => ref.fileName.startsWith('.') ? ref.fileName : `./${ref.fileName}`);
+  let unresolved = false;
+  const add = (node: ts.Expression): void => {
+    const texts = fold(node);
+    if (texts) specifiers.push(...texts);
+    else if (namesLoader(node)) unresolved = true;
+  };
+  const visit = (node: ts.Node): void => {
+    if ((tsc.isImportDeclaration(node) || tsc.isExportDeclaration(node)) && node.moduleSpecifier) add(node.moduleSpecifier);
+    else if (tsc.isImportEqualsDeclaration(node) && tsc.isExternalModuleReference(node.moduleReference)) add(node.moduleReference.expression);
+    else if (tsc.isImportTypeNode(node) && tsc.isLiteralTypeNode(node.argument) && tsc.isStringLiteral(node.argument.literal)) add(node.argument.literal);
+    else if (tsc.isCallExpression(node) || tsc.isNewExpression(node)) for (const argument of node.arguments ?? []) add(argument);
+    tsc.forEachChild(node, visit);
+  };
+  visit(file);
+  return { specifiers, unresolved };
+}
+
 function hasChangedAddonImporter(root: string, ref: string, changed: string[]): boolean {
   const entries = tree(root, ref);
   const options = routingOptions(root, ref);
   const aliases = Object.entries(options.paths ?? {}) as [string, string[]][];
   const isLoader = (path: string): boolean =>
     posix.normalize(path).replace(/\.(?:js|ts)$/, '').replace(/\/index$/, '') === 'src/core/rust-engine/addon-loader';
-  // Direct literal imports (including type/dynamic imports and re-exports) count; require.resolve may carry spaces or optional chaining.
-  // Conservative text matches can over-select; transitive importers are outside scope.
+  // Direct importers only; transitive importers are outside scope. Any call argument naming the loader counts, so this can over-select.
   return changed.some(path => {
     if (!/\.[cm]?[jt]sx?$/.test(path) || !/^100(644|755) blob /.test(entries.get(path) ?? '')) return false;
-    const source = git(root, 'show', `${ref}:${path}`);
-    const imports = source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?|require(?:\s*\??\.\s*resolve)?\s*(?:\?\.\s*)?\(\s*)["'`]((?:[^"'`\\\r\n]|\\(?:\r\n|[\s\S]))+)["'`]/g);
-    for (const match of imports) {
-      const specifier = match[1]!;
-      // An escape or line continuation can spell the loader path; this text match does not decode them, so it selects inspection.
-      if (specifier.includes('\\')) return true;
+    const { specifiers, unresolved } = loadedSpecifiers(loadTypeScript(root), path, git(root, 'show', `${ref}:${path}`));
+    if (unresolved) return true;
+    for (const specifier of specifiers) {
       const resolved = specifier.startsWith('.') ? posix.normalize(posix.join(posix.dirname(path), specifier)) : specifier;
       if (isLoader(resolved)) return true;
       for (const [pattern, targets] of aliases) {

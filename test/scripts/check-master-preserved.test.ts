@@ -607,3 +607,76 @@ test('alias expansion never interprets JavaScript replacement tokens', () => {
   expect(source).toContain("target.split('*').join(capture)");
   for (const capture of ['$&', '$1']) expect('src/*'.split('*').join(capture)).toBe(`src/${capture}`);
 });
+
+// The selector parses TypeScript, so each spelling below loads the loader and must route a plain branch.
+// Each case also rolls back a master change, so a selected fixture fails (exit 1) and a skipped one passes.
+for (const [name, source] of [
+  ['require.resolve with a non-null assertion', "const p = require.resolve!('../../core/rust-engine/addon-loader.ts');"],
+  ['require . resolve with spaces', "const p = require . resolve('../../core/rust-engine/addon-loader.ts');"],
+  ['require?.resolve', "const p = require?.resolve('../../core/rust-engine/addon-loader.ts');"],
+  ['require?.()', "const p = require?.('../../core/rust-engine/addon-loader.ts');"],
+  ['require element access', "const p = require['resolve']('../../core/rust-engine/addon-loader.ts');"],
+  ['parenthesized require', "const p = (require)('../../core/rust-engine/addon-loader.ts');"],
+  ['comma-wrapped require', "const p = (0, require)('../../core/rust-engine/addon-loader.ts');"],
+  ['require.call', "const p = require.call(null, '../../core/rust-engine/addon-loader.ts');"],
+  ['module.require', "const p = module.require('../../core/rust-engine/addon-loader.ts');"],
+  ['createRequire', "import { createRequire } from 'node:module';\nconst p = createRequire(import.meta.url)('../../core/rust-engine/addon-loader.ts');"],
+  ['import.meta.resolve', "const p = import.meta.resolve('../../core/rust-engine/addon-loader.ts');"],
+  ['Bun.resolveSync', "const p = Bun.resolveSync('../../core/rust-engine/addon-loader.ts', import.meta.dir);"],
+  ['new URL with import.meta.url', "const p = new URL('../../core/rust-engine/addon-loader.ts', import.meta.url);"],
+  ['import equals require', "import addon = require('../../core/rust-engine/addon-loader.ts');"],
+  ['typeof import type', "type Addon = typeof import('../../core/rust-engine/addon-loader.ts');"],
+  ['export star', "export * from '../../core/rust-engine/addon-loader.ts';"],
+  ['a block comment between from and the path', "import { loadRustEngineAddon } from /* note */ '../../core/rust-engine/addon-loader.ts';"],
+  ['a line comment between import and the path', "import { loadRustEngineAddon } from // note\n  '../../core/rust-engine/addon-loader.ts';"],
+  ['a comment inside dynamic import', "const addon = await import(/* webpackIgnore: true */ '../../core/rust-engine/addon-loader.ts');"],
+  ['an import attribute', "import manifest from '../../core/rust-engine/addon-loader.ts' with { type: 'module' };"],
+  ['a const path', "const LOADER = '../../core/rust-engine/addon-loader.ts';\nconst addon = await import(LOADER);"],
+  ['a concatenated path', "const addon = await import('../../core/rust-engine/' + 'addon-loader.ts');"],
+  ['a folded template path', "const DIR = '../../core/rust-engine';\nconst addon = await import(`${DIR}/addon-loader.ts`);"],
+  ['a path computed at run time', "import { join } from 'node:path';\nconst addon = await import(join(import.meta.dir, '../../core/rust-engine/addon-loader.ts'));"],
+  ['a unicode escape', "import '../../core/rust-engine/\\u0061ddon-loader.ts';"],
+] as const) test(`plain branch importing the loader through ${name} is selected and a rollback fails`, () => {
+  const f = fixture(); f.git('merge', '-q', '--ff-only', 'master'); f.commit('keep.txt', 'base');
+  f.commit('src/eval/example/probe.ts', source);
+  const r = f.run('--branch', 'fix/plain'); expect(r.stdout.toString()).not.toContain('not a Rust PR'); expect(r.exitCode).toBe(1);
+});
+
+test('a backtick inside a quoted alias path no longer cuts the path, so the alias importer is selected', () => {
+  const f = fixture(); f.git('switch', '-q', 'master');
+  f.commit('tsconfig.json', JSON.stringify({ compilerOptions: { paths: { 'x`y/*': ['src/core/rust-engine/*'] } } }));
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.git('merge', '-q', '--ff-only', 'master');
+  f.commit('keep.txt', 'base'); f.commit('src/eval/example/tick.ts', "import 'x`y/addon-loader.ts';");
+  const r = f.run('--branch', 'fix/plain'); expect(r.stdout.toString()).not.toContain('not a Rust PR'); expect(r.exitCode).toBe(1);
+});
+
+for (const [name, source] of [
+  ['a comment', "// import '../../core/rust-engine/addon-loader.ts';\nexport const x = 1;"],
+  ['a plain string', "export const note = \"import '../../core/rust-engine/addon-loader.ts'\";"],
+  ['an unrelated escaped import', "import '../../core/rust-engine/addon\\x2dinstall.ts';"],
+] as const) test(`${name} that only mentions the loader does not select a plain branch`, () => {
+  const f = fixture(); f.commit('src/eval/example/quiet.ts', source);
+  expect(f.run('--branch', 'fix/plain').stdout.toString()).toContain('not a Rust PR');
+});
+
+test('an empty file is never excused as a move, so deleting one empty file and adding another fails', () => {
+  const f = fixture(); f.git('switch', '-q', 'master'); f.commit('empty-a.txt', '');
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.git('merge', '-q', '--ff-only', 'master');
+  f.git('mv', 'empty-a.txt', 'empty-b.txt'); f.git('commit', '-qm', 'move empty');
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION "empty-a.txt"');
+  // Control: the same move of a nonempty file is byte-identical and passes.
+  const g = fixture(); g.git('switch', '-q', 'master'); g.commit('full-a.txt', 'content');
+  g.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); g.git('switch', '-q', 'part'); g.git('merge', '-q', '--ff-only', 'master');
+  g.git('mv', 'full-a.txt', 'full-b.txt'); g.git('commit', '-qm', 'move full');
+  expect(g.run().exitCode).toBe(0);
+});
+
+test('a checker copied outside the checkout loads the compiler from --repo and fails closed without it', () => {
+  const f = fixture(); f.commit('src/eval/example/plain.ts', 'export const x = 1;');
+  const outside = mkdtempSync(join('/var/tmp', 'master-preserved-copy-')); roots.push(outside);
+  const copy = join(outside, 'master-preserved.ts'); writeFileSync(copy, readFileSync(script, 'utf8'));
+  const runCopy = () => Bun.spawnSync([process.execPath, '--no-env-file', copy, '--repo', f.root, '--no-fetch', '--branch', 'fix/plain'], { cwd: outside });
+  let r = runCopy(); expect(r.exitCode).toBe(2); expect(r.stderr.toString()).toContain('typescript_unavailable');
+  symlinkSync(join(import.meta.dir, '../../node_modules'), join(f.root, 'node_modules'));
+  r = runCopy(); expect(r.exitCode).toBe(0); expect(r.stdout.toString()).toContain('not a Rust PR');
+});

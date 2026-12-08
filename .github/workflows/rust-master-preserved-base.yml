@@ -29,6 +29,11 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.4.4'
+      - name: Install master's locked dependencies (bounded, retried once)
+        # The checker parses TypeScript with master's locked compiler. Only master's
+        # lockfile is installed, before any candidate object is fetched; scripts never run.
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
       - name: Refuse unapproved master tree differences
         shell: bash
         env:

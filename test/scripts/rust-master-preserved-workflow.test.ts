@@ -60,4 +60,14 @@ test('authoritative launcher uses only the base event and read-only permissions'
   expect(baseText).not.toContain('secrets.');
   expect(baseText).not.toContain('npm install');
   expect(baseText).not.toContain('bun install');
+  expect(baseText).not.toContain('bun add');
+});
+
+test('both launchers install only master\'s frozen lockfile, without scripts, before fetching the candidate', () => {
+  for (const file of ['rust-master-preserved.yml', 'rust-master-preserved-base.yml']) {
+    const steps = (load(readFileSync(join(import.meta.dir, '../../.github/workflows', file), 'utf8')) as typeof workflow).jobs['master-preserved']!.steps;
+    expect(steps.map(step => step.uses?.split('@')[0] ?? step.run?.split('\n')[0])).toEqual(['actions/checkout', 'oven-sh/setup-bun', 'bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts', 'set -euo pipefail']);
+    expect(steps[2]).not.toHaveProperty('working-directory');
+    expect(steps[2]).not.toHaveProperty('env');
+  }
 });
