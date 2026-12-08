@@ -10,6 +10,7 @@
 // page would silently drop the second one.
 
 import type { BrainEngine } from './engine.ts';
+import { retiredPageSql } from './entities/resolve.ts';
 import type { TimelineBatchInput } from './engine.ts';
 import { buildGazetteer, findMentionedEntities, type Gazetteer } from './by-mention.ts';
 import { isCrossSourceLinksEnabled } from './link-extraction.ts';
@@ -121,6 +122,7 @@ export async function extractTimelineFromMeetings(
        FROM pages
       WHERE ${MEETING_PAGE_PREDICATE}
         AND deleted_at IS NULL
+        AND NOT ${retiredPageSql('pages')}
         AND ${quarantineFilterFragment('pages')}
         ${sourceFilter}
       ORDER BY effective_date DESC NULLS LAST, slug`,
