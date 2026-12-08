@@ -102,8 +102,7 @@ For addon code, selection covers files matching `src/commands/rust-*` or directl
 candidate, merge-base and current-master blobs, including type imports, dynamic imports, re-exports, `require` and `require.resolve` calls; it never executes them.
 Scanning master also selects deleted or renamed importers and removed imports. Each side's committed
 `tsconfig.json` supplies `compilerOptions.paths` and `baseUrl`, including `@/*` to `src/*`.
-Exact and single-wildcard aliases resolve before loader matching. Only absent, `.` or `./` baseUrl is supported; other values and unsupported paths shapes fail closed with named errors. Non-object config or compilerOptions also fails closed. Invalid JSON/config fails closed.
-Named limit: tsconfig comments or trailing commas, valid for TypeScript, also fail closed.
+Exact and single-wildcard aliases resolve before loader matching. Only absent, `.` or `./` baseUrl is supported; other values and unsupported paths shapes fail closed with named errors. Non-object config or compilerOptions also fails closed. `tsconfig.json` is read as JSONC (comments and trailing commas allowed); invalid JSONC/config fails closed.
 Named limit: tsconfig `extends` is not resolved. Nonliteral imports and transitive-only importers are outside this bounded rule.
 Quoted and backtick literal paths count. Literal loader spellings normalize `.ts`, `.js`, no extension and `/index` forms before matching.
 Named limit: the `$&` and `$1` alias fixtures run end to end, but path normalization drops the affected segment, so they cannot tell split/join expansion from `String.replace` token expansion.
@@ -111,7 +110,7 @@ Named limit: a single- or double-quoted path that contains a backtick is cut at 
 Named limit: a template path with an interpolated segment before `/../` can normalize to the loader and select an unrelated PR (fails safe).
 Named limit: the backtick fixture only checks that the skip message is absent, not the exit code.
 Named limit: comments between `import`/`from` and the quoted path can bypass this text-based selector.
-The checker compares the merge-base-to-head file list for plain branch names.
+The checker compares the merge-base-to-head file list for plain branch names. With criss-cross history (several best merge bases) it routes on the candidate's own commits instead, so an unselected PR still passes; a selected one fails closed with `multiple_merge_bases`.
 Other files, including transitive-only addon importers, are outside scope: a named limit unless another selector matches.
 Conservative import text matches can select comments or strings; this can cause extra inspection, not execution.
 Unselected PRs report success without content inspection. Making the base check required is a separate repository setting.
@@ -131,12 +130,13 @@ checker. The base workflow has no bootstrap route and fails if its checker is ab
 Exceptions come from master's `scripts/master-preserved-allowlist.json`, not from
 the candidate. Each entry names `path`, `masterBlob`, `masterMode`, `headBlob`,
 `headMode` and `reason`. Both committed entries must match. An exception is inactive
-when master changes its bound path entry. Exceptions name an ancestral master commit. Exact-pair approval remains valid
-through unrelated merges, and becomes active again if master restores its bound pair. A deletion needs explicit null `headBlob` and
-`headMode` values. Reason-only exceptions and wildcard paths are invalid.
-A stale-copy or modified-resurrection exception also needs a `masterCommit` that is an ancestor of master;
-it need not name the specific undone or deletion commit. Exact committed mode/blob pairs bind the approval.
-The check refuses unapproved stale copies and deletions of changes master already has; it does not require a specific named undone commit.
+when master changes its bound path entry. Every exception names a `masterCommit`; a row whose commit is not
+an ancestor of master approves nothing and prints `IGNORED_EXCEPTION`. A stale-copy exception covers only the
+undone master commits its rows name, one row per `REVERTED` commit. A deletion or modified-resurrection exception
+lasts only while master leaves the path unchanged after its `masterCommit`; a later restore of the same pair
+does not reactivate it. Merges count only for what they change against their first parent, so unrelated merges
+keep approvals valid. A deletion needs explicit null `headBlob` and `headMode` values. Reason-only exceptions
+and wildcard paths are invalid.
 Known limit: reusing a renamed source can reject novel destination content.
 Use the existing exact exception mechanism or merge master plainly to clear it.
 

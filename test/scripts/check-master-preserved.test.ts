@@ -67,9 +67,10 @@ test('deletion exception expires when master changes the path', () => {
   expect(f.run().exitCode).toBe(0); f.git('switch', '-q', 'master'); f.commit('keep.txt', 'master three');
   f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); expect(f.run().exitCode).toBe(1);
 });
-test('exact ancestral stale-copy approval authorizes its bound pair', () => {
+test('stale-copy approval naming only the newest undone commit leaves the older one refused', () => {
   const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); trustedPolicy(f, f.git('rev-parse', `${f.base}:keep.txt`));
-  const r = f.run(); expect(r.exitCode).toBe(0);
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain(`REVERTED ${f.first}`);
+  expect(r.stdout.toString()).not.toContain(`REVERTED ${f.second}`);
 });
 test('trusted policy explicitly lists a deletion with null candidate blob', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'delete'); trustedPolicy(f, null);
@@ -167,14 +168,19 @@ test('base workflow ignores candidate YAML, checker and exception replacements',
   expect(result.stdout.toString()).toContain('STALE_COPY "keep.txt"');
   expect(readFileSync(join(temp, 'master-preserved.ts'), 'utf8')).toBe(readFileSync(script, 'utf8'));
 });
-test('stale exception binds an ancestral master commit', () => {
+test('stale exception must name every undone master commit', () => {
   const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); trustedPolicy(f, f.git('rev-parse', `${f.base}:keep.txt`));
   f.git('switch', '-q', 'master');
   const row = JSON.parse(f.git('show', 'HEAD:scripts/master-preserved-allowlist.json'))[0];
   f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([{ ...row, masterCommit: f.first }]));
   f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); const policy = f.git('show', 'HEAD:scripts/master-preserved-allowlist.json');
   f.git('switch', '-q', 'part'); f.commit('scripts/master-preserved-allowlist.json', policy);
-  expect(f.run().exitCode).toBe(0);
+  expect(f.run().exitCode).toBe(1);
+  f.git('switch', '-q', 'master');
+  f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([{ ...row, masterCommit: f.base }]));
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); const unrelated = f.git('show', 'HEAD:scripts/master-preserved-allowlist.json');
+  f.git('switch', '-q', 'part'); f.commit('scripts/master-preserved-allowlist.json', unrelated);
+  expect(f.run().exitCode).toBe(1);
   f.git('switch', '-q', 'master');
   f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([f.first, f.second].map(masterCommit => ({ ...row, masterCommit }))));
   f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); const full = f.git('show', 'HEAD:scripts/master-preserved-allowlist.json');
@@ -198,11 +204,24 @@ test('master-only addition absent from an untouched candidate passes', () => {
   expect(f.run().exitCode).toBe(0);
 
 });
-test('an ancestral deletion exception remains valid for its exact restored pair', () => {
+test('a deletion approval does not reactivate when master restores its bound pair', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'delete'); trustedPolicy(f, null);
   expect(f.run().exitCode).toBe(0); f.git('switch', '-q', 'master'); f.commit('keep.txt', 'temporary');
   f.commit('keep.txt', 'master two'); f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part');
-  expect(f.run().exitCode).toBe(0);
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION');
+});
+test('a non-ancestor allowlist row is reported and ignored, not an abort', () => {
+  const f = fixture(); f.git('rm', 'keep.txt'); const stray = f.commit('stray.txt', 'not on master'); trustedPolicy(f, null);
+  f.git('switch', '-q', 'master'); const row = JSON.parse(f.git('show', 'HEAD:scripts/master-preserved-allowlist.json'))[0];
+  f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([{ ...row, masterCommit: stray }]));
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); const strayOnly = f.git('show', 'HEAD:scripts/master-preserved-allowlist.json');
+  f.git('switch', '-q', 'part'); f.commit('scripts/master-preserved-allowlist.json', strayOnly);
+  let r = f.run(); expect(r.exitCode).toBe(1);
+  expect(r.stdout.toString()).toContain(`IGNORED_EXCEPTION "keep.txt" ${stray}`); expect(r.stdout.toString()).toContain('UNLISTED_DELETION');
+  f.git('switch', '-q', 'master'); f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([{ ...row, masterCommit: stray }, row]));
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); const both = f.git('show', 'HEAD:scripts/master-preserved-allowlist.json');
+  f.git('switch', '-q', 'part'); f.commit('scripts/master-preserved-allowlist.json', both);
+  r = f.run(); expect(r.exitCode).toBe(0); expect(r.stdout.toString()).toContain('IGNORED_EXCEPTION');
 });
 test('nested repo and nested working directory reject the same stale tree', () => {
   const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); mkdirSync(join(f.root, 'nested'));
@@ -306,6 +325,11 @@ test('criss-cross best bases fail closed rather than hiding a candidate undo', (
   const head = f.git('commit-tree', `${b}^{tree}`, '-p', b, '-p', a, '-m', 'candidate merge');
   expect(f.git('merge-base', '--all', master, head).split('\n').length).toBe(2);
   const r = f.run('--head', head); expect(r.exitCode).toBe(2); expect(r.stderr.toString()).toContain('multiple_merge_bases');
+  const plain = f.run('--head', head, '--branch', 'fix/plain');
+  expect(plain.exitCode).toBe(0); expect(plain.stdout.toString()).toContain('not a Rust PR');
+  f.git('switch', '-q', '--detach', head); const rust = f.commit('rust/new.rs', '// Rust work');
+  const selected = f.run('--head', rust, '--branch', 'fix/plain');
+  expect(selected.exitCode).toBe(2); expect(selected.stderr.toString()).toContain('multiple_merge_bases');
 });
 test('plain branch capability contract change is selected', () => {
   const f = fixture(); f.commit('src/core/engine-capabilities.ts', '// engine contract');
@@ -412,19 +436,33 @@ for (const capture of ['$&', '$1']) test(`alias capture ${capture} remains liter
   expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
 });
 
-test('combined rollback exact approval can name a newer ancestral master commit', () => {
+test('combined rollback approval must name the combined commit, not a newer one', () => {
   const f = fixture(); f.git('switch', '-q', 'master'); const old = f.commit('keep.txt', 'before combined');
   writeFileSync(join(f.root, 'keep.txt'), 'combined new'); chmodSync(join(f.root, 'keep.txt'), 0o755);
   f.git('add', 'keep.txt'); f.git('commit', '-qm', 'combined'); const current = f.git('rev-parse', 'HEAD');
   const newer = f.commit('unrelated.txt', 'later');
   f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([{ path: 'keep.txt', masterBlob: f.git('rev-parse', `${current}:keep.txt`), masterMode: '100755', headBlob: f.git('rev-parse', `${old}:keep.txt`), headMode: '100755', masterCommit: newer, reason: 'Approved exact pair.' }]));
   f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master');
-  f.commit('keep.txt', 'before combined'); expect(f.run().exitCode).toBe(0);
+  f.commit('keep.txt', 'before combined'); expect(f.run().exitCode).toBe(1);
+  f.git('switch', '-q', 'master'); const row = JSON.parse(f.git('show', 'HEAD:scripts/master-preserved-allowlist.json'))[0];
+  f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([{ ...row, masterCommit: current }]));
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.git('merge', '--no-edit', 'master');
+  expect(f.run().exitCode).toBe(0);
 });
 
 for (const config of [[], { compilerOptions: [] }, null, { compilerOptions: null }]) test(`non-object config fails closed: ${JSON.stringify(config)}`, () => {
   const f = fixture(); f.commit('tsconfig.json', JSON.stringify(config)); const r = f.run('--branch', 'fix/plain');
   expect(r.exitCode).toBe(2); expect(r.stderr.toString()).toContain('unsupported_tsconfig_object');
+});
+
+test('JSONC tsconfig with comments and trailing commas routes instead of failing', () => {
+  const f = fixture();
+  f.commit('tsconfig.json', '\uFEFF{\n  // line comment, "//" inside a string stays\n  "compilerOptions": { /* block */ "baseUrl": "./", "paths": { "@x/*": ["src/*",], }, },\n}\n');
+  let r = f.run('--branch', 'fix/plain'); expect(r.exitCode).toBe(0); expect(r.stdout.toString()).toContain('not a Rust PR');
+  f.commit('src/eval/example/jsonc.ts', "import '@x/core/rust-engine/addon-loader.ts';");
+  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+  f.commit('tsconfig.json', '{ /* unterminated "compilerOptions": {} }');
+  r = f.run('--branch', 'fix/plain'); expect(r.exitCode).toBe(2);
 });
 
 test('baseUrl dot-slash is equivalent to dot', () => {

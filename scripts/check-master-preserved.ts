@@ -11,8 +11,9 @@
  * all master history, including rename sources. Novel shared-file edits pass. Only stale copies
  * and unlisted deletions fail. Policy comes from trusted master and binds path,
  * current master blob/mode, candidate blob/mode and reason. A stale-copy exception
- * must additionally name the undone masterCommit; path-only exemptions cannot
- * hide reverts. Updating the current master entry expires every prior binding.
+ * must name every undone masterCommit; path-only exemptions cannot hide reverts.
+ * A deletion or resurrection exception expires once master changes the path after
+ * its masterCommit, even back to the bound pair. Non-ancestor rows are reported and ignored.
  * Callers can import inspectMasterPreserved to inspect pinned commits without
  * checkout changes. This does not implement cutter stale-base/test-delete rules.
  */
@@ -47,7 +48,7 @@ function jsonFile(root: string, head: string, entries: Map<string, string>, path
   return JSON.parse(git(root, 'show', `${head}:${path}`));
 }
 type Exception = { path: string; masterBlob: string | null; masterMode: string | null; headBlob: string | null; headMode: string | null; reason: string; masterCommit?: string };
-function exceptions(value: unknown, masterTree: Map<string, string>, headTree: Map<string, string>): Map<string, Exception[]> {
+function exceptions(value: unknown, masterTree: Map<string, string>, headTree: Map<string, string>, root: string, master: string, ignored: Exception[]): Map<string, Exception[]> {
   if (value === undefined) return new Map();
   if (!Array.isArray(value)) throw new Error(`${ALLOWLIST} must contain change-bound entries`);
   const allowed = new Map<string, Exception[]>();
@@ -62,8 +63,10 @@ function exceptions(value: unknown, masterTree: Map<string, string>, headTree: M
     }
     const matches = (entry: string | undefined, blob: string | null, mode: string | null) =>
       blob === null ? entry === undefined : entry === `${mode} ${mode === '160000' ? 'commit' : 'blob'} ${blob}`;
-    if (matches(masterTree.get(row.path), row.masterBlob, row.masterMode)
-      && matches(headTree.get(row.path), row.headBlob, row.headMode)) allowed.set(row.path, [...(allowed.get(row.path) ?? []), row]);
+    if (!matches(masterTree.get(row.path), row.masterBlob, row.masterMode) || !matches(headTree.get(row.path), row.headBlob, row.headMode)) continue;
+    // A row naming a commit outside master history approves nothing; report it, never abort.
+    if (row.masterCommit && spawnSync('git', ['merge-base', '--is-ancestor', row.masterCommit, master], { cwd: root }).status !== 0) ignored.push(row);
+    else allowed.set(row.path, [...(allowed.get(row.path) ?? []), row]);
   }
   return allowed;
 }
@@ -104,7 +107,8 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
   // may explicitly use candidate policy while master has no checker.
   if (bootstrapPolicy && masterTree.has('scripts/check-master-preserved.ts')) throw new Error('Bootstrap forbidden once master has the checker');
   const policyRef = bootstrapPolicy ? head : master;
-  const allow = exceptions(jsonFile(root, policyRef, bootstrapPolicy ? headTree : masterTree, ALLOWLIST), masterTree, headTree);
+  const ignoredExceptions: Exception[] = [];
+  const allow = exceptions(jsonFile(root, policyRef, bootstrapPolicy ? headTree : masterTree, ALLOWLIST), masterTree, headTree, root, master, ignoredExceptions);
   const commits = new Set<string>();
   for (const base of bases) {
     if (!base) throw new Error('Cannot compute merge-base');
@@ -121,7 +125,8 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
   };
   // Read master history once; per-path git log calls make large cuts quadratic.
   const histories = new Map<string, { commit: string; blob: string; mode: string; oldBlob: string; oldMode: string }[]>();
-  const tokens = git(root, 'log', '--topo-order', '-m', '--format=COMMIT:%H', '--raw', '-z', '--no-abbrev', '--find-renames', master).split('\0');
+  // Merges count only for what they changed against their first parent; side commits keep their own rows.
+  const tokens = git(root, 'log', '--topo-order', '--diff-merges=first-parent', '--format=COMMIT:%H', '--raw', '-z', '--no-abbrev', '--find-renames', master).split('\0');
   const renamed = new Map<string, Set<string>>();
   let commit = '';
   for (let i = 0; i < tokens.length; i++) {
@@ -140,33 +145,29 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     const history = [...sources].flatMap(source => histories.get(source) ?? []);
     const exactHistory = histories.get(path) ?? [];
     const latest = exactHistory[0];
+    const rows = allow.get(path) ?? [];
+    const names = (undone: string) => rows.some(row => row.masterCommit === undone);
+    // Bound to master as of masterCommit: any later change to the path, even a restore, expires it.
+    const unchangedSince = () => rows.some(row => row.masterCommit
+      && !git(root, '--literal-pathspecs', 'rev-list', '-n', '1', `${row.masterCommit}..${master}`, '--', path).trim());
     if (current && !candidate) {
-      const permitted = (allow.get(path) ?? []).some(row => {
-        if (!row.masterCommit) return false;
-        git(root, 'merge-base', '--is-ancestor', row.masterCommit, master);
-        return true;
-      });
-      if (!permitted) { unlistedDeletions.push(path); if (history[0]) record(history[0].commit, path); }
+      if (!unchangedSince()) { unlistedDeletions.push(path); if (history[0]) record(history[0].commit, path); }
       continue;
     }
     if (!candidate || candidate === current) continue;
     if (!current && latest?.mode === '000000') {
-      if (!(allow.get(path) ?? []).some(row => {
-        if (!row.masterCommit) return false;
-        git(root, 'merge-base', '--is-ancestor', row.masterCommit, master);
-        return true;
-      })) { staleCopies.push(path); record(latest.commit, path); }
+      if (!unchangedSince()) { staleCopies.push(path); record(latest.commit, path); }
       continue;
     }
     const [mode, , blob] = candidate.split(' ');
     const combinedRollback = history.find(row => row.oldBlob !== row.blob && row.oldMode !== row.mode
       && ((blob === row.oldBlob && mode === row.mode) || (mode === row.oldMode && blob === row.blob)));
-    if (combinedRollback && !(allow.get(path) ?? []).some(row => row.masterCommit && spawnSync('git', ['merge-base', '--is-ancestor', row.masterCommit, master], { cwd: root }).status === 0)) { staleCopies.push(path); record(combinedRollback.commit, path); }
+    if (combinedRollback && !names(combinedRollback.commit)) { staleCopies.push(path); record(combinedRollback.commit, path); }
     const newer: string[] = [];
     for (const revision of history) {
       if (revision.blob === blob && revision.mode === mode) {
-        const approved = (allow.get(path) ?? []).filter(row => row.masterCommit && spawnSync('git', ['merge-base', '--is-ancestor', row.masterCommit, master], { cwd: root }).status === 0);
-        const denied = approved.length ? [] : newer;
+        // Approval is scoped to the undone commits a row names, never every newer commit.
+        const denied = newer.filter(undone => !names(undone));
         if (denied.length) { staleCopies.push(path); for (const commit of denied) record(commit, path); }
         break;
       }
@@ -174,7 +175,7 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     }
   }
   const reverted: RevertedCommit[] = [...undone].map(([commit, paths]) => ({ commit, paths: [...paths].sort() }));
-  return { head, master, bases: [...bases], checked: new Set([...commits, ...undone.keys()]).size, reverted, staleCopies, unlistedDeletions };
+  return { head, master, bases: [...bases], checked: new Set([...commits, ...undone.keys()]).size, reverted, staleCopies, unlistedDeletions, ignoredExceptions };
 }
 
 // Files that decide or wire an engine, not ordinary engine consumers.
@@ -193,18 +194,27 @@ const ENGINE_WIRING = new Set([
 export function isRustPullRequest(root: string, headRef: string, branch: string): boolean {
   root = git(root, 'rev-parse', '--show-toplevel').trim();
   const head = commitId(root, headRef); const master = commitId(root, 'origin/master');
-  const base = uniqueMergeBase(root, master, head);
-  for (const ref of new Set([head, base, master])) routingOptions(root, ref);
+  const bases = git(root, 'merge-base', '--all', master, head).trim().split('\n').filter(Boolean);
+  const refs = [...new Set([head, ...bases, master])];
+  for (const ref of refs) routingOptions(root, ref);
   if (/^(rust-engine\/|vorflux\/part)/.test(branch) || branch === 'vorflux/ci-refuse-master-undo') return true;
-  const changed = git(root, 'diff', '--name-only', '--no-renames', '-z', base, head).split('\0').filter(Boolean);
+  // Criss-cross history has no single fork: route on the candidate's own commits
+  // (merges count only where they differ from every parent), never master's.
+  const changed = [...new Set((bases.length === 1 ? git(root, 'diff', '--name-only', '--no-renames', '-z', bases[0]!, head)
+    : git(root, 'log', '--format=', '--name-only', '--no-renames', '--cc', '-z', head, '--not', master)).split('\0').map(p => p.trim()).filter(Boolean))];
   if (changed.some(path => ENGINE_WIRING.has(path) || /^(rust\/|src\/commands\/rust-|src\/core\/rust-engine|src\/shadow\/|test\/engine-parity\/|test\/rust-|docs\/handoff\/parts-cutter\/|scripts\/(check-master-preserved\.ts|master-preserved-allowlist\.json)$|\.github\/workflows\/rust-)/.test(path))) return true;
   // Scan both committed sides so deletion, rename and import removal still select.
   // Resolve each side's own tsconfig paths; never load or execute candidate code.
-  return [...new Set([head, base, master])].some(ref => hasChangedAddonImporter(root, ref, changed));
+  return refs.some(ref => hasChangedAddonImporter(root, ref, changed));
 }
 
+// tsconfig is JSONC: drop comments, then trailing commas, outside strings; JSON.parse still rejects the rest.
+function parseJsonc(text: string): unknown {
+  const bare = text.replace(/^\uFEFF/, '').replace(/"(?:[^"\\\n]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, m => m.startsWith('"') ? m : ' ');
+  return JSON.parse(bare.replace(/"(?:[^"\\\n]|\\.)*"|,(\s*[}\]])/g, (m, tail?: string) => tail ?? m));
+}
 function routingOptions(root: string, ref: string) {
-  const config = tree(root, ref).has('tsconfig.json') ? JSON.parse(git(root, 'show', `${ref}:tsconfig.json`)) : {};
+  const config = tree(root, ref).has('tsconfig.json') ? parseJsonc(git(root, 'show', `${ref}:tsconfig.json`)) : {};
   const plain = (value: unknown): value is Record<string, any> => value !== null && typeof value === 'object' && !Array.isArray(value);
   if (!plain(config) || (config.compilerOptions !== undefined && !plain(config.compilerOptions))) throw new Error('unsupported_tsconfig_object: expected plain tsconfig and compilerOptions objects');
   const options = config.compilerOptions ?? {};
@@ -264,6 +274,7 @@ if (import.meta.main) {
     const result = inspectMasterPreserved(root, head, 'origin/master', bootstrap);
     for (const path of result.staleCopies) console.log(`STALE_COPY ${JSON.stringify(path)}`);
     for (const path of result.unlistedDeletions) console.log(`UNLISTED_DELETION ${JSON.stringify(path)}`);
+    for (const row of result.ignoredExceptions) console.log(`IGNORED_EXCEPTION ${JSON.stringify(row.path)} ${row.masterCommit} (not a master ancestor; approves nothing)`);
     const failed = result.reverted.length > 0 || result.staleCopies.length > 0 || result.unlistedDeletions.length > 0;
     for (const item of result.reverted) {
       console.log(`REVERTED ${item.commit}`);
