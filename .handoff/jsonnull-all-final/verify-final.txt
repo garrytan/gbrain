@@ -1,0 +1,18 @@
+BRIEF specialist-batched MATCH rendered=b299ce1a2f66 sent=b299ce1a2f66
+BRIEF adversarial-native MATCH rendered=14100916c7be sent=14100916c7be
+BRIEF outside-voice NOT_SENT rendered=a323ed6d6cff sent=-
+BRIEF targeted MATCH rendered=0e7a3742eb5c sent=0e7a3742eb5c
+OUTPUT targeted MATCH sha=bffd81654a8b findings=0
+OUTPUT outside-voice MISMATCH sha=bb53cee587d7 findings=0 brief_not_sent_verbatim
+OUTPUT specialist-batched MATCH sha=bffd81654a8b findings=0
+OUTPUT adversarial-native MATCH sha=021b1086a51b findings=0
+JUDGE - OK dropped=[] downgraded=[] added=0 promoted=0 folded=0
+VERDICT targeted AGREES declared=0 parsed=0
+VERDICT outside-voice MISSING declared=missing parsed=0
+VERDICT specialist-batched AGREES declared=0 parsed=0
+VERDICT adversarial-native AGREES declared=0 parsed=0
+TARGETED_RECORD: classes=money status=done findings=0 brief=11e787e14e2e rules=28a7f7bb37a3f1bd read=76200c9b1a17
+REVIEW_EXCLUDE_RECORD: digest=3ee57d162c022133b1701bb74ee7abc3730d59ffa8aa46e52321f6110ba9405d (gstack-ship-receipt write --review-exclude 3ee57d162c022133b1701bb74ee7abc3730d59ffa8aa46e52321f6110ba9405d)
+OUTSIDE_VOICE_RECORD_WITHHELD: VERIFY is dirty, so the outside voice's record does not bind; fix the rows above and verify again (crew/docs/troubleshooting.md#outside-voice-record-withheld)
+VERIFY_VERDICT: agree=3 asked=4 (informational: a disagreeing count already counts its blockers; docs/review-policy.md#verdict-line)
+VERIFY: dirty briefs=4 outputs=4 voided=0
