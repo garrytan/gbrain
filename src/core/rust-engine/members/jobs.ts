@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const JOBS_MEMBERS = {
+  listDueWakeWatches: 'minion_queue',
   settleWakeWatch: 'minion_queue',
   claimWakeWatch: 'minion_queue',
   endWakeWatches: 'minion_queue',

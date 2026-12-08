@@ -3,6 +3,7 @@ import type * as JobsWake from '../engine-sql/jobs-wake.ts';
 import type { OauthClientRow } from '../engine-sql/oauth-clients.ts';
 
 export interface JobsMembers {
+  listDueWakeWatches(spec?: { ids?: readonly number[] }): Promise<JobsWake.WakeRow[]>;
   settleWakeWatch(settle: JobsWake.WakeWatchSettle): Promise<boolean>;
   claimWakeWatch(id: number, leaseSeconds: number): Promise<{ lease: string; attempts: number } | null>;
   endWakeWatches(spec: JobsWake.EndWakeWatches): Promise<JobsWake.EndedWakeWatch[]>;

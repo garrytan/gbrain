@@ -136,3 +136,91 @@ export async function settleWakeWatch(tx: Raw, s: WakeWatchSettle): Promise<bool
     [s.id, s.state, s.marker ?? null, s.attempts ?? null, s.delayS ?? null, s.error ?? null, s.lease]);
   return rows.length > 0;
 }
+
+const TERMINAL = "('completed', 'failed', 'dead', 'cancelled')";
+
+const WRITE_TERMINAL = "('failed', 'conflict', 'cancelled')";
+
+const JOB_EVENT = 'gbrain.job.finished';
+
+const WRITE_EVENT = 'gbrain.write.settled';
+
+const CRON_EVENT = 'gbrain.cron.finished';
+
+const CREATED_US = '(floor(extract(epoch FROM w.created_at) * 1000000))::bigint::text';
+
+const FINISHED_US = '(floor(extract(epoch FROM j.finished_at) * 1000000))::bigint::text';
+
+const SETTLED_US = '(floor(extract(epoch FROM COALESCE(r.completed_at, r.updated_at)) * 1000000))::bigint::text';
+
+export interface WakeRow {
+  id: number;
+  event: string;
+  target: string;
+  target_ref: string | null;
+  principal_kind: WakePrincipalKind;
+  principal_id: string;
+  member_id: string | null;
+  wake_user: string;
+  ws_subscription_id: string;
+  attempts: number;
+  created_us: string;
+  job_id: number | null;
+  job_name: string | null;
+  job_status: string | null;
+  /** GST-4010: the watcher submitted the job, or is a local stdio watch (the job owner fence at delivery time). */
+  job_visible: boolean | null;
+  started_at: Date | string | null;
+  finished_at: Date | string | null;
+  finished_us: string | null;
+  req_id: string | null;
+  req_state: string | null;
+  req_operation: string | null;
+  req_source_id: string | null;
+  req_created_at: Date | string | null;
+  req_settled_at: Date | string | null;
+  req_settled_us: string | null;
+  run_id: number | string | null;
+  run_status: string | null;
+  run_finished_at: Date | string | null;
+}
+
+const DUE_LIMIT_SQL = '20';
+
+export async function listDueWakeWatches(tx: Raw, spec: { ids?: readonly number[] } = {}): Promise<WakeRow[]> {
+  const byId = spec.ids !== undefined;
+  const rows = await tx.executeRaw<WakeRow>(
+    `SELECT w.id, w.event, w.target, w.target_ref, w.principal_kind, w.principal_id, w.member_id, w.wake_user, w.ws_subscription_id, w.attempts,
+       ${CREATED_US} AS created_us,
+       j.id AS job_id, j.name AS job_name, j.status AS job_status, j.started_at, j.finished_at, ${FINISHED_US} AS finished_us,
+       (w.principal_kind = 'local_stdio'
+         OR (((j.submission_authority->'principal'->>'kind' = w.principal_kind AND j.submission_authority->'principal'->>'id' = w.principal_id)
+              OR (j.submission_authority->'principal' IS NULL AND w.principal_kind = 'oauth_client' AND j.data->>'__owner_client_id' = w.principal_id))
+             AND COALESCE(j.submission_authority->'grant'->'actor'->>'system', '') = '' AND COALESCE(j.submission_authority->'grant'->'actor'->>'external_id', '') = ''
+             AND COALESCE(j.submission_authority->'grant'->'actor'->>'member', '') = '' AND j.submission_authority->'grant'->'actingFor' IS NULL)) IS TRUE AS job_visible,
+       r.id::text AS req_id, r.state AS req_state, r.operation AS req_operation, r.source_id AS req_source_id, r.created_at AS req_created_at,
+       COALESCE(r.completed_at, r.updated_at) AS req_settled_at, ${SETTLED_US} AS req_settled_us,
+       c.id AS run_id, c.status AS run_status, c.finished_at AS run_finished_at
+  FROM wake_subscriptions w
+  LEFT JOIN minion_jobs j ON w.event = '${JOB_EVENT}' AND j.id = CASE WHEN w.event = '${JOB_EVENT}' AND w.target ~ '^[0-9]{1,18}$' THEN w.target::bigint END
+  LEFT JOIN persistence_requests r ON w.event = '${WRITE_EVENT}'
+       AND r.id = CASE WHEN w.event = '${WRITE_EVENT}' AND w.target_ref ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN w.target_ref::uuid END
+  LEFT JOIN LATERAL (SELECT cr.id, cr.status, cr.finished_at FROM wake_cron_runs cr
+       WHERE w.event = '${CRON_EVENT}' AND cr.name = w.target AND cr.finished_at >= w.created_at ORDER BY cr.finished_at, cr.id LIMIT 1) c ON true
+ WHERE w.state = 'open' AND w.next_attempt_at <= now() AND (w.lease_until IS NULL OR w.lease_until < now())
+   AND CASE w.event
+     WHEN '${JOB_EVENT}' THEN (j.id IS NULL OR j.status IN ${TERMINAL})
+     WHEN '${WRITE_EVENT}' THEN (r.id IS NULL OR r.state IN ${WRITE_TERMINAL} OR (r.state = 'committed' AND r.recovery IS NULL))
+     WHEN '${CRON_EVENT}' THEN c.id IS NOT NULL
+     ELSE false END
+   ${byId ? 'AND w.id = ANY($1::bigint[])' : ''}
+ ORDER BY w.next_attempt_at, w.id
+ LIMIT ${DUE_LIMIT_SQL}`, byId ? [spec.ids] : []);
+  return rows.map(r => ({
+    ...r,
+    id: Number(r.id),
+    attempts: Number(r.attempts),
+    job_id: r.job_id == null ? null : Number(r.job_id),
+    run_id: r.run_id == null ? null : Number(r.run_id),
+  }));
+}

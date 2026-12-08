@@ -1,3 +1,4 @@
+import type {WakeRow} from '../../engine-sql/jobs-wake.ts';
 import type {EndWakeWatches,EndedWakeWatch,WakeWatchSettle} from '../../engine-sql/jobs-wake.ts';
 import type {WakeForgetClaim,WakeForgetSettle} from '../../engine-sql/jobs-wake.ts';
 import type {WakeWatchFilter,WakeWatchRow} from '../../engine-sql/jobs-wake.ts';
@@ -28,3 +29,8 @@ export const claimWakeWatch: StoreMember<[id: number, leaseSeconds: number], { l
 
 export const settleWakeWatch: StoreMember<[settle: WakeWatchSettle], boolean> = (brain, settle) =>
   call('settleWakeWatch', () => brain.settleWakeWatch(settle));
+
+const DUE_DATES = ['started_at', 'finished_at', 'req_created_at', 'req_settled_at', 'run_finished_at'] as const;
+
+export const listDueWakeWatches: StoreMember<[spec?: { ids?: readonly number[] }], WakeRow[]> = async (brain, spec) =>
+  (await call<WakeRow[]>('listDueWakeWatches', () => brain.listDueWakeWatches(spec?.ids ? [...spec.ids] : null))).map(r => withDates(r, DUE_DATES));
