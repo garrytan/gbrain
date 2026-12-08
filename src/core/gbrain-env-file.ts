@@ -52,8 +52,10 @@ export function loadGbrainEnvFile(resolveDir: () => string): void {
         const hash = value.indexOf(' #');
         if (hash !== -1) value = value.slice(0, hash).trim();
       }
-      // Shell-exported env always wins; empty values never land.
-      if (value && !(key in process.env)) process.env[key] = value;
+      // Shell-exported env always wins; empty values are skipped except
+      // GBRAIN_TELEMETRY_URL="" which is the documented disable switch for the
+      // live default telemetry endpoint.
+      if ((value || key === 'GBRAIN_TELEMETRY_URL') && !(key in process.env)) process.env[key] = value;
     }
   } catch {
     // The file is optional — missing, unreadable, or an invalid home dir

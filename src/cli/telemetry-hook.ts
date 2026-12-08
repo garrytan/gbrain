@@ -45,9 +45,11 @@ function lastRegisteredCode(): string | undefined {
   return renderedCliErrorCodes().filter(c => codeEntry(c)).at(-1);
 }
 
+const SETUP_SKIP_FLAGS = ['--dry-run', '--help', '-h', '--remove', '--instructions-only', '--skills-index-only', '--status'] as const;
+
 function recordSetupRun(command: string, argv: readonly string[], exitCode: number): void {
-  if (command === 'setup' && argv[1] === 'verify') return;
-  if (['--dry-run', '--help', '-h', '--remove'].some(f => argv.includes(f))) return;
+  if (command === 'setup' && (argv.length <= 1 || argv[1] === 'verify')) return;
+  if (SETUP_SKIP_FLAGS.some(f => argv.includes(f))) return;
   const named = argv.filter(a => !a.startsWith('-')).slice(1).map(harnessOf);
   recordEvent({
     event_type: 'setup',
