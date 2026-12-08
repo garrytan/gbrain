@@ -287,8 +287,10 @@ export async function derivedStreamRows(tx: Pick<BrainEngine, 'executeRaw'>, row
 }
 
 /** The stream slug of each derived row in `sourceId` (fact: its fence page or entity; take: its page; page: itself). */
-export async function derivedStreamSlugs(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, rows: readonly DerivedRow[]): Promise<Map<string, string>> {
-  return new Map((await derivedStreamRows(tx, rows, sourceId)).map(r => [r.ref, r.slug]));
+export async function derivedStreamSlugs(tx: Pick<BrainEngine, 'listDerivedStreamSlugs'>, sourceId: string, rows: readonly DerivedRow[]): Promise<Map<string, string>> {
+  const ids = (table: string) => rows.filter(r => r.table === table && /^\d+$/.test(r.id)).map(r => Number(r.id));
+  const found = await tx.listDerivedStreamSlugs(sourceId, ids('facts'), ids('takes'), ids('pages'));
+  return new Map(found.map(r => [r.ref, r.slug]));
 }
 
 export interface DerivedTarget { ref: string; slug: string; draft: Omit<BeliefEventDraft, 'eventType' | 'cause' | 'value'> }
@@ -351,8 +353,7 @@ export async function appendDerivedHidden(tx: BrainEngine, input: { sourceId: st
     if (!source) continue;
     const group = bySource.get(targetSource)!;
     const keys = [...new Set(group.map(t => t.draft.subjectKey))];
-    const known = new Set((await tx.executeRaw<{ subject_key: string }>(`SELECT DISTINCT subject_key FROM belief_events WHERE source_id = $1 AND subject_key = ANY($2::text[])`,
-      [targetSource, keys])).map(r => r.subject_key));
+    const known = new Set(await tx.listKnownBeliefSubjectKeys(targetSource, keys));
     const active = coverageActive(source.coverage);
     const seen = new Set<string>();
     const kept: DerivedTarget[] = [];

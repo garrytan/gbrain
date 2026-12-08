@@ -237,6 +237,7 @@ test/engine-parity/timeline.test.ts	16	0
 test/engine-parity/title-fuzzy-like-bound.test.ts	1	0
 test/engine-parity/title-fuzzy-unicode.test.ts	1	0
 test/engine-parity/topology-named-stop.test.ts	2	0
+test/engine-parity/transaction-settings.test.ts	14	0
 test/engine-parity/traversal-cache.test.ts	4	0
 test/engine-parity/trust-fence.test.ts	4	3
 test/engine-parity/trust-floor-refusal.test.ts	1	0
