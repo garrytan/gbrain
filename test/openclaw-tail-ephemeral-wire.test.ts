@@ -1930,12 +1930,53 @@ describe('OpenClaw 2026.12.4 double-assemble() lifecycle regressions (GST-5785)'
       const nRef = { sessionId: 's-oneshot', sessionKey: 'agent:main:main' };
       await noticeEng.assemble({ ...nRef, messages: [], prompt: 'Show my briefing' });
       expect(noticeCoord.handleBeforePromptBuild({ ...nRef, turnId: 'run:os-1' })).toBeUndefined();
-      // Call #2 (same turn, no turnId): reuses cacheable staged bundle so one-shot notices survive to before_model_request!
+      // Call #2 (same turn, no turnId): carries pending one-shot notices forward across both local & host-resolver builds!
       await noticeEng.assemble({ ...nRef, messages: [], prompt: 'Show my briefing' });
-      expect(oneShotCalls).toBe(1);
       const osTail = noticeCoord.resolveForModelRequest({ ...nRef, turnId: 'run:os-1' });
       expect(osTail).toContain('One-shot learned notice.');
       expect(osTail).toContain('One-shot at-risk notice.');
+      noticeCoord.markModelRequestDelivered(nRef);
+
+      // 2b. Host-resolver build ALSO preserves one-shot notices across same-turn double-assemble while still refreshing resolveEntities
+      let hostOneShotCalls = 0;
+      let hostResolveCalls = 0;
+      const hostNoticeCoord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const hostNoticeEng = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: hostNoticeCoord,
+        resolveEntities: async () => {
+          hostResolveCalls += 1;
+          return {
+            text: `## Brain pages mentioned this turn\n- host-call-${hostResolveCalls}`,
+            pointers: [{ slug: 'people/alice-example', display: 'Alice Example', synopsis: 'Founder', source_id: 'default', arm: 'title' as const, confidence: 0.9 }],
+          };
+        },
+        coreLane: createOpenClawCoreLane({
+          workspaceDir: ws,
+          timeoutMs: 500,
+          fetcher: async () => {
+            hostOneShotCalls += 1;
+            return {
+              kind: 'fresh',
+              identity: 'v2/brain=b1/sources=default/g=1/wd=0',
+              value: {
+                text: '## Core Memory\nStable host profile',
+                pressure: null,
+                learned: hostOneShotCalls === 1 ? { run_id: 'lr-host', text: 'Host one-shot learned.' } : null,
+                atRisk: null,
+              },
+            };
+          },
+        }),
+      });
+      const hnRef = { sessionId: 's-host-oneshot', sessionKey: 'agent:main:main' };
+      await hostNoticeEng.assemble({ ...hnRef, messages: [], prompt: 'Check Alice Example' });
+      await hostNoticeEng.assemble({ ...hnRef, messages: [], prompt: 'Check Alice Example' });
+      expect(hostResolveCalls).toBeGreaterThanOrEqual(2);
+      const hnTail = hostNoticeCoord.resolveForModelRequest({ ...hnRef, turnId: 'run:hn-1' });
+      expect(hnTail).toContain('Host one-shot learned.');
 
       // 3. Layout A retry where inactive before_prompt_build sends stable msg: ID does NOT consume retry eligibility for before_model_request(run:r2)!
       const msgRetryCoord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
@@ -1961,6 +2002,47 @@ describe('OpenClaw 2026.12.4 double-assemble() lifecycle regressions (GST-5785)'
       expect(msgRetryCoord.resolveForModelRequest({ ...mRef, turnId: 'run:r2' })).toContain('Pass2 task');
     } finally {
       rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  test('shared coordinator enforces workspace/brain partition isolation, rebuilds repeated prompts after delivery, and learning runId after msg: does not duplicate Layout B', async () => {
+    const wsA = makeWorkspace(['Workspace A task']);
+    const wsB = makeWorkspace(['Workspace B task']);
+    try {
+      // 1. Shared coordinator across two workspaces never leaks Workspace A context into Workspace B even on same sessionKey & prompt
+      const sharedCoord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const engA = createGBrainContextEngine({ workspaceDir: wsA, contextFolding: false, promptCacheMode: 'tail_ephemeral', tailCoordinator: sharedCoord });
+      const engB = createGBrainContextEngine({ workspaceDir: wsB, contextFolding: false, promptCacheMode: 'tail_ephemeral', tailCoordinator: sharedCoord });
+      const ref = { sessionId: 's-switch', sessionKey: 'agent:main:main' };
+      await engA.assemble({ ...ref, messages: [], prompt: 'Status check' });
+      await engB.assemble({ ...ref, messages: [], prompt: 'Status check' });
+      const tailB = sharedCoord.resolveForModelRequest({ ...ref, turnId: 'run:sw-1' });
+      expect(tailB).toContain('Workspace B task');
+      expect(tailB).not.toContain('Workspace A task');
+
+      // 2. Delivered anonymous turn rebuilds fresh live context when workspace mutates on a repeated prompt (never serves stale forever)
+      sharedCoord.markModelRequestDelivered(ref);
+      writeFileSync(join(wsB, 'ops', 'tasks.md'), '## Today\n- [ ] Workspace B updated task\n');
+      await engB.assemble({ ...ref, messages: [], prompt: 'Status check' });
+      const freshTailB = sharedCoord.resolveForModelRequest({ ...ref, turnId: 'run:sw-2' });
+      expect(freshTailB).toContain('Workspace B updated task');
+      expect(freshTailB).not.toContain('Workspace B task');
+
+      // 3. Layout B: before_prompt_build binding msg:m-1 then re-assemble then learning run:r-1 does NOT duplicate appendContext!
+      const lbCoord = new TurnTailCoordinator({ initialMode: 'prompt_build', hasPromptBuildHook: true });
+      const lbEng = createGBrainContextEngine({ workspaceDir: wsA, contextFolding: false, promptCacheMode: 'tail_ephemeral', tailCoordinator: lbCoord });
+      const lbRef = { sessionId: 's-lb-learn', sessionKey: 'agent:main:main' };
+      await lbEng.assemble({ ...lbRef, messages: [], prompt: 'Learn run id' });
+      expect(lbCoord.handleBeforePromptBuild({ ...lbRef, turnId: 'msg:m-1' })?.appendContext).toContain('Workspace A task');
+      await lbEng.assemble({ ...lbRef, messages: [], prompt: 'Learn run id' });
+      // First hook carrying run:r-1 learns boundRunId without resetting deliveredByPromptBuild -> returns undefined (no duplicate!)
+      expect(lbCoord.handleBeforePromptBuild({ ...lbRef, turnId: 'run:r-1' })).toBeUndefined();
+      // A subsequent retry with a conflicting run:r-2 after another re-assemble DOES redeliver cleanly!
+      await lbEng.assemble({ ...lbRef, messages: [], prompt: 'Learn run id' });
+      expect(lbCoord.handleBeforePromptBuild({ ...lbRef, turnId: 'run:r-2' })?.appendContext).toContain('Workspace A task');
+    } finally {
+      rmSync(wsA, { recursive: true, force: true });
+      rmSync(wsB, { recursive: true, force: true });
     }
   });
 

@@ -221,10 +221,11 @@ export interface StagedTurnTail {
   preTurnMessageCount: number;
   preTurnHistoryDigest: string | null;
   promptSig: PromptSignature | null;
+  partitionKey: string | null;
   frozenPrefix: string;
   dynamicTail: string;
   estimatedTailTokens: number;
-  cacheable: boolean;
+  pendingOneShotNotices: string[];
   withdrawalVersion: number;
   deliveredByPromptBuild: boolean;
   deliveredByModelRequest: boolean;
@@ -488,24 +489,19 @@ export class TurnTailCoordinator {
   }
 
   /**
-   * Reuse an already-staged cacheable tail on a same-turn re-assemble so
-   * OpenClaw 2026.12.4's second assemble() preserves one-shot notices
-   * (learned/at-risk/pressure/backup) and avoids redundant brain reads while
-   * keeping delivery flags and retry rebind eligibility consistent.
+   * Return undelivered one-shot notices staged by an earlier assemble() on the
+   * same turn, partition, and withdrawal version so a second pre-delivery
+   * assemble() (OpenClaw 2026.12.4) never drops learned/at-risk/pressure/backup
+   * notices before either hook delivers them.
    */
-  getReusableSameTurnTail(params: SessionRef & TurnAssembleBoundary & { bypassCache?: boolean; expectedMode?: EphemeralDeliveryMode }): StagedTurnTail | null {
-    if (params.bypassCache) return null;
+  getPendingOneShotNotices(params: SessionRef & TurnAssembleBoundary & { partitionKey: string }): string[] {
     const existing = this.findEntry(params);
-    if (!existing || !existing.cacheable) return null;
-    if (params.expectedMode && existing.expectedMode !== params.expectedMode) return null;
-    if (existing.withdrawalVersion !== currentWithdrawalVersion()) return null;
-    if (!this.isSameTurnReassemble(existing, params)) return null;
-    existing.assembleCount += 1;
-    const incomingRunId = params.turnId && turnNamespaceOf(params.turnId) === 'run' ? params.turnId : null;
-    if (!incomingRunId && (existing.deliveredByPromptBuild || existing.deliveredByModelRequest)) {
-      existing.provisionalRunRebind = true;
-    }
-    return existing;
+    if (!existing || existing.pendingOneShotNotices.length === 0) return [];
+    if (existing.deliveredByModelRequest || existing.deliveredByPromptBuild || existing.handledByFallback) return [];
+    if (existing.withdrawalVersion !== currentWithdrawalVersion()) return [];
+    if (existing.partitionKey !== params.partitionKey) return [];
+    if (!this.isSameTurnReassemble(existing, params)) return [];
+    return existing.pendingOneShotNotices.slice();
   }
 
   private isSameTurnReassemble(existing: StagedTurnTail, incoming: TurnAssembleBoundary): boolean {
@@ -590,10 +586,11 @@ export class TurnTailCoordinator {
     preTurnHistoryDigest?: string | null;
     prompt?: string | null;
     hasPrompt?: boolean;
+    partitionKey?: string | null;
     frozenPrefix?: string;
     dynamicTail: string;
     estimatedTailTokens: number;
-    cacheable?: boolean;
+    pendingOneShotNotices?: string[];
     withdrawalVersion: number;
     expectedMode: EphemeralDeliveryMode;
   }): void {
@@ -633,10 +630,11 @@ export class TurnTailCoordinator {
       preTurnMessageCount: params.preTurnMessageCount,
       preTurnHistoryDigest: params.preTurnHistoryDigest ?? (isSameTurn && existing ? existing.preTurnHistoryDigest : null),
       promptSig: isSameTurn && existing ? (existing.promptSig ?? buildPromptSignature(params.prompt)) : buildPromptSignature(params.prompt),
+      partitionKey: params.partitionKey ?? null,
       frozenPrefix: params.frozenPrefix ?? '',
       dynamicTail: params.dynamicTail,
       estimatedTailTokens: params.estimatedTailTokens,
-      cacheable: params.cacheable === true,
+      pendingOneShotNotices: params.pendingOneShotNotices ? params.pendingOneShotNotices.slice() : [],
       withdrawalVersion: params.withdrawalVersion,
       deliveredByPromptBuild: isSameTurn && existing ? existing.deliveredByPromptBuild : false,
       deliveredByModelRequest: isSameTurn && existing ? existing.deliveredByModelRequest : false,
@@ -667,12 +665,13 @@ export class TurnTailCoordinator {
 
   private bindVerifyOrRebindRetry(entry: StagedTurnTail, candidate: string | null): boolean {
     const candIsRun = Boolean(candidate && turnNamespaceOf(candidate) === 'run');
-    if (
-      entry.provisionalRunRebind &&
-      candidate &&
-      (entry.boundTurnId || entry.boundRunId) &&
-      !sameTurnId(entry, candidate)
-    ) {
+    // Try normal bind/verify first so learning a cross-namespace run ID (e.g.
+    // after binding a msg: ID) never resets delivery state for the same attempt.
+    if (bindOrVerifyTurnId(entry, candidate)) {
+      if (candIsRun) entry.provisionalRunRebind = false;
+      return true;
+    }
+    if (entry.provisionalRunRebind && candidate && (entry.boundTurnId || entry.boundRunId)) {
       if (candIsRun && entry.boundTurnId && turnNamespaceOf(entry.boundTurnId) !== 'run') {
         entry.boundRunId = candidate;
       } else {
@@ -685,11 +684,7 @@ export class TurnTailCoordinator {
       entry.provisionalRunRebind = false;
       return true;
     }
-    if (!bindOrVerifyTurnId(entry, candidate)) return false;
-    // Keep retry eligibility until an actual run ID is verified (not merely a
-    // stable user-message ID on an inactive prompt hook).
-    if (candIsRun) entry.provisionalRunRebind = false;
-    return true;
+    return false;
   }
 
   handleBeforePromptBuild(params: SessionRef & { turnId: string | null }): { appendContext: string } | undefined {
@@ -710,6 +705,7 @@ export class TurnTailCoordinator {
     const formatted = formatEphemeralTurnTail(entry.dynamicTail);
     if (!formatted) return undefined;
     entry.deliveredByPromptBuild = true;
+    entry.pendingOneShotNotices = [];
     this.everDeliveredHook = true;
     return { appendContext: formatted };
   }
@@ -732,7 +728,10 @@ export class TurnTailCoordinator {
 
   markModelRequestDelivered(ref: SessionRef): void {
     const entry = this.findEntry(ref);
-    if (entry) entry.deliveredByModelRequest = true;
+    if (entry) {
+      entry.deliveredByModelRequest = true;
+      entry.pendingOneShotNotices = [];
+    }
     this.everDeliveredHook = true;
   }
 

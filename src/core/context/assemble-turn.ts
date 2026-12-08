@@ -33,7 +33,8 @@ export interface MemoizedTurnBundle {
   coreIdentity: string | null;
   dynamicTail: string;
   estimatedTailTokens: number;
-  cacheable: boolean;
+  oneShotNotices: string[];
+  partitionKey: string;
 }
 
 export interface CheckpointState {
@@ -139,26 +140,14 @@ async function assembleTailEphemeral(
     messages: params.effectiveMessages,
   });
 
-  const preserved =
-    coordinator.getPreservedMidTurnTail({
-      sessionId: params.sessionId,
-      sessionKey: params.sessionKey,
-      turnId: explicitTurnId,
-      hasPrompt: params.hasCurrentPrompt,
-      messageCount: params.messages.length,
-      historyDigest,
-    }) ??
-    coordinator.getReusableSameTurnTail({
-      sessionId: params.sessionId,
-      sessionKey: params.sessionKey,
-      turnId: explicitTurnId,
-      hasPrompt: params.hasCurrentPrompt,
-      messageCount: params.messages.length,
-      historyDigest,
-      prompt: currentPrompt,
-      bypassCache: params.hasHostResolver,
-      expectedMode: deliveryMode,
-    });
+  const preserved = coordinator.getPreservedMidTurnTail({
+    sessionId: params.sessionId,
+    sessionKey: params.sessionKey,
+    turnId: explicitTurnId,
+    hasPrompt: params.hasCurrentPrompt,
+    messageCount: params.messages.length,
+    historyDigest,
+  });
   if (preserved) {
     const foldingBudget =
       params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - preserved.estimatedTailTokens) : undefined;
@@ -202,10 +191,47 @@ async function assembleTailEphemeral(
       const reflexRes = await params.buildReflex(params.effectiveMessages);
       const backupNote = params.readBackupNote();
 
-      const dynamicParts: string[] = [contextBlock, ...coreParts.dynamicNotices];
+      const finalBrainPartition = coreParts.identity
+        ? deriveTurnMemoryBrainPartition({
+          workspaceDir: params.workspaceDir,
+          coreIdentity: coreParts.identity,
+          config: fileConfig,
+        })
+        : brainPartition;
+      const resolvedPartition: TurnMemoryPartition = {
+        ...partition,
+        brainId: finalBrainPartition.brainId,
+        sourceIncarnation: finalBrainPartition.sourceIncarnation,
+      };
+      const partitionKey = [
+        resolvedPartition.brainId,
+        resolvedPartition.sourceIncarnation,
+        resolvedPartition.readerScope,
+        resolvedPartition.surface,
+        resolvedPartition.sessionId,
+        String(resolvedPartition.withdrawalVersion),
+      ].join('\0');
+
+      const freshOneShotNotices: string[] = [...coreParts.dynamicNotices];
+      if (backupNote) freshOneShotNotices.push(backupNote);
+      const carriedNotices = coordinator.getPendingOneShotNotices({
+        sessionId: params.sessionId,
+        sessionKey: params.sessionKey,
+        turnId: explicitTurnId,
+        hasPrompt: params.hasCurrentPrompt,
+        messageCount: params.messages.length,
+        historyDigest,
+        prompt: currentPrompt,
+        partitionKey,
+      });
+      const mergedOneShotNotices: string[] = [];
+      for (const notice of [...carriedNotices, ...freshOneShotNotices]) {
+        if (notice && !mergedOneShotNotices.includes(notice)) mergedOneShotNotices.push(notice);
+      }
+
+      const dynamicParts: string[] = [contextBlock, ...mergedOneShotNotices];
       if (checkpointState.block && !checkpointState.settled) dynamicParts.push(checkpointState.block);
       if (reflexRes.text) dynamicParts.push(reflexRes.text);
-      if (backupNote) dynamicParts.push(backupNote);
 
       const dynamicTail = dynamicParts.join('\n\n');
       const estimatedTailTokens = estimateWrappedTailTokens(dynamicTail);
@@ -219,26 +245,14 @@ async function assembleTailEphemeral(
         !checkpointState.pending &&
         !coreIdChanged;
 
-      const finalBrainPartition = coreParts.identity
-        ? deriveTurnMemoryBrainPartition({
-          workspaceDir: params.workspaceDir,
-          coreIdentity: coreParts.identity,
-          config: fileConfig,
-        })
-        : brainPartition;
-      const resolvedPartition: TurnMemoryPartition = {
-        ...partition,
-        brainId: finalBrainPartition.brainId,
-        sourceIncarnation: finalBrainPartition.sourceIncarnation,
-      };
-
       return {
         value: {
           frozenCoreText: coreParts.coreText,
           coreIdentity: coreParts.identity,
           dynamicTail,
           estimatedTailTokens,
-          cacheable,
+          oneShotNotices: mergedOneShotNotices,
+          partitionKey,
         },
         cacheable,
         resolvedPartition,
@@ -279,9 +293,10 @@ async function assembleTailEphemeral(
     prompt: currentPrompt,
     hasPrompt: params.hasCurrentPrompt,
     frozenPrefix,
+    partitionKey: bundle.partitionKey,
     dynamicTail: bundle.dynamicTail,
     estimatedTailTokens: bundle.estimatedTailTokens,
-    cacheable: bundle.cacheable,
+    pendingOneShotNotices: bundle.oneShotNotices,
     withdrawalVersion,
     expectedMode: deliveryMode,
   });
