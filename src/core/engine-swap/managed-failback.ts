@@ -347,7 +347,6 @@ async function checkIdentity(ctx: ManagedCtx): Promise<void> {
 }
 
 /** Request and refresh states that mean the Rust engine holds unfinished work. */
-const OPEN_EFFECT = new Set(['queued', 'running']);
 const OPEN_REFRESH = new Set(['draining', 'fenced', 'merged', 'syncing', 'recovery_required']);
 /** The exported relations whose rows name a source incarnation. */
 const SOURCED = new Set(['persistence_source_bindings', 'persistence_requests', 'sync_wanted_markers', 'persistence_effects', 'persistence_topology_changes']);
@@ -364,7 +363,7 @@ async function rowChecks(ctx: ManagedCtx, diff: FailbackDiff): Promise<(relation
   return (relation, rows) => {
     for (const r of rows) {
       if (relation === 'persistence_worktrees' && r.state === 'active' && r.id) active.add(r.id);
-      if (relation === 'persistence_effects' && OPEN_EFFECT.has(r.state ?? '')) {
+      if (relation === 'persistence_effects' && (r.state !== 'committed' || r.recovery != null)) {
         throw managedUnavailable('managed_not_drained', `effect ${r.id} of request ${r.request_id} is ${r.state} on the Rust engine. Failback does not drain the Rust store; let it finish, then run failback again.`);
       }
       if (relation === 'persistence_worktree_refreshes' && OPEN_REFRESH.has(r.state ?? '')) {
