@@ -23,7 +23,7 @@
 //!
 //! What derives from the records is rebuilt by [`Store::carry_managed_finish`], from the records alone, so it is safe
 //! to run again after a crash: the request-id index, the effect claim-order index, the `journal_outstanding` counters
-//! and a `next_sequence` above every carried sequence (`journal::rebuild_request_indexes`,
+//! and a `next_sequence` above every carried sequence and the primary's sequence floor (`journal::rebuild_request_indexes`,
 //! `effects::rebuild_order_index`), then the checks of the derived relations, then the store identity: the format
 //! record's `brain_id` and creation time are set to `persistence_brain.brain_id` and `writer_version_cutoff`.
 
@@ -651,6 +651,27 @@ impl Store {
         run_id: &str,
         primary_now: Option<&str>,
     ) -> Result<CarryFinish> {
+        self.carry_managed_finish_with_floor(seed_id, run_id, primary_now, None)
+    }
+
+    /// [`Store::carry_managed_finish`] with the primary's sequence high-water mark: the last value
+    /// `persistence_requests_sequence_seq` handed out (0 when none). The counter moves past it as well as past every
+    /// carried request, so a deleted or rolled-back request cannot have its sequence handed out again.
+    pub fn carry_managed_finish_with_floor(
+        &self,
+        seed_id: &str,
+        run_id: &str,
+        primary_now: Option<&str>,
+        primary_sequence_floor: Option<&str>,
+    ) -> Result<CarryFinish> {
+        let floor = match primary_sequence_floor {
+            None => None,
+            Some(text) => Some(text.parse::<u64>().map_err(|_| {
+                StoreError::invalid(format!(
+                    "carry finish primarySequenceFloor: {text:?} is not a non-negative integer"
+                ))
+            })?),
+        };
         let now_us = match primary_now {
             None => None,
             Some(text) => Some(crate::seed::decode::timestamp_us(text).ok_or_else(|| {
@@ -675,6 +696,9 @@ impl Store {
             }
             let stale_consumers = check_consumers(&*tx, now_us)?;
             let requests = crate::journal::rebuild_request_indexes(tx)?;
+            if let Some(floor) = floor {
+                crate::journal::raise_request_sequence(tx, floor)?;
+            }
             let (effects, max_effect_id) = super::effects::rebuild_order_index(tx)?;
             check_unique_credentials(&*tx)?;
             check_effects_name_requests(&*tx)?;

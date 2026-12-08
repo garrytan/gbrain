@@ -135,7 +135,7 @@ export async function verifyEngines(d: VerifyDeps): Promise<NonNullable<SwapReco
   }
   const reconciler = new Reconciler({ dir: d.dir, reads: d.reads, rpc: d.rpc, intervalRows: d.intervalRows });
   const first = await reconciler.run('full');
-  if (first.error) throw new SwapVerifyError('verification_incomplete', `the final reconcile failed (${first.error})`);
+  if (first.error) throw new SwapVerifyError('verification_incomplete', `the final reconcile failed (${first.error.split(':')[0]})`);
   const floors = await primaryFloors(d.reads, plan);
   const allocators = await d.rpc<Array<{ relation: string; counter: string; primary_max: string | null; ok: boolean }>>('allocatorAdvance', { primaryFloor: floors }, 60_000);
   if (!allocators.every(a => a.ok)) throw new SwapVerifyError('verification_incomplete', `${allocators.filter(a => !a.ok).length} allocator(s) stayed at or below the primary's high-water mark`);

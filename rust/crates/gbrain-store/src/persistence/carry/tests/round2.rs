@@ -325,3 +325,250 @@ fn a_malformed_primary_now_is_invalid_argument_and_never_a_panic() {
             .is_ok()
     );
 }
+
+fn finish_with_floor(s: &Store, floor: &str) -> CarryFinish {
+    s.carry_managed_finish_with_floor(SEED, RUN, None, Some(floor))
+        .unwrap()
+}
+
+#[test]
+fn finish_moves_the_sequence_counter_past_the_primarys_high_water_mark() {
+    // The primary handed out 12, then deleted that request: the highest stored sequence is 9, the sequence is at 12.
+    let s = store();
+    put_one(
+        &s,
+        "persistence_requests",
+        request(&s, U1, U2, "9", "committed"),
+    );
+    let done = finish_with_floor(&s, "12");
+    assert_eq!(
+        (done.floors.max_sequence, done.floors.next_sequence),
+        (9, 13)
+    );
+    let read = s.read().unwrap();
+    assert_eq!(crate::journal::max_sequence(&*read).unwrap(), 12);
+    drop(read);
+    // Idempotent: a retry answers the stored receipt and moves nothing.
+    assert_eq!(finish_with_floor(&s, "12"), done);
+}
+
+#[test]
+fn a_sequence_floor_below_the_carried_requests_changes_nothing() {
+    let s = store();
+    put_one(
+        &s,
+        "persistence_requests",
+        request(&s, U1, U2, "9", "committed"),
+    );
+    assert_eq!(finish_with_floor(&s, "3").floors.next_sequence, 10);
+    // No request and a floor of 0 (a primary that never handed one out): the counter stays at its first value.
+    let s = store();
+    assert_eq!(finish_with_floor(&s, "0").floors.next_sequence, 1);
+    // No request but a primary that handed out 4: the next one is 5.
+    let s = store();
+    assert_eq!(finish_with_floor(&s, "4").floors.next_sequence, 5);
+}
+
+#[test]
+fn a_malformed_sequence_floor_is_invalid_argument_and_writes_nothing() {
+    let s = store();
+    for text in ["-1", "1.5", "", "x", "18446744073709551616"] {
+        let e = code(s.carry_managed_finish_with_floor(SEED, RUN, None, Some(text)));
+        assert!(e.starts_with("invalid_argument"), "{text:?}: {e}");
+    }
+    // The counter's last value cannot be raised past: refused, nothing written.
+    let e = code(s.carry_managed_finish_with_floor(SEED, RUN, None, Some("18446744073709551615")));
+    assert!(e.starts_with("invalid_argument"), "{e}");
+    assert_eq!(finish(&s).floors.next_sequence, 1);
+}
+
+/// A store the managed carry filled with worktrees, a refresh and a sync marker: the backup of it restores.
+fn carried_store_with_managed_records(worktree_state: &str) -> Store {
+    let s = store();
+    let mut worktree = worktree_row(&s, U1);
+    worktree.insert("state".into(), Some(worktree_state.into()));
+    put_one(&s, "persistence_worktrees", worktree);
+    put_one(
+        &s,
+        "persistence_worktree_refreshes",
+        full(
+            &s,
+            "persistence_worktree_refreshes",
+            &[
+                ("id", U5),
+                ("worktree_id", U1),
+                ("source_ids", "{default}"),
+                ("principal_id", U2),
+                ("owner_epoch", "4"),
+                ("topology_generation", "2"),
+                ("state", "queued"),
+                ("old_head", "a"),
+                ("target_head", "b"),
+                ("upstream_ref", "origin/main"),
+                ("preserved_uncommitted", "{x,y}"),
+                ("outcome", "{}"),
+                ("created_at", TS),
+                ("updated_at", TS),
+                ("barrier_sequence", "11"),
+            ],
+        ),
+    );
+    put_one(
+        &s,
+        "sync_wanted_markers",
+        full(
+            &s,
+            "sync_wanted_markers",
+            &[
+                ("source_id", "default"),
+                ("intent", "sync"),
+                ("generation", "3"),
+                ("first_due_at", TS),
+                ("updated_at", TS),
+                ("requested_by", "cli"),
+                ("job_id", "7"),
+            ],
+        ),
+    );
+    finish(&s);
+    s
+}
+
+#[test]
+fn the_backup_of_a_carried_store_is_classified_and_restores() {
+    let s = carried_store_with_managed_records("active");
+    // The records sit under `d 0x08` (notifier), `d 0x09` (worktrees) and `d 0x10` (refreshes).
+    let mut tags = std::collections::BTreeSet::new();
+    crate::kv::scan_prefix(
+        &*s.read().unwrap(),
+        &[keys::PERSISTENCE],
+        false,
+        &mut |k, _| {
+            tags.insert(k[1]);
+            true
+        },
+    )
+    .unwrap();
+    assert!(
+        [0x08, 0x09, 0x10].iter().all(|t| tags.contains(t)),
+        "{tags:?}"
+    );
+    let census = s.restore_census(&[]).unwrap();
+    assert!(census.unclassified.is_empty(), "{:?}", census.unclassified);
+    assert!(census.blockers.is_empty(), "{:?}", census.blockers);
+}
+
+#[test]
+fn a_carried_worktree_that_was_recovering_refuses_restore_as_recovery_required() {
+    let s = carried_store_with_managed_records("recovering");
+    let census = s.restore_census(&[]).unwrap();
+    assert!(census.unclassified.is_empty(), "{:?}", census.unclassified);
+    assert_eq!(census.recovery_records, 1);
+    assert_eq!(
+        census.blockers.iter().map(|b| b.reason).collect::<Vec<_>>(),
+        ["recovery_required"]
+    );
+}
+
+/// A committed managed-sync receipt of worktree `U1` that completed at `completed`.
+fn sync_receipt(s: &Store, id: &str, sequence: &str, completed: &str, intent: &str) -> SeedRow {
+    let mut row = request(s, id, id, sequence, "committed");
+    row.insert("worktree_id".into(), Some(U1.into()));
+    row.insert("intent".into(), Some(intent.into()));
+    row.insert("completed_at".into(), Some(completed.into()));
+    row
+}
+
+const IMPORT_OF_RUN: &str = r#"{"kind":"managed_sync_import","runId":"run-1"}"#;
+const LATER: &str = "2026-01-02 03:04:09+00";
+
+/// A carried store holding two sync receipts of one worktree, the older at `TS` and the newer at `LATER`, and a
+/// receipt of no worktree.
+fn carried_store_with_sync_receipts(older: &str, newer: &str, open_run: bool) -> Store {
+    let s = store();
+    if open_run {
+        put_one(
+            &s,
+            "op_checkpoints",
+            full(
+                &s,
+                "op_checkpoints",
+                &[
+                    ("op", "managed-sync"),
+                    ("fingerprint", "fp-1"),
+                    ("completed_keys", r#"[{"runId":"run-1","done":false}]"#),
+                    ("updated_at", TS),
+                ],
+            ),
+        );
+    }
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
+    put_one(
+        &s,
+        "persistence_requests",
+        sync_receipt(&s, U2, "1", TS, older),
+    );
+    put_one(
+        &s,
+        "persistence_requests",
+        sync_receipt(&s, U3, "2", LATER, newer),
+    );
+    let mut plain = request(&s, U4, U4, "3", "committed");
+    plain.insert("completed_at".into(), Some(TS.into()));
+    put_one(&s, "persistence_requests", plain);
+    finish(&s);
+    s
+}
+
+fn ids(rows: &Value) -> Vec<String> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn candidate_ids(s: &Store) -> Vec<String> {
+    let rows = s
+        .list_receipt_compaction_candidates(
+            &["committed".to_owned()],
+            "2999-01-01T00:00:00.000000Z",
+            "100",
+        )
+        .unwrap();
+    ids(&rows)
+}
+
+fn compactable_ids(s: &Store) -> Vec<String> {
+    ids(&Value::Array(s.list_compactable_receipts(0.0).unwrap()))
+}
+
+#[test]
+fn compaction_keeps_the_newest_sync_receipt_of_a_carried_worktree() {
+    let s = carried_store_with_sync_receipts(IMPORT_OF_RUN, IMPORT_OF_RUN, false);
+    // U3 is the worktree's newest committed sync receipt: kept. U2 (older) and U4 (no worktree) are listed.
+    assert_eq!(candidate_ids(&s), vec![U2, U4]);
+    assert_eq!(compactable_ids(&s), vec![U2, U4]);
+}
+
+#[test]
+fn compaction_keeps_the_newest_checkpoint_receipt_in_the_preview_but_the_listing_only_when_it_names_a_run()
+ {
+    // The newest receipt names neither a run nor a pass: the preview still keeps it (its SQL has no such term).
+    let s = carried_store_with_sync_receipts(
+        IMPORT_OF_RUN,
+        r#"{"kind":"managed_sync_checkpoint"}"#,
+        false,
+    );
+    assert_eq!(candidate_ids(&s), vec![U2, U4]);
+    // The listing is oldest completion first.
+    assert_eq!(compactable_ids(&s), vec![U2, U4, U3]);
+}
+
+#[test]
+fn compaction_keeps_a_receipt_of_a_run_whose_cursor_is_still_open() {
+    let s = carried_store_with_sync_receipts(IMPORT_OF_RUN, IMPORT_OF_RUN, true);
+    // Every receipt of the open run stays; the receipt of no run is still listed.
+    assert_eq!(candidate_ids(&s), vec![U4]);
+    assert_eq!(compactable_ids(&s), vec![U4]);
+}

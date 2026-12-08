@@ -267,6 +267,20 @@ function primaryNowArg(value: unknown): string | undefined {
   return value;
 }
 
+/** The `primarySequenceFloor` of a finish call: absent, or a decimal string (a bigint's last value, kept exact). Anything else is refused. */
+function sequenceFloorArg(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string' || !/^\d{1,20}$/.test(value)) throw Object.assign(new Error('carry finish primarySequenceFloor: must be a decimal string'), { code: 'invalid_argument' });
+  return value;
+}
+
+/** A store that answers a floor it did not honour (an addon older than the argument ignores it) leaves the counter where a deleted request's number can be handed out again: refused, not carried. */
+function checkSequenceFloorHonoured(answer: unknown, floor: string | undefined): void {
+  const next = (answer as { floors?: { next_sequence?: unknown } } | null)?.floors?.next_sequence;
+  if (floor === undefined || typeof next !== 'number' || BigInt(next) > BigInt(floor)) return;
+  throw Object.assign(new Error(`carry_floor_ignored: the Rust store's next sequence ${next} is not past the primary's ${floor}; the store build does not take the primary's sequence floor`), { code: 'carry_floor_ignored' });
+}
+
 export class FollowChild {
   private readonly file: FollowerFile | null;
   private chain: Promise<void> = Promise.resolve();
@@ -884,7 +898,13 @@ export class FollowChild {
       case 'carryManagedClear': this.changes++; return carryMember(store, 'carryManagedClear')(id, a.runId as string, a.relation as string);
       case 'carryManagedEntries': return carryMember(store, 'carryManagedEntries')(id, a.relation as string, a.sorts as string[]);
       case 'carryManagedDigest': return carryMember(store, 'carryManagedDigest')(id, a.relation as string);
-      case 'carryManagedFinish': this.changes++; return carryMember(store, 'carryManagedFinish')(id, a.runId as string, primaryNowArg(a.primaryNow));
+      case 'carryManagedFinish': {
+        this.changes++;
+        const floor = sequenceFloorArg(a.primarySequenceFloor);
+        const answer = await carryMember(store, 'carryManagedFinish')(id, a.runId as string, primaryNowArg(a.primaryNow), floor);
+        checkSequenceFloorHonoured(answer, floor);
+        return answer;
+      }
       // The facts a reconcile interval repaired, with the primary's fingerprints of each (reconcile.ts `checkFacts`).
       case 'factCheck': {
         const texts = a.texts as string[];

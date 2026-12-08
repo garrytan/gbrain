@@ -73,11 +73,13 @@ export interface SwapRecord {
  * start of that relation); `done` once every relation is copied. `delta` is the carry behind the fence. `verified` is the
  * check behind the fence that a resume at `verified` trusts only for the carry plan it names. `install_id` names the
  * installation of the change tracking the pre-copy ran under: the fenced read trusts the tracked delta only for that
- * installation, and a record with none (an earlier build's) copies every relation again behind the fence.
+ * installation, and a record with none (an earlier build's) copies every relation again behind the fence. `seed_id` names the
+ * seed of the Rust store the copy went into: a store seeded again since holds none of it, so the copy starts over.
  */
 export interface ManagedCarryRecord {
   plan_digest: string;
   install_id?: string;
+  seed_id?: string;
   precopy: { relation: string | null; after: string[] | null; rows: number; done: boolean; at: string };
   delta?: { changes: number; carried: number; deleted: number; recopied: string[]; at: string };
   verified?: {

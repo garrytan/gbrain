@@ -53,8 +53,12 @@ const JOBS_SUBTAGS: &[u8] = &[
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x10, 0x11, 0x13, 0x14, 0x15, 0x16,
     0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x20, 0x21, 0x22, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A,
 ];
-/// The `persistence` sub-tags (`persistence.rs` lists them).
-const PERSISTENCE_SUBTAGS: &[u8] = &[1, 2, 3, 4, 5, 6, 7];
+/// The `persistence` sub-tags (`persistence.rs` lists them): counters, housekeeping checkpoints, topology changes,
+/// projection jobs, effects and their order index, checkpoint paths, the commit notifier (`0x08`), the worktree,
+/// host-binding and source-binding rows (`0x09`) and the worktree refreshes (`0x10`). The last three are what a
+/// managed carry (`gbrain engine swap --to rust`) fills; none holds a credential, so they are carried along, and a
+/// worktree or refresh that was still recovering when the backup was taken is counted as a recovery record.
+const PERSISTENCE_SUBTAGS: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 0x08, 0x09, 0x10];
 /// `persistence_requests` states that can still run, and the one that has a recovery in flight.
 const UNFINISHED: [&str; 3] = ["queued", "deferred", "running"];
 const PATH_SETTINGS: [&str; 4] = [
@@ -445,6 +449,17 @@ fn census_in(read: &dyn KvRead, purge_ids: &[String], store: StoreIdentity) -> R
     each_record(read, &[keys::PERSISTENCE, 0x03], &mut |t: Liveness| {
         recovery_records +=
             u64::from(t.recovery.is_some() || t.recovery_bytes != 0 || t.state == "recovering");
+    })?;
+    // `d 0x09 0x01`: worktrees; `d 0x10`: worktree refreshes (a refresh that needs recovery).
+    each_record(
+        read,
+        &[keys::PERSISTENCE, 0x09, 0x01],
+        &mut |w: Liveness| {
+            recovery_records += u64::from(w.state == "recovering");
+        },
+    )?;
+    each_record(read, &[keys::PERSISTENCE, 0x10], &mut |r: Liveness| {
+        recovery_records += u64::from(r.state == "recovery_required");
     })?;
     let wanted: BTreeSet<String> = purge_ids.iter().map(|id| id.to_lowercase()).collect();
     let present = purge_ids_present(read, &wanted)?;

@@ -107,8 +107,10 @@ impl Brain {
         })
     }
 
-    /// `carryManagedFinish(seedId, runId, primaryNow?)`: resolves `{ relations: [{ relation, rows, digest }], floors }`.
-    /// `primaryNow` is the primary's clock as an ISO-8601 instant; it lets finish tell a lapsed consumer from a live one.
+    /// `carryManagedFinish(seedId, runId, primaryNow?, primarySequenceFloor?)`: resolves
+    /// `{ relations: [{ relation, rows, digest }], floors }`. `primaryNow` is the primary's clock as an ISO-8601
+    /// instant; it lets finish tell a lapsed consumer from a live one. `primarySequenceFloor` is the last
+    /// `persistence_requests.sequence` the primary handed out, as a decimal string: the store's counter ends past it.
     #[napi]
     pub fn carry_managed_finish<'env>(
         &self,
@@ -116,9 +118,15 @@ impl Brain {
         seed_id: String,
         run_id: String,
         primary_now: Option<String>,
+        primary_sequence_floor: Option<String>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.carry_managed_finish(&seed_id, &run_id, primary_now.as_deref())
+            s.carry_managed_finish_with_floor(
+                &seed_id,
+                &run_id,
+                primary_now.as_deref(),
+                primary_sequence_floor.as_deref(),
+            )
         })
     }
 }

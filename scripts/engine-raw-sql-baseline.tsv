@@ -231,6 +231,8 @@ src/core/engine-swap/failback-copy.ts	execute_raw	18	failback writes the rows th
 src/core/engine-swap/failback-read.ts	execute_raw	1	failback's closed loss list reads the old primary's table and column names from information_schema; names only, read before any write
 src/core/engine-swap/fence.ts	execute_raw	1	the swap fence lists the tables to fence on the primary before installing gbrain_graduation_fence through the graduation helpers (same SQL family as graduation-schema.ts)
 src/core/engine-swap/gates.ts	execute_raw	2	the swap blockers count access_rules, access_tokens and oauth_clients rows on the primary; counts only, read before any write
+src/core/engine-swap/managed-carry-floor.ts	execute_raw	2	the primary's request-sequence high-water mark: the second read selects FROM the sequence name the first read took from the catalog (an identifier no bind parameter can carry), so a typed move needs a vetted identifier builder; left raw until then
+src/core/engine-swap/managed-carry.ts	execute_raw	2	the carry's dynamic reads of a managed table: readRowsByKey builds its keyed SELECT from the carry plan (catalog-derived columns, one typed tuple per key) and primaryCount selects FROM the plan's relation, so both need vetted identifier and key-list builders to move; the constant reads of this file already live in engine-sql/managed-carry-reads.ts
 src/core/engine-swap/pg-checkpoint.ts	execute_raw	4	the Postgres swap checkpoint reads server_version_num, pg_database_size, the table list and other gbrain sessions in pg_stat_activity on the Postgres primary; counts and names only, read before any write
 src/core/engine-swap/plan.ts	execute_raw	1	the swap plan and run list the sources a writer binding claims (persistence_source_bindings at the source's incarnation) on the primary being swapped; names only, read before any write and inside the fence transaction
 src/core/engine-swap/seed-gap-recheck.ts	execute_raw	2	the swap plan recounts the seed plan's gap rows on the primary (countSeedGaps, the same SQL the seed runs) and counts shared_skill_state rows to name the token loss; counts only, read before any write
@@ -405,7 +407,7 @@ src/core/persistence/graduation-copy.ts	execute_raw	36
 src/core/persistence/graduation-digest.ts	execute_raw	5	sync 13b: master (R2) splits the digest read into readKeysetRows, which the shadow seed shares; the trunk side counted 4
 src/core/persistence/graduation-drain.ts	execute_raw	5
 src/core/persistence/graduation-losses.ts	execute_raw	5
-src/core/persistence/graduation-schema.ts	execute_raw	8
+src/core/persistence/graduation-schema.ts	execute_raw	9	one more call of the same graduation-row family: abandonSourceRow marks the source row `abandoned` for `engine swap --abort`; the file's other eight calls stay until the graduation rows move behind a typed method together
 src/core/persistence/graduation-target.ts	driver_call	2
 src/core/persistence/graduation-target.ts	execute_raw	5
 src/core/persistence/graduation-verify.ts	execute_raw	15

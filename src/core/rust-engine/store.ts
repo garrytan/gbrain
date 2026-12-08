@@ -178,7 +178,7 @@ export interface RustStore {
    * checks them and the derived relations, adopts the carried brain identity, and answers each relation's rows and digest
    * with the floors it left. Idempotent.
    */
-  carryManagedFinish(seedId: string, runId: string, primaryNow?: string): Promise<ManagedCarryFinish>;
+  carryManagedFinish(seedId: string, runId: string, primaryNow?: string, primarySequenceFloor?: string): Promise<ManagedCarryFinish>;
   /**
    * The managed failback's read (rust/docs/store/persistence.md, "Export (failback)"): up to `limit` (at most 1000) rows of a
    * carried `rows` relation, read back from the native records as the primary's rows in Postgres text, in native key order,
@@ -448,7 +448,7 @@ export async function openRustStore(addon: object, databasePath: string, options
     carryManagedClear: (seedId, runId, relation) => call('carryManagedClear', () => brain.carryManagedClear(seedId, runId, relation)),
     carryManagedEntries: (seedId, relation, sorts) => call('carryManagedEntries', () => brain.carryManagedEntries(seedId, relation, sorts)),
     carryManagedDigest: (seedId, relation) => call('carryManagedDigest', () => brain.carryManagedDigest(seedId, relation)),
-    carryManagedFinish: (seedId, runId, primaryNow) => call('carryManagedFinish', () => brain.carryManagedFinish(seedId, runId, primaryNow)),
+    carryManagedFinish: (seedId, runId, primaryNow, primarySequenceFloor) => call('carryManagedFinish', () => brain.carryManagedFinish(seedId, runId, primaryNow, primarySequenceFloor)),
     carryManagedExport: (relation, after, limit) => call('carryManagedExport', () => brain.carryManagedExport(relation, after, limit)),
     async close() {
       try { await brain.close(); } finally { await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).catch(() => undefined); }

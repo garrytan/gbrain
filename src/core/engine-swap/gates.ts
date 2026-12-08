@@ -12,11 +12,12 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { EngineCapabilities } from '../engine-capabilities.ts';
 import { servedCapabilities } from '../rust-engine/store-capabilities.ts';
+import { unadoptedPublicationOwners } from './managed-carry-publication.ts';
 import { swapRefusal } from './refusals.ts';
 import type { OperationError } from '../ops/contract.ts';
 
 export interface SwapBlocker {
-  reason: 'folder_rules_unserved' | 'remote_access_unserved';
+  reason: 'folder_rules_unserved' | 'remote_access_unserved' | 'shared_publication_unadopted';
   /** What was found, as counts and file names only. */
   detail: string;
 }
@@ -47,7 +48,7 @@ async function sourceRoots(engine: BrainEngine): Promise<string[]> {
 /** Every S5b gate this brain trips, in a fixed order. Empty when none. */
 export async function swapBlockers(
   engine: BrainEngine,
-  opts: { remoteMcpConfigured: boolean; rustServes?: EngineCapabilities },
+  opts: { remoteMcpConfigured: boolean; rustServes?: EngineCapabilities; managed?: boolean },
 ): Promise<SwapBlocker[]> {
   const out: SwapBlocker[] = [];
   // Folder rules lift once the Rust member table serves every access_control member (rule add, rm, revert and
@@ -63,11 +64,21 @@ export async function swapBlockers(
   if (tokens > 0 || clients > 0 || opts.remoteMcpConfigured) {
     out.push({ reason: 'remote_access_unserved', detail: `${tokens} active access token(s); ${clients} OAuth client(s); remote MCP ${opts.remoteMcpConfigured ? 'configured' : 'not configured'}` });
   }
+  // A managed run carries the brain's shared skill publication flag; the Rust store opens it only for registered owners, and
+  // the carry's finish would refuse behind the write fence (managed-carry-publication.ts), so the plan names it first.
+  if (opts.managed) {
+    const owners = await unadoptedPublicationOwners(engine);
+    if (owners > 0) out.push({ reason: 'shared_publication_unadopted', detail: `${owners} source(s) or binding(s) without an active worktree owner registered at writer protocol 2` });
+  }
   return out;
 }
 
 /** The refusal for the first blocker (the plan lists them all). */
 export function blockerRefusal(b: SwapBlocker): OperationError {
+  if (b.reason === 'shared_publication_unadopted') {
+    return swapRefusal('shared_publication_unadopted', `this brain enables shared skill publication, but ${b.detail}, so the Rust store would keep it off.`,
+      'The primary lets a source publish only through an active worktree bound to it whose current owner host and epoch have a protocol-2 registration; the Rust store keeps one flag and opens it only when every live source meets that. Register the owners (or archive the source), then plan again; nothing was changed.');
+  }
   return b.reason === 'folder_rules_unserved'
     ? swapRefusal('folder_rules_unserved', `this brain has folder rules (${b.detail}), which the Rust engine cannot edit yet.`,
       'gbrain access rule add, rm, revert and import refuse on this build\'s Rust engine (it does not report access_control), so a swapped brain could not change who reads its folders.')

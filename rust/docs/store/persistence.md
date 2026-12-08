@@ -790,8 +790,10 @@ byte order on every engine (`COLLATE "C"` in the SQL). An empty table is `null`,
 over no rows gives. Two parts differ from a SQL brain:
 
 - **`brain`.** `enabled` and `mode_epoch` are the stored brain mode (`d 0x09 0x04`, "Writer
-  release" below). The other columns hold their defaults: `skill_bundles_enabled` false and
-  `writer_protocol_floor` 1. A store with no brain id has no row, so `brain` is `null`.
+  release" below). `skill_bundles_enabled` and `writer_protocol_floor` are the stored shared-publication flag
+  (`shared_skill_publication.rs`): false and 1 on a store that never turned publication on, and what activation or a
+  managed carry's adoption of the primary's flag wrote after that, so a reviewed state goes stale when publication
+  turns on, as on the SQL engines. A store with no brain id has no row, so `brain` is `null`.
 - **The digest.** Each brain has its own id, so a state reviewed on one brain never matches
   another, on any engine.
 
@@ -1018,7 +1020,8 @@ Which relations are `rows` and which are `derived`:
 `carryManagedFinish` rebuilds what derives from the carried records and refuses what it cannot rebuild:
 
 - the request-id index (`j`), the `journal_outstanding` counters (brain and per principal, non-terminal requests only)
-  and `next_sequence`, which it raises above the largest carried sequence; duplicate sequences or request keys refuse;
+  and `next_sequence`, which it raises above the largest carried sequence and above the primary's sequence floor
+  (below); duplicate sequences or request keys refuse;
 - the effect order index (`d 0x06`); duplicate effect ids refuse, and each effect's `request_id` must be a stored
   request. Effect id gaps are not kept: the next id is the largest plus 1;
 - local writers must have unique `credential_hash` values;
@@ -1036,7 +1039,11 @@ Which relations are `rows` and which are `derived`:
 The `rows` and `digest` it returns per relation are computed from the digest entries the caller sent, not from the native
 records re-encoded as Postgres text; the native-record check above ties the two together by existence, count and the
 fingerprint of each record. Several relations are lossy natively, so a re-encode could not match the
-primary's digest; the run compares these with the primary's own digests. Foreign keys other than the ones named above
+primary's digest. The run therefore checks the finish result in two ways: for a relation it copied whole behind the fence
+(the mode record, a relation whose tracking was lost or that was truncated), it hashes the entries as it sends them and
+requires the store's `digest` to equal that hash; for every other relation it checks the row count and the entry of each
+key that changed since the pre-copy, and does not compare the store's whole-relation `digest` with a digest of the primary.
+Foreign keys other than the ones named above
 (request to worktree, binding to worktree) are not checked.
 
 ### Entries are derived
@@ -1074,6 +1081,28 @@ fails again until `FORMAT` is repaired, instead of reporting success on the retr
 disk-backed store's directory is `store_io` (`FORMAT is missing from the brain directory ... reopen the store to rebuild
 it`), as it is for the seeded-format publish: a store without it would not carry the committed identity.
 
+### The sequence floor, restore and compaction after a carry
+
+- **Sequence floor.** The primary's request sequence can be ahead of its largest stored sequence (the newest request was
+  deleted). `carryManagedFinish` takes a fourth argument, the primary's sequence as text (`carry_managed_finish_with_floor`), and raises `next_sequence` to it when it is above the carried maximum, so a number
+  the primary already handed out is not handed out again. A floor of 0 or a floor below the carried maximum changes
+  nothing; a value that is not an unsigned 64-bit integer refuses with `invalid_argument` and writes nothing. The run reads
+  the floor from the primary's `persistence_requests.sequence` sequence (`last_value`, or 0 when it was never used).
+  Limits: (1) an addon built before this argument ignores it, so the follower's `carry_floor_ignored` check refuses the
+  finish behind the fence (the old engine keeps authority); the carry is refused, not done with the wrong counter. (2) The
+  read assumes the sequence caches one value per session (`CACHE 1`, which the schema declares); a sequence with a larger
+  cache could be ahead of `last_value` by up to its cache size.
+- **Restore.** A backup of a carried store is classified: the notifier (`d 0x08`), worktrees (`d 0x09`) and refreshes
+  (`d 0x10`) records are known persistence families, as in the TypeScript restore census. A carried worktree that was
+  `recovering` and a carried refresh in `recovery_required` count as recovery records, so the restore refuses with
+  `recovery_required`. A carried store that holds an active local writer refuses restore as `archived_authority`; that
+  refusal is deliberate and is not changed here.
+- **Receipt compaction.** The listing `listCompactableReceipts` and the preview `listReceiptCompactionCandidates` keep
+  the receipts of a managed-sync run whose cursor is open or a pass whose outcome is `open`, and the newest committed
+  managed-sync receipt of each carried worktree, as the SQL does (`persistence-housekeeping.ts`). The two SQL statements
+  differ and so do these: the preview keeps the newest receipt whatever it names, the listing keeps it only when it names
+  a `runId` or `passId`. The listing orders by completion time, then sequence, and takes at most 100 receipts.
+
 ### The shared-skill flag
 
 `persistence_brain` rows do not write the flag. Finish adopts the carried `(skill_bundles_enabled, writer_protocol_floor)`
@@ -1102,6 +1131,12 @@ finish digest equals the primary's. Without `primaryNow` every row counts as liv
 The records hold the bare JSON value, which keeps a number as an `f64` or a 64-bit integer. A jsonb column with a number
 that would lose digits (`1.50`, `18446744073709551617`, more than about 17 significant digits) is refused with
 `invalid_argument` and a message that starts `carry_json_inexact: <relation>.<column>:`; nothing is rounded.
+
+The check is made by the store on each row it receives. A row that holds such a number when the pre-copy reads it
+refuses the run before the write fence. A row that gets one after the pre-copy, or any row of a run with no pre-copy,
+is first seen behind the fence: the run refuses there with this message and keeps the fence, and the way out is
+`gbrain engine swap --abort` (see `docs/guides/engine-swap.md#abort`). The run does not check the number's text on the
+primary before the fence, so it cannot refuse that row earlier.
 
 ### Store format
 
