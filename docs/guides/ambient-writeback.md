@@ -445,11 +445,12 @@ accordingly). Nothing is deleted or mutated; the doctor's
 ## Hot memory and other sessions
 
 Hot memory (the facts the turn hook and the session-start pack inject) reads
-the current session's own facts first, then backfills remaining slots from
-other sessions' facts over the last 90 days by default (`recency_head`, or the
-last 24 hours when `context.hot_memory.ranking` is set to `recent`). To keep
-each session to its own facts, turn on `context.hot_memory.session_only` (DB
-plane, off by default):
+the current session's own facts first. Under the default `recency_head` mode,
+remaining open slots backfill from other sessions' facts over the last 90 days;
+when `context.hot_memory.ranking` is set to `recent`, the source's newest facts
+from the last 24 hours are used only when the current session has no facts of
+its own. To keep each session to its own facts, turn on
+`context.hot_memory.session_only` (DB plane, off by default):
 
 ```bash
 gbrain config set context.hot_memory.session_only true
@@ -497,7 +498,9 @@ gbrain config set context.hot_memory.ranking recent
 mode."* Your agent runs the command above.
 
 Passive MCP `_meta.brain_hot_memory` payloads keep the 24-hour fallback window
-and legacy wire shape so idle brains do not inflate tool responses. `reinforced` is accepted and uses
+(defaulting to legacy `recent` when unset, and keeping the 24-hour window even
+when `recency_head` or `reinforced` is explicitly set) so idle brains do not
+inflate tool responses. `reinforced` is accepted and uses
 the same ranked path until persistent cross-day reinforcement ships in Step 2;
 `gbrain config unset context.hot_memory.ranking` returns to the default
 `recency_head` mode.

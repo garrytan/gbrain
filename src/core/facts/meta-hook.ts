@@ -89,14 +89,24 @@ export async function readHotMemorySessionOnly(engine: Pick<BrainEngine, 'getCon
   return isConfigTruthy(await engine.getConfig(HOT_MEMORY_SESSION_ONLY_KEY).catch(() => null));
 }
 
-/** DB-plane reading of `context.hot_memory.ranking`; unset or unreadable values default to 'recency_head'. */
-export async function readHotMemoryRanking(engine: Partial<Pick<BrainEngine, 'getConfig'>>): Promise<HotMemoryRankingMode> {
-  if (typeof engine.getConfig !== 'function') return DEFAULT_HOT_MEMORY_RANKING;
+/**
+ * DB-plane reading of `context.hot_memory.ranking`.
+ * - A successfully read missing/unrecognized key resolves to `defaultMode` ('recency_head' by default;
+ *   passive MCP `_meta` passes 'recent' so unset brains keep legacy 24h wire payloads while explicit
+ *   'recency_head' / 'reinforced' configs are still honored).
+ * - Missing `getConfig` or read errors fail safe to 'recent' so a transient error never overrides an
+ *   operator's explicit 'recent' opt-out with a 90d cross-session backfill.
+ */
+export async function readHotMemoryRanking(
+  engine: Partial<Pick<BrainEngine, 'getConfig'>>,
+  defaultMode: HotMemoryRankingMode = DEFAULT_HOT_MEMORY_RANKING,
+): Promise<HotMemoryRankingMode> {
+  if (typeof engine.getConfig !== 'function') return 'recent';
   try {
-    return parseHotMemoryRanking(await engine.getConfig(HOT_MEMORY_RANKING_KEY));
-  } catch (err) { // silent-read-ok: unreadable runtime ranking switch defaults to DEFAULT_HOT_MEMORY_RANKING ('recency_head')
+    return parseHotMemoryRanking(await engine.getConfig(HOT_MEMORY_RANKING_KEY), defaultMode);
+  } catch (err) { // silent-read-ok: unreadable runtime ranking switch fails safe to legacy 'recent' so an explicit opt-out is never widened on error
     rethrowCapabilityRefusal(err);
-    return DEFAULT_HOT_MEMORY_RANKING;
+    return 'recent';
   }
 }
 
@@ -187,9 +197,9 @@ export interface GetBrainHotMemoryOpts {
   ttlMs?: number;
   sessionOnly?: boolean;
   untrusted?: boolean;
-  /** Override `context.hot_memory.ranking`; when omitted, `allowWidenedFallback` callers read DB config ('recency_head' when unset) while passive MCP `_meta` stays 'recent'. */
+  /** Override `context.hot_memory.ranking`; when omitted, reads DB config (defaulting to 'recency_head' on active surfaces and 'recent' on passive MCP `_meta` when unset). */
   ranking?: HotMemoryRankingMode;
-  /** Surface opt-in (`turn_context`, `context_pack`): read `context.hot_memory.ranking` + `session_only` and allow widened 90d fallback & D1 session-fill. False on passive MCP `_meta`. */
+  /** Surface opt-in (`turn_context`, `context_pack`): defaults unset ranking to 'recency_head', reads `session_only`, and allows widened 90d fallback & D1 session-fill. False on passive MCP `_meta`. */
   allowWidenedFallback?: boolean;
   /**
    * Ranked-mode pre-selection filter (e.g. turn-context cross-turn priorContextText dedupe).
@@ -567,16 +577,15 @@ export async function getBrainHotMemoryMeta(
   const generation = _generations.get(ctx.engine) ?? 0;
   const withdrawalsRead = withdrawalWatermark(ctx.engine, sourceId);
   const trustGenerationRead = readTrustGeneration(ctx.engine);
-  // Passive MCP `_meta.brain_hot_memory` (`allowWidenedFallback === false`) keeps the legacy
-  // 24-hour fallback, capture-dedup collapse, and wire shape unchanged unless an explicit
-  // `opts.ranking` override is passed; `context.hot_memory.ranking` governs `turn_context`
-  // and `context_pack` (`allowWidenedFallback === true`), mirroring `session_only` below.
+  // Active surfaces (`turn_context`, `context_pack`; `allowWidenedFallback === true`) default
+  // unset `context.hot_memory.ranking` to 'recency_head', whereas passive MCP `_meta`
+  // (`allowWidenedFallback === false`) defaults unset keys to 'recent' (preserving legacy 24h
+  // wire payloads and capture-dedup collapse) while still honoring explicit 'recency_head' /
+  // 'reinforced' configs (with widening still restricted to `allowWidenedFallback === true`).
   const rankingRead =
     opts.ranking !== undefined
       ? Promise.resolve(opts.ranking)
-      : allowWidenedFallback
-        ? readHotMemoryRanking(ctx.engine)
-        : Promise.resolve<'recent'>('recent');
+      : readHotMemoryRanking(ctx.engine, allowWidenedFallback ? DEFAULT_HOT_MEMORY_RANKING : 'recent');
   // On active surfaces where the caller omitted sessionOnly, read the DB key
   // strictly (without swallowing errors to false): a successfully read missing
   // key keeps the default false, whereas a failed config read fails closed and

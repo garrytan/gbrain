@@ -92,13 +92,16 @@ export interface SelectHotMemoryOpts {
   tailScoring?: HotMemoryTailScoring;
 }
 
-/** Parse `context.hot_memory.ranking`; unset or unknown values default to 'recency_head'. */
-export function parseHotMemoryRanking(raw: string | null | undefined): HotMemoryRankingMode {
+/** Parse `context.hot_memory.ranking`; unset or unknown values resolve to `defaultMode` ('recency_head' by default). */
+export function parseHotMemoryRanking(
+  raw: string | null | undefined,
+  defaultMode: HotMemoryRankingMode = DEFAULT_HOT_MEMORY_RANKING,
+): HotMemoryRankingMode {
   const norm = raw?.trim().toLowerCase();
   if (norm === 'recent') return 'recent';
   if (norm === 'recency_head') return 'recency_head';
   if (norm === 'reinforced') return 'reinforced';
-  return DEFAULT_HOT_MEMORY_RANKING;
+  return defaultMode;
 }
 
 /** Protected recency-head slot count: ceil(topK / 4), at least 1 when topK >= 1. */

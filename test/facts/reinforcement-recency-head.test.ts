@@ -64,6 +64,13 @@ describe('parseHotMemoryRanking & recencyHeadSize', () => {
     expect(parseHotMemoryRanking('  recent  ')).toBe('recent');
     expect(parseHotMemoryRanking('  recency_head  ')).toBe('recency_head');
     expect(parseHotMemoryRanking('reinforced')).toBe('reinforced');
+    // Surface-specific fallback when unset/unknown, while honoring explicit configured modes.
+    expect(parseHotMemoryRanking(undefined, 'recent')).toBe('recent');
+    expect(parseHotMemoryRanking(null, 'recent')).toBe('recent');
+    expect(parseHotMemoryRanking('', 'recent')).toBe('recent');
+    expect(parseHotMemoryRanking('bogus_mode', 'recent')).toBe('recent');
+    expect(parseHotMemoryRanking('recency_head', 'recent')).toBe('recency_head');
+    expect(parseHotMemoryRanking('reinforced', 'recent')).toBe('reinforced');
   });
 
   test('recencyHeadSize reserves ceil(topK / 4), clamped to [1, topK] for topK >= 1', () => {

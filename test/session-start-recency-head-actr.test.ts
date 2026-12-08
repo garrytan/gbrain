@@ -648,9 +648,21 @@ describe('sb2-03 Step 1: cross-turn non-starvation, context_pack ID parity, & ca
     expect(fallbackFacts.length).toBe(3);
     expect(fallbackFacts[0]!.lane).toBe('recent_head');
 
-    // Missing or throwing getConfig defaults cleanly to 'recency_head'.
-    expect(await readHotMemoryRanking({})).toBe('recency_head');
-    expect(await readHotMemoryRanking({ getConfig: async () => { throw new Error('db busy'); } })).toBe('recency_head');
+    // Missing or throwing getConfig fails safe to 'recent' so a transient DB error never
+    // overrides an operator's explicit 'recent' opt-out with a 90d cross-session backfill.
+    expect(await readHotMemoryRanking({})).toBe('recent');
+    expect(await readHotMemoryRanking({ getConfig: async () => { throw new Error('db busy'); } })).toBe('recent');
+    const throwingRankingEngine = Object.create(engine) as BrainEngine;
+    throwingRankingEngine.getConfig = async (key: string) => {
+      if (key === RANKING_KEY) throw new Error('transient ranking read error');
+      return engine.getConfig(key);
+    };
+    const errorFallbackMeta = await getBrainHotMemoryMeta('turn_context', makeCtx({ engine: throwingRankingEngine, remote: false }), {
+      topK: 10, allowWidenedFallback: true, untrusted: false,
+    });
+    const errorFallbackFacts = (errorFallbackMeta?.brain_hot_memory as { facts: Array<TurnContextFact & { lane?: string }> }).facts;
+    expect(errorFallbackFacts.length).toBe(1);
+    expect(errorFallbackFacts[0]!.lane).toBeUndefined();
 
     // 'reinforced' fails open to Step 1 ranked path (recovers older preferences + emits lane).
     await engine.setConfig(RANKING_KEY, 'reinforced');
@@ -696,13 +708,24 @@ describe('sb2-03 Step 1: cross-turn non-starvation, context_pack ID parity, & ca
     }) as { facts: Array<{ fact: string }> };
     expect(ownSess.facts.map((f) => f.fact)).toEqual([expect.stringContaining('Own-session note for sess-current')]);
 
-    // Passive MCP _meta (allowWidenedFallback: false) stays unchanged by session_only and
-    // keeps its 24h fallback window and legacy wire shape (no 10d note, no lane/reinforced_days).
-    const passiveMeta = await getBrainHotMemoryMeta('get_stats', makeCtx({ remote: true, sessionId: 'sess-empty' }));
-    const passiveFacts = (passiveMeta?.brain_hot_memory as { facts: Array<TurnContextFact & { lane?: string; reinforced_days?: number }> }).facts;
-    expect(passiveFacts.length).toBe(2);
-    expect(passiveFacts.some((f) => f.fact.includes('10d ago'))).toBe(false);
-    expect(passiveFacts.every((f) => f.lane === undefined && f.reinforced_days === undefined)).toBe(true);
+    // Passive MCP _meta (allowWidenedFallback: false) stays unchanged by session_only:
+    // when ranking is explicitly set to 'recency_head', passive MCP honors ranked ordering
+    // and emits lane metadata while STILL keeping its 24h fallback window (no 10d note).
+    const passiveExplicitMeta = await getBrainHotMemoryMeta('get_stats', makeCtx({ remote: true, sessionId: 'sess-empty' }));
+    const passiveExplicitFacts = (passiveExplicitMeta?.brain_hot_memory as { facts: Array<TurnContextFact & { lane?: string; reinforced_days?: number }> }).facts;
+    expect(passiveExplicitFacts.length).toBe(2);
+    expect(passiveExplicitFacts.some((f) => f.fact.includes('10d ago'))).toBe(false);
+    expect(passiveExplicitFacts.every((f) => f.lane !== undefined)).toBe(true);
+
+    // When ranking is unset (default), passive MCP _meta defaults to 'recent' (24h window and
+    // legacy wire shape without lane/reinforced_days), while active surfaces default to 'recency_head'.
+    await engine.unsetConfig(RANKING_KEY);
+    const passiveUnsetMeta = await getBrainHotMemoryMeta('get_stats', makeCtx({ remote: true, sessionId: 'sess-empty' }));
+    const passiveUnsetFacts = (passiveUnsetMeta?.brain_hot_memory as { facts: Array<TurnContextFact & { lane?: string; reinforced_days?: number }> }).facts;
+    expect(passiveUnsetFacts.length).toBe(2);
+    expect(passiveUnsetFacts.some((f) => f.fact.includes('10d ago'))).toBe(false);
+    expect(passiveUnsetFacts.every((f) => f.lane === undefined && f.reinforced_days === undefined)).toBe(true);
+    await engine.setConfig(RANKING_KEY, 'recency_head');
 
     // Fail-closed: if reading context.hot_memory.session_only throws, active surfaces suppress hot facts
     // rather than falling open to cross-session 90d backfill.
