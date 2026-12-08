@@ -210,6 +210,8 @@ test/engine-parity/segmented-ledger-reads.test.ts	0	5
 test/engine-parity/segmented-mirror-effects.test.ts	1	1
 test/engine-parity/session-state-cap.test.ts	13	0
 test/engine-parity/session-state.test.ts	7	0
+test/engine-parity/shared-skill-adoption.test.ts	3	0
+test/engine-parity/shared-skill-members.test.ts	11	1	A batch expiry fixture retains its raw-SQL timestamp setup on the Rust arm.
 test/engine-parity/slug-normalize.test.ts	4	13
 test/engine-parity/slug-spelling-repair-reads.test.ts	1	1
 test/engine-parity/source-federate-writes.test.ts	1	2
