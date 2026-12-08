@@ -147,20 +147,20 @@ scanTextColumns	lifecycle	yes	18	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
-getPage	pages	yes	335	yes	yes	yes	serves
+getPage	pages	yes	336	yes	yes	yes	serves
 readPageSnapshot	pages	yes	155	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1578	yes	yes	yes	serves
+putPage	pages	yes	1585	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
 deletePages	pages	yes	11	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	2	yes	yes	yes	serves
-softDeletePage	pages	yes	386	yes	yes	yes	serves
+softDeletePage	pages	yes	387	yes	yes	yes	serves
 softDeletePages	pages	yes	11	yes	yes	yes	serves
 restorePage	pages	yes	22	yes	yes	yes	serves
-purgeDeletedPages	pages	yes	15	no	yes	yes	serves
+purgeDeletedPages	pages	yes	16	no	yes	yes	serves
 listPages	pages	yes	47	yes	yes	yes	serves
 findPages	pages	yes	6	no	yes	yes	serves
 listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
@@ -232,7 +232,7 @@ listLivePagesByFileName	pages	yes	2	no	yes	yes	serves
 listLivePagesSharingFrontmatterId	pages	yes	1	no	yes	yes	serves
 hasSegmentedHistory	pages	yes	2	no	yes	yes	serves
 readMeetingPage	pages	yes	2	no	yes	yes	serves
-listAttendanceMatches	pages	yes	1	no	yes	yes	serves
+listAttendanceMatches	pages	yes	2	no	yes	yes	serves
 recordConnectorSyncAttempt	pages	yes	2	no	yes	yes	serves
 writeConnectorDbCursor	pages	yes	2	no	yes	yes	serves
 readLivePagesByIds	pages	yes	1	no	yes	yes	serves
@@ -442,7 +442,7 @@ readExtractReceiptSlot	extraction	yes	1	no	yes	yes	serves
 readExtractReceiptSeal	extraction	yes	1	no	yes	yes	serves
 upsertExtractRollupDay	extraction	yes	3	no	yes	yes	serves
 listFactsFencePages	extraction	no	0	no	-	-	-
-listSweepStalePages	extraction	yes	1	no	yes	yes	serves
+listSweepStalePages	extraction	yes	2	no	yes	yes	serves
 listSweepDeferredPages	extraction	no	0	no	-	-	-
 listPageRefsForSlugs	extraction	yes	1	no	yes	yes	serves
 addLink	links	yes	175	yes	yes	yes	serves
@@ -687,7 +687,7 @@ readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
 insertFact	facts	yes	208	yes	yes	yes	serves
-insertFacts	facts	yes	357	no	yes	yes	serves
+insertFacts	facts	yes	358	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
 expireFact	facts	yes	104	no	yes	yes	serves
 listFactsByEntity	facts	yes	74	yes	yes	yes	serves
@@ -807,7 +807,7 @@ rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	3	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
 resolveAliases	sync_aliases	yes	22	no	yes	yes	serves
-setPageAliases	sync_aliases	yes	60	no	yes	yes	serves
+setPageAliases	sync_aliases	yes	62	no	yes	yes	serves
 replaceDerivedAliases	sync_aliases	yes	19	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
@@ -1136,7 +1136,7 @@ listReleasedPurgeOrigins	retention_purge	yes	1	no	yes	yes	serves
 listManagedPurgeCandidates	retention_purge	yes	1	no	yes	yes	serves
 listExpiringOriginPages	retention_purge	yes	2	no	yes	yes	serves
 listRederiveHeldConceptIds	retention_purge	yes	1	no	yes	yes	serves
-listExpiredPages	retention_purge	yes	1	no	yes	yes	serves
+listExpiredPages	retention_purge	yes	2	no	yes	yes	serves
 listExpiredPageIds	retention_purge	yes	2	no	yes	yes	serves
 listOwedExpiredPages	retention_purge	yes	1	no	yes	yes	serves
 readPrivacyOrigin	label_door	yes	2	no	yes	yes	serves
@@ -1488,7 +1488,7 @@ listExactRescanChunks	cli_reads_ops	yes	1	no	yes	yes	serves
 listHeldFenceCells	cli_reads_ops	yes	5	no	yes	yes	serves
 readFenceOverlayRows	cli_reads_ops	yes	8	no	yes	yes	serves
 listFenceRowTrust	cli_reads_ops	yes	4	no	yes	yes	serves
-listExtractionPendingPages	cli_reads_ops	yes	2	no	yes	yes	serves
+listExtractionPendingPages	cli_reads_ops	yes	3	no	yes	yes	serves
 listUnattributedFacts	cli_reads_ops	yes	7	no	yes	yes	serves
 listWantedPages	cli_reads_ops	yes	9	no	yes	yes	serves
 listConversationFactRows	facts_doctor	yes	1	no	yes	yes	serves
@@ -1613,7 +1613,7 @@ listUnfencedFactRows	facts_purge	yes	10	no	yes	yes	serves
 listHeldFenceFactRows	facts_purge	yes	2	no	yes	yes	serves
 listWithdrawalSlugs	facts_purge	yes	5	no	yes	yes	serves
 expireFactsByWithdrawal	facts_purge	yes	9	no	yes	yes	serves
-insertFactPurge	facts_purge	yes	31	no	yes	yes	serves
+insertFactPurge	facts_purge	yes	32	no	yes	yes	serves
 insertTakePurge	facts_purge	yes	17	no	yes	yes	serves
 upsertPagePurges	facts_purge	yes	9	no	yes	yes	serves
 expireFactsOfGonePages	facts_purge	yes	1	no	yes	yes	serves
@@ -1879,7 +1879,7 @@ findSpentConversationRequest	facts_conversation	yes	2	no	yes	yes	serves
 listConversationBatchRequests	facts_conversation	yes	2	no	yes	yes	serves
 readStoredConversationEntry	facts_conversation	yes	2	no	yes	yes	serves
 readPrincipalCounters	facts_conversation	yes	2	no	yes	yes	serves
-countConversationPagesToExtract	facts_conversation	yes	1	no	yes	yes	serves
+countConversationPagesToExtract	facts_conversation	yes	2	no	yes	yes	serves
 listMergedEntityAliases	facts_conversation	yes	1	no	yes	yes	serves
 moveConversationSourceWindows	facts_conversation	yes	1	no	yes	yes	serves
 stampConversationSourceWindows	facts_conversation	yes	3	no	yes	yes	serves
@@ -1949,7 +1949,7 @@ listPageVersionFenceBodies	belief_purge_ledger	yes	1	no	yes	yes	serves
 listLifetimeClaimEvents	belief_purge_ledger	yes	1	no	yes	yes	serves
 listPurgeCarrierVersions	belief_purge_ledger	yes	2	no	yes	yes	serves
 listKnownBeliefSubjectKeys	belief_purge_ledger	yes	1	no	yes	yes	serves
-listCorePageRows	trust_tier_reads	yes	5	no	yes	yes	serves
+listCorePageRows	trust_tier_reads	yes	6	no	yes	yes	serves
 listPendingCoreEditNotices	trust_tier_reads	yes	1	no	yes	yes	serves
 listTrustScanRows	trust_tier_reads	yes	4	no	yes	yes	serves
 countUnscannedTrustRows	trust_tier_reads	yes	4	no	yes	yes	serves
@@ -2017,7 +2017,7 @@ findAnomalies	salience_enrich	yes	9	yes	yes	yes	serves
 countZeroWeightWithTakes	salience_enrich	yes	1	no	yes	yes	serves
 listGlobalPurgeWithdrawals	trust	yes	1	no	yes	yes	serves
 hasCoveringFactWithdrawal	trust	yes	6	no	yes	yes	serves
-insertFactWithdrawal	trust	yes	72	no	yes	yes	serves
+insertFactWithdrawal	trust	yes	73	no	yes	yes	serves
 isFactWithdrawn	trust	yes	5	no	yes	yes	serves
 isFactPurged	trust	yes	8	no	yes	yes	serves
 listFactWithdrawalDates	trust	yes	3	no	yes	yes	serves
@@ -2094,8 +2094,8 @@ hasGuestSource	cli_reads_import	yes	1	no	yes	yes	serves
 readPageTrustRows	cli_reads_import	yes	25	no	yes	yes	serves
 readRowTrustRows	cli_reads_import	yes	16	no	yes	yes	serves
 readDatabaseClock	cli_reads_import	yes	1	no	yes	yes	serves
-listLinkPageMetadata	cli_reads_import	yes	2	no	yes	yes	serves
-listLinkPageMetadataForSlugs	cli_reads_import	yes	2	no	yes	yes	serves
+listLinkPageMetadata	cli_reads_import	yes	3	no	yes	yes	serves
+listLinkPageMetadataForSlugs	cli_reads_import	yes	3	no	yes	yes	serves
 listAttendedOriginSlugs	cli_reads_import	yes	2	no	yes	yes	serves
 listStoredTimelineRows	cli_reads_import	yes	8	no	yes	yes	serves
 filterPagesAtRevision	cli_reads_import	yes	1	no	yes	yes	serves
@@ -2394,7 +2394,7 @@ readAdmittedPageRefs	relational_reads	yes	2	no	yes	yes	serves
 readAdmittedPageDateFields	relational_reads	yes	2	no	yes	yes	serves
 readPageDateFieldsByIds	relational_reads	yes	1	no	yes	yes	serves
 readPageSynopses	relational_reads	yes	2	no	yes	yes	serves
-readSeedTitleSlugs	relational_reads	yes	1	no	yes	yes	serves
+readSeedTitleSlugs	relational_reads	yes	2	no	yes	yes	serves
 listFenceFactRows	trust_fence	yes	5	no	yes	yes	serves
 restorePageTrust	trust_fence	yes	2	no	yes	yes	serves
 listHeldRows	trust_fence	yes	6	no	yes	yes	serves
