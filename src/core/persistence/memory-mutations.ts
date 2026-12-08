@@ -302,6 +302,21 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
       { pageSlug: slug, remote: ctx.remote !== false, excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), slugPrefixes: authority.slugPrefixes });
   }
   await assertFactNotWithdrawn(ctx.engine, sourceId, factIntent, { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), remote: ctx.remote !== false });
+  if (writeThrough && binding && snapshot && fence) {
+    const { precheckUncommittedLocalEdit } = await import('./uncommitted-precheck.ts');
+    await precheckUncommittedLocalEdit(ctx.engine, {
+      operation: 'remember',
+      sourceId,
+      sourceIncarnation: source.incarnation,
+      slug,
+      principal,
+      requestId,
+      snapshot,
+      binding,
+      remote: ctx.remote !== false,
+      remainingWaitMs: waitMs ?? ctx.writeWaitMs,
+    });
+  }
   const row = await admitWrite(ctx.engine, { origin: ctx.admissionOrigin, principal, operation: 'remember', sourceId, sourceIncarnation: source.incarnation,
     slug, pageId: snapshot?.page.id ?? null, requestId, clientRequestId, callerIntent,
     // The transport's session (MCP `_meta.session_id`) is recorded on the fact, as extract_facts records

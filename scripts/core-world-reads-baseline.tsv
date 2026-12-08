@@ -696,6 +696,7 @@ src/core/persistence/deactivation.ts	fs_import	1	W5: repo-less persistence for h
 src/core/persistence/detached-pages.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/detached-pages.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/persistence/drain-step.ts	module_collection	1	W6: per-engine state, or mark as a constant table
+src/core/persistence/drift-classify.ts	fs_import	1	W5: repo-less persistence for hosts (GST-5715: bounded O_NOFOLLOW file reads and realpath for canonical Git worktree drift classification)
 src/core/persistence/drift-conflicts.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/effect-git.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/effect-git.ts	process_env	2	W6: settings plane out of the core
@@ -768,7 +769,7 @@ src/core/persistence/ownership.ts	process_env	2	W6: settings plane out of the co
 src/core/persistence/page-mutations.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/page-prepare.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/page-purge.ts	module_collection	3	W6: per-engine state, or mark as a constant table
-src/core/persistence/pending-import.ts	fs_import	1	W5: repo-less persistence for hosts (#8826: operationMarkerPaths stats the git dir Git names before it trusts the marker paths)
+src/core/persistence/pending-import.ts	fs_import	2	W5: repo-less persistence for hosts (#8826 + GST-5715: async node:fs/promises readFile for lightweight .git/HEAD ref resolution)
 src/core/persistence/pending-import.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/persistence/physical-root-record.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/physical-root-record.ts	spawn_import	1	W7: process-wide effects move to src/cli
@@ -861,6 +862,7 @@ src/core/persistence/topology-recovery.ts	fs_import	1	W5: repo-less persistence 
 src/core/persistence/topology-recovery.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/persistence/topology-transaction.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/persistence/unbound-pages.ts	fs_import	1	W5: repo-less persistence for hosts
+src/core/persistence/uncommitted-precheck.ts	fs_import	1	W5: repo-less persistence for hosts (GST-5715: owner-host canonical file existence check during uncommitted local-edit precheck)
 src/core/persistence/unindexed-files.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/persistence/upload-streamed.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/worktree-lease.ts	fs_import	1	W5: repo-less persistence for hosts
@@ -1310,7 +1312,7 @@ src/core/rules/admission.ts	als_store	1	W2: engine scope (decision E) replaces a
 src/core/rules/correct.ts	load_config	1	W6: settings plane out of the core (GST-3827 C2: the trusted local write context of gbrain rules approve and retire, as in policy/store.ts)
 src/core/telemetry/client.ts	fs_import	1	opt-in telemetry is per machine, not per brain: its consent, queue and counts live under GBRAIN_HOME/telemetry and work with no brain or engine open (docs/guides/telemetry.md); stays
 src/core/telemetry/client.ts	process_env	4	opt-in telemetry reads the person's machine settings, GBRAIN_TELEMETRY (force off) and GBRAIN_TELEMETRY_SOURCE, plus the runtime's NODE_ENV and CI to label test and CI traffic; no brain or engine is open; stays
-src/core/telemetry/endpoint.ts	process_env	2	opt-in telemetry's address override, GBRAIN_TELEMETRY_URL and GBRAIN_TELEMETRY_KEY, used by tests and the deploy check; no brain or engine is open; stays
+src/core/telemetry/endpoint.ts	process_env	1	opt-in telemetry's address override and test isolation (GBRAIN_TELEMETRY_URL, GBRAIN_TELEMETRY_KEY, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY, NODE_ENV); no brain or engine is open; stays
 src/core/setup/hook-launcher.ts	process_env	1	#10775 Windows setup: CLAUDE_CODE_GIT_BASH_PATH and ProgramFiles locate the Git Bash that starts the launcher on Windows, where a #!/bin/sh script cannot be a process; stays
 src/core/facts/f6-incremental.ts	process_env	4	W6: settings plane out of the core (GST-4655: opt-in GBRAIN_F6 flag plus per-invocation cap, timeout, and max-sync-slugs env overrides)
 src/core/facts/f6-incremental.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-4655: in-memory tracker scoping post-sync F6 extraction to pages committed by the active performSync call)

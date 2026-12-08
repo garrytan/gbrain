@@ -1,269 +1,257 @@
 # company-brainify: purge an existing shared repo's history
 
-Phase 5 of [company-brainify](SKILL.md) for one case only: a shared team repo
-that ALREADY exists with sensitive history in it. A new team brain uses the
-fresh export (SKILL.md, Phase 5 Step 0) and never needs this. Read this whole
-file before Step 1. `$STAGING` and the scan scope carry over from SKILL.md
-Phases 1-4.
+Phase 5 Path B of [company-brainify](SKILL.md) for ONE case only: an existing
+shared team repository that already contains sensitive history. Read this whole
+file before Step 1. Each Step 1 preflight allocates an **exclusive** directory
+`$WORK` (never overwriting an earlier preflight) and computes an immutable
+`PURGE_PLAN_SHA256` binding `RUN_ID`, `SHARED_REPO_URL`, `DEFAULT_BRANCH`,
+pinned `remote-refs.txt`, and `REVIEW_MANIFEST` that Step 3 verifies before
+touching any remote.
 
-**Step 1 — target the SHARED repo, commit the clean tree, then mirror-clone.**
-The purge runs on the SHARED repo, NEVER `sync.repo_path` (the personal
-brain). Clone it to a durable work dir, stay there for every step below, and
-assert the target is not the personal repo first.
+**Prerequisites:** `gbrain`, `git` (2.30+ with `--atomic` and
+`--force-with-lease`), `python3`, `rsync`, `realpath`, `sha256sum` (or
+`shasum`), and `git-filter-repo`.
+
+## Step 1 — Preflight, Bind Reviewed Revision, Mirror Backup, and Preview Diff (ZERO Remote Writes)
+
+No push happens in Step 1. Remote refs are pinned and verified against the
+exact `$SOURCE_REV` commit you reviewed in Phases 1–4, custom remote refs and
+unrepresentable pathnames are rejected before approval, and an untouched
+mirror-clone backup is verified locally before Step 2.
 
 ```bash
-PERSONAL="$(gbrain config get sync.repo_path)"
-mkdir -p "$HOME/.gbrain/backups" && chmod 700 "$HOME/.gbrain/backups"
-WORK="$HOME/.gbrain/backups/brainify-purge-$(date +%Y%m%d-%H%M%S)"
-git clone <SHARED_REPO_URL> "$WORK/shared"
-cd "$WORK/shared"
-[ "$(git rev-parse --show-toplevel)" != "$PERSONAL" ] \
-  || { echo "target IS sync.repo_path (personal brain) — ABORT"; exit 1; }
-
-# $STAGING holds the pages as they stood at $STAGING.base. Copying it over a
-# page a teammate changed, added or deleted since then would silently revert
-# their commit, so list every such page and stop. Reconcile: in your
-# sanitized checkout, commit-push the sanitized folders (gbrain git commit-push
-# -m "Sanitize" -- <folders>; on integrate_conflict the user chooses which
-# version wins), which merges the teammate's commits in; give each listed page
-# the full read and the Phase 4 checks; re-run the SKILL.md staging block for a
-# new $STAGING; then restart Step 1 in a new $WORK.
-BASE=$(cat "$STAGING.base" 2>/dev/null)
-[ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null \
-  || { echo "staging base ${BASE:-missing} is not a commit on the shared repo — ABORT, re-stage from a pushed checkout"; exit 1; }
-moved=$(git -c core.quotePath=false diff --no-renames --name-only "$BASE" HEAD -- people meetings daily companies projects analysis)
-[ -z "$moved" ] || { printf 'changed on the shared repo after staging, never copied over — ABORT, reconcile and re-stage:\n%s\n' "$moved"; exit 1; }
-
-# Commit the sanitized tree BEFORE the mirror clone: a mirror captures
-# committed state only, and pushing it stops the remote serving the sensitive
-# current versions even if the purge is declined. Commit only the sanitized
-# dirs.
-for d in people meetings daily companies projects analysis; do
-  [ -d "$STAGING/$d" ] && rsync -a "$STAGING/$d/" "./$d/"
+set -euo pipefail
+source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+for bin in gbrain git python3 rsync realpath git-filter-repo; do
+  command -v "$bin" >/dev/null || { echo "missing required tool: $bin — ABORT"; exit 1; }
 done
-# Nothing unread may stay: an earlier whole-folder export can have left pages
-# here that never got the read. List them and stop; the user removes each one
-# (git rm, commit-push, re-run Step 1) or appends it to the export list and
-# gives it the full read and the Phase 4 checks.
-[ -s "$STAGING.export-list" ] || { echo "no export list at $STAGING.export-list — ABORT"; exit 1; }
-unread=$(for d in people meetings daily companies projects analysis; do [ -d "$d" ] && find "$d" -type f; done \
-  | LC_ALL=C sort | LC_ALL=C comm -23 - "$STAGING.export-list")
-[ -z "$unread" ] || { printf 'not on the export list, never read — ABORT:\n%s\n' "$unread"; exit 1; }
-SANITIZED=""
-for d in people meetings daily companies projects analysis; do [ -d "$d" ] && SANITIZED="$SANITIZED $d"; done
-STAGED_TREE=$(export GIT_INDEX_FILE="$WORK/staged.index"; git read-tree HEAD && git add -- $SANITIZED && git write-tree)
-# Non-zero exit: retry once on commit_lock_busy; on integrate_conflict ask the
-# user before going on.
-gbrain git commit-push -m "Sanitize: strip sensitive content before history purge" -- $SANITIZED
-# The pushed folders must be exactly the staged pages, byte for byte: a
-# teammate push to them that commit-push merged in is content nobody read, so
-# stop and reconcile it as above. Once they match, the sanitize commit is the
-# new base, so a restart of Step 1 only stops on pushes made after it.
-[ -n "$STAGED_TREE" ] && git diff --quiet "$STAGED_TREE" HEAD -- $SANITIZED \
-  || { echo "a teammate pushed to the sanitized folders during the sanitize push — ABORT, reconcile and re-stage"; exit 1; }
-git rev-parse HEAD > "$STAGING.base"
 
-# Pin the remote NOW: every branch and tag as it stands right after the
-# sanitize push. Step 3 pushes with a lease on each recorded sha (main's is
-# $LEASE), so a push someone makes while the card waits makes the purge refuse
-# instead of being overwritten.
-git ls-remote origin > "$WORK/remote-refs.txt"
-LEASE=$(awk '$2 == "refs/heads/main" {print $1}' "$WORK/remote-refs.txt")
-[ -n "$LEASE" ] && [ "$LEASE" = "$(git rev-parse HEAD)" ] \
-  || { echo "origin/main is not the sanitize commit — ABORT, re-run Step 1"; exit 1; }
+: "${RUN_ID:?RUN_ID missing — re-run Run Setup}"
+: "${SOURCE_REV:?SOURCE_REV missing — cannot verify reviewed commit, ABORT}"
+: "${SHARED_REPO_URL:?set SHARED_REPO_URL to the shared team repo remote}"
+if [ -n "$PERSONAL_ORIGIN" ] && [ "$(norm_url "$SHARED_REPO_URL")" = "$(norm_url "$PERSONAL_ORIGIN")" ]; then
+  echo "SHARED_REPO_URL matches personal brain origin ($PERSONAL_ORIGIN) — ABORT"; exit 1
+fi
+if [ -d "$SHARED_REPO_URL" ] && [ "$(realpath "$SHARED_REPO_URL")" = "$PERSONAL_REAL" ]; then
+  echo "SHARED_REPO_URL resolves to personal sync.repo_path ($PERSONAL_REAL) — ABORT"; exit 1
+fi
 
-# Mirror-clone backup of the REMOTE (every branch and tag) = the card's
-# recoverability line. Capture the path NOW and reuse it verbatim: never
-# recompute $(date) later.
-BACKUP_PATH="$HOME/.gbrain/backups/shared-brain-history-backup-$(date +%Y%m%d-%H%M%S).git"
-git clone --mirror <SHARED_REPO_URL> "$BACKUP_PATH"
+# Allocate an EXCLUSIVE per-preflight directory and snapshot reviewed manifest + export list inside it
+WORK="$RUN_DIR/purge-work-$(date -u +%Y%m%d-%H%M%SZ)-$$-$RANDOM"
+(umask 077; mkdir "$WORK")
+(umask 077; cp "$REVIEW_MANIFEST" "$WORK/reviewed.sha256"; cp "$EXPORT_LIST" "$WORK/export-list.txt")
+(cd "$STAGING" && verify_manifest "$WORK/reviewed.sha256")
+MANIFEST_SHA256="$(hash_one "$WORK/reviewed.sha256" | awk '{print $1}')"
+
+# 1. Pin live remote refs FIRST, reject custom refs that retain history, and verify mirror backup
+git ls-remote "$SHARED_REPO_URL" > "$WORK/remote-refs.txt"
+BAD_REFS="$(awk '$2 != "HEAD" && $2 !~ /^refs\/(heads|tags|pull)\//' "$WORK/remote-refs.txt")"
+[ -z "$BAD_REFS" ] || { printf 'unexpected custom remote refs could retain old history — delete/inspect them first, ABORT:\n%s\n' "$BAD_REFS"; exit 1; }
+
+BACKUP_PATH="$WORK/shared-history-backup.git"
+git clone --mirror "$SHARED_REPO_URL" "$BACKUP_PATH"
+chmod 700 "$BACKUP_PATH"
 git -C "$BACKUP_PATH" log -1 >/dev/null || { echo "backup unreadable — ABORT"; exit 1; }
+
+# 2. Clone working copy and verify it still matches BOTH pinned remote AND reviewed $SOURCE_REV
+git clone "$SHARED_REPO_URL" "$WORK/shared"
+cd "$WORK/shared"
 git ls-remote origin | cmp -s - "$WORK/remote-refs.txt" \
-  || { echo "the remote moved during the backup — ABORT, re-run Step 1"; exit 1; }
+  || { echo "remote moved during backup/clone — ABORT, re-run Step 1"; exit 1; }
+
+DEFAULT_BRANCH="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||' || git rev-parse --abbrev-ref HEAD)"
+git checkout "$DEFAULT_BRANCH"
+LEASE="$(awk -v b="refs/heads/$DEFAULT_BRANCH" '$2 == b {print $1}' "$WORK/remote-refs.txt")"
+[ -n "$LEASE" ] || { echo "could not resolve remote SHA for $DEFAULT_BRANCH — ABORT"; exit 1; }
+if [ "$LEASE" != "$SOURCE_REV" ]; then
+  echo "remote $DEFAULT_BRANCH ($LEASE) moved ahead of reviewed revision ($SOURCE_REV) — ABORT and re-audit new commits first"
+  exit 1
+fi
+
+# 3. Inventory ALL historical paths NUL-safely (-z), rejecting control/quote/backslash names that C-quoting could corrupt
+git log --all --name-only -z --pretty=format: | python3 -c '
+import re, sys
+raw = sys.stdin.buffer.read()
+paths = sorted({p.decode("utf-8", "surrogateescape") for p in raw.split(b"\x00") if p})
+bad = [p for p in paths if any(c in p for c in ("\t", "\n", "\r", chr(34), "\\"))]
+if bad:
+    sys.stderr.write(f"unrepresentable historical pathnames ({len(bad)}) require manual inspection — ABORT\n")
+    sys.exit(1)
+scan_re = re.compile(r"^(people|meetings|daily|companies|projects|analysis)/")
+open(sys.argv[1], "w", encoding="utf-8").write("\n".join(paths) + ("\n" if paths else ""))
+open(sys.argv[2], "w", encoding="utf-8").write("\n".join(p for p in paths if not scan_re.match(p)) + "\n")
+open(sys.argv[3], "w", encoding="utf-8").write("\n".join(p for p in paths if not p.endswith(".md")) + "\n")
+tops = sorted({(p.split("/", 1)[0] + "/") if "/" in p else p for p in paths})
+open(sys.argv[4], "w", encoding="utf-8").write("\n".join(tops) + ("\n" if tops else ""))
+' "$WORK/all-historical-paths.txt" "$WORK/outside-scan-dirs.txt" "$WORK/historical-non-md.txt" "$WORK/purge-paths.txt"
+
+# Non-Markdown files in HEAD not already audited/kept on EXPORT_LIST: refuse silent deletion unless explicitly approved
+if [ -s "$RUN_DIR/meta/non-md-files.txt" ] && [ "${ALLOW_NON_MD_PURGE:-0}" != "1" ]; then
+  UNAUDITED_NON_MD="$(LC_ALL=C comm -23 <(LC_ALL=C sort -u "$RUN_DIR/meta/non-md-files.txt") <(LC_ALL=C sort -u "$EXPORT_LIST"))"
+  if [ -n "$UNAUDITED_NON_MD" ]; then
+    printf 'unaudited non-Markdown files exist in HEAD (add audited files to EXPORT_LIST + re-stage/hash, or set ALLOW_NON_MD_PURGE=1 after user review) — ABORT:\n%s\n' "$UNAUDITED_NON_MD"
+    exit 1
+  fi
+fi
+
+# Compute immutable plan digest binding remote URL, default branch, pinned refs, and reviewed manifest
+(umask 077; {
+  printf 'RUN_ID=%s\nSHARED_REPO_URL=%s\nDEFAULT_BRANCH=%s\nLEASE=%s\nMANIFEST_SHA256=%s\n' \
+    "$RUN_ID" "$SHARED_REPO_URL" "$DEFAULT_BRANCH" "$LEASE" "$MANIFEST_SHA256"
+  cat "$WORK/remote-refs.txt"
+} > "$WORK/plan-binding.txt")
+PURGE_PLAN_SHA256="$(hash_one "$WORK/plan-binding.txt" | awk '{print $1}')"
+
+PURGE_RUN_ENV="$WORK/purge.env.sh"
+(umask 077; cat > "$PURGE_RUN_ENV" <<EOF
+source $(printf '%q' "$RUN_DIR/env.sh")
+SHARED_REPO_URL=$(printf '%q' "$SHARED_REPO_URL")
+WORK=$(printf '%q' "$WORK")
+BACKUP_PATH=$(printf '%q' "$BACKUP_PATH")
+DEFAULT_BRANCH=$(printf '%q' "$DEFAULT_BRANCH")
+LEASE=$(printf '%q' "$LEASE")
+MANIFEST_SHA256=$(printf '%q' "$MANIFEST_SHA256")
+PURGE_PLAN_SHA256=$(printf '%q' "$PURGE_PLAN_SHA256")
+PURGE_PATHS_FILE=$(printf '%q' "$WORK/purge-paths.txt")
+EOF
+)
+echo "Step 1 complete (ZERO remote writes). Bind Step 3 with: PURGE_RUN_ENV=$PURGE_RUN_ENV EXPECTED_RUN_ID=$RUN_ID EXPECTED_PLAN_SHA=$PURGE_PLAN_SHA256"
 ```
 
-Verify the mirror exists and reads before presenting the card — it is the
-card's recoverability line. Fill the card's Refs from
-`$WORK/remote-refs.txt`: every branch and tag defaults to rewrite, and the
-user may mark any of them delete instead.
+## Step 2 — STOP. Present Confirmation Card and Wait for Typed "yes" or "do it"
 
-**Step 2 — STOP. Present the [data-loss-gate](../data-loss-gate/SKILL.md)
-confirmation card and wait.** History rewrite + force-push is the most
-destructive operation in this skill: it permanently discards every prior
-version of the purged paths from the remote. Never run it without the card
-answered. Pre-filled for this operation:
+Never rewrite or push without explicit typed confirmation ("yes" or "do it";
+"ok"/"sure" are not consent). Show the user:
 
-```
-⚠️ DATA DELETION — Confirmation Required
+```text
+DATA DELETION & REMOTE PUBLISH — Confirmation Required
 
-What: rewrite git history to remove all prior versions of [purged paths]
-      from the SHARED repo, then force-push every branch and tag under a lease
-Count: [N commits rewritten; M files with history purged]
-Refs (git ls-remote origin, recorded in $WORK/remote-refs.txt), each with
-      its action:
-      refs/heads/main      <sha>  rewrite, sanitized tree re-added
-      refs/heads/<branch>  <sha>  rewrite | delete
-      refs/tags/<tag>      <sha>  rewrite | delete
-      [other refs, e.g. refs/pull/*: the host keeps them and they can't be
-      pushed — they need the host's sensitive-data removal]
-Lease: main pinned at $LEASE, every other ref at its recorded sha
-Size: [repo size before → expected after]
-Location: [SHARED repo work dir; remote URL; branch]
-Target check: this is the SHARED repo, verified ≠ personal sync.repo_path
-      ($PERSONAL) — the personal brain's history is never rewritten
-
-Why: prior commits contain pre-sanitization versions of pages that were
-     just cleaned — team access to the repo means team access to history
-
-Risk while this card waits: ask the team to stop pushing to the shared repo
-      now. If anyone pushes, or adds a branch or tag, before the purge, the
-      push refuses (nothing is overwritten) and the purge restarts at Step 1
-      with a new card. Commits pushed after the backup are not in it.
-
-Recoverable?
-- [x] Mirror-clone backup of every branch and tag at $BACKUP_PATH
-      (verified: exists, `git -C "$BACKUP_PATH" log` works)
-- [ ] NOT recoverable from the rewritten remote — old SHAs stop being
-      reachable from the listed branches and tags; host-kept refs (pull
-      request refs, forks, caches) hold them until the host removes them
-
-What we'd lose:
-- all pre-sanitization history for the purged paths (edit trail, blame,
-  old versions)
-- the purged paths on every rewritten branch other than main (only main
-  gets the sanitized tree back), and every branch or tag marked delete
-- every existing clone breaks — all collaborators must re-clone
-
-Alternative to deletion:
-- fresh-history export to a NEW team repo (Step 0) — personal repo untouched
-
+Run binding (immutable):
+  RUN_ID:            $RUN_ID
+  PURGE_RUN_ENV:     $PURGE_RUN_ENV
+  MANIFEST_SHA256:   $MANIFEST_SHA256
+  PURGE_PLAN_SHA256: $PURGE_PLAN_SHA256
+What:  1) Rewrite git history locally across ALL historical top-level directories
+          and root files listed in $PURGE_PATHS_FILE, recreating $DEFAULT_BRANCH
+          as ONE clean orphan commit holding ONLY the SHA-256-verified tree.
+       2) Atomically force-push $DEFAULT_BRANCH and delete every approved
+          non-default branch/tag on $SHARED_REPO_URL under exact Step 1 leases.
+Target: $SHARED_REPO_URL (branch $DEFAULT_BRANCH, pinned at reviewed SHA $LEASE)
+Guard:  Verified remote URL != personal brain origin ($PERSONAL_ORIGIN)
+Backup: Untouched mirror clone verified readable at $BACKUP_PATH
+Historical non-Markdown files removed/purged: [list from $WORK/historical-non-md.txt or "none"]
+Historical paths outside 6 standard dirs: [list from $WORK/outside-scan-dirs.txt or "none"]
+Refs pinned in $WORK/remote-refs.txt:
+  refs/heads/$DEFAULT_BRANCH  $LEASE  recreate as single clean orphan commit
+  [every other branch/tag: becomes empty after full-tree purge — MUST be explicitly approved for deletion in $WORK/delete-refs.txt]
+Risk while this card waits: any teammate push to the shared remote moves the
+      pinned refs and causes the atomic --force-with-lease push to fail closed
+      (nothing pushed; re-run from Step 1). Host-retained refs (refs/pull/*,
+      forks, caches) require Git host support GC.
 Proceed? (yes/no)
 ```
 
-Per data-loss-gate: require a typed **"yes"** or **"do it"** ("ok", "sure",
-"go ahead" are not consent). If the user asks a question, answer and re-present
-the card. Nothing in gbrain mechanically blocks `git filter-repo`, so the
-agent must never skip this gate.
+## Step 3 — Local Rewrite, Pre-Push Verification, and Atomic Leased Push (Only After Typed "yes")
 
-**Step 3 — purge (only after the explicit typed yes).** Requires
-`git filter-repo` (not bundled with git; install separately). **Run this ONLY
-in the shared-repo work dir from Step 1 (`cd "$WORK/shared"`). NEVER run
-`git filter-repo` or `git push --force` in `sync.repo_path` — the personal <!-- gbrain-allow-shared-tree-git: warns against a force push in the personal brain -->
-brain's history must stay intact.** The commands below reuse `$WORK` and
-`$BACKUP_PATH` from Step 1; they never recompute a date-stamped path.
+Pass the exact `PURGE_RUN_ENV`, `EXPECTED_RUN_ID`, and
+`EXPECTED_PLAN_SHA` from the Step 2 confirmation card so neither concurrent runs
+nor a retried Step 1 preflight can ever redirect an earlier approval:
 
 ```bash
+set -euo pipefail
+: "${PURGE_RUN_ENV:?set PURGE_RUN_ENV from the approved Step 2 confirmation card}"
+: "${EXPECTED_RUN_ID:?set EXPECTED_RUN_ID from the approved Step 2 confirmation card}"
+: "${EXPECTED_PLAN_SHA:?set EXPECTED_PLAN_SHA from the approved Step 2 confirmation card}"
+source "$PURGE_RUN_ENV"
+[ "$RUN_ID" = "$EXPECTED_RUN_ID" ] || { echo "RUN_ID mismatch ($RUN_ID != $EXPECTED_RUN_ID) — ABORT"; exit 1; }
+ACTUAL_PLAN_SHA="$( (printf 'RUN_ID=%s\nSHARED_REPO_URL=%s\nDEFAULT_BRANCH=%s\nLEASE=%s\nMANIFEST_SHA256=%s\n' \
+  "$RUN_ID" "$SHARED_REPO_URL" "$DEFAULT_BRANCH" "$LEASE" "$(hash_one "$WORK/reviewed.sha256" | awk '{print $1}')"; cat "$WORK/remote-refs.txt") | hash_one /dev/stdin | awk '{print $1}' )"
+[ "$ACTUAL_PLAN_SHA" = "$EXPECTED_PLAN_SHA" ] || { echo "PURGE_PLAN_SHA256 mismatch (target, refs, or manifest changed) — ABORT"; exit 1; }
 cd "$WORK/shared"
-[ "$(git rev-parse --show-toplevel)" != "$PERSONAL" ] \
-  || { echo "target IS sync.repo_path — ABORT, do not filter-repo"; exit 1; }
-git ls-remote origin | cmp -s - "$WORK/remote-refs.txt" \
-  || { echo "the shared repo moved since Step 1 — ABORT, re-run from Step 1"; exit 1; }
 
-# filter-repo rewrites local refs only: make every remote branch a local
-# branch and fetch every tag, so all of them are rewritten.
+[ -z "$PERSONAL_ORIGIN" ] || [ "$(norm_url "$(git remote get-url origin)")" != "$(norm_url "$PERSONAL_ORIGIN")" ] \
+  || { echo "origin matches personal brain — ABORT"; exit 1; }
+git ls-remote origin | cmp -s - "$WORK/remote-refs.txt" \
+  || { echo "remote moved since Step 1 — ABORT, nothing pushed, re-run from Step 1"; exit 1; }
+
 git fetch --tags origin
 for b in $(git for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin/); do
-  [ "$b" = HEAD ] || [ "$b" = main ] || git branch -f "$b" "origin/$b"
+  if [ "$b" != "HEAD" ] && [ "$b" != "$DEFAULT_BRANCH" ]; then
+    git branch -f "$b" "origin/$b"
+  fi
 done
-# Refs the user marked delete on the card: record each full ref name in
-# $WORK/delete-refs.txt and remove it locally now, the remote-tracking ref too
-# so filter-repo cannot recreate the branch; the push deletes them remotely:
-#   echo "refs/heads/<branch>" >> "$WORK/delete-refs.txt"; git branch -D <branch>
-#   git update-ref -d refs/remotes/origin/<branch>
-#   echo "refs/tags/<tag>" >> "$WORK/delete-refs.txt"; git tag -d <tag>
-touch "$WORK/delete-refs.txt"
 
-# The purge list is the COMPLETE set of scanned dirs (Phases 1-4); a narrower
-# list leaves old history alive. Backed-up, filtered and re-added sets match.
-PURGE_DIRS="people meetings daily companies projects analysis"
+: > "$WORK/delete-refs.txt"
+# For every non-default branch/tag the user explicitly approved deleting on the Step 2 card:
+#   echo "refs/heads/<branch>" >> "$WORK/delete-refs.txt"; git branch -D "<branch>"
+#   echo "refs/tags/<tag>" >> "$WORK/delete-refs.txt"; git tag -d "<tag>"
 
-# Back up the clean tree of every purged path to a DURABLE carrier (never /tmp).
+# Preserve clean reviewed staging files in $WORK/clean
 CLEAN="$WORK/clean"
-mkdir -p "$CLEAN"
-for d in $PURGE_DIRS; do
-  [ -d "$d" ] || continue
-  mkdir -p "$CLEAN/$d" && cp -r "$d/." "$CLEAN/$d/"
-done
+rm -rf "$CLEAN" && (umask 077; mkdir -p "$CLEAN")
+rsync -a --no-links "$STAGING/" "$CLEAN/"
+(cd "$CLEAN" && verify_manifest "$WORK/reviewed.sha256")
 
-# Rewrite history: one --path per purged directory
-rm -rf .git/filter-repo
-git filter-repo --invert-paths $(for d in $PURGE_DIRS; do printf -- '--path %s/ ' "$d"; done) --force
+# Strip ALL history of every directory AND root-level file recorded in $PURGE_PATHS_FILE
+[ -s "$PURGE_PATHS_FILE" ] || { echo "PURGE_PATHS_FILE empty — ABORT"; exit 1; }
+git-filter-repo --paths-from-file "$PURGE_PATHS_FILE" --invert-paths --force
 
-# Restore clean files and re-commit as a single new commit — same $PURGE_DIRS
-for d in $PURGE_DIRS; do
-  [ -d "$CLEAN/$d" ] || continue
-  mkdir -p "$d" && cp -r "$CLEAN/$d/." "$d/"
-done
-git remote add origin <SHARED_REPO_URL>   # filter-repo removes remotes
-for d in $PURGE_DIRS; do [ -d "$d" ] && git add "$d/"; done
-git commit -m "Re-add sanitized directories"
+# Always recreate $DEFAULT_BRANCH as ONE fresh orphan commit containing ONLY $CLEAN (never reuse pre-purge branch history)
+git checkout --orphan "clean-orphan-tmp-$$"
+git rm -rf --ignore-unmatch . >/dev/null 2>&1 || true
+git branch -D "$DEFAULT_BRANCH" 2>/dev/null || true
+git branch -m "$DEFAULT_BRANCH"
 
-# VERIFY RESTORE COMPLETENESS before the irreversible push.
-before=$(find "$CLEAN" -type f | wc -l | tr -d ' ')
-after=$(for d in $PURGE_DIRS; do [ -d "$d" ] && find "$d" -type f; done | wc -l | tr -d ' ')
-[ "$before" = "$after" ] \
-  || { echo "restore incomplete ($before → $after files) — ABORT, do not force-push"; exit 1; }
-# Optional stronger check: diff -r "$CLEAN/<d>" "<d>" for each purged dir.
+# Re-add ONLY verified clean tree as ONE clean commit
+rsync -a --no-links --delete --exclude='.git' "$CLEAN/" "./"
+git add -A  # gbrain-allow-shared-tree-git: single-writer history-rewrite clone verified against $EXPORT_LIST
+tracked=$(git -c core.quotePath=false ls-files | LC_ALL=C sort)
+expected=$(LC_ALL=C sort -u "$WORK/export-list.txt")
+[ "$tracked" = "$expected" ] || { echo "tracked files do not match reviewed EXPORT_LIST exactly — ABORT"; exit 1; }
+git commit -m "Sanitize: re-add verified clean team brain"
+git remote add origin "$SHARED_REPO_URL"
 
-# RE-VERIFY the backup right before the irreversible step (reuse $BACKUP_PATH).
-git -C "$BACKUP_PATH" log -1 >/dev/null \
-  || { echo "backup missing/unreadable — ABORT, do not force-push"; exit 1; }
-```
+# PRE-PUSH VERIFICATION GATE (all checks must pass BEFORE touching remote!)
+verify_manifest "$WORK/reviewed.sha256"
+total_commits="$(git rev-list --all --count)"
+[ "$total_commits" = "1" ] || { echo "expected exactly 1 clean commit across all refs, found $total_commits — ABORT, nothing pushed"; exit 1; }
+git -C "$BACKUP_PATH" log -1 >/dev/null || { echo "backup unreadable — ABORT, nothing pushed"; exit 1; }
 
-**Step 3b — push every branch and tag under a lease.** One atomic push: each
-ref recorded in Step 1 is rewritten, or deleted when Step 3 listed it in
-`$WORK/delete-refs.txt`; a recorded ref missing locally that was not marked
-delete stops the purge before anything is pushed. Each ref carries `--force-with-lease=<ref>:<recorded sha>` (main's
-is `$LEASE`). If any ref moved, the whole push refuses and nothing on the
-remote changes.
-
-```bash
-cd "$WORK/shared"
 git ls-remote origin | cmp -s - "$WORK/remote-refs.txt" \
-  || { echo "the shared repo moved since Step 1 — ABORT, re-run from Step 1"; exit 1; }
+  || { echo "remote moved during rewrite — ABORT, nothing pushed, re-run from Step 1"; exit 1; }
+
 LEASES=""; REFSPECS=""
 while read -r old ref; do
   case "$ref" in refs/heads/*|refs/tags/*) ;; *) continue ;; esac
   case "$ref" in *'^{}') continue ;; esac
   LEASES="$LEASES --force-with-lease=$ref:$old"
-  if git show-ref --verify --quiet "$ref"; then REFSPECS="$REFSPECS $ref:$ref"
-  elif grep -qxF "$ref" "$WORK/delete-refs.txt"; then REFSPECS="$REFSPECS :$ref"
-  else echo "$ref is missing locally but was not marked delete — ABORT, nothing pushed"; exit 1; fi
+  if git show-ref --verify --quiet "$ref"; then
+    REFSPECS="$REFSPECS $ref:$ref"
+  elif grep -qxF "$ref" "$WORK/delete-refs.txt"; then
+    REFSPECS="$REFSPECS :$ref"
+  else
+    echo "Ref $ref became empty after filter-repo; confirm deleting :$ref in $WORK/delete-refs.txt — ABORT, nothing pushed"
+    exit 1
+  fi
 done < "$WORK/remote-refs.txt"
-# A branch or tag created between the ls-remote compare above and this push
-# carries no lease, so the push can't refuse it; the verify below still lists
-# it as not landed. If it fires, stop: that ref keeps the old history until the
-# purge is re-run from Step 1.
-git push --atomic $LEASES origin $REFSPECS || { echo "push refused: the remote moved, nothing changed — re-run from Step 1"; exit 1; }  # gbrain-allow-shared-tree-git: confirmed history purge of a private clone, every ref leased to its Step 1 sha
 
-# Verify: every branch and tag on the remote is the local rewritten ref, and
-# only main's re-add commit touches the purged paths anywhere.
+git push --atomic $LEASES origin $REFSPECS || { echo "atomic leased push refused (remote moved) — nothing changed; re-run from Step 1"; exit 1; }  # gbrain-allow-shared-tree-git: confirmed history purge of a private clone, every ref leased to its Step 1 sha
+
 git ls-remote origin 'refs/heads/*' 'refs/tags/*' | while read -r sha ref; do
   case "$ref" in *'^{}') continue ;; esac
-  [ "$sha" = "$(git rev-parse "$ref")" ] || { echo "$ref did not land — STOP"; exit 1; }
-done || exit 1
-[ "$(git rev-list --all -- $PURGE_DIRS)" = "$(git rev-parse main)" ] \
-  || { echo "old history of the purged paths is still reachable — STOP"; exit 1; }
+  [ "$sha" = "$(git rev-parse "$ref" 2>/dev/null || true)" ] \
+    || { echo "unexpected or unrewritten remote ref $ref ($sha) — STOP and re-run from Step 1"; exit 1; }
+done
+echo "Atomic leased push verified."
 ```
 
-**Step 4 — log it (to the PERSONAL brain, NEVER the shared repo).** Per
-data-loss-gate, append the deletion under `## Data Deletions` in
-`$PERSONAL/daily/notes/YYYY-MM-DD.md` (or a local ops log): timestamp, purged
-paths, commit counts, and `$BACKUP_PATH` as the recovery line. In the shared
-repo it would show the team which paths held sensitive content and where the
-backup lives.
+## Step 4 — Log Deletion to the PERSONAL Brain (Never the Shared Repo)
 
-**After the force push:**
-
-- All existing clones must re-clone
-- Step 3b rewrote or deleted every branch and tag, but the host can still
-  serve the old commits: pull-request refs, forks and caches can't be pushed
-  away and may keep them for months. Use the provider's sensitive-data
-  removal process for those
-- A sync cursor on a rewritten-away SHA makes the next `gbrain sync` error or
-  rescan fully; run `gbrain doctor` if it doesn't settle
-- **Backup retention:** once the team has re-cloned and sync settled, keep the
-  mirror backup ~30 days, then delete it (it holds the pre-sanitization
-  history): `rm -rf ~/.gbrain/backups/shared-brain-history-backup-<date>.git`,
-  with the exact name Step 1 created (a mismatched name deletes nothing)
-- Re-verify remotes and any push hooks survived the rewrite before handoff
+Append under `## Data Deletions` in `$PERSONAL_REAL/daily/notes/YYYY-MM-DD.md`:
+UTC timestamp, `$RUN_ID`, `$PURGE_PLAN_SHA256`, purged paths, commit count,
+and `$BACKUP_PATH` (plus any earlier aborted-run `purge-work-*` backups under
+`$RUN_DIR`). Keep `$BACKUP_PATH` for ~30 days until all collaborators have
+re-cloned, rebuilt their serving database/facts index, and confirmed
+`gbrain doctor` is green, then remove all `purge-work-*` backups under
+`$RUN_DIR` only with user confirmation. Contact your Git host to purge
+host-retained refs (`refs/pull/*`, caches, forks).

@@ -78,7 +78,7 @@ import { ADMIN_DDL_TIMEOUT, ADMIN_DDL_TIMEOUT_MS, STORE_CLOSE_FAILED, withStore,
 import { LME_BUDGET_MS, RUN_BUDGET_MS, RUST_IMPORT_GAP, lmeBudgetMs, withWorkDir } from '../../scripts/engine-pregate.ts';
 import { CALL_TIMEOUT_MS, RUN_DEADLINE_MS, baselineCandidates, callBudgetMs, lmeIncomplete, scoredCount } from '../../scripts/engine-pregate.ts';
 import { allArmsCount, embedResponseProblem } from '../../scripts/engine-pregate.ts';
-import { PAGE_NAMES, PAID_ENV, PROXY_IDLE_S, armOutcome, armScored, baselineFor, baselineMismatch, cleanup, databaseUrlFor, engineSettings, localEndpoint, pageName, runQuestions, sessionPages, classifyCases, lmeComplete, compareToBaseline, endpointLabel, nextBaseline, settlesWithin, workParent, startEmbedProxy, type BaselineFile, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
+import { PAGE_NAMES, PAID_ENV, PROXY_IDLE_S, armOutcome, armScored, baselineFor, baselineMismatch, cleanup, databaseUrlFor, engineSettings, localEndpoint, pageName, runQuestions, sessionPages, classifyCases, lmeComplete, compareToBaseline, endpointLabel, nextBaseline, settlesWithin, workParent, startEmbedProxy, cachedVector, type BaselineFile, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
 import { CLI_TIMEOUT, seedOutcome, checkEngines, meanMetrics, renderMarkdown, rustInitPlan, rustInitProblem, rustStatus, spawnBounded, stopOnTimeout, type EngineReport } from '../../scripts/engine-pregate.ts';
 import { CONFORMANCE_CASES } from '../../src/core/verbs/conformance-fixtures.ts';
 import { runCli as runGbrain } from '../helpers/cli-spawn.ts';
@@ -178,6 +178,39 @@ describe('startEmbedProxy', () => {
     // Without an expected width, every vector in a response must still share one width.
     expect(embedResponseProblem({ data: [{ index: 0, embedding: [1] }, { index: 1, embedding: [1, 2] }] }, 2)).toBe('index 1 has width 2, not 1');
     expect(embedResponseProblem({ data: [{ index: 0, embedding: [Infinity] }] }, 1)).toContain('not a finite number');
+  });
+
+  test('a cached vector that cannot be read, is cut short or holds NaN is a miss, embedded again and stored over', async () => {
+    const sent: string[][] = [];
+    const upstream = Bun.serve({
+      port: 0, hostname: '127.0.0.1',
+      async fetch(req) {
+        const body = (await req.json()) as { input: string[] };
+        sent.push(body.input);
+        return Response.json({ data: body.input.map((_, index) => ({ index, embedding: [7, 8, 9] })) });
+      },
+    });
+    const store = new Map<string, number[]>([['short', [1]], ['nan', [1, NaN, 3]], ['good', [1, 2, 3]]]);
+    const cache: EmbedCacheLike = {
+      get: t => { if (t === 'throws') throw new RangeError('Offset is outside the bounds of the DataView'); return store.get(t) ?? null; },
+      put: (t, v) => { store.set(t, v); }, stats: { hits: 0, misses: 0, inserts: 0 },
+    };
+    const proxy = startEmbedProxy(`http://127.0.0.1:${upstream.port}/v1`, cache, undefined, undefined, 3);
+    try {
+      const res = await fetch(`${proxy.url}/embeddings`, { method: 'POST', body: JSON.stringify({ model: 'm', input: ['short', 'nan', 'throws', 'good'] }) });
+      expect(res.status).toBe(200);
+      const got = (await res.json()) as { data: Array<{ embedding: number[] }> };
+      expect(got.data.map(d => d.embedding)).toEqual([[7, 8, 9], [7, 8, 9], [7, 8, 9], [1, 2, 3]]);
+      expect(sent).toEqual([['short', 'nan', 'throws']]);
+      expect(store.get('short')).toEqual([7, 8, 9]);
+      expect(store.get('nan')).toEqual([7, 8, 9]);
+    } finally {
+      proxy.stop();
+      upstream.stop(true);
+    }
+    expect(cachedVector(cache, 'good', 3)).toEqual([1, 2, 3]);
+    expect(cachedVector(cache, 'good', 4)).toBeNull();
+    expect(cachedVector(cache, 'missing', 3)).toBeNull();
   });
 
   test('answers cached texts locally and sends only misses upstream', async () => {

@@ -7,7 +7,7 @@ import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import { fileContentHash } from './large-file.ts';
-import { PARK_AFTER_FAILURES, REMOTE_AUTO_LINKS_KEY, REMOTE_MENTION_OPERATIONS, WITHHELD_BY_MIRROR, type EffectKind, type PersistenceEffect, type EffectRequest } from './effect-model.ts';
+import { isGitHeadPin, PARK_AFTER_FAILURES, REMOTE_AUTO_LINKS_KEY, REMOTE_MENTION_OPERATIONS, WITHHELD_BY_MIRROR, type EffectKind, type GitHeadPin, type PersistenceEffect, type EffectRequest } from './effect-model.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
 import { recordChronicleDecision } from '../chronicle/ledger.ts';
 import { isFactsExtractionEnabled } from '../facts/extract.ts';
@@ -40,7 +40,17 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
   const queue = (kind: EffectKind, extra: Record<string, unknown> = {}) => { queued.push({ kind, data: { ...data, ...extra } }); };
   const companionFiles = (prepared?.companions ?? []).some(companion => companion.file);
   if (opts.pageTargets && (prepared?.file || companionFiles) && row.worktree_id) {
-    queue('git', { version: 2, targets: opts.pageTargets, ...(opts.pushOnly ? { push_only: true } : {}) });
+    const allFiles = [...(prepared?.file ? [prepared.file] : []), ...(prepared?.companions ?? []).flatMap(c => c.file ? [c.file] : [])];
+    const pinnedFiles = allFiles.filter(f => f.expectedHeadPin !== undefined);
+    let headPins: Record<string, GitHeadPin> | undefined;
+    if (pinnedFiles.length) {
+      const ownerPath = await (await tx.publicationJournalStore()).ownerPath(row.worktree_id);
+      if (ownerPath) {
+        headPins = {};
+        for (const f of pinnedFiles) headPins[relative(ownerPath, f.path).split(sep).join('/')] = f.expectedHeadPin!;
+      }
+    }
+    queue('git', { version: 2, targets: opts.pageTargets, ...(opts.pushOnly ? { push_only: true } : {}), ...(headPins ? { head_pins: headPins } : {}) });
     if (!opts.pushOnly && outcome.persistence && typeof outcome.persistence === 'object') Object.assign(outcome.persistence, { git_state: 'queued' });
   } else if (prepared?.file && row.worktree_id) {
     const ownerPath = await (await tx.publicationJournalStore()).ownerPath(row.worktree_id);
@@ -48,8 +58,10 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
       `Worktree ${row.worktree_id} of source ${row.source_id} has no host binding for its owner, so request ${row.id} could not record its Git target. Read the request's receipt; the owner host's binding is restored by its claim or transfer.`,
       row.principal_kind === 'local_cli' ? { fix: readFix(`Reads request ${row.id}'s durable receipt, read-only.`, { argv: ['gbrain', 'write-request', '--', row.id] }) } : {});
     const commit = prepared.file.commit;
+    const headPin = prepared.file.expectedHeadPin;
     queue('git', { relative_path: relative(ownerPath, prepared.file.path).split(sep).join('/'),
       expected_hash: prepared.file.content === null ? null : fileContentHash(prepared.file.content),
+      ...(headPin ? { head_pin: headPin } : {}),
       ...(opts.pushOnly ? { push_only: true } : commit ? { commit_subject: commit.subject, commit_line: commit.line, ...(commit.trailers?.length ? { commit_trailers: commit.trailers } : {}) } : {}) });
     if (!opts.pushOnly && outcome.persistence && typeof outcome.persistence === 'object') Object.assign(outcome.persistence, { git_state: 'queued' });
   }
@@ -396,6 +408,51 @@ export async function parkEffect(engine: SqlEngine, effect: PersistenceEffect, d
 }
 export async function failEffect(engine: Pick<BrainEngine, 'failEffectRow'>, effect: PersistenceEffect, reason: string): Promise<void> {
   await engine.failEffectRow({ id: effect.id, token: effect.execution_token, reason });
+}
+
+/**
+ * GST-5715 (Loop 3 #1): find the oldest unresolved non-push-only Git effect touching `relPath` (worktree-relative),
+ * `slug`, or `pageId` in this source incarnation, ordered by durable `id ASC`.
+ * Returns `{ status: 'none' }` when no open Git effect touches this target, `{ status: 'pinned', pin }` when the oldest
+ * unresolved effect carries a valid `GitHeadPin`, or `{ status: 'unproven' }` when an open effect lacks a valid pin.
+ */
+export async function findOldestUnresolvedGitEffectPin(
+  engine: SqlEngine,
+  sourceId: string,
+  sourceIncarnation: string,
+  worktreeId: string,
+  relPath: string,
+  slug: string,
+  pageId: number | null,
+): Promise<{ status: 'none' } | { status: 'pinned'; pin: GitHeadPin } | { status: 'unproven' }> {
+  const rows = await engine.executeRaw<{ data: PersistenceEffect['data'] }>(
+    `SELECT e.data FROM persistence_effects e
+     JOIN persistence_requests r ON r.id = e.request_id
+     WHERE r.source_id = $1 AND r.source_incarnation = $2::uuid AND e.worktree_id = $3::uuid
+       AND e.kind = 'git'
+       AND (e.recovery IS NOT NULL OR (e.state <> 'committed' AND NOT (e.data ? 'settled')))
+       AND COALESCE(e.data->>'push_only', 'false') <> 'true'
+       AND (
+         e.data->>'relative_path' = $4
+         OR (e.data ? 'head_pins' AND jsonb_typeof(e.data->'head_pins') = 'object' AND (e.data->'head_pins' ? $4))
+         OR r.slug = $5
+         OR ($6::int IS NOT NULL AND r.page_id = $6::int)
+         OR (e.data->>'version' = '2' AND (
+           NOT (e.data ? 'targets') OR jsonb_typeof(e.data->'targets') IS DISTINCT FROM 'array'
+           OR e.data->'targets' @> jsonb_build_array(jsonb_build_object('slug', $5))
+           OR ($6::int IS NOT NULL AND e.data->'targets' @> jsonb_build_array(jsonb_build_object('page_id', $6::int)))
+         ))
+       )
+     ORDER BY e.id ASC LIMIT 1`,
+    [sourceId, sourceIncarnation, worktreeId, relPath, slug, pageId],
+  );
+  if (!rows.length) return { status: 'none' };
+  const data = rows[0]!.data;
+  if (data.version === 2) {
+    const pin = data.head_pins && typeof data.head_pins === 'object' ? data.head_pins[relPath] : undefined;
+    return isGitHeadPin(pin) ? { status: 'pinned', pin } : { status: 'unproven' };
+  }
+  return isGitHeadPin(data.head_pin) ? { status: 'pinned', pin: data.head_pin } : { status: 'unproven' };
 }
 
 /**

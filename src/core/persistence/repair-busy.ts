@@ -49,13 +49,25 @@ interface ManifestEntry { path?: string; sourcePath?: string; slug?: string; ren
 const BUSY_UNINFORMED = (why: string) => `the busy set could not be read (${why}), so every candidate of the source is treated as in flight`;
 
 /** The busy set of one source incarnation; never throws. */
-export async function loadRepairBusySet(engine: BrainEngine, sourceId: string, incarnation: string): Promise<RepairBusySet> {
+export async function loadRepairBusySet(
+  engine: BrainEngine,
+  sourceId: string,
+  incarnation: string,
+  opts: { excludeIds?: readonly string[]; ignoreNonSyncQueued?: boolean } = {},
+): Promise<RepairBusySet> {
   const paths = new Set<string>(), slugs = new Set<string>();
   const add = (path: string | null | undefined, slug?: string | null) => { if (path) paths.add(path); if (slug) slugs.add(slug); };
   try {
-    const pending = await engine.executeRaw<PendingRow>(`SELECT slug, intent->>'path' AS path, intent->>'sourcePath' AS source_path,
+    const exclude = opts.excludeIds?.length ? [...new Set(opts.excludeIds)] : [];
+    const stateFilter = opts.ignoreNonSyncQueued
+      ? `(state IN ('deferred','running','recovering') OR recovery IS NOT NULL OR (state='queued' AND (operation='submit_job' OR COALESCE(intent->>'kind','') LIKE 'managed_sync_%' OR intent ? 'renameFrom')))`
+      : `(state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL)`;
+    const pending = await engine.executeRaw<PendingRow>(
+      `SELECT slug, intent->>'path' AS path, intent->>'sourcePath' AS source_path,
         intent->'renameFrom'->>'slug' AS rename_slug, intent->'renameFrom'->>'sourcePath' AS rename_source_path
-      FROM persistence_requests WHERE source_id=$1 AND (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL)`, [sourceId]);
+      FROM persistence_requests WHERE source_id=$1 AND NOT (id = ANY($2::uuid[])) AND ${stateFilter}`,
+      [sourceId, exclude],
+    );
     for (const row of pending) { add(row.path, row.slug); add(row.source_path); add(row.rename_source_path, row.rename_slug); }
     const cursors = await engine.executeRaw<CursorRow>(`SELECT completed_keys->0->>'runId' AS run_id, completed_keys->0->>'index' AS index
       FROM op_checkpoints WHERE op='managed-sync' AND COALESCE(completed_keys->0->>'done','false')<>'true'
