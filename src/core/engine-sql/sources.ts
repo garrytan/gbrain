@@ -1,3 +1,4 @@
+import {rehomeNeedsRederiveSql} from '../facts/purge-schema.ts';
 /**
  * Sources: one SQL implementation for both engines (refactor wave 1,
  * W1-extended). Statement text is PostgresEngine's master text (SQL-text
@@ -430,4 +431,36 @@ export async function countSourcePages(exec: LegacyUnscopedRead, sourceId: strin
     : 'SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL';
   const [row] = await exec.executeRaw<{ n: number }>(sql, [sourceId]);
   return Number(row?.n ?? 0);
+}
+
+export const EXPIRED_ARCHIVE_SQL = `archived = true AND archived_at > '1970-01-02'::timestamptz
+  AND archive_expires_at > '1970-01-02'::timestamptz AND archive_expires_at <= now()`;
+
+const PAGES_CASCADE_SQL = `EXISTS (
+  SELECT 1 FROM pg_constraint c JOIN pg_trigger t ON t.tgconstraint = c.oid AND t.tgrelid = c.confrelid
+   WHERE c.contype = 'f' AND c.conrelid = 'pages'::regclass AND c.confrelid = 'sources'::regclass AND c.confdeltype = 'c'
+     AND c.conkey = ARRAY[(SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = 'pages'::regclass AND a.attname = 'source_id')]
+     AND t.tgfoid = 'pg_catalog."RI_FKey_cascade_del"'::regproc
+     AND (t.tgenabled = 'A' OR (t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica')))`;
+
+export interface SourceDeleteResult { deleted: boolean; stranded: number }
+
+export async function deleteSourceRecord(exec: SqlExecutor, id: string, opts: { expiredArchiveOnly?: boolean } = {}): Promise<SourceDeleteResult> {
+  const expired = opts.expiredArchiveOnly ? sqlFragment`AND ${trustedSql(EXPIRED_ARCHIVE_SQL)}` : sqlFragment``;
+  const { rows } = await exec.run<{ id: string | null; stranded: number }>(sqlFragment`
+    WITH rehomed AS (${trustedSql(rehomeNeedsRederiveSql('$1'))}),
+       stranded AS (SELECT count(*)::int AS n FROM pages WHERE source_id = ${id} AND NOT ${trustedSql(PAGES_CASCADE_SQL)}),
+       gone AS (DELETE FROM sources WHERE id = ${id} ${expired} AND (SELECT n FROM stranded) = 0 RETURNING id, incarnation),
+       unbound AS (DELETE FROM persistence_source_bindings b USING gone
+                    WHERE b.source_id = gone.id AND b.source_incarnation = gone.incarnation),
+       cursors AS (DELETE FROM op_checkpoints c USING gone
+                    WHERE c.op = 'managed-sync' AND c.completed_keys->0->>'sourceId' = gone.id),
+       ${removedSourceScrubCtes(id, sqlFragment`EXISTS (SELECT 1 FROM gone)`)}
+     SELECT id, 0 AS stranded FROM gone
+     UNION ALL SELECT NULL, n FROM stranded WHERE n > 0 AND EXISTS (SELECT 1 FROM sources WHERE id = ${id} ${expired})`);
+  const stranded = rows.find(row => row.id === null);
+  if (stranded) return { deleted: false, stranded: Number(stranded.stranded) };
+  if (!rows.length) return { deleted: false, stranded: 0 };
+  await exec.run(sqlFragment`WITH ${removedSourceScrubCtes(id, sqlFragment`NOT EXISTS (SELECT 1 FROM sources WHERE id = ${id})`)} SELECT 1`);
+  return { deleted: true, stranded: 0 };
 }

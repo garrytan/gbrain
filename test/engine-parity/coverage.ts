@@ -46,6 +46,7 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  source_delete_direct: ['deleteSourceRecord'],
   grant_persist_direct: ['persistOauthClientGrant','readLatestCatalogProvenanceAudit'],
   token_rows_direct: ['listAccessTokenRows'],
   oauth_revokes_direct: ['deleteOauthClientCodes','deleteOauthClientTokens','deleteOauthTokenByHash'],

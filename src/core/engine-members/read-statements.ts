@@ -1,3 +1,4 @@
+import type {SourceDeleteResult} from '../engine-sql/sources.ts';
 import type {RelationshipKey,RelationshipEvidence} from '../link-relationships.ts';
 import type {FenceRowsTarget,FenceFactRow} from '../engine-sql/trust-fence.ts';
 import type {TimelineRepairPage,TimelineHistoryQuery} from '../engine-sql/timeline-repair-reads.ts';
@@ -20,6 +21,7 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  deleteSourceRecord(sourceId: string, opts?: { expiredArchiveOnly?: boolean }): Promise<SourceDeleteResult>;
   readLinkRelationshipEvidence(keys: readonly RelationshipKey[]): Promise<RelationshipEvidence>;
   listFenceFactRows(target: FenceRowsTarget): Promise<FenceFactRow[]>;
   listQuotedTakeRows(pageId: number, rowNums: readonly number[]): Promise<import('../engine-sql/fence-projection.ts').QuotedTakeRow[]>;

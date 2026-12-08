@@ -162,6 +162,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  deleteSourceRecord: 'listAllSources with archived sources included for the source before another attempt',
   persistOauthClientGrant: 'readOauthClientForUpdate for the client revision and readLatestCatalogProvenanceAudit for catalog grants before another attempt',
   deleteOauthTokenByHash: 'readOauthRefreshTokenForUpdate for known refresh hashes; this does not confirm access-token deletion, so ask the operator to inspect the receipt before another attempt',
   deleteOauthClientTokens: 'readOauthRefreshTokenForUpdate for known refresh hashes; this does not confirm access-token deletion, so ask the operator to inspect the receipt before another attempt',

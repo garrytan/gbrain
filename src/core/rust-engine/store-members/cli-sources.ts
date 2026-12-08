@@ -1,3 +1,5 @@
+import type {SourceDeleteResult} from '../../engine-sql/sources.ts';
+import {refusing} from './constraint-errors.ts';
 /**
  * Source-resolution members (BrainEngine listLocalPathSources, listSourceRoutingRows, countDefaultSourceSplit, readSourceRow) served by
  * gbrain-store `cli_reads::sources` and `cli_reads::import` (rust/docs/store/sources.md).
@@ -47,3 +49,8 @@ export const insertSource: StoreMember<[row: SourceInsert], void> = async (brain
 
 export const countSourcePages: StoreMember<[sourceId: string, opts?: { includeDeleted?: boolean }], number> = async (brain, sourceId, opts) =>
   Number(await storeCall({ member: 'countSourcePages', sourceId }, () => brain.countSourcePages(sourceId, opts?.includeDeleted === true)));
+
+export const deleteSourceRecord: StoreMember<[sourceId: string, opts?: { expiredArchiveOnly?: boolean }], SourceDeleteResult> = async (brain, sourceId, opts) => ({
+  deleted: (await refusing<boolean>('deleteSourceRecord', () => brain.deleteSourceRecord(sourceId, opts?.expiredArchiveOnly === true))) === true,
+  stranded: 0,
+});
