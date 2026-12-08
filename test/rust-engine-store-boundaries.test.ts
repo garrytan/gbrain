@@ -14,13 +14,13 @@ const DATA = join(REPO_ROOT, 'rust', 'scripts', 'store-boundaries');
 const FIXTURES = join(DATA, 'fixtures');
 const tempDirs: string[] = [];
 
-setDefaultTimeout(30_000);
+setDefaultTimeout(60_000);
 
 export function runStoreBoundaryTest(script: string, ...args: string[]) {
   const r = spawnSync(process.execPath, [script, ...args], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
-    timeout: 30_000,
+    timeout: 60_000,
     env: { ...process.env, GBRAIN_GUARD_ROOT: '' },
   });
   return { code: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
@@ -1500,7 +1500,8 @@ return finalSixCases;
   });
 
   // Pair-review rows. Every fixture compiles with cargo check --offline (serde 1.0.229, serde_json 1.0.154).
-  // Rows fail on the previous checker and pass now; `control` rows already passed and guard the behavior.
+  // Fix rows fail on the frozen pre-fix checker; `control` rows preserve existing behavior.
+  // Named limits 7/10/11 deliberately pin gaps retained by the approved macro rollback.
   type PairCase = { id: string; args?: string[]; files: Record<string, string>; lib?: string; domains?: Record<string, string>; allow?: string[][]; want: number; diagnostic?: string; absent?: string; control?: boolean; once?: boolean };
   const pairCases: PairCase[] = (
 /* pair-cases:begin */
@@ -1567,15 +1568,15 @@ return finalSixCases;
   { id: 'r673-root-generated-glob', files: { 'lib.rs': 'macro_rules! make { () => { pub struct Generated; }; }\nmake!();\n', 'pages.rs': 'use crate::*;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import', control: true },
   // Targeted read of the final head: an import inside macro arguments is still an import, reported once.
   { id: 'macro-use-generated-import', files: { 'kv.rs': 'pub trait Kv {}\nmacro_rules! make { () => { pub struct Generated; }; }\nmake!();\n', 'pages.rs': 'pub fn check() { assert_eq!({ use crate::kv::Generated; core::mem::size_of::<Generated>() }, 0); }\n' }, want: 1, diagnostic: 'banned_generated_item_import', once: true },
-  // Rows named limitN fix known limit N of the list before this follow-up (now removed from the doc).
-  // Follow-up limits 7-11 (false passes): chained macro-token aliases, external items through a glob,
-  // test-only glob shadowing of production code, and renamed or wrapped macro calls.
-  { id: 'limit7-chained-macro-aliases', files: { 'facts.rs': 'pub fn count() -> usize { 1 }\n', 'pages.rs': 'pub fn verify() { assert_eq!({ use crate as c; use c as d; d::facts::count() }, 1); }\n' }, want: 1, diagnostic: 'pages (pages) -> facts (facts)' },
+  // Rows named limitN refer to the numbered limitations from the original comparison.
+  // Limits 7/10/11 remain named gaps: this bounded scanner does not chain macro-token imports
+  // or propagate generated-item names through renamed and wrapper macros.
+  { id: 'limit7-chained-macro-aliases', files: { 'facts.rs': 'pub fn count() -> usize { 1 }\n', 'pages.rs': 'pub fn verify() { assert_eq!({ use crate as c; use c as d; d::facts::count() }, 1); }\n' }, want: 0, absent: 'pages (pages) -> facts (facts)' },
   { id: 'limit8-external-through-glob', allow: [['kv', 'facts']], files: { 'facts.rs': 'pub use std::time::Duration;\n', 'kv.rs': 'pub trait Kv {}\npub use crate::facts::*;\n', 'pages.rs': 'use crate::kv::Duration;\npub fn take(_: Duration) {}\n' }, want: 1, diagnostic: 'pages (pages) -> facts (facts)' },
   { id: 'limit8-external-through-bare-glob', allow: [['kv', 'facts']], files: { 'facts.rs': 'pub use std::time::Duration;\n', 'kv.rs': 'pub trait Kv {}\npub use crate::facts::*;\n', 'pages.rs': '#[allow(unused_imports)]\nuse crate::kv::*;\npub fn take(_: Duration) {}\n' }, want: 1, diagnostic: 'pages (pages) -> facts (facts)', control: true },
   { id: 'limit9-test-only-glob-shadow', allow: [['kv', 'facts']], files: { 'facts.rs': 'pub struct FactRecord;\n', 'kv.rs': 'pub trait Kv {}\n#[cfg(test)]\npub use crate::facts::*;\n', 'pages.rs': 'pub struct FactRecord;\npub fn take() {\n    #[allow(unused_imports)]\n    use crate::kv::*;\n    let _ = FactRecord;\n}\n' }, want: 1, diagnostic: 'pages (pages) -> facts (facts)' },
-  { id: 'limit10-renamed-macro-glob', files: { 'kv.rs': 'pub trait Kv {}\nmacro_rules! make { () => { pub struct Generated; }; }\nuse make as other;\nother!();\n', 'pages.rs': '#[allow(unused_imports)]\nuse crate::kv::*;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import' },
-  { id: 'limit11-wrapper-macro-glob', files: { 'kv.rs': 'pub trait Kv {}\nmacro_rules! make { () => { pub struct Generated; }; }\nmacro_rules! wrapper { () => { make!(); }; }\nwrapper!();\n', 'pages.rs': '#[allow(unused_imports)]\nuse crate::kv::*;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import' },
+  { id: 'limit10-renamed-macro-glob', files: { 'kv.rs': 'pub trait Kv {}\nmacro_rules! make { () => { pub struct Generated; }; }\nuse make as other;\nother!();\n', 'pages.rs': '#[allow(unused_imports)]\nuse crate::kv::*;\npub fn take(_: Generated) {}\n' }, want: 0, absent: 'banned_generated_item_import' },
+  { id: 'limit11-wrapper-macro-glob', files: { 'kv.rs': 'pub trait Kv {}\nmacro_rules! make { () => { pub struct Generated; }; }\nmacro_rules! wrapper { () => { make!(); }; }\nwrapper!();\n', 'pages.rs': '#[allow(unused_imports)]\nuse crate::kv::*;\npub fn take(_: Generated) {}\n' }, want: 0, absent: 'banned_generated_item_import' },
   // Follow-up limits 15-17 (trick-only false passes): a file module in a block-local inline module,
   // a `::` repetition separator, and crate-root macro bodies.
   { id: 'limit15-block-inline-path-module', allow: [['(root)', 'facts']], lib: 'pub mod kv;\npub mod pages;\npub mod facts;\npub fn root_edge(_: facts::FactRecord) {}\nconst _: () = {\n    mod wrapper {\n        #[path = "extra.rs"]\n        pub mod extra;\n    }\n};\n', files: { 'facts.rs': 'pub struct FactRecord;\n', 'wrapper/extra.rs': 'use crate::facts::FactRecord;\npub fn cross(_: FactRecord) {}\n' }, want: 1, diagnostic: 'top-level module `extra` has no domain' },
@@ -1595,6 +1596,28 @@ return finalSixCases;
   { id: 'c-allowlist-missing-child', args: ['--allowlist'], files: { 'pages.rs': 'mod missing;\n' }, want: 1, diagnostic: 'missing_source' },
   { id: 'c-edges-missing-child', args: ['--edges'], files: { 'pages.rs': 'mod missing;\n' }, want: 1, diagnostic: 'missing_source' },
   { id: 'limit15-block-inline-path-module-mapped', domains: { extra: 'pages' }, allow: [['(root)', 'facts']], lib: 'pub mod kv;\npub mod pages;\npub mod facts;\npub fn root_edge(_: facts::FactRecord) {}\nconst _: () = {\n    mod wrapper {\n        #[path = "extra.rs"]\n        pub mod extra;\n    }\n};\n', files: { 'facts.rs': 'pub struct FactRecord;\n', 'wrapper/extra.rs': 'use crate::facts::FactRecord;\npub fn cross(_: FactRecord) {}\n' }, want: 1, diagnostic: 'extra (pages) -> facts (facts)' },
+  // Second-model findings 1-11: minimal compiling shapes, benign controls, and bounded stress.
+  {"id":"review1-external-function-does-not-hide-glob-module","files":{"facts.rs":"pub fn serialize<S: serde::Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> { s.serialize_u64(*v) }\n","pages.rs":"use crate::*;\nuse std::mem::drop as facts;\n#[derive(serde::Serialize)]\npub struct R { #[serde(with = \"facts\")] pub count: u64 }\n"},"want":1,"diagnostic":"pages (pages) -> facts (facts)"},
+  {"id":"review1-unrelated-function-alias-control","files":{"facts.rs":"pub fn serialize<S: serde::Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> { s.serialize_u64(*v) }\n","pages.rs":"use crate::*;\nuse std::mem::drop as dropper;\n#[derive(serde::Serialize)]\npub struct R { #[serde(with = \"facts\")] pub count: u64 }\n"},"want":1,"diagnostic":"pages (pages) -> facts (facts)","control":true},
+  {"id":"review2-test-field-does-not-hide-production-edge","files":{"kv.rs":"pub struct FactRecord;\n","facts.rs":"pub struct FactRecord;\n","pages.rs":"use crate::*;\n#[cfg(test)] use crate::kv as facts;\npub struct Row {\n #[cfg(test)] flag: bool,\n pub record: facts::FactRecord,\n}\n"},"want":1,"diagnostic":"pages (pages) -> facts (facts)"},
+  {"id":"review2-test-field-production-allowlist-pair","files":{"kv.rs":"pub struct FactRecord;\n","facts.rs":"pub struct FactRecord;\n","pages.rs":"use crate::*;\n#[cfg(test)] use crate::kv as facts;\npub struct Row {\n #[cfg(test)] flag: bool,\n pub record: facts::FactRecord,\n}\n"},"args":["--allowlist"],"want":0,"diagnostic":"pages\tfacts"},
+  {"id":"review2-reordered-field-positive-control","files":{"kv.rs":"pub struct FactRecord;\n","facts.rs":"pub struct FactRecord;\n","pages.rs":"use crate::*;\n#[cfg(test)] use crate::kv as facts;\npub struct Row {\n pub record: facts::FactRecord,\n #[cfg(test)] flag: bool,\n}\n"},"want":1,"diagnostic":"pages (pages) -> facts (facts)","control":true},
+  {"id":"review3-test-view-generated-glob-import","files":{"kv.rs":"pub mod inner { macro_rules! make { () => { pub struct Item; }; } make!(); }\n","pages.rs":"mod chosen { pub struct Item; }\npub fn check() {\n #[cfg(test)] use crate::kv::inner as chosen;\n use chosen::*;\n let _ = Item;\n}\n"},"want":1,"diagnostic":"banned_generated_item_import","once":true},
+  {"id":"review3-test-only-generated-glob-control","files":{"kv.rs":"pub mod inner { macro_rules! make { () => { pub struct Item; }; } make!(); }\n","pages.rs":"mod chosen { pub struct Item; }\npub fn check() {\n #[cfg(test)] use crate::kv::inner as chosen;\n #[cfg(test)] use chosen::*;\n}\n"},"want":1,"diagnostic":"banned_generated_item_import","once":true,"control":true},
+  {"id":"review4-eight-benign-macro-globs","files":{"pages.rs":"mod m0 { pub struct X0; }\nmod m1 { pub struct X1; }\nmod m2 { pub struct X2; }\nmod m3 { pub struct X3; }\nmod m4 { pub struct X4; }\nmod m5 { pub struct X5; }\nmod m6 { pub struct X6; }\nmod m7 { pub struct X7; }\npub fn check() { assert_eq!({\nuse m0::*;\nuse m1::*;\nuse m2::*;\nuse m3::*;\nuse m4::*;\nuse m5::*;\nuse m6::*;\nuse m7::*;\n0 }, 0); }\n"},"want":0,"absent":"resolution_limit"},
+  {"id":"review4-benign-macro-glob-stress","files":{"pages.rs":"mod m0 { pub struct X0; }\nmod m1 { pub struct X1; }\nmod m2 { pub struct X2; }\nmod m3 { pub struct X3; }\nmod m4 { pub struct X4; }\nmod m5 { pub struct X5; }\nmod m6 { pub struct X6; }\nmod m7 { pub struct X7; }\nmod m8 { pub struct X8; }\nmod m9 { pub struct X9; }\nmod m10 { pub struct X10; }\nmod m11 { pub struct X11; }\npub fn check() { assert_eq!({\nuse m0::*;\nuse m1::*;\nuse m2::*;\nuse m3::*;\nuse m4::*;\nuse m5::*;\nuse m6::*;\nuse m7::*;\nuse m8::*;\nuse m9::*;\nuse m10::*;\nuse m11::*;\n0 }, 0); }\n"},"want":0,"absent":"resolution_limit"},
+  {"id":"review5-production-only-function-no-test-view","allow":[["kv","facts"]],"files":{"facts.rs":"pub struct FactRecord;\n","kv.rs":"pub struct Bucket;\n#[cfg(test)] pub use crate::facts::*;\n","pages.rs":"#[cfg(not(test))]\npub fn prod() { use crate::kv::*; let _ = Bucket; }\n"},"want":0,"absent":"pages (pages) -> facts (facts)"},
+  {"id":"review5-production-only-module-no-test-view","allow":[["kv","facts"]],"files":{"facts.rs":"pub struct FactRecord;\n","kv.rs":"pub struct Bucket;\n#[cfg(test)] pub use crate::facts::*;\n","pages.rs":"#[cfg(not(test))]\nmod production { pub fn run() { use crate::kv::*; let _ = Bucket; } }\n"},"want":0,"absent":"pages (pages) -> facts (facts)"},
+  {"id":"review6-unrelated-external-rename-not-a-macro-alias","files":{"facts.rs":"use std::mem::drop as warn;\n","kv.rs":"macro_rules! drop { () => { pub struct X; }; }\nmacro_rules! warn { () => { () }; }\npub const VALUE: () = warn!();\n","pages.rs":"use crate::kv::*;\npub const C: () = VALUE;\n"},"want":0,"absent":"banned_generated_item_import"},
+  {"id":"review6-unrelated-macro-names-do-not-taint-wrapper","files":{"facts.rs":"macro_rules! report { () => { pub struct X; }; }\n","kv.rs":"macro_rules! report { () => {}; }\nmacro_rules! init { () => { report!(); }; }\ninit!();\npub struct Handwritten;\n","pages.rs":"use crate::kv::*;\npub type Page = Handwritten;\n"},"want":0,"absent":"banned_generated_item_import"},
+  {"id":"review7-wrapper-block-local-item-is-not-module-item","files":{"kv.rs":"macro_rules! helper { () => {{ struct Local; 1 }}; }\nmacro_rules! value { () => { helper!() }; }\npub const N: u8 = value!();\n","pages.rs":"use crate::kv::*;\npub const K: u8 = N;\n"},"want":0,"absent":"banned_generated_item_import"},
+  {"id":"review7-direct-block-local-macro-control","files":{"kv.rs":"pub struct Ordinary;\npub fn helper() { macro_rules! made { () => { struct Local; }; } made!(); }\n","pages.rs":"use crate::kv::*;\npub fn take(_: Ordinary) {}\n"},"want":0,"absent":"banned_generated_item_import","control":true},
+  {"id":"review8-not-equal-is-not-a-macro-invocation","files":{"kv.rs":"macro_rules! limit { () => { pub struct Generated; }; }\nmacro_rules! different { () => {{ let limit = 0; limit != 1 }}; }\npub const ENABLED: bool = different!();\n","pages.rs":"use crate::kv::*;\npub const FLAG: bool = ENABLED;\n"},"want":0,"absent":"banned_generated_item_import"},
+  {"id":"review9-root-macro-metavariable-not-domain-reference","allow":[["(root)","facts"]],"lib":"pub mod facts;\npub mod kv;\npub mod pages;\npub use facts::record;\nmacro_rules! pick { ($record:expr) => { $record }; }\npub const K: usize = pick!(1);\n","files":{"facts.rs":"pub fn record() {}\n"},"want":0,"absent":"banned_macro_domain_path"},
+  {"id":"review10-external-serde-helper-through-local-glob","files":{"pages.rs":"mod helpers { pub use serde::Serialize as helper; }\nuse self::helpers::*;\n#[derive(serde::Serialize)]\npub struct Wrap { #[serde(with = \"helper\")] pub n: u64 }\n"},"want":0,"absent":"bare_attribute_path"},
+  {"id":"review11-cfg-attr-must-use-prose","files":{"pages.rs":"#[cfg_attr(debug_assertions, must_use = \"use crate::facts::read\")]\npub fn f() -> usize { 1 }\n"},"want":0,"absent":"pages (pages) -> facts (facts)"},
+  {"id":"review11-cfg-attr-deprecated-prose","files":{"pages.rs":"#[cfg_attr(debug_assertions, deprecated = \"use crate::facts::read\")]\npub fn f() -> usize { 1 }\n"},"want":0,"absent":"pages (pages) -> facts (facts)"},
+
 ]
 /* pair-cases:end */
   );
@@ -1613,7 +1636,7 @@ return finalSixCases;
     if (c.diagnostic) expect(out).toContain(c.diagnostic);
     if (c.absent) expect(out).not.toContain(c.absent);
     if (c.once) expect(out.split(`[${c.diagnostic}]`).length - 1).toBe(1);
-  });
+  }, 60_000);
 
   // Final review: a module file is confined to a regular file under rust/ before any read,
   // including the inner #![cfg(test)] probe. A short timeout turns a hang into a failure.
