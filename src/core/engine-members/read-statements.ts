@@ -27,6 +27,8 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  insertCanonicalTimelineRows(pageId:number,rows:readonly import('../engine-sql/timeline.ts').CanonicalTimelineRow[]):Promise<void>;
+  listStoredTimelineRows(sourceId: string, slug: string): Promise<import('../engine.ts').StoredTimelineRow[]>;
   listGuardedTakeRows(q: GuardedTakeRowsQuery): Promise<GuardedTakeRow[]>;
   listHeldRows(q: HeldRowsQuery): Promise<Array<{ id: number; trust_tier: string }>>;
   writeFenceTakeResolutions(pageId: number, resolutions: string): Promise<void>;

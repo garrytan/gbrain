@@ -330,6 +330,7 @@ test/engine-parity/take-resolution-writes-direct.test.ts
 test/engine-parity/takes.test.ts
 test/engine-parity/timeline-history-direct.test.ts
 test/engine-parity/timeline-reads.test.ts
+test/engine-parity/timeline-stored-direct.test.ts
 test/engine-parity/timeline-versions-direct.test.ts
 test/engine-parity/timeline.test.ts
 test/engine-parity/title-fuzzy-like-bound.test.ts

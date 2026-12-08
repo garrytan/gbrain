@@ -3735,3 +3735,5 @@ export interface BrainEngine extends ListReadMembers, ReadStatementMembers, Fact
 
 
 }
+
+export interface StoredTimelineRow { id: number; date: string; source: string; summary: string; detail: string | null }

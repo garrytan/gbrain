@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'listStoredTimelineRows',
   'listGuardedTakeRows',
   'listHeldRows',
   'listFactsAboveWriter',
@@ -197,6 +198,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  insertCanonicalTimelineRows: 'inspect the stored timeline rows and their count before another attempt; the page body alone does not confirm insertion',
   writeFenceTakeResolutions: 'ask the operator to inspect the selected fact rows before another attempt; page body reads alone cannot confirm projected fields',
   clearChangedTakeResolutions: 'ask the operator to inspect the selected fact rows before another attempt; page body reads alone cannot confirm projected fields',
   moveGuardedFenceRows: 'ask the operator to inspect the selected fact rows before another attempt; page body reads alone cannot confirm projected fields',

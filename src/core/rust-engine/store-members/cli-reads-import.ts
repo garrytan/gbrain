@@ -1,3 +1,5 @@
+import type {StoredTimelineRow} from '../../engine.ts';
+import type {CanonicalTimelineRow} from '../../engine-sql/timeline.ts';
 /**
  * The source reads of the CLI import path (BrainEngine listSourceRecords, readSourceIncarnation, hasCompanyBrainReceipt, readGuestSourceRow),
  * served by gbrain-store `cli_reads::import`. What the store does not keep: rust/docs/store/cli-reads-import.md.
@@ -30,3 +32,10 @@ export const readGuestSourceRow: StoreMember<[sourceId: string], GuestSourceLook
 
 export const readDatabaseClock: StoreMember<[], string> = (brain) =>
   storeCall({ member: 'readDatabaseClock' }, () => brain.readDatabaseClock());
+
+export const listStoredTimelineRows: StoreMember<[sourceId: string, slug: string], StoredTimelineRow[]> = (brain, sourceId, slug) =>
+  storeCall({ member: 'listStoredTimelineRows', sourceId, slug }, () => brain.listStoredTimelineRows(sourceId, slug));
+
+export const insertCanonicalTimelineRows: StoreMember<[pageId: number, rows: CanonicalTimelineRow[]], void> = async (brain, pageId, rows) => {
+  await storeCall({ member: 'insertCanonicalTimelineRows' }, () => brain.insertCanonicalTimelineRows(pageId, rows));
+};
