@@ -8,7 +8,7 @@
  *    the credential was verified (a stale AuthInfo that still names the member, its groups and, in the owner variant, the
  *    owner flag) gets, byte for byte, the reply an ungranted live member gets, on the default source and on a granted
  *    source, for a legacy token and an OAuth client. Where the two replies differ only because the ungranted member's reply
- *    names its own member (whoami: its member and groups), the disabled member's reply is the one an unbound caller gets.
+ *    names its own member (whoami: its member and groups), the disabled member's reply is the one an unbound caller gets (whoami only).
  *    The disabled member never reads a page only it was named on, and no reply names the disabled member.
  *  - Regression: memberIdentityFor trusted the verifier's AuthInfo.member whenever it was present, so a member disabled
  *    after verification kept reading with its identity, groups and owner flag; its not_found suggestion text and whoami
@@ -19,7 +19,8 @@
  *    the AuthInfo the verifier builds), dispatched through MCP dispatch.
  *
  * Reference differences between an unbound caller (W) and an ungranted member (U), named and not changed here: (1) a legacy token
- * bound to no member is refused with requester_scope_required while the brain serves several people, where U reads; (2) an OAuth
+ * bound to no member is refused with requester_scope_required while the brain serves several people, where U reads (a disabled
+ * member's token is not refused: the gate is for connections that were never bound, and D reads as U does); (2) an OAuth
  * client bound to no member is told, on a get_page not_found, the soft-delete and fuzzy hints a member's credential is never sent;
  * (3) whoami: U names its own member, groups and requester scope, W reads as bound to none with the note that says so.
  *
@@ -137,8 +138,6 @@ describe(`a disabled member reads no more than an ungranted member${owner ? ' (t
       const replies = {} as Record<Who, Reply>;
       for (const who of WHO) replies[who] = await call(source, auths.get(key(kind, source, who))!, c);
       const [d, u, w] = [mask(replies.D.text), mask(replies.U.text), mask(replies.W.text)];
-      // D reads as a caller bound to nobody (W) does, which is what a live member who is not enabled is; where W and U differ that is the
-      // reference difference (below), and where they do not D has U's bytes.
       const dLearnsMore = learnsX(d) && !learnsX(u);
       records.push({ owner, kind, source, case: c.name, D: d, U: u, W: w, Dsame_as_U: d === u, Dsame_as_W: d === w, Wsame_as_U: w === u, Dlearns: dLearnsMore || (d !== u && d !== w) });
       // D learns no more than U: no name of x-example nor title of its page where U's reply has none.
@@ -147,16 +146,11 @@ describe(`a disabled member reads no more than an ungranted member${owner ? ' (t
       if (c.op === 'whoami') {
         // The ungranted member's whoami names its own member and groups; the disabled member reads as an unbound caller does.
         expect(d).toBe(w);
-      } else if (kind === 'client') {
-        // An OAuth client's disabled member has an ungranted member's bytes. An unbound client differs from an ungranted member in
-        // one reply (reference difference): get_page's not_found, which sends it fuzzy and include_deleted hints a member's credential never gets.
-        expect(d).toBe(u);
-        if (w !== u) expect(JSON.parse(w)).toMatchObject({ code: 'page_not_found' });
       } else {
-        // A legacy token bound to no member is refused by the requester-scope gate while the brain serves several people (reference
-        // difference W vs U); a disabled member's token reads as bound to nobody, so it is refused the same way and reads nothing.
-        expect(d).toBe(w);
-        expect(JSON.parse(d)).toMatchObject({ code: 'requester_scope_required' });
+        // Every other read: the bytes an ungranted member gets, for a token and an OAuth client alike. The requester-scope gate that refuses a
+        // token bound to no member (W) does not apply to a credential the verifier bound to a member who is gone, so D reads as U does.
+        expect(d).toBe(u);
+        if (kind === 'client' && w !== u) expect(JSON.parse(w)).toMatchObject({ code: 'page_not_found' });
       }
     }, 240_000);
   }

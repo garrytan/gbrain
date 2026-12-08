@@ -1073,7 +1073,10 @@ export async function dispatchToolCall(
       // An op this connection cannot reach (hidden by its surface, localOnly off stdio, or cliOnly over MCP) keeps its own refusal instead.
       const reachable = !!op && (!opts.allowedOps || opts.allowedOps.has(name)) && (!op.localOnly || opts.transport === 'stdio') && !op.cliOnly;
       try {
-        if (!attested?.actor && reachable && requiresRequesterScope(op, opts.auth)) {
+        // A credential the verifier bound to a member who has since been disabled or removed is not an unbound connection: it keeps its own
+        // refusals (the receipt and job checks), as before the member was read live; its page reads still see what no member is named on.
+        const boundThenGone = !!opts.auth?.member && !access.audience?.length && !(access.identity ?? []).some(p => p.startsWith('member:'));
+        if (!attested?.actor && reachable && !boundThenGone && requiresRequesterScope(op, opts.auth)) {
           const credential = opts.auth ? await credentialScopeFor(engine, opts.auth) : undefined;
           access = await withServesReread(engine, access, credential);
           scopeNotice = requesterScopeGate(op, access, credential, opts.transport);

@@ -69,10 +69,11 @@ const SUBMIT_SLUG = 'notes/owner-submit-example';
 const SUBMIT_CANARY = 'canarylofcsubmitx';
 const SUBMIT_REQUEST = '00000000-0000-4000-8000-00000000a1f1';
 /**
- * Submission checks the writer's member three times (writerIdentities, writerLabelledOnly, and the admission write
- * authority, which refuses a credential bound to a member that is not live); the stored write's checks come after.
+ * A verified connection's put_page checks its member four times before the stored write's checks: the request's own access
+ * record (the member the verifier joined, read live), writerIdentities, writerLabelledOnly, and the admission write
+ * authority, which refuses a credential bound to a member that is not live.
  */
-const SUBMISSION_LOOKUPS = 3;
+const SUBMISSION_LOOKUPS = 4;
 /**
  * The opening probe of a remote page write's visibility check. It runs through the typed engine member
  * readWriteVisibilityProbe, not executeRaw, so failStatements fails that member's call instead of matching a text.
