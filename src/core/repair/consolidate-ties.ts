@@ -56,8 +56,7 @@ function previewCommand(scope: RepairScope): string {
   return `gbrain repair consolidate-ties${scope.source_ids.length === 1 ? ` --source ${scope.source_ids[0]}` : ''}`;
 }
 
-const sourcesOf = (engine: BrainEngine, scope: RepairScope) => engine.executeRaw<{ id: string; incarnation: string }>(
-  'SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [scope.source_ids]);
+const sourcesOf = (engine: BrainEngine, scope: RepairScope) => engine.listSourceIncarnations(scope.source_ids);
 
 const hashOf = (scope: RepairScope, sources: unknown, ties: ClosedTie[]) =>
   previewHash({ kind: 'consolidate-ties-v1', brain_id: scope.brain_id, sources, selection: { source_ids: scope.source_ids }, ties });
@@ -94,11 +93,7 @@ export const consolidateTiesRepair: RepairHandler = {
   },
   async apply(ctx, entry): Promise<RepairItemOutcome> {
     const { tie, hash, last } = entry as RestoreItem;
-    const restore = async (tx: BrainEngine): Promise<boolean> => (await tx.executeRaw<{ id: number }>(
-      `UPDATE facts SET valid_until = NULL
-        WHERE source_id = $1 AND id = $2 AND entity_slug = $3 AND consolidated_into = $4 AND expired_at IS NULL
-          AND valid_until = valid_from AND valid_from = $5::timestamptz
-        RETURNING id`, [tie.source_id, tie.id, tie.entity_slug, tie.take_id, tie.valid_from])).length === 1;
+    const restore = (tx: BrainEngine): Promise<boolean> => tx.restoreConsolidationTie(tie);
     const managed = await coordinatedDatabaseWrite({ ...ctx, sourceId: tie.source_id }, RELINK_OPERATION, tie.entity_slug, [tie.entity_slug], tx => restore(tx));
     const restored = managed ? managed.value : await maintenanceTransaction(ctx.engine, restore);
     if (last) await clearApprovedSet(ctx.engine, { command: 'consolidate-ties', hash });

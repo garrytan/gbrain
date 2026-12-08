@@ -58,6 +58,10 @@ export const readFenceTrendRecords: Member<'readFenceTrendRecords'> = async (bra
   });
 };
 
+export const countSegmentedFencePages: Member<'countSegmentedFencePages'> = (brain, sourceIds, walkedSourceIds) =>
+  storeCall({ member: 'countSegmentedFencePages' }, async () =>
+    Number(await brain.countSegmentedFencePages({ sourceIds: [...sourceIds], walkedSourceIds: [...walkedSourceIds] })));
+
 
 /**
  * The daily budget ledger row of (scope, resolver, day) from the store's ledger (gbrain-store budget_ledger.rs: amounts as

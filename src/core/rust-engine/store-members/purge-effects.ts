@@ -15,3 +15,7 @@ export const listGitEffectsCarryingReason: Member<'listGitEffectsCarryingReason'
 
 export const listPageGitEffectsForStrip: Member<'listPageGitEffectsForStrip'> = (brain, sourceId, slug) =>
   storeCall({ member: 'listPageGitEffectsForStrip', sourceId }, () => brain.listPageGitEffectsForStrip({ sourceId, slug }));
+
+export const setPurgeEffectData: Member<'setPurgeEffectData'> = async (brain, effectId, data) => {
+  await storeCall({ member: 'setPurgeEffectData' }, () => brain.setPurgeEffectData({ effectId, data: JSON.stringify(data) }));
+};
