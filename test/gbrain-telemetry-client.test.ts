@@ -1068,4 +1068,70 @@ describe('gbrain telemetry client: a consent change is final for what came befor
       s.stop();
     }
   });
+
+  // Step 11 sanity #2/#3/#4: recovery never reuses small in-memory epoch, refused_forgotten still retires id after mid-flight tier switch, flushCounts restores pending on transient read error
+  it('recovery bumps epoch past live small epochs, refused_forgotten retires id even after mid-flight switch, and flushCounts keeps counts on transient read error', async () => {
+    // #2: empty events.jsonl + lost settings -> recovery epoch is strictly greater than any small in-memory epoch (e.g. 1)
+    setTier('anonymous');
+    setTier('off');
+    setTier('anonymous');
+    const prevEpoch = readSettings().epoch ?? 0;
+    writeFileSync(dir('events.jsonl'), '');
+    rmSync(dir('settings.json'));
+    setTier('community');
+    expect(readSettings().epoch ?? 0).toBeGreaterThan(prevEpoch + 1000);
+
+    // #3: mid-flight switch to anonymous while POST is in flight -> refused_forgotten still retires dead installation_id without wiping new anonymous queue
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let arrived!: () => void;
+    const posted = new Promise<void>((r) => { arrived = r; });
+    const server = Bun.serve({ port: 0, async fetch() { arrived(); await held; return Response.json({ accepted: 0, rejected: 1, refused_forgotten: 1 }); } });
+    try {
+      await withEnv({ GBRAIN_TELEMETRY_URL: `http://127.0.0.1:${server.port}` }, async () => {
+        setTier('community');
+        const retiredId = readSettings().installation_id!;
+        recordEvent({ event_type: 'setup', outcome: 'success' });
+        const sending = syncTelemetry({ force: true });
+        await posted;
+        setTier('anonymous');
+        recordEvent({ event_type: 'upgrade', from_version: '0.1.0', outcome: 'success' });
+        release();
+        expect((await sending).status).toBe('refused_forgotten');
+        expect(readSettings().tier).toBe('anonymous');
+        expect(readSettings().installation_id).toBeUndefined();
+        expect(queue().some(e => e.event_type === 'upgrade')).toBe(true);
+        // Switching back to community mints a brand-new installation_id instead of reusing the forgotten one
+        setTier('community');
+        expect(readSettings().installation_id).toBeTruthy();
+        expect(readSettings().installation_id).not.toBe(retiredId);
+      });
+    } finally {
+      server.stop(true);
+    }
+
+    // #4: flushCounts restores pending counts on transient EACCES read error so a later flush persists them
+    setTier('anonymous');
+    countCommand('doctor');
+    const todayPath = join(dir('counts'), `${new Date().toISOString().slice(0, 10)}.json`);
+    const realRead = fs.readFileSync;
+    const spy = spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (String(p) === todayPath) {
+        const err = new Error('EACCES') as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        throw err;
+      }
+      return (realRead as (...a: unknown[]) => unknown)(p, ...rest);
+    }) as typeof fs.readFileSync);
+    try {
+      flushCounts();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(existsSync(todayPath)).toBe(false);
+    flushCounts();
+    expect(existsSync(todayPath)).toBe(true);
+    const saved = JSON.parse(readFileSync(todayPath, 'utf8')) as Record<string, { command_counts?: Record<string, number> }>;
+    expect(Object.values(saved).reduce((n, b) => n + (b.command_counts?.doctor ?? 0), 0)).toBe(1);
+  });
 });

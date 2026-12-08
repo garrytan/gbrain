@@ -102,18 +102,32 @@ const writeJson = (name: string, value: unknown) => writeAtomic(file(name), `${J
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
-function acquire(name: string, attempts: number): string | null {
+function isHeldByOtherLiveProcess(path: string): boolean {
+  try {
+    const raw = readFileSync(path, 'utf8').trim();
+    if (!/^[1-9][0-9]*$/.test(raw)) return false;
+    const pid = Number(raw);
+    if (!Number.isSafeInteger(pid) || pid === process.pid) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+function acquire(name: string, attempts: number, waitForLiveHolder = false): string | null {
   const path = file(name);
   mkdirSync(telemetryDir(), { recursive: true, mode: 0o700 });
-  for (let i = 0; i < attempts; i++) {
+  const deadline = Date.now() + LOCK_STALE_MS;
+  for (let i = 0; i < attempts || (waitForLiveHolder && Date.now() < deadline && isHeldByOtherLiveProcess(path)); i++) {
     try {
-      closeSync(openSync(path, 'wx', 0o600));
+      const fd = openSync(path, 'wx', 0o600);
+      try { writeFileSync(fd, `${process.pid}\n`); } finally { closeSync(fd); }
       return path;
     } catch {
       try {
         if (Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS) unlinkSync(path);
       } catch { /* gone already */ }
-      if (i + 1 < attempts) sleepSync(20);
+      if (i + 1 < attempts || (waitForLiveHolder && Date.now() < deadline && isHeldByOtherLiveProcess(path))) sleepSync(20);
     }
   }
   return null;
@@ -134,7 +148,7 @@ function withQueueLock(fn: () => void): void {
  * confirmed forget) is written anyway.
  */
 function updateSettings(change: (s: Settings) => Settings | null, required: boolean, after?: (prev: Settings, next: Settings) => void): Settings | null {
-  const lock = acquire('queue.lock', 50);
+  const lock = acquire('queue.lock', 50, required);
   if (!lock && !required) return null;
   try {
     const prev = readSettings();
@@ -210,7 +224,7 @@ export function setTier(tier: Tier): Settings {
     if (tier !== 'off') n.last_run_version ??= VERSION;
     const orphanedSendables = !s.answered_at && SENDABLE_FILES.some(f => existsSync(file(f)));
     if (orphanedSendables) {
-      n.epoch = Math.max(epochOf(s), maxOnDiskEpoch()) + 1;
+      n.epoch = Math.max(epochOf(s), maxOnDiskEpoch(), Date.now()) + 1;
     } else if (tier === 'off' || (s.tier !== tier && (s.tier !== 'off' || !!s.answered_at))) {
       n.epoch = epochOf(s) + 1;
     }
@@ -457,10 +471,25 @@ export function flushCounts(): void {
   if (!Object.keys(batch).length || !telemetryEndpoint()) return;
   try {
     const path = join(file('counts'), `${dayOf(Date.now())}.json`);
+    const restorePending = () => {
+      if (pendingEpoch !== epoch) return;
+      for (const [bucketKey, add] of Object.entries(batch)) {
+        const into = (pending[bucketKey] ??= {});
+        for (const key of COUNT_KEYS) {
+          for (const [name, n] of Object.entries(add[key] ?? {})) {
+            const counts = (into[key] ??= {});
+            counts[name] = (counts[name] ?? 0) + n;
+          }
+        }
+      }
+    };
     withQueueLock(() => {
       if (!stillConsented(epoch)) return;
       const read = readJsonObjectAt<DayCounts>(path);
-      if (!read.ok && read.kind === 'io') return;
+      if (!read.ok && read.kind === 'io') {
+        restorePending();
+        return;
+      }
       const stored: DayCounts = read.ok ? read.value : {};
       for (const [k, b] of Object.entries(stored)) {
         if (!isPlainObject(b) || rowEpoch(b) !== epoch) delete stored[k];
@@ -711,15 +740,17 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
       const refusedForgotten = typeof ingestBody?.refused_forgotten === 'number' && ingestBody.refused_forgotten > 0 ? ingestBody.refused_forgotten : 0;
       const accepted = typeof ingestBody?.accepted === 'number' ? ingestBody.accepted : batch.events.length;
       if (refusedForgotten > 0) {
-        let reconciled = false;
+        let sameEpoch = false;
         updateSettings((s) => {
-          if (epochOf(s) !== epoch || s.installation_id !== settings.installation_id) return null;
-          reconciled = true;
+          if (!settings.installation_id || s.installation_id !== settings.installation_id) return null;
+          sameEpoch = epochOf(s) === epoch;
           const { installation_id: _retired, ...rest } = s;
-          return { ...rest, epoch: epochOf(s) + 1 };
-        }, true, () => clearFiles(SENDABLE_FILES));
+          return sameEpoch ? { ...rest, epoch: epochOf(s) + 1 } : rest;
+        }, true, () => {
+          if (sameEpoch) clearFiles(SENDABLE_FILES);
+        });
         tierCache = null;
-        if (reconciled && !forcedOff()) {
+        if (sameEpoch && !forcedOff()) {
           writeJson('state.json', { ...base, ...(accepted > 0 ? { last_sent_at: new Date(now).toISOString() } : {}), client_errors: 0 });
         }
         return { status: 'refused_forgotten', http, events: batch.events.length };
