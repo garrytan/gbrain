@@ -2958,6 +2958,7 @@ export interface BrainEngine extends ListReadMembers, ReadStatementMembers, Fact
   listRevivalPages(slug: string, sourceId: string | null): Promise<RevivalPageRow[]>;
   readDatabaseClock(): Promise<string>;
   listFenceRetireCandidates(target: FenceProjectionTarget): Promise<FactPreimage[]>;
+  hasSharedSkillPack(sourceId: string, incarnation: string): Promise<boolean>;
   createVersion(slug: string, opts?: { sourceId?: string; preimage?: PageSnapshot } & import('./page-state/versions.ts').VersionHistory): Promise<PageVersion>;
   /**
    * v0.31.8 (D12 + D16): `opts.sourceId` source-scopes the page-id lookup.

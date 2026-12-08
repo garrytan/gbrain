@@ -60,6 +60,7 @@ import * as gitDurability from './git-durability.ts';
 import * as topologyStoreMembers from './topology-store.ts';
 import * as managedSyncStore from './managed-sync-store.ts';
 import * as syncHoldStore from './sync-hold-store.ts';
+import * as writeMisc from './write-misc.ts';
 import * as trustWithdrawals from './trust-withdrawals.ts';
 import * as memoryMutationReads from './memory-mutation-reads.ts';
 import * as listReads from './list-reads.ts';
@@ -114,7 +115,7 @@ export const STORE_MEMBERS = {
   // Import-path members: source and resolver reads, persistence identity and mode, cycle locks, the seal read.
   ...cliSources, ...cliReadsImport, ...cliEntities, ...importMembers, ...jobs, ...persistenceIdentity, ...persistence, ...writerAdmin,
   // Access reads the store answers (rust/docs/store/access-members.md).
-  ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords,
+  ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...writeMisc, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;

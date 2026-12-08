@@ -331,3 +331,8 @@ export async function readOpCheckpointRecord(exec: LegacyUnscopedRead, op: strin
     [op, fingerprint, days]);
   return row ? { completed_keys: row.completed_keys, updated_at: row.updated_at, fresh: row.fresh ?? null } : null;
 }
+
+export async function hasSharedSkillPack(exec: LegacyUnscopedRead, sourceId: string, incarnation: string): Promise<boolean> {
+  const rows = await exec.executeRaw('SELECT 1 FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid', [sourceId, incarnation]);
+  return rows.length > 0;
+}
