@@ -197,7 +197,8 @@ export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promis
   const slugs = new Set<string>(await anchoredSlugs(engine, pin));
   try {
     const { hybridSearch } = await import('../search/hybrid.ts');
-    for (const r of await hybridSearch(engine, pin.question, { sourceId: pin.source_id, limit: MAX_PAGES * 2, exclude_slug_prefixes: ['questions/'] })) slugs.add(r.slug);
+    const { withLiteralQueryOperators } = await import('../search/query-operators.ts');
+    for (const r of await hybridSearch(engine, pin.question, withLiteralQueryOperators({ sourceId: pin.source_id, limit: MAX_PAGES * 2, exclude_slug_prefixes: ['questions/'] }))) slugs.add(r.slug);
   } catch (e) {
     // A capability refusal is not a search miss: it stops the refresh instead of answering from fewer pages.
     rethrowCapabilityRefusal(e);

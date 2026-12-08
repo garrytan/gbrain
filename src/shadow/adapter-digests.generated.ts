@@ -325,7 +325,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs.ts", "5c6f5889332ed1b2012e4c71a7f7a2addf9c9ecc2a8efefa3a4f5e96e69195fa"],
 
-  ["store-members/keyword.ts", "e717b14648b7892c94f822c58f484512448733d7cb9c2df3919eca60963c6f17"],
+  ["store-members/keyword.ts", "6308a17c93a73c7f964bd19790434c1b677d2abb8d8e619b0c6e1f6c9fa06864"],
 
   ["store-members/label-door.ts", "f626b9b2678bcc3df670e47bce36b82c81c038a284376a242af36bdd391ffcff"],
 
@@ -417,7 +417,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pinned-questions.ts", "caed1d3a094fa975bb123ac5c40e77f2aeafc9db261dd8ddc0472636478f1cc1"],
 
-  ["store-members/private-provenance.ts", "bb967f6378aa15bf945af31316a5df58f3b890f460f8a40de249dfc42c07e4e8"],
+  ["store-members/private-provenance.ts", "0a03aa454add515d810bc07151b7f62da15100a8c602eac6f18a0c1a990c3045"],
 
   ["store-members/projection-rebuild.ts", "682536a65fc96acf6c449ea8b101413a39bcbee8c2fb95c7c7b29013c0d8c810"],
 
@@ -509,7 +509,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/takes-reads.ts", "95cc61c538b7e585cc114b6d766c42ab94a0b5f0a0c861bd66a49232ce202893"],
 
-  ["store-members/takes.ts", "73a23effd38d9de3ac8475e0b619808bbb101fe1754295fd96dd9ff4925c9d9d"],
+  ["store-members/takes.ts", "b37a63b26bd97df711d67a91470de3fcb74245b7abad36c73ad2a643a55c9f1c"],
 
   ["store-members/telemetry.ts", "22652fcc7fed74d3a5889cd2ab67b057d3e5baba72546f72345afa0f54b75266"],
 
@@ -537,7 +537,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/twin-merge.ts", "e6b902e623a6faa6f1c34357330490b212d676b8a829076b31f7ff72068903ef"],
 
-  ["store-members/vectors.ts", "954bfb5330e78921804cbc3a618cc82e8aafbdfcf8ee27dc10dc26fe4301ad31"],
+  ["store-members/vectors.ts", "7130f4497a0fd3324700640cd9185cb8ace56177cadbcd5d0dc25a62febd6fe0"],
 
   ["store-members/versions.ts", "2efa696704cd527ff98c9b5d5bc760c230eab5830361af15a958270a44cef04f"],
 
