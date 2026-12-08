@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PAGES_MEMBERS = {
+  listRevivalPages: 'pages',
   advanceSyncCheckpoint: 'sources',
   readAdmittedWriteRequests: 'persistence_journal',
   writeSyncAdmissionStamp: 'persistence_journal',

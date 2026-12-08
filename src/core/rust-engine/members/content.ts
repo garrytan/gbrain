@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const CONTENT_MEMBERS = {
+  hasSegmentStorage: 'page_body',
   readLatestVersionId: 'page_versions',
   stampVersionChangeReason: 'page_versions',
   readStoredConfigValue: 'pages', // held: no Rust store member yet; served later as 'config'
