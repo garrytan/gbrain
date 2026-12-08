@@ -207,7 +207,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-backstop.ts", "5ac84daa0f0b85203d81f4d6555fb2ee9376014ef02ec2bef8fb5e684f870e68"],
 
-  ["store-members/facts-conversation.ts", "b1aa87db0fef54477daffbcb5a7681524bfcf580b74764b572f1d06794cf1b9a"],
+  ["store-members/facts-conversation.ts", "398bd7561c457ed02c46134c8b2907fa538c990b7493aba27a1ac3ab3334a07e"],
 
   ["store-members/facts-cycle-fence.ts", "1f9494873eab57832e06fed7d18d84e049eef5f7757ab87961f35a6b4f302c39"],
 
