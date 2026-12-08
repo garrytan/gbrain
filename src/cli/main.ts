@@ -75,7 +75,7 @@ import { printRouterHelp } from './router-help.ts';
 import { strictArgsRefusal, strictSpecFor } from './strict-args.ts';
 import { migrationCliArgumentError } from '../core/embedding-migration-cli.ts';
 import { VERSION } from '../version.ts';
-import { telemetryAfterCli } from './telemetry-hook.ts';
+import { armCliTelemetryExitHook, recordCliExitOnce } from './telemetry-hook.ts';
 import { bigintToStringReplacer } from '../core/utils.ts';
 import {
   CLI_ONLY,
@@ -293,8 +293,8 @@ function maybeEmitUpdateMarker(command: string, args: readonly string[]): void {
 }
 
 async function main() {
-  // cwd-.env quarantine → ~/.gbrain/.env → #3688 guardrails loader (fail-closed).
-  await runCliPreflight();
+  // cwd-.env quarantine → ~/.gbrain/.env → #3688 guardrails loader (fail-closed), then canonical exit seam.
+  await runCliPreflight(); armCliTelemetryExitHook();
 
   // Parse global flags (--quiet / --progress-json / --progress-interval)
   // BEFORE command dispatch, so `gbrain --progress-json doctor` works.
@@ -380,7 +380,7 @@ async function main() {
   // (the `pipeline_error: [chat(...)] The operation was aborted.` class in
   // ingest_log). Daemons keep the in-process queue: their event loop
   // outlives the work. See src/core/facts/cli-process-mode.ts.
-  if (!['serve', 'jobs', 'autopilot'].includes(command)) {
+  if (!['serve', 'jobs', 'autopilot', 'relay'].includes(command)) {
     const { markShortLivedCliProcess } = await import('../core/facts/cli-process-mode.ts');
     markShortLivedCliProcess();
   }
@@ -743,7 +743,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
         throw e;
       }
     } else {
-      rawResult = await withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params)));
+      rawResult = await (await import('../core/persistence/write-wait.ts')).runDirectOpWithWriteWait(op, params, () => withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params))));
       if (op.mutating) await captureCapacityNotices(engine); // #6696 (A4)
       if (enforced && enforcedClass === 'write') await enforced.recordEnforcedReceipts(op.name, rawResult, params);
     }
@@ -2870,7 +2870,7 @@ export function runCli(): void {
   main().then(
     () => {
       if (!shouldForceExitAfterMain()) return;
-      telemetryAfterCli(currentExitCode());
+      recordCliExitOnce(currentExitCode());
       flushThenExit(currentExitCode());
     },
     exitOnFatalCliError,
@@ -2890,6 +2890,6 @@ export function exitOnFatalCliError(e: any): void {
   } catch {
     console.error(e?.message || e);
   }
-  telemetryAfterCli(exitCode, e);
+  recordCliExitOnce(exitCode, e);
   flushThenExit(exitCode);
 }

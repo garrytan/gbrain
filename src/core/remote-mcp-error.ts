@@ -60,6 +60,8 @@ export interface RemoteMcpErrorDetail {
   fix?: Record<string, unknown>;
   /** Notices from the envelope's `notices` key (error results carry exactly one block). */
   notices?: Array<Record<string, unknown>>;
+  retryable?: boolean;
+  not_admitted?: boolean;
   contract_version?: 1;
 }
 
@@ -96,6 +98,8 @@ export class RemoteMcpError extends Error {
       ...(detail?.why ? { why: detail.why } : {}),
       ...(detail?.fix ? { fix: detail.fix } : {}),
       ...(detail?.notices?.length ? { notices: detail.notices } : {}),
+      ...(typeof detail?.retryable === 'boolean' ? { retryable: detail.retryable } : {}),
+      ...(detail?.not_admitted === true ? { not_admitted: true } : {}),
       ...(detail?.contract_version === 1 ? { contract_version: 1 } : {}),
     };
   }

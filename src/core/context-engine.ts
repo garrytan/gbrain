@@ -20,6 +20,20 @@ import { join } from 'path';
 import { buildReflexAdditionWithMeta, warmReflex, type ResolveEntitiesFn as ReflexResolveEntitiesFn } from './context/reflex.ts';
 import { backupNagReadOnlyConsult, backupNoticeText, loadBackupStatus } from './backup/status-file.ts';
 import { openClawCoreLane, type OpenClawCoreLane } from './context/openclaw-core.ts';
+import {
+  applyCheckpointPollResult,
+  CHECKPOINT_DEFERRED_REPOLL_MS,
+  CHECKPOINT_DEFERRED_WINDOW_MS,
+  CHECKPOINT_POLL_LIMIT,
+  markMemoDeferred,
+  readDbCorpusDirBounded,
+  resetMemoForNewSegment,
+  resolveCorpusDirValue,
+  shouldPollCheckpointMemo,
+  type CheckpointLinkLite,
+  type CheckpointMemo,
+  type DbCorpusDirCacheEntry,
+} from './context/checkpoint-policy.ts';
 import { assembleMessagesWithFolding, getSharedFoldStore, planCompactWithFolding, resolveContextFoldingConfig, unfoldWithConfig, type ContextFoldingOptions, type ContextFoldStore, type UnfoldResult } from './context/folding.ts';
 import { classifyCompactOwnerScope, type SessionScopePolicy } from './context/session-scope.ts';
 import { TurnMemory, type PromptCacheMode, type TurnTailCoordinator } from './context/turn-tail.ts';
@@ -791,23 +805,16 @@ function formatContextBlock(ctx: LiveContext): string {
 
 /** Overall budget for the pre-delegate checkpoint step. */
 export const CHECKPOINT_COMPACT_BUDGET_MS = 8000;
-/** Manifest polls per checkpoint before rendering whatever exists. */
-export const CHECKPOINT_POLL_LIMIT = 5;
+export {
+  CHECKPOINT_DEFERRED_REPOLL_MS,
+  CHECKPOINT_DEFERRED_WINDOW_MS,
+  CHECKPOINT_POLL_LIMIT,
+  resolveCorpusDirValue,
+};
 /** OpenClaw segment window cap — ALSO the no-prior-boundary fallback. */
 export const OPENCLAW_SEGMENT_MAX_TURNS = 40;
 /** Entity-banking window on the IPC call (hook-lane parity). */
 const COMPACT_BANK_WINDOW_TURNS = 20;
-
-type CheckpointLinkLite = { slug: string; title: string; at?: string; n?: number; seg?: string };
-
-interface CheckpointMemo {
-  links: CheckpointLinkLite[];
-  polls: number;
-  /** Segment hash the last compact() spooled — the poll's completion key. */
-  expectSeg: string | null;
-  /** True once polling settled (hash matched, polls exhausted, or rehydrated). */
-  settled: boolean;
-}
 
 /** Deterministic block renderer — envelope + links + honest trust line.
  * Exported for the byte-shape pins in test/context-engine.test.ts. */
@@ -838,32 +845,35 @@ export function sanitizeEngineSessionId(raw: unknown): string | null {
   return s && !/^\.+$/.test(s) ? s : null;
 }
 
-async function engineCorpusDir(cfg: { dream?: { synthesize?: Record<string, unknown> } } | null): Promise<string> {
+async function engineCorpusDir(
+  cfg: { engine?: string; database_url?: string; dream?: { synthesize?: Record<string, unknown> } } | null,
+  dbCorpusCache?: { current: DbCorpusDirCacheEntry | null },
+): Promise<string> {
   const configured = cfg?.dream?.synthesize?.session_corpus_dir;
   const { ensureGbrainHome, resolveGbrainHome } = await import('./gbrain-home.ts');
   const { mkdirSync } = await import('node:fs');
   const { isAbsolute, join: joinPath } = await import('node:path');
-  let dir: string;
-  if (typeof configured === 'string' && configured && isAbsolute(configured)) {
-    dir = configured;
-  } else {
-    let home: string;
-    try {
-      home = ensureGbrainHome();
-    } catch {
-      home = resolveGbrainHome();
-    }
-    dir = joinPath(home, 'transcripts', 'corpus');
+  let home: string;
+  try {
+    home = ensureGbrainHome();
+  } catch {
+    home = resolveGbrainHome();
   }
+  const dbDir = dbCorpusCache ? await readDbCorpusDirBounded(cfg as never, dbCorpusCache) : null;
+  const dir = resolveCorpusDirValue(dbDir, configured, joinPath(home, 'transcripts', 'corpus'), isAbsolute);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
 }
 
 /** #6268: the session's frozen corpus source, or undefined while unresolved / unknown. */
-async function sessionSourceFor(cfg: { dream?: { synthesize?: Record<string, unknown> } } | null, sessionId: string): Promise<string | undefined> {
+async function sessionSourceFor(
+  cfg: { engine?: string; database_url?: string; dream?: { synthesize?: Record<string, unknown> } } | null,
+  sessionId: string,
+  dbCorpusCache?: { current: DbCorpusDirCacheEntry | null },
+): Promise<string | undefined> {
   const { corpusSpoolDir } = await loadContextModule('src/core/context/corpus-segments.ts', () => import('./context/corpus-segments.ts'));
   const { readSessionSource } = await loadContextModule('src/core/context/corpus-source.ts', () => import('./context/corpus-source.ts'));
-  return readSessionSource(corpusSpoolDir(await engineCorpusDir(cfg)), sessionId)?.source_id ?? undefined;
+  return readSessionSource(corpusSpoolDir(await engineCorpusDir(cfg, dbCorpusCache)), sessionId)?.source_id ?? undefined;
 }
 
 /**
@@ -1009,6 +1019,7 @@ export function createGBrainContextEngine(ctx: {
   // IPC/direct polls only chase the async harvest result or rehydrate after
   // a host restart).
   const checkpointMemo = new Map<string, CheckpointMemo>();
+  const dbCorpusCache: { current: DbCorpusDirCacheEntry | null } = { current: null };
   /** In-process memo cap (pre-landing review): a long-lived gateway process
    * must not accrue one memo per session forever — evict oldest-inserted.
    * The DB-side session_context_state has its own 7-day/LRU GC. */
@@ -1050,7 +1061,7 @@ export function createGBrainContextEngine(ctx: {
           // silently eats that session's next delta window. With bankOnly the
           // old serve takes the banking arm (no assembly, no cursor advance,
           // and with no window/entities in this request, no banking either).
-          const source = await sessionSourceFor(cfg, sessionId);
+          const source = await sessionSourceFor(cfg, sessionId, dbCorpusCache);
           const res = await ipc.requestContextPack(ipc.resolveSocketPath(cfg.database_path), {
             secret, sessionId, manifestOnly: true, bankOnly: true, ...(source ? { sourceId: source } : {}),
           });
@@ -1066,7 +1077,7 @@ export function createGBrainContextEngine(ctx: {
         const pg = await getDirectPostgresEngine(cfg);
         if (!pg) return null;
         const { resolveSourceId } = await loadContextModule('src/core/source-resolver.ts', () => import('./source-resolver.ts'));
-        const sourceId = (await sessionSourceFor(cfg, sessionId)) ?? await resolveSourceId(pg, null, workspaceDir);
+        const sourceId = (await sessionSourceFor(cfg, sessionId, dbCorpusCache)) ?? await resolveSourceId(pg, null, workspaceDir);
         const ss = await loadContextModule('src/core/context/session-state.ts', () => import('./context/session-state.ts'));
         return await ss.getCheckpointManifest(pg, sourceId, null, sessionId);
       } catch {
@@ -1091,30 +1102,18 @@ export function createGBrainContextEngine(ctx: {
 
   /** assemble()-side: memo-first, hash-keyed polls, settle-and-render. */
   async function getCheckpointState(sessionId: string): Promise<CheckpointState> {
+    const nowMs = Date.now();
     let memo = checkpointMemo.get(sessionId);
     if (!memo) {
-      memo = { links: [], polls: 1, expectSeg: null, settled: false };
+      memo = { links: [], polls: 1, expectSeg: null, settled: false, lastPollAt: nowMs };
       memoSet(sessionId, memo);
       const links = await pollManifest(sessionId);
-      if (links) {
-        memo.links = links;
-        memo.settled = true;
-      }
-    } else if (!memo.settled) {
-      const links = await pollManifest(sessionId);
-      memo.polls += 1;
-      if (links) {
-        memo.links = links;
-        if (!memo.expectSeg || links.some((l) => l.seg === memo!.expectSeg)) memo.settled = true;
-      }
-      if (memo.polls >= CHECKPOINT_POLL_LIMIT) memo.settled = true;
+      if (links) { memo.links = links; memo.settled = true; }
+    } else if (shouldPollCheckpointMemo(memo, nowMs)) {
+      applyCheckpointPollResult(memo, await pollManifest(sessionId), nowMs);
     }
     if (!memo.links.length) return { block: null, settled: memo.settled, pending: memo.expectSeg !== null && !memo.settled };
-    return {
-      block: formatCheckpointBlock(memo.links, TURN_CONTEXT_ENVELOPE),
-      settled: memo.settled,
-      pending: !memo.settled,
-    };
+    return { block: formatCheckpointBlock(memo.links, TURN_CONTEXT_ENVELOPE), settled: memo.settled, pending: !memo.settled };
   }
 
   function readBackupNoticeLine(): string | null {
@@ -1172,7 +1171,7 @@ export function createGBrainContextEngine(ctx: {
     const { loadConfig } = await import('./config.ts');
     const cfg = loadConfig();
     // #6268: the session's frozen source rides in the segment NAME, inside the spool.
-    const { root, dir, stamp, source } = await (await import('./context/corpus-source.ts')).openSessionCorpus(await engineCorpusDir(cfg), sessionId, { cwd: workspaceDir, harness: 'openclaw' });
+    const { root, dir, stamp, source } = await (await import('./context/corpus-source.ts')).openSessionCorpus(await engineCorpusDir(cfg, dbCorpusCache), sessionId, { cwd: workspaceDir, harness: 'openclaw' });
     const segName = (hash: string) => segs.segmentFileName(sessionId, hash, stamp);
     // #8080: a sub-agent session's user turns are its parent agent's brief: the speaker marker precedes its first segment.
     if (isOpenClawSubagentKey(params.sessionKey) || isOpenClawSubagentKey((params.sessionTarget as { sessionKey?: unknown } | null | undefined)?.sessionKey)) {
@@ -1185,9 +1184,7 @@ export function createGBrainContextEngine(ctx: {
     const w = segs.writeSegment(dir, sessionId, rendered.text, stamp);
     const ordinal = segs.appendSegmentLedger(dir, sessionId, w.hash);
     const memo = checkpointMemo.get(sessionId) ?? { links: [], polls: 0, expectSeg: null, settled: false };
-    memo.expectSeg = w.hash;
-    memo.polls = 0;
-    memo.settled = false;
+    resetMemoForNewSegment(memo, w.hash);
     memoSet(sessionId, memo);
 
     // Memorable receipt (additive, opt-in, memorableGateAllowed-gated): the
@@ -1271,10 +1268,15 @@ export function createGBrainContextEngine(ctx: {
 
     // Rung 3 — Postgres: inline harvest over the ladder's cached connection,
     // under the SAME claim fencing + gates as the serve FIFO/sweep.
-    const { getDirectPostgresEngine } = await import('./context/reflex.ts');
+    const { getDirectPostgresEngine, isPostgres } = await import('./context/reflex.ts');
+    const sweep = await import('./sweep.ts');
+    if ((sweep as { deferInlineExtraction?: boolean }).deferInlineExtraction) {
+      if (!isPostgres(cfg)) return { status: 'banked', reason: 'no_engine' };
+      markMemoDeferred(memo);
+      return { status: 'banked', reason: 'sweep_deferred' };
+    }
     const pg = await getDirectPostgresEngine(cfg);
     if (!pg) return { status: 'banked', reason: 'no_engine' };
-    const sweep = await import('./sweep.ts');
     const fullPath = `${dir}/${segName(w.hash)}`;
     const claimPath = fullPath + sweep.CORPUS_CLAIM_SUFFIX;
     if (!(await sweep.acquireCorpusClaim(claimPath))) return { status: 'banked', reason: 'claimed_elsewhere' };
@@ -1392,7 +1394,7 @@ export function createGBrainContextEngine(ctx: {
       const activeFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
       return assembleTurn({
         sessionId, sessionKey, turnId, tokenBudget, availableTools, checkpointSid, workspaceDir,
-        messages: msgs, effectiveMessages, hasCurrentPrompt, scopeParams,
+        messages: msgs, effectiveMessages, hasCurrentPrompt, includesCurrentPrompt, currentPrompt: hasCurrentPrompt ? prompt : undefined, scopeParams,
         runtimeContext: runtimeContext as Record<string, unknown> | undefined,
         hasHostResolver: typeof ctx.resolveEntities === 'function',
         promptCacheMode: ctx.promptCacheMode, sessionScopePolicy: ctx.sessionScopePolicy,

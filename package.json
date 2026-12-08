@@ -62,6 +62,7 @@
     "wave-security-scan": "bash scripts/wave-security-scan.sh",
     "audit:contributors": "bun scripts/contributor-audit.ts",
     "build:flag-registry": "bun run scripts/generate-flag-registry.ts",
+    "build:openclaw-plugin": "bun scripts/generate-openclaw-context-engine-plugin.ts",
     "build:operation-manifest": "bun run scripts/build-operation-manifest.ts",
     "weights:mine": "bun run scripts/mine-shard-weights.ts",
     "build:pglite-snapshot": "bun run scripts/build-pglite-snapshot.ts",
@@ -93,6 +94,7 @@
     "check:skill-brain-first": "bash scripts/check-skill-brain-first.sh",
     "check:skill-publication": "bun scripts/check-skill-publication.ts",
     "check:skill-health": "bun scripts/check-skill-health.ts",
+    "check:openclaw-plugin": "bun scripts/generate-openclaw-context-engine-plugin.ts --check",
     "check:plugin-tree": "bash scripts/check-plugin-tree.sh",
     "check:wasm": "bash scripts/check-wasm-embedded.sh",
     "check:pglite-embedded": "bash scripts/check-pglite-embedded.sh",
@@ -282,7 +284,7 @@
     "bun": ">=1.4.4"
   },
   "license": "MIT",
-  "version": "0.60.817.0",
+  "version": "0.60.823.0",
   "overrides": {
     "cross-spawn": "^7.1.0",
     "@aws-sdk/util-format-url": "3.972.9",

@@ -186,9 +186,17 @@ export async function readWriterDiagnostics(engine: BrainEngine) {
     MIN(created_at) AS oldest_request_at,
     MAX(EXTRACT(EPOCH FROM (now()-created_at))*1000)::bigint::text AS oldest_age_ms
     FROM persistence_requests WHERE state IN ('queued','deferred','running','recovering') GROUP BY state ORDER BY state`);
-  const effects = await engine.executeRaw(`SELECT e.kind,e.state,COUNT(*)::integer AS count,MIN(r.created_at) AS oldest_at
+  const [fastImportActive] = await engine.executeRaw<{ count: number | string }>(
+    `SELECT COUNT(*)::integer AS count FROM persistence_requests
+     WHERE operation='fast_import_head' AND (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL)`,
+  );
+  const effectRows = await engine.executeRaw<{ kind: string; state: string; count: number; oldest_at: Date | string | null; pinned_count: number }>(
+    `SELECT e.kind,e.state,COUNT(*)::integer AS count,MIN(r.created_at) AS oldest_at,
+      COUNT(*) FILTER (WHERE e.kind='git' AND (e.data ? 'head_pin' OR e.data ? 'head_pins'))::integer AS pinned_count
     FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id
     WHERE e.state<>'committed' AND NOT (e.data ? 'settled') GROUP BY e.kind,e.state ORDER BY e.kind,e.state`);
+  const pinned_git_effects_active_count = effectRows.reduce((sum, row) => sum + Number(row.pinned_count ?? 0), 0);
+  const effects = effectRows.map(({ pinned_count: _pinned, ...row }) => row);
   // #5974: trusted-admin view of database refusals, including owner-only source ids and the executing build.
   const failures = await engine.executeRaw<{ request_id: string; operation: string; source_id: string; state: WriteRequestState;
     error_code: string | null; error_detail: Record<string, unknown>; completed_at: Date | string | null }>(
@@ -217,7 +225,7 @@ export async function readWriterDiagnostics(engine: BrainEngine) {
     ? 'The process that answered has no resident consumer (a one-shot CLI, for example); another process may own writes. See worktrees and bindings for ownership.'
     : 'The resident consumer of the process that answered this status.' };
   return { ...brain, sampled_at: new Date().toISOString(), publication_concurrency: publicationConcurrency(engine),
-    local_process_ingress, worktrees: worktreeRows, counters, queue, effects,
+    local_process_ingress, worktrees: worktreeRows, counters, queue, effects, fast_import_active_count: Number(fastImportActive?.count ?? 0), pinned_git_effects_active_count,
     limits: Object.fromEntries(Object.entries(limits).filter(([, value]) => Number.isFinite(value))), capacity: capacityDiagnostics(counters, limits), preparation_policy,
     recent_failures: failures.map(row => ({ ...row, next_action: recentFailureNextAction(row) })),
     backend_visibility: backends.visibility,
