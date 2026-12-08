@@ -489,6 +489,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
           status: 'answered',
           response: { ...response },
           error_code: null,
+          finalized_reconciler_record: input.finalized_reconciler_record,
         },
         nowMs,
       );
@@ -536,6 +537,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
             status: 'failed',
             response: null,
             error_code: 'parent_declined',
+            finalized_reconciler_record: input.finalized_reconciler_record,
           },
           nowMs,
         );
@@ -565,6 +567,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
             status: 'failed',
             response: null,
             error_code: 'invalid_redemption_cost',
+            finalized_reconciler_record: input.finalized_reconciler_record,
           },
           nowMs,
         );
@@ -587,6 +590,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
               status: 'failed',
               response: null,
               error_code: 'insufficient_stars',
+              finalized_reconciler_record: input.finalized_reconciler_record,
             },
             nowMs,
           );
@@ -613,6 +617,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
           status: 'answered',
           response: null,
           error_code: null,
+          finalized_reconciler_record: input.finalized_reconciler_record,
         },
         nowMs,
       );
@@ -667,6 +672,9 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
           // generation cannot overwrite a newer observed state.
           if (record.generation < cur.generation) return;
           if (record.generation === cur.generation && cur.state === 'observed' && record.state === 'undone') {
+            return;
+          }
+          if (record.generation <= cur.generation && cur.state === 'undone' && record.state === 'finalized') {
             return;
           }
           // Never downgrade a file-confirmed observation back to 'push' for the same generation.

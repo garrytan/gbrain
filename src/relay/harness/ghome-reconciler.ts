@@ -535,6 +535,26 @@ async function commitDecisionForWork(opts: {
   const { backend, work, decision, parentNote, ghomeOpId, resolvedAt, deadlineIso, expectedReconcilerGeneration, nextGeneration, nowMs, nowIso } = opts;
   const intent = work.intent as RelayIntentName;
   const cleanNote = sanitizeReconcilerNote(parentNote);
+  const finalizedRecord: RelayReconcilerRecord = {
+    queue_id: work.queue_id,
+    op_id: work.op_id,
+    message_id: work.message_id,
+    child_id: work.child_id,
+    intent,
+    ghome_op_id: ghomeOpId,
+    decision,
+    resolved_at: resolvedAt,
+    undoable_until: deadlineIso,
+    generation: nextGeneration,
+    state: 'finalized',
+    delivered_at: nowIso,
+    updated_at: nowIso,
+    superseded_resolved_at: opts.supersededResolvedAt,
+    undone_ghome_op_ids: opts.undoneOpIds,
+    observation_source: opts.observationSource,
+    parent_note: cleanNote,
+    chore_stars: opts.persistedChoreStars ?? null,
+  };
   let res: { applied: boolean; reason?: string };
 
   if (work.intent === 'bobochang.chore.checkin.v1') {
@@ -551,6 +571,7 @@ async function commitDecisionForWork(opts: {
           stars_delta: starsDelta,
           local_date: localDate,
           expected_reconciler_generation: expectedReconcilerGeneration,
+          finalized_reconciler_record: finalizedRecord,
         },
         nowMs,
       );
@@ -575,6 +596,7 @@ async function commitDecisionForWork(opts: {
           response: mapped.response,
           error_code: mapped.error_code,
           expected_reconciler_generation: expectedReconcilerGeneration,
+          finalized_reconciler_record: finalizedRecord,
         },
         nowMs,
       );
@@ -587,6 +609,7 @@ async function commitDecisionForWork(opts: {
         lease_epoch: work.lease_epoch,
         approved: decision === 'yes',
         expected_reconciler_generation: expectedReconcilerGeneration,
+        finalized_reconciler_record: finalizedRecord,
       },
       nowMs,
     );
@@ -601,6 +624,7 @@ async function commitDecisionForWork(opts: {
         response: mapped.response,
         error_code: mapped.error_code,
         expected_reconciler_generation: expectedReconcilerGeneration,
+        finalized_reconciler_record: finalizedRecord,
       },
       nowMs,
     );
@@ -609,50 +633,21 @@ async function commitDecisionForWork(opts: {
   if (!res.applied) {
     if (res.reason === 'terminal_status' || res.reason === 'not_found') {
       await backend.upsertReconcilerState({
-        queue_id: work.queue_id,
-        op_id: work.op_id,
-        message_id: work.message_id,
-        child_id: work.child_id,
-        intent,
-        ghome_op_id: ghomeOpId,
-        decision,
-        resolved_at: resolvedAt,
-        undoable_until: deadlineIso,
-        generation: nextGeneration,
+        ...finalizedRecord,
         state: 'expired_mismatch',
         delivered_at: null,
-        updated_at: nowIso,
-        superseded_resolved_at: opts.supersededResolvedAt,
-        undone_ghome_op_ids: opts.undoneOpIds,
-        observation_source: opts.observationSource,
-        parent_note: cleanNote,
-        chore_stars: opts.persistedChoreStars ?? null,
       });
       return 'expired_mismatch';
     }
     return 'ignored';
   }
 
-  await backend.upsertReconcilerState({
-    queue_id: work.queue_id,
-    op_id: work.op_id,
-    message_id: work.message_id,
-    child_id: work.child_id,
-    intent,
-    ghome_op_id: ghomeOpId,
-    decision,
-    resolved_at: resolvedAt,
-    undoable_until: deadlineIso,
-    generation: nextGeneration,
-    state: 'finalized',
-    delivered_at: nowIso,
-    updated_at: nowIso,
-    superseded_resolved_at: opts.supersededResolvedAt,
-    undone_ghome_op_ids: opts.undoneOpIds,
-    observation_source: opts.observationSource,
-    parent_note: cleanNote,
-    chore_stars: opts.persistedChoreStars ?? null,
-  });
+  // Real SQLite and IPC backends already wrote finalizedRecord atomically inside
+  // the terminal commit transaction; only fall back if a mock backend omitted it.
+  const persisted = await backend.getReconcilerState(work.queue_id);
+  if (persisted?.state !== 'finalized') {
+    await backend.upsertReconcilerState(finalizedRecord);
+  }
   return 'finalized';
 }
 

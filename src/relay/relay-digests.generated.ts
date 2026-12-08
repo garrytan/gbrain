@@ -7,7 +7,7 @@ export const RELAY_FORBIDDEN_IMPORTS_CLEAN: boolean = true;
 export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["canary.ts", "de66e00cb45c9008c4cfbf8d4c119540183238628707880290b784d69a503b61"],
 
-  ["harness/ghome-reconciler.ts", "3737182fd9a3b2d0a7e845cb5ed80e387ed3537902fc6dc24c66d38c2b94dfbc"],
+  ["harness/ghome-reconciler.ts", "2adee71efae5dcc53761ec90095cfb026e1f5c0c3e0a89da926d524f5b473c5e"],
 
   ["harness/openclaw-adapter.ts", "f6cc0d68ee80ed927f684cb0bb178d8eb4ada5e0e35eb3e1b1c0fc149309181c"],
 
@@ -29,17 +29,17 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["schema.ts", "0dc3fc24f624830458e977fadae9d92d62df90d1e03432d50e26ee091f2e67da"],
 
-  ["store-sqlite-messages.ts", "5cae79af9347e2620ec1e406dac905502b5cc4c8126628e8f58ec53d8168eda4"],
+  ["store-sqlite-messages.ts", "2e27056a9d722c6eaacf31b4af6c90d85ea029bedc9b8dbea514b373d0eee5f3"],
 
   ["store-sqlite-open.ts", "9706f630af8e5fb9938caa1ce6927619432d30fe17b73d5a14a63efd5ffc8abc"],
 
-  ["store-sqlite.ts", "08c5dc6cb3ac333191304f3ff21a17ef6f19480b89c623795ef32e0e483a4780"],
+  ["store-sqlite.ts", "d640a6cb231a8dced832f9b475c9a823759d23968d20d38a516a67eb506c6bd4"],
 
   ["store.ts", "b32fb769b963be53b3a4985389acc20375755823f7aefa9c791833edb2eea7d1"],
 
-  ["types.ts", "576a13323460d66fb867bea9d691741c5bd2177be0c2c3a863827d98b611a099"],
+  ["types.ts", "81332807c4e21b9577bb59169ca43538bd5652b19eb31e528dac42e78ecf3ac4"],
 
-  ["upstream-ipc.ts", "cb82bec3e105ab12a7a4a5a8825efde7969fae419a6c867baea3a339a79ee32a"],
+  ["upstream-ipc.ts", "7dcbd5b88606688c5edf61da325323ea26beea60e239c1f583b8ba51a0bd3fb9"],
 
   ["youtube-catalog.ts", "5569a37efd0b86e926ec7b4f394dbcc4c55f073e1671ace48901d4832f9e7847"],
 

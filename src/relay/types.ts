@@ -439,6 +439,7 @@ export interface RelayRespondChoreCheckinInput {
   stars_delta: number;
   local_date?: string | null;
   expected_reconciler_generation?: number;
+  finalized_reconciler_record?: RelayReconcilerRecord;
 }
 
 export interface RelayRespondRewardRedeemInput {
@@ -447,6 +448,7 @@ export interface RelayRespondRewardRedeemInput {
   lease_epoch: number;
   approved: boolean;
   expected_reconciler_generation?: number;
+  finalized_reconciler_record?: RelayReconcilerRecord;
 }
 
 export interface RelayEndpointRecord {
@@ -486,6 +488,7 @@ export interface RelayUpstreamRespondInput {
   result_chunks?: string[] | null;
   error_code?: string | null;
   expected_reconciler_generation?: number;
+  finalized_reconciler_record?: RelayReconcilerRecord;
 }
 
 export interface RelayReconcilerRecord {

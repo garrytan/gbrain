@@ -1177,4 +1177,182 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
       await ipc.stop();
     }
   });
+
+  test('atomic finalizer writes relay_reconciler_state=finalized inside the settlement transaction so post-commit undo cannot corrupt state', async () => {
+    const t0 = Date.parse('2026-12-07T16:00:00.000Z');
+    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, now: () => t0 + 5000 });
+    try {
+      const ipcTransport = createIpcBackedTransport(createUpstreamIpcClient({ dir: relayDir }));
+      const leoTok = store.mintToken({ device_id: 'ipad-leo', child_id: 'leo', role: 'kid_agent' });
+      const leoP = store.authenticateToken(leoTok.token)!;
+
+      // Seed 12 stars so reward redemption debit can commit.
+      store.applyChoreStarAward({ child_id: 'leo', op_id: 'b'.repeat(32), stars_delta: 12, local_date: '2026-12-07', nowMs: t0 });
+
+      // Intercept post-commit window: inject a concurrent Undo immediately after
+      // the settlement call returns, BEFORE commitDecisionForWork could ever run
+      // a separate upsertReconcilerState call. Also count post-commit upserts.
+      let postCommitUpserts = 0;
+      const runWithPostCommitUndoRace = async (
+        intent: 'bobochang.youtube.channel_request.v1' | 'bobochang.chore.checkin.v1' | 'bobochang.reward.redeem.v1',
+        payload: Record<string, unknown>,
+        suffix: string,
+        useIpc: boolean,
+      ) => {
+        const created = store.createMessage(
+          {
+            principal: leoP,
+            kind: 'workflow',
+            intent,
+            payload,
+            text: null,
+            idempotency_key: ['idem', 'atomic', suffix].join('_'),
+            request_hash: `h-${suffix}`,
+            ttl_seconds: 86_400,
+          },
+          t0 + 1000,
+        );
+        expect(created.kind).toBe('created');
+        const [work] = store.pullUpstreamWork({ endpoint_id: 'listener-test', limit: 1, lease_ms: 60_000, nowMs: t0 + 1000 });
+        expect(work).toBeDefined();
+        expect(
+          store.markUpstreamProgress({ op_id: work!.op_id, lease_epoch: work!.lease_epoch, status: 'awaiting_parent', nowMs: t0 + 1000 }),
+        ).toBe(true);
+
+        const base = useIpc ? ipcTransport : createStoreBackedTransport(store);
+        const injectUndo = async () => {
+          // Simulate a concurrent Undo arriving the instant the settlement tx commits.
+          await base.upsertReconcilerState({
+            queue_id: work!.queue_id,
+            op_id: work!.op_id,
+            message_id: work!.message_id,
+            child_id: work!.child_id,
+            intent,
+            ghome_op_id: `ghome-undo-${suffix}`,
+            decision: null,
+            resolved_at: new Date(t0 + 2500).toISOString(),
+            undoable_until: null,
+            generation: 2,
+            state: 'undone',
+            delivered_at: null,
+            updated_at: new Date(t0 + 2500).toISOString(),
+            superseded_resolved_at: new Date(t0 + 2000).toISOString(),
+            undone_ghome_op_ids: [`ghome-approve-${suffix}`],
+            observation_source: 'push',
+          });
+        };
+
+        const racingBackend: typeof base = {
+          ...base,
+          respond: async (input, nowMs) => {
+            const out = await base.respond(input, nowMs);
+            await injectUndo();
+            return out;
+          },
+          respondChoreCheckin: async (input, nowMs) => {
+            const out = await base.respondChoreCheckin!(input, nowMs);
+            await injectUndo();
+            return out;
+          },
+          respondRewardRedeem: async (input, nowMs) => {
+            const out = await base.respondRewardRedeem!(input, nowMs);
+            await injectUndo();
+            return out;
+          },
+          upsertReconcilerState: async (record) => {
+            if (record.state === 'finalized') postCommitUpserts++;
+            await base.upsertReconcilerState(record);
+          },
+        };
+
+        const outcome = await reconcileSingleSyncEntry({
+          backend: racingBackend,
+          entry: {
+            queue_id: work!.queue_id,
+            op_id: `ghome-approve-${suffix}`,
+            action: 'approve',
+            decision: 'yes',
+            resolved_at: new Date(t0 + 2000).toISOString(),
+            undoable_until: new Date(t0 + 2000).toISOString(),
+          },
+          nowMs: t0 + 5000,
+        });
+        expect(outcome).toBe('finalized');
+        expect(store.getMessageForChild('leo', work!.message_id, t0 + 5000)?.status).toBe('answered');
+        // Must ALREADY be finalized inside the tx, so the racing Undo was refused!
+        expect(store.getReconcilerState(work!.queue_id)?.state).toBe('finalized');
+        expect(store.listPendingReconcilerStates().some((r) => r.queue_id === work!.queue_id)).toBe(false);
+      };
+
+      await runWithPostCommitUndoRace('bobochang.youtube.channel_request.v1', { channel_id: 'UC1234567890123456789012' }, 'chan-direct', false);
+      await runWithPostCommitUndoRace('bobochang.chore.checkin.v1', { rule_id: 'bed', local_date: '2026-12-07', completed_at: new Date(t0).toISOString() }, 'chore-ipc', true);
+      await runWithPostCommitUndoRace('bobochang.reward.redeem.v1', { redemption_id: 'r-at-1', reward_id: 'sticker', cost_stars: 5 }, 'redeem-ipc', true);
+      // Real SQLite and IPC backends committed finalized atomically inside the tx, requiring zero post-commit upserts.
+      expect(postCommitUpserts).toBe(0);
+      expect(store.getStarBalance('leo').total_stars).toBe(8); // 12 + 1 chore - 5 redeem = 8
+
+      // First-seen (expected -1): if Undo lands BEFORE the settlement tx, the settlement
+      // must be fenced cleanly and MUST NOT overwrite state='undone' with 'finalized'.
+      const created2 = store.createMessage(
+        {
+          principal: leoP,
+          kind: 'workflow',
+          intent: 'bobochang.reward.redeem.v1',
+          payload: { redemption_id: 'r-at-2', reward_id: 'book', cost_stars: 4 },
+          text: null,
+          idempotency_key: ['idem', 'atomic', 'preundo'].join('_'),
+          request_hash: 'h-preundo',
+          ttl_seconds: 86_400,
+        },
+        t0 + 6000,
+      );
+      expect(created2.kind).toBe('created');
+      const [work2] = store.pullUpstreamWork({ endpoint_id: 'listener-test', limit: 1, lease_ms: 60_000, nowMs: t0 + 6000 });
+      expect(store.markUpstreamProgress({ op_id: work2!.op_id, lease_epoch: work2!.lease_epoch, status: 'awaiting_parent', nowMs: t0 + 6000 })).toBe(true);
+
+      const preUndoRacingBackend: typeof ipcTransport = {
+        ...ipcTransport,
+        respondRewardRedeem: async (input, nowMs) => {
+          // Concurrent Undo commits BEFORE the settlement tx runs!
+          await ipcTransport.upsertReconcilerState({
+            queue_id: work2!.queue_id,
+            op_id: work2!.op_id,
+            message_id: work2!.message_id,
+            child_id: work2!.child_id,
+            intent: 'bobochang.reward.redeem.v1',
+            ghome_op_id: 'ghome-undo-pre',
+            decision: null,
+            resolved_at: new Date(t0 + 7000).toISOString(),
+            undoable_until: null,
+            generation: 1,
+            state: 'undone',
+            delivered_at: null,
+            updated_at: new Date(t0 + 7000).toISOString(),
+            superseded_resolved_at: new Date(t0 + 6500).toISOString(),
+            undone_ghome_op_ids: ['ghome-approve-pre'],
+            observation_source: 'push',
+          });
+          return ipcTransport.respondRewardRedeem!(input, nowMs);
+        },
+      };
+      const outcome2 = await reconcileSingleSyncEntry({
+        backend: preUndoRacingBackend,
+        entry: {
+          queue_id: work2!.queue_id,
+          op_id: 'ghome-approve-pre',
+          action: 'approve',
+          decision: 'yes',
+          resolved_at: new Date(t0 + 6500).toISOString(),
+          undoable_until: new Date(t0 + 6500).toISOString(),
+        },
+        nowMs: t0 + 9000,
+      });
+      expect(outcome2).toBe('ignored');
+      expect(store.getMessageForChild('leo', work2!.message_id, t0 + 9000)?.status).toBe('awaiting_parent');
+      expect(store.getReconcilerState(work2!.queue_id)?.state).toBe('undone');
+      expect(store.getStarBalance('leo').total_stars).toBe(8);
+    } finally {
+      await ipc.stop();
+    }
+  });
 });

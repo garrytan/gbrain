@@ -206,6 +206,17 @@ class UpstreamIpcRoutes {
     }
   }
 
+  private parseFinalizedRecord(raw: unknown): { ok: true; record?: RelayReconcilerRecord } | { ok: false; reply: Reply } {
+    if (raw === undefined || raw === null) return { ok: true, record: undefined };
+    if (!isReconcilerRecord(raw)) return { ok: false, reply: bad() };
+    if (raw.parent_note !== undefined && raw.parent_note !== null) {
+      if (!relaySanitize(raw.parent_note, 'outbound', this.sanitizeOpts).ok) {
+        return { ok: false, reply: { status: 422, body: { error: 'reconciler_record_rejected' } } };
+      }
+    }
+    return { ok: true, record: raw };
+  }
+
   private respond(body: Body): Reply {
     if (
       typeof body.op_id !== 'string' ||
@@ -216,6 +227,8 @@ class UpstreamIpcRoutes {
     ) {
       return bad();
     }
+    const fin = this.parseFinalizedRecord(body.finalized_reconciler_record);
+    if (!fin.ok) return fin.reply;
     const input = body as unknown as RelayUpstreamRespondInput;
     const expectedGen = typeof body.expected_reconciler_generation === 'number' ? body.expected_reconciler_generation : undefined;
     const work = this.store.getWorkByOpId(input.op_id);
@@ -246,6 +259,7 @@ class UpstreamIpcRoutes {
         result_chunks: input.result_chunks ?? null,
         error_code: input.error_code ?? null,
         expected_reconciler_generation: expectedGen,
+        finalized_reconciler_record: fin.record,
       },
       this.now(),
     );
@@ -265,6 +279,8 @@ class UpstreamIpcRoutes {
     ) {
       return bad();
     }
+    const fin = this.parseFinalizedRecord(body.finalized_reconciler_record);
+    if (!fin.ok) return fin.reply;
     const outcome = this.store.respondChoreCheckin(
       {
         op_id: body.op_id,
@@ -275,6 +291,7 @@ class UpstreamIpcRoutes {
         local_date: (body.local_date as string | null | undefined) ?? null,
         expected_reconciler_generation:
           typeof body.expected_reconciler_generation === 'number' ? body.expected_reconciler_generation : undefined,
+        finalized_reconciler_record: fin.record,
       },
       this.now(),
     );
@@ -292,6 +309,8 @@ class UpstreamIpcRoutes {
     ) {
       return bad();
     }
+    const fin = this.parseFinalizedRecord(body.finalized_reconciler_record);
+    if (!fin.ok) return fin.reply;
     const outcome = this.store.respondRewardRedeem(
       {
         op_id: body.op_id,
@@ -300,6 +319,7 @@ class UpstreamIpcRoutes {
         approved: body.approved,
         expected_reconciler_generation:
           typeof body.expected_reconciler_generation === 'number' ? body.expected_reconciler_generation : undefined,
+        finalized_reconciler_record: fin.record,
       },
       this.now(),
     );
