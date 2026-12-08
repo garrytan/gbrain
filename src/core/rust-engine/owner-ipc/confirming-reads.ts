@@ -211,6 +211,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  lockOauthClientName: 'ask the operator to recover the caller transaction before another attempt; no read proves a transaction lock remains held',
   releaseStaleOriginParkHolds: 'inspect origin park checkpoint records before another attempt; page reads alone cannot confirm release of stale hold fields',
   recordDerivationEdges: 'inspect the stored derivation edges before another attempt; the derived page alone cannot confirm its input graph',
   logMcpRequest: 'ask the operator to inspect request log rows before another attempt; aggregate request counts cannot identify one write',

@@ -186,6 +186,7 @@ test/engine-parity/chunks.test.ts
 test/engine-parity/claim-lifecycle-direct.test.ts
 test/engine-parity/cli-reads-export.test.ts
 test/engine-parity/client-lifetime-direct.test.ts
+test/engine-parity/client-name-lock-direct.test.ts
 test/engine-parity/client-source-reads-direct.test.ts
 test/engine-parity/clock-timeout-direct.test.ts
 test/engine-parity/code-eval-salience.test.ts

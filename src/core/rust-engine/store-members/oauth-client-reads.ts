@@ -66,3 +66,5 @@ export const readLiveOauthClients: StoreMember<[], OauthClientRow[]> = async bra
 
 export const readSourceAttestState: StoreMember<[id: string], { archived: boolean; config: unknown } | null> = (brain, id) =>
   storeCall({ member: 'readSourceAttestState', sourceId: id }, () => brain.readSourceGrantState(id)) as Promise<{ archived: boolean; config: unknown } | null>;
+
+export const lockOauthClientName: StoreMember<[lockKey: string], void> = async () => {};

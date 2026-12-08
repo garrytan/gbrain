@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 693/935
+# covered: 694/936
+# client_name_lock_direct: 1/1
 # nearest_fact_rows_direct: 1/1
 # call_off_cues_direct: 1/1
 # pooled_fact_rows_direct: 1/1
@@ -226,6 +227,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+lockOauthClientName	client_name_lock_direct	yes	1	no	yes	yes	serves
 listNearestFacts	nearest_fact_rows_direct	yes	1	no	yes	yes	serves
 listCallOffCueFacts	call_off_cues_direct	yes	1	no	yes	yes	serves
 listPooledFactRows	pooled_fact_rows_direct	yes	1	no	yes	yes	serves

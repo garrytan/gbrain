@@ -1,7 +1,7 @@
 import {normalizeOauthClientRow,type OauthClientRow} from './oauth-clients.ts';
 import type {BrainEngine} from '../engine.ts';
 type Raw=Pick<BrainEngine,'executeRaw'>;
-const CLIENT_GRANT_SQL={live_clients: `SELECT * FROM oauth_clients WHERE (to_jsonb(oauth_clients)->>'deleted_at') IS NULL`, source_attest_state:'SELECT archived, config FROM sources WHERE id = $1',  persist: `
+const CLIENT_GRANT_SQL={client_name_lock:'SELECT pg_advisory_xact_lock(hashtext($1)::bigint)',live_clients: `SELECT * FROM oauth_clients WHERE (to_jsonb(oauth_clients)->>'deleted_at') IS NULL`, source_attest_state:'SELECT archived, config FROM sources WHERE id = $1',  persist: `
     WITH updated AS (
       UPDATE oauth_clients SET
         scope = $1, source_id = $2,
@@ -126,4 +126,8 @@ export async function readLiveOauthClients(tx: Raw): Promise<OauthClientRow[]> {
 export async function readSourceAttestState(tx: Raw, id: string): Promise<{ archived: boolean; config: unknown } | null> {
   const [row] = await tx.executeRaw<{ archived: boolean; config: unknown }>(CLIENT_GRANT_SQL.source_attest_state, [id]);
   return row ?? null;
+}
+
+export async function lockOauthClientName(tx: Raw, lockKey: string): Promise<void> {
+  await tx.executeRaw(CLIENT_GRANT_SQL.client_name_lock, [lockKey]);
 }
