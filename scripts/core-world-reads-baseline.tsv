@@ -294,6 +294,7 @@ src/core/context/session-speaker.ts	fs_import	1	W7: filesystem boundary moves to
 src/core/context/session-speaker.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/context/session-start-pack.ts	process_env	2	W6: settings plane out of the core
 src/core/context/session-start-sections.ts	fs_import	1	W7: filesystem boundary moves to the local app (the hook-side first-session outcome record under GBRAIN_HOME, read by doctor and gbrain onboarding status)
+src/core/context/turn-tail.ts	process_env	1	GST-5467: incident kill-switch GBRAIN_PROMPT_CACHE_MODE for OpenClaw tail-ephemeral prompt caching
 src/core/context/volunteer-events.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/contextual-retrieval-service.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/contextual-retrieval-service.ts	process_env	1	W6: settings plane out of the core
@@ -1316,3 +1317,6 @@ src/core/facts/f6-incremental.ts	als_store	1	W2: engine scope (decision E) repla
 src/core/skills/resolver/host.ts	fs_import	1	GST-5215 @gskills/core host adapter: reads .git HEAD and Claude managed-settings drop-ins for engine-free resolver runtime (consolidates 20+ deleted resolver fs_import rows); stays
 src/core/skills/resolver/host.ts	process_env	1	GST-5215 @gskills/core host adapter: defaults env when resolver callers omit opts.env (replaces deleted build/handle/paths/resolve process_env rows); stays
 src/core/facts/noise-scrubber-config.ts	process_env	1	W6: settings plane out of the core (GST-5464: process-local GBRAIN_AGENT_NOISE_SCRUBBER=off emergency kill-switch when callers omit env)
+src/core/converters/budget.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-5463: per-conversion sticky-latch wall-clock/output budget preventing state bleed across concurrent document conversions)
+src/core/converters/guards/image-guard.ts	spawn_import	1	W7: killable subprocess isolation for HEIC/AVIF decode wall-clock timeout (GST-5463)
+src/core/ingestion/snapshot-store.ts	fs_import	2	W7: filesystem boundary moves to the local app (GST-5463: private 0600 content-addressed .snapshots/ store for InboxFolderSource and ingest_capture)

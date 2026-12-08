@@ -30,6 +30,7 @@ import { prepareFenceAwareMarkdownChunks } from './markdown-chunks.ts';
 import { prepareCodeChunks, installCodeChunkEdges, mapCodeEdges } from './code-chunks.ts';
 import { detectCodeLanguage, CHUNKER_VERSION, GRAMMAR_REVISIONS, type SupportedCodeLanguage } from './chunkers/code.ts';
 import { sanitizeRemoteBody } from './remote-body.ts';
+import { decodeGuardedIsobmffImage, parseMaxImagePixelsConfig, readOptionalEngineConfig } from './converters/index.ts';
 import { continueDeferredProjection, DEFERRED_CHUNK_REPLACEMENT, installPageEmbeddings, installPageProjection, preparePageProjection, projectionBelowSafeFence, queuePageProjection,
   readProjectionSnapshot, resealSafeChunks, sealPageTextProjection, stampEmbeddingInputs, type ProjectionSnapshot } from './page-state/projections.ts';
 import { sanitizeText } from './batch-rows.ts';
@@ -1614,45 +1615,12 @@ export function pLimit(concurrency: number) {
  * scripts/check-image-decoders-embedded.sh. PNG/JPG/JPEG/GIF/WEBP pass
  * through unchanged.
  */
-async function decodeIfNeeded(ext: string, buf: Buffer): Promise<{ buf: Buffer; mime: string }> {
-  if (ext === '.heic' || ext === '.heif') {
-    // heic-decode bundles libheif via base64 — works in bun --compile
-    // out of the box. Returns RGBA pixel buffer + dims.
-    const heicDecode = (await import('heic-decode')).default;
-    const decoded = await heicDecode({ buffer: buf });
-    const encodePng = (await import('@jsquash/png/encode.js')).default;
-    const pngBytes = await encodePng({
-      data: new Uint8ClampedArray(decoded.data),
-      width: decoded.width,
-      height: decoded.height,
-    });
-    return { buf: Buffer.from(pngBytes), mime: 'image/png' };
-  }
-  if (ext === '.avif') {
-    // @jsquash/avif loads its WASM relative to its own JS file, which fails
-    // inside a bun --compile VFS. Pre-init via the path imported with
-    // `with { type: 'file' }` (proven in scripts/check-image-decoders-embedded.sh).
-    const avifWasmModule = await import('@jsquash/avif/codec/dec/avif_dec.wasm', { with: { type: 'file' } });
-    const avifMod = await import('@jsquash/avif/decode.js');
-    const wasmBytes = readFileSync((avifWasmModule as { default: string }).default);
-    // WebAssembly.compile expects ArrayBuffer; Buffer.buffer is ArrayBufferLike
-    // (Bun typing). Slice gives a fresh ArrayBuffer view.
-    const wasmAB = wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength) as ArrayBuffer;
-    const wasmModule = await WebAssembly.compile(wasmAB);
-    await avifMod.init(wasmModule);
-    // @jsquash/avif's decode is typed against ArrayBuffer.
-    const inputAB = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
-    const decoded = await avifMod.default(inputAB);
-    if (!decoded) {
-      throw new Error('avif decode returned null');
-    }
-    const encodePng = (await import('@jsquash/png/encode.js')).default;
-    const pngBytes = await encodePng({
-      data: new Uint8ClampedArray(decoded.data),
-      width: decoded.width,
-      height: decoded.height,
-    });
-    return { buf: Buffer.from(pngBytes), mime: 'image/png' };
+async function decodeIfNeeded(ext: string, buf: Buffer, maxPixels?: number): Promise<{ buf: Buffer; mime: string }> {
+  if (ext === '.heic' || ext === '.heif' || ext === '.avif') {
+    // Container-aware ISOBMFF pixel-bomb guard (268.4M px default) runs BEFORE
+    // WASM decode inside an isolated killable Worker (GST-5463 / sb2-06).
+    const decoded = await decodeGuardedIsobmffImage(ext, buf, { ...(maxPixels !== undefined ? { maxPixels } : {}) });
+    return { buf: decoded.buf, mime: decoded.mime };
   }
   // Universal codecs: pass-through.
   const mimeMap: Record<string, string> = {
@@ -1932,7 +1900,8 @@ export async function importImageFile(
   // Decode HEIC/AVIF; pass-through for universal codecs.
   let decoded: { buf: Buffer; mime: string };
   try {
-    decoded = await decodeIfNeeded(ext, buf);
+    const maxPixels = parseMaxImagePixelsConfig(await readOptionalEngineConfig(engine, 'ingestion.max_image_pixels'));
+    decoded = await decodeIfNeeded(ext, buf, maxPixels);
   } catch (err) {
     return {
       slug: imageSlug,

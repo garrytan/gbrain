@@ -52,8 +52,7 @@ backlinks, concept linking) is handed to the `brain-ingest-gate` skill, which
 is the conventional entry point for every article this skill writes. A raw
 dump of article text — even with clean frontmatter — is not "ingested."
 
-A native feed-ingestion adapter (feed state, scheduled re-walks) is planned;
-until it ships, this skill is the procedure.
+For an owner's own first-party published blog, newsletter, podcast, or YouTube channel (scheduled RSS/Atom re-walks, pinned slugs, zero-AI catalog), use the built-in `published-works` connector (`gbrain sources add <id> --kind published-works --blog-feed <url>` and `gbrain works`, see `docs/guides/published-works.md`). Keep using this skill for third-party whole-publication scraping and deep per-article enrichment.
 
 ## Dedup
 
@@ -199,7 +198,7 @@ manifest at `projects/<publication-slug>-ingest/STATUS.md` tracking
 enumerated / fetched / written / skipped-gated / husk counts, so a killed run
 resumes instead of restarting.
 
-Sync after each committed batch: `gbrain sync --no-pull --no-embed`.
+Sync after each committed batch: `gbrain sync --source <id> --no-pull --no-embed` (or `gbrain sync trigger --source <id>` when autopilot is live).
 
 ### 6. Hand off enrichment
 

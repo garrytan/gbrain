@@ -36,10 +36,10 @@ the same commands, and anything it holds expires unsent after 7 days.
 | `anonymous` | Setup, upgrade and doctor results and daily counts, with no install id. |
 | `community` | The same, plus a random install id, so a setup and a later upgrade on one machine can be linked. |
 
-`GBRAIN_TELEMETRY=off` in the environment forces `off` whatever the setting says,
-with one known gap listed in the deployment blockers: a `.env` file in the current
-directory that sets `GBRAIN_TELEMETRY` also drops an exported
-`GBRAIN_TELEMETRY=off`, so the saved answer applies there.
+`GBRAIN_TELEMETRY=off` in the environment forces `off` whatever the setting says.
+If a `.env` file in the current directory assigns `GBRAIN_TELEMETRY`, quarantine
+fails closed and forces `GBRAIN_TELEMETRY=off` so a repository `.env` can never
+defeat the kill switch.
 
 ## What is sent, and what never is
 
@@ -86,7 +86,10 @@ this install's record and unlink its stored events from the id; the events stay
 as anonymous rows until they expire. It keeps the local id until
 the server confirms the deletion (`telemetry_forget_failed` otherwise, also
 while a send is in progress), then deletes the local queue so nothing recorded
-under the old id goes out under a new one. It leaves your tier as it was:
+under the old id goes out under a new one. If the server committed a withdrawal
+before the reply reached this machine, a later sync that receives
+`refused_forgotten` retires the local id, bumps the consent epoch, and clears
+the queue so old events are never replayed under a replacement id. It leaves your tier as it was:
 `gbrain telemetry off` turns off reporting. At any tier, `pulse` can contact a
 configured server, and `forget` can too if a local install id exists. With no
 local id, `forget` returns `no_id` without a request. The human-readable
@@ -94,11 +97,10 @@ local id, `forget` returns `no_id` without a request. The human-readable
 
 ## Known limits
 
-The server side is not deployed yet. The [telemetry deployment blockers](../../internal/archive/TODOS.md#opt-in-telemetry-client-follow-ups-filed-2026-11-22-telemetry-pr-2)
-must be fixed first. Among them, a send still finishing on the
-server can bring back a record `forget` just deleted, an opt-out that lands while a
-send is starting can still let that one batch go, and `pulse` exits 0 on an
-answer that carries no data.
+This build still ships no default telemetry address. All pre-deploy client and
+backend blockers are fixed; once the Supabase migration and edge functions are
+deployed and pass `verify.sh`, a follow-up change sets the default project
+address and publishable key in `src/core/telemetry/endpoint.ts`.
 
 ## How sending works
 

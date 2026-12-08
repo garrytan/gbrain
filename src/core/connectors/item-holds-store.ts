@@ -23,6 +23,7 @@ import type { BrainEngine } from '../engine.ts';
 import { digest } from '../persistence/digest.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from './db-cursor.ts';
 import { CONNECTOR_KINDS_SQL, connectorCheckpointKey, connectorIdentity, isConnectorSourceKind, type ConnectorKind } from '../persistence/connector-identity.ts';
+import { connectorUsesDbCursor } from '../persistence/connector-kinds.ts';
 import { connectorStateKey } from '../persistence/connector-state.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { heldItems, type ItemHoldRecord } from './item-holds.ts';
@@ -39,7 +40,7 @@ export async function managedBrain(engine: Exec): Promise<boolean> {
 }
 
 /** Kinds whose unmanaged cursor lives in the database (db-cursor.ts), never in a state file. */
-const usesDbCursor = (kind: ConnectorKind) => kind === 'meetings' || kind === 'slack' || kind === 'imessage' || kind === 'apple-contacts';
+const usesDbCursor = (kind: ConnectorKind) => connectorUsesDbCursor(kind);
 /** The `state_file` a hold carry names for a database cursor. */
 const DB_CURSOR_TARGET = 'op_checkpoints:connector-db-cursor';
 

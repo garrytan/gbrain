@@ -824,7 +824,6 @@ src/core/content-drift-sweep.ts#runContentDriftSweep	promise_catch_empty	1
 src/core/content-repair/llm.ts#fileConfig	catch_empty	1
 src/core/content-repair/llm.ts#resolveContentRepairModelWithSource>read	promise_catch_empty	1
 src/core/content-sanity-literals.ts#loadOperatorLiterals	catch_empty	1
-src/core/context-engine.ts#createGBrainContextEngine>assemble	catch_empty	2
 src/core/context-engine.ts#createGBrainContextEngine>pollManifest<anon@1>	catch_empty	1
 src/core/context-engine.ts#createGBrainContextEngine>runCompactCheckpoint	catch_empty	1
 src/core/context-engine.ts#loadJsonFile	catch_empty	1
@@ -855,7 +854,6 @@ src/core/context/hook-heartbeat.ts#readMemorableConsent	catch_empty	1
 src/core/context/hook-heartbeat.ts#recordAndRelayReceipt	catch_empty	1
 src/core/context/hook-heartbeat.ts#writeHeartbeat	catch_empty	1
 src/core/context/openclaw-core.ts#coreTrustIdentity	catch_empty	1
-src/core/context/openclaw-core.ts#createOpenClawCoreLane>additions	catch_empty	1
 src/core/context/openclaw-core.ts#createOpenClawCoreLane>fetchCore<anon@2>	catch_empty	1
 src/core/context/openclaw-core.ts#refreshCoreFromEngine	promise_catch_empty	1
 src/core/context/pressure.ts#readPressureGate	promise_catch_empty	3
@@ -868,7 +866,6 @@ src/core/context/proactive-brief.ts#counterpartyEmails	promise_catch_empty	1
 src/core/context/proactive-brief.ts#googleSources	capability_refusal_swallowed	1
 src/core/context/proactive-brief.ts#googleSources	catch_empty	1
 src/core/context/recall-needed.ts#fireRetrieval	promise_catch_empty	1
-src/core/context/reflex.ts#buildReflexAddition	catch_empty	1
 src/core/context/reflex.ts#warmReflex	catch_empty	1
 src/core/context/resolve-ipc.ts#ensureIpcSecretAtPath	catch_empty	1
 src/core/context/resolve-ipc.ts#readIpcSecret	catch_empty	1

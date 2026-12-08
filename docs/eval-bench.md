@@ -1271,11 +1271,16 @@ echo "exit=$?"  # 0=all-pass, 1=any-fail, 2=any-error-or-inconclusive
 
 **Key behaviors:**
 - Default `--cycles 1` in batch mode (single-task default is 3 in TTY) to bound
-  cost. Pass `--cycles 3` to match single-task strictness.
+  cost. Pass `--cycles 3` to match single-task strictness. Values outside
+  1-3 exit 1 with a usage error.
 - `--concurrent 3` runs up to 3 questions in parallel x 3 model slots each =
   9 simultaneous API calls. Below tier-1 rate limits for all three providers.
 - `--max-usd FLOAT` refuses to start if the pre-flight cost estimate exceeds
   the cap, unless `--yes` bypasses (required for non-interactive cron / CI).
+- A judge reply that fails JSON parsing or the expected-dimension check gets
+  one same-model correction retry. Without `--yes`, batch retries run only
+  while the remaining `--max-usd` headroom covers them; an unpriced slot gets
+  no retry.
 - Filters `kind: "by_type_summary"` rows automatically (the LongMemEval
   `--by-type` summary line is metadata, not a question).
 - `--batch` is mutually exclusive with `--task`; fail-fast usage error if both
@@ -1319,9 +1324,13 @@ score for your brain. It answers the 10 committed questions in
 `test/fixtures/longmemeval-nightly.jsonl` from an isolated in-memory
 benchmark brain, with your search mode, reranker and model routes, and has
 three judges grade the answers. It uses the direct reader (`--reader-mode
-direct`, the original terse prompt and 512-token budget), because the judges
-grade directness and the default notes reader's notes and reasoning would be
-graded as the answer (#6627). Standalone `gbrain eval longmemeval` runs keep
+direct`, 512-token budget) with a probe-specific directness instruction
+(`PROBE_READER_SYSTEM_TEXT`) that leads with the factual answer without
+retrieval-session provenance preambles unless provenance is requested or the
+evidence is uncertain or conflicting, because the judges grade directness and
+the default notes reader's notes and reasoning would be graded as the answer
+(#6627). Standalone `gbrain eval longmemeval` runs keep the frozen baseline
+prompts and
 the notes default. A PASS says the retrieval-plus-answer
 pipeline and the judges work end to end tonight; it says nothing about the
 pages in your own brain. The fixture is embedded in the gbrain binary, so

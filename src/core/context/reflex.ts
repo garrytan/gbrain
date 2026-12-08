@@ -187,25 +187,43 @@ function maxPointers(cfg: GBrainConfig | null): number {
   return typeof n === 'number' && n > 0 ? n : DEFAULT_MAX_POINTERS;
 }
 
+export interface ReflexBuildResult {
+  text: string | null;
+  /** True when a timeout, IPC/engine unavailability, or error prevented a complete build. */
+  degraded: boolean;
+}
+
+const TIMEOUT_SENTINEL = Symbol('reflex_timeout');
+
+async function withTimeoutSentinel<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMEOUT_SENTINEL> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<typeof TIMEOUT_SENTINEL>((r) => {
+        timer = setTimeout(() => r(TIMEOUT_SENTINEL), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /**
- * Build the pointer-block markdown for this turn, or null to inject nothing.
- * Never throws.
+ * Build the pointer-block markdown with completeness metadata so same-turn
+ * memoizers never cache timed-out, partial, or failed builds. Never throws.
  */
-export async function buildReflexAddition(params: ReflexParams): Promise<string | null> {
+export async function buildReflexAdditionWithMeta(params: ReflexParams): Promise<ReflexBuildResult> {
   try {
     const cfg = loadConfig();
-    if (!reflexEnabled(cfg)) return null;
+    if (!reflexEnabled(cfg)) return { text: null, degraded: false };
 
-    // v0.43 (#2095): widen extraction across the last N turns when a window
-    // is supplied and configured > 1. Window=1 reproduces the legacy
-    // current-turn-only behavior exactly (including suppression mode).
     const windowN = windowTurnCount(cfg);
     const windowed = windowN > 1 && (params.windowTurns?.length ?? 0) > 0;
     const windowSlice = windowed ? params.windowTurns!.slice(-windowN) : null;
     const windowCandidates = windowSlice ? extractCandidatesFromWindow(windowSlice) : null;
     const candidates: EntityCandidate[] = windowCandidates ?? extractCandidates(params.currentUserText);
-    // Zero-candidate fast path: regex passes only, no brain touch.
-    if (!candidates.length) return null;
+    if (!candidates.length) return { text: null, degraded: false };
 
     const opts: ResolveEntitiesOpts = {
       priorContextText: params.priorContextText,
@@ -214,26 +232,24 @@ export async function buildReflexAddition(params: ReflexParams): Promise<string 
       lexicalArms: lexicalArmsEnabled(cfg),
     };
     const startedAt = Date.now();
-    const block = await withTimeout(resolve(params, cfg, candidates, opts), TIMEOUT_MS);
+    let degraded = false;
+    const arm1 = await withTimeoutSentinel(
+      resolveWithStatus(params, cfg, candidates, opts),
+      TIMEOUT_MS,
+    );
+    if (arm1 === TIMEOUT_SENTINEL) {
+      return { text: null, degraded: true };
+    }
+    if (arm1.degraded) degraded = true;
+    const block = arm1.block;
     const pointers = block?.pointers ?? [];
 
-    // Arm 2 (2026-08 fix wave): volunteer stage — windowed lanes only (the
-    // gate needs window occurrence metadata). Same shared primitive the
-    // claude-code turn-context lane and the BrainBench openclaw adapter run.
-    // REMAINING-budget timeout, never a shared wrapper: expiry falls back to
-    // the pointer-only block instead of discarding resolved pointers.
     let volunteered: VolunteeredPage[] = [];
     if (windowCandidates && windowSlice && volunteerEnabled(cfg)) {
       const remaining = TIMEOUT_MS - (Date.now() - startedAt);
       if (remaining > MIN_VOLUNTEER_BUDGET_MS) {
-        // Own try/catch, NOT just the timeout race (codex adversarial,
-        // 2026-09): a non-timeout REJECTION of the volunteer resolve would
-        // otherwise propagate through Promise.race to the outer catch and
-        // return null — destroying Arm 1's already-resolved pointer block, a
-        // floor regression vs the pointer-only lane. Arm 2 fails open to the
-        // pointer-only block on ANY failure mode, not just expiry.
         try {
-          const v = await withTimeout(
+          const v = await withTimeoutSentinel(
             volunteerStage(
               (cands, ropts) => resolve(params, cfg, cands, ropts),
               windowCandidates,
@@ -247,28 +263,24 @@ export async function buildReflexAddition(params: ReflexParams): Promise<string 
             ),
             remaining,
           );
-          volunteered = v ?? [];
+          if (v === TIMEOUT_SENTINEL) {
+            degraded = true;
+            volunteered = [];
+          } else {
+            volunteered = v ?? [];
+          }
         } catch {
+          // Arm 2 fails open to Arm 1 pointers while marking build degraded for caching.
+          degraded = true;
           volunteered = [];
         }
+      } else {
+        degraded = true;
       }
     }
 
-    if (!pointers.length && !volunteered.length) return null;
+    if (!pointers.length && !volunteered.length) return { text: null, degraded };
 
-    // Accept-side reflex-channel logging (red-team): the block survived the
-    // per-turn timeout, so these pointers ARE being injected. Only the
-    // direct-Postgres rung has an engine here; the IPC rung logs POINTER
-    // deliveries server-side (probe resolves excluded — see
-    // ResolveEntitiesOpts.probe); host-injected resolvers can't log
-    // (documented gap). Volunteered survivors log through the
-    // volunteer-events sink under the in-process 'openclaw' channel (NEVER
-    // wire-claimable — see HARNESS_CHANNELS) — on the DIRECT-POSTGRES RUNG
-    // ONLY: the PGLite/IPC rung has no engine handle client-side and the
-    // server only sees the ungated probe pool, so openclaw volunteer events
-    // are not logged there (documented gap, same class as the host-resolver
-    // one; a server-side volunteer-report IPC kind is the fix if stats ever
-    // need PGLite coverage).
     if (!params.resolveEntities && isPostgres(cfg)) {
       const engine = await getPostgresEngine(cfg);
       if (engine) {
@@ -287,10 +299,18 @@ export async function buildReflexAddition(params: ReflexParams): Promise<string 
     }
 
     writeHeartbeat(cfg, pointers.length + volunteered.length);
-    return renderReflexAddition(block?.text ?? null, volunteered);
+    return { text: renderReflexAddition(block?.text ?? null, volunteered), degraded };
   } catch {
-    return null; // fail-open: the live-context block still ships
+    return { text: null, degraded: true }; // fail-open: the live-context block still ships
   }
+}
+
+/**
+ * Build the pointer-block markdown for this turn, or null to inject nothing.
+ * Never throws.
+ */
+export async function buildReflexAddition(params: ReflexParams): Promise<string | null> {
+  return (await buildReflexAdditionWithMeta(params)).text;
 }
 
 /**
@@ -312,33 +332,40 @@ export function renderReflexAddition(
   return lines.join('\n');
 }
 
+async function resolveWithStatus(
+  params: ReflexParams,
+  cfg: GBrainConfig | null,
+  candidates: EntityCandidate[],
+  opts: ResolveEntitiesOpts,
+): Promise<{ block: PointerBlock | null; degraded: boolean }> {
+  if (params.resolveEntities) {
+    return { block: await params.resolveEntities(candidates, opts), degraded: false };
+  }
+  if (cfg?.engine === 'pglite' && cfg.database_path) {
+    const sock = resolveSocketPath(cfg.database_path);
+    const r = await resolveViaIpc(sock, { candidates, ...opts });
+    return r === IPC_UNAVAILABLE ? { block: null, degraded: true } : { block: r, degraded: false };
+  }
+  if (isPostgres(cfg)) {
+    const engine = await getPostgresEngine(cfg);
+    if (!engine) return { block: null, degraded: true };
+    const { resolveSourceId } = await loadContextModule('src/core/source-resolver.ts', () => import('../source-resolver.ts'));
+    const sourceId = await resolveSourceId(engine, null, params.workspaceDir);
+    return {
+      block: await resolveEntitiesToPointers(engine, sourceId, candidates, { ...opts, eligibility: await proactiveEligibility({ engine }, 'context_engine') }),
+      degraded: false,
+    };
+  }
+  return { block: null, degraded: false };
+}
+
 async function resolve(
   params: ReflexParams,
   cfg: GBrainConfig | null,
   candidates: EntityCandidate[],
   opts: ResolveEntitiesOpts,
 ): Promise<PointerBlock | null> {
-  // 1. Host capability (any engine).
-  if (params.resolveEntities) {
-    return params.resolveEntities(candidates, opts);
-  }
-  // 2. PGLite → serve resolve IPC.
-  if (cfg?.engine === 'pglite' && cfg.database_path) {
-    const sock = resolveSocketPath(cfg.database_path);
-    const r = await resolveViaIpc(sock, { candidates, ...opts });
-    return r === IPC_UNAVAILABLE ? null : r;
-  }
-  // 3. Postgres → cached direct connection.
-  if (isPostgres(cfg)) {
-    const engine = await getPostgresEngine(cfg);
-    if (!engine) return null;
-    const { resolveSourceId } = await loadContextModule('src/core/source-resolver.ts', () => import('../source-resolver.ts'));
-    const sourceId = await resolveSourceId(engine, null, params.workspaceDir);
-    // #5575 (CEO-20): the OpenClaw context engine's direct rung is a proactive surface.
-    return resolveEntitiesToPointers(engine, sourceId, candidates, { ...opts, eligibility: await proactiveEligibility({ engine }, 'context_engine') });
-  }
-  // 4. Disabled (PGLite with no serve / unknown engine). Policy skill carries.
-  return null;
+  return (await resolveWithStatus(params, cfg, candidates, opts)).block;
 }
 
 export function isPostgres(cfg: GBrainConfig | null): boolean {
@@ -430,21 +457,4 @@ function writeHeartbeat(cfg: GBrainConfig | null, count: number): void {
   }
 }
 
-async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
-  // Clear the race timer on settle (2026-08 wave, perf review): the volunteer
-  // arm added a second instance per windowed turn, and an uncleared timer
-  // parks the event loop for up to TIMEOUT_MS after the winner settled. The
-  // LOSING promise itself is not cancelled (no AbortSignal threading through
-  // the resolver rungs yet — noted on the single-pool micro-opt TODO).
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      p,
-      new Promise<null>((r) => {
-        timer = setTimeout(() => r(null), ms);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
+
