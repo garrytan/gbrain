@@ -77,3 +77,4 @@ export async function listCallOffCueFacts(raw: EngineRawRead, scope: FactPoolSco
      WHERE f.call_off_rank <= ${CALL_OFF_DEPTH}`);
   return raw<FactCandidate>(text, params);
 }
+export type {FactRowSqlShape};
