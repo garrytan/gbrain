@@ -4833,7 +4833,7 @@ function briefPins(): Pin[] {
         AND ${pageEligibleSql('p', elig)}`] },
     { from: `${at('491')} editItem timeline entry (${privacy}, a trust floor; renumbered: since $2 and $3)`,
       case: { method: 'readBriefTimelineEntry', variant: privacy, run: e => e.readBriefTimelineEntry(5, '2026-11-01T00:00:00.000Z', { privacy, eligibility: elig }) },
-      texts: () => [`SELECT te.id, te.date::text AS date, te.summary, te.detail, te.created_at FROM timeline_entries te
+      texts: () => [`SELECT te.id, te.date::text AS date, te.source, te.summary, te.detail, te.created_at FROM timeline_entries te
         WHERE te.page_id = $1 AND te.created_at >= $2::timestamptz AND te.date >= $3::timestamptz::date
           AND ${privacy === 'none' ? 'TRUE' : privacy === 'caller' ? privateTimelineEventFilterForCaller('te') : privateTimelineEventFilterFragment('te')}
           AND ${projectionEligibleSql('timeline_entries', 'te', elig)}
