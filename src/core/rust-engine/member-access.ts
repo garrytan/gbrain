@@ -198,7 +198,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listPageBeliefLifetimes', 'listPageChangeReasons', 'listPageContentHashes', 'listPageFenceFactCells',
   'listPageGitEffectsForStrip', 'listPageIdSlugs', 'listPageLinkStreams', 'listPageMirrorFacts',
   'listPageMirrorTakeHashes', 'listPageOutLinks', 'listPageProseHits', 'listPagePurgeLiveClaims', 'listPagePurgeRows',
-  'listPagePurgeTombstones', 'listPageQuoteTiers', 'listPageRefsByIds', 'listFlaggedPages', 'listActivationSuppressedPageIds', 'listPageRefsForSlugs',
+  'listPagePurgeTombstones', 'listPageQuoteTiers', 'listPageRefsForSlugs',
   'listPageSecretOccurrences', 'listPageSegmentShas', 'listPageSourcePathsForPurge', 'listPageStates',
   'listPageStatusByRef', 'listPageTakeRowNums', 'listPageTimelineReceipts',
   'listPageTruths', 'listPageTypePairs', 'listPageVersionBodiesForPurge', 'listPageVersionFenceBodies',
@@ -594,6 +594,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'writeCredentialReadsUnscoped', 'writeDoctorLastKnown', 'writeDrainLeaseHolder', 'writeDreamMapConfigRow',
   'writeFenceScanRecord', 'writeFenceTakeResolutions', 'writeGitHoldRow', 'writeLinkRelationshipState',
   'writeManualLinkTransitions', 'writeMentionIndexStatus', 'writeNotifierCoverage', 'writeNotifierState', 'writeOpCheckpointDoc', 'writeOpCheckpointKeys', 'writeOpCheckpointRecord', 'writeOpCheckpointRecords', 'writePageExtractionReceipt', 'writePageLabelGuard', 'writeReasonPurgeTombstones', 'writeSharedSkillPolicy', 'writeSharedSkillRevision', 'writeSourceUpstreamObservation', 'writeSyncAdmissionStamp', 'writeSourceSyncHeartbeat',
+  'writeChunkInputHashes',
   'writeSyncPassRow', 'writeTextProjectionSeal', 'writerAdminStore', 'writerReleaseStore',
   // Batch 17 folds after the writer gate: members that write or refresh store state.
   'chargeTransientInterruption', 'claimEffectRecovery', 'groupPublishStore', 'linkGuestPromotion',

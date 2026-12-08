@@ -34,7 +34,6 @@ const PLAIN: Record<string, string> = {
   'src/core/published-works/linker.ts validateOwnerSlug privatePagesFilterFragment': 'write-side: validates that the configured catalog owner entity is world-visible before writing catalog frontmatter',
   'src/core/published-works/sync.ts findExistingUrlCollision privatePagesFilterFragment': 'write-side: detects public URL collisions and validates stored alias targets before emitting catalog related links',
   'src/core/published-works/works-ops.ts worksAdopt privatePagesFilterFragment': 'write-side: verifies the adoption target page is world-visible before copying metadata into a public catalog entry',
-  'src/core/rust-engine/store-members/trust-tier-reads.ts listValidTimeIdentities privatePagesFilterFragment': 'the Rust store derives the world flag of the page under the same policy; the read itself is gated by privatePagesFilterForCaller',
   'src/core/rust-engine/store-members/entity-identities.ts listRestrictedIdentityMembers privatePagesFilterFragment': 'write-side: the Rust store judges which duplicate-decision members may be written into the home repository under the same world policy as the SQL member; local dedupe only',
   'src/core/rust-engine/store-members/repair-page-scans.ts listOriginClaimants privatePagesFilterFragment': 'maintenance: the Rust store classifies twin pages as private under the same policy',
   'src/core/rust-engine/store-members/link-temporal.ts originPolicy privatePagesFilterFragment': 'write-side: the Rust store records whether a link origin is public under the same policy',
