@@ -146,6 +146,45 @@ describeAddon('remote writes a served client claims for a member credential', ()
       .toEqual({ diary: 'First.', alice: 'First.', planted: null });
   });
 
+  // Item 5 A/B: the claim-replacement branch warns exactly once (IDs only) when the claimed member differs, stays
+  // silent when it matches, and the rebuilt record answers with the bound member's whole-operation data (list_skills
+  // source reach; run_doctor report bytes), losing nothing the bound member owns.
+  test('a replaced member claim warns exactly once and answers as the bound member', async () => {
+    const answerOf = async (name: string, params: Record<string, unknown>, auth: Record<string, unknown>) => {
+      const conn = servedConnectionOf(client) as unknown as Conn;
+      const logs: string[] = [];
+      const value = await withRemoteCaller(true, () => conn.request('fn', OWNER_RUN_OPERATION,
+        [name, params, { transport: 'http', sourceId: 'default', surfaceCeiling: 'full' }, { auth }])
+        .then((a) => { for (const [level, message] of ((a as { logs?: Array<[string, string]> }).logs ?? [])) if (level === 'warn') logs.push(message); return a; }));
+      return { value, logs };
+    };
+    const warn = `served member claim replaced ${JSON.stringify({ claimed: { id: OWNER, groups: [] }, bound: { id: MEMBER, groups: [] } })}`;
+    const { incarnation } = await owner.readSourceIncarnation('default') ?? { incarnation: 'seed' };
+    const { seedTypedRequest } = await import('./helpers/persistence-typed-seed.ts');
+    const { submissionAuthority: bobAuthority } = await import('../src/core/persistence/authority.ts');
+    const bobAuth = { token: '', ...bobClient() };
+    const authority = await bobAuthority({ engine: owner, remote: true, transport: 'http', sourceId: 'default', auth: bobAuth } as never,
+      'put_page', 'default', incarnation, 'notes/bob-receipt');
+    await seedTypedRequest(owner as unknown as BrainEngine, { source: 'default', slug: 'notes/bob-receipt', state: 'committed', requestId: 'c0000000-0000-4000-8000-000000000002',
+      principalKind: 'legacy_token', principalId: 'bob-client', authority, intent: { kind: 'put_page', slug: 'notes/bob-receipt' } });
+    await owner.setConfig('mcp.publish_skills', 'true');
+    const forged = bobClient({ member: { id: OWNER, groups: [] } });
+    const honest = bobClient({ member: { id: MEMBER, groups: [] } });
+    // B: the shared-skill catalog names the sources the bound member may read.
+    const skillsForged = await answerOf('list_skills', { schema_version: 2 }, forged);
+    const skillsHonest = await answerOf('list_skills', { schema_version: 2 }, honest);
+    expect(skillsForged.logs).toEqual([warn]);
+    expect(skillsHonest.logs).toEqual([]);
+    const body = (a: unknown) => JSON.stringify((a as { result?: unknown }).result);
+    expect(body(skillsForged.value)).toBe(body(skillsHonest.value));
+    // A: the caller's own receipt list runs under the rebuilt record; a matching claim answers the same bytes.
+    const receiptsForged = await answerOf('list_write_requests', {}, forged);
+    const receiptsHonest = await answerOf('list_write_requests', {}, honest);
+    expect(receiptsForged.logs).toEqual([warn]);
+    expect(receiptsHonest.logs).toEqual([]);
+    expect(body(receiptsForged.value)).toBe(body(receiptsHonest.value));
+  });
+
   test('a forged member receives only the bound member view and leaves a claim audit', async () => {
     const { seedTypedRequest } = await import('./helpers/persistence-typed-seed.ts');
     const { submissionAuthority } = await import('../src/core/persistence/authority.ts');
@@ -157,6 +196,7 @@ describeAddon('remote writes a served client claims for a member credential', ()
     await seedTypedRequest(owner as unknown as BrainEngine, { source: 'default', slug: 'notes/alice-only', state: 'committed', requestId: id,
       principalKind: 'local_stdio', principalId: 'alice-client', authority, intent: { kind: 'put_page', slug: 'notes/alice-only' } });
     const logs: string[] = [];
+    await owner.setConfig('mcp.publish_skills', 'true');
     const forged = bobClient({ member: { id: OWNER, groups: [] } });
     const opts = { remote: true, transport: 'http', sourceId: 'default', auth: { token: '', ...forged }, logger: { info() {}, error() {}, warn(m: string) { logs.push(m); } } };
     const receipt = await dispatchToolCall(client, 'get_write_request', { request_id: id }, opts as never);

@@ -43,12 +43,18 @@ const ran: string[] = [];
 let published = { sequence: 7, index: 0, exact: true };
 let revoked = false;
 let gate: Promise<void> | null = null;
+let positionGate: Promise<void> | null = null;
 let writes = 0;
 
 const fake = {
   kind: 'rust', capabilities: new Set<string>(['persistence_journal']),
   getConfig: async (key: string) => key === OWNER_TOKEN_IDS_CONFIG_KEY ? JSON.stringify(['tok-1', 'tok-narrow', 'tok-exp']) : null,
   getPage: async (slug: unknown) => { ran.push(`getPage:${String(slug)}`); return { slug, title: 'T' }; },
+  readLocalWriterRow: async (id: unknown) => ({ id, lane: 'stdio', revoked_at: null }),
+  readWriteRequest: async (kind: unknown, id: unknown, requestId: unknown) => {
+    ran.push(`readWriteRequest:${String(kind)}:${String(id)}:${String(requestId)}`);
+    return { source_id: 'default', request_id: requestId };
+  },
   putPage: async (slug: unknown) => {
     ran.push(`putPage:${String(slug)}`);
     if (gate) await gate;
@@ -77,7 +83,7 @@ const servedOpts: ServedServerOptions = {
       throw new Error('Invalid token');
     },
   },
-  positions: async () => ({ ...published }),
+  positions: async () => { if (positionGate) await positionGate; return { ...published }; },
   transactions: () => true,
   helloTimeoutMs: 300,
   preauthMaxConnections: 4,
@@ -107,7 +113,7 @@ afterAll(async () => {
 
 const url = () => `gbrain+tcp://127.0.0.1:${listener.port}`;
 const open: ServedConnection[] = [];
-afterEach(() => { for (const c of open.splice(0)) c.close(); ran.length = 0; revoked = false; gate = null; });
+afterEach(() => { for (const c of open.splice(0)) c.close(); ran.length = 0; revoked = false; gate = null; positionGate = null; });
 async function client(token = OWNER_TOKEN): Promise<ServedConnection> { const c = await connectServed(url(), { token }); open.push(c); return c; }
 
 /** A raw v3 peer: send length frames, read them back. */
@@ -233,6 +239,54 @@ describe('request ids', () => {
   });
 });
 
+describe('wire protocol fields', () => {
+  async function helloed() {
+    const p = await rawPeer();
+    p.send({ t: 'hello', v: 3, version: 3, caps: ['request_ids', 'positions'], auth: { scheme: 'bearer', token: OWNER_TOKEN } });
+    expect((await p.next()).t).toBe('hello');
+    return p;
+  }
+
+  test('blank call ids stay uncorrelated rather than coercing to call zero', async () => {
+    const p = await helloed();
+    for (const [id, validId, slug] of [['', 0, 'blank-zero'], ['   ', 1, 'space-one']] as const) {
+      p.send({ t: 'call', id, member: 'getPage', args: encodeValue([slug]) });
+      const malformed = await p.next();
+      expect(malformed.id).toBeNull();
+      expect(decodeError(malformed.error as Wire)).toMatchObject({ code: 'owner_ipc_protocol', reason: 'frame_malformed' });
+      p.send({ t: 'call', id: validId, member: 'getPage', args: encodeValue([slug]) });
+      const valid = await p.next();
+      expect(valid).toMatchObject({ id: validId, ok: true });
+      expect(decodeValue(valid.value as Wire)).toEqual({ slug, title: 'T' });
+    }
+    expect(ran).toEqual(['getPage:blank-zero', 'getPage:space-one']);
+    p.socket.destroy();
+  });
+
+  test('a malformed call cannot borrow an ordinary call id while it is queued', async () => {
+    const p = await helloed();
+    let releasePosition!: () => void;
+    positionGate = new Promise(resolve => { releasePosition = resolve; });
+    p.send({ t: 'call', id: 17, member: 'getPage', args: encodeValue(['queued-id']), min_position: 'cp1:7.0', deadline_at: Date.now() + 10_000 });
+    await Bun.sleep(20);
+    p.send({ t: 'call', id: 17, member: null, args: encodeValue([]) });
+    try {
+      const duplicate = await Promise.race([p.next(), Bun.sleep(100).then(() => null)]);
+      expect(duplicate).not.toBeNull();
+      expect(duplicate!.id).toBe(17);
+      expect(decodeError(duplicate!.error as Wire)).toMatchObject({ code: 'owner_ipc_protocol', reason: 'duplicate_id' });
+    } finally {
+      positionGate = null;
+      releasePosition();
+    }
+    const completed = await p.next();
+    expect(completed).toMatchObject({ id: 17, ok: true });
+    expect(decodeValue(completed.value as Wire)).toEqual({ slug: 'queued-id', title: 'T' });
+    expect(ran).toEqual(['getPage:queued-id']);
+    p.socket.destroy();
+  });
+});
+
 describe('positions', () => {
   test('a write result carries the published position; a read waits for its token and times out past it', async () => {
     const c = await client();
@@ -330,6 +384,32 @@ describe('callbacks and transactions over the wire', () => {
 });
 
 describe('the Unix owner socket', () => {
+  test('only an uncredentialed Unix peer uses the trusted local route for ordinary and transaction calls', async () => {
+    const local = await connectServed(`gbrain+unix://${server.socketPath}`);
+    const bearer = await connectServed(`gbrain+unix://${server.socketPath}`, { token: OWNER_TOKEN });
+    open.push(local, bearer);
+    const localRef = String(await local.txn('begin', {}));
+    const bearerRef = String(await bearer.txn('begin', {}));
+    const claim = { clientId: 'local', sourceId: 'default', allowedSources: null };
+    const read = (client: ServedConnection, requestId: string, txn?: string) =>
+      withRemoteCaller(true, () => withMemberClaim(claim, () => client.request('call', 'readWriteRequest', ['local_stdio', 'writer', requestId], txn ? { txn } : {})));
+    try {
+      expect(await read(local, 'local-frame')).toMatchObject({ source_id: 'default', request_id: 'local-frame' });
+      expect(await read(local, 'local-txn', localRef)).toMatchObject({ source_id: 'default', request_id: 'local-txn' });
+      for (const [requestId, txn] of [['bearer-frame', undefined], ['bearer-txn', bearerRef]] as const) {
+        const refused = await read(bearer, requestId, txn).then(() => null, (error: unknown) => error as { code?: string; reason?: string });
+        expect(refused).toMatchObject({ code: 'permission_denied', reason: 'principal_not_caller' });
+      }
+      expect(ran).toEqual([
+        'transaction:begin', 'transaction:begin',
+        'readWriteRequest:local_stdio:writer:local-frame', 'readWriteRequest:local_stdio:writer:local-txn',
+      ]);
+    } finally {
+      await local.txn('rollback', { txn: localRef }).catch(() => undefined);
+      await bearer.txn('rollback', { txn: bearerRef }).catch(() => undefined);
+    }
+  });
+
   test('the engine swap fence and probe token run for a process on the owner socket only, never a network client', async () => {
     // An owner-token network client that claims to be the trusted local caller is still refused: the swap is local.
     const c = await client();

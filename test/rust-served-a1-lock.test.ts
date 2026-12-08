@@ -49,6 +49,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import ts from 'typescript';
 import { authenticateToken } from '../src/core/rust-engine/served/auth.ts';
 import { OWNER_IPC_REMOTE_DENY, OWNER_IPC_REMOTE_HAND_READS, OWNER_IPC_REMOTE_READS } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { rustMultiuserConfigOn, rustMultiuserFromEnv, rustMultiuserOfBrain } from '../src/core/rust-engine/multiuser-switch.ts';
@@ -78,6 +79,30 @@ function pageIdGuarded(): Set<string> {
   if (start < 0 || end < 0) throw new Error('the PAGE_ID_GUARDS table was not found in served/remote-member-policy.ts');
   return new Set([...src.slice(start, end).matchAll(/^\s+(\w+):/gm)].map(m => m[1]!));
 }
+
+/** A record initializer is exempt only when the entire expression is the null literal. */
+function buildsRecord(source: string): boolean {
+  const file = ts.createSourceFile('served.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node))
+      && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === 'record') {
+      if (!ts.isPropertyAssignment(node) || node.initializer.kind !== ts.SyntaxKind.NullKeyword) found = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
+}
+
+test('the record-build exemption accepts only a complete null initializer, not its prefix or type syntax', () => {
+  expect(buildsRecord('const x = { record: null };')).toBe(false);
+  expect(buildsRecord('type X = { record: CallerAccess };')).toBe(false);
+  for (const value of ['someRecord', 'null ?? x', 'null || x', 'condition ? null : x', '(null ?? x)', 'makeRecord()', 'record']) {
+    expect(buildsRecord(`const x = { record: ${value} };`)).toBe(true);
+  }
+  expect(buildsRecord('const record = someRecord; const x = { record };')).toBe(true);
+});
 
 describe('the A1 pin file', () => {
   test('has the header, and each row is a served remote read with no page-id guard and a one-line hazard', () => {
@@ -229,9 +254,10 @@ describe('while the A1 pin file has rows or a hand read has no class, only the o
     expect(probeRow === undefined ? null : probeRow.hazard).toBe('host brain id, no page data; one remote read: the A1 swap probe token\'s only allowed call');
     const dir = 'src/core/rust-engine/served';
     // The member key's one build, in auth.ts only, is the only remote floor; every other served module is scanned whole.
+    // The literal `record: null` (a held-hit row with no row, remote-hit-scope.ts) builds no record and is the one exemption.
     const stripped = (f: string, text: string) => f === 'auth.ts' ? text.split(memberBuild).join('') : text;
     const hits = readdirSync(join(ROOT, dir)).filter(f => f.endsWith('.ts'))
-      .filter(f => /floorRemote:\s*true|\brecord:\s*(?!CallerAccess)\w/.test(stripped(f, read(`${dir}/${f}`).replace(/^\s*(\*|\/\/).*$/gm, ''))));
+      .filter(f => /floorRemote:\s*true/.test(stripped(f, read(`${dir}/${f}`).replace(/^\s*(\*|\/\/).*$/gm, ''))) || buildsRecord(stripped(f, read(`${dir}/${f}`))));
     expect(hits).toEqual([]);
   });
 

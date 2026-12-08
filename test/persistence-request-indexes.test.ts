@@ -4,6 +4,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { PERSISTENCE_SYNC_RUN_INDEXES, PERSISTENCE_SCHEMA_STATEMENTS } from '../src/core/persistence/schema.ts';
 import { readRequestIndexStates } from '../src/core/persistence/checkpoint-validation.ts';
+import { withRemoteCaller } from '../src/core/remote-caller.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { requestGrowthCheck, requestIndexesCheck } from '../src/commands/doctor/checks/persistence-requests.ts';
 import { runRepair, resolveRepairScope, REPAIR_KINDS } from '../src/core/repair/core.ts';
 import { repairForCheck } from '../src/core/repair/registry.ts';
@@ -18,6 +20,13 @@ let engine: PGLiteEngine;
 const ctx = () => ({ engine, config: { engine: 'pglite' }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } }) as unknown as OperationContext;
 beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); }, 120_000);
 afterAll(async () => { await engine.disconnect(); });
+
+test('TAG1025 gives an owner remote index-state read the byte-identical local PGLite answer', async () => {
+  const names = [NAMES[0]!, 'g6-pglite-index-probe'];
+  const local = await engine.readRequestIndexStates(names);
+  const ownerRemote = await withRemoteCaller(true, () => withCallerAccess({ owner: true }, () => engine.readRequestIndexStates(names)));
+  expect(ownerRemote).toEqual(local);
+});
 
 test('#5762 the indexes are in the PGLite blob and v151, and filtered out of the Postgres blob', () => {
   // test-reads-source-ok[structural]: the generated blobs are the artifact under test; the plan requires the names absent from the Postgres blob and present in PGLite's.

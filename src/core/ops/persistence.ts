@@ -62,16 +62,22 @@ async function receiptAccess(ctx: OperationContext, operation: ReceiptOperation,
   };
   // The grant rows through typed members (engine-sql/access-grants.ts); `lock` is the cancel path's FOR SHARE.
   if (principal.kind === 'oauth_client') {
-    const row = await ctx.engine.readOAuthClientReceiptGrant(principal.id, { lock });
+    const row = lock ? await ctx.engine.readOAuthClientReceiptGrant(principal.id, { lock: true })
+      : await ctx.engine.readOAuthClientWriteGrant(principal.id);
     if (!row || row.deleted_at != null || typeof row.scope !== 'string' || !hasScope(row.scope.split(/\s+/), 'write')
       || !operationAllowed(row.allowed_operations, operation)
+      || row.allowed_operations != null && !stringArray(row.allowed_operations)
+      || row.source_id != null && typeof row.source_id !== 'string'
       || row.bound_slug_prefixes != null && !stringArray(row.bound_slug_prefixes)) throw denied();
-    access.operations = intersection(access.operations, row.allowed_operations);
+    if (await (await import('../access/caller.ts')).boundMemberNotLive(ctx.engine, 'client', principal.id)) throw denied();
+    access.operations = intersection(access.operations, row.allowed_operations as string[] | null);
     access.slugPrefixes = intersectPrefixes(access.slugPrefixes, row.bound_slug_prefixes);
-    access.sourceIds = intersection(access.sourceIds, row.source_id ? [row.source_id] : []);
+    access.sourceIds = intersection(access.sourceIds, row.source_id ? [row.source_id as string] : []);
   } else if (principal.kind === 'legacy_token') {
-    const row = await ctx.engine.readAccessTokenReceiptGrant(principal.id, { lock });
+    const row = lock ? await ctx.engine.readAccessTokenReceiptGrant(principal.id, { lock: true })
+      : await ctx.engine.readAccessTokenWriteGrant(principal.id);
     if (!row || row.revoked_at != null || !hasScope(normalizeTokenScopes(row.scopes) ?? ['read', 'write', 'admin'], 'write')) throw denied();
+    if (await (await import('../access/caller.ts')).boundMemberNotLive(ctx.engine, 'token', principal.id)) throw denied();
   } else if (principal.kind === 'local_cli' || principal.kind === 'local_stdio') {
     // The registration row through the typed member every engine serves (engine-sql/persistence-state.ts); `lock` is
     // the cancel path's FOR SHARE, so a revocation waits for the cancel.
@@ -213,20 +219,34 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
  * same attested person only (OV8: not to the live attest ops, so a proposer keeps reading and cancelling its held rows after
  * memory_propose is revoked); every other caller gets the same not_found as a missing id.
  */
-async function ownProposal(ctx: OperationContext, principal: Principal, requestId: string) {
+/** Held proposals use a receipt operation for their current grant check, but retain their original actor and page authority. */
+function proposalAsReceiptRow(proposal: import('../persistence/memory-proposals.ts').MemoryProposal, operation: ReceiptOperation): WriteRequest {
+  const { attestedOp: _attestedOp, ...authority } = proposal.authority;
+  return {
+    id: proposal.request_id, principal_kind: proposal.principal_kind as Principal['kind'], principal_id: proposal.principal_id,
+    request_id: proposal.request_id, operation, source_id: proposal.source_id, source_incarnation: proposal.source_incarnation,
+    page_id: null, slug: proposal.slug, worktree_id: null, topology_generation: null, digest: proposal.payload_digest,
+    intent: null, authority, sequence: 0, state: 'queued', execution_token: null, claim_expires_at: null,
+    recovery: null, recovery_bytes: 0, intent_bytes: 0, terminal_reservation: 0, outcome: null,
+    error_code: null, error_message: null, blocked_reason: null, compacted: false, publication_started: false,
+    created_at: proposal.created_at, updated_at: proposal.updated_at, completed_at: null,
+  };
+}
+
+async function ownProposal(ctx: OperationContext, principal: Principal, requestId: string, operation: ReceiptOperation) {
   const { getProposal } = await import('../persistence/memory-proposals.ts');
   const proposal = await getProposal(ctx.engine, principal, requestId).catch(async error => {
     if ((await import('../utils.ts')).isMissingSchemaObject(error, 'table', 'memory_proposals')) return null;
     throw error;
   });
   const { sameAttestedActor } = await import('../access/member-facts.ts');
-  return proposal && sameAttestedActor(proposal.authority.actingFor) ? proposal : null;
+  return proposal && sameAttestedActor(proposal.authority.actingFor) && await visible(ctx, proposalAsReceiptRow(proposal, operation)) ? proposal : null;
 }
 
 /** The proposal an approved write came from, on its journal receipt. */
 async function approvedProposal(ctx: OperationContext, principal: Principal, row: WriteRequest): Promise<Record<string, unknown>> {
   if (row.authority?.attestedOp !== 'memory_propose') return {};
-  const proposal = await ownProposal(ctx, principal, row.request_id);
+  const proposal = await ownProposal(ctx, principal, row.request_id, 'get_write_request');
   return proposal ? { proposal: { kind: proposal.kind, target: proposal.slug, ...(proposal.to_slug ? { to: proposal.to_slug } : {}), decided_at: proposal.decided_at } } : {};
 }
 
@@ -262,7 +282,7 @@ export const persistenceOperations: Operation[] = [
       if (own && !await visible(ctx, own)) throw missing(callerSource(ctx));
       let row = own;
       if (!row) {
-        const proposal = await ownProposal(ctx, principal, id);
+        const proposal = await ownProposal(ctx, principal, id, 'get_write_request');
         if (proposal) return (await import('../persistence/memory-proposals.ts')).proposalReceipt(proposal);
         row = await hostOperatorReceipt(ctx, access, id);
         if (!row) throw missing(callerSource(ctx));
@@ -372,7 +392,7 @@ export const persistenceOperations: Operation[] = [
       const { getWriteRequest, writeHealthFacts } = await import('../persistence/journal.ts');
       const row = await getWriteRequest(ctx.engine, principal, id);
       if (!row) {
-        const proposal = await ownProposal(ctx, principal, id);
+        const proposal = await ownProposal(ctx, principal, id, 'cancel_write_request');
         if (!proposal) throw missing(callerSource(ctx));
         if (ctx.dryRun) return { dry_run: true, action: 'cancel_write_request', request_id: id, state: proposal.state };
         const { cancelOwnProposal, proposalReceipt } = await import('../persistence/memory-proposals.ts');

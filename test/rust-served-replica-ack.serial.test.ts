@@ -33,6 +33,11 @@ import { listenServed, type ServedListener } from '../src/core/rust-engine/serve
 import { detachReplicaAt, followPrimary, type FollowerLink } from '../src/core/rust-engine/served/follower-serve.ts';
 import { encodeLengthFrame, readLengthFrames, byteBudget } from '../src/core/rust-engine/served/framing.ts';
 import { decodeError, decodeValue, encodeValue, type Wire } from '../src/core/rust-engine/owner-ipc/codec.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -41,10 +46,11 @@ const describeAddon = HAVE_ADDON ? describe : describe.skip;
 
 const OWNER_TOKEN = `gbrain_replica_owner_${process.pid}`;
 const OWNER = { principal: { kind: 'legacy_token', id: 'replica-owner' }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false, member: null, mayActFor: null, attest: null };
+const MEMBER = 'replica-member';
 const TIMEOUT_MS = 2_500;
 const MAX_WAITERS = 3;
 const ENV = {
-  GBRAIN_RUST_MULTIUSER: '1', GBRAIN_RUST_COMMIT_LOG: '1',
+  GBRAIN_RUST_COMMIT_LOG: '1',
   GBRAIN_RUST_REPLICA_ACK_TIMEOUT_MS: String(TIMEOUT_MS), GBRAIN_RUST_REPLICA_ACK_MAX_WAITERS: String(MAX_WAITERS),
 } as const;
 
@@ -57,7 +63,7 @@ interface FollowerHandle {
 }
 type Addon = { Pool: new (n: number) => { shutdown(ms: number): Promise<unknown> }; Follower: new (pool: unknown) => FollowerHandle };
 
-const saved = Object.fromEntries(Object.keys(ENV).map(k => [k, process.env[k]]));
+const saved = Object.fromEntries([...Object.keys(ENV), 'GBRAIN_RUST_MULTIUSER'].map(k => [k, process.env[k]]));
 const dirs: string[] = [];
 const tmp = (name: string) => { const d = mkdtempSync(join(tmpdir(), `gbrain-replica-${name}-`)); dirs.push(d); return d; };
 const atOrAfter = (a: Pos | null, b: Pos) => !!a && (a.sequence > b.sequence || (a.sequence === b.sequence && a.index >= b.index));
@@ -68,7 +74,7 @@ async function until(check: () => Promise<boolean>, ms = 20_000): Promise<void> 
   while (!(await check())) { if (Date.now() > end) throw new Error('timed out waiting'); await Bun.sleep(20); }
 }
 
-describeAddon('replica acks over a served primary', () => {
+for (const route of ['env', 'config'] as const) describeAddon(`replica acks over a served primary (${route})`, () => {
   let addon: Addon;
   let primary: RustEngine;
   let store: RustStore;
@@ -76,6 +82,9 @@ describeAddon('replica acks over a served primary', () => {
   let pool: { shutdown(ms: number): Promise<unknown> };
   let follower: FollowerHandle;
   let link: FollowerLink | null = null;
+  let replicaAttached = false;
+  let memberToken = '';
+  let memberPageId = 0;
   const marks: Pos[] = [];
   const url = () => `gbrain+tcp://127.0.0.1:${listener.port}`;
   const page = (slug: string) => ({ type: 'note', title: slug, compiled_truth: `${slug} body`, timeline: '' });
@@ -85,11 +94,12 @@ describeAddon('replica acks over a served primary', () => {
     link = await followPrimary({ url: url(), token: OWNER_TOKEN, follower: follower as never, stagingDir: tmp('f-staging'), replica,
       onFrame: h => { if (h.t === 'repl_mark') marks.push(h.acked as Pos); } });
     await until(async () => atOrAfter(await follower.cursor(), (await newest())!) && (await cover()).covered);
+    replicaAttached = true;
   };
   const stop = async () => { await link?.close(); link = null; };
 
   /** A raw protocol v3 peer, so the test chooses request ids and capabilities. */
-  async function peer(caps: string[] = ['request_ids', 'positions']) {
+  async function peer(caps: string[] = ['request_ids', 'positions'], token = OWNER_TOKEN) {
     const socket = await new Promise<Socket>(resolve => { const s = net.createConnection({ host: '127.0.0.1', port: listener.port }, () => resolve(s)); s.on('error', () => {}); });
     const byId = new Map<number, (f: Frame) => void>();
     const early = new Map<number, Frame>();
@@ -102,7 +112,7 @@ describeAddon('replica acks over a served primary', () => {
       if (w) { byId.delete(id); w(f); } else early.set(id, f);
     } });
     const send = (f: Frame) => socket.write(encodeLengthFrame(f)!);
-    send({ t: 'hello', v: 3, version: 3, caps, auth: { scheme: 'bearer', token: OWNER_TOKEN } });
+    send({ t: 'hello', v: 3, version: 3, caps, auth: { scheme: 'bearer', token } });
     await helloed;
     let next = 1;
     const ask = (f: Frame): Promise<Frame> => {
@@ -116,7 +126,8 @@ describeAddon('replica acks over a served primary', () => {
     };
     return {
       socket, closed,
-      put: (slug: string, req = Bun.randomUUIDv7(), extra: Frame = {}) => ask({ t: 'call', member: 'putPage', args: encodeValue([slug, page(slug)]), req, ...extra }),
+      call: (member: string, args: unknown[], extra: Frame = {}) => ask({ t: 'call', member, args: encodeValue(args), ...(token === OWNER_TOKEN ? {} : { remote: true }), ...extra }),
+      put: (slug: string, req = Bun.randomUUIDv7(), extra: Frame = {}) => ask({ t: 'call', member: 'putPage', args: encodeValue([slug, page(slug)]), req, ...(token === OWNER_TOKEN ? {} : { remote: true }), ...extra }),
       get: (slug: string) => ask({ t: 'call', member: 'getPage', args: encodeValue([slug]), req: Bun.randomUUIDv7() }),
       txn: (op: string, txn?: string) => ask({ t: 'txn', op, ...(txn ? { txn } : {}) }),
     };
@@ -124,19 +135,37 @@ describeAddon('replica acks over a served primary', () => {
 
   beforeAll(async () => {
     Object.assign(process.env, ENV);
+    if (route === 'env') process.env.GBRAIN_RUST_MULTIUSER = '1';
+    else delete process.env.GBRAIN_RUST_MULTIUSER;
     addon = await loadRustArmAddon() as unknown as Addon;
     const dir = tmp('primary');
+    if (route === 'config') {
+      const seed = openRustEngine({ addon: addon as never, databasePath: dir });
+      await seed.connect({ engine: 'rust', database_path: dir } as never);
+      await seed.setConfig('engine.rust.multiuser', 'true');
+      await seed.disconnect();
+    }
     primary = openRustEngine({ addon: addon as never, databasePath: dir, servedOptions: {
       verify: {
-        verify: async (_e: unknown, token: string) => { if (token === OWNER_TOKEN) return { ...OWNER }; throw new Error('Invalid token'); },
+        verify: async (e: BrainEngine, token: string) => token === OWNER_TOKEN
+          ? { ...OWNER }
+          : await new GBrainOAuthProvider({ sql: sqlQueryForEngine(e), engine: e }).verifyAccessToken(token),
         ownerIds: async () => new Set(['replica-owner']),
+        memberWire: () => true,
       },
       follower: { pollMs: 20, stagingDir: tmp('primary-staging') },
       transactions: () => true,
     } as never });
     await primary.connect({ engine: 'rust', database_path: dir } as never);
+    const engine = primary as unknown as BrainEngine;
+    await addMember(engine, MEMBER);
+    const minted = await mintLegacyToken(engine, { name: 'replica-member', scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['default'] });
+    await bindCredential(engine, { kind: 'token', id: minted.id }, { member: MEMBER });
+    memberToken = minted.token;
     store = primary.openStore('replica-ack-test');
     for (let i = 0; i < 5; i++) await primary.putPage(`notes/seed-${i}`, page(`notes/seed-${i}`) as never);
+    const memberPage = await primary.putPage('notes/member-visible', { ...page('notes/member-visible'), frontmatter: { readable_by: [MEMBER] } } as never) as { id?: unknown };
+    memberPageId = Number(memberPage.id);
     listener = await listenServed(primary.ownerServer()!, { host: '127.0.0.1', port: 0 });
     pool = new addon.Pool(2);
     follower = new addon.Follower(pool);
@@ -211,6 +240,37 @@ describeAddon('replica acks over a served primary', () => {
     expect(await newest()).toEqual(committedAt);
     expect(atOrAfter(await follower.cursor(), again.position as Pos)).toBe(true);
     p.socket.destroy();
+  }, 60_000);
+
+  test('a member timeout does not disclose replica positions for an ordinary write or transaction commit, while the owner keeps them', async () => {
+    const assertRedacted = (path: string, answer: Frame) => {
+      expect(errorOf(answer), path).toMatchObject({ code: 'replication_timeout', reason: 'outcome_unknown' });
+      expect(JSON.stringify(errorOf(answer))).not.toContain('cp1:');
+      expect(errorOf(answer).detail).not.toContain('position=');
+      expect(errorOf(answer).detail).not.toContain('acked_through=');
+    };
+    await stop();
+    if (!replicaAttached) {
+      await follow('replica-member');
+      await stop();
+    }
+    const p = await peer(['request_ids', 'positions', 'txn'], memberToken);
+    const owner = await peer(['request_ids', 'positions']);
+    try {
+      const ordinary = await p.call('bumpPageRetrievals', [[memberPageId]]);
+      const ownerTimeout = await owner.call('bumpPageRetrievals', [[memberPageId]]);
+      expect(errorOf(ownerTimeout)).toMatchObject({ code: 'replication_timeout', reason: 'outcome_unknown' });
+      expect(JSON.stringify(errorOf(ownerTimeout))).toContain('cp1:');
+      expect(errorOf(ownerTimeout).detail).toContain('position=');
+      expect(errorOf(ownerTimeout).detail).toContain('acked_through=');
+      const begin = await p.txn('begin');
+      expect(begin.ok).toBe(true);
+      const txn = decodeValue(begin.value as Wire) as string;
+      expect((await p.call('bumpPageRetrievals', [[memberPageId]], { txn })).ok).toBe(true);
+      const commit = await p.txn('commit', txn);
+      assertRedacted('ordinary write', ordinary);
+      assertRedacted('transaction commit', commit);
+    } finally { p.socket.destroy(); owner.socket.destroy(); }
   }, 60_000);
 
   test('past max_waiters a write is refused replication_busy before it runs; reads answer; a detach ends the waits', async () => {

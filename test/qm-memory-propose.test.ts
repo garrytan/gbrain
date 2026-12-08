@@ -28,7 +28,7 @@ import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { dispatchToolCall, type ToolResult } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
-import { addMember, bindCredential, disableMember, enableMember } from '../src/core/access/members.ts';
+import { addMember, bindCredential, disableMember, enableMember, removeMember } from '../src/core/access/members.ts';
 import { linkMember, unlinkMember } from '../src/core/access/actor.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { WRITE_REQUEST_STATES } from '../src/core/persistence/types.ts';
@@ -45,6 +45,7 @@ import { requirePostgresTestDatabase, testBackends } from './helpers/test-backen
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { receiptAccess } from '../src/core/ops/persistence.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -448,6 +449,83 @@ for (const kind of testBackends()) {
       } finally { await bindCredential(engine, { kind: 'client', id: qmClient }, { attestActor: 'qm', attestOps: ATTEST_OPS }); }
       for (const n of ['canaryunlinked', 'canarydisabled', 'canaryrevoked']) expect(await timelineRows(n)).toHaveLength(0);
     }, 90_000);
+
+    test('a disabled bound OAuth credential cannot cancel its held proposal with stale verified auth', async () => {
+      const c = await provider().registerClientManual('p-bound-receipt-' + randomUUID().slice(0, 8), ['client_credentials'], 'read write', [], SRC);
+      const token = 'bound-receipt';
+      tokens[token] = (await provider().exchangeClientCredentials(c.clientId, c.clientSecret ?? '')).access_token;
+      await bindCredential(engine, { kind: 'client', id: c.clientId }, { attestActor: 'qm', attestOps: ATTEST_OPS });
+      const attested: Who = { token, actor: ALICE_ID };
+      const id = (await timeline(attested, 'Bound OAuth held canaryboundoauth')).structured!.request_id as string;
+      const staleAuth = await verify(tokens[token]!);
+      const staleCall = async (op: string, params: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, op, params, {
+          remote: true, transport: 'http', auth: staleAuth, sourceId: SRC, takesHoldersAllowList: ['world'],
+        });
+        return JSON.parse(out.content.map(content => content.text).join('\n')) as Record<string, unknown>;
+      };
+      await bindCredential(engine, { kind: 'client', id: c.clientId }, { member: 'alice-example', attestActor: null });
+      await disableMember(engine, 'alice-example');
+      try {
+        const results = await Promise.all([
+          staleCall('get_write_request', { request_id: id }),
+          staleCall('list_write_requests', {}),
+          staleCall('cancel_write_request', { request_id: id }),
+        ]);
+        // The proposal dispatcher rejects a bound credential's held get/list before receiptAccess; cancel reaches its
+        // locked receiptAccess transaction and must still refuse the stale bound member.
+        expect(results.map(result => result.code)).toEqual(['requester_scope_required', 'requester_scope_required', 'permission_denied']);
+      } finally {
+        await enableMember(engine, 'alice-example');
+        await bindCredential(engine, { kind: 'client', id: c.clientId }, { member: null, attestActor: 'qm', attestOps: ATTEST_OPS });
+      }
+      expect((await receipt(attested, id)).json).toMatchObject({ state: 'awaiting_owner' });
+      expect((await call(attested, 'cancel_write_request', { request_id: id })).json).toMatchObject({ state: 'cancelled' });
+    }, 90_000);
+
+    test('a removed bound OAuth credential cannot cancel its held proposal with stale verified auth', async () => {
+      const c = await provider().registerClientManual('p-bound-removed-receipt-' + randomUUID().slice(0, 8), ['client_credentials'], 'read write', [], SRC);
+      const token = 'bound-removed-receipt';
+      tokens[token] = (await provider().exchangeClientCredentials(c.clientId, c.clientSecret ?? '')).access_token;
+      await addMember(engine, 'removed-oauth-member');
+      await bindCredential(engine, { kind: 'client', id: c.clientId }, { attestActor: 'qm', attestOps: ATTEST_OPS });
+      const attested: Who = { token, actor: ALICE_ID };
+      const id = (await timeline(attested, 'Removed OAuth held canaryremovedoauth')).structured!.request_id as string;
+      const staleAuth = await verify(tokens[token]!);
+      const staleCall = async (op: string, params: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, op, params, {
+          remote: true, transport: 'http', auth: staleAuth, sourceId: SRC, takesHoldersAllowList: ['world'],
+        });
+        return JSON.parse(out.content.map(content => content.text).join('\n')) as Record<string, unknown>;
+      };
+      await bindCredential(engine, { kind: 'client', id: c.clientId }, { member: 'removed-oauth-member', attestActor: null });
+      await removeMember(engine, 'removed-oauth-member');
+      const results = await Promise.all([
+        staleCall('get_write_request', { request_id: id }),
+        staleCall('list_write_requests', {}),
+        staleCall('cancel_write_request', { request_id: id }),
+      ]);
+      // Held get/list stop in proposal dispatch after this credential becomes member-bound; cancel reaches receiptAccess.
+      expect(results.map(result => result.code)).toEqual(['requester_scope_required', 'requester_scope_required', 'permission_denied']);
+    }, 90_000);
+
+    test('receiptAccess refuses disabled and removed OAuth credentials using stale verified auth', async () => {
+      for (const [member, mutate] of [
+        ['receipt-disabled-oauth', () => disableMember(engine, 'receipt-disabled-oauth')],
+        ['receipt-removed-oauth', async () => { await removeMember(engine, 'receipt-removed-oauth'); }],
+      ] as const) {
+        await addMember(engine, member);
+        const c = await provider().registerClientManual('p-receipt-access-' + randomUUID().slice(0, 8), ['client_credentials'], 'read write', [], SRC);
+        const bearer = (await provider().exchangeClientCredentials(c.clientId, c.clientSecret ?? '')).access_token;
+        await bindCredential(engine, { kind: 'client', id: c.clientId }, { member, attestActor: null });
+        const auth = await verify(bearer);
+        await mutate();
+        const ctx = { ...owner(), remote: true, transport: 'http', auth, sourceId: SRC } as OperationContext;
+        for (const operation of ['get_write_request', 'list_write_requests', 'cancel_write_request'] as const) {
+          await expect(receiptAccess(ctx, operation)).rejects.toMatchObject({ code: 'permission_denied' });
+        }
+      }
+    });
 
     test('revoked op: the upkeep pass closes held rows failed; the proposer reads and cancels meanwhile', async () => {
       const a = (await timeline(bob, 'Held one canaryheldrevoke')).structured!.request_id as string;

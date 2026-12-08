@@ -19,6 +19,7 @@ import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
 import { servedCapabilities } from '../src/core/rust-engine/store-capabilities.ts';
 import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
 import { labelsOf } from '../src/core/rust-engine/store-members/label-line.ts';
+import { readEntityCardRows as storeReadEntityCardRows } from '../src/core/rust-engine/store-members/cli-entities.ts';
 import { METADATA_LABELS } from '../src/core/conversation-parser/builtins.ts';
 import { toGetPage, toListPage } from '../src/core/rust-engine/store-codec.ts';
 import { PageRevisionConflictError } from '../src/core/page-state/types.ts';
@@ -36,7 +37,7 @@ import { segmentRegions } from '../src/core/search/dedup.ts';
 import { OWNER_IPC_ROUTES } from '../src/core/rust-engine/owner-ipc/routes.ts';
 
 const TARGET = detectAddonTarget();
-const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
+const BUILT = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
   throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
@@ -79,6 +80,19 @@ afterEach(async () => {
 const page = { type: 'note', title: 'A', compiled_truth: 'Body.', timeline: '' } as const;
 
 describe('Rust engine on the store', () => {
+  withAddon('readEntityCardRows rejects malformed slug lists before crossing the store bridge', async () => {
+    const { engine } = await open();
+    const store = engine as never;
+    for (const malformed of [null, { slugs: 'x'.repeat(65_536) }]) {
+      try {
+        await storeReadEntityCardRows(store, 'default', malformed as never);
+        throw new Error('malformed match was accepted');
+      } catch (error) {
+        expect(error).toMatchObject({ code: 'invalid_argument' });
+      }
+    }
+  });
+
   withAddon('opens a brain, serves a page and config, closes, and finds both after reopening', async () => {
     const first = await open();
     await first.engine.putPage('notes/a', page);

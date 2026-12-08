@@ -306,25 +306,50 @@ export interface EntityCardRow {
  */
 export type EntityCardMatch = { titleLc: string; slugs: readonly string[]; slugLike: string } | { slugs: readonly string[] };
 
+/** The largest exact-slug set one entity card candidate read may expand into a database array. */
+export const ENTITY_CARD_MATCH_SLUG_LIMIT = 65_535;
+
+function invalidEntityCardMatch(why: string): never {
+  throw Object.assign(new Error(`readEntityCardRows: ${why}`), { code: 'invalid_argument' });
+}
+
+/**
+ * Copy and validate the match before forming a database array. Callers normally provide this typed shape, but store
+ * bridges can receive decoded values: a scalar string used to spread into one lookup per character and `null` threw a
+ * host TypeError before the member could return its normal invalid-input error.
+ */
+export function normalizedEntityCardMatch(match: unknown): EntityCardMatch {
+  if (typeof match !== 'object' || match === null || Array.isArray(match)) invalidEntityCardMatch('match must be an object');
+  const record = match as Record<string, unknown>;
+  if (!Array.isArray(record.slugs)) invalidEntityCardMatch('slugs must be an array');
+  if (record.slugs.length > ENTITY_CARD_MATCH_SLUG_LIMIT) invalidEntityCardMatch(`slugs may contain at most ${ENTITY_CARD_MATCH_SLUG_LIMIT} entries`);
+  if (!record.slugs.every((slug): slug is string => typeof slug === 'string')) invalidEntityCardMatch('slugs must contain only text');
+  const slugs = record.slugs.slice();
+  if (!Object.hasOwn(record, 'titleLc')) return { slugs };
+  if (typeof record.titleLc !== 'string' || typeof record.slugLike !== 'string') invalidEntityCardMatch('titleLc and slugLike must be text');
+  return { titleLc: record.titleLc, slugs, slugLike: record.slugLike };
+}
+
 export const ENTITY_CARD_COLUMNS_SQL = `slug, source_id, title, type, frontmatter, ${boundedBodyPrefixSql('pages')} AS compiled_truth, updated_at,
               GREATEST(last_retrieved_at, (SELECT r.last_retrieved_at FROM page_retrievals r WHERE r.page_id = pages.id)) AS last_retrieved_at`;
 
 /** The entity card's candidate rows for `match`; `excludePrivate` applies the caller's page policy over `pages`. */
 export async function readEntityCardRows(exec: LegacyUnscopedRead, sourceId: string, match: EntityCardMatch,
   opts: { excludePrivate?: boolean } = {}): Promise<EntityCardRow[]> {
+  const normalized = normalizedEntityCardMatch(match);
   const priv = opts.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
   const cols = trustedSql(ENTITY_CARD_COLUMNS_SQL);
-  const { text, params } = 'titleLc' in match
+  const { text, params } = 'titleLc' in normalized
     ? renderFragment(sqlFragment`SELECT ${cols}
          FROM pages
         WHERE deleted_at IS NULL
           AND source_id = ${sourceId}
-          AND ( lower(title) = ${match.titleLc}
-             OR slug = ANY(${[...match.slugs]}::text[])
-             OR slug LIKE ${match.slugLike} )${priv}`)
+          AND ( lower(title) = ${normalized.titleLc}
+             OR slug = ANY(${normalized.slugs}::text[])
+             OR slug LIKE ${normalized.slugLike} )${priv}`)
     : renderFragment(sqlFragment`SELECT ${cols}
            FROM pages
-          WHERE deleted_at IS NULL AND source_id = ${sourceId} AND slug = ANY(${[...match.slugs]}::text[])${priv}`);
+          WHERE deleted_at IS NULL AND source_id = ${sourceId} AND slug = ANY(${normalized.slugs}::text[])${priv}`);
   return exec.executeRaw<EntityCardRow>(text, params);
 }
 

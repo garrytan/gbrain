@@ -794,7 +794,7 @@ export async function serveOwnerEngine(
       const route = (OWNER_IPC_ROUTES as Record<string, string>)[member];
       const method = (engine as unknown as Record<string, unknown>)[member];
       if (route !== 'forward' || typeof method !== 'function') { refuse(ownerIpcRefusal(member, 'it is not sent across the owner socket')); return; }
-      target = remoteMemberPolicy(engine, member, method as (...a: unknown[]) => Promise<unknown>, served ? 'served' : 'socket', served?.memberKey === true);
+      target = remoteMemberPolicy(engine, member, method as (...a: unknown[]) => Promise<unknown>, served ? served.trustedRoute() : 'socket', served?.memberKey === true);
     }
     let args: unknown[];
     try {

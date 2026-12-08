@@ -119,6 +119,8 @@ export interface ServedHooks {
   /** The engine call settled: keep the outcome, add the position, answer when the caller still waits. */
   settle(call: ServedCall, ok: boolean, value: unknown): Promise<void>;
   wrapRun<T>(fn: () => T): T;
+  /** Only an uncredentialed Unix local-owner session takes the owner-socket route. */
+  trustedRoute(): 'served' | 'socket';
   /** True on a network connection (served/listener.ts); false on the owner's local socket. */
   network?: boolean;
   /** True when a member key sent the call (served/remote-registry-guard.ts cuts its source and config reads). */
@@ -195,6 +197,25 @@ function scopeCache(): (sv: unknown) => object {
   };
 }
 
+/** Capabilities common to the peer offer and this transport's enabled features. */
+function offeredCapabilities(frame: Record<string, unknown>, network: boolean, opts: ServedServerOptions): { offered: Set<string>; caps: Set<string> } {
+  const offered = Array.isArray(frame.caps) ? new Set(frame.caps.filter((c): c is string => typeof c === 'string')) : new Set<string>();
+  const caps = new Set(SERVED_SERVER_CAPS.filter(c => offered.has(c) && (c !== 'binary_tail' || network) && (c !== 'txn' || opts.transactions?.() === true)));
+  return { offered, caps };
+}
+
+/** A non-owner cannot observe the global commit clock. */
+function principalCapabilities(who: AuthenticatedPrincipal, caps: Set<string>): void {
+  if (who.kind !== 'local_owner' && who.kind !== 'owner_token') caps.delete('positions');
+}
+
+/** Strip process-local diagnostics from a network error, preserving the wire codec for local peers. */
+function encodeSessionError(error: unknown, network: boolean): Wire {
+  const wire = encodeError(error);
+  if (!network || !wire || typeof wire !== 'object' || Array.isArray(wire) || !Array.isArray(wire.props)) return wire;
+  return { ...wire, props: (wire.props as Wire[]).filter(p => !(Array.isArray(p) && (p[0] === 'stack' || p[0] === 'cause'))) };
+}
+
 export function servedSession(side: ServedServerSide, opts: ServedServerOptions, ctx: SessionContext): ServedSession {
   const state = stateOf(opts, side.engine);
   const { socket, calls, transport } = ctx;
@@ -232,11 +253,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   };
 
   /** An error in v3 form: on a network connection, without stack or cause. */
-  const encodeErr = (error: unknown): Wire => {
-    const wire = encodeError(error);
-    if (!network || !wire || typeof wire !== 'object' || Array.isArray(wire) || !Array.isArray(wire.props)) return wire;
-    return { ...wire, props: (wire.props as Wire[]).filter(p => !(Array.isArray(p) && (p[0] === 'stack' || p[0] === 'cause'))) };
-  };
+  const encodeErr = (error: unknown): Wire => encodeSessionError(error, network);
 
   const refuseConnection = (error: unknown) => {
     if (socket.destroyed) return;
@@ -277,12 +294,14 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   // ---- hello ----
   const onHello = (frame: Record<string, unknown>) => {
     if (principal || authenticating) { refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return; }
-    const offered = Array.isArray(frame.caps) ? new Set(frame.caps.filter((c): c is string => typeof c === 'string')) : new Set<string>();
-    caps = new Set(SERVED_SERVER_CAPS.filter(c => offered.has(c) && (c !== 'binary_tail' || network) && (c !== 'txn' || opts.transactions?.() === true)));
+    const negotiated = offeredCapabilities(frame, network, opts);
+    const { offered } = negotiated;
+    caps = negotiated.caps;
     const auth = frame.auth as { scheme?: unknown; token?: unknown } | undefined;
     const presented = auth && typeof auth === 'object' && auth.scheme === 'bearer' ? auth.token : undefined;
     const done = (who: AuthenticatedPrincipal) => {
       principal = who;
+      principalCapabilities(who, caps);
       leavePreauth();
       if (helloTimer) clearTimeout(helloTimer);
       follower = primaryFollowerSession({ engine: side.engine, principal: who, network, offered: offered.has(FOLLOWER_CAP), opts: opts.follower, socket, refuse: refuseConnection, log: opts.log, gate: state.gate });
@@ -337,6 +356,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     if (abort.signal.aborted || closed || refusedReusedId(id, member)) return; // cancelled or closed in the chain: never runs, never replies (review G13)
     const stale = staleCredential() ?? probeCallRefusal(principal!, kind, member, frame);
     if (stale) { replyDirect(id, member, stale); return; }
+    if (frame.min_position !== undefined && !caps.has('positions')) { replyDirect(id, member, servedPositionRefused(member, 'unsupported')); return; }
     let remote: boolean;
     try { remote = effectiveRemote(principal!, frame.remote, member); } catch (error) { replyDirect(id, member, error); return; }
     const remoteRefused = remote ? remoteCallRefusal(kind, member, frame.args, principal!, frame.txn !== undefined) : null;
@@ -356,6 +376,11 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       let claim: MemberClaim | null;
       try { claim = frameMemberClaim(member, frame.claim); } catch (error) { replyDirect(id, member, error); return; }
       const scoped = frame.scope && typeof frame.scope === 'object' ? (frame.scope as { sv?: unknown }).sv : undefined;
+      // T-C1: a member key's call inside an open transaction revalidates its grant at arrival too, not only the
+      // ordinary route's grant-held run (the transaction outlives the frame that opened it).
+      if (principal!.kind === 'member_token' && await grantMoved(side.engine, token!, prepared, opts.verify, member)) {
+        replyDirect(id, member, servedAuthRefused('grant_moved', member)); return;
+      }
       void runInTransaction(id, member, String(frame.txn), args, remote, scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn),
         { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim, memberKey: principal!.kind === 'member_token' });
       return;
@@ -363,8 +388,13 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     // Request ids (decision 6).
     let entry: ReturnType<RequestTable['begin']> | null = null;
     const req = frame.req;
-    if (req !== undefined && caps.has('request_ids')) {
-      if (typeof req !== 'string' || !REQUEST_ID.test(req)) { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=req')); return; }
+    if (req !== undefined && caps.has('request_ids') && (typeof req !== 'string' || !REQUEST_ID.test(req))) {
+      replyDirect(id, member, servedProtocol('frame_malformed', 'reason=req')); return;
+    }
+    // A member read is authorized again by the trunk's grant-held path when it is resent, rather than by a stored
+    // RequestTable outcome. A page that became private therefore cannot replay its earlier body.
+    const memberRead = prepared.kind === 'member_token' && ownerMemberOnlyReads(member);
+    if (!memberRead && typeof req === 'string' && caps.has('request_ids')) {
       const journaled = kind === 'fn' && member === OWNER_RUN_OPERATION && Array.isArray(args) && typeof args[0] === 'string' && JOURNALED_OPERATIONS.has(args[0]);
       if (journaled) args = withJournalRequestId(args, req);
       const ph = replayHash(kind, member, args, access, remote, frame);
@@ -377,10 +407,10 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       if (entry.kind === 'conflict') { replyDirect(id, member, servedReqConflict(member, req)); return; }
       if (entry.kind === 'busy') { replyDirect(id, member, ownerBusy('queue_full', member, MAX_REQUEST_WAITERS)); return; }
       if (entry.kind === 'unknown') { replyDirect(id, member, servedOutcomeUnknown(member, req)); return; }
-      if (entry.kind === 'stored') { void replica.answerStored(id, member, req, entry.outcome); return; }
+      if (entry.kind === 'stored') { void replica.answerStored(id, member, req, entry.outcome, principal!.kind === 'member_token'); return; }
       if (entry.kind === 'attach') {
         // Answered when the running call ends; later frames of this connection do not wait for it.
-        void entry.outcome.then(outcome => outcome ? replica.answerStored(id, member, req, outcome)
+        void entry.outcome.then(outcome => outcome ? replica.answerStored(id, member, req, outcome, principal!.kind === 'member_token')
           : writeFrame({ t: 'result', id, ok: false, error: encodeErr(servedOutcomeUnknown(member, req)) }, member));
         return;
       }
@@ -420,13 +450,14 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
             (outcome as StoredOutcome & { cid?: string }).cid = cid;
           }
           if (tracked) state.requests.finish(tracked, outcome);
-          if (outcome.ok && call.write) replica.answerCommitted(call, req, outcome, position);
+          if (outcome.ok && call.write) replica.answerCommitted(call, req, outcome, position, principal!.kind === 'member_token');
           else if (!call.done) call.reply({ t: 'result', id: call.id, ...outcome });
         },
         wrapRun: fn => {
           const inScope = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
           return runUnlessGrantMoved(side.engine, token!, prepared, opts.verify, member, () => tracked && state.requests.abandon(tracked), () => (remote ? withRemoteCaller(true, inScope) : inScope())) as ReturnType<typeof fn>;
         },
+        trustedRoute: () => transport === 'unix' && principal?.kind === 'local_owner' ? 'socket' : 'served',
         staleCredential, rebuildFunction: (wire, call) => rebuildFunction(wire, call), memberKey: principal!.kind === 'member_token',
       };
       // A write that would wait for a replica past the budget is refused before it runs.
@@ -443,7 +474,8 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   // Returning callbacks and transactions over the wire (session-calls.ts).
   const { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, refuseMalformed, onTxnFrame, closeCalls } = sessionCalls({
     side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential, callOpen: id => calls.has(id) || preparing.has(id), callQueued: id => queued.has(id),
-    afterCommit: position => replica.afterCommit(position),
+    afterCommit: (position, redactPositions) => replica.afterCommit(position, redactPositions), redactReplicationPositions: () => principal?.kind === 'member_token',
+    trustedRoute: () => transport === 'unix' && principal?.kind === 'local_owner' ? 'socket' : 'served',
   });
 
   // ---- frames ----
@@ -502,11 +534,23 @@ function runUnlessGrantMoved<T>(engine: BrainEngine, token: string, prepared: Au
   return grantHeld(engine, token, prepared, verify, member, abandon, run);
 }
 async function grantHeld<T>(engine: BrainEngine, token: string, prepared: AuthenticatedPrincipal, verify: VerifyDeps | undefined, member: string, abandon: () => void, run: () => T): Promise<Awaited<T>> {
-  const revision = (p: AuthenticatedPrincipal) => (p.grant as { grantRevision?: unknown } | undefined)?.grantRevision;
-  let moved = true;
-  try { moved = revision(await recheckToken(engine, token, prepared, verify)) !== revision(prepared); } catch { /* a failed recheck is a moved grant */ }
-  if (moved) { abandon(); throw servedAuthRefused('grant_moved', member); }
+  if (await grantMoved(engine, token, prepared, verify, member)) { abandon(); throw servedAuthRefused('grant_moved', member); }
   return run() as Awaited<T>;
+}
+
+/**
+ * T-C1 (Scope::revalidate, rust scope.rs:208-219): a member key's grant held only its revision before, so a rebind,
+ * group or label change, folder-rule narrowing or an owner change kept serving the stale record. The rechecked
+ * principal is rebuilt from the store, so comparing its record, claim, grant and owner member against the prepared
+ * one catches every move at once; a failed recheck is a moved grant.
+ */
+async function grantMoved(engine: BrainEngine, token: string, prepared: AuthenticatedPrincipal, verify: VerifyDeps | undefined, member: string): Promise<boolean> {
+  const revision = (p: AuthenticatedPrincipal) => (p.grant as { grantRevision?: unknown } | undefined)?.grantRevision;
+  const shape = (p: AuthenticatedPrincipal) => JSON.stringify([p.record ?? null, p.claim ?? null, p.grant ?? null, p.ownerMember ?? null]);
+  try {
+    const now = await recheckToken(engine, token, prepared, verify);
+    return revision(now) !== revision(prepared) || shape(now) !== shape(prepared);
+  } catch { /* a failed recheck is a moved grant */ return true; }
 }
 
 /**

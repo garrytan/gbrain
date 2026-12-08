@@ -72,18 +72,23 @@ export interface SessionCallsContext {
    * Replica acks: null once a commit at `position` may be answered as a success, else the `replication_timeout` error
    * (session.ts, replica-gate.ts).
    */
-  afterCommit?(position: { sequence: number; index: number } | null): Promise<Error | null>;
+  afterCommit?(position: { sequence: number; index: number } | null, redactPositions: boolean): Promise<Error | null>;
+  /** True when this principal may not observe replica commit positions. */
+  redactReplicationPositions(): boolean;
   /** True while an ordinary call of this connection holds `id` (admitted or still being prepared, session.ts). */
   callOpen?(id: number): boolean;
   /** True while a call frame with `id` waits to be prepared (session.ts): a transaction frame does not wait behind it. */
   callQueued?(id: number): boolean;
+  /** The authenticated route of this session: only an uncredentialed Unix local owner is trusted local. */
+  trustedRoute(): 'served' | 'socket';
 }
 
 /**
- * The id of a frame: NaN unless it is a number or a numeric string. A frame field is converted only once its type is known,
- * because a JSON object whose conversions are not functions throws a TypeError out of the socket reader (review G14).
+ * The id of a frame: NaN unless it is a number or a non-blank numeric string. A frame field is converted only once
+ * its type is known, and a blank string must not become call id zero.
  */
-export const wireId = (value: unknown): number => (typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN);
+export const wireId = (value: unknown): number =>
+  typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
 
 /** The transaction reference of a frame: undefined when absent, null when it is neither a string nor a number. */
 export const wireTxnRef = (value: unknown): string | undefined | null =>
@@ -208,7 +213,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
         } else if (Object.hasOwn(OWNER_IPC_ROUTES, member) && (OWNER_IPC_ROUTES as Record<string, string>)[member] === 'forward') {
           // The same per-member policy as an ordinary call frame (served/remote-member-policy.ts), on the transaction handle.
           const raw = (open.engine as unknown as Record<string, unknown>)[member];
-          method = typeof raw === 'function' ? remoteMemberPolicy(open.engine, member, raw as (...a: unknown[]) => Promise<unknown>, 'served', frameOpts.memberKey === true) : raw;
+          method = typeof raw === 'function' ? remoteMemberPolicy(open.engine, member, raw as (...a: unknown[]) => Promise<unknown>, ctx.trustedRoute(), frameOpts.memberKey === true) : raw;
         } else throw ownerIpcRefusal(member, 'it is not sent across the owner socket');
       } catch (error) { replyDirect(id, member, error); return; }
       if (typeof method !== 'function') { replyDirect(id, member, ownerIpcRefusal(member, 'it is not a member of the transaction handle')); return; }
@@ -258,14 +263,17 @@ export function sessionCalls(ctx: SessionCallsContext) {
   };
 
   /**
-   * The refusal of a frame with a malformed field (`frame_malformed`, `reason`). A frame whose own id is usable is answered
-   * under that id, unless a live call owns it (then `duplicate_id`, as for any frame). A frame without a usable id is answered
-   * by a result whose id is null: the client reads only a numeric id off a result, so it settles no call, and an id the server
-   * accepts (0 included) is never borrowed for a reply that is not the frame's (review G18).
+   * Refuse one malformed frame without borrowing another call's id. A usable id that an ordinary call has already
+   * reserved, including one queued behind preparation, still belongs to that call and therefore gets duplicate_id.
    */
   const refuseMalformed = (id: number, label: string, reason: string) => {
-    if (!Number.isInteger(id)) writeFrame({ t: 'result', id: null, ok: false, error: encodeErr(servedProtocol('frame_malformed', `reason=${reason}`)) });
-    else if (!refusedReusedId(id, label)) replyDirect(id, label, servedProtocol('frame_malformed', `reason=${reason}`));
+    if (!Number.isInteger(id)) {
+      writeFrame({ t: 'result', id: null, ok: false, error: encodeErr(servedProtocol('frame_malformed', `reason=${reason}`)) });
+      return;
+    }
+    if (refusedReusedId(id, label)) return;
+    if (ctx.callOpen?.(id) || ctx.callQueued?.(id)) { replyDirect(id, label, reusedId(id, label)); return; }
+    replyDirect(id, label, servedProtocol('frame_malformed', `reason=${reason}`));
   };
 
   /** A cancel frame for a call running in a transaction the client holds: its request signal aborts. */
@@ -274,7 +282,8 @@ export function sessionCalls(ctx: SessionCallsContext) {
   /** A transaction control frame; `probeRefusal` is the refusal of a probe-token peer, sent once the frame's fields are known good. */
   const onTxnFrame = (frame: Record<string, unknown>, probeRefusal: Error | null) => {
     const id = wireId(frame.id);
-    if (!Number.isInteger(id) || wireTxnRef(frame.txn) === null) { refuseMalformed(id, 'transaction', 'txn_fields'); return; }
+    const txn = wireTxnRef(frame.txn);
+    if (!Number.isInteger(id) || txn === null) { refuseMalformed(id, 'transaction', 'txn_fields'); return; }
     if (refusedReusedId(id, 'transaction')) return;
     if (ctx.callOpen?.(id) || ctx.callQueued?.(id)) { replyDirect(id, 'transaction', reusedId(id, 'transaction')); return; }
     if (probeRefusal) { replyDirect(id, 'transaction', probeRefusal); return; }
@@ -285,7 +294,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
     if (stale && op === 'begin') { replyDirect(id, 'transaction', stale); return; }
     if (op === 'begin') {
       if (!caps.has('txn')) { replyDirect(id, 'transaction', ownerIpcRefusal('transaction', 'transactions do not cross the connection to this brain server yet')); return; }
-      const parentRef = frame.txn === undefined ? undefined : String(frame.txn);
+      const parentRef = txn;
       const parent = parentRef === undefined ? side.engine : txns.get(parentRef)?.engine;
       if (!parent) { replyDirect(id, 'transaction', ownerIpcRefusal('transaction', 'its parent transaction is not open on this connection')); return; }
       const ref = randomUUID();
@@ -336,7 +345,8 @@ export function sessionCalls(ctx: SessionCallsContext) {
       settled.then(() => undefined, () => undefined).finally(() => { txnSettled.delete(ref); });
       return;
     }
-    const ref = String(frame.txn);
+    if (txn === undefined) { replyDirect(id, 'transaction', ownerIpcRefusal('transaction', 'its transaction is not open on this connection')); return; }
+    const ref = txn;
     const open = txns.get(ref);
     const settled = txnSettled.get(ref);
     if (!open?.end || !settled) { replyDirect(id, 'transaction', ownerIpcRefusal('transaction', 'it is not open on this connection')); return; }
@@ -352,8 +362,8 @@ export function sessionCalls(ctx: SessionCallsContext) {
       async () => {
         if (op !== 'commit') { writeFrame({ t: 'result', id, ok: true, value: null }); return; }
         const position = await committedPosition(open.engine);
-        const refused = open.gated && ctx.afterCommit ? await ctx.afterCommit(positionWire(position)) : null;
-        writeFrame(refused ? { t: 'result', id, ok: false, error: encodeErr(refused) } : { t: 'result', id, ok: true, value: encodeValue(position) });
+        const refused = open.gated && ctx.afterCommit ? await ctx.afterCommit(positionWire(position), ctx.redactReplicationPositions()) : null;
+        writeFrame(refused ? { t: 'result', id, ok: false, error: encodeErr(refused) } : { t: 'result', id, ok: true, value: encodeValue(ctx.caps().has('positions') ? position : null) });
       },
       (error: unknown) => writeFrame(op === 'rollback' && (error as { rolledBackByClient?: boolean })?.rolledBackByClient
         ? { t: 'result', id, ok: true, value: null }

@@ -40,6 +40,7 @@ import type { AuthInfo as GrantInfo } from '../../ops/contract.ts';
 import { memberClaimOf, type MemberClaim } from '../../member-claim.ts';
 import { remoteCallerAccess } from '../../access/caller.ts';
 import { storeMultiuser } from '../access-self-check.ts';
+import { ownerMemberId } from '../../access/owner.ts';
 import { servedAuthRefused } from './errors.ts';
 
 export const OWNER_TOKEN_IDS_CONFIG_KEY = 'rust_server.owner_token_ids';
@@ -94,6 +95,8 @@ export interface AuthenticatedPrincipal {
   claim?: MemberClaim;
   /** A member key's stored grant (the bearer check's answer without the token): a whole operation runs under it. */
   grant?: GrantInfo;
+  /** The live owner member at admission (T-C1): a grant-held call refuses when it changed. */
+  ownerMember?: string | null;
 }
 
 export const LOCAL_OWNER: AuthenticatedPrincipal = Object.freeze({ kind: 'local_owner', key: 'local_owner', floorRemote: false });
@@ -253,6 +256,7 @@ async function memberPrincipal(engine: BrainEngine, info: AuthInfo, deps: Verify
   catch { throw servedAuthRefused('token_invalid', null); }
   const claim = memberClaimOf({ auth: grant, sourceId: typeof grant.sourceId === 'string' ? grant.sourceId : 'default' });
   return { kind: 'member_token', key: `member_token:${principal.kind}:${principal.id}`, floorRemote: true, record, claim, grant,
+    ownerMember: await ownerMemberId(engine),
     ...(expiresAt !== undefined ? { expiresAt } : {}) };
 }
 

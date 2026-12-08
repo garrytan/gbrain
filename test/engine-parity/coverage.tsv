@@ -179,7 +179,7 @@ getPage	pages	yes	414	yes	yes	yes	serves
 readPageSnapshot	pages	yes	174	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
-putPage	pages	yes	1754	yes	yes	yes	serves
+putPage	pages	yes	1755	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -227,7 +227,7 @@ listSourceIds	pages	yes	3	no	yes	yes	serves
 readSoleSourceId	pages	yes	1	no	yes	yes	serves
 readFirstSourceId	pages	yes	1	no	yes	yes	serves
 lockAllSourceRows	pages	yes	1	no	yes	yes	serves
-readSourceRow	pages	yes	14	no	yes	yes	serves
+readSourceRow	pages	yes	15	no	yes	yes	serves
 lockSourceRow	pages	yes	8	no	yes	yes	serves
 lockSourceForUpdate	pages	yes	4	no	yes	yes	serves
 advanceSourceCommit	pages	yes	8	no	yes	yes	serves
@@ -363,10 +363,10 @@ listLivePageSummaries	link_reads	yes	3	no	yes	yes	serves
 countInboundLinks	link_reads	yes	5	no	yes	yes	serves
 readEntityInboundEdges	link_reads	yes	2	no	yes	yes	serves
 listLinkEndpointPages	link_reads	yes	3	no	yes	yes	serves
-listPagesTitledIn	link_reads	yes	9	no	yes	yes	serves
+listPagesTitledIn	link_reads	yes	10	no	yes	yes	serves
 wordLexemes	link_reads	yes	4	no	yes	yes	serves
 readLinkContextMatches	link_reads	yes	2	no	yes	yes	serves
-readLinkContextOriginPages	link_reads	yes	2	no	yes	yes	serves
+readLinkContextOriginPages	link_reads	yes	4	no	yes	yes	serves
 readLinkRelationshipEvidence	link_temporal	yes	5	no	yes	yes	serves
 writeLinkRelationshipState	link_temporal	yes	5	no	yes	yes	serves
 linkRelationshipKeysForPages	link_temporal	yes	2	no	yes	yes	serves
@@ -842,7 +842,7 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	2	no	yes	yes	serves
 getConfig	config	yes	70	no	yes	yes	serves
-setConfig	config	yes	178	no	yes	yes	serves
+setConfig	config	yes	180	no	yes	yes	serves
 unsetConfig	config	yes	4	no	yes	yes	serves
 listConfigKeys	config	yes	7	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -992,12 +992,12 @@ listChronicleCoverageGapRows	persistence_journal	yes	1	no	yes	yes	serves
 readAtomOriginInput	persistence_journal	yes	2	no	yes	yes	serves
 listProducerVersionRows	persistence_journal	yes	1	no	yes	yes	serves
 listAtomWriteReceipts	persistence_journal	yes	1	no	yes	yes	serves
-readWriteRequest	persistence_journal	yes	28	no	yes	yes	serves
+readWriteRequest	persistence_journal	yes	30	no	yes	yes	serves
 readWriteRequestsByRequestIds	persistence_journal	yes	4	no	yes	yes	serves
 readWriteRequestsByRequestId	persistence_journal	yes	1	no	yes	yes	serves
 readWriteRequestById	persistence_journal	yes	22	no	yes	yes	serves
 listWriteRequestsByRequestIds	persistence_journal	yes	1	no	yes	yes	serves
-listWriteRequestRows	persistence_journal	yes	5	no	yes	yes	serves
+listWriteRequestRows	persistence_journal	yes	6	no	yes	yes	serves
 readWriteRequestProgress	persistence_journal	yes	1	no	yes	yes	serves
 countOutstandingBySource	persistence_journal	yes	2	no	yes	yes	serves
 readWorktreeAdmission	persistence_journal	yes	2	no	yes	yes	serves
@@ -1283,7 +1283,7 @@ readNamedEntitySlugs	entity_reads	yes	2	no	yes	yes	serves
 findFuzzyEntityCandidates	entity_reads	yes	3	no	yes	yes	serves
 findExactBasenameCandidates	entity_reads	yes	3	no	yes	yes	serves
 readRetirementHop	entity_reads	yes	7	no	yes	yes	serves
-readEntityCardRows	entity_reads	yes	7	no	yes	yes	serves
+readEntityCardRows	entity_reads	yes	9	no	yes	yes	serves
 listUnretiredPagesBySlugPattern	entity_reads	yes	2	no	yes	yes	serves
 listNameVariantCandidates	entity_reads	yes	5	no	yes	yes	serves
 listVisibleNameVariantCandidates	entity_reads	yes	1	no	yes	yes	serves
@@ -1453,7 +1453,7 @@ readAgentClientSpend	minion_queue	yes	2	no	yes	yes	serves
 readOauthClient	minion_queue	yes	33	no	yes	yes	serves
 listOauthClients	minion_queue	yes	8	no	yes	yes	serves
 patchOauthClient	minion_queue	yes	5	no	yes	yes	serves
-insertAccessToken	minion_queue	yes	77	no	yes	yes	serves
+insertAccessToken	minion_queue	yes	79	no	yes	yes	serves
 findActiveAccessTokens	minion_queue	yes	3	no	yes	yes	serves
 setAccessTokenMinTrust	minion_queue	yes	2	no	yes	yes	serves
 readLiveAccessTokenScope	minion_queue	yes	2	no	yes	yes	serves
@@ -1980,7 +1980,7 @@ listLifetimeClaimEvents	belief_purge_ledger	yes	1	no	yes	yes	serves
 listPurgeCarrierVersions	belief_purge_ledger	yes	2	no	yes	yes	serves
 listKnownBeliefSubjectKeys	belief_purge_ledger	yes	1	no	yes	yes	serves
 listCorePageRows	trust_tier_reads	yes	8	no	yes	yes	serves
-listPendingCoreEditNotices	trust_tier_reads	yes	4	no	yes	yes	serves
+listPendingCoreEditNotices	trust_tier_reads	yes	5	no	yes	yes	serves
 listTrustScanRows	trust_tier_reads	yes	4	no	yes	yes	serves
 countUnscannedTrustRows	trust_tier_reads	yes	4	no	yes	yes	serves
 readTrustScanCursor	trust_tier_reads	yes	3	no	yes	yes	serves
@@ -2200,7 +2200,7 @@ setSourceContextualMode	write_misc	yes	5	no	yes	yes	serves
 hasSynopsisFrontmatterOverride	write_misc	yes	1	no	yes	yes	serves
 expireMemoryProposals	write_misc	yes	1	no	yes	yes	serves
 listAwaitingMemoryProposals	write_misc	yes	1	no	yes	yes	serves
-readMemoryProposal	write_misc	yes	2	no	yes	yes	serves
+readMemoryProposal	write_misc	yes	3	no	yes	yes	serves
 purgeMemoryProposals	write_misc	yes	1	no	yes	yes	serves
 readPendingProposalSummary	write_misc	yes	1	no	yes	yes	serves
 listMemoryProposalRows	write_misc	yes	1	no	yes	yes	serves
@@ -2219,8 +2219,8 @@ groupPublishStore	write_misc	no	0	no	-	-	-
 manualLinkStore	write_misc	no	0	no	-	-	-
 runSyncStatement	write_misc	yes	33	no	yes	yes	serves
 listAppliedPolicyRevisions	write_misc	yes	6	no	yes	yes	serves
-readLiveMember	write_misc	yes	19	no	yes	yes	serves
-readFolderAccess	write_misc	yes	17	no	yes	yes	serves
+readLiveMember	write_misc	yes	20	no	yes	yes	serves
+readFolderAccess	write_misc	yes	18	no	yes	yes	serves
 readMayActFor	write_misc	yes	4	no	yes	yes	serves
 readJobPrincipal	write_misc	yes	8	no	yes	yes	serves
 readAudiencePrincipals	write_misc	yes	5	no	yes	yes	serves
@@ -2257,7 +2257,7 @@ switchAccessMigration	write_misc	yes	4	no	yes	yes	serves
 listAccessPolicySources	write_misc	yes	1	no	yes	yes	serves
 countPeopleFolderPages	write_misc	yes	1	no	yes	yes	serves
 countOpenPages	write_misc	yes	4	no	yes	yes	serves
-readAccessMembers	write_misc	yes	22	no	yes	yes	serves
+readAccessMembers	write_misc	yes	23	no	yes	yes	serves
 readAccessCredentials	write_misc	yes	6	no	yes	yes	serves
 listOwnerCredentialRows	write_misc	yes	3	no	yes	yes	serves
 insertPinnedQuestion	write_misc	yes	4	no	yes	yes	serves
@@ -2548,7 +2548,7 @@ insertAccessMemberLink	access_members	yes	3	no	yes	yes	serves
 deleteAccessMemberLink	access_members	yes	1	no	yes	yes	serves
 listAccessMemberLinks	access_members	yes	1	no	yes	yes	serves
 readCredentialBindingForUpdate	access_members	yes	4	no	yes	yes	serves
-readCredentialMemberId	access_members	yes	8	no	yes	yes	serves
+readCredentialMemberId	access_members	yes	9	no	yes	yes	serves
 listCredentialMemberBindings	access_members	yes	1	no	yes	yes	serves
 readAccessTokenAttest	access_members	yes	1	no	yes	yes	serves
 readOauthClientAttest	access_members	yes	1	no	yes	yes	serves

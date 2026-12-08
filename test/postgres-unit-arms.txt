@@ -643,6 +643,7 @@ test/engine-parity/served-arg-reads-entity.test.ts
 test/engine-parity/served-arg-reads-facts.test.ts
 test/engine-parity/served-arg-reads-relaxed.test.ts
 test/engine-parity/served-arg-reads-search.test.ts
+test/engine-parity/served-g5-member-reads.test.ts
 test/engine-parity/served-remote-access-control.test.ts
 test/engine-parity/served-remote-chunks.test.ts
 test/engine-parity/served-remote-code-edges.test.ts

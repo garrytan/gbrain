@@ -29,6 +29,7 @@ import type { RustEngine, RustTransactionScope } from '../../rust-engine.ts';
 import { opError } from '../../ops/contract.ts';
 import { cloneCallsSettled, cloneWritesSettled, newCloneCalls, type CloneCalls } from '../clone-calls.ts';
 import { assertManagedHeld } from '../../persistence/managed-operations.ts';
+import { isRollbackOnly } from '../optimistic-transaction.ts';
 import { capabilityMissing } from '../errors.ts';
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import type { RustStore, StoreBrain } from '../store.ts';
@@ -404,7 +405,7 @@ export const transaction = async function transaction<T>(this: RustEngine, brain
     const bound = boundEngine(this, scope, held);
     // Lane LM slice 3: a managed operation on a multi-user store asserts the host fence and every managed lease it holds
     // inside this writing transaction, on every run of the callback (managed-operations.ts). No managed operation: no extra step.
-    const guards = assertManagedHeld(this, asEngine(bound));
+    const guards = isRollbackOnly(opts) ? null : assertManagedHeld(this, asEngine(bound));
     return guards ? guards.then(() => fn(asEngine(bound))) : fn(asEngine(bound));
   }));
 };

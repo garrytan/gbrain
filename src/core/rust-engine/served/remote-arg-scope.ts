@@ -1,6 +1,6 @@
 /**
  * The brain server's scope for a remote caller's member call whose privacy, sources or row locks come from arguments the
- * client chose (lane L3, slices h0, g0, g1, g2 and g3; coordinator rulings EMBER-L3-a1-hand, EMBER-L3-a1-guards, EMBER-L3-noclaim and
+ * client chose (lane L3, slices h0, g0, g1, g2, g3 and g4; coordinator rulings EMBER-L3-a1-hand, EMBER-L3-a1-guards, EMBER-L3-noclaim and
  * EMBER-L3-served-findings). The server does not
  * trust those arguments. Before the member runs, it sets them from the call's frame:
  *  - every member's page privacy flag (`excludePrivate`) is the remote page privacy flag: true when the client sent
@@ -60,6 +60,18 @@
  * `readPageAliasRows`, `readTextMentionPages`, `readEntityIdentityIdsForPages`) have no limit, so they drop the rows
  * of unreadable pages after the read and no hidden row displaces a readable one. The identity read also sends no stored group id (`groupIdsOfTheAnswer`): the id of an
  * automatic group hashes every member, so each remote row carries an id of the answer's own.
+ * Slice g4 adds the three reads of group F that name a member, a credential or a write request (remote-identity-scope.ts,
+ * joined to this table): the folder access read takes its readers from the caller's bound identity and sends the rules and
+ * coverage of granted sources only, the member directory read answers one member by id (the caller's own row, or a member
+ * a page the caller may read names, without the email), and the write attribution names answer only a request of a page
+ * the caller may read and the principals of those requests and the caller's own credential; any other id refuses the call.
+ * Part 2 of slice g4 adds group C, the reads that name the hits of a search (remote-hit-scope.ts: the held-hit read keeps the page
+ * ids of readable pages and sends no type or title word, the segment region read keeps the hits whose page is readable; three more
+ * reads join the page-id guard of remote-member-policy.ts), and group E, the reads of the fact pool (remote-pool-scope.ts: the
+ * pool scope is set by the server, the typed claim read answers by its output; `listFactHoldingRefs` and `listFactSourcePages`
+ * join the fact-id guard of remote-fact-guard.ts, whose readable-fact check is remote-fact-readable.ts).
+ * A review of part 2 found four more allowlisted fact readers that no row listed and no guard named (`listPooledFactRows`,
+ * `listSlotRows`, `listFactsForRelevance`, `matchSavedFacts`); remote-pool-scope.ts sets their pool scope as for the others.
  * Every list of a remote call is bounded before a scope reads for it (`boundedClientLists`): at most 16384 distinct entries, no
  * string in a list over 4096 bytes and 16 MiB of strings in all; a prefix read takes at most 64 patterns and the seed read at most 64 types.
  * A belief history read is judged by the store in the read itself (by the rule the caller's own reader applies, belief/history.ts
@@ -87,11 +99,16 @@ import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../../access/owner-onl
 import { opError } from '../../ops/contract.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { remoteVisibleBeliefRows, type RemoteBeliefRowFields } from '../../belief/history.ts';
+import { heldRowsForCaller } from '../../eligibility/fence-overlay.ts';
+import { sanitizeRemoteBody } from '../../remote-body.ts';
 import type { BrainEngine } from '../../engine.ts';
+import { hitScopes } from './remote-hit-scope.ts';
+import { identityScopes } from './remote-identity-scope.ts';
+import { poolScopes } from './remote-pool-scope.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 type Raw = Record<string, unknown>;
-type Grant = ReadonlySet<string>;
+export type Grant = ReadonlySet<string>;
 
 /**
  * A scope's verdict: the arguments the member runs with (and, when the scope changed the positions an answer row names,
@@ -110,14 +127,30 @@ export type CallRoute = 'served' | 'socket';
  */
 type Call = { route: CallRoute | undefined; floor: boolean };
 /** One member's scope for a remote caller with source grant `grant`, for the call `call`. */
-type ArgScope = (engine: BrainEngine, grant: Grant, args: unknown[], call: Call) => Promise<Verdict> | Verdict;
+export type ArgScope = (engine: BrainEngine, grant: Grant, args: unknown[], call: Call) => Promise<Verdict> | Verdict;
+/** The helpers the scopes of remote-identity-scope.ts, remote-hit-scope.ts and remote-pool-scope.ts share with this table (those modules import only this file's types). */
+export interface ScopeKit {
+  obj: (given: unknown) => Raw;
+  strings: (given: unknown) => string[];
+  stringList: (member: string, what: string, given: unknown, noun: string, most?: number) => string[];
+  refusedForm: (member: string, what: string, reason: string, why: string) => Error;
+  readableRefKeys: (engine: BrainEngine, grant: Grant, refs: readonly { source_id: string; slug: string }[]) => Promise<Set<string>>;
+  /** The page ids among a list of ids that name a page the caller may read in a granted source. */
+  readableIds: (engine: BrainEngine, grant: Grant, given: unknown) => Promise<Set<number>>;
+  /** The remote page privacy flag for a client's `excludePrivate` (hidePrivate). */
+  hidePrivate: (given: unknown, floor: boolean) => boolean;
+  /** Remove fence content a remote caller cannot receive from raw member rows. */
+  projectRemoteTextRows: (engine: BrainEngine, rows: unknown) => Promise<unknown>;
+  run: (...args: unknown[]) => Verdict;
+  empty: (answer: unknown) => Verdict;
+}
 
 /** The source grant of the current claim: its non-empty allowlist, else its scalar source; null with no claim. */
 export function grantedSources(): Grant | null {
   const claim = currentMemberClaim();
   if (!claim) return null;
   const allowed = claim.allowedSources;
-  return new Set(allowed && allowed.length > 0 ? allowed : [claim.sourceId]);
+  return new Set(allowed ?? [claim.sourceId]);
 }
 
 /**
@@ -128,7 +161,7 @@ export function grantedSources(): Grant | null {
 export function coreGrant(): Grant {
   const grant = grantedSources();
   if (!grant) return new Set();
-  return currentMemberClaim()?.allowedSources?.length ? grant : new Set([...grant, 'default']);
+  return currentMemberClaim()?.allowedSources !== null ? grant : new Set([...grant, 'default']);
 }
 
 /**
@@ -154,6 +187,32 @@ const isPlainRecord = (given: unknown): given is Raw => {
 /** A copy of a plain record, else an empty one: a spread of anything else would enumerate it (a view over bytes: one property for each byte). */
 const obj = (given: unknown): Raw => (isPlainRecord(given) ? { ...given } : {});
 const strings = (given: unknown): string[] => (Array.isArray(given) ? given.filter((x): x is string => typeof x === 'string') : []);
+
+/**
+ * Typed store members return raw page columns for in-process composition. A served member boundary must use the same
+ * fence projection as a remote page read before those columns cross the process boundary.
+ */
+export async function projectRemoteTextRows(engine: BrainEngine, rows: unknown): Promise<unknown> {
+  if (!Array.isArray(rows)) return rows;
+  return Promise.all(rows.map(async row => {
+    if (!isPlainRecord(row) || typeof row.source_id !== 'string' || typeof row.slug !== 'string') return row;
+    const compiled = typeof row.compiled_truth === 'string' ? row.compiled_truth : undefined;
+    const timeline = typeof row.timeline === 'string' ? row.timeline : undefined;
+    if (compiled === undefined && timeline === undefined) return row;
+    const omitRows = await heldRowsForCaller(engine, true, {
+      sourceId: row.source_id,
+      slug: row.slug,
+      compiled_truth: compiled ?? '',
+      timeline,
+    });
+    return {
+      ...row,
+      ...(compiled === undefined ? {} : { compiled_truth: sanitizeRemoteBody(compiled, { omitRows }) }),
+      ...(timeline === undefined ? {} : { timeline: sanitizeRemoteBody(timeline, { omitRows }) }),
+    };
+  }));
+}
+
 const run = (...args: unknown[]): Verdict => ({ args });
 const empty = (answer: unknown): Verdict => ({ empty: answer });
 
@@ -663,9 +722,9 @@ const REMOTE_PRINCIPAL_KINDS: readonly string[] = ['oauth_client', 'legacy_token
  * answer: a missing slug fence or grant reads as unfenced or revoked to its callers.
  */
 function ownPrincipal(member: string, what: string, kind: unknown, id: unknown): void {
-  const mine = currentMemberClaim()?.clientId;
+  const mine = currentMemberClaim()?.principal;
   if (kind !== undefined && !REMOTE_PRINCIPAL_KINDS.includes(kind as string)) throw principalRefused(member, what);
-  if (typeof id !== 'string' || !mine || id !== mine) throw principalRefused(member, what);
+  if (typeof id !== 'string' || !mine || id !== mine.id || (kind !== undefined && kind !== mine.kind)) throw principalRefused(member, what);
 }
 /**
  * True for a stdio MCP process's own write receipts on the owner socket: the claim names no credential (client id
@@ -675,12 +734,20 @@ function ownPrincipal(member: string, what: string, kind: unknown, id: unknown):
  * The served wire never admits a local principal.
  */
 async function ownStdioReceipts(engine: BrainEngine, route: CallRoute | undefined, kind: unknown, id: unknown): Promise<boolean> {
-  if (route !== 'socket' || kind !== 'local_stdio' || typeof id !== 'string' || currentMemberClaim()?.clientId !== 'local') return false;
+  if (route !== 'socket' || kind !== 'local_stdio' || typeof id !== 'string' || currentMemberClaim()?.clientId !== 'local' || currentMemberClaim()?.principal !== undefined) return false;
   const row = await engine.readLocalWriterRow(id);
   return row !== undefined && row.lane === 'stdio' && row.revoked_at == null;
 }
 const principalRefused = (member: string, what: string) =>
   refusedForm(member, `The ${what} read`, 'principal_not_caller', 'a remote caller reads only its own credential\'s grant, slug fence and write requests');
+
+/** A row-lock form is host-only; an empty or unlocked options record remains the ordinary read. */
+function refuseLock(member: string, what: string, opts: unknown, reason: string): void {
+  const lock = recordArg(member, `The ${what} read`, opts, 'options').lock;
+  if (lock) {
+    throw refusedForm(member, `The locked ${what} read`, reason, 'a remote caller takes no row lock on the brain');
+  }
+}
 
 /** A source config as a remote caller sees it: only the owner-only mark (access/owner-only.ts isOwnerOnlySourceConfig). */
 const ownerOnlyMark = (answer: unknown): unknown =>
@@ -688,6 +755,45 @@ const ownerOnlyMark = (answer: unknown): unknown =>
 
 /** The closed table: members whose privacy or sources come from arguments a remote client chose. */
 const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
+  // Slice g4: the folder access, member directory and write attribution reads (remote-identity-scope.ts).
+  ...identityScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, projectRemoteTextRows, run, empty }),
+  // Slice g4, group C: the held hit and segment region reads (remote-hit-scope.ts).
+  ...hitScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, projectRemoteTextRows, run, empty }),
+  // Slice g4, group E: the reads of the fact pool and the typed claim read (remote-pool-scope.ts).
+  ...poolScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, projectRemoteTextRows, run, empty }),
+  listPendingCoreEditNotices: async (engine, grant, [given]) => {
+    const coreSources = coreGrant();
+    const sources = narrowList(given, coreSources);
+    if (sources.length === 0) return empty([]);
+    // The member has a fixed fifty-row cap. Filter its bounded answer in this call's admission snapshot.
+    const rows = await engine.listPendingCoreEditNotices(sources);
+    const eligible = [];
+    for (const row of rows) {
+      if (grant.has(row.source_id)) eligible.push(row);
+      else if (row.source_id === 'default' && coreSources.has('default')) {
+        const page = await engine.getPage(row.slug, { sourceId: 'default' });
+        if (page?.frontmatter?.always_load === true) eligible.push(row);
+      }
+    }
+    const readable = await readableRefKeys(engine, coreSources, eligible);
+    return empty(eligible.filter(row => readable.has(refKey(row))));
+  },
+  listPagesTitledIn: (_e, grant, [query, given], { floor }) => {
+    const scope = pageScope(given, grant, floor);
+    return scope ? run(query, scope) : empty([]);
+  },
+  readSourceRow: (_e, grant, [sourceId]) => {
+    if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty(null);
+    return { args: [sourceId], mapAnswer: answer => {
+      if (!answer || typeof answer !== 'object') return null;
+      const row = answer as Raw;
+      return { id: row.id, local_path: null, archived: row.archived, config: isOwnerOnlySourceConfig(row.config) ? { [OWNER_ONLY_FLAG]: true } : {} };
+    } };
+  },
+  readEntityCardRows: (_e, grant, [sourceId, match, opts], { floor }) =>
+    typeof sourceId === 'string' && grant.has(sourceId)
+      ? { args: [sourceId, match, privateOff(opts, floor)], mapAnswer: rows => projectRemoteTextRows(_e, rows) }
+      : empty([]),
   getPage: (_e, grant, [slug, opts, ...rest], { floor }) => {
     const narrowed = narrowSources(obj(opts), grant);
     if (!narrowed) return empty(null);
@@ -807,6 +913,14 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     const verdict = await filterSources(engine, grant, args, call);
     return 'args' in verdict ? { ...verdict, mapRow: row => ({ ...row, evidence: [], thread_id: null, dedup_key: '' }) } : verdict;
   },
+  // Request index metadata is a doctor/maintenance read. The owner receives the native answer; any other remote caller
+  // is refused before the store sees caller-selected index names.
+  readRequestIndexStates: (_engine, _grant, args) => {
+    if (!callerIsOwner()) {
+      throw refusedForm('readRequestIndexStates', 'The request index state read', 'index_state_owner_only', 'request index states are a brain-owner maintenance read');
+    }
+    return run(...args);
+  },
   // In process a remote caller that may not read private pages reads no pin unless its credential is bound to the brain
   // owner (questions/service.ts requireOwnerCapable, GST-2059); the pins of its granted sources only. This server cannot
   // see a slug fence or a delegation, which also refuse in process, and the owner read's question-page filter
@@ -867,7 +981,10 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   },
   getWorktreeBinding: oneSource,
   readAdmissionSource: oneSource,
-  readSourceMembership: oneSource,
+  readSourceMembership: (_e, grant, [sourceId, opts, ...rest]) => {
+    refuseLock('readSourceMembership', 'source membership', opts, 'source_membership_lock_refused');
+    return typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, opts, ...rest) : empty(null);
+  },
   listSharedSkillPackRoots: (_e, grant, args) => (grant.size > 0 ? { args, keep: row => grant.has(row.source_id as string) } : empty([])),
   readOwnerOnlySourceConfig: (_e, grant, [sourceId, ...rest]) => {
     if (!(typeof sourceId === 'string' && grant.has(sourceId))) {
@@ -875,28 +992,55 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     }
     return { args: [sourceId, ...rest], mapAnswer: ownerOnlyMark };
   },
-  readAccessTokenWriteGrant: (_e, _grant, [id, ...rest]) => {
-    ownPrincipal('readAccessTokenWriteGrant', 'token grant', undefined, id);
-    return run(id, ...rest);
+  readAccessTokenWriteGrant: (_e, _grant, [id, opts, ...rest]) => {
+    ownPrincipal('readAccessTokenWriteGrant', 'token grant', 'legacy_token', id);
+    refuseLock('readAccessTokenWriteGrant', 'token grant', opts, 'token_grant_lock_refused');
+    return run(id, opts, ...rest);
   },
-  readOAuthClientWriteGrant: (_e, _grant, [id, ...rest]) => {
-    ownPrincipal('readOAuthClientWriteGrant', 'OAuth client grant', undefined, id);
-    return run(id, ...rest);
+  readOAuthClientWriteGrant: (_e, _grant, [id, opts, ...rest]) => {
+    ownPrincipal('readOAuthClientWriteGrant', 'OAuth client grant', 'oauth_client', id);
+    refuseLock('readOAuthClientWriteGrant', 'OAuth client grant', opts, 'oauth_client_grant_lock_refused');
+    return run(id, opts, ...rest);
   },
   readWriterSlugFence: (_e, _grant, [principal, ...rest]) => {
     const p = obj(principal);
     ownPrincipal('readWriterSlugFence', 'writer slug fence', p.kind, p.id);
     return run(principal, ...rest);
   },
-  readWriteRequestsByRequestIds: async (e, _grant, [kind, id, ...rest], { route }) => {
-    if (!(await ownStdioReceipts(e, route, kind, id))) {
-      ownPrincipal('readWriteRequestsByRequestIds', 'write request', kind, id);
-      return run(kind, id, ...rest);
-    }
-    // The registration is checked again after the read: a revocation that commits between the two refuses the answer.
-    return { args: [kind, id, ...rest], mapAnswer: async (answer: unknown) => {
-      if (!(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('readWriteRequestsByRequestIds', 'write request');
+  readMemoryProposal: async (e, grant, [kind, id, requestId], { route }) => {
+    const stdio = await ownStdioReceipts(e, route, kind, id);
+    if (!stdio) ownPrincipal('readMemoryProposal', 'memory proposal', kind, id);
+    if (grant.size === 0) return empty(null);
+    return { args: [kind, id, requestId], mapAnswer: async answer => {
+      if (stdio && !(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('readMemoryProposal', 'memory proposal');
+      return answer && grant.has((answer as Raw).source_id as string) ? answer : null;
+    } };
+  },
+  listWriteRequestRows: async (e, grant, [kind, id, sourceId, filter], { route }) => {
+    const stdio = await ownStdioReceipts(e, route, kind, id);
+    if (!stdio) ownPrincipal('listWriteRequestRows', 'write request', kind, id);
+    if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty([]);
+    return { args: [kind, id, sourceId, filter], mapAnswer: async answer => {
+      if (stdio && !(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('listWriteRequestRows', 'write request');
       return answer;
+    } };
+  },
+  readWriteRequest: async (e, grant, [kind, id, requestId], { route }) => {
+    const stdio = await ownStdioReceipts(e, route, kind, id);
+    if (!stdio) ownPrincipal('readWriteRequest', 'write request', kind, id);
+    if (grant.size === 0) return empty(null);
+    return { args: [kind, id, requestId], mapAnswer: async answer => {
+      if (stdio && !(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('readWriteRequest', 'write request');
+      return answer && grant.has((answer as Raw).source_id as string) ? answer : null;
+    } };
+  },
+  readWriteRequestsByRequestIds: async (e, grant, [kind, id, ...rest], { route }) => {
+    const stdio = await ownStdioReceipts(e, route, kind, id);
+    if (!stdio) ownPrincipal('readWriteRequestsByRequestIds', 'write request', kind, id);
+    if (grant.size === 0) return empty([]);
+    return { args: [kind, id, ...rest], mapAnswer: async answer => {
+      if (stdio && !(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('readWriteRequestsByRequestIds', 'write request');
+      return (answer as Raw[]).filter(row => grant.has(row.source_id as string));
     } };
   },
   // Slice g2 (the six reads that were pending rows): whois and the entity card's name-variant arm read candidates in

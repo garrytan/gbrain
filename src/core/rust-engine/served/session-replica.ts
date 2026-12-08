@@ -23,7 +23,7 @@ interface SettledCall {
 
 export interface SessionReplica {
   /** A stored or attached outcome (a retry of a request id): answered as a success only once the replica holds it. */
-  answerStored(id: number, member: string, req: string, outcome: StoredOutcome): Promise<void>;
+  answerStored(id: number, member: string, req: string, outcome: StoredOutcome, redactPositions?: boolean): Promise<void>;
   /** For a write (`write`), the `replication_busy` refusal when the waiter budget is full, else null. Checked before it runs. */
   busy(member: string, req: unknown, write: boolean): Promise<OperationError | null>;
   /**
@@ -33,9 +33,9 @@ export interface SessionReplica {
    */
   notePosition(outcome: StoredOutcome, crosses: boolean): Promise<Position | null>;
   /** Answers a settled successful write once the replica holds it; not awaited, so the wait holds no execution permit. */
-  answerCommitted(call: SettledCall, req: unknown, outcome: StoredOutcome, position: Position | null): void;
+  answerCommitted(call: SettledCall, req: unknown, outcome: StoredOutcome, position: Position | null, redactPositions?: boolean): void;
   /** A served transaction committed at `position`: null once the replica holds it, else the refusal to answer. */
-  afterCommit(position: Position | null): Promise<OperationError | null>;
+  afterCommit(position: Position | null, redactPositions?: boolean): Promise<OperationError | null>;
 }
 
 export function sessionReplica(o: {
@@ -45,15 +45,15 @@ export function sessionReplica(o: {
   encodeErr: (error: unknown) => unknown;
 }): SessionReplica {
   const reqText = (req: unknown) => (typeof req === 'string' ? req : '-');
-  const timeout = (member: string, req: unknown, refusal: ReplicaRefusal) =>
-    servedReplicationTimeout(member, reqText(req), refusal.position, refusal.timeoutMs, refusal.ackedThrough, refusal.why);
-  const refused = (id: number, member: string, req: unknown, refusal: ReplicaRefusal) =>
-    ({ t: 'result', id, ok: false, error: o.encodeErr(timeout(member, req, refusal)) });
+  const timeout = (member: string, req: unknown, refusal: ReplicaRefusal, redactPositions = false) =>
+    servedReplicationTimeout(member, reqText(req), refusal.position, refusal.timeoutMs, refusal.ackedThrough, refusal.why, redactPositions);
+  const refused = (id: number, member: string, req: unknown, refusal: ReplicaRefusal, redactPositions = false) =>
+    ({ t: 'result', id, ok: false, error: o.encodeErr(timeout(member, req, refusal, redactPositions)) });
   return {
-    async answerStored(id, member, req, outcome) {
+    async answerStored(id, member, req, outcome, redactPositions = false) {
       const { write, position } = o.gate.recall(outcome);
       const refusal = write && outcome.ok ? await o.gate.admit(position) : null;
-      o.writeFrame(refusal ? refused(id, member, req, refusal) : { t: 'result', id, ...outcome }, member);
+      o.writeFrame(refusal ? refused(id, member, req, refusal, redactPositions) : { t: 'result', id, ...outcome }, member);
     },
     async busy(member, req, write) {
       if (!write) return null;
@@ -69,19 +69,19 @@ export function sessionReplica(o: {
       o.gate.remember(outcome, position);
       return position;
     },
-    answerCommitted(call, req, outcome, position) {
+    answerCommitted(call, req, outcome, position, redactPositions = false) {
       o.gate.committed();
       if (call.done) return;
       void o.gate.admit(position).then(refusal => {
         // `done` is set once the engine call settled; only an abort (cancel, disconnect, close) drops this reply.
         if (call.controller?.signal.aborted ?? call.done) return;
-        call.reply(refusal ? refused(call.id, call.member, req, refusal) : { t: 'result', id: call.id, ...outcome });
+        call.reply(refusal ? refused(call.id, call.member, req, refusal, redactPositions) : { t: 'result', id: call.id, ...outcome });
       });
     },
-    async afterCommit(position) {
+    async afterCommit(position, redactPositions = false) {
       o.gate.committed();
       const refusal = await o.gate.admit(position);
-      return refusal ? timeout('transaction', '-', refusal) : null;
+      return refusal ? timeout('transaction', '-', refusal, redactPositions) : null;
     },
   };
 }

@@ -300,10 +300,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
 
   test('the core check of a page-id read reads only the named pages, never the core list', async () => {
     const lists: unknown[] = [];
-    const orig = owner.listCorePageRows.bind(owner);
-    const spy = spyOn(owner, 'listCorePageRows').mockImplementation((async (...args: Parameters<RustEngine['listCorePageRows']>) => {
+    const orig = owner.listCorePageRows;
+    const spy = spyOn(owner, 'listCorePageRows').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['listCorePageRows']>) {
       lists.push(args[0]);
-      return orig(...args);
+      return orig.apply(this, args);
     }) as never);
     let ordinary: unknown;
     let core: unknown;
@@ -318,10 +318,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     const LONG = 4096;
     const long = (i: number) => `notes/${String(i).padStart(3, '0')}-`.padEnd(LONG, 'x');
     const bytes: number[] = [];
-    const orig = owner.readCallerPageAccess.bind(owner);
-    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+    const orig = owner.readCallerPageAccess;
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['readCallerPageAccess']>) {
       bytes.push(args[0].reduce((n, r) => n + Buffer.byteLength(r.slug, 'utf8'), 0));
-      return orig(...args);
+      return orig.apply(this, args);
     }) as never);
     let tooLong: unknown;
     let full: unknown;
@@ -340,10 +340,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
 
   test('the private-slug probe reads a repeated source once, and refuses more than 64 MiB of pairs in all', async () => {
     const pairs: number[] = [];
-    const orig = owner.readCallerPageAccess.bind(owner);
-    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+    const orig = owner.readCallerPageAccess;
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['readCallerPageAccess']>) {
       pairs.push(args[0].length);
-      return orig(...args);
+      return orig.apply(this, args);
     }) as never);
     const absent = ['notes/none-a', 'notes/none-b', 'notes/none-c'];
     const long = Array.from({ length: 64 }, (_, i) => `notes/${String(i).padStart(3, '0')}-`.padEnd(4096, 'x'));
@@ -367,10 +367,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     const long = Array.from({ length: 64 }, (_, i) => `notes/${String(i).padStart(3, '0')}-`.padEnd(4096, 'x'));
     const ctrl = new AbortController();
     let calls = 0;
-    const orig = owner.readCallerPageAccess.bind(owner);
-    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+    const orig = owner.readCallerPageAccess;
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['readCallerPageAccess']>) {
       calls += 1;
-      const answer = await orig(...args);
+      const answer = await orig.apply(this, args);
       ctrl.abort();
       return answer;
     }) as never);
@@ -387,10 +387,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     const long = Array.from({ length: 64 }, (_, i) => `notes/${String(i).padStart(3, '0')}-`.padEnd(4096, 'x'));
     const ctrl = new AbortController();
     let calls = 0;
-    const orig = owner.readCallerPageAccess.bind(owner);
-    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+    const orig = owner.readCallerPageAccess;
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['readCallerPageAccess']>) {
       calls += 1;
-      const answer = await orig(...args);
+      const answer = await orig.apply(this, args);
       // The client cancels after the first batch; the cancel frame reaches the server before the next batch starts.
       if (calls === 1) { ctrl.abort(); await Bun.sleep(100); }
       return answer;
@@ -414,10 +414,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
   test('a call in a transaction the caller holds with a deadline more than 2^31 ms away runs every batch', async () => {
     const long = Array.from({ length: 64 }, (_, i) => `notes/${String(i).padStart(3, '0')}-`.padEnd(4096, 'x'));
     let calls = 0;
-    const orig = owner.readCallerPageAccess.bind(owner);
-    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+    const orig = owner.readCallerPageAccess;
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['readCallerPageAccess']>) {
       calls += 1;
-      const answer = await orig(...args);
+      const answer = await orig.apply(this, args);
       // A deadline timer that overflowed fires within a millisecond: give it that time before the next batch.
       await Bun.sleep(5);
       return answer;
@@ -477,11 +477,11 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       const gate = new Promise<void>(r => { release = r; });
       let entered!: () => void;
       const first = new Promise<void>(r => { entered = r; });
-      const orig = owner.readCallerPageAccess.bind(owner);
-      const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
-        if (!armed) return orig(...args);
+      const orig = owner.readCallerPageAccess;
+      const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['readCallerPageAccess']>) {
+        if (!armed) return orig.apply(this, args);
         calls += 1;
-        const answer = await orig(...args);
+        const answer = await orig.apply(this, args);
         if (calls === 1) { entered(); await gate; }
         return answer;
       }) as never);
@@ -560,10 +560,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     const gate = new Promise<void>(r => { release = r; });
     let entered!: () => void;
     const first = new Promise<void>(r => { entered = r; });
-    const orig = owner.readCallerPageAccess.bind(owner);
-    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+    const orig = owner.readCallerPageAccess;
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['readCallerPageAccess']>) {
       calls += 1;
-      const answer = await orig(...args);
+      const answer = await orig.apply(this, args);
       if (calls === 1) { entered(); await gate; }
       return answer;
     }) as never);
@@ -610,9 +610,9 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     let held = 0;
     let entered!: () => void;
     const paused = new Promise<void>(r => { entered = r; });
-    const orig = owner.readCallerPageAccess.bind(owner);
-    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
-      const answer = await orig(...args);
+    const orig = owner.readCallerPageAccess;
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['readCallerPageAccess']>) {
+      const answer = await orig.apply(this, args);
       if (armed) { if (++held === 2) entered(); await gate; }
       return answer;
     }) as never);
@@ -727,10 +727,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
   test('the backlinks target check bounds its slug, reads a repeated source once, and batches its pages by bytes', async () => {
     const ghosts = Array.from({ length: 300 }, (_, i) => `ghost-${i}`);
     const sizes: number[][] = [];
-    const orig = owner.readCallerPageAccess.bind(owner);
-    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+    const orig = owner.readCallerPageAccess;
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['readCallerPageAccess']>) {
       sizes.push([args[0].length, args[0].reduce((n, r) => n + Buffer.byteLength(r.slug, 'utf8'), 0)]);
-      return orig(...args);
+      return orig.apply(this, args);
     }) as never);
     let tooLong: unknown, repeated: unknown, wide: unknown;
     let repeatedSizes: number[][] = [];
@@ -755,10 +755,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
     const wide = Array.from({ length: 300 }, (_, i) => `ghost-${i}`);
     const sizes: number[] = [];
     const ctrl = new AbortController();
-    const orig = owner.readCallerPageAccess.bind(owner);
-    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+    const orig = owner.readCallerPageAccess;
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['readCallerPageAccess']>) {
       sizes.push(args[0].length);
-      const answer = await orig(...args);
+      const answer = await orig.apply(this, args);
       if (args[0][0]?.slug === 'notes/cancel') ctrl.abort();
       return answer;
     }) as never);
@@ -782,10 +782,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
   test('the private-slug probe takes at most 64 slugs and checks the pairs in batches of at most 1024', async () => {
     const slugs = (n: number) => ['notes/open', ...Array.from({ length: n - 2 }, (_, i) => `notes/none-${i}`), 'notes/bulk'];
     const sizes: number[] = [];
-    const orig = owner.readCallerPageAccess.bind(owner);
-    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => {
+    const orig = owner.readCallerPageAccess;
+    const spy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['readCallerPageAccess']>) {
       sizes.push(args[0].length);
-      return orig(...args);
+      return orig.apply(this, args);
     }) as never);
     let longest: unknown;
     let full: unknown;

@@ -16,7 +16,7 @@
  *      answers that writer's requests only;
  *    - it stays refused for a `local_cli` principal, for a `local_stdio` principal whose id is not a live stdio
  *      registration (the cli writer's id, an unknown id, a revoked stdio registration), for a claim that names a credential, and with no claim;
- *    - a stdio registration revoked after the guard reads it and before the receipts are read gets no receipts;
+ *    - a registration revoked after the snapshot opens can read its old receipts once; the next call refuses (M11);
  *    - readWriterSlugFence for the stdio writer stays refused (only the receipt read is admitted);
  *    - a local caller's call still runs with the arguments it sent.
  *    The served wire keeps refusing a local principal: test/rust-served-a1-hazards.serial.test.ts.
@@ -25,6 +25,7 @@
  * 3. Seam: none below the engine (a real owner, a real owner socket, the real owner client connection), except one
  *    spy on the owner's readLocalWriterRow that revokes the registration right after the guard's first read of it.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -136,20 +137,22 @@ describeAddon('a stdio caller\'s own write receipts over the owner socket (multi
     });
   }, 60_000);
 
-  test('a stdio registration revoked between the guard\'s check and the receipt read gets no receipts', async () => {
+  test('a stdio registration revoked after the snapshot opens reads its old receipts once, and the next call refuses', async () => {
     const racer = (await registerLocalWriter(owner as never, 'stdio')).id;
     await seedRequest(owner, { kind: 'local_stdio', id: racer }, RACE_REQUEST, 'race/x');
-    const original = owner.readLocalWriterRow.bind(owner);
+    const outside = AsyncLocalStorage.snapshot();
+    const original = owner.readLocalWriterRow;
     let reads = 0;
-    const spy = spyOn(owner, 'readLocalWriterRow').mockImplementation(async (id: string) => {
-      const row = await original(id);
-      if (id === racer && ++reads === 1) await owner.revokeLocalWriterRow(racer);
+    const spy = spyOn(owner, 'readLocalWriterRow').mockImplementation(async function (this: RustEngine, id: string) {
+      const row = await original.call(this, id);
+      if (id === racer && ++reads === 1) await outside(() => owner.revokeLocalWriterRow(racer));
       return row;
     });
     try {
       const got = view(await remote('readWriteRequestsByRequestIds', ['local_stdio', racer, [RACE_REQUEST]], LOCAL), slugs);
-      expect({ revokedMidCall: (await original(racer))?.revoked_at != null, reads: reads >= 1 }).toEqual({ revokedMidCall: true, reads: true });
-      expect(got).toBe('permission_denied');
+      expect({ revokedMidCall: (await original.call(owner, racer))?.revoked_at != null, reads: reads >= 1 }).toEqual({ revokedMidCall: true, reads: true });
+      expect(got).toEqual(['race/x']);
+      expect(view(await remote('readWriteRequestsByRequestIds', ['local_stdio', racer, [RACE_REQUEST]], LOCAL), slugs)).toBe('permission_denied');
     } finally {
       spy.mockRestore();
     }
