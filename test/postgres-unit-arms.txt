@@ -730,6 +730,7 @@ test/engine-sql-managed-carry-tracking-identity.test.ts
 test/engine-sql-managed-carry-tracking-integrity.test.ts
 test/engine-sql-managed-carry-tracking.test.ts
 test/engine-swap-failback.test.ts
+test/engine-swap-managed-failback-edges.test.ts
 test/engine-swap-managed-storage.test.ts
 test/engine-swap-pg-fence.test.ts
 test/engine-swap-pg-source.test.ts

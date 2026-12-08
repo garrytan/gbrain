@@ -518,7 +518,14 @@ export async function writeMode(ctx: ManagedCtx, sourceIds: readonly string[]): 
 export async function verifyManaged(ctx: ManagedCtx, includeMode: boolean): Promise<string[]> {
   const differ: string[] = [];
   for (const relation of MANAGED_FAILBACK_RELATIONS.filter(r => includeMode || r !== MODE_RELATION)) {
-    const exp = await scanExport(ctx, relation);
+    // A NULL legacy cutoff stays NULL on the primary; the Rust format always supplies its creation time.
+    // Apply the same identity rule as checkIdentity without writing that synthetic cutoff back to the primary.
+    let shape: Shape | undefined;
+    if (relation === MODE_RELATION && (await withEveryRow(ctx.primary, tx => readBrainIdentityText(tx))).writer_version_cutoff == null) {
+      const full = await fullShape(ctx.primary, relation);
+      shape = { ...full, columns: full.columns.filter(c => c.name !== 'writer_version_cutoff') };
+    }
+    const exp = await scanExport(ctx, relation, undefined, shape);
     const mine = await scanPrimary(ctx.primary, exp.shape ?? await fullShape(ctx.primary, relation));
     if (exp.rows !== mine.rows || exp.digest !== mine.digest) differ.push(relation);
   }
