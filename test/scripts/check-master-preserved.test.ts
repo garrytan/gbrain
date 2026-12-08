@@ -87,10 +87,11 @@ test('fails on fetch errors instead of trusting a stale remote ref', () => {
   const f = fixture();
   const r = Bun.spawnSync([process.execPath, script], { cwd: f.root }); expect(r.exitCode).toBe(2);
 });
-test('detects both sides of a rename', () => {
+test('a byte-identical rename passes; a rename that also edits content still flags the old path', () => {
   const f = fixture(); f.git('merge', '--ff-only', 'master');
   f.commit('docs/handoff/parts-cutter/cut-plan.json', JSON.stringify({ master: f.base }));
-  f.git('mv', 'keep.txt', 'renamed.txt'); f.git('commit', '-qm', 'rename'); expect(f.run().exitCode).toBe(1);
+  f.git('mv', 'keep.txt', 'renamed.txt'); f.git('commit', '-qm', 'rename'); expect(f.run().exitCode).toBe(0);
+  f.commit('renamed.txt', 'master two, edited'); expect(f.run().stdout.toString()).toContain('UNLISTED_DELETION "keep.txt"');
 });
 for (const kind of ['delete', 'mode', 'symlink'] as const) {
   test(`${kind === 'delete' ? 'rejects unlisted' : 'accepts novel'} ${kind} differences`, () => {
@@ -224,6 +225,18 @@ test('a stale copy of side content that a master merge discarded is refused', ()
   const merge = f.git('rev-parse', 'HEAD'); f.git('update-ref', 'refs/remotes/origin/master', merge);
   f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'side x');
   const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain(merge);
+});
+test('a byte-identical move is not an undo, but a delete of a duplicate or a split still is', () => {
+  let f = fixture(); f.git('merge', '--ff-only', 'master'); f.git('mv', 'keep.txt', 'moved.txt'); f.git('commit', '-qm', 'move');
+  expect(f.run().exitCode).toBe(0);
+  f = fixture(); f.git('switch', '-q', 'master'); f.git('mv', 'keep.txt', 'new.txt'); f.git('commit', '-qm', 'master move');
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master');
+  f.git('mv', 'new.txt', 'keep.txt'); f.git('commit', '-qm', 'move back'); expect(f.run().exitCode).toBe(0);
+  f = fixture(); f.git('switch', '-q', 'master'); f.commit('copy.txt', 'master two'); f.git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+  f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master'); f.git('rm', '-q', 'keep.txt'); f.git('commit', '-qm', 'drop duplicate');
+  let r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION "keep.txt"');
+  f = fixture(); f.git('merge', '--ff-only', 'master'); f.git('rm', '-q', 'keep.txt'); f.commit('a.txt', 'master'); f.commit('b.txt', ' two');
+  r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION "keep.txt"');
 });
 test('a non-ancestor allowlist row is reported and ignored, not an abort', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); const stray = f.commit('stray.txt', 'not on master'); trustedPolicy(f, null);
