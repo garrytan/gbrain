@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readRetrievalEvent',
   'countOauthAccessTokens',
   'readFactWithdrawalClaim',
   'readPageWorldVisible',
@@ -115,6 +116,8 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  insertRetrievalEvents: 'readRetrievalEvent with the same event ID before another attempt',
+  applyRetrievalRatings: 'readRetrievalEvent confirms only the event; it cannot confirm a saved rating. Ask the operator to inspect the rating receipt before another attempt',
   moveFactWithdrawalSubject: 'isFactWithdrawn for the claim at the old and new subjects before another attempt',
   continueDerivationSweep: 'readDerivationPurgeState for the same request before another attempt',
   stampEffectClaim: 'readRequestEffects for the same request before another attempt',

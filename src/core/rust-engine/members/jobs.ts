@@ -3,6 +3,9 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const JOBS_MEMBERS = {
+  applyRetrievalRatings: 'telemetry',
+  readRetrievalEvent: 'telemetry',
+  insertRetrievalEvents: 'telemetry',
   countOauthAccessTokens: 'minion_queue',
   takePageEmbeddingLease: 'minion_queue',
   renewPageEmbeddingLease: 'minion_queue',
