@@ -28,6 +28,7 @@ import type {
   RelaySendOutput,
   RelayUpstreamRespondInput,
   RelayUpstreamWorkItem,
+  RelayVideoPermissionAuditInput,
 } from './types.ts';
 
 export const RELAY_MAX_ACTIVE_MESSAGES_PER_CHILD = 200;
@@ -335,7 +336,7 @@ export class SqliteRelayMessages {
       }
       thread_id ??= `thr_${randomBytes(12).toString('hex')}`;
       lane ??= 'default';
-      const preStatus = input.initial_status ?? 'queued';
+      const preStatus = input.initial_status ?? (this.isImmediateIntent(input) ? 'answered' : 'queued');
       if (this.quotaRefused(input, preStatus, nowMs)) return { kind: 'quota_exceeded' };
 
       const op_id = randomBytes(16).toString('hex');
@@ -422,7 +423,19 @@ export class SqliteRelayMessages {
     }
     const capped = clamp(limit, 1, 50);
     const rows = this.stmt(`${sql} ORDER BY seq ${ascending ? 'ASC' : 'DESC'} LIMIT ?`).all(...params, capped + 1) as EventRow[];
-    return { rows: rows.slice(0, capped), has_more: rows.length > capped };
+    const PAGE_PAYLOAD_BYTE_BUDGET = 24_000;
+    const selected: EventRow[] = [];
+    let bytes = 0;
+    for (let i = 0; i < Math.min(rows.length, capped); i++) {
+      const row = rows[i]!;
+      const rowBytes = (row.payload_json?.length ?? 0) + (row.text?.length ?? 0);
+      if (selected.length > 0 && bytes + rowBytes > PAGE_PAYLOAD_BYTE_BUDGET) {
+        return { rows: selected, has_more: true };
+      }
+      selected.push(row);
+      bytes += rowBytes;
+    }
+    return { rows: selected, has_more: rows.length > selected.length };
   }
 
   pollEvents(opts: { child_id: string; cursor?: string; thread_id?: string; lane?: string; limit: number; nowMs?: number }): RelayPollOutput {
@@ -570,11 +583,25 @@ export class SqliteRelayMessages {
    * - >=0: require row present, non-undone/non-terminal, and matching exact generation.
    */
   /** Hook invoked inside createMessage's BEGIN IMMEDIATE transaction after idempotency/quota checks pass. */
+  /** Pre-classify whether an intent settles immediately before active-queue quota checks. */
+  protected isImmediateIntent(_input: CreateRelayMessageInput): boolean {
+    return false;
+  }
+
   protected onMessageCreatedInTx(
     _input: CreateRelayMessageInput,
     _nowMs: number,
   ): { status?: RelayMessageStatus; response?: Record<string, unknown> | null } | null {
     return null;
+  }
+
+  protected writeVideoPermissionAuditInTx(
+    _record: RelayVideoPermissionAuditInput,
+    _op_id: string,
+    _child_id: string,
+    _nowMs: number,
+  ): void {
+    // Subclass overrides to persist relay_video_permission_audit atomically in the respond transaction.
   }
 
   /** Append a follow-up answered event on an existing message's thread (e.g. parent override of an AI video decision). */
@@ -691,6 +718,9 @@ export class SqliteRelayMessages {
       this.appendEvent(row, input.status, nowIso, { payload_json: response_json, result_ref: chunks?.result_ref, result_parts: chunks?.result_parts });
       if (input.finalized_reconciler_record && TERMINAL.has(input.status)) {
         this.writeFinalizedReconcilerInTx(input.finalized_reconciler_record, row.op_id, row.message_id, row.child_id);
+      }
+      if (input.video_permission_audit && input.status === 'answered') {
+        this.writeVideoPermissionAuditInTx(input.video_permission_audit, row.op_id, row.child_id, nowMs);
       }
       return { applied: true };
     });

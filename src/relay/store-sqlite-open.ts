@@ -258,6 +258,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
      override_decision TEXT,
      override_reply_message TEXT,
      overridden_at TEXT,
+     override_op_id TEXT,
      created_at TEXT NOT NULL,
      updated_at TEXT NOT NULL
    )`,
@@ -327,6 +328,9 @@ function applySchema(db: Database): void {
     const vpAuditCols = db.prepare('PRAGMA table_info(relay_video_permission_audit)').all() as Array<{ name: string }>;
     if (!vpAuditCols.some((c) => c.name === 'requires_parent_pin')) {
       db.run('ALTER TABLE relay_video_permission_audit ADD COLUMN requires_parent_pin INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!vpAuditCols.some((c) => c.name === 'override_op_id')) {
+      db.run('ALTER TABLE relay_video_permission_audit ADD COLUMN override_op_id TEXT');
     }
     const row = db.prepare('SELECT value FROM relay_meta WHERE key = ?').get('schema_version') as { value: string } | null;
     if (!row) {

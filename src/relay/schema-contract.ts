@@ -430,7 +430,7 @@ export const V1_1_INTENT_CONTRACTS: Record<RelayV11IntentName, IntentContract> =
             },
             ['video_id', 'title', 'channel_title', 'watched_seconds', 'duration_seconds', 'completion_ratio', 'topics'],
           ),
-          { maxItems: 50 },
+          { maxItems: 25 },
         ),
         interactions: obj(
           {

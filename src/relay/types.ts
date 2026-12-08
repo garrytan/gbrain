@@ -391,6 +391,21 @@ export interface VideoPermissionResponse {
   video_id: string;
 }
 
+export interface RelayVideoPermissionAuditInput {
+  op_id: string;
+  queue_id: string;
+  request_id: string;
+  child_id: string;
+  video_id: string;
+  decision: VideoPermissionDecision;
+  decided_by: VideoPermissionDecidedBy;
+  reply_message: string | null;
+  risk_level: VideoPermissionRiskLevel;
+  intelligibility_score: number;
+  requires_parent_pin?: boolean;
+  undoable_until: string | null;
+}
+
 export interface RelayVideoPermissionAuditRecord {
   op_id: string;
   queue_id: string;
@@ -407,9 +422,19 @@ export interface RelayVideoPermissionAuditRecord {
   override_decision: 'approved_by_dad' | 'declined_by_dad' | null;
   override_reply_message: string | null;
   overridden_at: string | null;
+  override_op_id: string | null;
   created_at: string;
   updated_at: string;
 }
+
+export type VideoPermissionOverrideReason =
+  | 'not_found'
+  | 'not_ai_decision'
+  | 'message_not_answered'
+  | 'window_expired'
+  | 'already_overridden'
+  | 'not_overridden'
+  | 'parent_pin_required';
 
 export type ActivityDetailedDigestAgeBand = 'age_6_8' | 'age_9_12';
 
@@ -731,6 +756,7 @@ export interface RelayUpstreamRespondInput {
   error_code?: string | null;
   expected_reconciler_generation?: number;
   finalized_reconciler_record?: RelayReconcilerRecord;
+  video_permission_audit?: RelayVideoPermissionAuditInput;
 }
 
 export interface RelayReconcilerRecord {
@@ -956,28 +982,17 @@ export interface RelayStore {
   listPendingReconcilerStates(): RelayReconcilerRecord[];
 
   // Additive v1.1 video permission audit, detailed digests, homework & karma
-  recordVideoPermissionAudit(record: {
-    op_id: string;
-    queue_id: string;
-    request_id: string;
-    child_id: string;
-    video_id: string;
-    decision: VideoPermissionDecision;
-    decided_by: VideoPermissionDecidedBy;
-    reply_message: string | null;
-    risk_level: VideoPermissionRiskLevel;
-    intelligibility_score: number;
-    requires_parent_pin?: boolean;
-    undoable_until: string | null;
-  }, nowMs?: number): RelayVideoPermissionAuditRecord;
+  recordVideoPermissionAudit(record: RelayVideoPermissionAuditInput, nowMs?: number): RelayVideoPermissionAuditRecord;
   getVideoPermissionAudit(op_id: string): RelayVideoPermissionAuditRecord | null;
   listVideoPermissionAudits(child_id: string, limit?: number): RelayVideoPermissionAuditRecord[];
   overrideVideoPermissionAudit(input: {
     op_id: string;
-    decision: 'approved_by_dad' | 'declined_by_dad';
+    decision: 'approved_by_dad' | 'declined_by_dad' | 'undo';
     reply_message: string | null;
+    pin_verified?: boolean;
+    override_op_id?: string | null;
     nowMs?: number;
-  }): { applied: boolean; reason?: 'not_found' | 'not_ai_decision' | 'window_expired' | 'already_overridden'; audit?: RelayVideoPermissionAuditRecord };
+  }): { applied: boolean; reason?: VideoPermissionOverrideReason; audit?: RelayVideoPermissionAuditRecord };
 
   putActivityDigest(child_id: string, digest: ActivityDetailedDigestRequest, nowMs?: number): RelayStoredActivityDigest;
   getActivityDigest(child_id: string, digest_id: string): RelayStoredActivityDigest | null;

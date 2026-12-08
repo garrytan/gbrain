@@ -175,6 +175,8 @@ export function createIpcBackedTransport(client: UpstreamIpcClient): RelayUpstre
         op_id: input.op_id,
         decision: input.decision,
         reply_message: input.reply_message,
+        pin_verified: input.pin_verified,
+        override_op_id: input.override_op_id,
       }),
   };
 }
@@ -233,7 +235,7 @@ export function loadRelayPolicyFile(filePath: string): RelayPolicyProvider {
     'games',
     'bobochang.games.allowlist.v1',
   );
-  let videoPermissionAiByChild: Record<string, boolean> | undefined;
+  let videoPermissionAiByChild: Map<string, boolean> | undefined;
   if (parsed.video_permission_ai_enabled !== undefined) {
     if (
       !parsed.video_permission_ai_enabled ||
@@ -242,12 +244,12 @@ export function loadRelayPolicyFile(filePath: string): RelayPolicyProvider {
     ) {
       throw new Error('Relay policy file section "video_permission_ai_enabled" must be an object keyed by child_id');
     }
-    videoPermissionAiByChild = {};
+    videoPermissionAiByChild = new Map<string, boolean>();
     for (const [childId, enabled] of Object.entries(parsed.video_permission_ai_enabled as Record<string, unknown>)) {
       if (typeof enabled !== 'boolean') {
         throw new Error(`Relay policy file "video_permission_ai_enabled.${childId}" must be a boolean`);
       }
-      videoPermissionAiByChild[childId] = enabled;
+      videoPermissionAiByChild.set(childId, enabled);
     }
   }
 
@@ -266,7 +268,7 @@ export function loadRelayPolicyFile(filePath: string): RelayPolicyProvider {
   }
   if (videoPermissionAiByChild) {
     const map = videoPermissionAiByChild;
-    provider.allowAiVideoPermission = (childId) => (childId in map ? map[childId]! : null);
+    provider.allowAiVideoPermission = (childId) => (map.has(childId) ? map.get(childId)! : null);
   }
   return provider;
 }
@@ -665,27 +667,21 @@ export class RelayListener {
         return 'failed';
       }
 
-      if (this.transport.recordVideoPermissionAudit) {
-        await this.transport.recordVideoPermissionAudit(
-          {
-            op_id: work.op_id,
-            queue_id: work.queue_id,
-            request_id: req.request_id,
-            child_id: work.child_id,
-            video_id: req.video_id,
-            decision: verdict.decision,
-            decided_by: verdict.decided_by,
-            reply_message: verdict.reply_message,
-            risk_level: req.safety_scan.risk_level,
-            intelligibility_score: verdict.effective_intelligibility_score,
-            requires_parent_pin: verdict.requires_parent_pin,
-            undoable_until: verdict.undoable_until,
-          },
-          nowMs,
-        );
-      }
-
-      await this.transport.respond(
+      const auditPayload = {
+        op_id: work.op_id,
+        queue_id: work.queue_id,
+        request_id: req.request_id,
+        child_id: work.child_id,
+        video_id: req.video_id,
+        decision: verdict.decision,
+        decided_by: verdict.decided_by,
+        reply_message: verdict.reply_message,
+        risk_level: req.safety_scan.risk_level,
+        intelligibility_score: verdict.effective_intelligibility_score,
+        requires_parent_pin: verdict.requires_parent_pin,
+        undoable_until: verdict.undoable_until,
+      };
+      const settled = await this.transport.respond(
         {
           op_id: work.op_id,
           message_id: work.message_id,
@@ -698,9 +694,20 @@ export class RelayListener {
             undoable_until: verdict.undoable_until,
             video_id: req.video_id,
           },
+          video_permission_audit: auditPayload,
         },
         nowMs,
       );
+      if (!settled.applied) {
+        this.onLog?.(`[relay-listen] stale lease or terminal video_permission ${work.op_id}: ${settled.reason ?? 'not_applied'}`);
+        return 'failed';
+      }
+      if (this.transport.recordVideoPermissionAudit && this.transport.getVideoPermissionAudit) {
+        const persistedAudit = await this.transport.getVideoPermissionAudit(work.op_id);
+        if (!persistedAudit) {
+          await this.transport.recordVideoPermissionAudit(auditPayload, nowMs);
+        }
+      }
       return 'answered';
     }
 
@@ -782,10 +789,16 @@ export class RelayListener {
       await this.transport.putActivityDigest(work.child_id, digest, nowMs);
     }
     const card = buildTriageCardFromWork(work);
+    let cardAccepted = false;
     try {
-      await this.adapter.submitTriageCard(card);
+      cardAccepted = (await this.adapter.submitTriageCard(card)).accepted;
     } catch (err) {
       this.onLog?.(`[relay-listen] digest card submit threw for ${work.op_id}: ${err instanceof Error ? err.message : String(err)}`);
+      cardAccepted = false;
+    }
+    if (!cardAccepted) {
+      // Leave leased (do not settle as answered) so the lease expires and the parent card is retried.
+      return 'failed';
     }
     await this.transport.respond(
       {

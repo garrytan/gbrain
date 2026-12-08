@@ -28,6 +28,7 @@ import type {
   RelayStarBalance,
   RelayUpstreamRespondInput,
   RelayUpstreamWorkItem,
+  RelayVideoPermissionAuditInput,
   RelayVideoPermissionAuditRecord,
   VideoPermissionDecidedBy,
   VideoPermissionDecision,
@@ -116,6 +117,7 @@ export function parseGHomeResolvedEntry(raw: unknown): GHomeResolvedEntry | null
     decided_by,
     reply_message: asNullableString(raw.reply_message),
     video_id: asNullableString(raw.video_id),
+    pin_verified: asNullableBoolean(raw.pin_verified),
   };
 }
 
@@ -155,6 +157,9 @@ export function parseStrictPushDecisionEntry(raw: unknown): GHomeResolvedEntry {
     raw.decided_by !== 'ai_policy'
   ) {
     throw new Error('sync-decision payload "decided_by" must be "parent", "ai_policy", or null');
+  }
+  if (raw.pin_verified !== undefined && raw.pin_verified !== null && typeof raw.pin_verified !== 'boolean') {
+    throw new Error('sync-decision payload "pin_verified" must be a boolean or null');
   }
   const parsed = parseGHomeResolvedEntry(raw);
   if (!parsed) {
@@ -274,6 +279,15 @@ function extractEntriesFromParsed(parsed: unknown): ResolvedReadResult {
  *   fail closed (`null`).
  * - Explicit `decision: null` or unknown actions NEVER authorize.
  */
+/** True when a GHome entry represents an AI-authored decision rather than a human parent decision. */
+function isAiAuthoredEntry(entry: GHomeResolvedEntry): boolean {
+  return (
+    entry.decided_by === 'ai_policy' ||
+    entry.bobochang_decision === 'approved_by_ai' ||
+    entry.bobochang_decision === 'declined_by_ai'
+  );
+}
+
 function mapV11ToDecision(v11: VideoPermissionDecision | null | undefined): 'yes' | 'no' | 'delegated' | null {
   if (!v11) return null;
   if (v11 === 'approved_by_dad' || v11 === 'approved_by_ai') return 'yes';
@@ -456,25 +470,14 @@ export interface ReconcilerBackend {
     local_date?: string | null;
     nowMs?: number;
   }): Promise<ChoreStarAwardResult> | ChoreStarAwardResult;
-  recordVideoPermissionAudit?(record: {
-    op_id: string;
-    queue_id: string;
-    request_id: string;
-    child_id: string;
-    video_id: string;
-    decision: VideoPermissionDecision;
-    decided_by: VideoPermissionDecidedBy;
-    reply_message: string | null;
-    risk_level: VideoPermissionRiskLevel;
-    intelligibility_score: number;
-    requires_parent_pin?: boolean;
-    undoable_until: string | null;
-  }, nowMs?: number): Promise<RelayVideoPermissionAuditRecord> | RelayVideoPermissionAuditRecord;
+  recordVideoPermissionAudit?(record: RelayVideoPermissionAuditInput, nowMs?: number): Promise<RelayVideoPermissionAuditRecord> | RelayVideoPermissionAuditRecord;
   getVideoPermissionAudit?(op_id: string): Promise<RelayVideoPermissionAuditRecord | null> | RelayVideoPermissionAuditRecord | null;
   overrideVideoPermissionAudit?(input: {
     op_id: string;
-    decision: 'approved_by_dad' | 'declined_by_dad';
+    decision: 'approved_by_dad' | 'declined_by_dad' | 'undo';
     reply_message: string | null;
+    pin_verified?: boolean;
+    override_op_id?: string | null;
     nowMs?: number;
   }): Promise<{ applied: boolean; reason?: string; audit?: RelayVideoPermissionAuditRecord }> | { applied: boolean; reason?: string; audit?: RelayVideoPermissionAuditRecord };
 }
@@ -726,6 +729,36 @@ async function commitDecisionForWork(opts: {
     );
   } else {
     const mapped = buildIntentResponseForDecision(work, decision, cleanNote, null, { undoableUntil: deadlineIso });
+    let vpAuditInput: RelayVideoPermissionAuditInput | undefined;
+    if (isVideoPerm && v11VideoId && v11Decision) {
+      const reqId = typeof work.payload?.request_id === 'string' ? work.payload.request_id : '';
+      const safety =
+        work.payload?.safety_scan && typeof work.payload.safety_scan === 'object'
+          ? (work.payload.safety_scan as Record<string, unknown>)
+          : null;
+      const riskRaw = safety?.risk_level;
+      const riskLevel: VideoPermissionRiskLevel =
+        riskRaw === 'low' || riskRaw === 'medium' || riskRaw === 'high' || riskRaw === 'blocked'
+          ? riskRaw
+          : 'medium';
+      const score = typeof work.payload?.intelligibility_score === 'number' ? work.payload.intelligibility_score : 0;
+      if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(reqId)) {
+        vpAuditInput = {
+          op_id: work.op_id,
+          queue_id: work.queue_id,
+          request_id: reqId,
+          child_id: work.child_id,
+          video_id: v11VideoId,
+          decision: v11Decision,
+          decided_by: 'parent',
+          reply_message: cleanNote,
+          risk_level: riskLevel,
+          intelligibility_score: score,
+          requires_parent_pin: false,
+          undoable_until: deadlineIso,
+        };
+      }
+    }
     res = await backend.respond(
       {
         op_id: work.op_id,
@@ -736,9 +769,34 @@ async function commitDecisionForWork(opts: {
         error_code: mapped.error_code,
         expected_reconciler_generation: expectedReconcilerGeneration,
         finalized_reconciler_record: finalizedRecord,
+        video_permission_audit: vpAuditInput,
       },
       nowMs,
     );
+    if (!res.applied) {
+      if (res.reason === 'terminal_status' || res.reason === 'not_found') {
+        await backend.upsertReconcilerState({
+          ...finalizedRecord,
+          state: 'expired_mismatch',
+          delivered_at: null,
+        });
+        return 'expired_mismatch';
+      }
+      return 'ignored';
+    }
+    const persisted = await backend.getReconcilerState(work.queue_id);
+    if (persisted?.state !== 'finalized') {
+      await backend.upsertReconcilerState(finalizedRecord);
+    }
+    if (vpAuditInput && backend.recordVideoPermissionAudit) {
+      const existingAudit = backend.getVideoPermissionAudit
+        ? await backend.getVideoPermissionAudit(work.op_id)
+        : null;
+      if (!existingAudit) {
+        await backend.recordVideoPermissionAudit(vpAuditInput, nowMs);
+      }
+    }
+    return 'finalized';
   }
 
   if (!res.applied) {
@@ -753,41 +811,9 @@ async function commitDecisionForWork(opts: {
     return 'ignored';
   }
 
-  // Real SQLite and IPC backends already wrote finalizedRecord atomically inside
-  // the terminal commit transaction; only fall back if a mock backend omitted it.
   const persisted = await backend.getReconcilerState(work.queue_id);
   if (persisted?.state !== 'finalized') {
     await backend.upsertReconcilerState(finalizedRecord);
-  }
-  if (isVideoPerm && v11VideoId && v11Decision && backend.recordVideoPermissionAudit) {
-    const reqId = typeof work.payload?.request_id === 'string' ? work.payload.request_id : '';
-    const safety = (work.payload?.safety_scan && typeof work.payload.safety_scan === 'object'
-      ? (work.payload.safety_scan as Record<string, unknown>)
-      : null);
-    const riskRaw = safety?.risk_level;
-    const riskLevel: VideoPermissionRiskLevel =
-      riskRaw === 'low' || riskRaw === 'medium' || riskRaw === 'high' || riskRaw === 'blocked'
-        ? riskRaw
-        : 'medium';
-    const score = typeof work.payload?.intelligibility_score === 'number' ? work.payload.intelligibility_score : 0;
-    if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(reqId)) {
-      await backend.recordVideoPermissionAudit(
-        {
-          op_id: work.op_id,
-          queue_id: work.queue_id,
-          request_id: reqId,
-          child_id: work.child_id,
-          video_id: v11VideoId,
-          decision: v11Decision,
-          decided_by: 'parent',
-          reply_message: cleanNote,
-          risk_level: riskLevel,
-          intelligibility_score: score,
-          undoable_until: deadlineIso,
-        },
-        nowMs,
-      );
-    }
   }
   return 'finalized';
 }
@@ -918,7 +944,7 @@ export async function reconcileResolvedEntries(opts: {
   for (const work of awaitingItems) {
     const entry = byQueueId.get(work.queue_id);
     if (!entry) continue;
-    if (entry.source === 'external') continue;
+    if (entry.source === 'external' || isAiAuthoredEntry(entry)) continue;
 
     try {
       const prev = await backend.getReconcilerState(work.queue_id);
@@ -945,32 +971,37 @@ export async function reconcileResolvedEntries(opts: {
     }
   }
 
-  // Handle parent overrides of active AI video permission audit decisions within their 10-min undo window.
-  // Skip stale historical resolved.json entries older than the undo window (+60s grace) before
-  // touching the backend so periodic 5s ticks stay O(recent entries) instead of O(full history).
+  // Handle parent overrides (and undo of parent overrides) on active AI video permission audits
+  // within their 10-min undo window. Skip entries without a recent timestamp or future undoable_until
+  // so periodic 5s ticks stay O(recent entries) instead of O(full resolved.json history).
   if (backend.getVideoPermissionAudit && backend.overrideVideoPermissionAudit) {
     const recencyCutoffMs = nowMs - (defaultUndoWindowMs + 60_000);
     for (const [queueId, entry] of byQueueId.entries()) {
-      if (
-        awaitingByQueueId.has(queueId) ||
-        entry.source === 'external' ||
-        entry.decided_by === 'ai_policy' ||
-        entry.bobochang_decision === 'approved_by_ai' ||
-        entry.bobochang_decision === 'declined_by_ai'
-      ) continue;
-      if (entryIsExplicitlyUndone(entry)) continue;
-      const entryTs = parseIsoMs(entry.resolved_at) ?? parseIsoMs(entry.updated_at);
+      if (awaitingByQueueId.has(queueId) || entry.source === 'external' || isAiAuthoredEntry(entry)) continue;
+      const entryTs = parseIsoMs(entry.resolved_at);
       const entryUndoUntil = parseIsoMs(entry.undoable_until);
-      if (entryTs !== null && entryTs < recencyCutoffMs && (entryUndoUntil === null || entryUndoUntil < nowMs)) {
-        continue;
-      }
+      const isRecentTs = entryTs !== null && entryTs >= recencyCutoffMs;
+      const hasFutureUndo = entryUndoUntil !== null && entryUndoUntil >= nowMs;
+      if (!isRecentTs && !hasFutureUndo) continue;
       const opId = queueId.slice(BOBOCHANG_QUEUE_PREFIX.length);
       if (!/^[0-9a-f]{32}$/.test(opId)) continue;
-      const decision = normalizeGHomeDecision(entry);
-      if (decision !== 'yes' && decision !== 'no') continue;
+      const isUndone = entryIsExplicitlyUndone(entry);
+      const decision = isUndone ? null : normalizeGHomeDecision(entry);
+      if (!isUndone && decision !== 'yes' && decision !== 'no') continue;
       try {
         const audit = await backend.getVideoPermissionAudit(opId);
-        if (!audit || audit.decided_by !== 'ai_policy' || audit.override_decision !== null) continue;
+        if (!audit || audit.decided_by !== 'ai_policy') continue;
+        if (isUndone) {
+          if (audit.override_decision === null) continue;
+          const undone = await backend.overrideVideoPermissionAudit({
+            op_id: opId,
+            decision: 'undo',
+            reply_message: null,
+            nowMs,
+          });
+          if (undone.applied) summary.undone++;
+          continue;
+        }
         const overrideDecision: 'approved_by_dad' | 'declined_by_dad' =
           decision === 'yes' ? 'approved_by_dad' : 'declined_by_dad';
         const replyMsg = sanitizeReconcilerNote(entry.reply_message ?? entry.parent_note, 300);
@@ -978,6 +1009,8 @@ export async function reconcileResolvedEntries(opts: {
           op_id: opId,
           decision: overrideDecision,
           reply_message: replyMsg,
+          pin_verified: entry.pin_verified === true,
+          override_op_id: entry.op_id ?? null,
           nowMs,
         });
         if (applied.applied) summary.finalized++;
@@ -1026,19 +1059,17 @@ export async function reconcileSingleSyncEntry(opts: {
     }
     return 'expired_mismatch';
   }
+  if (isAiAuthoredEntry(entry)) return 'ignored';
   if (
     work.status === 'answered' &&
     work.intent === 'bobochang.youtube.video_permission.v1' &&
-    backend.overrideVideoPermissionAudit &&
-    entry.decided_by !== 'ai_policy' &&
-    entry.bobochang_decision !== 'approved_by_ai' &&
-    entry.bobochang_decision !== 'declined_by_ai' &&
-    !entryIsExplicitlyUndone(entry)
+    backend.overrideVideoPermissionAudit
   ) {
-    const decision = normalizeGHomeDecision(entry);
-    if (decision !== 'yes' && decision !== 'no') return 'ignored';
-    // When an authoritative resolved.json path is configured, verify the push
-    // agrees with the file before committing a parent override (same guard as v1.0).
+    const isUndone = entryIsExplicitlyUndone(entry);
+    const decision = isUndone ? null : normalizeGHomeDecision(entry);
+    if (!isUndone && decision !== 'yes' && decision !== 'no') return 'ignored';
+
+    let authoritativeEntry: GHomeResolvedEntry = entry;
     if (opts.resolvedPath) {
       const auth = readGHomeResolvedFile(opts.resolvedPath, { checkUid: opts.checkUid });
       if (auth.state !== 'ok') return 'ignored';
@@ -1049,29 +1080,47 @@ export async function reconcileSingleSyncEntry(opts: {
           fileEntry = candidate;
           continue;
         }
-        const candMs = parseIsoMs(candidate.resolved_at) ?? parseIsoMs(candidate.updated_at) ?? -Infinity;
-        const prevMs = parseIsoMs(fileEntry.resolved_at) ?? parseIsoMs(fileEntry.updated_at) ?? -Infinity;
+        const candMs = parseIsoMs(candidate.resolved_at) ?? -Infinity;
+        const prevMs = parseIsoMs(fileEntry.resolved_at) ?? -Infinity;
         if (candMs >= prevMs) fileEntry = candidate;
       }
-      if (
-        !fileEntry ||
-        fileEntry.source === 'external' ||
-        fileEntry.decided_by === 'ai_policy' ||
-        fileEntry.bobochang_decision === 'approved_by_ai' ||
-        fileEntry.bobochang_decision === 'declined_by_ai' ||
-        entryIsExplicitlyUndone(fileEntry) ||
-        normalizeGHomeDecision(fileEntry) !== decision
-      ) {
+      if (!fileEntry || fileEntry.source === 'external' || isAiAuthoredEntry(fileEntry)) {
         return 'ignored';
       }
+      if (isUndone) {
+        if (!entryIsExplicitlyUndone(fileEntry)) return 'ignored';
+      } else {
+        if (entryIsExplicitlyUndone(fileEntry) || normalizeGHomeDecision(fileEntry) !== decision) {
+          return 'ignored';
+        }
+        if (fileEntry.op_id && entry.op_id && fileEntry.op_id !== entry.op_id) {
+          return 'ignored';
+        }
+      }
+      authoritativeEntry = fileEntry;
+    }
+
+    if (isUndone) {
+      const undone = await backend.overrideVideoPermissionAudit({
+        op_id: work.op_id,
+        decision: 'undo',
+        reply_message: null,
+        nowMs,
+      });
+      return undone.applied ? 'undone' : 'ignored';
     }
     const overrideDecision: 'approved_by_dad' | 'declined_by_dad' =
       decision === 'yes' ? 'approved_by_dad' : 'declined_by_dad';
-    const replyMsg = sanitizeReconcilerNote(entry.reply_message ?? entry.parent_note, 300);
+    const replyMsg = sanitizeReconcilerNote(
+      authoritativeEntry.reply_message ?? authoritativeEntry.parent_note,
+      300,
+    );
     const applied = await backend.overrideVideoPermissionAudit({
       op_id: work.op_id,
       decision: overrideDecision,
       reply_message: replyMsg,
+      pin_verified: authoritativeEntry.pin_verified === true,
+      override_op_id: authoritativeEntry.op_id ?? null,
       nowMs,
     });
     return applied.applied ? 'finalized' : 'ignored';
@@ -1225,6 +1274,7 @@ async function processSingleEntry(opts: {
   choreStarsResolver?: (work: RelayUpstreamWorkItem) => number;
 }): Promise<'ignored' | 'observed' | 'undone' | 'finalized' | 'delegated' | 'expired_mismatch'> {
   const { backend, work, entry, prev, nowMs, nowIso, defaultUndoWindowMs, observationSource } = opts;
+  if (isAiAuthoredEntry(entry)) return 'ignored';
   const intent = work.intent as RelayAnyIntentName;
   const ghomeOpId = entry.op_id ?? null;
   const resolvedAt = normalizeIsoTimestamp(entry.resolved_at);

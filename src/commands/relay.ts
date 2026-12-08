@@ -539,6 +539,7 @@ async function runSyncDecision(args: string[]): Promise<void> {
       decided_by: rawDecidedBy as VideoPermissionDecidedBy | undefined,
       reply_message: readFlagValue(args, '--reply-message') ?? null,
       video_id: readFlagValue(args, '--video-id') ?? null,
+      pin_verified: hasFlag(args, '--pin-verified') ? true : undefined,
     };
   }
 

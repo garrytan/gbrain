@@ -55,6 +55,7 @@ export interface GHomeResolvedEntry {
   decided_by?: VideoPermissionDecidedBy | null;
   reply_message?: string | null;
   video_id?: string | null;
+  pin_verified?: boolean | null;
 }
 
 export type ResolvedReadResult =

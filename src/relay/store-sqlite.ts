@@ -40,10 +40,9 @@ import {
   type RelayTokenPrincipal,
   type RelayTokenRecord,
   type RelayUpstreamStatus,
+  type RelayVideoPermissionAuditInput,
   type RelayVideoPermissionAuditRecord,
-  type VideoPermissionDecidedBy,
-  type VideoPermissionDecision,
-  type VideoPermissionRiskLevel,
+  type VideoPermissionOverrideReason,
 } from './types.ts';
 
 export const RELAY_TOKEN_PREFIX = 'gbrain_rl_';
@@ -777,6 +776,13 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
     };
   }
 
+  protected override isImmediateIntent(input: CreateRelayMessageInput): boolean {
+    return (
+      input.intent === 'bobochang.homework.sync.v1' ||
+      (input.intent === 'bobochang.karma.sync.v1' && input.payload !== null)
+    );
+  }
+
   protected override onMessageCreatedInTx(
     input: CreateRelayMessageInput,
     nowMs: number,
@@ -813,59 +819,58 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
 
   // ---- Video permission audit (v1.1) --------------------------------------
 
-  recordVideoPermissionAudit(
-    record: {
-      op_id: string;
-      queue_id: string;
-      request_id: string;
-      child_id: string;
-      video_id: string;
-      decision: VideoPermissionDecision;
-      decided_by: VideoPermissionDecidedBy;
-      reply_message: string | null;
-      risk_level: VideoPermissionRiskLevel;
-      intelligibility_score: number;
-      requires_parent_pin?: boolean;
-      undoable_until: string | null;
-    },
-    nowMs: number = Date.now(),
-  ): RelayVideoPermissionAuditRecord {
+  protected override writeVideoPermissionAuditInTx(
+    record: RelayVideoPermissionAuditInput,
+    op_id: string,
+    child_id: string,
+    nowMs: number,
+  ): void {
+    if (record.op_id !== op_id || record.queue_id !== `bobochang:${op_id}` || record.child_id !== child_id) {
+      throw new Error('video_permission_audit identity mismatch');
+    }
     const childId = requireId(record.child_id, 'child_id');
     const cleanReply = record.reply_message ? sanitizePlainText(record.reply_message, 300) || null : null;
     if (cleanReply !== null && !relaySanitize(cleanReply, 'outbound').ok) {
       throw new RelayStoreSecurityError('Refusing secret- or path-bearing reply_message in video permission audit');
     }
     const nowIso = isoAt(nowMs);
+    this.stmt(
+      `INSERT INTO relay_video_permission_audit (
+         op_id, queue_id, request_id, child_id, video_id, decision, decided_by, reply_message,
+         risk_level, intelligibility_score, requires_parent_pin, undoable_until, override_decision,
+         override_reply_message, overridden_at, override_op_id, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)
+       ON CONFLICT (op_id) DO UPDATE SET
+         decision = excluded.decision,
+         decided_by = excluded.decided_by,
+         reply_message = excluded.reply_message,
+         requires_parent_pin = excluded.requires_parent_pin,
+         undoable_until = excluded.undoable_until,
+         updated_at = excluded.updated_at`,
+    ).run(
+      record.op_id,
+      record.queue_id,
+      record.request_id,
+      childId,
+      record.video_id,
+      record.decision,
+      record.decided_by,
+      cleanReply,
+      record.risk_level,
+      record.intelligibility_score,
+      record.requires_parent_pin ? 1 : 0,
+      record.undoable_until,
+      nowIso,
+      nowIso,
+    );
+  }
+
+  recordVideoPermissionAudit(
+    record: RelayVideoPermissionAuditInput,
+    nowMs: number = Date.now(),
+  ): RelayVideoPermissionAuditRecord {
     return this.tx(() => {
-      this.stmt(
-        `INSERT INTO relay_video_permission_audit (
-           op_id, queue_id, request_id, child_id, video_id, decision, decided_by, reply_message,
-           risk_level, intelligibility_score, requires_parent_pin, undoable_until, override_decision,
-           override_reply_message, overridden_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)
-         ON CONFLICT (op_id) DO UPDATE SET
-           decision = excluded.decision,
-           decided_by = excluded.decided_by,
-           reply_message = excluded.reply_message,
-           requires_parent_pin = excluded.requires_parent_pin,
-           undoable_until = excluded.undoable_until,
-           updated_at = excluded.updated_at`,
-      ).run(
-        record.op_id,
-        record.queue_id,
-        record.request_id,
-        childId,
-        record.video_id,
-        record.decision,
-        record.decided_by,
-        cleanReply,
-        record.risk_level,
-        record.intelligibility_score,
-        record.requires_parent_pin ? 1 : 0,
-        record.undoable_until,
-        nowIso,
-        nowIso,
-      );
+      this.writeVideoPermissionAuditInTx(record, record.op_id, record.child_id, nowMs);
       return this.getVideoPermissionAudit(record.op_id)!;
     });
   }
@@ -883,7 +888,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
     const row = this.stmt(
       `SELECT op_id, queue_id, request_id, child_id, video_id, decision, decided_by, reply_message,
               risk_level, intelligibility_score, requires_parent_pin, undoable_until, override_decision,
-              override_reply_message, overridden_at, created_at, updated_at
+              override_reply_message, overridden_at, override_op_id, created_at, updated_at
        FROM relay_video_permission_audit WHERE op_id = ?`,
     ).get(op_id) as (Omit<RelayVideoPermissionAuditRecord, 'requires_parent_pin'> & { requires_parent_pin: number }) | null;
     return row ? this.mapVideoPermissionAuditRow(row) : null;
@@ -895,7 +900,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
     const rows = this.stmt(
       `SELECT op_id, queue_id, request_id, child_id, video_id, decision, decided_by, reply_message,
               risk_level, intelligibility_score, requires_parent_pin, undoable_until, override_decision,
-              override_reply_message, overridden_at, created_at, updated_at
+              override_reply_message, overridden_at, override_op_id, created_at, updated_at
        FROM relay_video_permission_audit WHERE child_id = ? ORDER BY created_at DESC LIMIT ?`,
     ).all(childId, capped) as Array<
       Omit<RelayVideoPermissionAuditRecord, 'requires_parent_pin'> & { requires_parent_pin: number }
@@ -905,12 +910,14 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
 
   overrideVideoPermissionAudit(input: {
     op_id: string;
-    decision: 'approved_by_dad' | 'declined_by_dad';
+    decision: 'approved_by_dad' | 'declined_by_dad' | 'undo';
     reply_message: string | null;
+    pin_verified?: boolean;
+    override_op_id?: string | null;
     nowMs?: number;
   }): {
     applied: boolean;
-    reason?: 'not_found' | 'not_ai_decision' | 'window_expired' | 'already_overridden';
+    reason?: VideoPermissionOverrideReason;
     audit?: RelayVideoPermissionAuditRecord;
   } {
     const nowMs = input.nowMs ?? Date.now();
@@ -919,21 +926,62 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
     if (cleanReply !== null && !relaySanitize(cleanReply, 'outbound').ok) {
       throw new RelayStoreSecurityError('Refusing secret- or path-bearing reply_message in video permission override');
     }
+    const cleanOpId = input.override_op_id ? sanitizePlainText(input.override_op_id, 128) || null : null;
     return this.tx(() => {
       const existing = this.getVideoPermissionAudit(input.op_id);
       if (!existing) return { applied: false, reason: 'not_found' as const };
       if (existing.decided_by !== 'ai_policy') return { applied: false, reason: 'not_ai_decision' as const };
-      if (existing.override_decision !== null) return { applied: false, reason: 'already_overridden' as const };
+      const msgRow = this.stmt('SELECT status FROM relay_messages WHERE op_id = ?').get(input.op_id) as { status: string } | null;
+      if (!msgRow || msgRow.status !== 'answered') {
+        return { applied: false, reason: 'message_not_answered' as const };
+      }
       const deadlineMs = existing.undoable_until ? Date.parse(existing.undoable_until) : NaN;
       if (!Number.isFinite(deadlineMs) || nowMs > deadlineMs) {
         return { applied: false, reason: 'window_expired' as const };
       }
 
+      if (input.decision === 'undo') {
+        if (existing.override_decision === null) {
+          return { applied: false, reason: 'not_overridden' as const };
+        }
+        this.stmt(
+          `UPDATE relay_video_permission_audit
+           SET override_decision = NULL, override_reply_message = NULL, overridden_at = NULL, override_op_id = NULL, updated_at = ?
+           WHERE op_id = ?`,
+        ).run(nowIso, input.op_id);
+        this.appendFollowupAnsweredEventInTx(
+          input.op_id,
+          {
+            decision: existing.decision,
+            decided_by: 'ai_policy',
+            reply_message: existing.reply_message,
+            undoable_until: existing.undoable_until,
+            video_id: existing.video_id,
+          },
+          nowIso,
+        );
+        return { applied: true, audit: this.getVideoPermissionAudit(input.op_id)! };
+      }
+
+      if (existing.requires_parent_pin && input.decision === 'approved_by_dad' && input.pin_verified !== true) {
+        return { applied: false, reason: 'parent_pin_required' as const };
+      }
+
+      if (existing.override_decision !== null) {
+        const isDistinctNewer =
+          cleanOpId !== null &&
+          existing.override_op_id !== cleanOpId &&
+          (existing.override_decision !== input.decision || existing.override_reply_message !== cleanReply);
+        if (!isDistinctNewer) {
+          return { applied: false, reason: 'already_overridden' as const };
+        }
+      }
+
       this.stmt(
         `UPDATE relay_video_permission_audit
-         SET override_decision = ?, override_reply_message = ?, overridden_at = ?, updated_at = ?
+         SET override_decision = ?, override_reply_message = ?, overridden_at = ?, override_op_id = ?, updated_at = ?
          WHERE op_id = ?`,
-      ).run(input.decision, cleanReply, nowIso, nowIso, input.op_id);
+      ).run(input.decision, cleanReply, nowIso, cleanOpId, nowIso, input.op_id);
 
       this.appendFollowupAnsweredEventInTx(
         input.op_id,
@@ -965,23 +1013,43 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
       throw new RelayStoreSecurityError('Refusing secret- or path-bearing detailed activity digest');
     }
     const sanitized = this.sanitizeDigestPayload(digest);
+    const startMs = Date.parse(sanitized.window_start_iso);
+    const endMs = Date.parse(sanitized.window_end_iso);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+      throw new RangeError('Invalid detailed activity digest window timestamps');
+    }
+    const normalized: ActivityDetailedDigestRequest = {
+      ...sanitized,
+      window_start_iso: isoAt(startMs),
+      window_end_iso: isoAt(endMs),
+    };
+    const payloadJson = JSON.stringify(normalized);
+    const existing = this.stmt(
+      'SELECT payload_json FROM relay_activity_digests WHERE child_id = ? AND digest_id = ?',
+    ).get(childId, normalized.digest_id) as { payload_json: string } | null;
+    if (existing) {
+      if (existing.payload_json !== payloadJson) {
+        throw new RangeError(`Conflicting payload for existing digest_id "${normalized.digest_id}"`);
+      }
+      return this.getActivityDigest(childId, normalized.digest_id)!;
+    }
     const nowIso = isoAt(nowMs);
     this.stmt(
-      `INSERT OR IGNORE INTO relay_activity_digests (
+      `INSERT INTO relay_activity_digests (
          child_id, digest_id, window_start_iso, window_end_iso, child_age_band,
          total_watch_minutes, payload_json, recorded_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       childId,
-      sanitized.digest_id,
-      sanitized.window_start_iso,
-      sanitized.window_end_iso,
-      sanitized.child_age_band,
-      sanitized.total_watch_minutes,
-      JSON.stringify(sanitized),
+      normalized.digest_id,
+      normalized.window_start_iso,
+      normalized.window_end_iso,
+      normalized.child_age_band,
+      normalized.total_watch_minutes,
+      payloadJson,
       nowIso,
     );
-    return this.getActivityDigest(childId, sanitized.digest_id)!;
+    return this.getActivityDigest(childId, normalized.digest_id)!;
   }
 
   putActivityDigest(
@@ -1034,12 +1102,16 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
                       total_watch_minutes, payload_json, recorded_at
                FROM relay_activity_digests WHERE child_id = ?`;
     if (opts.since_iso) {
+      const sinceMs = Date.parse(opts.since_iso);
+      if (!Number.isFinite(sinceMs)) throw new RangeError('Invalid since_iso timestamp');
       sql += ' AND window_end_iso >= ?';
-      params.push(opts.since_iso);
+      params.push(isoAt(sinceMs));
     }
     if (opts.until_iso) {
+      const untilMs = Date.parse(opts.until_iso);
+      if (!Number.isFinite(untilMs)) throw new RangeError('Invalid until_iso timestamp');
       sql += ' AND window_start_iso <= ?';
-      params.push(opts.until_iso);
+      params.push(isoAt(untilMs));
     }
     sql += ' ORDER BY window_end_iso DESC, digest_id DESC LIMIT ?';
     params.push(capped);
@@ -1068,12 +1140,12 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
   // ---- Sanitized per-child homework snapshots & check-ins (v1.1) ----------
 
   putHomeworkSnapshot(snapshot: HomeworkSyncEnvelope, nowMs: number = Date.now()): HomeworkSyncEnvelope {
-    const valid = validateIntentPayload('bobochang.homework.sync.v1', 'response', snapshot);
-    if (!valid.ok) throw new RangeError(valid.message);
+    const preValid = validateIntentPayload('bobochang.homework.sync.v1', 'response', snapshot);
+    if (!preValid.ok) throw new RangeError(preValid.message);
     const childId = requireId(snapshot.child_id, 'child_id');
-    if (!relaySanitize(snapshot, 'outbound').ok) {
-      throw new RelayStoreSecurityError('Refusing secret- or path-bearing homework snapshot');
-    }
+    const syncedMs = Date.parse(snapshot.synced_at_iso);
+    if (!Number.isFinite(syncedMs)) throw new RangeError('Invalid homework snapshot synced_at_iso');
+    const syncedAtUtc = isoAt(syncedMs);
     const sanitizedAssignments: HomeworkAssignment[] = snapshot.assignments.map((a) => ({
       assignment_id: a.assignment_id,
       source: a.source,
@@ -1086,8 +1158,28 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
       reward_bonus_watch_minutes: a.reward_bonus_watch_minutes,
       url_redacted: true,
     }));
+    const normalizedEnvelope: HomeworkSyncEnvelope = {
+      child_id: childId,
+      synced_at_iso: syncedAtUtc,
+      assignments: sanitizedAssignments,
+    };
+    const postValid = validateIntentPayload('bobochang.homework.sync.v1', 'response', normalizedEnvelope);
+    if (!postValid.ok) throw new RangeError(postValid.message);
+    if (!relaySanitize(normalizedEnvelope, 'outbound').ok) {
+      throw new RelayStoreSecurityError('Refusing secret- or path-bearing homework snapshot');
+    }
     const nowIso = isoAt(nowMs);
+    const incomingIds = new Set(sanitizedAssignments.map((a) => a.assignment_id));
     return this.tx(() => {
+      const existing = this.stmt(
+        'SELECT synced_at_iso FROM relay_homework_snapshots WHERE child_id = ?',
+      ).get(childId) as { synced_at_iso: string } | null;
+      if (existing) {
+        const existingMs = Date.parse(existing.synced_at_iso);
+        if (Number.isFinite(existingMs) && syncedMs < existingMs) {
+          throw new RangeError('Stale homework snapshot rejected: synced_at_iso is older than stored snapshot');
+        }
+      }
       this.stmt(
         `INSERT INTO relay_homework_snapshots (child_id, synced_at_iso, assignments_json, updated_at)
          VALUES (?, ?, ?, ?)
@@ -1095,7 +1187,22 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
            synced_at_iso = excluded.synced_at_iso,
            assignments_json = excluded.assignments_json,
            updated_at = excluded.updated_at`,
-      ).run(childId, snapshot.synced_at_iso, JSON.stringify(sanitizedAssignments), nowIso);
+      ).run(childId, syncedAtUtc, JSON.stringify(sanitizedAssignments), nowIso);
+
+      const verifiedIds = new Set(
+        sanitizedAssignments.filter((a) => a.status === 'verified_done').map((a) => a.assignment_id),
+      );
+      const existingCheckins = this.stmt(
+        'SELECT assignment_id FROM relay_homework_checkins WHERE child_id = ?',
+      ).all(childId) as Array<{ assignment_id: string }>;
+      for (const row of existingCheckins) {
+        if (!incomingIds.has(row.assignment_id) || verifiedIds.has(row.assignment_id)) {
+          this.stmt('DELETE FROM relay_homework_checkins WHERE child_id = ? AND assignment_id = ?').run(
+            childId,
+            row.assignment_id,
+          );
+        }
+      }
       return this.buildHomeworkEnvelopeInTx(childId, nowMs)!;
     });
   }
