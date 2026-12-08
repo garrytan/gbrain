@@ -34,6 +34,8 @@ import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './sea
 import { boundRecallChars, MEMORY_RECALL_MAX_CHARS, parseMaxChars } from './qm-memory.ts';
 import { markKeywordHits } from '../search/evidence.ts';
 import { hybridSearchCached, stampContentFlags, type HybridSearchOpts } from '../search/hybrid.ts';
+import { filterExcludedRows, matchesNegativeFilter, type ParsedQueryOperators } from '../search/query-operators.ts';
+import { emitQueryOperatorNotices, parseAndValidateQueryOperators, safeOperatorsMeta } from '../search/operator-errors.ts';
 import { dedupResults } from '../search/dedup.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
 import { packToBudget, estimateTokens, resultTokens } from '../search/token-budget.ts';
@@ -425,11 +427,15 @@ const recall: Operation = {
     const entityParam = typeof p.entity === 'string' && p.entity.length > 0 ? (p.entity as string) : null;
     const sessionParam = typeof p.session_id === 'string' && p.session_id.length > 0 ? (p.session_id as string) : null;
     const queryText = typeof p.query === 'string' && p.query.trim().length > 0 ? p.query.trim() : null;
-    // #10225: a query with no fact selector ranks facts by the query instead of returning the newest ones.
     const explicitQuestion = parseQuestionParam(p);
-    // An engine without raw SQL (Rust) cannot rank, so a plain query there keeps the newest-facts read.
-    const question = explicitQuestion ?? (queryText && !entityParam && !sessionParam && !since && p.supersessions !== true && !lacksRawSql(ctx.engine)
-      ? queryText.slice(0, QUESTION_MAX_CHARS) : null);
+    const opOpts = { sourceId: typeof p.source_id === 'string' ? p.source_id : undefined, protocolVersion: MEMORY_VERBS_VERSION };
+    const queryOps = queryText ? parseAndValidateQueryOperators(queryText, 'recall', opOpts) : undefined;
+    if (queryOps) emitQueryOperatorNotices(ctx, queryOps);
+    const activeFactOps = queryOps;
+    // #10225: a query with no fact selector ranks facts by the query instead of returning the newest ones (cleanQuery for ranking).
+    // Explicit question is natural-language prose (up to QUESTION_MAX_CHARS), never search-operator syntax.
+    const question = explicitQuestion ?? (queryOps && !entityParam && !sessionParam && !since && p.supersessions !== true && !lacksRawSql(ctx.engine)
+      ? queryOps.cleanQuery.slice(0, QUESTION_MAX_CHARS) : null);
     let ranking: QuestionRecall | null = null;
     // Shared per-source opts for the fact-list arms (visibility, grep and the
     // audit exclusion all filter at the ENGINE level, before each source's
@@ -442,7 +448,7 @@ const recall: Operation = {
     };
 
     if (question !== null && !readsNoSource) {
-      ranking = await rankFactsByQuestion(ctx, { question, params: p, factSources, limit, entity: entityParam, sessionId: sessionParam, since, grep, includeExpired, scope: factScope, fromQuery: explicitQuestion === null, includeUndated: p.include_undated === true });
+      ranking = await rankFactsByQuestion(ctx, { question, params: p, factSources, limit, entity: entityParam, sessionId: sessionParam, since, grep, includeExpired, scope: factScope, fromQuery: explicitQuestion === null, includeUndated: p.include_undated === true, operators: activeFactOps });
       ({ rows, ambiguousEntity } = ranking); mergedSources = ranking.mergedSources ?? null;
       for (const notice of questionRecallNotices(ranking, ctx.brainId)) ctx.emitNotice?.(notice);
     } else if (p.supersessions === true) {
@@ -451,7 +457,7 @@ const recall: Operation = {
       // private newest row consume a limit slot and hide an older world row.
       rows = mergeNewest(
         await Promise.all(factSources.map(src =>
-          ctx.engine.listSupersessions(src, { since: since ?? undefined, limit, visibility, excludePrivate, eligibility }),
+          ctx.engine.listSupersessions(src, { since: since ?? undefined, limit: activeFactOps?.hasExclusions ? Math.min(limit * 2, MAX_SEARCH_LIMIT) : limit, visibility, excludePrivate, eligibility }),
         )),
         // v0.46 (#3014): matches the engine's ORDER BY COALESCE(expired_at,
         // valid_until) — ontology supersessions carry valid_until only.
@@ -510,8 +516,7 @@ const recall: Operation = {
     // Engines apply grep in SQL (pre-limit). This client-side pass stays only
     // as the filter for the supersessions branch, which bypasses FactListOpts.
     if (grep && p.supersessions === true) rows = rows.filter(r => r.fact.toLowerCase().includes(grep));
-
-    // #7043: copies of one claim (the fact arms read MAX_SEARCH_LIMIT rows) collapse after the visibility filters, before the limit cut.
+    if (!ranking && activeFactOps?.hasExclusions) rows = rows.filter(r => !matchesNegativeFilter(r.fact, activeFactOps));
     if (!ranking) rows = (await collapseFactReads(ctx.engine, rows)).slice(0, limit);
     // v0.32: optional pending-consolidation count piggy-backed on the recall
     // response. Single round trip on thin-client; omitted when not requested
@@ -558,12 +563,15 @@ const recall: Operation = {
       const searchScope = { ...scope, ...(eligibility.floor ? { minTrust: eligibility.floor } : {}) };
       // #4352 — recall's page-search arm enforces `visibility: private` for
       // untrusted callers with the excludePrivate resolved above.
-      ({ rows: searchResults, keywordOnly: searchDegraded, searched: pageSearchCounted } = await recallPageRows(ctx, queryText, limit, excludePrivate, searchScope, rankCutOpts));
+      ({ rows: searchResults, keywordOnly: searchDegraded, searched: pageSearchCounted } = await recallPageRows(ctx, queryText, limit, excludePrivate, searchScope, rankCutOpts, queryOps));
       bumpLastRetrievedAt(ctx.engine, searchResults.map(r => r.page_id));
-      const applied = recallDeliveryPlan(effectivePlan(evidencePlan, searchResults), p.budget_policy, queryText, budgetTokens, rows);
-      if (applied) ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, { ...searchScope, excludePrivate, requireSafeChunks: ctx.remote !== false }));
+      const applied = recallDeliveryPlan(effectivePlan(evidencePlan, searchResults), p.budget_policy, queryOps!.cleanQuery, budgetTokens, rows);
+      if (applied) {
+        ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, { ...searchScope, excludePrivate, requireSafeChunks: ctx.remote !== false }, { query: queryOps!.cleanQuery }));
+        if (queryOps!.hasExclusions) searchResults = filterExcludedRows(searchResults, queryOps!);
+      }
       searchResults = await stampPageTrust(ctx.engine, searchResults, eligibility.floor, undefined, worldOnlyFacts(ctx.remote));
-    }
+    } else if (activeFactOps) { const opMeta = safeOperatorsMeta(activeFactOps); if (opMeta) ctx.emitResponseMeta?.('retrieval', { operators: opMeta }); }
 
     // Pack what is delivered: results redacted for all; facts for remote only (localVerbatim).
     const view = redactRetrievalOutput([{ facts: rows.map(r => ({ fact: r.fact, context: r.context, source: r.source })), results: searchResults }], {}).results[0];
@@ -1467,30 +1475,29 @@ async function recallKeywordOnlyReason(ctx: OperationContext): Promise<string | 
 async function recallPageRows(
   ctx: OperationContext, queryText: string, limit: number, excludePrivate: boolean,
   searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier }, rankCutOpts: Pick<HybridSearchOpts, 'pageRankCut'>,
+  operators?: ParsedQueryOperators,
 ): Promise<{ rows: SearchResult[]; keywordOnly?: string; searched: boolean }> {
   const keywordOnly = await recallKeywordOnlyReason(ctx);
   const stages: DegradedStageEntry[] = [];
-  const searched = !keywordOnly || await keylessChainQuestion(ctx, queryText);
+  const searched = !keywordOnly || await keylessChainQuestion(ctx, operators?.cleanQuery ?? queryText);
   const rows = searched
     ? await hybridSearchCached(ctx.engine, queryText, {
       limit, expansion: false, excludePrivate, requireSafeChunks: ctx.remote !== false,
       takesHoldersAllowList: readHolders(ctx), ...searchScope, ...rankCutOpts,
       onMeta: m => { stages.push(...(m.degraded ?? [])); },
     })
-    : await keylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages);
-  if (stages.length) ctx.emitResponseMeta?.('retrieval', { degraded: stages });
+    : await keylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators);
+  const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
+  if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
   return { rows, searched, ...(keywordOnly ? { keywordOnly } : {}) };
 }
 
-/**
- * Keyless recall's page arm for a question that is not a planned multi-relation chain (a chain, planner on, goes
- * through hybridSearch's keyless path above, which records its own search telemetry): direct keyword FTS.
- */
 async function keylessKeywordRows(
   ctx: OperationContext, queryText: string, limit: number, excludePrivate: boolean,
   searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier }, stages: DegradedStageEntry[],
+  operators?: ParsedQueryOperators,
 ): Promise<SearchResult[]> {
-  return (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages);
+  return (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators);
 }
 
 /** Keyless recall routes a planned multi-relation question through the relational chain when the planner is on. */

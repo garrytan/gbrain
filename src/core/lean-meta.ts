@@ -171,7 +171,7 @@ export function leanRetrievalMeta(raw: unknown): Record<string, unknown> | undef
     if (active.length > 0) out.degraded = active;
   }
 
-  for (const key of ['rerank_degraded', 'vector_pool_underfilled', 'coverage', 'held_files', 'page_cap', 'explain_target', 'answer_id', 'feedback', 'fanout'] as const) {
+  for (const key of ['rerank_degraded', 'vector_pool_underfilled', 'coverage', 'held_files', 'page_cap', 'explain_target', 'answer_id', 'feedback', 'fanout', 'operators'] as const) {
     if (r[key] !== undefined) out[key] = r[key];
   }
 
