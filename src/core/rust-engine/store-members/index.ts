@@ -1,3 +1,6 @@
+import * as factsHeld from './facts-held.ts';
+import * as factsCycleFence from './facts-cycle-fence.ts';
+import * as factRelinkWrites from './fact-relink-writes.ts';
 import * as factsQuoted from './facts-quoted.ts';
 import * as factRelinkAttempts from './fact-relink-attempts.ts';
 /**
@@ -227,6 +230,7 @@ const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelea
 const { readManagedSyncOrphanRows: _orphanRowsHelper, ...managedSyncOrphanMembers } = managedSyncOrphans;
 
 export const STORE_MEMBERS = {
+  ...factRelinkWrites, ...factsCycleFence, ...factsHeld,
   ...factsQuoted,
   ...factRelinkAttempts,
   // The mention pass and the gazetteer, extract snapshot and explain reads (rust/docs/store/mention-state.md).

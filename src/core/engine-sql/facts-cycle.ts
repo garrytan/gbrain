@@ -32,7 +32,7 @@ export async function listActiveFactsForEntity(raw: EngineRawRead, sourceId: str
 }
 
 /** One unexpired audit row of a page: which audit source wrote it and the session that names the page version. */
-export interface ExtractionOutcomeRow { slug: string; source: string; source_session: string | null }
+export interface ExtractionOutcomeRow { slug: string; source: string; source_session: string | null; context: string | null }
 
 /**
  * extract-conversation-facts' durable outcomes: the unexpired audit rows of `slugs` written by one of `sources`, by page
@@ -41,7 +41,7 @@ export interface ExtractionOutcomeRow { slug: string; source: string; source_ses
 export async function listFreshExtractionOutcomes(raw: EngineRawRead, sourceId: string, slugs: string[], sources: string[], preferredSource: string): Promise<ExtractionOutcomeRow[]> {
   // The slug order never reaches output: the caller keeps the first row per slug in a Map, and the CASE alone ranks the rows of one slug.
   return raw<ExtractionOutcomeRow>(
-    `SELECT source_markdown_slug AS slug, source, source_session
+    `SELECT source_markdown_slug AS slug, source, source_session, context
        FROM facts
       WHERE source_id = $1
         AND source_markdown_slug = ANY($2::text[])

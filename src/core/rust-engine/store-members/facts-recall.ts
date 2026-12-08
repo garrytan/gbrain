@@ -30,6 +30,31 @@ const rows = <T>(list: Row[]): T[] => list.map(row => withDates(row, POOL_DATES)
 export const readFactsEmbeddingColumn: Member<'readFactsEmbeddingColumn'> = async brain =>
   storeCall({ member: 'readFactsEmbeddingColumn' }, () => brain.readFactsEmbeddingColumn());
 
+/** The observed-date read's holding refs (BrainEngine listFactHoldingRefs), from the store's facts (facts/recall.rs). */
+export const listFactHoldingRefs: Member<'listFactHoldingRefs'> = async (brain, ids) => {
+  if (!ids.length) return [];
+  if (!ids.every(Number.isSafeInteger)) refuseMember('listFactHoldingRefs', 'a fact id that is not an integer');
+  return await storeCall({ member: 'listFactHoldingRefs' }, () => brain.listFactHoldingRefs([...ids])) as Awaited<ReturnType<BrainEngine['listFactHoldingRefs']>>;
+};
+
+/** The facts arm's superseded-claim read (BrainEngine listTypedClaimFactsAtPages), from the store's facts (facts/recall.rs). */
+export const listTypedClaimFactsAtPages: Member<'listTypedClaimFactsAtPages'> = async (brain, pageSlugs, entitySlugs) =>
+  rows(await storeCall({ member: 'listTypedClaimFactsAtPages' }, () => brain.listTypedClaimFactsAtPages([...pageSlugs], [...entitySlugs])) as Row[]);
+
+/** The facts arm's source-page read (BrainEngine listFactSourcePages), from the store's facts and pages (facts/recall.rs). */
+export const listFactSourcePages: Member<'listFactSourcePages'> = async (brain, ids) => {
+  if (!ids.length) return [];
+  if (!ids.every(Number.isSafeInteger)) refuseMember('listFactSourcePages', 'a fact id that is not an integer');
+  return await storeCall({ member: 'listFactSourcePages' }, () => brain.listFactSourcePages([...ids])) as Awaited<ReturnType<BrainEngine['listFactSourcePages']>>;
+};
+
+/** memory_recall's date column (BrainEngine readFactWrittenDates): the written day of each fact, from the store's facts (facts/recall.rs). */
+export const readFactWrittenDates: Member<'readFactWrittenDates'> = async (brain, ids) => {
+  if (!ids.length) return [];
+  if (!ids.every(Number.isSafeInteger)) refuseMember('readFactWrittenDates', 'a fact id that is not an integer');
+  return await storeCall({ member: 'readFactWrittenDates' }, () => brain.readFactWrittenDates([...ids])) as Awaited<ReturnType<BrainEngine['readFactWrittenDates']>>;
+};
+
 /**
  * memory_recall's `own_page` flag (BrainEngine readOwnMemberFactIds): the facts among `ids` that are private facts on the caller's own
  * member page. The SQL admission (memberFactAdmitSql) names the caller's member and the page policy its member page must pass; the
