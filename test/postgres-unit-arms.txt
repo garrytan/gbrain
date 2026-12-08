@@ -216,11 +216,13 @@ test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
 test/engine-parity/delegated-grant.test.ts
 test/engine-parity/delete-page-if-unchanged.test.ts
+test/engine-parity/delete-page.test.ts
 test/engine-parity/derivation-purge-record.test.ts
 test/engine-parity/derivation-sweep.test.ts
 test/engine-parity/doctor-acc.test.ts
 test/engine-parity/doctor-brain.test.ts
 test/engine-parity/doctor-checkpoints.test.ts
+test/engine-parity/doctor-derived.test.ts
 test/engine-parity/doctor-join-checks.test.ts
 test/engine-parity/doctor-pages.test.ts
 test/engine-parity/doctor-persistence.test.ts
@@ -346,8 +348,14 @@ test/engine-parity/read-shared-revision.test.ts
 test/engine-parity/readable-fact-pages.test.ts
 test/engine-parity/reads-privacy.test.ts
 test/engine-parity/referrer-reads.test.ts
+test/engine-parity/repair-busy.test.ts
+test/engine-parity/repair-facts-previews.test.ts
+test/engine-parity/repair-fence-kinds.test.ts
 test/engine-parity/repair-fence-records.test.ts
 test/engine-parity/repair-frontmatter-holds.test.ts
+test/engine-parity/repair-hold-reads.test.ts
+test/engine-parity/repair-page-scans.test.ts
+test/engine-parity/repair-plan-scans.test.ts
 test/engine-parity/repair-slug-spelling.test.ts
 test/engine-parity/resolve-reads.test.ts
 test/engine-parity/restriction-flag-reads.test.ts
@@ -364,6 +372,7 @@ test/engine-parity/segmented-mirror-effects.test.ts
 test/engine-parity/session-state-cap.test.ts
 test/engine-parity/session-state.test.ts
 test/engine-parity/slug-normalize.test.ts
+test/engine-parity/slug-spelling-repair-reads.test.ts
 test/engine-parity/source-federate-writes.test.ts
 test/engine-parity/source-suggestion.test.ts
 test/engine-parity/spend-log.test.ts

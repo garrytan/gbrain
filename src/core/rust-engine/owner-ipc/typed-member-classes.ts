@@ -16,6 +16,7 @@
 
 /** Typed members that only read (lookups, counts, listings, probes, and the planning reads of a purge or a relink). */
 export const OWNER_IPC_TYPED_READS: readonly string[] = [
+  'listAcceptedTakeRemovals', 'listTakePointers', 'listTakeSupersedeReceipts', 'listTakeSupersessionCandidates', 'readTakeRowTier',
   // repair-rust batches 6b and 6c: the segmented-write reads, the embed and provenance reads, the secret store reads and the secret-spans page reads
   // (engine-sql/segmented-writes.ts, page-spend.ts, embedding-provenance.ts, secret-store.ts, secret-spans-rows.ts; the store functions only `self.read`).
   // readSecretStoreSnapshot reads both tables from one snapshot and writes nothing.
@@ -213,28 +214,31 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   // Added when the repair, purge, rebuild, belief and archive lanes merged: each reads only (a row-lock read included), as its
   // engine-sql function and the Rust store function it calls show (test/rust-owner-ipc-read-classes.test.ts scans both).
   'countAccessReaderDrift', 'countBeliefBaselineSlugs', 'countConnectorCheckpointsKeyed', 'countKeptAtomRetirements',
-  'countKeptFailedReceipts', 'countLiveTimelineEntries', 'countPageChildOrphans',
-  'countPendingTextChunks', 'countPurgeProbe',
+  'countKeptFailedReceipts', 'countLiveFileBackedPages', 'countLiveTimelineEntries', 'countPageChildOrphans',
+  'countPendingTextChunks', 'countPurgeProbe', 'countSegmentedOriginPages', 'countUnfilledAttribution',
   'hasActiveAuditMarker', 'hasBeliefBaseline', 'hasBeliefEvents',
   'hasDrainableProjectionJob', 'hasSegmentedHistory', 'hasSegmentedPage',
-  'isDeferredReplacementHeld', 'listAliasTargets',
-  'listArchivedSourceIds', 'listArchivedSourceRows', 'listBeliefBaselinePending', 'listClosedConsolidationTies',
+  'isDeferredReplacementHeld', 'listAccessReaderDrift', 'listAliasTargets',
+  'listArchivedSourceIds', 'listArchivedSourceRows', 'listAtomFenceCandidates', 'listBeliefBaselinePending', 'listClosedConsolidationTies',
   'listOrphanedAliases', 'listOrphanLifetimes',
-  'listSourceChangedPagesAfter', 'readCycleListingInstant', 'listConceptInputRows', 'listConceptLineageRows',
-  'listConnectorSources', 'listDriftConflictGroups',
+  'listSourceChangedPagesAfter', 'readCycleListingInstant', 'listConceptInputRows', 'listConceptLineageRows', 'listConnectorFencePages',
+  'listConnectorSources', 'listContactRowPages', 'listDateBulletPages', 'listDriftConflictGroups',
   'listDuplicateFactRows', 'listEmbeddingCandidates', 'listExpiredArchivedSources',
-  'listFactsOnValidDay', 'listFileTombstones', 'listLabelFactCandidates',
+  'listFactsOnValidDay', 'listFailedWriteRequests', 'listFileTombstones', 'listLabelFactCandidates', 'listLegacyOriginPairs',
   'listLiveOriginPages', 'listOriginClaimants', 'listLivePagesByFileName', 'listLivePagesBySourcePaths', 'listLivePagesSharingFrontmatterId', 'readMeetingPage', 'listAttendanceMatches', 'listFreshnessTargets', 'listHostTopologyRows',
-  'listLoopSuppressions', 'listManagedSyncFailureKeys', 'listManagedSyncOrphanRows', 'listManualLinkTransitions', 'listMuteRecheckThreads', 'listNamedVisibilityRows', 'listOriginTwinCounts', 'listOrphanBindings', 'listOrphanConnectorCheckpoints',
-  'listOverwriteCandidates', 'listOverwriteLivePages', 'listOwnedContentRows',
-  'listPagesByOriginPath', 'listPurgeProbeItems', 'listProjectedFenceRows',
+  'listLoopSuppressions', 'listManagedSyncFailureKeys', 'listManagedSyncOrphanRows', 'listManualLinkTransitions',
+  'listMaterializedMarkerPages', 'listMuteRecheckThreads', 'listNamedVisibilityRows', 'listOriginTwinCounts',
+  'listOriginTwinGroups', 'listOrphanBindings', 'listOrphanConnectorCheckpoints',
+  'listOverwriteCandidates', 'listOverwriteLivePages', 'listOwnedContentRows', 'listPageTruths',
+  'listPagesByOriginPath', 'listPurgeProbeItems', 'listProjectedFenceRows', 'listProvenAttributionTargets',
   'listPurgedPageFactCandidates', 'listPurgedTakeRows', 'listQueuedPageProjections', 'listReceiptCompactionCandidates',
   'listRedactedFactCandidates', 'listRepairScanPages', 'listRequestsCarryingClaim', 'listRequestsHoldingStagings',
-  'listRestorableAtoms', 'listSafeChunksPending',
-  'listSegmentedLabelPages', 'listSourceHoldRecords', 'listSourceManagedSyncFailures', 'listSourceOAuthClients', 'listStaleAtoms', 'listStaleChunkVectors', 'listTimelineHistoryPages',
+  'listRestorableAtoms', 'listRetainedVersionBodies', 'listSafeChunksPending',
+  'listSegmentedLabelPages', 'listSegmentedPageSlugs', 'listSourceHoldRecords', 'listSourceManagedSyncFailures', 'listSourceOAuthClients',
+  'listSplitFactsPages', 'listStaleAtoms', 'listStaleChunkVectors', 'listTimelineHistoryPages', 'listTimelineMarkupRows',
   'listTimelineVersionWitnesses', 'listTwinMergeLosers', 'listUnexpiredFactIds', 'listUntiledSegmentedPages', 'listUnreviewedSyncTombstones',
   'listUnverifiedArchivedSourceIds', 'listVersionsAfter', 'listVersionsByChangeReason', 'listWriteRequestsByRequestIds',
-  'probeProjectionWindowCandidates', 'probeTornPages', 'readBeliefFactsById',
+  'probeProjectionWindowCandidates', 'probeTornPages', 'readArchivedVersionBody', 'readBeliefFactsById',
   'readBeliefRedactions', 'readBeliefStateRows', 'readBeliefTombstones', 'readChunkInputHashes', 'readChunkKeepState',
   'readChunkRowsFingerprint', 'readConfigForUpdate', 'readContentReceiptBinding', 'readDriftConflictBounds',
   'readDriftConflictDetails', 'readEngineMigrationHistory', 'readFactSnapshots',
@@ -244,6 +248,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readOriginIndexState', 'readPageDatabaseOnlyReason', 'readSourceMaxPageId', 'listFileClaimCandidates', 'readProjectionHead', 'readProjectionJobReason',
   'readPurgeReplaySchema', 'readReceiptCompactionWindow', 'readRepairBusyRows', 'readSourceDeleteImpact',
   'readSourcePurgeEpoch', 'readTimelineVersionBody',
+  'readVersionContent',
   // Added when the sync and notifier lanes merged: each reads only, as its engine-sql function and the Rust store function it calls
   // show (test/rust-owner-ipc-read-classes.test.ts scans both). A cursor declare or fetch and a lock take no entry here.
   'countBrainLivePages', 'countChunksBySource', 'countCompanyPages', 'countGitHolds',
@@ -441,6 +446,7 @@ const nothingLock = 'nothing: the lock is released when the call ends, so runnin
 
 /** Typed writes and the read that confirms each. */
 export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  setTakeSupersededBy: 'listTakePointers for that page',
   invalidateQueryCacheRows: 'nothing: the delete removes cached search results only, so running it again deletes none of what the first run removed',
   // repair-rust batches 6b and 6c: the twin merge's moves, the rename alias, the segmented chunk retire, the code edge clear, the secret store writes and
   // the secret-spans page rewrites. Each is one store write (`self.write`).
@@ -833,9 +839,11 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   deleteManagedSyncFailureObservation: 'listSourceManagedSyncFailures for that source',
   clearPageChildOrphans: 'countPageChildOrphans',
   deleteOrphanedAliases: 'listAliasTargets',
+  deriveAccessReaders: 'countAccessReaderDrift',
   recordSyncConversion: 'readSyncConversionRows for that source',
   requestGitHoldRetry: 'readGitHoldRetryRequest for that source',
   replaceVersionChangeReasons: 'listVersionsByChangeReason',
+  rewriteTimelineRow: 'getTimeline for that page',
   upsertPagePurges: nothingUpsert,
   restoreRedactedFactTexts: 'listRedactedFactCandidates',
   lockFactRows: nothingLock,

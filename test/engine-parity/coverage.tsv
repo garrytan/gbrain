@@ -6,8 +6,9 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 1256/2410
-# repair_foundations: 6/54
+# covered: 1309/2438
+# repair_followup: 6/28
+# repair_foundations: 8/54
 # lifecycle: 9/12
 # pages: 95/139
 # search: 7/8
@@ -35,7 +36,7 @@
 # import_guards: 11/14
 # persistence_journal: 103/274
 # retention_purge: 1/16
-# label_door: 0/6
+# label_door: 5/6
 # page_purge: 42/46
 # mention_pass: 2/40
 # entity_reads: 22/36
@@ -53,7 +54,7 @@
 # fact_relink_writes: 0/0
 # facts_cycle: 8/8
 # facts_cycle_sites: 1/17
-# facts_purge: 35/101
+# facts_purge: 36/101
 # purge_plan: 4/4
 # projection_rebuild: 0/34
 # facts_repair: 4/28
@@ -83,11 +84,11 @@
 # wanted_links: 2/2
 # content_setup: 1/2
 # write_misc: 73/141
-# repair_bookkeeping: 3/43
+# repair_bookkeeping: 11/43
 # write_attribution: 5/5
 # telemetry: 4/14
 # field_usage: 1/1
-# alias_fanout_reads: 9/18
+# alias_fanout_reads: 16/18
 # write_guards: 16/18
 # page_visibility: 5/7
 # remote_links: 0/6
@@ -111,7 +112,7 @@
 # shared_skill_members: 0/6
 # brief_reads: 6/6
 # reflex_reads: 0/3
-# doctor_derived: 0/30
+# doctor_derived: 24/30
 # doctor_persistence: 36/37
 # doctor_pages: 19/19
 # doctor_search: 1/11
@@ -126,7 +127,35 @@
 # session_state: 7/7
 # doctor_join: 9/9
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
-readRepairBusyRows	repair_foundations	no	0	no	-	-	-
+listAccessReaderDrift	repair_followup	no	0	no	-	-	-
+deriveAccessReaders	repair_followup	no	0	no	-	-	-
+listOriginTwinGroups	repair_followup	yes	1	no	yes	yes	serves
+listLegacyOriginPairs	repair_followup	yes	1	no	yes	yes	serves
+countLiveFileBackedPages	repair_followup	yes	2	no	yes	yes	serves
+listContactRowPages	repair_followup	no	0	no	-	-	-
+listSplitFactsPages	repair_followup	no	0	no	-	-	-
+listAtomFenceCandidates	repair_followup	yes	1	no	yes	yes	serves
+listPageTruths	repair_followup	no	0	no	-	-	-
+countSegmentedOriginPages	repair_followup	yes	1	no	yes	yes	serves
+listSegmentedPageSlugs	repair_followup	yes	2	no	yes	yes	serves
+listProvenAttributionTargets	repair_followup	no	0	no	-	-	-
+countUnfilledAttribution	repair_followup	no	0	no	-	-	-
+listFailedWriteRequests	repair_followup	no	0	no	-	-	-
+listTimelineMarkupRows	repair_followup	no	0	no	-	-	-
+listMaterializedMarkerPages	repair_followup	no	0	no	-	-	-
+rewriteTimelineRow	repair_followup	no	0	no	-	-	-
+listDateBulletPages	repair_followup	no	0	no	-	-	-
+listConnectorFencePages	repair_followup	no	0	no	-	-	-
+listRetainedVersionBodies	repair_followup	no	0	no	-	-	-
+readArchivedVersionBody	repair_followup	no	0	no	-	-	-
+readVersionContent	repair_followup	no	0	no	-	-	-
+listTakeSupersessionCandidates	repair_followup	no	0	no	-	-	-
+listTakePointers	repair_followup	no	0	no	-	-	-
+listTakeSupersedeReceipts	repair_followup	no	0	no	-	-	-
+setTakeSupersededBy	repair_followup	no	0	no	-	-	-
+listAcceptedTakeRemovals	repair_followup	no	0	no	-	-	-
+readTakeRowTier	repair_followup	no	0	no	-	-	-
+readRepairBusyRows	repair_foundations	yes	1	no	yes	yes	serves
 restoreOntologyFact	repair_foundations	yes	2	no	yes	yes	serves
 listSessionFactsForClassification	repair_foundations	no	0	no	-	-	-
 listSessionFactTwins	repair_foundations	no	0	no	-	-	-
@@ -143,8 +172,8 @@ lockFactRows	repair_foundations	no	0	no	-	-	-
 expireFactWithNote	repair_foundations	no	0	no	-	-	-
 expirePageFactsBySource	repair_foundations	no	0	no	-	-	-
 readMaxFactRowNum	repair_foundations	no	0	no	-	-	-
-listExtractorFactsForClassification	repair_foundations	no	0	no	-	-	-
-listOntologyFactCandidates	repair_foundations	yes	2	no	yes	yes	serves
+listExtractorFactsForClassification	repair_foundations	yes	1	no	yes	yes	serves
+listOntologyFactCandidates	repair_foundations	yes	4	no	yes	yes	serves
 listFactsOnValidDay	repair_foundations	no	0	no	-	-	-
 readLivePageByPath	repair_foundations	no	0	no	-	-	-
 listUnwithdrawnFacts	repair_foundations	no	0	no	-	-	-
@@ -176,7 +205,7 @@ listUnmatchedGenerationRows	repair_foundations	no	0	no	-	-	-
 listRestorableGenerationRows	repair_foundations	no	0	no	-	-	-
 readHeldGenerationProposal	repair_foundations	no	0	no	-	-	-
 replaceOpCheckpointAtVersion	repair_foundations	yes	1	no	yes	yes	serves
-readOldestSyncHoldAt	repair_foundations	yes	1	no	yes	yes	serves
+readOldestSyncHoldAt	repair_foundations	yes	3	no	yes	yes	serves
 readLastFinishedJobAt	repair_foundations	yes	2	no	yes	yes	serves
 readReindexSpendInputs	repair_foundations	no	0	no	-	-	-
 insertImpactLogRow	repair_foundations	no	0	no	-	-	-
@@ -185,24 +214,24 @@ disconnect	lifecycle	yes	2	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	3	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	101	no	yes	yes	serves
+transaction	lifecycle	yes	103	no	yes	yes	serves
 transactionDirect	lifecycle	yes	9	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
 listCatalogRelations	lifecycle	no	0	no	-	-	-
 readCatalogSchemaVersion	lifecycle	no	0	no	-	-	-
 listCatalogForeignKeys	lifecycle	no	0	no	-	-	-
-getPage	pages	yes	136	yes	yes	yes	serves
-readPageSnapshot	pages	yes	70	no	yes	yes	serves
+getPage	pages	yes	141	yes	yes	yes	serves
+readPageSnapshot	pages	yes	72	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	5	no	yes	yes	serves
 lockPageKeys	pages	yes	3	no	yes	yes	serves
-putPage	pages	yes	608	yes	yes	yes	serves
+putPage	pages	yes	637	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
-deletePage	pages	yes	37	yes	yes	yes	serves
+deletePage	pages	yes	44	yes	yes	yes	serves
 deletePages	pages	yes	5	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	183	yes	yes	yes	serves
+softDeletePage	pages	yes	189	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	12	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	9	no	yes	yes	serves
@@ -251,7 +280,7 @@ readPageIdentity	pages	no	0	no	-	-	-
 markSourceSynced	pages	yes	12	no	yes	yes	serves
 advanceSyncCheckpoint	pages	no	0	no	-	-	-
 countSourcePages	pages	no	0	no	-	-	-
-insertSource	pages	yes	6	no	yes	yes	serves
+insertSource	pages	yes	8	no	yes	yes	serves
 deleteSourceRecord	pages	yes	2	no	yes	yes	serves
 readPageSizeRows	pages	yes	1	no	yes	yes	serves
 holdPageEmbedding	pages	yes	3	no	yes	yes	serves
@@ -276,7 +305,7 @@ readLivePagesByIds	pages	no	0	no	-	-	-
 listStaleAtoms	pages	no	0	no	-	-	-
 getPageSealState	pages	yes	2	no	yes	yes	serves
 refreshPageOrigin	pages	yes	2	no	yes	yes	serves
-readLivePageIdBySlug	pages	yes	1	no	yes	yes	serves
+readLivePageIdBySlug	pages	yes	2	no	yes	yes	serves
 readPageTierRef	pages	no	0	no	-	-	-
 readPageTierRows	pages	no	0	no	-	-	-
 pageHasFrontmatterKey	pages	no	0	no	-	-	-
@@ -414,7 +443,7 @@ listWithdrawalChunks	chunks	yes	1	no	yes	yes	serves
 deleteChunksForPages	chunks	yes	1	no	yes	yes	serves
 listContextualModeCandidates	chunks	yes	1	no	yes	yes	serves
 resolveFrozenHits	chunks	yes	5	no	yes	yes	serves
-upsertChunks	chunks	yes	36	yes	yes	yes	serves
+upsertChunks	chunks	yes	37	yes	yes	yes	serves
 sealChunks	chunks	yes	43	no	yes	yes	serves
 getChunks	chunks	yes	37	yes	yes	yes	serves
 getChunkPage	chunks	yes	11	no	yes	yes	serves
@@ -463,7 +492,7 @@ listFactsFencePages	extraction	no	0	no	-	-	-
 listSweepStalePages	extraction	no	0	no	-	-	-
 listSweepDeferredPages	extraction	no	0	no	-	-	-
 listPageRefsForSlugs	extraction	no	0	no	-	-	-
-addLink	links	yes	101	yes	yes	yes	serves
+addLink	links	yes	103	yes	yes	yes	serves
 addLinksBatch	links	yes	24	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	8	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	3	no	yes	yes	serves
@@ -503,7 +532,7 @@ listTimelineOrphanPages	timeline	yes	1	no	yes	yes	serves
 listTimelineHistoryPages	timeline	no	0	no	-	-	-
 listTimelineVersionWitnesses	timeline	no	0	no	-	-	-
 readTimelineVersionBody	timeline	no	0	no	-	-	-
-addTimelineEntry	timeline	yes	35	yes	yes	yes	serves
+addTimelineEntry	timeline	yes	37	yes	yes	yes	serves
 addTimelineEntriesBatch	timeline	yes	1	no	yes	yes	serves
 getTimeline	timeline	yes	15	yes	yes	yes	serves
 getTimelineForDate	timeline	yes	2	no	yes	yes	serves
@@ -527,9 +556,9 @@ listRekeyLosers	ontology	yes	2	no	yes	yes	serves
 repointSupersededToKept	ontology	yes	1	no	yes	yes	serves
 clearOntologySlots	ontology	yes	1	no	yes	yes	serves
 deleteRekeyLosers	ontology	yes	1	no	yes	yes	serves
-putRawData	raw_files	yes	9	yes	yes	yes	serves
+putRawData	raw_files	yes	10	yes	yes	yes	serves
 getRawData	raw_files	yes	3	yes	yes	yes	serves
-upsertFile	raw_files	yes	8	no	yes	yes	serves
+upsertFile	raw_files	yes	9	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	3	no	yes	yes	serves
 listFiles	raw_files	yes	1	no	yes	yes	refuses:files
@@ -570,6 +599,11 @@ countOffGridTakeWeights	takes	no	0	no	-	-	-
 planFactPurgeTakes	takes	yes	1	no	yes	yes	serves
 listTakeRowsForPage	takes	yes	1	no	yes	yes	serves
 readTakePreimages	takes	no	0	no	-	-	-
+readTakeClaim	takes	yes	3	no	yes	yes	serves
+upsertTakeHorizon	takes	yes	3	no	yes	yes	serves
+deleteTakeHorizon	takes	yes	2	no	yes	yes	serves
+listTakeHorizons	takes	yes	3	no	yes	yes	serves
+listHorizonScanRows	takes	yes	2	no	yes	yes	serves
 readOpCheckpointDoc	takes	no	0	no	-	-	-
 listHeldFenceTakeRows	takes	yes	1	no	yes	yes	serves
 readTakeRowTrust	takes	no	0	no	-	-	-
@@ -580,11 +614,6 @@ findTakeId	takes	yes	8	no	yes	yes	serves
 listTakeHoldersAtRows	takes	yes	3	no	yes	yes	serves
 listTopResolvedTakesForHolder	takes	yes	1	no	yes	yes	serves
 listAbandonedTakes	takes	yes	1	no	yes	yes	serves
-upsertTakeHorizon	takes	yes	3	no	yes	yes	serves
-readTakeClaim	takes	yes	3	no	yes	yes	serves
-listTakeHorizons	takes	yes	3	no	yes	yes	serves
-listHorizonScanRows	takes	yes	2	no	yes	yes	serves
-deleteTakeHorizon	takes	yes	2	no	yes	yes	serves
 getDreamVerdict	dream	yes	1	yes	yes	yes	serves
 putDreamVerdict	dream	yes	2	yes	yes	yes	serves
 sweepDreamVerdicts	dream	yes	1	no	yes	yes	serves
@@ -630,7 +659,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	yes	1	no	yes	yes	serves
 insertFact	facts	yes	68	yes	yes	yes	serves
-insertFacts	facts	yes	87	no	yes	yes	serves
+insertFacts	facts	yes	93	no	yes	yes	serves
 deleteFactsForPage	facts	yes	3	no	yes	yes	serves
 expireFact	facts	yes	26	no	yes	yes	serves
 listFactsByEntity	facts	yes	34	yes	yes	yes	serves
@@ -645,7 +674,7 @@ restoreFactPreimage	facts	no	0	no	-	-	-
 listFactIdsBySourcePrefix	facts	no	0	no	-	-	-
 expireFactRows	facts	no	0	no	-	-	-
 findCandidateDuplicates	facts	yes	6	yes	yes	yes	serves
-consolidateFact	facts	yes	5	no	yes	yes	serves
+consolidateFact	facts	yes	7	no	yes	yes	serves
 findTrajectory	facts	yes	7	yes	yes	yes	serves
 getFactsHealth	facts	yes	3	yes	yes	yes	serves
 readStaleFactEmbeddingCensus	facts	no	0	no	-	-	-
@@ -746,21 +775,21 @@ readLiveFenceFactAt	facts	no	0	no	-	-	-
 listFactsAboveWriter	facts	no	0	no	-	-	-
 readTierProjectionPage	facts	no	0	no	-	-	-
 readPageInlineBody	facts	no	0	no	-	-	-
-allocateBodyOccurrenceIds	segmented_body	yes	24	no	yes	yes	serves
-stageSegmentTexts	segmented_body	yes	26	no	yes	yes	serves
+allocateBodyOccurrenceIds	segmented_body	yes	26	no	yes	yes	serves
+stageSegmentTexts	segmented_body	yes	27	no	yes	yes	serves
 readSegmentTexts	segmented_body	yes	8	no	yes	yes	serves
-stageManifestRows	segmented_body	yes	26	no	yes	yes	serves
+stageManifestRows	segmented_body	yes	27	no	yes	yes	serves
 readManifest	segmented_body	yes	11	no	yes	yes	serves
 readSegmentedEmbedPage	segmented_body	yes	1	no	yes	yes	serves
 stageSegmentChunks	segmented_body	yes	9	no	yes	yes	serves
-createSegmentedPageShell	segmented_body	yes	36	no	yes	yes	serves
-flipBodyGeneration	segmented_body	yes	37	no	yes	yes	serves
+createSegmentedPageShell	segmented_body	yes	40	no	yes	yes	serves
+flipBodyGeneration	segmented_body	yes	39	no	yes	yes	serves
 sealSegmentedPage	segmented_body	yes	9	no	yes	yes	serves
-openBodyStaging	segmented_body	yes	27	no	yes	yes	serves
-setBodyStagingState	segmented_body	yes	26	no	yes	yes	serves
+openBodyStaging	segmented_body	yes	28	no	yes	yes	serves
+setBodyStagingState	segmented_body	yes	27	no	yes	yes	serves
 sweepSegments	segmented_body	yes	4	no	yes	yes	serves
 readSegmentDerivations	segmented_body	yes	8	no	yes	yes	serves
-upsertSegmentDerivations	segmented_body	yes	8	no	yes	yes	serves
+upsertSegmentDerivations	segmented_body	yes	9	no	yes	yes	serves
 retireSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 lockBodyStagingState	segmented_body	no	0	no	-	-	-
 listChunkedOccurrences	segmented_body	no	0	no	-	-	-
@@ -828,7 +857,7 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	2	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
 getConfig	config	yes	22	no	yes	yes	serves
-setConfig	config	yes	34	no	yes	yes	serves
+setConfig	config	yes	35	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
 listConfigKeys	config	yes	5	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -882,7 +911,7 @@ writeDrainLeaseHolder	persistence_journal	no	0	no	-	-	-
 refreshDrainLeaseHolder	persistence_journal	no	0	no	-	-	-
 releaseDrainLeaseHolder	persistence_journal	no	0	no	-	-	-
 readChronicleBackfillBatch	persistence_journal	yes	2	no	yes	yes	serves
-declarePersistence	persistence_journal	yes	12	no	yes	yes	serves
+declarePersistence	persistence_journal	yes	13	no	yes	yes	serves
 requireSynchronousCommit	persistence_journal	no	0	no	-	-	-
 readJournalLimitRows	persistence_journal	no	0	no	-	-	-
 readHeldPageRows	persistence_journal	yes	1	no	yes	yes	serves
@@ -902,9 +931,9 @@ readGitHoldReportInputs	persistence_journal	yes	1	no	yes	yes	serves
 readSourcePurgeEpoch	persistence_journal	no	0	no	-	-	-
 lockGitHoldSummary	persistence_journal	yes	1	no	yes	yes	serves
 adjustGitHoldSummary	persistence_journal	yes	1	no	yes	yes	serves
-readGitHoldRow	persistence_journal	yes	1	no	yes	yes	serves
-writeGitHoldRow	persistence_journal	yes	2	no	yes	yes	serves
-replaceGitHoldRow	persistence_journal	yes	1	no	yes	yes	serves
+readGitHoldRow	persistence_journal	yes	2	no	yes	yes	serves
+writeGitHoldRow	persistence_journal	yes	4	no	yes	yes	serves
+replaceGitHoldRow	persistence_journal	yes	2	no	yes	yes	serves
 deleteGitHoldRow	persistence_journal	yes	1	no	yes	yes	serves
 countGitHolds	persistence_journal	yes	2	no	yes	yes	serves
 readGitHoldListingRows	persistence_journal	yes	1	no	yes	yes	serves
@@ -985,7 +1014,7 @@ shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
 readCounterRows	persistence_journal	yes	3	no	yes	yes	serves
 readAdmissionRate	persistence_journal	no	0	no	-	-	-
 lockPersistenceCounters	persistence_journal	yes	36	no	yes	yes	serves
-insertWriteRequest	persistence_journal	yes	43	no	yes	yes	serves
+insertWriteRequest	persistence_journal	yes	44	no	yes	yes	serves
 insertWriteRequestGroup	persistence_journal	no	0	no	-	-	-
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
 stampWriteClaim	persistence_journal	yes	20	no	yes	yes	serves
@@ -1138,12 +1167,12 @@ listRederiveHeldConceptIds	retention_purge	no	0	no	-	-	-
 listExpiredPages	retention_purge	no	0	no	-	-	-
 listExpiredPageIds	retention_purge	no	0	no	-	-	-
 listOwedExpiredPages	retention_purge	no	0	no	-	-	-
-readPrivacyOrigin	label_door	no	0	no	-	-	-
-listOriginDependents	label_door	no	0	no	-	-	-
-listCheckoutFiles	label_door	no	0	no	-	-	-
-readPageLabelRow	label_door	no	0	no	-	-	-
+readPrivacyOrigin	label_door	yes	2	no	yes	yes	serves
+listOriginDependents	label_door	yes	2	no	yes	yes	serves
+listCheckoutFiles	label_door	yes	1	no	yes	yes	serves
+readPageLabelRow	label_door	yes	2	no	yes	yes	serves
 readLabelGuardTiers	label_door	no	0	no	-	-	-
-writePageLabelGuard	label_door	no	0	no	-	-	-
+writePageLabelGuard	label_door	yes	2	no	yes	yes	serves
 listPurgeClaimFacts	page_purge	yes	2	no	yes	yes	serves
 listPurgeClaimTakes	page_purge	yes	2	no	yes	yes	serves
 listPurgeSegmentClaims	page_purge	yes	2	no	yes	yes	serves
@@ -1546,7 +1575,7 @@ readLiveStoredBody	facts_cycle_sites	no	0	no	-	-	-
 countSegmentedVersionsOfPage	facts_cycle_sites	no	0	no	-	-	-
 readSourceDeleteImpact	facts_purge	no	0	no	-	-	-
 writeReasonPurgeTombstones	facts_purge	no	0	no	-	-	-
-listFileTombstones	facts_purge	no	0	no	-	-	-
+listFileTombstones	facts_purge	yes	1	no	yes	yes	serves
 listVersionsByChangeReason	facts_purge	no	0	no	-	-	-
 replaceVersionChangeReasons	facts_purge	no	0	no	-	-	-
 deletePurgedSlugStoreRows	facts_purge	no	0	no	-	-	-
@@ -1574,7 +1603,7 @@ listUnfencedFactRows	facts_purge	no	0	no	-	-	-
 listHeldFenceFactRows	facts_purge	no	0	no	-	-	-
 listWithdrawalSlugs	facts_purge	no	0	no	-	-	-
 expireFactsByWithdrawal	facts_purge	no	0	no	-	-	-
-insertFactPurge	facts_purge	yes	17	no	yes	yes	serves
+insertFactPurge	facts_purge	yes	18	no	yes	yes	serves
 insertTakePurge	facts_purge	yes	10	no	yes	yes	serves
 upsertPagePurges	facts_purge	yes	5	no	yes	yes	serves
 readPurgeSourceLocalPath	facts_purge	no	0	no	-	-	-
@@ -1686,9 +1715,9 @@ readProjectionBacklog	projection_rebuild	no	0	no	-	-	-
 listOrphanedAliases	facts_repair	no	0	no	-	-	-
 loopFactDrift	facts_repair	no	0	no	-	-	-
 closedLoopWithActiveFact	facts_repair	no	0	no	-	-	-
-listClosedConsolidationTies	facts_repair	yes	1	no	yes	yes	serves
-listPagelessEntityFacts	facts_repair	yes	1	no	yes	yes	serves
-listDuplicateFactRows	facts_repair	yes	1	no	yes	yes	serves
+listClosedConsolidationTies	facts_repair	yes	2	no	yes	yes	serves
+listPagelessEntityFacts	facts_repair	yes	2	no	yes	yes	serves
+listDuplicateFactRows	facts_repair	yes	2	no	yes	yes	serves
 readFactSnapshots	facts_repair	no	0	no	-	-	-
 listConceptLineageRows	facts_repair	no	0	no	-	-	-
 listConceptInputRows	facts_repair	no	0	no	-	-	-
@@ -1864,7 +1893,7 @@ findAnomalies	salience_enrich	yes	6	yes	yes	yes	serves
 countZeroWeightWithTakes	salience_enrich	yes	1	no	yes	yes	serves
 listGlobalPurgeWithdrawals	trust	yes	1	no	yes	yes	serves
 hasCoveringFactWithdrawal	trust	no	0	no	-	-	-
-insertFactWithdrawal	trust	yes	16	no	yes	yes	serves
+insertFactWithdrawal	trust	yes	19	no	yes	yes	serves
 isFactWithdrawn	trust	yes	1	no	yes	yes	serves
 isFactPurged	trust	yes	4	no	yes	yes	serves
 listFactWithdrawalDates	trust	no	0	no	-	-	-
@@ -1909,7 +1938,7 @@ listEntityIdentityRows	entity_identities	yes	16	no	yes	yes	serves
 readEntityIdentityIdsForPages	entity_identities	yes	1	no	yes	yes	serves
 readCanonicalTwin	entity_identities	yes	1	no	yes	yes	serves
 listSourceRecords	cli_reads_import	yes	5	no	yes	yes	serves
-readSourceIncarnation	cli_reads_import	yes	3	no	yes	yes	serves
+readSourceIncarnation	cli_reads_import	yes	5	no	yes	yes	serves
 readSyncDispatchRow	cli_reads_import	no	0	no	-	-	-
 readRetainedSources	cli_reads_import	no	0	no	-	-	-
 hasCompanyBrainReceipt	cli_reads_import	no	0	no	-	-	-
@@ -1993,8 +2022,8 @@ readPageRevisionWriter	write_misc	no	0	no	-	-	-
 readRevisionWriterRequest	write_misc	no	0	no	-	-	-
 writeSyncAdmissionStamp	write_misc	no	0	no	-	-	-
 readSyncAdmissionEffects	write_misc	no	0	no	-	-	-
-readOpCheckpointRecord	write_misc	yes	4	no	yes	yes	serves
-writeOpCheckpointRecord	write_misc	yes	8	no	yes	yes	serves
+readOpCheckpointRecord	write_misc	yes	5	no	yes	yes	serves
+writeOpCheckpointRecord	write_misc	yes	16	no	yes	yes	serves
 purgeStaleCheckpoints	write_misc	no	0	no	-	-	-
 readHealthMemoClock	write_misc	no	0	no	-	-	-
 listSynopsisSourceIds	write_misc	no	0	no	-	-	-
@@ -2078,7 +2107,7 @@ listPagesNamingReader	write_misc	yes	1	no	yes	yes	serves
 purgeStaleAppliedCaptures	write_misc	no	0	no	-	-	-
 listAdminClientRows	write_misc	no	0	no	-	-	-
 hasLabelledOnlyMemberAmong	write_misc	no	0	no	-	-	-
-listSourceIncarnations	repair_bookkeeping	no	0	no	-	-	-
+listSourceIncarnations	repair_bookkeeping	yes	5	no	yes	yes	serves
 listOrphanBindings	repair_bookkeeping	no	0	no	-	-	-
 deleteOrphanBinding	repair_bookkeeping	no	0	no	-	-	-
 readLoopFactState	repair_bookkeeping	no	0	no	-	-	-
@@ -2108,18 +2137,18 @@ readOriginIndexState	repair_bookkeeping	no	0	no	-	-	-
 listOriginTwinCounts	repair_bookkeeping	no	0	no	-	-	-
 listAliasTargets	repair_bookkeeping	no	0	no	-	-	-
 deleteOrphanedAliases	repair_bookkeeping	no	0	no	-	-	-
-listSafeChunksPending	repair_bookkeeping	no	0	no	-	-	-
-listLiveOriginPages	repair_bookkeeping	no	0	no	-	-	-
-listOriginClaimants	repair_bookkeeping	no	0	no	-	-	-
-listRepairScanPages	repair_bookkeeping	no	0	no	-	-	-
+listSafeChunksPending	repair_bookkeeping	yes	1	no	yes	yes	serves
+listLiveOriginPages	repair_bookkeeping	yes	1	no	yes	yes	serves
+listOriginClaimants	repair_bookkeeping	yes	1	no	yes	yes	serves
+listRepairScanPages	repair_bookkeeping	yes	3	no	yes	yes	serves
 listUnreviewedSyncTombstones	repair_bookkeeping	no	0	no	-	-	-
-listTwinMergeLosers	repair_bookkeeping	no	0	no	-	-	-
-listPagesByOriginPath	repair_bookkeeping	no	0	no	-	-	-
+listTwinMergeLosers	repair_bookkeeping	yes	1	no	yes	yes	serves
+listPagesByOriginPath	repair_bookkeeping	yes	1	no	yes	yes	serves
 readDriftConflictBounds	repair_bookkeeping	no	0	no	-	-	-
 listDriftConflictGroups	repair_bookkeeping	no	0	no	-	-	-
 readDriftConflictDetails	repair_bookkeeping	no	0	no	-	-	-
-listUntiledSegmentedPages	repair_bookkeeping	yes	1	no	yes	yes	serves
-listSourceHoldRecords	repair_bookkeeping	no	0	no	-	-	-
+listUntiledSegmentedPages	repair_bookkeeping	yes	2	no	yes	yes	serves
+listSourceHoldRecords	repair_bookkeeping	yes	1	no	yes	yes	serves
 requestGitHoldRetry	repair_bookkeeping	yes	1	no	yes	yes	serves
 readWriteAttributionNames	write_attribution	yes	6	no	yes	yes	serves
 readPageRevisionAttribution	write_attribution	yes	3	no	yes	yes	serves
@@ -2152,13 +2181,13 @@ readSourceSlugProbe	alias_fanout_reads	no	0	no	-	-	-
 readStoredSlugSpellings	alias_fanout_reads	yes	1	no	yes	yes	serves
 readRowSecurityTables	alias_fanout_reads	yes	2	no	yes	yes	serves
 listSlugSpellingCandidates	alias_fanout_reads	yes	2	no	yes	yes	serves
-readServerEncoding	alias_fanout_reads	no	0	no	-	-	-
-readRowSecurityBrainTables	alias_fanout_reads	no	0	no	-	-	-
-readSlugRepairSource	alias_fanout_reads	no	0	no	-	-	-
-listSourceSlugSpellingCandidates	alias_fanout_reads	no	0	no	-	-	-
-readSpellingKeyPages	alias_fanout_reads	no	0	no	-	-	-
-readSlugRepairPage	alias_fanout_reads	no	0	no	-	-	-
-readPageSlugInSource	alias_fanout_reads	no	0	no	-	-	-
+readServerEncoding	alias_fanout_reads	yes	1	no	yes	yes	serves
+readRowSecurityBrainTables	alias_fanout_reads	yes	1	no	yes	yes	serves
+readSlugRepairSource	alias_fanout_reads	yes	1	no	yes	yes	serves
+listSourceSlugSpellingCandidates	alias_fanout_reads	yes	1	no	yes	yes	serves
+readSpellingKeyPages	alias_fanout_reads	yes	1	no	yes	yes	serves
+readSlugRepairPage	alias_fanout_reads	yes	1	no	yes	yes	serves
+readPageSlugInSource	alias_fanout_reads	yes	1	no	yes	yes	serves
 hasSegmentStorage	write_guards	yes	1	no	yes	yes	serves
 readPageOrigin	write_guards	yes	3	no	yes	yes	serves
 listRevivalPages	write_guards	yes	1	no	yes	yes	serves
@@ -2337,36 +2366,36 @@ readBriefPageVersions	brief_reads	yes	1	no	yes	yes	serves
 readReflexLiveKeys	reflex_reads	no	0	no	-	-	-
 readReflexPages	reflex_reads	no	0	no	-	-	-
 readBriefEntityPages	reflex_reads	no	0	no	-	-	-
-readIgnoredPrivacyLabelCounts	doctor_derived	no	0	no	-	-	-
-countSafeIndexPending	doctor_derived	no	0	no	-	-	-
-countCredentialProjectionPending	doctor_derived	no	0	no	-	-	-
-countPagesByTypeAndOwner	doctor_derived	no	0	no	-	-	-
-listRecordedTombstones	doctor_derived	no	0	no	-	-	-
-countDerivedVisibility	doctor_derived	no	0	no	-	-	-
-listUntiledSegmentedPageRows	doctor_derived	no	0	no	-	-	-
-listTimelineHistoryBatch	doctor_derived	no	0	no	-	-	-
-readPageCompiledTruths	doctor_derived	no	0	no	-	-	-
-readEmbeddingBacklogAge	doctor_derived	no	0	no	-	-	-
+readIgnoredPrivacyLabelCounts	doctor_derived	yes	1	no	yes	yes	serves
+countSafeIndexPending	doctor_derived	yes	1	no	yes	yes	serves
+countCredentialProjectionPending	doctor_derived	yes	1	no	yes	yes	serves
+countPagesByTypeAndOwner	doctor_derived	yes	1	no	yes	yes	serves
+listRecordedTombstones	doctor_derived	yes	1	no	yes	yes	serves
+countDerivedVisibility	doctor_derived	yes	1	no	yes	yes	serves
+listUntiledSegmentedPageRows	doctor_derived	yes	1	no	yes	yes	serves
+listTimelineHistoryBatch	doctor_derived	yes	1	no	yes	yes	serves
+readPageCompiledTruths	doctor_derived	yes	1	no	yes	yes	serves
+readEmbeddingBacklogAge	doctor_derived	yes	1	no	yes	yes	serves
 readEmbedBacklogRows	doctor_derived	no	0	no	-	-	-
-listBudgetLimitedRows	doctor_derived	no	0	no	-	-	-
-readBudgetHoldAge	doctor_derived	no	0	no	-	-	-
-listImageAssetFiles	doctor_derived	no	0	no	-	-	-
-listAmbiguousExtractionInputs	doctor_derived	no	0	no	-	-	-
-listExtractionInputReceipts	doctor_derived	no	0	no	-	-	-
-listUnpricedDerivationModels	doctor_derived	no	0	no	-	-	-
-listRestorableAtomRetirements	doctor_derived	no	0	no	-	-	-
-countLedgerCoveredAtomRetirements	doctor_derived	no	0	no	-	-	-
-listLiveGenerationRetirements	doctor_derived	no	0	no	-	-	-
-listHeldGenerations	doctor_derived	no	0	no	-	-	-
-listOrphanGenerationCandidates	doctor_derived	no	0	no	-	-	-
-readAtomProvenanceCounts	doctor_derived	no	0	no	-	-	-
+listBudgetLimitedRows	doctor_derived	yes	1	no	yes	yes	serves
+readBudgetHoldAge	doctor_derived	yes	1	no	yes	yes	serves
+listImageAssetFiles	doctor_derived	yes	1	no	yes	yes	serves
+listAmbiguousExtractionInputs	doctor_derived	yes	1	no	yes	yes	serves
+listExtractionInputReceipts	doctor_derived	yes	1	no	yes	yes	serves
+listUnpricedDerivationModels	doctor_derived	yes	1	no	yes	yes	serves
+listRestorableAtomRetirements	doctor_derived	yes	1	no	yes	yes	serves
+countLedgerCoveredAtomRetirements	doctor_derived	yes	1	no	yes	yes	serves
+listLiveGenerationRetirements	doctor_derived	yes	1	no	yes	yes	serves
+listHeldGenerations	doctor_derived	yes	1	no	yes	yes	serves
+listOrphanGenerationCandidates	doctor_derived	yes	1	no	yes	yes	serves
+readAtomProvenanceCounts	doctor_derived	yes	1	no	yes	yes	serves
 listBodyRecheckGroups	doctor_derived	no	0	no	-	-	-
 countReusedManagedAtoms	doctor_derived	no	0	no	-	-	-
 readBodyRecheckPage	doctor_derived	no	0	no	-	-	-
 listBodyRecheckVersions	doctor_derived	no	0	no	-	-	-
-readExtractRollup7d	doctor_derived	no	0	no	-	-	-
+readExtractRollup7d	doctor_derived	yes	1	no	yes	yes	serves
 readExtractKindRollup7d	doctor_derived	no	0	no	-	-	-
-listRecordedHaltReasons7d	doctor_derived	no	0	no	-	-	-
+listRecordedHaltReasons7d	doctor_derived	yes	1	no	yes	yes	serves
 listCapacityCounters	doctor_persistence	yes	2	no	yes	yes	serves
 listOutstandingHolders	doctor_persistence	yes	2	no	yes	yes	serves
 countPersistenceRequestRows	doctor_persistence	yes	2	no	yes	yes	serves

@@ -9,8 +9,8 @@
  *    linked to and the page that linked to it are live and unchanged.
  *  - Regression: the Rust engine refused every page purge (delete-page.test.ts, the raw_sql refusal in
  *    repair/origin-carry.ts), because the purge parked, swept and deleted through raw SQL.
- *  - Rust: the typed purge members run, but the current whole operation still stops on a raw_sql refusal.
- *    The Rust tally records that stop; this case is not proof of complete Rust page-purge parity.
+ *  - Rust: this populated whole-operation case compares equal after the generation ledger scrub uses typed members.
+ *    This case does not prove retention purge or every other purge path.
  *  - Why existing coverage misses it: delete-page.test.ts pins only the refusal on Rust; the page purge suites
  *    (test/page-purge*.test.ts) run on PGLite and Postgres only.
  *  - Seam: the delete_page and put_page operation handlers, whole, with a local (trusted) caller and the arm's own

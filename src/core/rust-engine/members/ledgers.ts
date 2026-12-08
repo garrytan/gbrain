@@ -63,6 +63,12 @@ export const LEDGER_MEMBERS = {
   insertImpactLogRow: 'raw_sql',
   listTopResolvedTakesForHolder: 'takes',
   listAbandonedTakes: 'takes',
+  listTakeSupersessionCandidates: 'takes',
+  listTakePointers: 'takes',
+  listTakeSupersedeReceipts: 'persistence_journal',
+  setTakeSupersededBy: 'takes',
+  listAcceptedTakeRemovals: 'takes',
+  readTakeRowTier: 'takes',
   countZeroWeightWithTakes: 'salience',
   hasCodeEdgesSymbol: 'code_edges',
   // Decide family, group B: calibration profiles (the eval_capture capability serves the decide family's Z-tag records).

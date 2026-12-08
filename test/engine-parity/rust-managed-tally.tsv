@@ -45,11 +45,13 @@ test/engine-parity/decide-proposals.test.ts	8	0
 test/engine-parity/decide-store.test.ts	35	0
 test/engine-parity/delegated-grant.test.ts	2	0
 test/engine-parity/delete-page-if-unchanged.test.ts	5	0
+test/engine-parity/delete-page.test.ts	5	0
 test/engine-parity/derivation-purge-record.test.ts	5	0
 test/engine-parity/derivation-sweep.test.ts	4	0
 test/engine-parity/doctor-acc.test.ts	9	0
 test/engine-parity/doctor-brain.test.ts	5	0
 test/engine-parity/doctor-checkpoints.test.ts	11	0
+test/engine-parity/doctor-derived.test.ts	15	0
 test/engine-parity/doctor-join-checks.test.ts	8	0
 test/engine-parity/doctor-pages.test.ts	17	0
 test/engine-parity/doctor-persistence.test.ts	6	0
@@ -150,7 +152,7 @@ test/engine-parity/page-purge-journal.test.ts	7	0
 test/engine-parity/page-purge-reads.test.ts	12	0
 test/engine-parity/page-purge-scrubs.test.ts	4	0
 test/engine-parity/page-purge-sweep.test.ts	6	2
-test/engine-parity/page-purge.test.ts	0	1
+test/engine-parity/page-purge.test.ts	1	0
 test/engine-parity/page-read-options.test.ts	3	0
 test/engine-parity/page-repair-writes.test.ts	5	0
 test/engine-parity/page-snapshot-alias.test.ts	2	0
@@ -175,8 +177,14 @@ test/engine-parity/read-shared-revision.test.ts	3	0
 test/engine-parity/readable-fact-pages.test.ts	1	0
 test/engine-parity/reads-privacy.test.ts	79	0
 test/engine-parity/referrer-reads.test.ts	5	0
+test/engine-parity/repair-busy.test.ts	1	0
+test/engine-parity/repair-facts-previews.test.ts	5	0
+test/engine-parity/repair-fence-kinds.test.ts	5	1
 test/engine-parity/repair-fence-records.test.ts	4	0
 test/engine-parity/repair-frontmatter-holds.test.ts	0	1
+test/engine-parity/repair-hold-reads.test.ts	3	0
+test/engine-parity/repair-page-scans.test.ts	4	1
+test/engine-parity/repair-plan-scans.test.ts	2	0
 test/engine-parity/repair-slug-spelling.test.ts	0	1
 test/engine-parity/resolve-reads.test.ts	7	0
 test/engine-parity/restriction-flag-reads.test.ts	3	0
@@ -193,6 +201,7 @@ test/engine-parity/segmented-mirror-effects.test.ts	1	1
 test/engine-parity/session-state-cap.test.ts	13	0
 test/engine-parity/session-state.test.ts	7	0
 test/engine-parity/slug-normalize.test.ts	4	13
+test/engine-parity/slug-spelling-repair-reads.test.ts	1	1
 test/engine-parity/source-federate-writes.test.ts	1	2
 test/engine-parity/source-suggestion.test.ts	1	0
 test/engine-parity/spend-log.test.ts	11	0
