@@ -28,6 +28,7 @@ import type { FactAttribution } from '../engine.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { applySlotEnds } from './slot-ends.ts';
+import { matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
 
 export const ENTITY_FACTS_CAP = 5;
 export const LINKED_FACTS_CAP = 3;
@@ -48,7 +49,7 @@ export function stripCollapseColumns<T extends CollapseColumns & { collapsed_ids
   return rest;
 }
 
-async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[], opts: { remote: boolean; excludePrivate: boolean; minTrust?: TrustTier }, limit: number): Promise<Array<EntityFact & CollapseColumns>> {
+async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[], opts: { remote: boolean; excludePrivate: boolean; minTrust?: TrustTier; operators?: ParsedQueryOperators }, limit: number): Promise<Array<EntityFact & CollapseColumns>> {
   const visibility = opts.remote ? `${worldOnlyFacts(opts.remote) ? `AND (f.visibility = 'world' OR ${grantedPrivateFactSql('f')})` : ''} AND ${privateFactFilterForReader('f')}` : '';
   const rows = await engine.executeRaw<EntityFact & CollapseColumns>(
     `SELECT f.id, f.fact, f.entity_slug, f.kind, f.valid_from::text AS valid_from, f.source, ${SAVED_FACT_COLLAPSE_COLUMNS}
@@ -62,13 +63,14 @@ async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[
       LIMIT ${SAVED_FACTS_COLLAPSE_WINDOW}`,
     [sourceId, slugs, [...AUDIT_ROW_SOURCES]]);
   // GST-3170: a slot value a later one ended at read time is no longer current (slot-ends.ts).
-  const current = await applySlotEnds(engine, { sourceId, worldOnly: worldOnlyFacts(opts.remote), excludePrivate: opts.remote || opts.excludePrivate, minTrust: opts.minTrust },
+  const rawCurrent = await applySlotEnds(engine, { sourceId, worldOnly: worldOnlyFacts(opts.remote), excludePrivate: opts.remote || opts.excludePrivate, minTrust: opts.minTrust },
     rows.map(r => ({ ...r, id: Number(r.id) })), { activeOnly: true, entities: [{ source_id: sourceId, slugs }] });
+  const current = opts.operators?.hasExclusions ? rawCurrent.filter(r => !matchesNegativeFilter(r.fact, opts.operators!)) : rawCurrent;
   return (await collapseFactReads(engine, current)).slice(0, limit);
 }
 
 /** The named entity's newest facts, then those of entities its facts name, with the collapse columns. Fail-soft: errors return []. */
-export async function entitySavedFacts(engine: BrainEngine, entity: ResolvedEntity, opts: { remote: boolean; excludePrivate: boolean; minTrust?: TrustTier }): Promise<Array<EntityFact & CollapseColumns>> {
+export async function entitySavedFacts(engine: BrainEngine, entity: ResolvedEntity, opts: { remote: boolean; excludePrivate: boolean; minTrust?: TrustTier; operators?: ParsedQueryOperators }): Promise<Array<EntityFact & CollapseColumns>> {
   try {
     const sourceId = entity.pages[0]!.source_id;
     const own = new Set<string>();
