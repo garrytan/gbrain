@@ -14,3 +14,6 @@ export const softDeleteOauthClient: StoreMember<[clientId: string], void> = asyn
 export const setOauthClientReadSharedRevision: StoreMember<[clientId: string, revision: number | null], void> = async (brain, clientId, revision) => {
   await storeCall({ member: 'setOauthClientReadSharedRevision' }, () => brain.setOauthClientReadSharedRevision(clientId, revision));
 };
+
+export const oauthClientHoldsAuthorization: StoreMember<[clientId: string], boolean> = async (brain, clientId) =>
+  (await storeCall({ member: 'oauthClientHoldsAuthorization' }, () => brain.oauthClientHoldsAuthorization(clientId))) === true;
