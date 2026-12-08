@@ -5,6 +5,7 @@
 mod memory_env;
 
 use gbrain_store::jobs::LockAcquire;
+use gbrain_store::persistence::{HostBindingInsert, SourceBindingInsert, WorktreeInsert};
 use gbrain_store::shared_skill_catalog::SharedSkillRevisionWrite;
 use gbrain_store::shared_skill_publication::{
     SharedSkillPackHeads, SharedSkillPackWrite, SharedSkillPublicationCheck, SharedSkillSourceKey,
@@ -143,6 +144,34 @@ fn native_publication_after_activation_needs_no_carried_owner_protocol() {
     }))
     .unwrap();
     b.write_shared_skill_pack(&pack).unwrap();
+}
+
+#[test]
+fn a_managed_native_owner_cannot_publish_without_its_own_fresh_registration() {
+    let b = brain("ssp-native-owner-registration");
+    attach(&b, "default", "/srv/brain");
+    let inc = incarnation(&b);
+    let worktree = "11111111-1111-4111-8111-111111111111";
+    let host = "22222222-2222-4222-8222-222222222222";
+    b.set_brain_enabled(true).unwrap();
+    b.insert_worktree(&WorktreeInsert {
+        id: worktree.into(), owner_host_id: Some(host.into()), owner_epoch: Some(2),
+        topology_generation: None, state: None, manifest: None,
+    }).unwrap();
+    b.insert_host_binding(&HostBindingInsert {
+        worktree_id: worktree.into(), host_id: host.into(), local_path: "/srv/brain".into(),
+        coordination_path: "/srv/coordination".into(), git_durability: None, carry_durability: false,
+    }).unwrap();
+    b.insert_source_binding(&SourceBindingInsert {
+        source_id: "default".into(), incarnation: inc.clone(), worktree_id: worktree.into(),
+        relative_path: None, topology_generation: None,
+    }).unwrap();
+    b.activate_shared_skill_publication(false).unwrap();
+
+    assert!(
+        b.check_shared_skill_publication(&check(&inc, None, json!([]))).is_err(),
+        "a native managed owner needs fresh native registration; copied carry protocol evidence must not authorize it"
+    );
 }
 
 #[test]
