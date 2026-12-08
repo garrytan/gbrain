@@ -146,13 +146,9 @@ const heartbeat = async (engine: BrainEngine): Promise<string | null> =>
     const w = carry.world = await swappedAndWritten();
     const plan = await inHome(w, () => planFailback(w.failback));
     let blocked = false;
-    w.failback.progress = line => {
-      if (line === 'engine failback: planned') {
-        w.failback.beforeVerify = async () => {
-          try { await coordinated(w.rig.rust, tx => tx.putPage('notes/must-not-write', { type: 'note', title: 'Late writer', compiled_truth: 'Unconfirmed.', timeline: '' })); }
-          catch { blocked = true; }
-        };
-      }
+    w.failback.beforeVerify = async () => {
+      try { await coordinated(w.rig.rust, tx => tx.putPage('notes/must-not-write', { type: 'note', title: 'Late writer', compiled_truth: 'Unconfirmed.', timeline: '' })); }
+      catch { blocked = true; }
     };
     await inHome(w, () => runFailback(w.failback, plan.plan_hash));
     expect(blocked).toBe(true);
