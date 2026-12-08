@@ -1,5 +1,7 @@
-import type {OauthClientGrantPersist} from '../../engine-sql/client-grants.ts';
+import type {OauthClientInsert,OauthClientPatch,OauthClientPatched,OauthClientPatchGuard} from '../../engine-sql/oauth-clients.ts';
+import {OAUTH_CLIENT_PROBE_COLUMNS,type OauthClientProbe,type DeletedOAuthClient} from '../../engine-sql/access-credentials.ts';
 import {refusing} from './constraint-errors.ts';
+import type {OauthClientGrantPersist} from '../../engine-sql/client-grants.ts';
 import type {ReceiptClientGrant} from '../../engine-sql/access-grants.ts';
 import {normalizeOauthClientRow,type OauthClientRow} from '../../engine-sql/oauth-clients.ts';
 import {storeCall,type StoreMember} from './common.ts';
@@ -68,3 +70,19 @@ export const readSourceAttestState: StoreMember<[id: string], { archived: boolea
   storeCall({ member: 'readSourceAttestState', sourceId: id }, () => brain.readSourceGrantState(id)) as Promise<{ archived: boolean; config: unknown } | null>;
 
 export const lockOauthClientName: StoreMember<[lockKey: string], void> = async () => {};
+
+export const insertOauthClient: StoreMember<[row: OauthClientInsert], void> = async (brain, row) => {
+  const wire = { ...row, deleted_at: row.deleted_at?.toISOString() ?? null, created_at: row.created_at?.toISOString() ?? null, reads_unscoped: row.reads_unscoped?.toISOString() ?? null };
+  await refusing('insertOauthClient', () => brain.insertOauthClient(wire));
+};
+
+export const patchOauthClient: StoreMember<[clientId: string, patch: OauthClientPatch, guard?: OauthClientPatchGuard], OauthClientPatched | null> = async (brain, clientId, patch, guard) => {
+  const set = (Object.keys(patch) as Array<keyof OauthClientPatch>).filter(k => patch[k] !== undefined);
+  const raw = await refusing('patchOauthClient', () => brain.patchOauthClient(clientId, { ...patch, set }, guard ?? {})) as { row: Record<string, unknown>; before: OauthClientPatched['before'] } | null;
+  return raw ? { row: normalizeOauthClientRow(raw.row), before: raw.before } : null;
+};
+
+export const deleteOAuthClient: StoreMember<[clientId: string], DeletedOAuthClient | null> = (brain, clientId) =>
+  refusing('deleteOAuthClient', () => brain.deleteOauthClient(clientId)) as Promise<DeletedOAuthClient | null>;
+
+export const readOauthClientColumns: StoreMember<[probe: OauthClientProbe], string[]> = async (_brain, probe) => [...OAUTH_CLIENT_PROBE_COLUMNS[probe]];

@@ -387,3 +387,22 @@ export async function writeAccessTokenGrant(tx: Raw, id: string, write: AccessTo
 export async function writeAccessTokenPrivateGrant(tx: Raw, id: string, axis: AccessTokenPrivateAxis, value: string): Promise<void> {
   await tx.executeRaw(axis === 'private_pages' ? TOKEN_GRANT_WRITE_SQL.private_pages : TOKEN_GRANT_WRITE_SQL.private_facts, [id, value]);
 }
+
+export interface DeletedOAuthClient { client_id: string; client_name: string }
+
+export async function deleteOAuthClient(tx: Raw, clientId: string): Promise<DeletedOAuthClient | null> {
+  const [row] = await tx.executeRaw<DeletedOAuthClient>(`DELETE FROM oauth_clients WHERE client_id=$1 RETURNING client_id,client_name`, [clientId]);
+  return row ? { client_id: String(row.client_id), client_name: String(row.client_name) } : null;
+}
+
+export const OAUTH_CLIENT_PROBE_COLUMNS = {
+  preflight: ['token_ttl', 'surface', 'federated_read', 'source_id', 'deleted_at'],
+  grant: ['grant_revision', 'allowed_operations', 'delegated_slug_prefixes', 'delegated_namespace', 'grant_profile', 'grant_repair_reasons', 'surface', 'surface_set_by', 'token_ttl', 'source_id', 'federated_read', 'bound_slug_prefixes', 'bound_tools', 'bound_source_id', 'bound_brain_id', 'bound_max_concurrent', 'budget_usd_per_day'],
+} as const;
+
+export type OauthClientProbe = keyof typeof OAUTH_CLIENT_PROBE_COLUMNS;
+
+export async function readOauthClientColumns(tx: Raw, probe: OauthClientProbe): Promise<string[]> {
+  const rows = await tx.executeRaw<{ column_name: string }>(probe === 'preflight' ? CREDENTIAL_SQL.client_columns_preflight : CREDENTIAL_SQL.client_columns_grant);
+  return rows.map(r => String(r.column_name));
+}

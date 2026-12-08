@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readOauthClientColumns',
   'readCredentialBindingForUpdate',
   'listAudienceAccessMembers',
   'listAccessMemberLinks',
@@ -224,6 +225,9 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  deleteOAuthClient: 'readOauthClientForUpdate for the exact client before another attempt',
+  patchOauthClient: 'readOauthClientForUpdate for the exact client before another attempt',
+  insertOauthClient: 'readOauthClientForUpdate for the exact client before another attempt',
   writeCredentialReadsUnscoped: 'readCredentialBindingForUpdate for the same credential before another attempt',
   writeCredentialBinding: 'readCredentialBindingForUpdate for the same credential before another attempt',
   installSegmentedVectors: 'ask the operator to inspect the exact page generation before another attempt',

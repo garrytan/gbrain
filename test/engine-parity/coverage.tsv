@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 724/966
+# covered: 728/970
+# client_mutations_direct: 4/4
 # credential_bindings_direct: 5/5
 # segmented_page_mutations_direct: 6/6
 # segmented_page_reads_direct: 9/9
@@ -232,6 +233,10 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readOauthClientColumns	client_mutations_direct	yes	1	no	yes	yes	serves
+deleteOAuthClient	client_mutations_direct	yes	1	no	yes	yes	serves
+insertOauthClient	client_mutations_direct	yes	1	no	yes	yes	serves
+patchOauthClient	client_mutations_direct	yes	1	no	yes	yes	serves
 listAccessMemberLinks	credential_bindings_direct	yes	1	no	yes	yes	serves
 readCredentialBindingForUpdate	credential_bindings_direct	yes	1	no	yes	yes	serves
 writeCredentialBinding	credential_bindings_direct	yes	1	no	yes	yes	serves

@@ -1,3 +1,4 @@
+import type {OauthClientProbe,DeletedOAuthClient} from '../engine-sql/access-credentials.ts';
 import type {LegacyTokenGrantColumns,AccessTokenGrantWrite,AccessTokenPrivateAxis} from '../engine-sql/access-credentials.ts';
 import type {ActiveTokenTarget} from '../engine-sql/access-credentials.ts';
 import type {ActiveTokenGrantField} from '../engine-sql/access-credentials.ts';
@@ -25,6 +26,8 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  readOauthClientColumns(probe: OauthClientProbe): Promise<string[]>;
+  deleteOAuthClient(clientId: string): Promise<DeletedOAuthClient | null>;
   listAudienceAccessMembers(): Promise<string[]>;
   lockOauthClientName(lockKey: string): Promise<void>;
   readSourceAttestState(id: string): Promise<{ archived: boolean; config: unknown } | null>;
