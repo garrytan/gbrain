@@ -238,6 +238,19 @@ for (const arm of arms) {
       } finally { await w.close(); }
     }, 240_000);
 
+    test('C7: paused managed history without current bindings still requires the managed switch', async () => {
+      const w = await openFailbackWorld(arm, e => ({ managedExport: sqlManagedExport(e.rust), hostId: HOST, managedSwitchEnv: '' } as Partial<FailbackDeps>));
+      try {
+        await execReplica(w.rust, 'UPDATE persistence_brain SET enabled = false, mode_epoch = 3 WHERE singleton = 1');
+        for (const run of [() => planFailback(w.deps), () => runFailback(w.deps, 'anyhash')]) {
+          const error = await rejection(inHome(w, run));
+          expect(error.reason).toBe('managed_storage');
+        }
+        expect(readSwapRecord(w.deps.recordPath)!.failback).toBeUndefined();
+        expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      } finally { await w.close(); }
+    }, 240_000);
+
     // C8 / N6: a stop in the last check, after the config moved back.
     scenario(arm, 'C8: a content read that fails in the last check moves the config back to Rust and records the stop', async w => {
       await writeManagedAfterSwap(w.rust);
