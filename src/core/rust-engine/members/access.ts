@@ -56,5 +56,7 @@ export const ACCESS_MEMBERS = {
   readAudiencePrincipals: 'access_control',
   readAccessMembers: 'access_control',
   listAccessTokens: 'minion_queue',
+  revokeAccessTokensNamed: 'access_control',
+  revokeAccessToken: 'access_control',
   readLinkedMember: 'access_control',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

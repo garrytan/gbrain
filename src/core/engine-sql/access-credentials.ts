@@ -406,3 +406,206 @@ export async function readOauthClientColumns(tx: Raw, probe: OauthClientProbe): 
   const rows = await tx.executeRaw<{ column_name: string }>(probe === 'preflight' ? CREDENTIAL_SQL.client_columns_preflight : CREDENTIAL_SQL.client_columns_grant);
   return rows.map(r => String(r.column_name));
 }
+
+export const CREDENTIAL_REVOKE_SQL = {
+  tokens_by_name: `
+      UPDATE access_tokens SET revoked_at = now()
+      WHERE name = $1 AND revoked_at IS NULL
+      RETURNING id
+    `,
+  token_by_id: `
+      UPDATE access_tokens SET revoked_at = now()
+      WHERE id = $1::uuid AND revoked_at IS NULL
+      RETURNING name
+    `,
+} as const;
+
+export async function revokeAccessTokensNamed(tx: Raw, name: string): Promise<string[]> {
+  const rows = await tx.executeRaw<{ id: string }>(CREDENTIAL_REVOKE_SQL.tokens_by_name, [name]);
+  return rows.map(r => String(r.id));
+}
+
+export async function revokeAccessToken(tx: Raw, id: string): Promise<string | null> {
+  const [row] = await tx.executeRaw<{ name: string }>(CREDENTIAL_REVOKE_SQL.token_by_id, [id]);
+  return row ? String(row.name) : null;
+}
+
+export interface OauthClientGrantInsert {
+  client_id: string;
+  client_name: string;
+  client_secret_hash: string | null;
+  redirect_uris: string[];
+  grant_types: string[];
+  token_endpoint_auth_method: string;
+  client_id_issued_at: number;
+  scope: string;
+  source_id: string | null;
+  federated_read: string[];
+  bound_slug_prefixes: string[] | null;
+  allowed_operations: string[] | null;
+  bound_tools: string[] | null;
+  bound_source_id: string | null;
+  bound_brain_id: string | null;
+  delegated_slug_prefixes: string[] | null;
+  delegated_namespace: string;
+  bound_max_concurrent: number;
+  budget_usd_per_day: string | null;
+  surface: string | null;
+  surface_set_by: string | null;
+  token_ttl: number | null;
+  grant_profile: string | null;
+  grant_revision: number;
+  grant_repair_reasons: string[];
+  audit: { actor: string; after_grant: string };
+}
+
+export async function insertOauthClientGrant(tx: Raw, row: OauthClientGrantInsert): Promise<void> {
+  const list = (v: string[] | null) => [v === null, JSON.stringify(v ?? [])] as const;
+  await tx.executeRaw(CREDENTIAL_SQL.client_grant_insert, [
+    row.client_id, row.client_name, row.client_secret_hash,
+    JSON.stringify(row.redirect_uris), JSON.stringify(row.grant_types),
+    row.token_endpoint_auth_method, row.client_id_issued_at, row.scope, row.source_id,
+    JSON.stringify(row.federated_read),
+    ...list(row.bound_slug_prefixes), ...list(row.allowed_operations), ...list(row.bound_tools),
+    row.bound_source_id, row.bound_brain_id,
+    ...list(row.delegated_slug_prefixes),
+    row.delegated_namespace, row.bound_max_concurrent, row.budget_usd_per_day, row.surface, row.surface_set_by,
+    row.token_ttl, row.grant_profile, row.grant_revision,
+    JSON.stringify(row.grant_repair_reasons),
+    row.audit.actor, row.grant_revision, row.audit.after_grant,
+  ]);
+}
+
+export const BEARER_SQL = {
+  oauth_rungs: [
+    `
+        SELECT t.client_id, t.scopes, t.expires_at, t.resource, c.client_name, c.scope AS current_scopes, to_jsonb(t)->>'grant_type' AS token_grant,
+               (to_jsonb(c) - 'client_secret_hash') AS current_grant,
+               EXISTS(SELECT 1 FROM sources s WHERE s.id = to_jsonb(c)->>'source_id'
+                 AND NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)) AS source_active,
+               ARRAY(SELECT s.id FROM sources s WHERE NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)
+                 AND s.id IN (SELECT jsonb_array_elements_text(COALESCE(NULLIF(to_jsonb(c)->'federated_read', 'null'::jsonb), jsonb_build_array(to_jsonb(c)->>'source_id'))))) AS active_read_sources,
+               c.source_id, c.federated_read, c.bound_slug_prefixes,
+               c.surface, c.surface_set_by
+        FROM oauth_tokens t
+        LEFT JOIN oauth_clients c ON c.client_id = t.client_id
+        WHERE t.token_hash = $1 AND t.token_type = 'access'
+          AND c.client_id IS NOT NULL AND (to_jsonb(c)->>'deleted_at') IS NULL
+      `,
+    `
+          SELECT t.client_id, t.scopes, t.expires_at, t.resource, c.client_name, c.scope AS current_scopes,
+               (to_jsonb(c) - 'client_secret_hash') AS current_grant,
+               EXISTS(SELECT 1 FROM sources s WHERE s.id = to_jsonb(c)->>'source_id'
+                 AND NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)) AS source_active,
+               ARRAY(SELECT s.id FROM sources s WHERE NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)
+                 AND s.id IN (SELECT jsonb_array_elements_text(COALESCE(NULLIF(to_jsonb(c)->'federated_read', 'null'::jsonb), jsonb_build_array(to_jsonb(c)->>'source_id'))))) AS active_read_sources,
+                 c.source_id, c.federated_read, c.bound_slug_prefixes
+          FROM oauth_tokens t
+          LEFT JOIN oauth_clients c ON c.client_id = t.client_id
+          WHERE t.token_hash = $1 AND t.token_type = 'access'
+          AND c.client_id IS NOT NULL AND (to_jsonb(c)->>'deleted_at') IS NULL
+        `,
+    `
+            SELECT t.client_id, t.scopes, t.expires_at, t.resource, c.client_name, c.scope AS current_scopes,
+               (to_jsonb(c) - 'client_secret_hash') AS current_grant,
+               EXISTS(SELECT 1 FROM sources s WHERE s.id = to_jsonb(c)->>'source_id'
+                 AND NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)) AS source_active,
+               ARRAY(SELECT s.id FROM sources s WHERE NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)
+                 AND s.id IN (SELECT jsonb_array_elements_text(COALESCE(NULLIF(to_jsonb(c)->'federated_read', 'null'::jsonb), jsonb_build_array(to_jsonb(c)->>'source_id'))))) AS active_read_sources,
+                   c.source_id, c.federated_read
+            FROM oauth_tokens t
+            LEFT JOIN oauth_clients c ON c.client_id = t.client_id
+            WHERE t.token_hash = $1 AND t.token_type = 'access'
+          AND c.client_id IS NOT NULL AND (to_jsonb(c)->>'deleted_at') IS NULL
+          `,
+    `
+              SELECT t.client_id, t.scopes, t.expires_at, t.resource, c.client_name, c.scope AS current_scopes,
+               (to_jsonb(c) - 'client_secret_hash') AS current_grant,
+               EXISTS(SELECT 1 FROM sources s WHERE s.id = to_jsonb(c)->>'source_id'
+                 AND NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)) AS source_active,
+               ARRAY(SELECT s.id FROM sources s WHERE NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)
+                 AND s.id IN (SELECT jsonb_array_elements_text(COALESCE(NULLIF(to_jsonb(c)->'federated_read', 'null'::jsonb), jsonb_build_array(to_jsonb(c)->>'source_id'))))) AS active_read_sources, c.source_id
+              FROM oauth_tokens t
+              LEFT JOIN oauth_clients c ON c.client_id = t.client_id
+              WHERE t.token_hash = $1 AND t.token_type = 'access'
+          AND c.client_id IS NOT NULL AND (to_jsonb(c)->>'deleted_at') IS NULL
+            `,
+    `
+              SELECT t.client_id, t.scopes, t.expires_at, t.resource, c.client_name, c.scope AS current_scopes,
+               (to_jsonb(c) - 'client_secret_hash') AS current_grant,
+               EXISTS(SELECT 1 FROM sources s WHERE s.id = to_jsonb(c)->>'source_id'
+                 AND NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)) AS source_active,
+               ARRAY(SELECT s.id FROM sources s WHERE NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)
+                 AND s.id IN (SELECT jsonb_array_elements_text(COALESCE(NULLIF(to_jsonb(c)->'federated_read', 'null'::jsonb), jsonb_build_array(to_jsonb(c)->>'source_id'))))) AS active_read_sources
+              FROM oauth_tokens t
+              LEFT JOIN oauth_clients c ON c.client_id = t.client_id
+              WHERE t.token_hash = $1 AND t.token_type = 'access'
+          AND c.client_id IS NOT NULL AND (to_jsonb(c)->>'deleted_at') IS NULL
+            `
+  ],
+  token_by_hash_provider: `
+      SELECT * FROM access_tokens
+      WHERE token_hash = $1 AND revoked_at IS NULL
+    `,
+  token_by_hash_transport: `
+        SELECT * FROM access_tokens
+        WHERE token_hash = $1 AND revoked_at IS NULL
+      `,
+} as const;
+
+export type OauthTokenRung = 0 | 1 | 2 | 3 | 4;
+
+export type TokenByHashCaller = 'provider' | 'transport';
+
+export async function readOauthAccessTokenRows(tx: Raw, hash: string, rung: OauthTokenRung): Promise<Record<string, unknown>[]> {
+  return (await tx.executeRaw<Record<string, unknown>>(BEARER_SQL.oauth_rungs[rung], [hash])).map(utcCurrentGrant);
+}
+
+const GRANT_TIME_KEYS = ['created_at', 'deleted_at', 'reads_unscoped'] as const;
+
+const JSONB_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?([+-])(\d{2})(?::(\d{2}))?(?::(\d{2}))?$/;
+
+export function utcJsonbTime(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const m = JSONB_TIME.exec(value);
+  if (!m) return value;
+  const offset = (Number(m[9]) * 3600 + Number(m[10] ?? 0) * 60 + Number(m[11] ?? 0)) * (m[8] === '-' ? -1 : 1);
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])) - offset * 1000;
+  const utc = new Date(ms).toISOString();
+  return /^\d{4}-/.test(utc) ? `${utc.slice(0, 19)}${m[7] ?? ''}+00:00` : value;
+}
+
+export function utcCurrentGrant(row: Record<string, unknown>): Record<string, unknown> {
+  const grant = row.current_grant;
+  if (grant == null || typeof grant !== 'object' || Array.isArray(grant)) return row;
+  const g = grant as Record<string, unknown>;
+  if (!GRANT_TIME_KEYS.some((k) => typeof g[k] === 'string')) return row;
+  const next: Record<string, unknown> = { ...g };
+  for (const k of GRANT_TIME_KEYS) if (k in next) next[k] = utcJsonbTime(next[k]);
+  return { ...row, current_grant: next };
+}
+
+export async function readActiveAccessTokenByHash(tx: Raw, hash: string, caller: TokenByHashCaller): Promise<Record<string, unknown> | null> {
+  const [row] = await tx.executeRaw<Record<string, unknown>>(caller === 'transport' ? BEARER_SQL.token_by_hash_transport : BEARER_SQL.token_by_hash_provider, [hash]);
+  return row ?? null;
+}
+
+export const OAUTH_SWEEP_SQL = {
+  tokens: `
+      DELETE FROM oauth_tokens WHERE expires_at < $1 RETURNING 1
+    `,
+  codes: `
+      DELETE FROM oauth_codes WHERE expires_at < $1 RETURNING 1
+    `,
+} as const;
+
+export async function deleteExpiredOauthCredentials(tx: Raw, nowEpochSeconds: number): Promise<number> {
+  const tokens = await tx.executeRaw(OAUTH_SWEEP_SQL.tokens, [nowEpochSeconds]);
+  const codes = await tx.executeRaw(OAUTH_SWEEP_SQL.codes, [nowEpochSeconds]);
+  return tokens.length + codes.length;
+}
+
+export async function readOauthCodeChallenge(tx: Raw, codeHash: string, clientId: string, nowEpochSeconds: number): Promise<string | null> {
+  const [row] = await tx.executeRaw<{ code_challenge: string }>(OAUTH_CODE_SQL.challenge, [codeHash, clientId, nowEpochSeconds]);
+  return row ? row.code_challenge : null;
+}

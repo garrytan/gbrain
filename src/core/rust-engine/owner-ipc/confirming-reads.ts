@@ -11,6 +11,10 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readOauthAccessTokenRows',
+  'readActiveAccessTokenByHash',
+  'readOauthCodeChallenge',
+  'readAccessTokenReceiptGrant',
   'listOwedPurgeRecords',
   'listReleasedPurgeOrigins',
   'listRederiveHeldConceptIds',
@@ -249,6 +253,11 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  insertAccessToken: 'listAccessTokens',
+  revokeAccessTokensNamed: 'listAccessTokens',
+  revokeAccessToken: 'listAccessTokens',
+  deleteExpiredOauthCredentials: 'countOauthAccessTokens',
+  insertOauthClientGrant: 'readOAuthClientWriteGrant for that client',
   upsertDerivedOriginPark: 'readOpCheckpointDoc for op derived-origin-park and the fingerprint <page id>: the park document it holds is the one written',
   recordOwedPurgeRows: 'readOpCheckpointDoc for op owed-page-purge and the fingerprint <page id> (its request_id and deleted_us are the ones written), and for op derived-origin-park and the same fingerprint (its held_deleted_us is bound to that tombstone)',
   pruneOwedPurgeRecords: 'listOwedPurgeRecords for op owed-page-purge: every record it lists has its tombstone, and a pruned one reads null in readOpCheckpointDoc',

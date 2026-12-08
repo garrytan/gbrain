@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 773/1007
+# covered: 782/1016
+# access_credentials_direct: 9/9
 # retention_purge_direct: 11/11
 # page_purge_sweep_direct: 7/7
 # page_purge_reads_direct: 13/13
@@ -237,6 +238,15 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readAccessTokenReceiptGrant	access_credentials_direct	yes	1	no	yes	yes	serves
+revokeAccessTokensNamed	access_credentials_direct	yes	1	no	yes	yes	serves
+revokeAccessToken	access_credentials_direct	yes	2	no	yes	yes	serves
+insertOauthClientGrant	access_credentials_direct	yes	1	no	yes	yes	serves
+readOauthAccessTokenRows	access_credentials_direct	yes	2	no	yes	yes	serves
+readActiveAccessTokenByHash	access_credentials_direct	yes	1	no	yes	yes	serves
+deleteExpiredOauthCredentials	access_credentials_direct	yes	1	no	yes	yes	serves
+readOauthCodeChallenge	access_credentials_direct	yes	1	no	yes	yes	serves
+insertAccessToken	access_credentials_direct	yes	2	no	yes	yes	serves
 upsertDerivedOriginPark	retention_purge_direct	yes	3	no	yes	yes	serves
 recordOwedPurgeRows	retention_purge_direct	yes	2	no	yes	yes	serves
 listOwedPurgeRecords	retention_purge_direct	yes	1	no	yes	yes	serves
@@ -275,8 +285,8 @@ countMemberBoundCredentials	handover_counts_direct	yes	1	no	yes	yes	serves
 readLastUndoneHandoverId	handover_counts_direct	yes	1	no	yes	yes	serves
 readHandoverRow	handover_counts_direct	yes	1	no	yes	yes	serves
 readOauthClientColumns	client_mutations_direct	yes	1	no	yes	yes	serves
-deleteOAuthClient	client_mutations_direct	yes	1	no	yes	yes	serves
-insertOauthClient	client_mutations_direct	yes	1	no	yes	yes	serves
+deleteOAuthClient	client_mutations_direct	yes	2	no	yes	yes	serves
+insertOauthClient	client_mutations_direct	yes	3	no	yes	yes	serves
 patchOauthClient	client_mutations_direct	yes	1	no	yes	yes	serves
 listAccessMemberLinks	credential_bindings_direct	yes	1	no	yes	yes	serves
 readCredentialBindingForUpdate	credential_bindings_direct	yes	1	no	yes	yes	serves
@@ -359,7 +369,7 @@ lockLegacyAccessTokens	token_lock_touch_direct	yes	1	no	yes	yes	serves
 lockActiveAccessTokens	token_lock_touch_direct	yes	1	no	yes	yes	serves
 setAccessTokenReadSharedRevision	token_live_grants_direct	yes	1	no	yes	yes	serves
 readActiveAccessTokenGrant	token_live_grants_direct	yes	2	no	yes	yes	serves
-accessTokenLive	token_live_grants_direct	yes	2	no	yes	yes	serves
+accessTokenLive	token_live_grants_direct	yes	3	no	yes	yes	serves
 readTokenLifetimeClampedClients	client_lifetime_direct	yes	1	no	yes	yes	serves
 setOauthClientTokenTtl	client_lifetime_direct	yes	2	no	yes	yes	serves
 oauthClientLive	client_lifetime_direct	yes	2	no	yes	yes	serves
@@ -400,7 +410,7 @@ listAccessTokenRows	token_rows_direct	yes	2	no	yes	yes	serves
 deleteOauthTokenByHash	oauth_revokes_direct	yes	1	no	yes	yes	serves
 deleteOauthClientTokens	oauth_revokes_direct	yes	1	no	yes	yes	serves
 deleteOauthClientCodes	oauth_revokes_direct	yes	1	no	yes	yes	serves
-issueOauthTokens	issue_tokens_direct	yes	2	no	yes	yes	serves
+issueOauthTokens	issue_tokens_direct	yes	4	no	yes	yes	serves
 matchSavedFacts	saved_match_direct	yes	2	no	yes	yes	serves
 countUncomparableFacts	uncomparable_facts_direct	yes	2	no	yes	yes	serves
 readLinkRelationshipEvidence	link_evidence_direct	yes	2	no	yes	yes	serves
@@ -419,12 +429,12 @@ listTimelineHistoryPages	timeline_history_direct	yes	2	no	yes	yes	serves
 setOauthClientReadSharedRevision	oauth_client_state_direct	yes	1	no	yes	yes	serves
 softDeleteOauthClient	oauth_client_state_direct	yes	1	no	yes	yes	serves
 readOauthClientForUpdate	oauth_client_reads_direct	yes	2	no	yes	yes	serves
-listOauthClients	oauth_client_reads_direct	yes	2	no	yes	yes	serves
+listOauthClients	oauth_client_reads_direct	yes	3	no	yes	yes	serves
 recordConnectorSyncAttempt	connector_attempt_direct	yes	2	no	yes	yes	serves
 readSourceArchivedForShare	source_share_direct	yes	2	no	yes	yes	serves
 deleteOauthCode	oauth_codes_direct	yes	2	no	yes	yes	serves
 readOauthCodeForUpdate	oauth_codes_direct	yes	2	no	yes	yes	serves
-insertOauthCode	oauth_codes_direct	yes	2	no	yes	yes	serves
+insertOauthCode	oauth_codes_direct	yes	3	no	yes	yes	serves
 listUnboundTokenNames	unbound_tokens_direct	yes	2	no	yes	yes	serves
 wordLexemes	lexical_reads_direct	yes	1	no	yes	yes	serves
 matchHeadStems	lexical_reads_direct	yes	1	no	yes	yes	serves

@@ -11,6 +11,7 @@ import type {OauthTokenInsert} from '../engine-sql/access-credentials.ts';
 import type {OauthTokenRow} from '../engine-sql/access-credentials.ts';
 import type {OauthClientRow} from '../engine-sql/oauth-clients.ts';
 import type {OauthCodeInsert,OauthCodeRow} from '../engine-sql/access-credentials.ts';
+import type { OauthClientGrantInsert, OauthTokenRung, TokenByHashCaller } from '../engine-sql/access-credentials.ts';
 import type * as ReadSharedSourcesSql from '../engine-sql/read-shared-sources.ts';
 import type {AccessGroupRow} from '../engine-sql/access-control.ts';
 import type * as AccessMembersSql from '../engine-sql/access-members.ts';
@@ -92,6 +93,20 @@ export interface LedgerMembers {
   readRetrievalEvent(id: string): Promise<RetrievalFeedbackSql.RetrievalEventRead | null>;
   insertRetrievalEvents(events: RetrievalFeedbackSql.RetrievalEventInsert[]): Promise<void>;
   countOauthAccessTokens(from: number, to: number | null): Promise<number>;
+  /** Revoke every active access token with this exact name; the revoked ids (none on a store that keeps no credentials). */
+  revokeAccessTokensNamed(name: string): Promise<string[]>;
+  /** Revoke the active access token with this id (a UUID); its name, or null when no active token has it. */
+  revokeAccessToken(id: string): Promise<string | null>;
+  /** Insert a scoped OAuth client with its register audit row (a store that keeps no grant audit writes the client only). */
+  insertOauthClientGrant(row: OauthClientGrantInsert): Promise<void>;
+  /** The bearer check's OAuth token read at one rung of its degrade ladder. */
+  readOauthAccessTokenRows(hash: string, rung: OauthTokenRung): Promise<Record<string, unknown>[]>;
+  /** The bearer check's whole row (`SELECT *`) of the token not revoked with this hash, or null. */
+  readActiveAccessTokenByHash(hash: string, caller: TokenByHashCaller): Promise<Record<string, unknown> | null>;
+  /** Delete the OAuth tokens and codes that expired before `nowEpochSeconds`; the count of both (a store that keeps none deletes none). */
+  deleteExpiredOauthCredentials(nowEpochSeconds: number): Promise<number>;
+  /** The PKCE challenge of an unexpired code of this client (its client not soft-deleted), or null. */
+  readOauthCodeChallenge(codeHash: string, clientId: string, nowEpochSeconds: number): Promise<string | null>;
   readBeliefTombstones(sourceId: string, factFps: readonly string[], takeFps: readonly string[]): Promise<string[]>;
   readLegacyClaimFingerprints(sourceId: string, claims: readonly string[]): Promise<BeliefLedgerSql.LegacyClaimFingerprintRow[]>;
   readBeliefRedactions(sourceId: string, subjectKeys: readonly string[], fieldHashes: readonly string[]): Promise<BeliefLedgerSql.BeliefSuppression[]>;

@@ -2,8 +2,11 @@ import type {OauthClientInsert,OauthClientPatch,OauthClientPatchGuard,OauthClien
 import type * as JobsWake from '../engine-sql/jobs-wake.ts';
 
 import type { OauthClientRow } from '../engine-sql/oauth-clients.ts';
+import type { AccessTokenInsert } from '../engine-sql/access-tokens.ts';
 
 export interface JobsMembers {
+  /** One `access_tokens` row at grant revision 1; its generated id. A repeated token hash is a constraint error (23505). */
+  insertAccessToken(row: AccessTokenInsert): Promise<{ id: string }>;
   insertOauthClient(row: OauthClientInsert): Promise<void>;
   patchOauthClient(clientId: string, patch: OauthClientPatch, guard?: OauthClientPatchGuard): Promise<OauthClientPatched|null>;
   listDueWakeWatches(spec?: { ids?: readonly number[] }): Promise<JobsWake.WakeRow[]>;
