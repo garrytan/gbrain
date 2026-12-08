@@ -259,4 +259,12 @@ fn ship_retention_matches_sql_like_and_nulls_first_ordering() {
     put_one(&s, "persistence_requests", row);
     let all = crate::persistence::all_requests(&*s.read().unwrap()).unwrap();
     assert!(crate::persistence::receipt_compaction::newest_sync_receipts(&all).contains(U3));
+    let mut null_completed = request(&s, U2, U4, "2", "committed");
+    null_completed.insert("worktree_id".into(), Some(U1.into()));
+    null_completed.insert("completed_at".into(), None);
+    null_completed.insert("intent".into(), Some(r#"{"kind":"managed_sync_tail"}"#.into()));
+    put_one(&s, "persistence_requests", null_completed);
+    let all = crate::persistence::all_requests(&*s.read().unwrap()).unwrap();
+    let kept = crate::persistence::receipt_compaction::newest_sync_receipts(&all);
+    assert_eq!(kept, BTreeSet::from([U2.to_owned()]));
 }

@@ -95,10 +95,11 @@ pub(super) fn newest_sync_receipts(all: &[RequestRecord]) -> BTreeSet<String> {
             continue;
         };
         if r.state == "committed"
-            && arrow(&r.intent, "kind").is_some_and(|k| k.starts_with("managed_sync_"))
+            && arrow(&r.intent, "kind").is_some_and(|k| super::sql_like(&k, "managed_sync_%"))
             && newest
                 .get(worktree)
-                .is_none_or(|n| (r.completed_at_us, r.sequence) > (n.completed_at_us, n.sequence))
+                .is_none_or(|n| (r.completed_at_us.is_none(), r.completed_at_us, r.sequence)
+                    > (n.completed_at_us.is_none(), n.completed_at_us, n.sequence))
         {
             newest.insert(worktree, r);
         }
