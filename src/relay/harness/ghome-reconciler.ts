@@ -467,6 +467,7 @@ export interface ReconcilerBackend {
     reply_message: string | null;
     risk_level: VideoPermissionRiskLevel;
     intelligibility_score: number;
+    requires_parent_pin?: boolean;
     undoable_until: string | null;
   }, nowMs?: number): Promise<RelayVideoPermissionAuditRecord> | RelayVideoPermissionAuditRecord;
   getVideoPermissionAudit?(op_id: string): Promise<RelayVideoPermissionAuditRecord | null> | RelayVideoPermissionAuditRecord | null;
@@ -945,7 +946,10 @@ export async function reconcileResolvedEntries(opts: {
   }
 
   // Handle parent overrides of active AI video permission audit decisions within their 10-min undo window.
+  // Skip stale historical resolved.json entries older than the undo window (+60s grace) before
+  // touching the backend so periodic 5s ticks stay O(recent entries) instead of O(full history).
   if (backend.getVideoPermissionAudit && backend.overrideVideoPermissionAudit) {
+    const recencyCutoffMs = nowMs - (defaultUndoWindowMs + 60_000);
     for (const [queueId, entry] of byQueueId.entries()) {
       if (
         awaitingByQueueId.has(queueId) ||
@@ -955,6 +959,11 @@ export async function reconcileResolvedEntries(opts: {
         entry.bobochang_decision === 'declined_by_ai'
       ) continue;
       if (entryIsExplicitlyUndone(entry)) continue;
+      const entryTs = parseIsoMs(entry.resolved_at) ?? parseIsoMs(entry.updated_at);
+      const entryUndoUntil = parseIsoMs(entry.undoable_until);
+      if (entryTs !== null && entryTs < recencyCutoffMs && (entryUndoUntil === null || entryUndoUntil < nowMs)) {
+        continue;
+      }
       const opId = queueId.slice(BOBOCHANG_QUEUE_PREFIX.length);
       if (!/^[0-9a-f]{32}$/.test(opId)) continue;
       const decision = normalizeGHomeDecision(entry);
@@ -1028,6 +1037,34 @@ export async function reconcileSingleSyncEntry(opts: {
   ) {
     const decision = normalizeGHomeDecision(entry);
     if (decision !== 'yes' && decision !== 'no') return 'ignored';
+    // When an authoritative resolved.json path is configured, verify the push
+    // agrees with the file before committing a parent override (same guard as v1.0).
+    if (opts.resolvedPath) {
+      const auth = readGHomeResolvedFile(opts.resolvedPath, { checkUid: opts.checkUid });
+      if (auth.state !== 'ok') return 'ignored';
+      let fileEntry: GHomeResolvedEntry | undefined;
+      for (const candidate of auth.entries) {
+        if (candidate.queue_id !== entry.queue_id) continue;
+        if (!fileEntry) {
+          fileEntry = candidate;
+          continue;
+        }
+        const candMs = parseIsoMs(candidate.resolved_at) ?? parseIsoMs(candidate.updated_at) ?? -Infinity;
+        const prevMs = parseIsoMs(fileEntry.resolved_at) ?? parseIsoMs(fileEntry.updated_at) ?? -Infinity;
+        if (candMs >= prevMs) fileEntry = candidate;
+      }
+      if (
+        !fileEntry ||
+        fileEntry.source === 'external' ||
+        fileEntry.decided_by === 'ai_policy' ||
+        fileEntry.bobochang_decision === 'approved_by_ai' ||
+        fileEntry.bobochang_decision === 'declined_by_ai' ||
+        entryIsExplicitlyUndone(fileEntry) ||
+        normalizeGHomeDecision(fileEntry) !== decision
+      ) {
+        return 'ignored';
+      }
+    }
     const overrideDecision: 'approved_by_dad' | 'declined_by_dad' =
       decision === 'yes' ? 'approved_by_dad' : 'declined_by_dad';
     const replyMsg = sanitizeReconcilerNote(entry.reply_message ?? entry.parent_note, 300);

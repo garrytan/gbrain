@@ -11,6 +11,13 @@
  *     `approved_by_ai` with a 10-minute undoable audit window.
  *   - Medium risk, uncertain flags, low intelligibility, or disabled instant
  *     decisions escalate to `awaiting_parent`.
+ *
+ * Trust boundary note: `safety_scan` metadata is supplied by the paired
+ * companion device under the v1.1 contract while `intelligibility_score` is
+ * independently bounded server-side. Parents who want strict manual approval
+ * regardless of client `allow_ai_instant_decision` or `safety_scan` can set
+ * `video_permission_ai_enabled.<child_id> = false` in the private relay policy
+ * file, which forces escalation to `awaiting_parent`.
  */
 import { sanitizePlainText } from './sanitize.ts';
 import type {
@@ -108,12 +115,24 @@ export function computeServerIntelligibilityScore(rawText: string): ServerIntell
  * Evaluate a validated `bobochang.youtube.video_permission.v1` request
  * deterministically with strict zero-owner-brain isolation.
  */
+export interface VideoPermissionPolicyOptions {
+  /**
+   * Optional parent-owned kill switch from `RelayPolicyProvider`. When
+   * explicitly `false`, instant AI approval is disabled server-side even if
+   * the child device sets `allow_ai_instant_decision: true`.
+   */
+  parentAllowAiInstantDecision?: boolean | null;
+}
+
 export function evaluateVideoPermissionPolicy(
   request: VideoPermissionRequest,
   nowMs: number = Date.now(),
   undoWindowMs: number = VIDEO_PERMISSION_UNDO_WINDOW_MS,
+  options?: VideoPermissionPolicyOptions,
 ): VideoPermissionPolicyVerdict {
-  const { safety_scan, allow_ai_instant_decision } = request;
+  const { safety_scan } = request;
+  const parentDisabledAi = options?.parentAllowAiInstantDecision === false;
+  const allow_ai_instant_decision = request.allow_ai_instant_decision && !parentDisabledAi;
   const flags = new Set<VideoPermissionSafetyFlag>(safety_scan.flags);
   const serverCheck = computeServerIntelligibilityScore(request.explanation_text);
   const clampedClient = Number.isFinite(request.intelligibility_score)
@@ -195,8 +214,10 @@ export function evaluateVideoPermissionPolicy(
   }
 
   // 4. Medium risk, uncertain flags, low intelligibility, or instant AI off -> parent triage.
-  const reasonCode = !allow_ai_instant_decision
-    ? 'ai_instant_disabled'
+  const reasonCode = parentDisabledAi
+    ? 'ai_instant_disabled_by_parent_policy'
+    : !allow_ai_instant_decision
+      ? 'ai_instant_disabled'
     : safety_scan.risk_level === 'medium'
       ? 'medium_risk'
       : effectiveScore < VIDEO_PERMISSION_MIN_INTELLIGIBILITY

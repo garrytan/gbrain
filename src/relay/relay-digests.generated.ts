@@ -7,13 +7,13 @@ export const RELAY_FORBIDDEN_IMPORTS_CLEAN: boolean = true;
 export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["canary.ts", "de66e00cb45c9008c4cfbf8d4c119540183238628707880290b784d69a503b61"],
 
-  ["harness/ghome-reconciler.ts", "665e2b61b3918e7ba5d2894d63394a02e466928b1273df7f6e047cea9d204545"],
+  ["harness/ghome-reconciler.ts", "631dea8cc60c412cce11b92cdf05aecd0dfe7b76481b5e5f3ee2d9c04e493385"],
 
   ["harness/openclaw-adapter.ts", "3e8df763f5b91e8424b66884098225c3dbb380951d21b259f8cbe074416ea377"],
 
   ["harness/types.ts", "194e0592cac7a87e3e4151ecfa2a6fa8745b7ffbfe3a03643530ac03dfc0a54a"],
 
-  ["listener.ts", "e34db6824983710dab4867581e738597cbf33512d734e66eb16a158d31542462"],
+  ["listener.ts", "fabde69aec32481fab03b39fd42c791fccbcf9970babb5611914b7d24d8aa0e4"],
 
   ["mcp-server.ts", "9479f26eb16e6bcf29e0c7ec9a4ea454b96eeaf1856f155a76474d1aa3853ffb"],
 
@@ -31,17 +31,17 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-sqlite-messages.ts", "69d4735ea9fd2129f6c7b72a783d4c31e7054e119bca108e46c76b286324a74a"],
 
-  ["store-sqlite-open.ts", "382c46431d6ccdcc080c8e618c89f694c33c88a1318c51b3fa4694e97dcb77a3"],
+  ["store-sqlite-open.ts", "f76241d83192c150a573ac9e29951ff968ea34433b1154e07df2100a53335617"],
 
-  ["store-sqlite.ts", "784f95569d0c0906d526b7a739caec50ef2c922074284b8f405471f9434c8b8a"],
+  ["store-sqlite.ts", "50259e686a477e3ddda032f604a361f65a35433d8db453a52d955fdc2735a98b"],
 
   ["store.ts", "b32fb769b963be53b3a4985389acc20375755823f7aefa9c791833edb2eea7d1"],
 
-  ["types.ts", "ee8c376709c7ba8a33179dbb22f95c47546e94ef9b35700b4d44bb6e55ee3e3d"],
+  ["types.ts", "cab6b276249094ea31c55e9d41fda85857d1e2cb7ac00d02568ae99810fabd9a"],
 
-  ["upstream-ipc.ts", "bb92769e7341d7505ec7d0d49847f42c41156cc1eb8f34a8d5f9bca1965786c8"],
+  ["upstream-ipc.ts", "a1bcb37002149cbea03cf7595b68dabaf8b13f61eb6ea7d0daa5748015b6a577"],
 
-  ["video-permission-policy.ts", "b86cbb6fbcad5b16f013d018197ebe18292ec3fdc5a7d41d4c0c12d44800bfb2"],
+  ["video-permission-policy.ts", "7572557c10c283b81945c09d9eebdc149e36c243f70c959a8b093e8c3de6de21"],
 
   ["youtube-catalog.ts", "5569a37efd0b86e926ec7b4f394dbcc4c55f073e1671ace48901d4832f9e7847"],
 

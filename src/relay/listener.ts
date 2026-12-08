@@ -233,6 +233,23 @@ export function loadRelayPolicyFile(filePath: string): RelayPolicyProvider {
     'games',
     'bobochang.games.allowlist.v1',
   );
+  let videoPermissionAiByChild: Record<string, boolean> | undefined;
+  if (parsed.video_permission_ai_enabled !== undefined) {
+    if (
+      !parsed.video_permission_ai_enabled ||
+      typeof parsed.video_permission_ai_enabled !== 'object' ||
+      Array.isArray(parsed.video_permission_ai_enabled)
+    ) {
+      throw new Error('Relay policy file section "video_permission_ai_enabled" must be an object keyed by child_id');
+    }
+    videoPermissionAiByChild = {};
+    for (const [childId, enabled] of Object.entries(parsed.video_permission_ai_enabled as Record<string, unknown>)) {
+      if (typeof enabled !== 'boolean') {
+        throw new Error(`Relay policy file "video_permission_ai_enabled.${childId}" must be a boolean`);
+      }
+      videoPermissionAiByChild[childId] = enabled;
+    }
+  }
 
   const provider: RelayPolicyProvider = {};
   if (scheduleByChild) {
@@ -246,6 +263,10 @@ export function loadRelayPolicyFile(filePath: string): RelayPolicyProvider {
   }
   if (gamesByChild) {
     provider.getGamesAllowlist = (childId) => gamesByChild[childId] ?? null;
+  }
+  if (videoPermissionAiByChild) {
+    const map = videoPermissionAiByChild;
+    provider.allowAiVideoPermission = (childId) => (childId in map ? map[childId]! : null);
   }
   return provider;
 }
@@ -285,6 +306,7 @@ export interface RelayPolicyProvider {
   getChoreList?(childId: string): Promise<ChoreListPayload | null> | ChoreListPayload | null;
   getRewardsBalance?(childId: string): Promise<RewardsBalanceResponse | null> | RewardsBalanceResponse | null;
   getGamesAllowlist?(childId: string): Promise<GamesAllowlistPayload | null> | GamesAllowlistPayload | null;
+  allowAiVideoPermission?(childId: string): Promise<boolean | null> | boolean | null;
 }
 
 export interface RelayListenerOptions {
@@ -611,7 +633,12 @@ export class RelayListener {
     }
 
     const req = work.payload as unknown as VideoPermissionRequest;
-    const verdict = evaluateVideoPermissionPolicy(req, nowMs, this.defaultUndoWindowMs);
+    const parentAllowAi = this.policyProvider?.allowAiVideoPermission
+      ? await this.policyProvider.allowAiVideoPermission(work.child_id)
+      : null;
+    const verdict = evaluateVideoPermissionPolicy(req, nowMs, this.defaultUndoWindowMs, {
+      parentAllowAiInstantDecision: parentAllowAi,
+    });
 
     if (verdict.action === 'approve' || verdict.action === 'decline') {
       const auditCard = buildTriageCardFromWork(work, verdict);
@@ -651,6 +678,7 @@ export class RelayListener {
             reply_message: verdict.reply_message,
             risk_level: req.safety_scan.risk_level,
             intelligibility_score: verdict.effective_intelligibility_score,
+            requires_parent_pin: verdict.requires_parent_pin,
             undoable_until: verdict.undoable_until,
           },
           nowMs,

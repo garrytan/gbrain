@@ -402,6 +402,7 @@ export interface RelayVideoPermissionAuditRecord {
   reply_message: string | null;
   risk_level: VideoPermissionRiskLevel;
   intelligibility_score: number;
+  requires_parent_pin: boolean;
   undoable_until: string | null;
   override_decision: 'approved_by_dad' | 'declined_by_dad' | null;
   override_reply_message: string | null;
@@ -966,6 +967,7 @@ export interface RelayStore {
     reply_message: string | null;
     risk_level: VideoPermissionRiskLevel;
     intelligibility_score: number;
+    requires_parent_pin?: boolean;
     undoable_until: string | null;
   }, nowMs?: number): RelayVideoPermissionAuditRecord;
   getVideoPermissionAudit(op_id: string): RelayVideoPermissionAuditRecord | null;

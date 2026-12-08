@@ -825,6 +825,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
       reply_message: string | null;
       risk_level: VideoPermissionRiskLevel;
       intelligibility_score: number;
+      requires_parent_pin?: boolean;
       undoable_until: string | null;
     },
     nowMs: number = Date.now(),
@@ -839,13 +840,14 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
       this.stmt(
         `INSERT INTO relay_video_permission_audit (
            op_id, queue_id, request_id, child_id, video_id, decision, decided_by, reply_message,
-           risk_level, intelligibility_score, undoable_until, override_decision, override_reply_message,
-           overridden_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)
+           risk_level, intelligibility_score, requires_parent_pin, undoable_until, override_decision,
+           override_reply_message, overridden_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)
          ON CONFLICT (op_id) DO UPDATE SET
            decision = excluded.decision,
            decided_by = excluded.decided_by,
            reply_message = excluded.reply_message,
+           requires_parent_pin = excluded.requires_parent_pin,
            undoable_until = excluded.undoable_until,
            updated_at = excluded.updated_at`,
       ).run(
@@ -859,6 +861,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
         cleanReply,
         record.risk_level,
         record.intelligibility_score,
+        record.requires_parent_pin ? 1 : 0,
         record.undoable_until,
         nowIso,
         nowIso,
@@ -867,25 +870,37 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
     });
   }
 
+  private mapVideoPermissionAuditRow(
+    row: Omit<RelayVideoPermissionAuditRecord, 'requires_parent_pin'> & { requires_parent_pin: number | boolean },
+  ): RelayVideoPermissionAuditRecord {
+    return {
+      ...row,
+      requires_parent_pin: Boolean(row.requires_parent_pin),
+    };
+  }
+
   getVideoPermissionAudit(op_id: string): RelayVideoPermissionAuditRecord | null {
     const row = this.stmt(
       `SELECT op_id, queue_id, request_id, child_id, video_id, decision, decided_by, reply_message,
-              risk_level, intelligibility_score, undoable_until, override_decision, override_reply_message,
-              overridden_at, created_at, updated_at
+              risk_level, intelligibility_score, requires_parent_pin, undoable_until, override_decision,
+              override_reply_message, overridden_at, created_at, updated_at
        FROM relay_video_permission_audit WHERE op_id = ?`,
-    ).get(op_id) as RelayVideoPermissionAuditRecord | null;
-    return row ?? null;
+    ).get(op_id) as (Omit<RelayVideoPermissionAuditRecord, 'requires_parent_pin'> & { requires_parent_pin: number }) | null;
+    return row ? this.mapVideoPermissionAuditRow(row) : null;
   }
 
   listVideoPermissionAudits(child_id: string, limit: number = 50): RelayVideoPermissionAuditRecord[] {
     const childId = requireId(child_id, 'child_id');
     const capped = Math.min(200, Math.max(1, Math.floor(limit)));
-    return this.stmt(
+    const rows = this.stmt(
       `SELECT op_id, queue_id, request_id, child_id, video_id, decision, decided_by, reply_message,
-              risk_level, intelligibility_score, undoable_until, override_decision, override_reply_message,
-              overridden_at, created_at, updated_at
+              risk_level, intelligibility_score, requires_parent_pin, undoable_until, override_decision,
+              override_reply_message, overridden_at, created_at, updated_at
        FROM relay_video_permission_audit WHERE child_id = ? ORDER BY created_at DESC LIMIT ?`,
-    ).all(childId, capped) as RelayVideoPermissionAuditRecord[];
+    ).all(childId, capped) as Array<
+      Omit<RelayVideoPermissionAuditRecord, 'requires_parent_pin'> & { requires_parent_pin: number }
+    >;
+    return rows.map((row) => this.mapVideoPermissionAuditRow(row));
   }
 
   overrideVideoPermissionAudit(input: {

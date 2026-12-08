@@ -86,7 +86,8 @@ export function createPrivateFile(path: string, content = ''): boolean {
   return true;
 }
 
-export const RELAY_SQLITE_SCHEMA_VERSION = 2;
+export const RELAY_SQLITE_SCHEMA_VERSION = 1;
+export const RELAY_SQLITE_ADDITIVE_SCHEMA_VERSION = 2;
 
 const SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS relay_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
@@ -252,6 +253,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
      reply_message TEXT,
      risk_level TEXT NOT NULL,
      intelligibility_score REAL NOT NULL,
+     requires_parent_pin INTEGER NOT NULL DEFAULT 0,
      undoable_until TEXT,
      override_decision TEXT,
      override_reply_message TEXT,
@@ -322,14 +324,19 @@ function applySchema(db: Database): void {
     if (!ledgerCols.some((c) => c.name === 'last_credited_date')) {
       db.run('ALTER TABLE relay_star_ledger ADD COLUMN last_credited_date TEXT');
     }
+    const vpAuditCols = db.prepare('PRAGMA table_info(relay_video_permission_audit)').all() as Array<{ name: string }>;
+    if (!vpAuditCols.some((c) => c.name === 'requires_parent_pin')) {
+      db.run('ALTER TABLE relay_video_permission_audit ADD COLUMN requires_parent_pin INTEGER NOT NULL DEFAULT 0');
+    }
     const row = db.prepare('SELECT value FROM relay_meta WHERE key = ?').get('schema_version') as { value: string } | null;
     if (!row) {
       db.prepare('INSERT INTO relay_meta (key, value) VALUES (?, ?)').run('schema_version', String(RELAY_SQLITE_SCHEMA_VERSION));
     } else if (Number(row.value) > RELAY_SQLITE_SCHEMA_VERSION) {
       throw new RelayStoreSecurityError(`Relay database schema ${row.value} is newer than this gbrain supports (${RELAY_SQLITE_SCHEMA_VERSION})`);
-    } else if (Number(row.value) < RELAY_SQLITE_SCHEMA_VERSION) {
-      db.prepare('UPDATE relay_meta SET value = ? WHERE key = ?').run(String(RELAY_SQLITE_SCHEMA_VERSION), 'schema_version');
     }
+    db.prepare(
+      'INSERT INTO relay_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
+    ).run('additive_schema_version', String(RELAY_SQLITE_ADDITIVE_SCHEMA_VERSION));
     db.run('COMMIT');
   } catch (err) {
     db.run('ROLLBACK');

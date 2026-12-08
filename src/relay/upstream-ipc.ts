@@ -464,6 +464,7 @@ class UpstreamIpcRoutes {
           !Number.isFinite(rec.intelligibility_score) ||
           rec.intelligibility_score < 0 ||
           rec.intelligibility_score > 1 ||
+          !optional(rec.requires_parent_pin, (x): x is boolean => typeof x === 'boolean') ||
           !optional(rec.undoable_until, isTime)
         ) {
           return bad();
@@ -485,6 +486,7 @@ class UpstreamIpcRoutes {
             reply_message: (rec.reply_message as string | null | undefined) ?? null,
             risk_level: rec.risk_level as VideoPermissionRiskLevel,
             intelligibility_score: rec.intelligibility_score,
+            requires_parent_pin: Boolean(rec.requires_parent_pin),
             undoable_until: (rec.undoable_until as string | null | undefined) ?? null,
           },
           this.now(),
@@ -738,6 +740,7 @@ export interface UpstreamIpcClient {
     reply_message: string | null;
     risk_level: VideoPermissionRiskLevel;
     intelligibility_score: number;
+    requires_parent_pin?: boolean;
     undoable_until: string | null;
   }): Promise<RelayVideoPermissionAuditRecord>;
   getVideoPermissionAudit(opId: string): Promise<RelayVideoPermissionAuditRecord | null>;

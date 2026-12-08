@@ -14,6 +14,7 @@
  *
  * Strictly generic placeholders (child-a, child-b, parent-a, school-a, example-channel).
  */
+import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,6 +24,7 @@ import { runRelayIsolationCanary } from '../src/relay/canary.ts';
 import {
   normalizeGHomeDecision,
   parseStrictPushDecisionEntry,
+  readGHomeResolvedFile,
   reconcileResolvedEntries,
   reconcileSingleSyncEntry,
 } from '../src/relay/harness/ghome-reconciler.ts';
@@ -30,8 +32,13 @@ import { OpenClawAdapter } from '../src/relay/harness/openclaw-adapter.ts';
 import {
   createIpcBackedTransport,
   createStoreBackedTransport,
+  loadRelayPolicyFile,
   RelayListener,
 } from '../src/relay/listener.ts';
+import {
+  RELAY_SQLITE_ADDITIVE_SCHEMA_VERSION,
+  RELAY_SQLITE_SCHEMA_VERSION,
+} from '../src/relay/store-sqlite-open.ts';
 import { executeRelayTool, type RelayToolContext, type RelayToolResult } from '../src/relay/operations.ts';
 import { validateIntentPayload, validateRelayToolInput, validateRelayToolOutput } from '../src/relay/schema.ts';
 import { startRelayMcpServer } from '../src/relay/mcp-server.ts';
@@ -1256,5 +1263,289 @@ describe('CLI v1.1 subcommands & release-SHA isolation canary', () => {
     expect(receipt.passed).toBe(true);
     expect(receipt.owner_brain_reads).toBe(0);
     expect(receipt.sentinel_bytes_leaked).toBe(0);
+  });
+});
+
+describe('Pass-1 review hardening: rollback safety, state-machine cells, bounded override scan & parent kill switch', () => {
+  let root: string;
+  let dbPath: string;
+  let ghomeDir: string;
+  let store: SqliteRelayStore;
+  let childA: RelayTokenPrincipal;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'gbrain-relay-v11-p1-'));
+    chmodSync(root, 0o700);
+    dbPath = join(root, 'relay.sqlite');
+    ghomeDir = join(root, 'ghome');
+    mkdirSync(ghomeDir, { recursive: true, mode: 0o700 });
+    store = openSqliteRelayStore(dbPath);
+    const mA = store.mintToken({ device_id: 'dev-a', child_id: 'child-a', role: 'kid_agent', nowMs: BASE_NOW });
+    childA = store.authenticateToken(mA.token, BASE_NOW)!;
+  });
+
+  afterEach(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  function ctxFor(principal: RelayTokenPrincipal, nowMs: number = BASE_NOW): RelayToolContext {
+    return { store, principal, now: () => nowMs, canary: CANARY, sanitize: { env: ENV } };
+  }
+
+  test('keeps RELAY_SQLITE_SCHEMA_VERSION=1 with additive_schema_version=2 for v1.0 rollback safety', () => {
+    expect(RELAY_SQLITE_SCHEMA_VERSION).toBe(1);
+    expect(RELAY_SQLITE_ADDITIVE_SCHEMA_VERSION).toBe(2);
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const sv = db.prepare('SELECT value FROM relay_meta WHERE key = ?').get('schema_version') as { value: string };
+      const av = db.prepare('SELECT value FROM relay_meta WHERE key = ?').get('additive_schema_version') as { value: string };
+      expect(sv.value).toBe('1');
+      expect(av.value).toBe('2');
+    } finally {
+      db.close();
+    }
+  });
+
+  test('state-machine cell: hard-blocked declined_by_ai persists requires_parent_pin=true and supports parent override in window', async () => {
+    const adapter = new OpenClawAdapter({ ghomeDir });
+    const listener = new RelayListener({ transport: createStoreBackedTransport(store), adapter });
+    await listener.register();
+
+    const sent = okOutput(
+      await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.youtube.video_permission.v1',
+          payload: validVideoPermissionReq({
+            safety_scan: {
+              risk_level: 'blocked',
+              profanity_count: 0,
+              profanity_per_minute: 0,
+              flags: ['dangerous_activity'],
+            },
+          }),
+          idempotency_key: 'idem-0024',
+        },
+        ctxFor(childA, BASE_NOW),
+      ),
+    );
+    const msgId = sent.message_id as string;
+    await listener.runOnce(BASE_NOW + 1_000);
+
+    const msg = store.getMessageForChild('child-a', msgId, BASE_NOW)!;
+    const audit = store.getVideoPermissionAudit(msg.op_id)!;
+    expect(audit.decision).toBe('declined_by_ai');
+    expect(audit.decided_by).toBe('ai_policy');
+    expect(audit.requires_parent_pin).toBe(true);
+
+    const overrideAt = BASE_NOW + 2 * 60_000;
+    const resolvedPath = join(ghomeDir, 'resolved.json');
+    // Unverified push when resolved.json does not contain the parent entry is ignored
+    writeFileSync(resolvedPath, JSON.stringify({ entries: {} }), { mode: 0o600 });
+    const unverified = await reconcileSingleSyncEntry({
+      backend: createStoreBackedTransport(store),
+      resolvedPath,
+      entry: {
+        queue_id: `bobochang:${msg.op_id}`,
+        op_id: 'gh-unverified-1',
+        action: 'approve',
+        decision: 'yes',
+        bobochang_decision: 'approved_by_dad',
+        decided_by: 'parent',
+        reply_message: 'Reviewed with parent PIN.',
+        video_id: VIDEO_ID,
+        resolved_at: new Date(overrideAt).toISOString(),
+      },
+      nowMs: overrideAt,
+    });
+    expect(unverified).toBe('ignored');
+    expect(store.getVideoPermissionAudit(msg.op_id)!.override_decision).toBeNull();
+
+    // Once authoritative resolved.json records the parent override, push-sync commits cleanly
+    writeFileSync(
+      resolvedPath,
+      JSON.stringify({
+        entries: {
+          [`bobochang:${msg.op_id}`]: {
+            queue_id: `bobochang:${msg.op_id}`,
+            op_id: 'gh-pin-override-1',
+            action: 'approve',
+            decision: 'yes',
+            bobochang_decision: 'approved_by_dad',
+            decided_by: 'parent',
+            reply_message: 'Reviewed together with parent PIN.',
+            video_id: VIDEO_ID,
+            resolved_at: new Date(overrideAt).toISOString(),
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const verified = await reconcileSingleSyncEntry({
+      backend: createStoreBackedTransport(store),
+      resolvedPath,
+      entry: {
+        queue_id: `bobochang:${msg.op_id}`,
+        op_id: 'gh-pin-override-1',
+        action: 'approve',
+        decision: 'yes',
+        bobochang_decision: 'approved_by_dad',
+        decided_by: 'parent',
+        reply_message: 'Reviewed together with parent PIN.',
+        video_id: VIDEO_ID,
+        resolved_at: new Date(overrideAt).toISOString(),
+      },
+      nowMs: overrideAt,
+    });
+    expect(verified).toBe('finalized');
+    const updated = store.getVideoPermissionAudit(msg.op_id)!;
+    expect(updated.requires_parent_pin).toBe(true);
+    expect(updated.override_decision).toBe('approved_by_dad');
+    expect(updated.override_reply_message).toBe('Reviewed together with parent PIN.');
+  });
+
+  test('state-machine cell: awaiting_parent video_permission x parent_decline finalizes response and parent audit row', async () => {
+    const adapter = new OpenClawAdapter({ ghomeDir });
+    const listener = new RelayListener({ transport: createStoreBackedTransport(store), adapter });
+    await listener.register();
+
+    const sent = okOutput(
+      await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.youtube.video_permission.v1',
+          payload: validVideoPermissionReq({
+            safety_scan: { risk_level: 'medium', profanity_count: 1, profanity_per_minute: 0.1, flags: ['clickbait_slop'] },
+          }),
+          idempotency_key: 'idem-0025',
+        },
+        ctxFor(childA, BASE_NOW),
+      ),
+    );
+    const msgId = sent.message_id as string;
+    await listener.runOnce(BASE_NOW + 1_000);
+    const msg = store.getMessageForChild('child-a', msgId, BASE_NOW)!;
+    expect(msg.status).toBe('awaiting_parent');
+
+    const resolvedAt = BASE_NOW + 60_000;
+    const undoUntil = resolvedAt + 10 * 60_000;
+    const resolvedPath = join(ghomeDir, 'resolved.json');
+    writeFileSync(
+      resolvedPath,
+      JSON.stringify({
+        entries: {
+          [`bobochang:${msg.op_id}`]: {
+            queue_id: `bobochang:${msg.op_id}`,
+            op_id: 'gh-decline-1',
+            action: 'pass',
+            decision: 'no',
+            bobochang_decision: 'declined_by_dad',
+            decided_by: 'parent',
+            reply_message: 'Too clickbaity — pick a science channel instead.',
+            video_id: VIDEO_ID,
+            resolved_at: new Date(resolvedAt).toISOString(),
+            undoable_until: new Date(undoUntil).toISOString(),
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const finalized = await reconcileResolvedEntries({
+      backend: createStoreBackedTransport(store),
+      readResult: readGHomeResolvedFile(resolvedPath),
+      nowMs: undoUntil + 1_000,
+    });
+    expect(finalized.finalized).toBe(1);
+
+    const finalMsg = store.getMessageForChild('child-a', msgId, undoUntil + 2_000)!;
+    expect(finalMsg.status).toBe('answered');
+    expect(finalMsg.response).toMatchObject({
+      decision: 'declined_by_dad',
+      decided_by: 'parent',
+      reply_message: 'Too clickbaity — pick a science channel instead.',
+      video_id: VIDEO_ID,
+    });
+    const polled = okOutput(await executeRelayTool('relay_poll', { cursor: '0' }, ctxFor(childA, undoUntil + 2_000)));
+    const events = polled.events as Array<{ status: string; payload?: Record<string, unknown> }>;
+    expect(events[events.length - 1]?.payload).toMatchObject({
+      decision: 'declined_by_dad',
+      decided_by: 'parent',
+      reply_message: 'Too clickbaity — pick a science channel instead.',
+      video_id: VIDEO_ID,
+    });
+
+    const audit = store.getVideoPermissionAudit(msg.op_id)!;
+    expect(audit.decision).toBe('declined_by_dad');
+    expect(audit.decided_by).toBe('parent');
+    expect(audit.reply_message).toBe('Too clickbaity — pick a science channel instead.');
+  });
+
+  test('reconcileResolvedEntries skips stale historical resolved.json entries without N+1 audit lookups', async () => {
+    const resolvedPath = join(ghomeDir, 'resolved.json');
+    const entries: Record<string, unknown> = {};
+    const staleAt = new Date(BASE_NOW - 24 * 60 * 60_000).toISOString();
+    for (let i = 0; i < 40; i++) {
+      const opId = i.toString(16).padStart(32, '0');
+      entries[`bobochang:${opId}`] = {
+        queue_id: `bobochang:${opId}`,
+        op_id: `gh-old-${i}`,
+        action: 'approve',
+        decision: 'yes',
+        resolved_at: staleAt,
+      };
+    }
+    writeFileSync(resolvedPath, JSON.stringify({ entries }), { mode: 0o600 });
+
+    let auditLookups = 0;
+    const base = createStoreBackedTransport(store);
+    const wrapped = {
+      ...base,
+      getVideoPermissionAudit: (opId: string) => {
+        auditLookups++;
+        return base.getVideoPermissionAudit!(opId);
+      },
+    };
+    await reconcileResolvedEntries({ backend: wrapped, readResult: readGHomeResolvedFile(resolvedPath), nowMs: BASE_NOW });
+    expect(auditLookups).toBe(0);
+  });
+
+  test('parent policy file video_permission_ai_enabled=false disables instant AI approval server-side', async () => {
+    const policyPath = join(root, 'policy.json');
+    writeFileSync(
+      policyPath,
+      JSON.stringify({ video_permission_ai_enabled: { 'child-a': false } }),
+      { mode: 0o600 },
+    );
+    const policyProvider = loadRelayPolicyFile(policyPath);
+    const adapter = new OpenClawAdapter({ ghomeDir });
+    const listener = new RelayListener({
+      transport: createStoreBackedTransport(store),
+      adapter,
+      policyProvider,
+    });
+    await listener.register();
+
+    const sent = okOutput(
+      await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.youtube.video_permission.v1',
+          payload: validVideoPermissionReq({ allow_ai_instant_decision: true }),
+          idempotency_key: 'idem-0026',
+        },
+        ctxFor(childA, BASE_NOW),
+      ),
+    );
+    const msgId = sent.message_id as string;
+    const tick = await listener.runOnce(BASE_NOW + 1_000);
+    expect(tick.triaged).toBe(1);
+    expect(tick.answered).toBe(0);
+    const msg = store.getMessageForChild('child-a', msgId, BASE_NOW)!;
+    expect(msg.status).toBe('awaiting_parent');
   });
 });
