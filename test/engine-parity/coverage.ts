@@ -46,6 +46,7 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  handover_counts_direct: ["listHandoverPrefixPages", "countMemberPage", "countMemberPageFacts", "countMemberBoundCredentials", "readLastUndoneHandoverId", "readHandoverRow"],
   client_mutations_direct: ["insertOauthClient", "patchOauthClient", "deleteOAuthClient", "readOauthClientColumns"],
   credential_bindings_direct: ["listAccessMemberLinks", "listAudienceAccessMembers", "readCredentialBindingForUpdate", "writeCredentialBinding", "writeCredentialReadsUnscoped"],
   segmented_page_mutations_direct: ["restorePageUpdatedAt", "restorePageDeletedAt", "splitManifestGeneration", "setSegmentedVersionHash", "setMaterializingRevision", "installSegmentedVectors"],

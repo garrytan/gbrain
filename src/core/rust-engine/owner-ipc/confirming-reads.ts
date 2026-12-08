@@ -11,6 +11,12 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'listHandoverPrefixPages',
+  'countMemberPage',
+  'countMemberPageFacts',
+  'countMemberBoundCredentials',
+  'readLastUndoneHandoverId',
+  'readHandoverRow',
   'readOauthClientColumns',
   'readCredentialBindingForUpdate',
   'listAudienceAccessMembers',

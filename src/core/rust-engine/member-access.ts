@@ -18,6 +18,12 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  'listHandoverPrefixPages',
+  'countMemberPage',
+  'countMemberPageFacts',
+  'countMemberBoundCredentials',
+  'readLastUndoneHandoverId',
+  'readHandoverRow',
   'readOauthClientColumns',
   'readCredentialBindingForUpdate',
   'listAudienceAccessMembers',

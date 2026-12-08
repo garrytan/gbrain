@@ -73,6 +73,18 @@ export interface ReadStatementMembers {
   readMcpLifetimeUsage(tokenNames: readonly string[]): Promise<McpLifetimeUsageRow[]>;
   listMemberSourceRows(memberId: string | null): Promise<HandoverSql.MemberSourceRow[]>;
   listHandoverReaderPages(principals: readonly string[], limit: number): Promise<HandoverSql.HandoverReaderPage[]>;
+  /** The live pages of `sourceId` a folder-rule prefix covers, at most 5000, in no set order. */
+  listHandoverPrefixPages(sourceId: string, prefix: string): Promise<HandoverSql.HandoverPrefixPage[]>;
+  /** The live pages, in any source, with this slug. */
+  countMemberPage(slug: string): Promise<number>;
+  /** The facts kept on a live page with this slug, in any source. */
+  countMemberPageFacts(slug: string): Promise<number>;
+  /** The member's tokens not revoked plus the OAuth clients bound to it. */
+  countMemberBoundCredentials(memberId: string): Promise<number>;
+  /** The member's most recently undone handover id, or null. */
+  readLastUndoneHandoverId(memberId: string): Promise<string | null>;
+  /** One `access_handovers` row by id or plan hash, or null. */
+  readHandoverRow(by: 'id' | 'plan_hash', value: string): Promise<Record<string, unknown> | null>;
   readRetainedSources(sourceIds: readonly string[]): Promise<string[]>;
   countSourcePages(sourceId: string, opts?: { includeDeleted?: boolean }): Promise<number>;
   readSiblingGroupRows(sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }): Promise<SiblingCandidateRow[]>;
