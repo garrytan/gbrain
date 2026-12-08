@@ -1,3 +1,5 @@
+import type { RemirrorEffectState } from '../../engine-sql/segmented-mirror-effects.ts';
+import { withdrawalEffectsData, type WithdrawalEffectsSpec } from '../../engine-sql/persistence-journal.ts';
 import type { TopologyChangeInsert } from '../../engine-sql/persistence-claims.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import { managedServed, heldRefusal } from './managed-hold.ts';
@@ -187,3 +189,15 @@ export const readTopologyChangeDigest: StoreMember<[requestId: string, sourceId:
 
 export const insertTopologyChange: StoreMember<[row: TopologyChangeInsert], TopologyChange> = async (brain, row) =>
   topologyRow(await storeCall({ member: 'insertTopologyChange' }, () => brain.insertTopologyChange(row)))!;
+
+export const insertWithdrawalEffects: StoreMember<[spec: WithdrawalEffectsSpec], void> = async (brain, spec) => {
+  await storeCall({ member: 'insertWithdrawalEffects' }, () => brain.insertWithdrawalEffects({ requestId: spec.requestId, sourceId: spec.sourceId,
+    data: withdrawalEffectsData(spec) }));
+};
+
+export const insertRemirrorEffects: StoreMember<[requestId: string, sourceId: string, data: Record<string, unknown>], void> = async (brain, requestId, sourceId, data) => {
+  await storeCall({ member: 'insertRemirrorEffects', sourceId }, () => brain.insertRemirrorEffects({ requestId, sourceId, data }));
+};
+
+export const readRemirrorEffects: StoreMember<[requestId: string], RemirrorEffectState[]> = (brain, requestId) =>
+  storeCall({ member: 'readRemirrorEffects' }, () => brain.readRemirrorEffects(requestId)) as Promise<RemirrorEffectState[]>;

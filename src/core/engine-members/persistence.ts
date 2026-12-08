@@ -1,3 +1,4 @@
+import type { WithdrawalEffectsSpec } from '../engine-sql/persistence-journal.ts';
 import type { TopologyChangeInsert } from '../engine-sql/persistence-claims.ts';
 import type { LaneHeadSpec, LaneHeadStamp, TransientCharge } from '../engine-sql/persistence-claims.ts';
 import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary } from '../engine-sql/applied-watermark-reads.ts';
@@ -35,6 +36,9 @@ import type { GenerationRepairFilter, HeldGenerationListRow } from '../engine-sq
 import type { IncompleteSyncReceiptSpec, OpenPassWorkSpec, IncompleteSyncReceiptRow } from '../engine-sql/checkpoint-validation.ts';
 
 export interface PersistenceMembers {
+  insertWithdrawalEffects(spec: WithdrawalEffectsSpec): Promise<void>;
+  insertRemirrorEffects(requestId: string, sourceId: string, data: Record<string, unknown>): Promise<void>;
+  readRemirrorEffects(requestId: string): Promise<import('../engine-sql/segmented-mirror-effects.ts').RemirrorEffectState[]>;
   readTopologyChangeDigest(requestId: string, sourceId: string): Promise<string | null>;
   insertTopologyChange(row: TopologyChangeInsert): Promise<TopologyChange>;
   selectClaimableLaneHead<R = Record<string, unknown>>(spec: LaneHeadSpec): Promise<R | null>;

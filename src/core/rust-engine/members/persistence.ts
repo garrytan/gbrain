@@ -3,6 +3,9 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PERSISTENCE_MEMBERS = {
+  insertWithdrawalEffects: 'persistence_journal',
+  insertRemirrorEffects: 'persistence_journal',
+  readRemirrorEffects: 'persistence_journal',
   readTopologyChangeDigest: 'persistence_journal',
   insertTopologyChange: 'persistence_journal',
   selectClaimableLaneHead: 'managed_persistence',

@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readRemirrorEffects',
   'readTopologyChangeDigest',
   'readBeliefTombstones', 'readLegacyClaimFingerprints',
   'readLatestVersionId', 'listPurgeVersionBodies',
@@ -83,6 +84,8 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  insertRemirrorEffects: 'readRemirrorEffects for the same request before another attempt',
+  insertWithdrawalEffects: 'readRemirrorEffects for the same request before another attempt',
   insertTopologyChange: 'readTopologyChange for the same principal and request before another attempt',
   stampVersionChangeReason: 'getVersions for that slug before another attempt',
   stampLaneHeadClaim: 'readWriteRequest for the affected request before another attempt',
