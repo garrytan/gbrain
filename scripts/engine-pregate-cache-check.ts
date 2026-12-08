@@ -34,8 +34,11 @@ function walChecksum(buf: Buffer, start: number, end: number, big: boolean, s: [
   return [s1, s2];
 }
 
-/** Why the write-ahead log at `path` is damaged, or null when it is whole (or there is none). */
-export function walProblem(path: string): string | null {
+/**
+ * Why the write-ahead log at `path` is damaged, or null when it is whole (or there is none). `strict` treats a frame
+ * with other salts as damage: a cache this workflow saved has an empty WAL, so a restored one has no stale frames.
+ */
+export function walProblem(path: string, strict = false): string | null {
   if (!existsSync(path)) return null;
   const buf = readFileSync(path);
   if (buf.length === 0) return null;
@@ -51,8 +54,11 @@ export function walProblem(path: string): string | null {
   if ((buf.length - WAL_HEADER) % frame !== 0) return 'the WAL ends inside a frame';
   const salt1 = buf.readUInt32BE(16), salt2 = buf.readUInt32BE(20);
   for (let at = WAL_HEADER, n = 1; at < buf.length; at += frame, n++) {
-    // A frame with other salts was left by an earlier pass through the log; SQLite ignores it and so does this check.
-    if (buf.readUInt32BE(at + 8) !== salt1 || buf.readUInt32BE(at + 12) !== salt2) break;
+    // A live writer's WAL keeps frames with other salts from an earlier pass through the log, and SQLite ignores them.
+    if (buf.readUInt32BE(at + 8) !== salt1 || buf.readUInt32BE(at + 12) !== salt2) {
+      if (strict) return `WAL frame ${n} has salts that differ from the WAL header`;
+      break;
+    }
     sum = walChecksum(buf, at, at + 8, big, sum);
     sum = walChecksum(buf, at + FRAME_HEADER, at + frame, big, sum);
     if (sum[0] !== buf.readUInt32BE(at + 16) || sum[1] !== buf.readUInt32BE(at + 20)) return `WAL frame ${n} fails its checksum`;
@@ -78,12 +84,12 @@ export function contentProblem(db: Database, dims: number): { problem: string | 
 }
 
 /** Checks every cache file in `dir`; folds each sound file's WAL into it. */
-export function checkCacheDir(dir: string, dims: number): { problem: string | null; rows: number; files: number } {
+export function checkCacheDir(dir: string, dims: number, strict = false): { problem: string | null; rows: number; files: number } {
   const files = existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.sqlite')) : [];
   let rows = 0;
   for (const name of files) {
     const f = join(dir, name);
-    const wal = walProblem(`${f}-wal`);
+    const wal = walProblem(`${f}-wal`, strict);
     if (wal) return { problem: `${name}: ${wal}`, rows: 0, files: files.length };
     let db: Database | null = null;
     try {
@@ -119,7 +125,7 @@ export function main(argv: string[]): number {
     console.error('usage: engine-pregate-cache-check.ts restore|save <dir> --dims <n> [--restored <count>]');
     return 2;
   }
-  const r = checkCacheDir(dir, dims);
+  const r = checkCacheDir(dir, dims, mode === 'restore');
   if (mode === 'restore') {
     if (r.problem) {
       console.log(`::warning::The restored embedding cache is damaged (${r.problem}); this run starts with an empty cache.`);

@@ -369,6 +369,48 @@ describe('engine pre-gate embedding cache check', () => {
     expect(check(f => { walCache()(f); const w = readFileSync(`${f}-wal`); writeFileSync(`${f}-wal`, w.subarray(0, w.length - 10)); })).toMatchObject({ code: 0, kept: false });
   });
 
+  test('a restored WAL frame with salts other than the header is damage, though a live WAL keeps such frames and still saves', () => {
+    // 40 rows, one commit each, and a flipped salt on the middle frame: SQLite reads only the frames before it, so
+    // quick_check passes with about half the rows lost.
+    const flipped = (f: string) => {
+      const src = mkdtempSync(join(tmpdir(), 'pregate-wal-'));
+      try {
+        const db = openCache(join(src, 'c.sqlite'));
+        db.exec('PRAGMA wal_autocheckpoint = 0');
+        for (let i = 0; i < 40; i++) put(db, `t${i}`, vec(j => i + j / 1000));
+        writeFileSync(f, readFileSync(join(src, 'c.sqlite')));
+        const wal = readFileSync(join(src, 'c.sqlite-wal'));
+        const size = 24 + wal.readUInt32BE(8);
+        wal[32 + Math.floor((wal.length - 32) / size / 2) * size + 8] ^= 0x01;
+        writeFileSync(`${f}-wal`, wal);
+        db.close();
+      } finally {
+        rmSync(src, { recursive: true, force: true });
+      }
+    };
+    expect(check(flipped)).toMatchObject({ code: 0, kept: false, outputs: { rows: '0' } });
+    // A writer that ran past a checkpoint restarts its WAL with new salts and leaves the old frames behind.
+    const liveWal = (f: string) => {
+      const src = mkdtempSync(join(tmpdir(), 'pregate-wal-'));
+      try {
+        const db = openCache(join(src, 'c.sqlite'));
+        db.exec('PRAGMA wal_autocheckpoint = 20');
+        for (let i = 0; i < 200; i++) put(db, `t${i}`, vec(j => i + j / 1000));
+        writeFileSync(f, readFileSync(join(src, 'c.sqlite')));
+        const wal = readFileSync(join(src, 'c.sqlite-wal'));
+        const size = 24 + wal.readUInt32BE(8);
+        let other = 0;
+        for (let at = 32; at < wal.length; at += size) if (wal.readUInt32BE(at + 8) !== wal.readUInt32BE(16)) other++;
+        expect(other).toBeGreaterThan(0);
+        writeFileSync(`${f}-wal`, wal);
+        db.close();
+      } finally {
+        rmSync(src, { recursive: true, force: true });
+      }
+    };
+    expect(runStep('embedready', liveWal, { RESTORED: '0' })).toMatchObject({ code: 0, wal: false, rows: 200, outputs: { save: 'true', rows: '200' } });
+  });
+
   test('a good cache is kept with its row count, a whole WAL is folded into the file, and no restored cache is fine', () => {
     expect(check(goodCache(5))).toMatchObject({ code: 0, kept: true, rows: 5, outputs: { rows: '5' } });
     expect(check(walCache())).toMatchObject({ code: 0, kept: true, rows: 2, wal: false, outputs: { rows: '2' } });
