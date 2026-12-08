@@ -185,6 +185,9 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  writeAccessTokenPrivateGrant: 'ask the operator to inspect the stored token grant and revision before another attempt; liveness alone cannot confirm a grant write',
+  writeAccessTokenGrant: 'ask the operator to inspect the stored token grant and revision before another attempt; liveness alone cannot confirm a grant write',
+  convertLegacyAccessTokenGrant: 'ask the operator to inspect the stored token grant and revision before another attempt; liveness alone cannot confirm a grant write',
   touchAccessTokenLastUsed: 'ask the operator to inspect the client lifetime before another attempt; liveness alone cannot confirm a lifetime write',
   setAccessTokenReadSharedRevision: 'ask the operator to inspect the client lifetime before another attempt; liveness alone cannot confirm a lifetime write',
   setOauthClientTokenTtl: 'ask the operator to inspect the client lifetime before another attempt; liveness alone cannot confirm a lifetime write',

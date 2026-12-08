@@ -1,3 +1,5 @@
+import {executeRawJsonb} from '../sql-query.ts';
+import {pgArray} from '../grants/encoding.ts';
 /**
  * Credentials over `access_tokens` and `oauth_clients`: the token list, the revokes, the client delete, the active-token
  * grant reads, the liveness checks the wake drain runs, the client column probes, the scoped-client insert, its
@@ -331,3 +333,57 @@ const TOKEN_TOUCH_SQL = {
         WHERE id IN (SELECT id FROM access_tokens WHERE id = $1::uuid
           AND (last_used_at IS NULL OR last_used_at < now() - interval '60 seconds') FOR UPDATE SKIP LOCKED)`,
 } as const;
+
+export const LEGACY_TOKEN_CONVERT_SQL = `
+      UPDATE access_tokens SET source_grant = $1, source_id = $2, federated_read = $3::text[],
+        allowed_operations = $4::text[], takes_holders = $5::text[], grant_revision = grant_revision + 1,
+        last_used_at = now()
+      WHERE id IN (SELECT id FROM access_tokens WHERE id = $6::uuid AND source_grant IS NULL FOR UPDATE SKIP LOCKED)
+      RETURNING *
+    `;
+
+export interface LegacyTokenGrantColumns {
+  source_grant: string;
+  source_id: string | null;
+  federated_read: string[] | null;
+  allowed_operations: string[] | null;
+  takes_holders: string[] | null;
+}
+
+export async function convertLegacyAccessTokenGrant(tx: Raw, id: string, columns: LegacyTokenGrantColumns): Promise<Record<string, unknown> | null> {
+  const lit = (v: string[] | null) => (v === null ? null : pgArray(v));
+  const [row] = await tx.executeRaw<Record<string, unknown>>(LEGACY_TOKEN_CONVERT_SQL,
+    [columns.source_grant, columns.source_id, lit(columns.federated_read), lit(columns.allowed_operations), lit(columns.takes_holders), id]);
+  return row ?? null;
+}
+
+export const TOKEN_GRANT_WRITE_SQL = {
+  grant: `UPDATE access_tokens SET source_grant = $2, source_id = $3, federated_read = $4::text[], allowed_operations = $5::text[],
+       takes_holders = $6::text[], scopes = COALESCE($7::text[], scopes), grant_revision = grant_revision + 1, permissions = $8::jsonb
+     WHERE id = $1::uuid RETURNING grant_revision`,
+  private_pages: 'UPDATE access_tokens SET private_pages = $2 WHERE id = $1::uuid',
+  private_facts: 'UPDATE access_tokens SET private_facts = $2 WHERE id = $1::uuid',
+  read_shared: 'UPDATE access_tokens SET read_shared_revision = $2 WHERE id = $1::uuid',
+  lock_legacy: 'SELECT * FROM access_tokens WHERE revoked_at IS NULL AND source_grant IS NULL ORDER BY created_at, id FOR UPDATE',
+} as const;
+
+export interface AccessTokenGrantWrite {
+  columns: LegacyTokenGrantColumns;
+  scopes: string[] | null;
+  permissions: Record<string, unknown>;
+}
+
+export type AccessTokenPrivateAxis = 'private_pages' | 'private_facts';
+
+export async function writeAccessTokenGrant(tx: Raw, id: string, write: AccessTokenGrantWrite): Promise<number | null> {
+  const lit = (v: string[] | null) => (v === null ? null : pgArray(v));
+  const c = write.columns;
+  const [row] = await executeRawJsonb<{ grant_revision: number }>(tx, TOKEN_GRANT_WRITE_SQL.grant,
+    [id, c.source_grant, c.source_id, lit(c.federated_read), lit(c.allowed_operations), lit(c.takes_holders), write.scopes === null ? null : `{${write.scopes.join(',')}}`],
+    [write.permissions]);
+  return row ? Number(row.grant_revision) : null;
+}
+
+export async function writeAccessTokenPrivateGrant(tx: Raw, id: string, axis: AccessTokenPrivateAxis, value: string): Promise<void> {
+  await tx.executeRaw(axis === 'private_pages' ? TOKEN_GRANT_WRITE_SQL.private_pages : TOKEN_GRANT_WRITE_SQL.private_facts, [id, value]);
+}

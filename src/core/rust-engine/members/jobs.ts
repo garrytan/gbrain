@@ -3,6 +3,9 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const JOBS_MEMBERS = {
+  writeAccessTokenPrivateGrant: 'minion_queue',
+  writeAccessTokenGrant: 'minion_queue',
+  convertLegacyAccessTokenGrant: 'minion_queue',
   touchAccessTokenLastUsed: 'minion_queue',
   lockLegacyAccessTokens: 'minion_queue',
   lockActiveAccessTokens: 'minion_queue',

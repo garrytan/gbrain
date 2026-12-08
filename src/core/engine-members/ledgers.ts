@@ -1,3 +1,4 @@
+import type {LegacyTokenGrantColumns,AccessTokenGrantWrite,AccessTokenPrivateAxis} from '../engine-sql/access-credentials.ts';
 import type {ActiveTokenTarget} from '../engine-sql/access-credentials.ts';
 import type {ActiveTokenGrantField} from '../engine-sql/access-credentials.ts';
 import type {AccessRuleChanges,AccessRestampWindow} from '../engine-sql/access-policy.ts';
@@ -24,6 +25,9 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  writeAccessTokenPrivateGrant(id: string, axis: AccessTokenPrivateAxis, value: string): Promise<void>;
+  writeAccessTokenGrant(id: string, write: AccessTokenGrantWrite): Promise<number | null>;
+  convertLegacyAccessTokenGrant(id: string, columns: LegacyTokenGrantColumns): Promise<Record<string, unknown> | null>;
   touchAccessTokenLastUsed(id: string, unified: boolean): Promise<void>;
   lockLegacyAccessTokens(): Promise<Record<string, unknown>[]>;
   lockActiveAccessTokens(target: ActiveTokenTarget): Promise<Record<string, unknown>[]>;
