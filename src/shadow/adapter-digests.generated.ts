@@ -131,5 +131,5 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/writer-admin.ts", "e62be825192f815a2d1ead0f17a181c1d0622c2ac3b79c665dbda83a43e30f44"],
 
-  ["store.ts", "7bed98af184b4a8940bff6e8d22f020364d7b4f6ed242029542733b017ca4c41"],
+  ["store.ts", "563aa83bc7ea2c4103db163a99c346d9c647a4e590b8cded92781febf3bb9e22"],
 ];
