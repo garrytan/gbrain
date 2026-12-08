@@ -979,12 +979,15 @@ Pinned by `test/engine-parity/receipt-compaction-step.test.ts`, `test/engine-par
 
 ## Managed carry
 
+These native store and napi calls do not enable managed engine swap by themselves. The TypeScript swap orchestrator
+lands separately; a release without that caller still refuses a managed swap. The contract below describes the store calls.
+
 A managed brain (one with persistence state) moves to the Rust store with its persistence relations as native records,
 not as a replay: the engine swap run sends rows in the seed's Postgres-text row format and the store writes the records
 the native readers return (`crates/gbrain-store/src/persistence/carry.rs`, `carry/rows.rs`). It is not part of the seed
 plan: `seed.rs` `GROUPS`, `plan()` and `not_copied` are unchanged, and the carry has its own plan. Every write is a
-seed-trust write for one run, so it is refused with `engine_swap_write_fenced` while another run's fence is installed
-and runs after `release`.
+seed-trust write for one run. Another run's installed fence refuses it with `engine_swap_write_fenced`; releasing that
+fence permits a retry, unless a prior acceptance sealed the carry. A seal never clears when a fence is released.
 
 Accepted, named loss: a trigger on a carried SQL relation that is disabled and enabled again inside one owner
 transaction cannot be detected by the change tracking: a change made while it was off is not in the delta. The swap
@@ -998,7 +1001,7 @@ does not defend against a table owner who does this.
 | `carryManagedClear({ seedId, runId, relation })` | `{ cleared }`. Removes every carried record of the relation and all its digest entries in one write, so a run can restart the relation's pre-copy. A derived relation clears its entries only. `persistence_brain` resets the mode record and the shared-skill flag; it does not undo the identity adoption below. |
 | `carryManagedEntries({ seedId, relation, sorts })` | `[{ sort, digest \| null }]`. |
 | `carryManagedDigest({ seedId, relation })` | `{ rows, digest }` over the digest entries, with the `relationDigest` algebra (`u32be(len sort) \|\| sort \|\| digest32`, in sort order). |
-| `carryManagedFinish({ seedId, runId, primaryNow? })` | `{ relations: [{ relation, rows, digest }], floors }`. Idempotent. `primaryNow` is the primary's clock as an ISO-8601 instant (optional; a malformed one is `invalid_argument`); it tells a lapsed consumer from a live one (see "Consumers"). |
+| `carryManagedFinish(seedId, runId, primaryNow?, primarySequenceFloor?)` | `{ relations: [{ relation, rows, digest }], floors }`. Idempotent. `primaryNow` is the primary's clock as an ISO-8601 instant (optional; a malformed one is `invalid_argument`); it tells a lapsed consumer from a live one (see "Consumers"). |
 
 Which relations are `rows` and which are `derived`:
 

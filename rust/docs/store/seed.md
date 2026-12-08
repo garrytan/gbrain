@@ -328,6 +328,10 @@ every other op are machine-local.
 | `git_canonical_brain` | nothing: a counter of the sources whose config says `canonical: git`, kept by triggers on `sources`. Only the Postgres writer-guard trigger reads it (`src/core/persistence/writer-guard-schema.ts`); the store reads strictness from each copied source's config (`getSourceStrictness`) and has no reader of the table |
 | `shared_skill_state` | catalog view tokens and cursors issued before the swap stop working once; the store makes its own secret and derives its serving epoch from the brain id, as after a restore. The other `shared_skill_*` tables stay gaps, so a brain that uses shared skills still blocks a swap |
 
+The seed plan above still omits persistence state. The separate native [managed carry](persistence.md#managed-carry)
+can import its listed relations after a seed. Its existence does not change `seedPlan`, enable a managed swap, or
+remove these seed-only losses; the TypeScript swap caller lands separately.
+
 ### Gaps: not served by the Rust store on master
 
 Each of these blocks a swap while it holds rows. The branch named is where the Rust family is today; the seed adds the

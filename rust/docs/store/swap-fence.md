@@ -36,8 +36,9 @@ rolls back.
 `write_chain` (the body of both arms of `Store::write`, and of every statement in an explicit transaction) calls
 `swap_fence::check` first, before it wraps the handle in the access flag's `FlaggingWriter`. While the marker is
 `fenced`, every write is refused with `engine_swap_write_fenced` (message: `engine swap run <run> fences this store
-until its route probe passes; nothing was written`), except the swap run's own install and accept calls, which carry
-the run on the calling thread for their one write. Reads are not checked.
+until its route probe passes; nothing was written`), except the swap run's own install, accept, release and managed
+carry calls. Those calls carry the run on the calling thread for their write. A sealed carry still refuses rows, delete
+and clear calls after the fence is released. Reads are not checked.
 
 - The check reads the marker inside the write transaction, so the read is in the transaction's read set: an
   optimistic write that read no marker and commits after the install conflicts, runs again and is refused.
