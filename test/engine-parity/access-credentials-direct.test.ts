@@ -136,7 +136,7 @@ describe('engine parity: access token and OAuth credential members, called direc
   parityTest('readOauthAccessTokenRows reads an access token with its live client at every rung, an expired one too, and none for a refresh token, a soft-deleted client or an unknown hash', {
     methods: ['insertOauthClient', 'issueOauthTokens', 'readOauthAccessTokenRows'],
   }, async (engine) => {
-    const now = Math.floor(Date.now() / 1000);
+    const now = 1_700_000_000;
     await client(engine, 'oc-valid');
     await client(engine, 'oc-soft', { deleted_at: new Date('2026-01-02T03:04:05Z') });
     await engine.issueOauthTokens([
