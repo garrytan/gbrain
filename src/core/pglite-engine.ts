@@ -2030,6 +2030,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   async pageHasFrontmatterKey(pageId: number, key: string) { return takesReads.pageHasFrontmatterKey(this, pageId, key); }
   readPageChunkerVersion(pageId: number) { return entityReadsImpl.readPageChunkerVersion(this.untimedRead, pageId); }
   readInlinePageRegions(pageId: number) { return writeGuardsImpl.readInlinePageRegions(unscopedExecutor(this.engineSql, 'append tail digest: page body read ran unscoped through executeRaw'), pageId); }
+  async listTakeIdsLeavingFence(pageId: number, fence: takesReads.TakesLeavingFence) { return takesReads.listTakeIdsLeavingFence(this, pageId, fence); }
+  async deleteTakesByIds(ids: readonly number[]) { return takesReads.deleteTakesByIds(this, ids); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }

@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 621/863
+# covered: 623/865
+# take_fence_direct: 2/2
 # page_metadata_direct: 2/2
 # page_tier_reads_direct: 3/3
 # access_setup_reads_direct: 2/2
@@ -194,6 +195,8 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+deleteTakesByIds	take_fence_direct	yes	1	no	yes	yes	serves
+listTakeIdsLeavingFence	take_fence_direct	yes	1	no	yes	yes	serves
 readInlinePageRegions	page_metadata_direct	yes	1	no	yes	yes	serves
 readPageChunkerVersion	page_metadata_direct	yes	1	no	yes	yes	serves
 pageHasFrontmatterKey	page_tier_reads_direct	yes	1	no	yes	yes	serves

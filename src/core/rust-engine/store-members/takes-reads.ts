@@ -1,3 +1,4 @@
+import type {TakesLeavingFence} from '../../engine-sql/takes-reads.ts';
 import type {PageTierRef} from '../../engine-sql/takes-reads.ts';
 import {storedTrustTier} from '../../trust/tier.ts';
 import {refuseMember} from './common.ts';
@@ -28,4 +29,20 @@ export const readPageTierRows: StoreMember<[ids: readonly number[]], Array<PageT
 export const pageHasFrontmatterKey: StoreMember<[pageId: number, key: string], boolean> = async (brain, pageId, key) => {
   ints('pageHasFrontmatterKey', [pageId]);
   return (await storeCall({ member: 'pageHasFrontmatterKey' }, () => brain.pageHasFrontmatterKey(pageId, key))) === true;
+};
+
+export const listTakeIdsLeavingFence: StoreMember<[pageId: number, fence: TakesLeavingFence], number[]> = async (brain, pageId, fence) => {
+  const member = 'listTakeIdsLeavingFence';
+  ints(member, [pageId]);
+  const arg = fence.change === 'removed'
+    ? { change: 'removed', rowNums: ints(member, fence.rowNums) }
+    : { change: 'replaced', rows: fence.rows.map(r => ({ row_num: ints(member, [r.row_num])[0], claim: r.claim })) };
+  const ids = await storeCall({ member }, () => brain.listTakeIdsLeavingFence(pageId, arg)) as number[];
+  return ids.map(Number);
+};
+
+export const deleteTakesByIds: StoreMember<[ids: readonly number[]], void> = async (brain, ids) => {
+  const wanted = ints('deleteTakesByIds', ids);
+  if (!wanted.length) return;
+  await storeCall({ member: 'deleteTakesByIds' }, () => brain.deleteTakesByIds(wanted));
 };

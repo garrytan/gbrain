@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'listTakeIdsLeavingFence',
   'readInlinePageRegions',
   'readPageChunkerVersion',
   'pageHasFrontmatterKey',
@@ -172,6 +173,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  deleteTakesByIds: 'ask the operator to inspect the selected take IDs before another attempt; page reads alone do not confirm deletion',
   deletePurgedSlugHolds: 'ask the operator to inspect the purge receipt before another attempt; page reads alone cannot confirm auxiliary-store deletion',
   deletePurgedSlugStoreRows: 'ask the operator to inspect the purge receipt before another attempt; page reads alone cannot confirm auxiliary-store deletion',
   deleteSourceRecord: 'listAllSources with archived sources included for the source before another attempt',

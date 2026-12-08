@@ -18,6 +18,7 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  'listTakeIdsLeavingFence',
   'readInlinePageRegions',
   'readPageChunkerVersion',
   'pageHasFrontmatterKey',
@@ -175,6 +176,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'deleteTakesByIds',
   'deletePurgedSlugHolds',
   'deletePurgedSlugStoreRows',
   'deleteSourceRecord',
