@@ -210,7 +210,7 @@ export function isRustPullRequest(root: string, headRef: string, branch: string)
 
 // tsconfig is JSONC: drop comments, then trailing commas, outside strings; JSON.parse still rejects the rest.
 function parseJsonc(text: string): unknown {
-  const bare = text.replace(/^\uFEFF/, '').replace(/"(?:[^"\\\n]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, m => m.startsWith('"') ? m : ' ');
+  const bare = text.replace(/^\uFEFF/, '').replace(/"(?:[^"\\\n]|\\.)*"|\/\/[^\n\r\u2028\u2029]*|\/\*[\s\S]*?\*\//g, m => m.startsWith('"') ? m : ' ');
   return JSON.parse(bare.replace(/"(?:[^"\\\n]|\\.)*"|,(\s*[}\]])/g, (m, tail?: string) => tail ?? m));
 }
 function routingOptions(root: string, ref: string) {

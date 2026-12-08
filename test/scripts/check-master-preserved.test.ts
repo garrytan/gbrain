@@ -465,6 +465,14 @@ test('JSONC tsconfig with comments and trailing commas routes instead of failing
   r = f.run('--branch', 'fix/plain'); expect(r.exitCode).toBe(2);
 });
 
+test('CR-terminated JSONC line comments keep the next line', () => {
+  const f = fixture();
+  f.commit('tsconfig.json', '{\r// note\r"compilerOptions":{"paths":{"@loader":["src/core/rust-engine/addon-loader.ts"]}},\r\n"include":[]\r}');
+  expect(f.run('--branch', 'fix/plain').stdout.toString()).toContain('not a Rust PR');
+  f.commit('src/eval/example/cr.ts', "import '@loader';");
+  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+});
+
 test('baseUrl dot-slash is equivalent to dot', () => {
   const f = fixture(); f.commit('tsconfig.json', JSON.stringify({ compilerOptions: { baseUrl: './' } }));
   expect(f.run('--branch', 'fix/plain').exitCode).toBe(0);
