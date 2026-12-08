@@ -49,6 +49,8 @@ The sandbox-local brain /home/ubuntu/.gbrain/brain.pglite had a legacy lock owne
 
 ## Carried losses
 
+Named loss (MUST-4 token parity): a disabled member's legacy token is refused as an unbound token (requester_scope_required), so it no longer answers byte for byte like an ungranted member's token. OAuth clients are unchanged. Accepted on the trunk 2026-12-08.
+
 rhk fenced residual; import hold over served; quoted-page timing note; 9:28 AM idle gap; older served brain refuses minTrust; December 4 slip from 6 PM to 10 PM; L4 READY slip from 6 AM to noon PST; "207 of 289 remote reads are refused under a trust floor".
 
 ## B1 carry list
