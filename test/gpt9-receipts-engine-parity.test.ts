@@ -59,7 +59,10 @@ for (const arm of arms) {
     } finally { await close(); }
   }, 180_000);
 
-  if (arm === 'rust') continue;
+  if (arm === 'rust') {
+    test.skip('rust: approved proposal receipt listing — capability gap: Rust has no memory_proposals persistence model', () => {});
+    continue;
+  }
   test(`${arm}: approved memory proposal appears only in its proposer's receipt list after grant revoke`, async () => {
     const { engine, close } = await open(arm);
     try {
