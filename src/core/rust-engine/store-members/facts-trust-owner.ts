@@ -9,8 +9,6 @@
  * keeps no second copy of them, and turns `created_at` into a `Date`.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { CONNECTOR_SOURCE_KINDS } from '../../persistence/connector-kinds.ts';
-import { OWNER_TIER_FLOOR } from '../../trust/tier.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { withDates } from '../store-codec.ts';
 
@@ -25,11 +23,3 @@ export const readFactForOwnerAction: Member<'readFactForOwnerAction'> = async (b
 
 export const countDerivedFactTaint: Member<'countDerivedFactTaint'> = (brain) =>
   storeCall({ member: 'countDerivedFactTaint' }, () => brain.countDerivedFactTaint());
-
-export const listStandingPreferences: Member<'listStandingPreferences'> = async (brain, opts) => {
-  const rows: Row[] = await storeCall({ member: 'listStandingPreferences', sourceId: opts.sourceId }, () => brain.listStandingPreferences({
-    sourceId: opts.sourceId ?? null, since: opts.since?.toISOString() ?? null,
-    ownerFloor: OWNER_TIER_FLOOR, connectorKinds: [...CONNECTOR_SOURCE_KINDS],
-  }));
-  return rows.map(r => withDates(r, ['created_at'])) as never;
-};

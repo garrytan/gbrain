@@ -17,8 +17,6 @@
  * - `pageAwaitsRederive`: whether a purge hid the page until it is derived again (`needs_rederive`).
  * - `listPageRefsByIds`: the source, slug and type of each listed page, deleted or not, for the reads that quote a
  *   third-party page's rows (search/transcript-quote.ts `pageTypesById`, the get_chunks owner lookup).
- * - `listFlaggedPages` / `listActivationSuppressedPageIds`: the pages the write gate withholds from proactive surfaces
- *   (`activationSuppressedSql`), for `gbrain trust review` (trust/review.ts).
  *
  * Every function takes the engine (or transaction) it runs on. Ids come back as numbers; ordered text sorts
  * `COLLATE "C"`.
@@ -26,8 +24,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { activationSuppressedSql, pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
-import { QUARANTINE_FILTER_FRAGMENT, quarantineFilterFragment } from '../quarantine.ts';
-import { claimPendingSql } from '../trust/claim-state.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
 import {
   callerReadersAllowedSql, privacyForCaller, privateLinkOriginFilterFragment, privatePagesFilterForCaller, privatePagesFilterFragment,
   privateSnapshotFilterFragment, remoteReadFloorSql,
@@ -533,33 +530,4 @@ export async function pageAwaitsRederive(tx: Raw, pageId: number): Promise<boole
   const [r] = await rows<{ n: number | string }>(tx, sqlFragment`SELECT count(*)::int AS n
       FROM pages p WHERE p.id = ${pageId} AND NOT ${trustedSql(rederiveHiddenSql('pages', 'p'))}`);
   return Number(r?.n) > 0;
-}
-
-/** A live page the write gate withholds until the owner confirms it. */
-export interface FlaggedPageRow { source_id: string; slug: string; title: string | null; trust_tier: string; updated_at: string }
-
-/** The write gate's receipts exist (a store that predates the write gate has none, so no page is flagged). */
-async function writeGateReceiptsExist(tx: Raw): Promise<boolean> {
-  const [table] = await tx.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
-  return !!table?.t;
-}
-
-/** The live, non-quarantined pages whose write-gate receipts suppress activation. */
-export async function listFlaggedPages(tx: Raw, opts: { sourceId?: string; since?: Date }): Promise<FlaggedPageRow[]> {
-  if (!(await writeGateReceiptsExist(tx))) return [];
-  const source = opts.sourceId ?? null, since = opts.since?.toISOString() ?? null;
-  return rows<FlaggedPageRow>(tx, sqlFragment`SELECT p.source_id, p.slug, p.title, p.trust_tier, p.updated_at FROM pages p
-      WHERE p.deleted_at IS NULL AND ${trustedSql(QUARANTINE_FILTER_FRAGMENT)} AND ${trustedSql(activationSuppressedSql('pages', 'p'))}
-        AND NOT (p.trust_tier = 'unknown' AND EXISTS (SELECT 1 FROM sources cs WHERE cs.id = p.source_id AND ${trustedSql(claimPendingSql('cs'))}))
-        AND (${source}::text IS NULL OR p.source_id = ${source}) AND (${since}::timestamptz IS NULL OR p.updated_at >= ${since})
-        AND NOT EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.target_table = 'pages' AND tp.target_id = p.id)
-      ORDER BY p.updated_at, p.id LIMIT 1000`);
-}
-
-/** Which named pages are activation-suppressed, by id. */
-export async function listActivationSuppressedPageIds(tx: Raw, ids: readonly number[]): Promise<number[]> {
-  if (ids.length === 0 || !(await writeGateReceiptsExist(tx))) return [];
-  const got = await rows<{ id: number | string }>(tx, sqlFragment`SELECT p.id FROM pages p
-      WHERE p.id = ANY(${[...new Set(ids.map(Number))]}::bigint[]) AND ${trustedSql(activationSuppressedSql('pages', 'p'))} ORDER BY p.id`);
-  return got.map(r => Number(r.id));
 }

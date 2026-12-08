@@ -6,8 +6,7 @@
  * asked to forget, the page an agent edit lowered. `before_state` holds the
  * exact state the accept path re-checks under lock (tiers, ids, revisions).
  *
- * Storage goes through the engine's typed members (engine-sql/trust-proposals.ts
- * on the SQL engines, the Rust store's `trust::proposals`).
+ * Storage goes through `engine.executeRaw` (the proposals-store.ts pattern).
  * decide_proposals gets no rows from here; CLI refs are `tp<id>`. Proposals
  * are inserted inside the publication transaction that created them, so the
  * proposer is read from that transaction's attribution settings.
@@ -24,11 +23,34 @@ import type { GBrainConfig } from '../config.ts';
 import type { Principal } from '../persistence/model.ts';
 import type { OwnerConfirmation } from './confirm.ts';
 import type { TrustTable } from './schema.ts';
-import type { NewTrustProposal, TrustProposalFilter, TrustProposalRow, TrustProposalStatus, TrustProposalAction } from '../engine-sql/trust-proposals.ts';
+import { TRUST_PROPOSAL_ACTIONS, TRUST_PROPOSAL_STATUSES } from './schema.ts';
 import { noteBelief } from '../belief/ledger.ts';
 
-export type { TrustProposalAction, TrustProposalStatus, TrustProposalRow, NewTrustProposal, TrustProposalFilter } from '../engine-sql/trust-proposals.ts';
+export type TrustProposalAction = typeof TRUST_PROPOSAL_ACTIONS[number];
+export type TrustProposalStatus = typeof TRUST_PROPOSAL_STATUSES[number];
 export type TrustDecision = 'accept' | 'reject' | 'undo';
+
+export interface TrustProposalRow {
+  id: number;
+  action: TrustProposalAction;
+  source_id: string;
+  target_table: TrustTable;
+  target_id: number;
+  related_table: TrustTable | null;
+  related_id: number | null;
+  before_state: Record<string, unknown>;
+  after_state: Record<string, unknown>;
+  proposer: string;
+  proposer_principal_kind: string | null;
+  proposer_principal_id: string | null;
+  write_request_id: string | null;
+  status: TrustProposalStatus;
+  decided_at: string | null;
+  decided_principal_kind: string | null;
+  decided_principal_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
 /** The typed CLI ref of a trust proposal. */
 export const trustProposalRef = (id: number | string): string => `tp${id}`;
@@ -39,6 +61,37 @@ export const SHARE_HELD_GUARD = 'remember.share_held';
 export function parseTrustProposalRef(ref: string): number | null {
   const m = /^(?:tp)?(\d{1,18})$/.exec(ref.trim());
   return m ? Number(m[1]) : null;
+}
+
+const json = (value: unknown): Record<string, unknown> => {
+  if (value && typeof value === 'object') return value as Record<string, unknown>;
+  if (typeof value === 'string') { try { return JSON.parse(value) as Record<string, unknown>; } catch { return {}; } }
+  return {};
+};
+const iso = (value: unknown): string | null => value === null || value === undefined ? null : new Date(value as string).toISOString();
+function normalize(r: Record<string, unknown>): TrustProposalRow {
+  return {
+    id: Number(r.id), action: r.action as TrustProposalAction, source_id: String(r.source_id),
+    target_table: r.target_table as TrustTable, target_id: Number(r.target_id),
+    related_table: (r.related_table as TrustTable | null) ?? null, related_id: r.related_id === null || r.related_id === undefined ? null : Number(r.related_id),
+    before_state: json(r.before_state), after_state: json(r.after_state), proposer: String(r.proposer),
+    proposer_principal_kind: (r.proposer_principal_kind as string | null) ?? null, proposer_principal_id: (r.proposer_principal_id as string | null) ?? null,
+    write_request_id: (r.write_request_id as string | null) ?? null, status: r.status as TrustProposalStatus,
+    decided_at: iso(r.decided_at), decided_principal_kind: (r.decided_principal_kind as string | null) ?? null,
+    decided_principal_id: (r.decided_principal_id as string | null) ?? null,
+    created_at: iso(r.created_at)!, updated_at: iso(r.updated_at)!,
+  };
+}
+
+export interface NewTrustProposal {
+  action: TrustProposalAction;
+  sourceId: string;
+  target: { table: TrustTable; id: number };
+  related?: { table: TrustTable; id: number } | null;
+  before: Record<string, unknown>;
+  after?: Record<string, unknown>;
+  /** Short name of the guard that raised it, e.g. `remember.replaces`, `fence_projection`, `remote_forget`, `agent_page_edit`. */
+  proposer: string;
 }
 
 /**
@@ -55,7 +108,16 @@ export async function insertTrustProposal(tx: BrainEngine, input: NewTrustPropos
 }
 
 export async function getTrustProposal(engine: BrainEngine, id: number, lock = false): Promise<TrustProposalRow | null> {
-  return engine.getTrustProposal(id, lock);
+  const [row] = await engine.executeRaw<Record<string, unknown>>(`SELECT * FROM trust_proposals WHERE id = $1${lock ? ' FOR UPDATE' : ''}`, [id]);
+  return row ? normalize(row) : null;
+}
+
+export interface TrustProposalFilter {
+  status?: TrustProposalStatus | 'all';
+  sourceId?: string;
+  action?: TrustProposalAction;
+  since?: Date;
+  limit?: number;
 }
 
 export async function listTrustProposals(engine: BrainEngine, filter: TrustProposalFilter = {}): Promise<TrustProposalRow[]> {
@@ -64,18 +126,28 @@ export async function listTrustProposals(engine: BrainEngine, filter: TrustPropo
 
 /** Pending proposals naming a row as target or related (guards and explain read this). */
 export async function pendingTrustProposalsFor(engine: BrainEngine, table: TrustTable, id: number): Promise<TrustProposalRow[]> {
-  return engine.pendingTrustProposalsFor(table, id);
+  const rows = await engine.executeRaw<Record<string, unknown>>(
+    `SELECT * FROM trust_proposals WHERE status = 'pending'
+       AND ((target_table = $1 AND target_id = $2) OR (related_table = $1 AND related_id = $2)) ORDER BY id`, [table, id]);
+  return rows.map(normalize);
 }
 
 /** Refreshes a pending proposal's after state (a later write folded into the same queue item). */
 export async function updatePendingTrustProposalAfter(tx: BrainEngine, id: number, after: Record<string, unknown>): Promise<void> {
-  await tx.updatePendingTrustProposalAfter(id, after);
+  await tx.executeRaw(`UPDATE trust_proposals SET after_state = $2::text::jsonb, updated_at = now() WHERE id = $1 AND status = 'pending'`, [id, JSON.stringify(after)]);
 }
 
 /** Compare-and-set on status; records the decider and an after state. False when the proposal was not in `from`. */
 export async function transitionTrustProposal(tx: BrainEngine, id: number, from: TrustProposalStatus, to: TrustProposalStatus,
   opts: { after?: Record<string, unknown>; decidedBy?: Principal | null } = {}): Promise<boolean> {
-  return tx.transitionTrustProposal(id, from, to, { after: opts.after, decidedBy: opts.decidedBy ? { kind: opts.decidedBy.kind, id: opts.decidedBy.id } : null });
+  const rows = await tx.executeRaw<{ id: number }>(
+    `UPDATE trust_proposals SET status = $3, updated_at = now(),
+        after_state = CASE WHEN $4::text IS NULL THEN after_state ELSE $4::text::jsonb END,
+        decided_at = CASE WHEN $3 IN ('accepted', 'rejected', 'undone') THEN now() ELSE decided_at END,
+        decided_principal_kind = COALESCE($5, decided_principal_kind), decided_principal_id = COALESCE($6, decided_principal_id)
+      WHERE id = $1 AND status = $2 RETURNING id`,
+    [id, from, to, opts.after ? JSON.stringify(opts.after) : null, opts.decidedBy?.kind ?? null, opts.decidedBy?.id ?? null]);
+  return rows.length === 1;
 }
 
 // ---------------------------------------------------------------------------

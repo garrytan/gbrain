@@ -253,7 +253,6 @@ test/engine-parity/traversal-cache.test.ts	4	0
 test/engine-parity/trust-fence.test.ts	4	3
 test/engine-parity/trust-floor-refusal.test.ts	1	0
 test/engine-parity/trust-tier-reads.test.ts	0	1
-test/engine-parity/trust-raise-refusal.test.ts	1	0
 test/engine-parity/unrestricted-caller-reads.test.ts	2	0
 test/engine-parity/unrestricted-fact-list-reads.test.ts	2	0
 test/engine-parity/unrestricted-member-page-reads.test.ts	1	0

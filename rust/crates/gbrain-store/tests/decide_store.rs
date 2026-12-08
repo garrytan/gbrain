@@ -475,7 +475,7 @@ impl Env for Frozen {
 }
 
 #[test]
-fn a_zero_or_negative_window_holds_nothing_even_a_receipt_of_the_reads_own_tick() {
+fn a_zero_window_holds_a_receipt_of_the_reads_own_tick_and_a_negative_one_holds_nothing() {
     let dir = TempDir::new("decide-store");
     let kv = RedbKv::open_path(&dir.path().join("records.redb")).unwrap();
     let store = Store::open_kv(Arc::new(kv), Arc::new(Frozen), OpenOptions::default()).unwrap();
@@ -498,7 +498,57 @@ fn a_zero_or_negative_window_holds_nothing_even_a_receipt_of_the_reads_own_tick(
         store.list_decide_replay_receipts("conflict", 1.0).unwrap()[0]["decision_id"],
         "z1"
     );
-    for hours in [0.0, -0.0, -1.0, f64::from(i32::MIN)] {
+    // Zero hours is `created_at >= now() - 0` in src/core/engine-sql/decide-store.ts: a receipt
+    // stamped in the read's own tick (a read in the receipt's transaction) is inside it.
+    for hours in [0.0, -0.0] {
+        assert_eq!(
+            store.decide_conflict_no_entity_counts(hours).unwrap(),
+            json!({ "receipts": 3, "skipped": 1 })
+        );
+        assert_eq!(
+            store
+                .list_decide_receipt_stats(None, hours)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            store
+                .list_decide_receipt_stats(Some("conflict"), hours)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            slots(&store.decide_slot_usage(hours).unwrap()),
+            ["conflict"]
+        );
+        assert_eq!(
+            store
+                .list_decide_replay_receipts("conflict", hours)
+                .unwrap()[0]["decision_id"],
+            "z1"
+        );
+        assert_eq!(
+            store
+                .list_decide_resolved_models(hours)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            store.list_decide_mixed_model_decisions(hours).unwrap()[0]["slot"],
+            "conflict"
+        );
+    }
+    // Below zero the window starts after the read's own tick, so nothing is in it.
+    for hours in [-1.0, f64::from(i32::MIN)] {
         let empty = json!([]);
         assert_eq!(store.list_decide_receipt_stats(None, hours).unwrap(), empty);
         assert_eq!(

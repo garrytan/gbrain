@@ -154,11 +154,15 @@ for (const backendName of testBackends()) {
       expect(await carries(c, marker)).toBe(true);
 
       const mutable = engine as unknown as Record<string, unknown>;
-      mutable.readTrustGeneration = async () => { throw new Error('generation read failed'); };
+      const realRaw = engine.executeRaw.bind(engine);
+      mutable.executeRaw = async (sql: string, params?: unknown[]) => {
+        if (sql.includes('trust_policy_state')) throw new Error('generation read failed');
+        return realRaw(sql, params);
+      };
       try {
         expect(await getBrainHotMemoryMeta('get_stats', c)).toBeUndefined();
       } finally {
-        delete mutable.readTrustGeneration;
+        delete mutable.executeRaw;
       }
       expect(await carries(c, marker)).toBe(true);
 

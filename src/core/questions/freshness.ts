@@ -29,10 +29,7 @@ const FULL_RECOMPUTE_REASONS: ReadonlySet<StaleReason> = new Set([
 
 export type EvidenceKind = 'page' | 'fact' | 'timeline' | 'take' | 'owner';
 
-/**
- * Content hashes computed in SQL, identically at capture and at read. The statements of engine-sql/question-reads.ts
- * write them out; test/question-reads-sql-pin.test.ts pins that text to these fragments.
- */
+/** Content hashes computed in SQL, identically at capture and at read. */
 export const FACT_HASH_SQL = (a: string) => `md5(${a}.fact || '|' || ${a}.visibility || '|' || COALESCE(${a}.entity_slug, '') || '|' || ${a}.kind)`;
 export const TIMELINE_HASH_SQL = (a: string) => `md5(${a}.date::text || '|' || ${a}.summary || '|' || ${a}.detail)`;
 /**
@@ -219,11 +216,7 @@ export async function evaluateAnswer(
   pin: Pick<PinRow, 'id' | 'answer' | 'answer_revision' | 'source_id' | 'scope_slug_prefix' | 'scope_entity' | 'watermark_at' | 'watermark_fact_id'>,
   opts: { readableSources: string[] | null; ownerRead?: { takesHolders: string[] | undefined }; worldFactsOnly: boolean },
 ): Promise<AnswerEvaluation> {
-  // The owner's remote read judges each row by the caller's page reads, so its statement carries caller-built
-  // filters and stays raw; every other read is the typed member (engine-sql/question-reads.ts).
-  const rows = pin.answer.length === 0 ? [] : !opts.ownerRead
-    ? await engine.listQuestionEvidenceJoin(pin.id, pin.answer_revision) as unknown as EvidenceJoinRow[]
-    : await engine.executeRaw<EvidenceJoinRow>(
+  const rows = pin.answer.length === 0 ? [] : await engine.executeRaw<EvidenceJoinRow>(
     `SELECT e.sentence_id, e.kind, e.source_id, e.page_id, e.page_slug, e.page_generation, e.page_revision, e.content_hash,
        p.id AS p_id, p.generation AS p_generation, p.knowledge_revision::text AS p_revision, p.deleted_at AS p_deleted,
        s.archived AS p_source_archived, ${OWNER_BODY_HASH_SQL('p')} AS p_body_hash, ${PAGE_SHELL_HASH_SQL('p')} AS p_shell,
@@ -234,7 +227,7 @@ export async function evaluateAnswer(
        k.id AS k_id, k.active AS k_active, k.superseded_by AS k_superseded, ${TAKE_HASH_SQL('k')} AS k_hash,
        f.fact AS f_text, f.entity_slug AS f_entity, f.dimension AS f_dimension, f.value AS f_value, ${claimKeySql('f')} AS f_claim_key, f.claim_value AS f_claim_value,
        t.summary AS t_text, k.claim AS k_text
-       , ${evidenceReadableSql()} AS readable, ${scopeUnreadableSql()} AS scope_unreadable
+       ${opts.ownerRead ? `, ${evidenceReadableSql()} AS readable, ${scopeUnreadableSql()} AS scope_unreadable` : ''}
      FROM question_evidence e
      LEFT JOIN pages p ON p.id = e.page_id
      LEFT JOIN sources s ON s.id = p.source_id
@@ -242,7 +235,8 @@ export async function evaluateAnswer(
      LEFT JOIN timeline_entries t ON e.kind = 'timeline' AND t.id = e.item_id
      LEFT JOIN takes k ON e.kind = 'take' AND k.id = e.item_id
      WHERE e.question_id = $1 AND e.answer_revision = $2`,
-    [pin.id, pin.answer_revision, pin.source_id, pin.scope_slug_prefix ? `${pin.scope_slug_prefix.replace(/[\\%_]/g, '\\$&')}%` : null, pin.scope_entity ?? '']);
+    opts.ownerRead ? [pin.id, pin.answer_revision, pin.source_id, pin.scope_slug_prefix ? `${pin.scope_slug_prefix.replace(/[\\%_]/g, '\\$&')}%` : null, pin.scope_entity ?? '']
+      : [pin.id, pin.answer_revision]);
   const narrowed = opts.ownerRead !== undefined
     && (opts.ownerRead.takesHolders !== undefined || rows.length === 0 || rows.some(r => r.scope_unreadable !== false));
   const bySentence = new Map<string, EvidenceJoinRow[]>();
@@ -287,7 +281,17 @@ export async function evaluateAnswer(
  */
 export async function newEvidenceSinceWatermark(engine: BrainEngine, pin: PinRow): Promise<boolean> {
   if (pin.answer_revision === 0 || pin.watermark_generation === null) return false;
-  if (await engine.hasNewQuestionPages(pin.source_id, pin.watermark_generation, pin.scope_slug_prefix || null)) return true;
+  const params: unknown[] = [pin.source_id, pin.watermark_generation];
+  let prefix = '';
+  if (pin.scope_slug_prefix) { params.push(`${pin.scope_slug_prefix.replace(/[\\%_]/g, '\\$&')}%`); prefix = `AND p.slug LIKE $${params.length}`; }
+  const [pageHit] = await engine.executeRaw<{ hit: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.generation > $2 AND p.deleted_at IS NULL
+       AND p.type NOT IN ('question', 'synthesis') AND NOT (p.frontmatter ? 'pinned_question') ${prefix}) AS hit`, params);
+  if (pageHit?.hit) return true;
   if (pin.watermark_fact_id === null) return false;
-  return engine.hasNewQuestionFacts(pin.source_id, pin.watermark_fact_id, pin.scope_entity || null);
+  const [factHit] = await engine.executeRaw<{ hit: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND f.id > $2 AND f.expired_at IS NULL
+       ${pin.scope_entity ? 'AND f.entity_slug = $3' : ''}) AS hit`,
+    pin.scope_entity ? [pin.source_id, pin.watermark_fact_id, pin.scope_entity] : [pin.source_id, pin.watermark_fact_id]);
+  return factHit?.hit === true;
 }

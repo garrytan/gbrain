@@ -62,12 +62,7 @@ fn names_taint_inputs(origin: Option<&Value>) -> bool {
 /// `claimPendingSql('cs')` over a source's config: `config ? 'trust_claimed_at'`,
 /// `config->>'trust_tier' = ownerFloor`, `COALESCE(config->>'kind', '')` not a connector kind, and
 /// no `trust_claim_lifted_at` key. A source that does not exist is not pending (no `EXISTS` row).
-pub(crate) fn claim_pending(
-    read: &dyn KvRead,
-    source_id: &str,
-    owner_floor: &str,
-    connector_kinds: &[String],
-) -> Result<bool> {
+fn claim_pending(read: &dyn KvRead, source_id: &str, q: &StandingPreferencesQuery) -> Result<bool> {
     let Some(source) = read_source(read, source_id)? else {
         return Ok(false);
     };
@@ -75,8 +70,8 @@ pub(crate) fn claim_pending(
     let text = |key: &str| config.get(key).and_then(jsonb_field_text);
     let kind = text("kind").unwrap_or_default();
     Ok(config.contains_key("trust_claimed_at")
-        && text("trust_tier").as_deref() == Some(owner_floor)
-        && !connector_kinds.contains(&kind)
+        && text("trust_tier").as_deref() == Some(q.owner_floor.as_str())
+        && !q.connector_kinds.contains(&kind)
         && !config.contains_key("trust_claim_lifted_at"))
 }
 
@@ -161,12 +156,7 @@ impl Store {
                 let claimed = match pending.get(&f.source_id) {
                     Some(&p) => p,
                     None => {
-                        let p = claim_pending(
-                            &*read,
-                            &f.source_id,
-                            &q.owner_floor,
-                            &q.connector_kinds,
-                        )?;
+                        let p = claim_pending(&*read, &f.source_id, q)?;
                         pending.insert(f.source_id.clone(), p);
                         p
                     }

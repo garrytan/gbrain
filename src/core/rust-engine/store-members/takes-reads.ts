@@ -11,8 +11,9 @@
  * The reads and the delete of `gbrain extract takes` (readLivePageIdBySlug through findTakeId) and stampTakeResolvedAt refuse a page, take or
  * row id that is not an integer, as the SQL's integer casts refuse it.
  */
+import type { HorizonBasis, HorizonScanRow, TakeHorizonRow } from '../../engine-sql/takes-reads.ts';
 import { checkTakePreimageRead } from '../../engine-sql/takes-reads.ts';
-import type { AbandonedTakeRow, HeldFenceTakeRow, HeldFenceTakeSpec, HolderResolvedTakeRow, HorizonBasis, HorizonScanRow, PageTierRef, PurgeTakesSpec, TakeHorizonRow, TakePreimage, TakePreimageRead, TakesLeavingFence, TakeTrustRef } from '../../engine-sql/takes-reads.ts';
+import type { AbandonedTakeRow, HeldFenceTakeRow, HeldFenceTakeSpec, HolderResolvedTakeRow, PageTierRef, PurgeTakesSpec, TakePreimage, TakePreimageRead, TakesLeavingFence, TakeTrustRef } from '../../engine-sql/takes-reads.ts';
 import { storedTrustTier } from '../../trust/tier.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
