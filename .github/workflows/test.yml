@@ -79,9 +79,10 @@ jobs:
   # Trunk Dynamic CI filter (docs/ci-event-parity.md#trunk-dynamic-ci). It asks Trunk
   # which of the gated cheap-tier jobs below this pull-request push needs and writes
   # one output per gated job key; each gated job runs unless its output is exactly
-  # 'false'. It omits native-locks from job-keys whenever changes.outputs.native-scope
-  # is 'smoke' (when changes already skips native-locks on the pull request), so Trunk
-  # decides only jobs changes kept and never records skips for an already-skipped lane.
+  # 'false'. It waits on changes and omits native-locks from job-keys whenever
+  # changes.outputs.native-scope is 'smoke' (when changes already skips native-locks
+  # on the pull request), so Trunk is not asked about native-locks when changes skips
+  # it (the other three gated keys stay unchanged).
   # It fails open: a missing token, a Trunk outage or a job with no verdict runs the job.
   # Event parity (docs/ci-event-parity.md#trunk-dynamic-ci): pull_request only. On a
   # push, merge-queue entry, schedule or dispatch (the full-ci run) this job is

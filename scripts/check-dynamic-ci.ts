@@ -83,25 +83,70 @@ function scanExpr(expression: string): { balanced: boolean; topLevelOr: boolean 
 
 const topLevelOr = (expression: string) => scanExpr(expression).topLevelOr;
 
-function extractNeedRefs(expression: string): NeedRef[] {
+function readStaticProp(src: string, pos: number): { kind: 'prop'; name: string; end: number } | { kind: 'unsupported'; end: number } | { kind: 'none' } {
+  let i = pos;
+  while (i < src.length && /\s/.test(src[i]!)) i++;
+  if (i >= src.length) return { kind: 'none' };
+  if (src[i] === '.') {
+    i++;
+    while (i < src.length && /\s/.test(src[i]!)) i++;
+    const m = src.slice(i).match(/^([A-Za-z_][\w-]*)/);
+    return m ? { kind: 'prop', name: m[1]!, end: i + m[0].length } : { kind: 'unsupported', end: i };
+  }
+  if (src[i] === '[') {
+    i++;
+    while (i < src.length && /\s/.test(src[i]!)) i++;
+    if (src[i] !== "'") return { kind: 'unsupported', end: i };
+    i++;
+    let name = '';
+    while (i < src.length) {
+      if (src[i] === "'") {
+        if (src[i + 1] === "'") { name += "'"; i += 2; continue; }
+        i++;
+        break;
+      }
+      name += src[i++];
+    }
+    while (i < src.length && /\s/.test(src[i]!)) i++;
+    return src[i] === ']' && name ? { kind: 'prop', name, end: i + 1 } : { kind: 'unsupported', end: i };
+  }
+  return { kind: 'none' };
+}
+
+function parseNeedRefs(expression: string): { refs: NeedRef[]; unsupported: boolean } {
   const refs: NeedRef[] = [];
   const seen = new Set<string>();
+  let unsupported = false;
   let quoted = false;
   for (let i = 0; i < expression.length; i++) {
     if (expression[i] === "'") { quoted = !quoted; continue; }
     if (quoted) continue;
-    if (!expression.startsWith('needs', i) || (i > 0 && /[\w.-]/.test(expression[i - 1]!))) continue;
-    const m = expression.slice(i + 5).match(/^(?:\.([A-Za-z_][\w-]*)|\['([A-Za-z_][\w-]*)'\])(?:(?:\.outputs|\['outputs'\])(?:\.([A-Za-z_][\w-]*)|\['([A-Za-z_][\w-]*)'\]))?/);
-    if (!m) continue;
-    const job = (m[1] ?? m[2])!;
-    const output = m[3] ?? m[4];
+    if (expression.slice(i, i + 5).toLowerCase() !== 'needs') continue;
+    if (i > 0 && /[\w.-]/.test(expression[i - 1]!)) continue;
+    if (i + 5 < expression.length && /[\w-]/.test(expression[i + 5]!)) continue;
+    const first = readStaticProp(expression, i + 5);
+    if (first.kind !== 'prop') { unsupported = true; i += 4; continue; }
+    const job = first.name;
+    let end = first.end;
+    let output: string | undefined;
+    const second = readStaticProp(expression, end);
+    if (second.kind === 'unsupported') unsupported = true;
+    else if (second.kind === 'prop') {
+      end = second.end;
+      if (second.name.toLowerCase() === 'outputs') {
+        const third = readStaticProp(expression, end);
+        if (third.kind !== 'prop') unsupported = true;
+        else { output = third.name; end = third.end; }
+      }
+    }
     const seenKey = `${job}\0${output ?? ''}`;
     if (!seen.has(seenKey)) {
       seen.add(seenKey);
       refs.push(output ? { job, output } : { job });
     }
+    i = end - 1;
   }
-  return refs;
+  return { refs, unsupported };
 }
 
 function parseKeyList(csv: string): { keys: string[]; empty: boolean; emptySegment: boolean; duplicates: string[] } {
@@ -143,7 +188,9 @@ function checkJobKeys(at: string, raw: string, job: Job, jobs: Record<string, Jo
   if (!scan.balanced) problems.push(`${at}: conditional job-keys has unbalanced quotes or parentheses before &&`);
   if (scan.topLevelOr) problems.push(`${at}: wrap the condition in conditional job-keys in parentheses; a top-level || breaks the && ... || ... ternary`);
   const filterNeeds = needsOf(job);
-  for (const ref of extractNeedRefs(cond!)) {
+  const { refs, unsupported } = parseNeedRefs(cond!);
+  if (unsupported) problems.push(`${at}: conditional job-keys uses unsupported needs reference syntax; use static needs.<job> or needs.<job>.outputs.<name>`);
+  for (const ref of refs) {
     if (!jobs[ref.job]) {
       problems.push(`${at}: job-keys references needs.${ref.job}, which names no job`);
       continue;
