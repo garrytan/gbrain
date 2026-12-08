@@ -112,8 +112,16 @@ export interface CarryDeps {
 /** The carry reads the relation itself and never its inheritance children (a child's rows are not the relation's: the install refuses a layout that has one). */
 const onlyRelation = (relation: string): string => `ONLY ${quoteIdent(relation)}`;
 
+/**
+ * A read session of the carry: the digest session with row-level security off for the transaction. A role that policies hide
+ * rows from then fails the read, where it would otherwise carry fewer rows than the primary holds (and the count check, which
+ * reads the same rows, would agree with it).
+ */
+const withCarrySession = <T>(primary: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> =>
+  withDigestSession(primary, async tx => { await tx.executeRaw(`SELECT set_config('row_security', 'off', true)`); return fn(tx); });
+
 async function readPlan(primary: BrainEngine, r: ManagedCarryRelationPlan): Promise<DigestPlan> {
-  const plan = await withDigestSession(primary, tx => relationRead(tx, r.relation, r.key, [], onlyRelation));
+  const plan = await withCarrySession(primary, tx => relationRead(tx, r.relation, r.key, [], onlyRelation));
   const unsupported = sortKeyUnsupported(plan.key);
   if (unsupported) throw new CarryError('carry_key_unsupported', `${r.relation}: ${unsupported}`);
   return plan;
@@ -136,7 +144,7 @@ async function copyRelation(d: CarryDeps, carry: ManagedCarryRecord, r: ManagedC
   let after: readonly string[] | null = carry.precopy.relation === r.relation ? carry.precopy.after : null;
   let copied = 0;
   for (;;) {
-    const rows = await withDigestSession(d.primary, tx => readKeysetRows(tx, plan, after, batch));
+    const rows = await withCarrySession(d.primary, tx => readKeysetRows(tx, plan, after, batch));
     await sendRows(d, plan, rows);
     copied += rows.length;
     if (rows.length) after = rows[rows.length - 1]!.key;
@@ -214,10 +222,11 @@ async function readRowsByKey(primary: BrainEngine, plan: DigestPlan, keys: reado
   for (let i = 0; i < keys.length; i += CARRY_BATCH_ROWS) {
     const part = keys.slice(i, i + CARRY_BATCH_ROWS);
     const params: string[] = [];
-    const tuples = part.map(k => `(${k.map(v => { params.push(v); return `$${params.length}`; }).join(', ')})`);
-    const cols = `(${plan.key.map(k => `t.${quoteIdent(k.name)}::text`).join(', ')})`;
+    // Typed parameters against the key columns themselves (never `::text` of the column), so the primary key's index serves the read.
+    const tuples = part.map(k => `(${k.map((v, j) => { params.push(v); return `$${params.length}::${plan.key[j]!.type}`; }).join(', ')})`);
+    const cols = `(${plan.key.map(k => `t.${quoteIdent(k.name)}`).join(', ')})`;
     const sql = `${plan.select} WHERE ${plan.filter ? `(${plan.filter}) AND ` : ''}${cols} IN (${tuples.join(', ')})`;
-    const rows = await withDigestSession(primary, tx => tx.executeRaw<Record<string, string | null>>(sql, params));
+    const rows = await withCarrySession(primary, tx => tx.executeRaw<Record<string, string | null>>(sql, params));
     for (const r of rows) {
       const values: Record<string, string | null> = {};
       plan.columns.forEach((c, j) => { values[c.name] = r[`c${j}`] ?? null; });
@@ -234,7 +243,7 @@ async function primaryNow(primary: BrainEngine): Promise<string> {
 }
 
 async function primaryCount(primary: BrainEngine, relation: string): Promise<number> {
-  const [row] = await primary.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${onlyRelation(relation)}`);
+  const [row] = await withCarrySession(primary, tx => tx.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${onlyRelation(relation)}`));
   return Number(row?.n ?? 0);
 }
 
