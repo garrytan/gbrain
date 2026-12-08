@@ -20,7 +20,6 @@ import { planFailback, runFailback, verifyFailback, type FailbackDeps } from '..
 import { renderFailbackPlan } from '../src/commands/engine-swap-failback.ts';
 import { readGraduationRow, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { withFailbackWrite } from '../src/core/engine-swap/managed-failback.ts';
 import { RUN, writeAfterSwap, type FailbackWorld } from './helpers/failback-world.ts';
 import { arms, expectManagedEqual, guardTriggers, inHome, rejection, runPlanned, scenario } from './helpers/managed-failback-checks.ts';
 import { execProtocol2, insertRequest, MANAGED_RELATIONS, REQ, rustManaged, WT, writeManagedAfterSwap } from './helpers/managed-failback-world.ts';
@@ -235,11 +234,10 @@ for (const arm of arms) {
 
     scenario(arm, 'T10: a request page id is the primary\'s page id, or null when the page is not there, and the plan counts the null', async w => {
       await writeManagedAfterSwap(w.rust);
-      // The request's source holds the page on both engines, so the page id is the primary's own.
+      // The page is made on the Rust engine after the swap; the copy writes it, so the request keeps the primary's id for it.
       const body = { type: 'note' as const, title: 'request page', compiled_truth: 'The page a request names.', timeline: '' };
       await w.rust.putPage('notes/request-page', body, { sourceId: 'work-example' });
       await rustManaged(w.rust);
-      await withFailbackWrite(w.primary, RUN, ['work-example'], tx => tx.putPage('notes/request-page', body, { sourceId: 'work-example' }));
       await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/request-page', page_id = 5000 WHERE request_id = $1::uuid`, [REQ(1)]);
       await execProtocol2(w.rust, 'UPDATE persistence_requests SET page_id = 5001 WHERE request_id = $1::uuid', [REQ(2)]);
       const plan = await inHome(w, () => planFailback(w.deps));

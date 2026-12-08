@@ -1,0 +1,326 @@
+/**
+ * The edges of a managed failback that two independent reviews found open (src/core/engine-swap/managed-failback.ts,
+ * failback.ts, src/core/engine-sql/managed-failback-sql.ts): a verify that read nothing, unfinished work the drain check
+ * missed, page ids that differ between the engines, the order of the relations' foreign keys, a skill request whose
+ * worktree changed owner epoch, a plan that changed once the content was copied, a managed brain that reads as unmanaged,
+ * a stop in the last check, the identity timestamp in another time zone, row security on the old primary, the switch
+ * checked first, and a run stranded after the config moved back.
+ *
+ * Authoring gate (docs/TESTING.md): (1) protects the old primary from a managed copy that is wrong but reads as done, and
+ * the record from a stop it does not name. (2) Each scenario fails on the build before its fix: the copy reports
+ * success with a row left behind or keyed to the wrong page, the plan and the run disagree, the copy stops on a
+ * foreign key or the request trigger, the plan treats a managed brain as unmanaged, the config stays on the old engine
+ * after a failed last check, the identity check refuses a brain that did not change, or a stranded run skips the route
+ * and plan checks. (3) test/engine-swap-managed-failback*.test.ts cover the copy, its refusals and its detail; this file
+ * covers what they did not reach. (4) Seam: the stand-in Rust engine of test/helpers/managed-failback-world.ts; the row
+ * security scenario logs in to Postgres as a role it creates.
+ */
+import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { primaryFenced } from '../src/core/engine-swap/fence.ts';
+import { readSwapRecord, REAL_FS, type SwapFs } from '../src/core/engine-swap/record.ts';
+import { planFailback, runFailback, type FailbackDeps } from '../src/core/engine-swap/failback.ts';
+import { managedUnavailable, withFailbackWrite } from '../src/core/engine-swap/managed-failback.ts';
+import { swapRefusal } from '../src/core/engine-swap/refusals.ts';
+import { readBrainIdentityText } from '../src/core/engine-sql/managed-failback-sql.ts';
+import { isoTimestamp } from '../src/core/persistence/graduation-digest.ts';
+import { withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { HOST, openFailbackWorld, RUN, type FailbackArm, type FailbackWorld } from './helpers/failback-world.ts';
+import { arms, expectManagedEqual, inHome, managedSnapshot, rejection, runPlanned, scenario } from './helpers/managed-failback-checks.ts';
+import { execProtocol2, execReplica, insertRequest, prepareManaged, REQ, rustManaged, sqlManagedExport, WT, writeManagedAfterSwap } from './helpers/managed-failback-world.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+
+const configEngine = (w: FailbackWorld): string => (JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')) as { engine: string }).engine;
+
+/** The plan and the run refuse with `reason`, the message names `word`, and nothing reached the primary. */
+async function expectRefused(w: FailbackWorld, reason: string, word: string): Promise<void> {
+  const before = await managedSnapshot(w.primary);
+  const planned = await rejection(inHome(w, () => planFailback(w.deps)));
+  expect({ reason: planned.reason, named: planned.message.includes(word) }).toEqual({ reason, named: true });
+  const ran = await rejection(inHome(w, () => runFailback(w.deps, 'anyhash')));
+  expect({ reason: ran.reason, named: ran.message.includes(word) }).toEqual({ reason, named: true });
+  expect(await managedSnapshot(w.primary)).toEqual(before);
+  expect(readSwapRecord(w.deps.recordPath)!.failback).toBeUndefined();
+  expect(await primaryFenced(w.primary, RUN)).toBe(true);
+}
+
+/** A managed world whose rows get `extra` before the fence goes up (both engines writable then). */
+function scenarioWith(arm: FailbackArm, name: string, extra: (w: { primary: BrainEngine; rust: BrainEngine }) => Promise<void>,
+  body: (w: FailbackWorld) => Promise<void>, over: (w: { primary: BrainEngine; rust: BrainEngine }) => Partial<FailbackDeps> = () => ({})): void {
+  test(name, async () => {
+    const w = await openFailbackWorld(arm, e => ({ managedExport: sqlManagedExport(e.rust), hostId: HOST, managedSwitchEnv: '1', ...over(e) } as Partial<FailbackDeps>),
+      async e => { await prepareManaged(e); await extra(e); });
+    try { await body(w); } finally { await w.close(); }
+  }, 240_000);
+}
+
+const NOTE = (title: string) => ({ type: 'note' as const, title, compiled_truth: `${title} body.`, timeline: '' });
+
+/** A stop after the config moved back to the old engine and before the record says `switched`. */
+const stopBeforeSwitched = (st: { armed: boolean }): SwapFs => ({ ...REAL_FS, write: (fd, data) => {
+  if (st.armed && typeof data === 'string' && JSON.parse(data).failback?.state === 'switched') { st.armed = false; throw new Error('stopped'); }
+  REAL_FS.write(fd, data);
+} });
+
+const pageId = async (engine: BrainEngine, slug: string): Promise<string> =>
+  (await engine.executeRaw<{ id: string }>(`SELECT id::text AS id FROM pages WHERE slug = $1 AND source_id = 'work-example'`, [slug]))[0]!.id;
+
+for (const arm of arms) {
+  describe(`managed failback edges, ${arm.name} primary`, () => {
+    // C1 / N1: the verify must read the primary even when the export holds no row of a relation.
+    scenario(arm, 'C1: a relation emptied on the Rust engine after the copy fails the verify', async w => {
+      await writeManagedAfterSwap(w.rust);
+      await rustManaged(w.rust);
+      w.deps.beforeVerify = () => execReplica(w.rust, 'DELETE FROM sync_wanted_markers');
+      const error = await rejection(runPlanned(w));
+      expect(error.message).toContain('failback_managed_mismatch');
+      expect(error.message).toContain('sync_wanted_markers');
+      expect(configEngine(w)).toBe('rust');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    });
+
+    // C2 / N7: unfinished work the graduation blockers do not list.
+    scenario(arm, 'C2: a queued effect on the Rust engine refuses managed_not_drained', async w => {
+      await insertRequest(w.rust, REQ(5), 'notes/effect-queued', WT(1));
+      await execReplica(w.rust, `INSERT INTO persistence_effects (request_id, kind, data, state, source_id)
+        SELECT id, 'git', '{"path": "c.md"}'::jsonb, 'queued', 'work-example' FROM persistence_requests WHERE request_id = $1::uuid`, [REQ(5)]);
+      await expectRefused(w, 'failback_unavailable', 'managed_not_drained');
+    });
+    scenario(arm, 'C2: a worktree refresh not finished on the Rust engine refuses managed_not_drained', async w => {
+      await execReplica(w.rust, `UPDATE persistence_worktree_refreshes SET state = 'fenced', completed_at = NULL WHERE id = $1::uuid`, [WT(8)]);
+      await expectRefused(w, 'failback_unavailable', 'managed_not_drained');
+    });
+
+    // C3: a sync hold and an import provenance record name a page id; page ids differ between the engines.
+    scenario(arm, 'C3: a sync hold and an import provenance record follow their page to its old-primary id', async w => {
+      await w.rust.putPage('people/z-private', NOTE('Private'), { sourceId: 'work-example' });
+      await w.rust.putPage('notes/a-public', NOTE('Public'), { sourceId: 'work-example' });
+      const rustZ = await pageId(w.rust, 'people/z-private');
+      const [{ inc }] = await w.rust.executeRaw<{ inc: string }>(`SELECT incarnation::text AS inc FROM sources WHERE id = 'work-example'`) as [{ inc: string }];
+      const hold = `work-example:${inc}:people/z-private.md`;
+      await execReplica(w.rust, `INSERT INTO op_checkpoints (op, fingerprint, completed_keys) VALUES ('sync-hold', $1, $2::text::jsonb)`,
+        [hold, JSON.stringify([{ version: 1, source_id: 'work-example', incarnation: inc, path: 'people/z-private.md', source_path: 'people/z-private.md',
+          slug: 'people/z-private', page_id: Number(rustZ), code: 'file_drift', message: 'held' }])]);
+      const provenance = `work-example:${inc}:${rustZ}`;
+      await execReplica(w.rust, `INSERT INTO op_checkpoints (op, fingerprint, completed_keys) VALUES ('sync-import-provenance', $1, $2::text::jsonb)`,
+        [provenance, JSON.stringify([{ source_id: 'work-example', incarnation: inc, page_id: Number(rustZ), origin: 'disk', raw_sha256: 'ab'.repeat(32) }])]);
+      await execReplica(w.rust, `INSERT INTO op_checkpoint_paths (op, fingerprint, path) VALUES ('sync-import-provenance', $1, 'people/z-private.md')`, [provenance]);
+      await rustManaged(w.rust);
+      expect((await runPlanned(w)).failback!.state).toBe('succeeded');
+      const primaryZ = await pageId(w.primary, 'people/z-private');
+      expect(primaryZ).not.toBe(rustZ);
+      const holds = await w.primary.executeRaw<{ page_id: string }>(`SELECT completed_keys->0->>'page_id' AS page_id FROM op_checkpoints WHERE op = 'sync-hold' AND fingerprint = $1`, [hold]);
+      expect(holds.map(h => h.page_id)).toEqual([primaryZ]);
+      const records = await w.primary.executeRaw<{ fingerprint: string; page_id: string }>(
+        `SELECT fingerprint, completed_keys->0->>'page_id' AS page_id FROM op_checkpoints WHERE op = 'sync-import-provenance' ORDER BY fingerprint`);
+      expect(records.map(r => [r.fingerprint, r.page_id])).toEqual([[`work-example:${inc}:${primaryZ}`, primaryZ]]);
+      const paths = await w.primary.executeRaw<{ fingerprint: string }>(`SELECT fingerprint FROM op_checkpoint_paths WHERE op = 'sync-import-provenance'`);
+      expect(paths.map(p => p.fingerprint)).toEqual([`work-example:${inc}:${primaryZ}`]);
+    });
+
+    // C4: a request deferred by a refresh the Rust engine finished after the swap.
+    scenario(arm, 'C4: a request that names a refresh is copied after the refresh', async w => {
+      await execReplica(w.rust, `INSERT INTO persistence_worktree_refreshes (id, worktree_id, source_ids, principal_id, owner_epoch, topology_generation, state, old_head, target_head, upstream_ref, completed_at)
+        VALUES ($1::uuid, $2::uuid, ARRAY['work-example'], $1::uuid, 1, 1, 'completed', 'cccc', 'dddd', 'origin/main', now())`, [WT(11), WT(1)]);
+      await insertRequest(w.rust, REQ(6), 'notes/deferred', WT(1));
+      await execReplica(w.rust, 'UPDATE persistence_requests SET deferred_refresh_id = $1::uuid WHERE request_id = $2::uuid', [WT(11), REQ(6)]);
+      await rustManaged(w.rust);
+      expect((await runPlanned(w)).failback!.state).toBe('succeeded');
+      await expectManagedEqual(w.primary, w.rust);
+    });
+
+    // C5: a skill request carried back while its worktree's owner epoch changed on the Rust engine.
+    scenarioWith(arm, 'C5: a skill request is copied when its worktree changed owner epoch on the Rust engine', async e => {
+      for (const engine of [e.primary, e.rust]) {
+        await execReplica(engine, 'UPDATE persistence_brain SET writer_protocol_floor = 2, skill_bundles_enabled = true WHERE singleton = 1');
+        await execReplica(engine, `INSERT INTO persistence_writer_protocols (worktree_id, host_id, owner_epoch, protocol_version)
+          SELECT id, owner_host_id, owner_epoch, 2 FROM persistence_worktrees WHERE id = $1::uuid`, [WT(1)]);
+      }
+    }, async w => {
+      await execReplica(w.rust, `INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest,
+          authority, intent_bytes, terminal_reservation, intent, worktree_id, state, outcome, completed_at, target_kind, protocol_version)
+        VALUES ('local_cli', 'managed-failback', $1::uuid, 'put_skill', 'work-example', (SELECT incarnation FROM sources WHERE id = 'work-example'), 'skills/example', $1::text,
+          '{}'::jsonb, 0, 0, '{"n": 1}'::jsonb, $2::uuid, 'committed', '{"ok": true}'::jsonb, now(), 'skill_bundle', 2)`, [REQ(7), WT(1)]);
+      await execReplica(w.rust, 'UPDATE persistence_worktrees SET owner_epoch = owner_epoch + 1 WHERE id = $1::uuid', [WT(1)]);
+      await rustManaged(w.rust);
+      expect((await runPlanned(w)).failback!.state).toBe('succeeded');
+      const rows = await w.primary.executeRaw<{ same: boolean }>(`SELECT p.owner_epoch = w.owner_epoch AS same FROM persistence_writer_protocols p
+        JOIN persistence_worktrees w ON w.id = p.worktree_id AND w.owner_host_id = p.host_id WHERE w.id = $1::uuid`, [WT(1)]);
+      expect(rows.map(r => r.same)).toEqual([true]);
+    });
+
+    // C6 / N5: the plan counts and digests what the run writes, whatever the old primary holds before the copy.
+    scenario(arm, 'C6: a request naming a page made on the Rust engine: the plan and the run both keep its page id', async w => {
+      await writeManagedAfterSwap(w.rust);
+      await w.rust.putPage('notes/request-page', NOTE('Request page'), { sourceId: 'work-example' });
+      await rustManaged(w.rust);
+      await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/request-page', page_id = 5000 WHERE request_id = $1::uuid`, [REQ(1)]);
+      await execProtocol2(w.rust, 'UPDATE persistence_requests SET page_id = 5001 WHERE request_id = $1::uuid', [REQ(2)]);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      expect(plan.managed!.losses.request_page_id_cleared).toBe(1);
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.managed!.page_ids_cleared).toBe(1);
+      const rows = await w.primary.executeRaw<{ page_id: string | null }>('SELECT page_id::text AS page_id FROM persistence_requests WHERE request_id = $1::uuid', [REQ(1)]);
+      expect(rows.map(r => r.page_id)).toEqual([await pageId(w.primary, 'notes/request-page')]);
+    });
+    scenario(arm, 'C6: a request naming a page deleted on the Rust engine: the plan and the run both clear its page id', async w => {
+      await w.rust.putPage('notes/request-page', NOTE('Request page'), { sourceId: 'work-example' });
+      await withFailbackWrite(w.primary, RUN, ['work-example'], tx => tx.putPage('notes/request-page', NOTE('Request page'), { sourceId: 'work-example' }));
+      await w.rust.deletePage('notes/request-page', { sourceId: 'work-example' });
+      await rustManaged(w.rust);
+      await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/request-page', page_id = 5000 WHERE request_id = $1::uuid`, [REQ(1)]);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      expect(plan.managed!.losses.request_page_id_cleared).toBe(1);
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.managed!.page_ids_cleared).toBe(1);
+      const rows = await w.primary.executeRaw<{ page_id: string | null }>('SELECT page_id::text AS page_id FROM persistence_requests WHERE request_id = $1::uuid', [REQ(1)]);
+      expect(rows.map(r => r.page_id)).toEqual([null]);
+    });
+    scenario(arm, 'C6: the export digest of the plan does not change once the content was copied', async w => {
+      await writeManagedAfterSwap(w.rust);
+      await w.rust.putPage('notes/request-page', NOTE('Request page'), { sourceId: 'work-example' });
+      await rustManaged(w.rust);
+      await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/request-page', page_id = 5000 WHERE request_id = $1::uuid`, [REQ(1)]);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      w.deps.progress = line => { if (/^engine failback: managed .* copied$/.test(line)) throw new Error('stopped_after_copy'); };
+      await rejection(inHome(w, () => runFailback(w.deps, plan.plan_hash)));
+      w.deps.progress = undefined;
+      const again = await inHome(w, () => planFailback(w.deps));
+      expect(again.managed!.export_digest).toBe(plan.managed!.export_digest);
+      expect(again.managed!.losses.request_page_id_cleared).toBe(plan.managed!.losses.request_page_id_cleared);
+    });
+
+    // C7: a managed brain whose mode record reads unmanaged on both engines is still managed.
+    test('C7: a managed binding on the Rust engine makes the failback managed even when both mode records read unmanaged', async () => {
+      const w = await openFailbackWorld(arm, e => ({ managedExport: sqlManagedExport(e.rust), hostId: HOST, managedSwitchEnv: '' } as Partial<FailbackDeps>));
+      try {
+        await execReplica(w.rust, `INSERT INTO persistence_worktrees (id, owner_host_id, state) VALUES ($1::uuid, $2::uuid, 'active')`, [WT(1), HOST]);
+        await execReplica(w.rust, `INSERT INTO persistence_source_bindings (source_id, source_incarnation, worktree_id) SELECT id, incarnation, $1::uuid FROM sources WHERE id = 'default'`, [WT(1)]);
+        await execReplica(w.rust, 'UPDATE persistence_brain SET enabled = false, mode_epoch = 3 WHERE singleton = 1');
+        const planned = await rejection(inHome(w, () => planFailback(w.deps)));
+        expect(planned.reason).toBe('managed_storage');
+        const ran = await rejection(inHome(w, () => runFailback(w.deps, 'anyhash')));
+        expect(ran.reason).toBe('managed_storage');
+        expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      } finally { await w.close(); }
+    }, 240_000);
+
+    // C8 / N6: a stop in the last check, after the config moved back.
+    scenario(arm, 'C8: a content read that fails in the last check moves the config back to Rust and records the stop', async w => {
+      await writeManagedAfterSwap(w.rust);
+      await rustManaged(w.rust);
+      const list = w.rust.listAllPageRefs.bind(w.rust);
+      w.rust.listAllPageRefs = (async (...args: Parameters<BrainEngine['listAllPageRefs']>) => {
+        if (configEngine(w) === arm.previous.engine) throw new Error('late_read_failed: the Rust engine did not list its pages');
+        return list(...args);
+      }) as BrainEngine['listAllPageRefs'];
+      await rejection(runPlanned(w));
+      expect(configEngine(w)).toBe('rust');
+      const failback = readSwapRecord(w.deps.recordPath)!.failback!;
+      expect([failback.state, failback.error?.code]).toEqual(['copied', 'late_read_failed']);
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    });
+    scenario(arm, 'C8: a typed managed refusal in the last check is recorded on disk', async w => {
+      await writeManagedAfterSwap(w.rust);
+      await rustManaged(w.rust);
+      const exp = w.deps.managedExport!;
+      w.deps.managedExport = async (relation, after, limit) => {
+        if (configEngine(w) === arm.previous.engine) throw managedUnavailable('managed_unbounded', `${relation} grew in the last check.`);
+        return exp(relation, after, limit);
+      };
+      await rejection(runPlanned(w));
+      expect(configEngine(w)).toBe('rust');
+      const failback = readSwapRecord(w.deps.recordPath)!.failback!;
+      expect([failback.state, failback.error?.code]).toEqual(['copied', 'managed_unbounded']);
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    });
+
+    // N3: the identity timestamp read in the session's time zone and date style.
+    scenario(arm, 'N3: the old primary\'s writer version cutoff reads the same in any session time zone', async w => {
+      await withGraduationRun(w.primary, RUN, async tx => {
+        await tx.executeRaw("SET LOCAL session_replication_role = 'replica'");
+        await tx.executeRaw(`UPDATE persistence_brain SET writer_version_cutoff = '2026-01-02T03:04:05.123456Z'::timestamptz WHERE singleton = 1`);
+      });
+      const text = await w.primary.transaction(async tx => {
+        await tx.executeRaw(`SET LOCAL TimeZone = 'America/Los_Angeles'`);
+        await tx.executeRaw(`SET LOCAL DateStyle = 'SQL, DMY'`);
+        return readBrainIdentityText(tx);
+      });
+      expect(isoTimestamp(text.writer_version_cutoff!)).toBe('2026-01-02T03:04:05.123456Z');
+    });
+
+    // N8: the switch is checked before failback reads either engine's content.
+    scenario(arm, 'N8: with the switch off, failback refuses managed_storage before it reads the content', async w => {
+      w.deps.managedSwitchEnv = '';
+      w.rust.listAllPageRefs = (async () => { throw new Error('content_read: the switch is off, failback must not read the content'); }) as BrainEngine['listAllPageRefs'];
+      expect((await rejection(inHome(w, () => planFailback(w.deps)))).reason).toBe('managed_storage');
+      expect((await rejection(inHome(w, () => runFailback(w.deps, 'anyhash')))).reason).toBe('managed_storage');
+    });
+
+    // N10 / C10: a run stranded after the config moved back still checks the route and the plan it was given.
+    const stranded = { armed: false };
+    const strand = async (w: FailbackWorld): Promise<string> => {
+      await writeManagedAfterSwap(w.rust);
+      await rustManaged(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      stranded.armed = true;
+      await expect(inHome(w, () => runFailback(w.deps, plan.plan_hash))).rejects.toThrow('stopped');
+      expect([readSwapRecord(w.deps.recordPath)!.failback!.state, configEngine(w)]).toEqual(['verified', arm.previous.engine]);
+      return plan.plan_hash;
+    };
+    scenario(arm, 'N10: a stranded run refuses when the route is overridden, and moves the config back to Rust', async w => {
+      const hash = await strand(w);
+      w.deps.routeCheck = () => swapRefusal('route_override', 'something still selects the current engine: variable DATABASE_URL.', 'Unset it.');
+      expect((await rejection(inHome(w, () => runFailback(w.deps, hash)))).reason).toBe('route_override');
+      expect(configEngine(w)).toBe('rust');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    }, () => ({ fs: stopBeforeSwitched(stranded) }));
+    scenario(arm, 'N10: a stranded run refuses a plan hash it was not given', async w => {
+      await strand(w);
+      expect((await rejection(inHome(w, () => runFailback(w.deps, 'not-the-plan')))).reason).toBe('preview_changed');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    }, () => ({ fs: stopBeforeSwitched(stranded) }));
+  });
+}
+
+// N4: row security on the old primary hides a row from the failback's login; failback must not read that as absence.
+const URL_ = process.env.DATABASE_URL;
+if (URL_) {
+  describe('managed failback edges, Postgres primary under row security', () => {
+    test('N4: a row hidden by a policy stops the copy instead of surviving it', async () => {
+      const captured: { url: string } = { url: '' };
+      const arm: FailbackArm = { name: 'Postgres', previous: { key: 'managed-failback-rls', engine: 'postgres', database_path: '' },
+        open: async () => { const r = await isolatedPersistencePostgres(URL_, 'instance', 4, { collation: 'icu-en-US' }); captured.url = r.databaseUrl; return { engine: r.engine, close: r.close }; } };
+      const w = await openFailbackWorld(arm, e => ({ managedExport: sqlManagedExport(e.rust), hostId: HOST, managedSwitchEnv: '1' } as Partial<FailbackDeps>), prepareManaged);
+      const role = `failback_rls_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      const login = new PostgresEngine();
+      try {
+        await w.primary.executeRaw(`CREATE ROLE ${role} LOGIN PASSWORD 'failback-rls' NOSUPERUSER NOBYPASSRLS`);
+        for (const sql of [`GRANT USAGE ON SCHEMA public TO ${role}`, `GRANT ALL ON ALL TABLES IN SCHEMA public TO ${role}`,
+          `GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO ${role}`, `GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO ${role}`,
+          'ALTER TABLE sync_wanted_markers ENABLE ROW LEVEL SECURITY', `CREATE POLICY hide_default ON sync_wanted_markers USING (source_id <> 'default')`]) {
+          await w.primary.executeRaw(sql);
+        }
+        const url = new URL(captured.url);
+        url.username = role;
+        url.password = 'failback-rls';
+        await login.connect({ database_url: url.toString(), poolSize: 2 });
+        w.deps.primary = login;
+        await writeManagedAfterSwap(w.rust);
+        await rustManaged(w.rust);
+        await rejection(runPlanned(w));
+        expect(configEngine(w)).toBe('rust');
+        expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      } finally {
+        await login.disconnect().catch(() => undefined);
+        await w.primary.executeRaw(`DROP OWNED BY ${role}`).catch(() => undefined);
+        await w.primary.executeRaw(`DROP ROLE IF EXISTS ${role}`).catch(() => undefined);
+        await w.close();
+      }
+    }, 240_000);
+  });
+}
