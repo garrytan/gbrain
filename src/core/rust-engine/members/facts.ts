@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
+  matchSavedFacts: 'facts',
   countUncomparableFacts: 'facts',
   readEntityNewestFacts: 'facts',
   listFenceFactRows: 'facts',

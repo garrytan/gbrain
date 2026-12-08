@@ -280,6 +280,7 @@ test/engine-parity/request-index-direct.test.ts
 test/engine-parity/retained-sources-direct.test.ts
 test/engine-parity/retrieval-feedback-direct.test.ts
 test/engine-parity/revival-guards-direct.test.ts
+test/engine-parity/saved-match-direct.test.ts
 test/engine-parity/search-deep-query.test.ts
 test/engine-parity/search-privacy-retention.test.ts
 test/engine-parity/search-privacy.test.ts
