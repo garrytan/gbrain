@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 450/692
+# covered: 454/696
+# source_creation_holds_direct: 4/4
 # owner_scans_direct: 3/3
 # belief_suppressions_direct: 3/3
 # page_purge_journal_direct: 6/6
@@ -93,6 +94,10 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+lockSourceForUpdate	source_creation_holds_direct	yes	1	no	yes	yes	serves
+insertSource	source_creation_holds_direct	yes	1	no	yes	yes	serves
+readPageSizeRows	source_creation_holds_direct	yes	1	no	yes	yes	serves
+holdPageEmbedding	source_creation_holds_direct	yes	1	no	yes	yes	serves
 listOverdueHeldWrites	owner_scans_direct	yes	1	no	yes	yes	serves
 listOwnerRecoveryHeads	owner_scans_direct	yes	1	no	yes	yes	serves
 listSourceLastCommits	owner_scans_direct	yes	1	no	yes	yes	serves
@@ -363,11 +368,11 @@ transaction	lifecycle	yes	24	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	63	yes	yes	yes	serves
+getPage	pages	yes	64	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	236	yes	yes	yes	serves
+putPage	pages	yes	237	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -398,7 +403,7 @@ countDefaultSourceSplit	pages	no	0	no	-	-	-
 listImportOriginDirs	pages	yes	4	no	yes	yes	serves
 sampleImportedDirSlugs	pages	yes	3	no	yes	yes	serves
 sampleDefaultHashTwinSlugs	pages	yes	2	no	yes	yes	serves
-readSourceRow	pages	yes	1	no	yes	yes	serves
+readSourceRow	pages	yes	2	no	yes	yes	serves
 markSourceSynced	pages	yes	8	no	yes	yes	serves
 listActiveSourceConfigs	pages	no	0	no	-	-	-
 readOwnerOnlySourcesPresent	pages	no	0	no	-	-	-

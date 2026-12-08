@@ -30,3 +30,17 @@ export const listActiveSourceConfigs: StoreMember<[], ActiveSourceConfigRow[]> =
   const rows = (await storeCall({ member: 'listActiveSourceConfigs' }, () => brain.listSourceRecords())) as SourceRecordRow[];
   return rows.filter(row => row.archived !== true).map(({ id, config }) => ({ id, config, archived: false }));
 };
+
+import type { SourceInsert, PageSizeRow } from '../../engine-sql/sources.ts';
+export const lockSourceForUpdate: StoreMember<[sourceId: string], void> = async () => {};
+
+export const readPageSizeRows: StoreMember<[sourceId: string, maxBytes: number, slugs: readonly string[] | null], PageSizeRow[]> = async (brain, sourceId, maxBytes, slugs) =>
+  (await storeCall({ member: 'readPageSizeRows', sourceId }, () => brain.readPageSizeRows(sourceId, maxBytes, slugs ? [...slugs] : null))) as PageSizeRow[];
+
+export const holdPageEmbedding: StoreMember<[pageId: number, reason: string], void> = async (brain, pageId, reason) => {
+  await storeCall({ member: 'holdPageEmbedding' }, () => brain.holdPageEmbedding(pageId, reason));
+};
+
+export const insertSource: StoreMember<[row: SourceInsert], void> = async (brain, row) => {
+  await storeCall({ member: 'insertSource', sourceId: row.id }, () => brain.insertSource(row.id, row.name, row.local_path, row.config));
+};

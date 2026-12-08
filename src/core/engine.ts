@@ -1021,6 +1021,10 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readonly kind: 'postgres' | 'pglite' | 'rust';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind
 
+  lockSourceForUpdate(sourceId: string): Promise<void>;
+  insertSource(row: import('./engine-sql/sources.ts').SourceInsert): Promise<void>;
+  readPageSizeRows(sourceId: string, maxBytes: number, slugs: readonly string[] | null): Promise<import('./engine-sql/sources.ts').PageSizeRow[]>;
+  holdPageEmbedding(pageId: number, reason: string): Promise<void>;
   // Lifecycle
   connect(config: EngineConfig): Promise<void>;
   disconnect(): Promise<void>;

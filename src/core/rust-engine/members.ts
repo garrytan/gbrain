@@ -112,6 +112,11 @@ export const RUST_ENGINE_MEMBERS = {
   getSource: 'sources',
   listSourceLocalPaths: 'sources',
   listLocalPathSources: 'sources',
+  holdPageEmbedding: 'sources',
+  insertSource: 'sources',
+  lockSourceForUpdate: 'sources',
+  readPageSizeRows: 'sources',
+
   listSourceRoutingRows: 'sources',
   countDefaultSourceSplit: 'sources',
   listImportOriginDirs: 'sources',
