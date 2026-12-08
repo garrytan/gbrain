@@ -96,3 +96,8 @@ export async function applyTransactionSettings(exec: SqlExecutor, names: readonl
 export async function beginSnapshotRead(tx: Pick<BrainEngine, 'executeRaw'>, opts: { readOnly?: boolean } = {}): Promise<void> {
   await tx.executeRaw(opts.readOnly ? 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
 }
+
+export async function setLocalStatementTimeout(tx: Pick<BrainEngine, 'executeRaw'>, ms: number): Promise<void> {
+  if (!Number.isFinite(ms) || !Number.isSafeInteger(ms) || ms < 0) throw new Error(`setLocalStatementTimeout: ms must be a non-negative integer, got ${ms}`);
+  await tx.executeRaw(`SET LOCAL statement_timeout = ${ms}`);
+}

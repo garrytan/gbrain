@@ -155,3 +155,9 @@ function isUndefinedColumnError(err: unknown): boolean {
   if (e.code === '42703') return true;
   return typeof e.message === 'string' && /column .* does not exist/i.test(e.message);
 }
+
+export async function readDatabaseClock(exec: LegacyUnscopedRead): Promise<string> {
+  const [row] = await exec.executeRaw<{ at: string }>(
+    `SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`);
+  return row!.at;
+}

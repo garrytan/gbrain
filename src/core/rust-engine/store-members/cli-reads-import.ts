@@ -27,3 +27,6 @@ export const readGuestSourceRow: StoreMember<[sourceId: string], GuestSourceLook
   if (guests.includes(sourceId)) refuseMember('readGuestSourceRow', `source ${sourceId} is a guest source (config guest: true) and the store keeps no guest_sources row for its writers`);
   return storeCall({ member: 'readGuestSourceRow', sourceId }, () => brain.readGuestSourceRow(sourceId));
 };
+
+export const readDatabaseClock: StoreMember<[], string> = (brain) =>
+  storeCall({ member: 'readDatabaseClock' }, () => brain.readDatabaseClock());

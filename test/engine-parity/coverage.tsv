@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 508/750
+# covered: 510/752
+# clock_timeout_direct: 2/2
 # revival_guards_direct: 2/2
 # admission_setting_direct: 1/1
 # source_checkpoint_direct: 1/1
@@ -114,6 +115,8 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readDatabaseClock	clock_timeout_direct	yes	1	no	yes	yes	serves
+setLocalStatementTimeout	clock_timeout_direct	yes	1	no	yes	yes	serves
 hasSegmentStorage	revival_guards_direct	yes	1	no	yes	yes	serves
 listRevivalPages	revival_guards_direct	yes	1	no	yes	yes	serves
 readSyncAdmissionSettingRow	admission_setting_direct	yes	2	no	yes	yes	serves

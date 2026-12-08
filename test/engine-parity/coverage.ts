@@ -46,6 +46,7 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  clock_timeout_direct: ['readDatabaseClock', 'setLocalStatementTimeout'],
   revival_guards_direct: ['hasSegmentStorage', 'listRevivalPages'],
   admission_setting_direct: ['readSyncAdmissionSettingRow'],
   source_checkpoint_direct: ['advanceSyncCheckpoint'],

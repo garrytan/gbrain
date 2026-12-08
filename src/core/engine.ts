@@ -2954,6 +2954,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   advanceSyncCheckpoint(input: SyncCheckpointAdvance): Promise<{ advanced: boolean; pinnedSlugMode: string | null }>;
   hasSegmentStorage(): Promise<boolean>;
   listRevivalPages(slug: string, sourceId: string | null): Promise<RevivalPageRow[]>;
+  readDatabaseClock(): Promise<string>;
   createVersion(slug: string, opts?: { sourceId?: string; preimage?: PageSnapshot } & import('./page-state/versions.ts').VersionHistory): Promise<PageVersion>;
   /**
    * v0.31.8 (D12 + D16): `opts.sourceId` source-scopes the page-id lookup.
