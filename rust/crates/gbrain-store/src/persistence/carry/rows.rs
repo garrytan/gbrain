@@ -210,21 +210,25 @@ pub(super) const JSON_COLUMNS: &[(&str, &[&str])] = &[
     ("op_checkpoints", &["completed_keys"]),
 ];
 
+pub(super) fn check_json_columns(row: &Row) -> Result<()> {
+    for (_, cols) in JSON_COLUMNS
+        .iter()
+        .filter(|(relation, _)| *relation == row.relation)
+    {
+        for col in *cols {
+            json_value(row, col)?;
+        }
+    }
+    Ok(())
+}
+
 fn json_value(row: &Row, col: &str) -> Result<Option<Value>> {
     let Some(exact) = row.exact_json(col)? else {
         return Ok(None);
     };
     let lossy = exact.is_lossy();
     let value = exact.into_inner();
-    if value.is_null()
-        && matches!(
-            (row.relation, col),
-            (
-                "persistence_requests",
-                "outcome" | "authority" | "error_detail"
-            ) | ("persistence_worktrees", "manifest")
-        )
-    {
+    if value.is_null() {
         return Err(StoreError::invalid(format!(
             "carry_json_null_unsupported: {}.{col}",
             row.relation

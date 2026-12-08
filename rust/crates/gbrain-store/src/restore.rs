@@ -661,6 +661,14 @@ fn managed_relations(read: &dyn KvRead) -> Result<Vec<&'static str>> {
     if any(&keys::meta("shared_skill_owner_protocol/"))? {
         held.push("shared_skill_owner_protocol");
     }
+    let mode: Option<Value> = get_json(read, &[p, 0x09, 0x04])?;
+    if mode
+        .as_ref()
+        .is_some_and(|m| m.get("enabled") != Some(&Value::Bool(false)))
+        || (!held.is_empty() && mode.is_none())
+    {
+        held.push("persistence_brain_mode_missing_or_not_off");
+    }
     Ok(held)
 }
 

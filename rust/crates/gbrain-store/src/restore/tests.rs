@@ -140,7 +140,15 @@ fn assert_managed_refusal(store: &Store, names: &[&str]) {
         .find(|b| b.reason == "managed_restore_unsupported")
         .unwrap_or_else(|| panic!("no managed blocker for {names:?}: {census:?}"));
     let detail = blocker.detail.clone().unwrap_or_default();
-    assert_eq!(blocker.count, names.len() as u64, "{detail}");
+    let mode_blocked = detail.contains("persistence_brain_mode_missing_or_not_off");
+    assert_eq!(
+        blocker.count,
+        names.len() as u64
+            + u64::from(
+                mode_blocked && !names.contains(&"persistence_brain_mode_missing_or_not_off")
+            ),
+        "{detail}"
+    );
     let before = dump(store);
     let err = store.restore_quarantine(&default_only()).unwrap_err();
     assert_eq!(err.code, "engine_capability_missing", "{err:?}");

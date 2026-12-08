@@ -494,6 +494,7 @@ impl Store {
             claim_run(tx, run_id)?;
             void_receipt(tx)?;
             for (n, row) in rows.iter().enumerate() {
+                rows::check_json_columns(&Row { relation, row })?;
                 drop_moved_record(tx, spec, &parsed[n].0, row)?;
                 (spec.put)(tx, &Row { relation, row }).map_err(|e| {
                     // A refusal with a `carry_<reason>:` prefix keeps it first (the shadow child reads it); the row follows.
