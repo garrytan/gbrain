@@ -1,3 +1,5 @@
+import type {RelationshipKey} from './link-relationships.ts';
+import * as linkTemporalImpl from './engine-sql/link-temporal.ts';
 import * as trustFenceImpl from './engine-sql/trust-fence.ts';
 import * as fenceProjectionImpl from './engine-sql/fence-projection.ts';
 import * as pageSpendImpl from './engine-sql/page-spend.ts';
@@ -2002,6 +2004,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   listQuotedTakeRows(pageId: number, rowNums: readonly number[]) { return fenceProjectionImpl.listQuotedTakeRows(this, pageId, rowNums); }
   listFenceFactRows(target: trustFenceImpl.FenceRowsTarget) { return trustFenceImpl.listFenceFactRows(unscopedExecutor(this.engineSql, 'fence guard: locking fact read ran unscoped through executeRaw'), target); }
   readEntityNewestFacts(q: factsTrustImpl.EntityNewestFactsQuery) { return factsTrustImpl.readEntityNewestFacts(this.rawRead, q); }
+  readLinkRelationshipEvidence(keys: readonly RelationshipKey[]) { return linkTemporalImpl.readLinkRelationshipEvidence(this.engineSql,keys); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }

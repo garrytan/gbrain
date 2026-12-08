@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 598/840
+# covered: 599/841
+# link_evidence_direct: 1/1
 # newest_facts_direct: 1/1
 # fence_facts_direct: 1/1
 # quoted_takes_direct: 1/1
@@ -181,6 +182,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readLinkRelationshipEvidence	link_evidence_direct	yes	2	no	yes	yes	serves
 readEntityNewestFacts	newest_facts_direct	yes	2	no	yes	yes	serves
 listFenceFactRows	fence_facts_direct	yes	2	no	yes	yes	serves
 listQuotedTakeRows	quoted_takes_direct	yes	2	no	yes	yes	serves
