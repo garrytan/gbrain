@@ -106,6 +106,8 @@ function extractSubjectsMap(parsed: unknown, size: number): Map<number, string |
   return out;
 }
 
+const JSON_ARRAY_SCALAR_RE = /(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)(?:\s*(?:,|\]|$))/y;
+
 /** True when a depth-0 `[` begins a JSON array value rather than prose text like `[note` or `[true story`. */
 function isJsonArrayStart(text: string, openIdx: number): boolean {
   let pos = openIdx + 1;
@@ -113,8 +115,8 @@ function isJsonArrayStart(text: string, openIdx: number): boolean {
   if (pos >= text.length) return false;
   const ch = text[pos]!;
   if (ch === '"' || ch === '{' || ch === '[' || ch === ']') return true;
-  const tail = text.slice(pos, pos + 40);
-  return /^(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)(?:\s*(?:,|\]|$))/.test(tail);
+  JSON_ARRAY_SCALAR_RE.lastIndex = pos;
+  return JSON_ARRAY_SCALAR_RE.test(text);
 }
 
 function scanBalancedObjects(text: string): unknown[] {
@@ -239,9 +241,34 @@ function recoverTruncatedSubjectsArray(text: string, size: number): Map<number, 
  * subject string is preserved while prose before an unclosed `<think>` never
  * leaks draft reasoning into the parser.
  */
+function findThinkClose(text: string, startIdx: number): number {
+  const closeRe = /<\/think>/iy;
+  const stack: Array<'{' | '['> = [];
+  let inString = false;
+  let escaped = false;
+  for (let idx = startIdx; idx < text.length; idx++) {
+    if (!inString) {
+      closeRe.lastIndex = idx;
+      if (closeRe.test(text)) return idx;
+    }
+    const ch = text[idx]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"' && stack.length > 0) inString = true;
+    else if (ch === '{') stack.push('{');
+    else if (ch === '[') { if (stack.length > 0 || isJsonArrayStart(text, idx)) stack.push('['); }
+    else if (ch === '}' && stack[stack.length - 1] === '{') stack.pop();
+    else if (ch === ']' && stack[stack.length - 1] === '[') stack.pop();
+  }
+  return -1;
+}
+
 function stripThinkBlocks(text: string): string {
   const openRe = /<think>/iy;
-  const closeRe = /<\/think>/ig;
   let out = '';
   const stack: Array<'{' | '['> = [];
   let inString = false;
@@ -250,11 +277,10 @@ function stripThinkBlocks(text: string): string {
     if (stack.length === 0 && !inString) {
       openRe.lastIndex = idx;
       if (openRe.test(text)) {
-        closeRe.lastIndex = idx + 7;
-        const closeMatch = closeRe.exec(text);
-        if (!closeMatch) break;
+        const closeIdx = findThinkClose(text, idx + 7);
+        if (closeIdx < 0) break;
         out += ' ';
-        idx = closeMatch.index + closeMatch[0].length - 1;
+        idx = closeIdx + 7;
         continue;
       }
     }

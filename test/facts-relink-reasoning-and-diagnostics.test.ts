@@ -95,6 +95,12 @@ describe('facts relink parseSubjects tolerance (#11241)', () => {
     expect(parseSubjects(arrayWithQuotedThinkTags, 1)).toBeNull();
     expect(parseSubjects('["<think>",["</think>"],{"subjects":[{"i":0,"subject":"Draft"},', 1, { allowTruncated: true })).toBeNull();
     expect(parseSubjects('Note [true story: <think>draft {"subjects":[{"i":0,"subject":"Draft"}]}', 1)).toBeNull();
+
+    const longNumberArray = `[0.${'1'.repeat(37)}e2,{"subjects":[{"i":0,"subject":"Draft"}]}]`;
+    expect(parseSubjects(longNumberArray, 1)).toBeNull();
+
+    const quotedCloseInThinkArray = '<think>["</think>",{"subjects":[{"i":0,"subject":"Draft"}]}]</think>';
+    expect(parseSubjects(quotedCloseInThinkArray, 1)).toBeNull();
   });
 
   test('rejects ambiguous conflicting fenced draft + unfenced final JSON and strips unclosed <think> after prose', () => {
