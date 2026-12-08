@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 526/768
+# covered: 527/769
+# exact_scan_direct: 1/1
 # git_hold_retry_direct: 1/1
 # purge_takes_plan_direct: 1/1
 # pack_presence_direct: 1/1
@@ -130,6 +131,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+scanExactBatch	exact_scan_direct	yes	2	no	yes	yes	serves
 requestGitHoldRetry	git_hold_retry_direct	yes	2	no	yes	yes	serves
 planFactPurgeTakes	purge_takes_plan_direct	yes	2	no	yes	yes	serves
 hasSharedSkillPack	pack_presence_direct	yes	2	no	yes	yes	serves
@@ -480,7 +482,7 @@ getPage	pages	yes	67	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	248	yes	yes	yes	serves
+putPage	pages	yes	249	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -541,7 +543,7 @@ generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
 upsertChunks	chunks	yes	23	yes	yes	yes	serves
-sealChunks	chunks	yes	20	no	yes	yes	serves
+sealChunks	chunks	yes	21	no	yes	yes	serves
 getChunks	chunks	yes	26	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves

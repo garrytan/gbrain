@@ -1,3 +1,4 @@
+import type { ExactScanOpts, ExactBatchRow } from '../search/exact-scan.ts';
 import type { PurgeTakesSpec } from '../engine-sql/takes-reads.ts';
 import type { SourceWriteRow } from '../engine.ts';
 import type { UnattributedFactRow } from '../engine-sql/cli-reads-ops.ts';
@@ -8,6 +9,7 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  scanExactBatch(opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number): Promise<ExactBatchRow[] | null>;
   planFactPurgeTakes(spec: PurgeTakesSpec): Promise<Array<{ id: number; page_id: number }>>;
   readSourceWriteRow(sourceId: string): Promise<SourceWriteRow | null>;
   listUnattributedFacts(opts: { sourceIds: string[]; worldOnly: boolean; excludePrivateProvenance: boolean; limit: number; offset: number }): Promise<UnattributedFactRow[]>;

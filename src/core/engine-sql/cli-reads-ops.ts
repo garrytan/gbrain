@@ -1,3 +1,4 @@
+import { buildExactBatchStatement, type ExactBatchRow, type ExactScanOpts } from '../search/exact-scan.ts';
 import { privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
 import { deletedPageProjectionHiddenSql } from '../eligibility/sql.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
@@ -120,4 +121,10 @@ export async function listUnattributedFacts(raw: EngineRawRead, opts: { sourceId
         AND ${trustedSql(deletedPageProjectionHiddenSql('facts', 'facts'))} AND ${trustedSql(rederiveHiddenSql('facts', 'facts'))}
       ORDER BY id DESC LIMIT ${opts.limit} OFFSET ${opts.offset}`);
   return raw<UnattributedFactRow>(text, params);
+}
+
+export async function scanExactBatch(raw: EngineRawRead, opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number): Promise<ExactBatchRow[] | null> {
+  const stmt = buildExactBatchStatement(opts, afterPageId, batchPages);
+  if (!stmt) return null;
+  return raw<ExactBatchRow>(stmt.sql, stmt.params, { timeoutMs, jitOff: true });
 }
