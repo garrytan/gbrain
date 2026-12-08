@@ -475,7 +475,7 @@ pub(crate) fn mark_seeded_at_open(
 /// update run as one step. `format::write` goes through one temporary file, so two calls writing at once would have
 /// one rename consume the other's file and fail after their records committed. The lock is process-wide, so two
 /// handles on one directory in this process are covered too; publishing is rare (once per store) and short.
-static PUBLISH_FORMAT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static PUBLISH_FORMAT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl Store {
     /// After a seed call committed: `FORMAT` follows the committed record by atomic rename (as a restore's brain id

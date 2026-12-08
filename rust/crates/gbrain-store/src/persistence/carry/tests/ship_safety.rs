@@ -48,3 +48,43 @@ fn ship_json_null_effect_recovery_refuses_without_writing_the_batch() {
         0
     );
 }
+
+#[test]
+fn ship_finish_waits_for_the_shared_format_publication_lock() {
+    let root = std::env::temp_dir().join(format!("gbrain-carry-publish-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("brain");
+    let s = Store::open_dir(&dir, Default::default()).unwrap();
+    put_one(&s, "persistence_brain", brain_row_u5(&s));
+    // Block only publication, not the store transaction. Finish must not publish beside a seed writer.
+    let guard = crate::seed::PUBLISH_FORMAT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (send, recv) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let result = s.carry_managed_finish(SEED, RUN, None);
+        send.send(result).unwrap();
+        s
+    });
+    let early = recv.recv_timeout(std::time::Duration::from_secs(1));
+    drop(guard);
+    let s = worker.join().unwrap();
+    assert!(
+        matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
+        "finish published identity without the shared FORMAT lock: {early:?}"
+    );
+    assert!(
+        recv.recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .is_ok()
+    );
+    assert_eq!(format_brain_id(&dir), U5);
+    drop(s);
+    assert_eq!(
+        Store::open_dir(&dir, Default::default())
+            .unwrap()
+            .brain_id(),
+        U5
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
