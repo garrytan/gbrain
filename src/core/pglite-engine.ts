@@ -1,3 +1,4 @@
+import * as versionReasons from './engine-sql/version-reasons.ts';
 import * as appliedWatermarkReadsImpl from './engine-sql/applied-watermark-reads.ts';
 import * as purgeStoresImpl from './engine-sql/purge-stores.ts';
 import * as syncRunReadsImpl from './engine-sql/sync-run-reads.ts';
@@ -1844,6 +1845,9 @@ export class PGLiteEngine implements BrainEngine {
   chargeTransientInterruption(charge: persistenceClaimsImpl.TransientCharge) { return persistenceClaimsImpl.chargeTransientInterruption(this.engineSql, charge); }
   stampLaneHeadClaim<R = Record<string, unknown>>(stamp: persistenceClaimsImpl.LaneHeadStamp) { return persistenceClaimsImpl.stampLaneHeadClaim<R>(this.engineSql, stamp); }
   reclaimReleasedWrite<R = Record<string, unknown>>(stamp: persistenceClaimsImpl.LaneHeadStamp) { return persistenceClaimsImpl.reclaimReleasedWrite<R>(this.engineSql, stamp); }
+  async listPurgeVersionBodies(query: segmentedPurgeWrites.PurgeVersionBodyQuery) { return segmentedPurgeWrites.listPurgeVersionBodies(this, query); }
+  async readLatestVersionId(pageId: number) { return versionReasons.readLatestVersionId(this, pageId); }
+  async stampVersionChangeReason(spec: { pageId: number; afterVersionId: number; reason: string }) { return versionReasons.stampVersionChangeReason(this, spec); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }

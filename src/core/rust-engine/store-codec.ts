@@ -110,7 +110,7 @@ export function toTimelineEntry<T extends object>(entry: T): T {
 export function toVersion<T extends object>(version: T): T {
   const { content_hash: _hash, ...rest } = withDates(version, ['snapshot_at']) as Row;
   const frontmatter = (rest.frontmatter ?? {}) as Row;
-  return { ...rest, replaced_because: null, valid_from: validDate(frontmatter.valid_from), valid_until: validDate(frontmatter.valid_until) } as T;
+  return { ...rest, replaced_because: rest.replaced_because ?? null, valid_from: validDate(frontmatter.valid_from), valid_until: validDate(frontmatter.valid_until) } as T;
 }
 
 /** The row `createVersion` returns: PGLite hands back the whole inserted row, columns and defaults included. */

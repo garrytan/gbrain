@@ -247,6 +247,7 @@ test/engine-parity/topology-store-direct.test.ts
 test/engine-parity/traversal-cache.test.ts
 test/engine-parity/trust-floor-refusal.test.ts
 test/engine-parity/trust-tier-reads.test.ts
+test/engine-parity/version-purge-reads-direct.test.ts
 test/engine-parity/versions-raw.test.ts
 test/engine-parity/wanted-links.test.ts
 test/engine-parity/withdrawal-discovery-reads.test.ts
