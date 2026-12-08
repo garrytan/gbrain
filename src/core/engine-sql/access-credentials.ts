@@ -203,3 +203,37 @@ export async function readOauthCodeForUpdate(tx: Raw, codeHash: string, clientId
 export async function deleteOauthCode(tx: Raw, codeHash: string, clientId: string): Promise<void> {
   await tx.executeRaw(OAUTH_CODE_SQL.delete, [codeHash, clientId]);
 }
+
+export const OAUTH_REFRESH_SQL = {
+  for_update: "SELECT * FROM oauth_tokens WHERE token_hash = $1 AND token_type = 'refresh' AND client_id = $2 FOR UPDATE",
+  delete: "DELETE FROM oauth_tokens WHERE token_hash = $1 AND token_type = 'refresh' AND client_id = $2",
+} as const;
+
+export interface OauthTokenRow {
+  token_hash: string;
+  token_type: string;
+  client_id: string;
+  scopes: string[] | null;
+  expires_at: number | null;
+  resource: string | null;
+  created_at: Date;
+  grant_type?: string | null;
+  /** v338: the sign-in family; absent on a schema without it. */
+  family_id?: string | null;
+}
+
+export function normalizeOauthTokenRow(raw: Record<string, unknown>): OauthTokenRow {
+  const row = { ...raw };
+  if (row.created_at != null && !(row.created_at instanceof Date)) row.created_at = new Date(String(row.created_at));
+  if (row.expires_at != null) row.expires_at = Number(row.expires_at);
+  return row as unknown as OauthTokenRow;
+}
+
+export async function readOauthRefreshTokenForUpdate(tx: Raw, tokenHash: string, clientId: string): Promise<OauthTokenRow | null> {
+  const [row] = await tx.executeRaw<Record<string, unknown>>(OAUTH_REFRESH_SQL.for_update, [tokenHash, clientId]);
+  return row ? normalizeOauthTokenRow(row) : null;
+}
+
+export async function deleteOauthRefreshToken(tx: Raw, tokenHash: string, clientId: string): Promise<void> {
+  await tx.executeRaw(OAUTH_REFRESH_SQL.delete, [tokenHash, clientId]);
+}

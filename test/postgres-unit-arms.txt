@@ -237,6 +237,7 @@ test/engine-parity/oauth-authorization-direct.test.ts
 test/engine-parity/oauth-client-reads-direct.test.ts
 test/engine-parity/oauth-client-state-direct.test.ts
 test/engine-parity/oauth-codes-direct.test.ts
+test/engine-parity/oauth-refresh-direct.test.ts
 test/engine-parity/oauth-token-count-direct.test.ts
 test/engine-parity/ontology-writes-direct.test.ts
 test/engine-parity/op-checkpoint.test.ts

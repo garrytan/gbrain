@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readOauthRefreshTokenForUpdate',
   'oauthClientHoldsAuthorization',
   'listTimelineHistoryPages',
   'readOauthClientForUpdate',
@@ -148,6 +149,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  deleteOauthRefreshToken: 'readOauthRefreshTokenForUpdate with the same hash and client before another attempt',
   setOauthClientReadSharedRevision: 'readOauthClientForUpdate for the same client before another attempt',
   softDeleteOauthClient: 'readOauthClientForUpdate for the same client before another attempt',
   recordConnectorSyncAttempt: 'readOpCheckpointRecord for the source incarnation connector state before another attempt',
