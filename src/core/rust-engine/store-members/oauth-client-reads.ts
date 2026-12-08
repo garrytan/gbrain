@@ -1,3 +1,4 @@
+import type {ReceiptClientGrant} from '../../engine-sql/access-grants.ts';
 import {normalizeOauthClientRow,type OauthClientRow} from '../../engine-sql/oauth-clients.ts';
 import {storeCall,type StoreMember} from './common.ts';
 export const listOauthClients: StoreMember<[], OauthClientRow[]> = async (brain) => {
@@ -17,3 +18,5 @@ export const setOauthClientReadSharedRevision: StoreMember<[clientId: string, re
 
 export const oauthClientHoldsAuthorization: StoreMember<[clientId: string], boolean> = async (brain, clientId) =>
   (await storeCall({ member: 'oauthClientHoldsAuthorization' }, () => brain.oauthClientHoldsAuthorization(clientId))) === true;
+
+export const readOAuthClientReceiptGrant:StoreMember<[clientId:string,opts?:{lock?:boolean}],ReceiptClientGrant|undefined>=async(brain,clientId)=>{const raw=await storeCall({member:'readOAuthClientReceiptGrant'},()=>brain.readOauthClient(clientId)) as Record<string,unknown>|null;if(!raw)return undefined;const row=normalizeOauthClientRow(raw);return {scope:row.scope as string,deleted_at:row.deleted_at,allowed_operations:row.allowed_operations,source_id:row.source_id,bound_slug_prefixes:row.bound_slug_prefixes};};

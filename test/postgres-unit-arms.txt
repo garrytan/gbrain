@@ -263,6 +263,7 @@ test/engine-parity/purge-trust-proposals-direct.test.ts
 test/engine-parity/put-source-fork.test.ts
 test/engine-parity/raw-sql.test.ts
 test/engine-parity/reads-privacy.test.ts
+test/engine-parity/receipt-client-direct.test.ts
 test/engine-parity/receipt-diagnostics-direct.test.ts
 test/engine-parity/rekey-losers-direct.test.ts
 test/engine-parity/relation-probe-direct.test.ts

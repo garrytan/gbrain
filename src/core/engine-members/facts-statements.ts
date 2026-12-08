@@ -1,3 +1,4 @@
+import type * as AccessGrantsSql from '../engine-sql/access-grants.ts';
 import type * as OntologyRepairSql from '../engine-sql/ontology-repair.ts';
 import type * as PurgeReceiptSql from '../engine-sql/purge-receipt.ts';
 import type * as SegmentedPurgeWritesSql from '../engine-sql/segmented-purge-writes.ts';
@@ -14,6 +15,7 @@ import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts'
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 
 export interface FactsStatementMembers {
+  readOAuthClientReceiptGrant(clientId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.ReceiptClientGrant | undefined>;
   matchHeadStems(heads: readonly string[], terms: readonly string[]): Promise<FactsTrustSql.HeadStemRow[]>;
   listFactsForRelevance(q: FactsTrustSql.FactRelevanceQuery): Promise<FactsTrustSql.FactRelevanceRow[]>;
   deletePurgedPageTrustProposals(sourceId: string, pageId: number, factIds: number[], takeIds: number[]): Promise<number>;

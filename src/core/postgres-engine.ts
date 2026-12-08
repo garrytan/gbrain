@@ -1,3 +1,4 @@
+import * as accessGrantsImpl from './engine-sql/access-grants.ts';
 import * as jobsWake from './engine-sql/jobs-wake.ts';
 import * as timelineRepairImpl from './engine-sql/timeline-repair-reads.ts';
 import * as oauthRevocation from './engine-sql/oauth-revocation.ts';
@@ -1678,6 +1679,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   deleteOauthRefreshToken(tokenHash: string, clientId: string) { return accessCredentials.deleteOauthRefreshToken(this, tokenHash, clientId); }
   listWakeWatches(filter: jobsWake.WakeWatchFilter) { return jobsWake.listWakeWatches(this, filter); }
   countPendingWakeForgets() { return jobsWake.countPendingWakeForgets(this); }
+  readOAuthClientReceiptGrant(clientId: string, opts?: { lock?: boolean }) { return this.preparationRead(exec => accessGrantsImpl.readOAuthClientReceiptGrant(unscopedExecutor(exec, 'access grants: a receipt client grant read ran unscoped through executeRaw'), clientId, opts), opts?.lock); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }
