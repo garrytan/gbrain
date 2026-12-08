@@ -212,7 +212,7 @@ for (const [index, name] of masterContracts.entries()) test(`master timeline con
         // Fixture conversion only: native page writes require Z, but the read
         // must return the same instant as master's offset-timestamp fixture.
         const pinned = effective?.endsWith('-08:00') ? new Date(effective).toISOString() : effective;
-        const page = await e.putPage(slug, { type: 'note', title: slug, compiled_truth: '', timeline: '', effective_date: pinned }, { sourceId });
+        const page = await e.putPage(slug, { type: 'note', title: slug, compiled_truth: '', timeline: '', effective_date: pinned === null ? null : new Date(pinned) }, { sourceId });
         if (deleted) await e.softDeletePage(slug, { sourceId });
         await e.restorePageUpdatedAt(Number(page.id), String(BigInt(Date.parse(updated)) * 1000n));
       }
