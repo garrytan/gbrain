@@ -64,7 +64,8 @@ const TAKE_TEXT_HASH = `encode(sha256(convert_to(k.claim, 'UTF8')), 'hex')`;
 
 const FACT_COLUMNS = `f.kind, f.visibility, f.notability, f.context, f.confidence::text AS confidence,
         f.valid_from, f.valid_until, f.claim_metric, f.claim_value::text AS claim_value, f.claim_unit, f.claim_period, f.event_type,
-        f.dimension, f.value, f.value_hash, f.row_num, f.trust_tier`;
+        f.dimension, f.value, f.value_hash, f.row_num, f.trust_tier,
+        EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = f.id::text) AS needs_rederive`;
 
 /**
  * One statement: each part selects the batch's pages itself (the source, the slugs, the page ids) and returns its rows
@@ -95,7 +96,8 @@ ${rows}) q) END`;
     (SELECT COALESCE(json_agg(q), '[]'::json) FROM (
 SELECT p.id, p.slug, p.deleted_at IS NOT NULL AS deleted, p.knowledge_revision::text AS revision,
       p.content_hash, p.trust_tier, (${trustedSql(privatePagesFilterFragment('p'))}) AS visible, s.incarnation::text AS incarnation,
-      (p.body_storage = 'segmented' OR octet_length(COALESCE(p.compiled_truth,'')) + octet_length(COALESCE(p.timeline,'')) > ${PAGE_INLINE_MAX_BYTES}::int) AS large
+      (p.body_storage = 'segmented' OR octet_length(COALESCE(p.compiled_truth,'')) + octet_length(COALESCE(p.timeline,'')) > ${PAGE_INLINE_MAX_BYTES}::int) AS large,
+      EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = p.id::text) AS needs_rederive
     FROM pages p JOIN sources s ON s.id = p.source_id
     WHERE ${inBatch}) q) AS pages,
     CASE WHEN current_setting('track_counts') = 'on' THEN json_build_array((${trustedSql(WRITES[0])})::text, (${trustedSql(WRITES[1])})::text,
@@ -110,7 +112,8 @@ SELECT p.id, p.slug, p.deleted_at IS NOT NULL AS deleted, p.knowledge_revision::
       WHERE p.source_id = ${src} AND p.slug = ANY(${[...input.knownEntitySlugs]}::text[])) END AS entity_pages,
     ${part(1, sqlFragment`SELECT k.id, k.page_id, k.row_num, k.claim, h.th, COALESCE((SELECT m FROM known_fp) ->> h.th, gbrain_fact_fingerprint(k.claim)) AS claim_fp,
         k.kind, k.holder, k.weight::text AS weight, k.since_date, k.until_date, k.source, k.active, k.resolved_at, k.resolved_outcome,
-        k.resolved_value::text AS resolved_value, k.resolved_unit, k.resolved_source, k.resolved_by, k.resolved_quality, k.trust_tier
+        k.resolved_value::text AS resolved_value, k.resolved_unit, k.resolved_source, k.resolved_by, k.resolved_quality, k.trust_tier,
+        EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'takes' AND nr.derived_id = k.id::text) AS needs_rederive
       FROM takes k CROSS JOIN LATERAL (SELECT ${trustedSql(TAKE_TEXT_HASH)} AS th) h WHERE k.page_id = ANY(${pageIds})`)} AS takes,
     ${part(2, sqlFragment`SELECT l.id, l.from_page_id AS f, l.to_page_id AS t, l.origin_page_id AS o,
         l.link_type, l.link_source, l.context, l.origin_field, l.link_kind, l.resolution_type, l.assertion_tense
