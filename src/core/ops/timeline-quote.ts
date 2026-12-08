@@ -1,4 +1,5 @@
 import type { OperationContext } from './contract.ts';
+import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { hasUnambiguousTranscriptLine, isOperatorMeetingRef } from '../search/operator-meetings.ts';
 import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
 
@@ -8,8 +9,24 @@ import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transc
  * `source` is quoted with it (#8384). GST-4961: a verified operator-authored meeting's entries are quoted by their tier alone.
  */
 export async function quoteTimelineRows<T extends { page_id: number; summary: string; detail?: string | null; source?: string | null; trust_tier: string | null }>(
-  ctx: Pick<OperationContext, 'engine' | 'remote'>, slug: string | ((row: T) => string), rows: T[],
+  ctx: Pick<OperationContext, 'engine' | 'remote' | 'applyRemoteReadPolicy'>, slug: string | ((row: T) => string), rows: T[],
 ): Promise<Array<T | (T & { quoted: 'transcript' })>> {
+  // A readable entity does not make the source of its extracted mention readable.
+  if ((ctx.remote !== false || ctx.applyRemoteReadPolicy) && rows.length) {
+    const pages = await ctx.engine.listPageRefsByIds([...new Set(rows.map(e => e.page_id))]);
+    const sourceByPage = new Map(pages.map(page => [Number(page.id), page.source_id]));
+    const hidden = new Map<string, boolean>();
+    const visible: T[] = [];
+    for (const row of rows) {
+      if (!row.source) { visible.push(row); continue; }
+      const sourceId = sourceByPage.get(row.page_id);
+      if (sourceId === undefined) continue;
+      const key = `${sourceId}\u0000${row.source}`;
+      if (!hidden.has(key)) hidden.set(key, await remoteTargetHidden(ctx.engine, true, sourceId, row.source));
+      if (!hidden.get(key)) visible.push(row);
+    }
+    rows = visible;
+  }
   if (ctx.remote === false || rows.length === 0) return rows;
   const { types, operatorMeetings } = await pageQuoteInfoById(ctx.engine, rows.map(e => e.page_id));
   return rows.map(e => {
