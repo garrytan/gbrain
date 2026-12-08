@@ -362,6 +362,8 @@ The plan names what a managed failback does not reproduce exactly. None of these
 - A sync hold or import provenance record follows its page to the old primary's id. Failback drops provenance for a deleted page.
 - `persistence_consumers` is not copied. Failback registers protocol 2 again for active worktrees of carried skill requests.
   Other `persistence_writer_protocols` rows keep their swap-time values.
+  Schema migration 355 lets terminal skill-request history return when its worktree is no longer active.
+  New requests and every transition to `running` still require the active registered owner on all three engines.
 - A request's or effect's terminal JSON is copied as the Rust store holds it.
 - `sync_wanted_markers.job_id` comes back null: the Rust store does not hold the primary's job id.
 - `op_checkpoint_paths.created_at` is not exported. A row the old primary keeps keeps its value; a new row gets the

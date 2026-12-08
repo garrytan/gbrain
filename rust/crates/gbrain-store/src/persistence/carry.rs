@@ -253,7 +253,7 @@ fn digest_of(read: &dyn KvRead, relation: &str) -> Result<IntervalDigest> {
     })
 }
 
-fn rows_of(read: &dyn KvRead, relation: &str) -> Result<Vec<SeedRow>> {
+pub(super) fn rows_of(read: &dyn KvRead, relation: &str) -> Result<Vec<SeedRow>> {
     let mut out = Vec::new();
     for_each_entry(read, relation, &mut |_, entry| {
         out.push(entry.row);

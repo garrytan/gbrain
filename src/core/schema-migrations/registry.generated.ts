@@ -355,6 +355,7 @@ import { v351 } from './v351-projection-jobs-byte-order-index.ts';
 import { v352 } from './v352-pages-projection-waiting-haystack-trgm.ts';
 import { v353 } from './v353-fact-fingerprint-v3.ts';
 import { v354 } from './v354-repair-needs-rederive-source-id.ts';
+import { v355 } from './v355-terminal-skill-request-history.ts';
 
 // Array order is historical (see HISTORICAL_ARRAY_ORDER in the generator); the
 // runner sorts by version before applying.
@@ -708,4 +709,5 @@ export const MIGRATIONS: Migration[] = [
   v352,
   v353,
   v354,
+  v355,
 ];

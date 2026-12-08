@@ -63,13 +63,13 @@ for (const backend of testBackends()) describe(`[${backend}] needs_rederive sour
   const HOME_OWNERS = ['facts=default', 'pages=default', 'takes=default'];
   const stamp = async (version: number) => { await engine.setConfig('version', String(version)); };
 
-  test('(d) the registry and latest.generated.ts name v348 and v354, with no v349, and the latest is the highest registered', () => {
+  test('(d) the registry and latest.generated.ts name v348 and v354, with the later migrations, and the latest is the highest registered', () => {
     const versions = MIGRATIONS.map(m => m.version);
     expect(versions).toContain(348);
     expect(versions).toContain(354);
-    expect(versions).not.toContain(349);
+    expect(versions).toContain(349);
     expect(Math.max(...versions)).toBe(LATEST_SCHEMA_VERSION);
-    expect(LATEST_SCHEMA_VERSION).toBe(354);
+    expect(LATEST_SCHEMA_VERSION).toBe(355);
     const v348 = MIGRATIONS.find(m => m.version === 348)!;
     const v354 = MIGRATIONS.find(m => m.version === 354)!;
     expect(v348.name).toBe('backfill_needs_rederive_source_id');
@@ -86,9 +86,9 @@ for (const backend of testBackends()) describe(`[${backend}] needs_rederive sour
     const marks = await seed();
     await stamp(347);
     const run = await runMigrations(engine);
-    // v348, v350, v351, v352, v353 and v354: the repair runs and the brain ends at the latest.
+    // Every later migration also runs: v349 and the terminal-history guard included.
     expect(run.applied).toBe(MIGRATIONS.filter(m => m.version > 347).length);
-    expect(run.applied).toBe(6);
+    expect(run.applied).toBe(8);
     expect(await owners(marks.ids)).toEqual(HOME_OWNERS);
     expect(await weight(marks.pageId)).toBe(0);
     expect(await engine.getConfig('version')).toBe(String(LATEST_SCHEMA_VERSION));
@@ -98,14 +98,14 @@ for (const backend of testBackends()) describe(`[${backend}] needs_rederive sour
   test('(b) a brain at 353 skips v348 (the runner applies only versions above the stored one) and gets the repair through v354 alone', async () => {
     const marks = await seed();
     await stamp(353);
-    // The runner's filter: the one pending migration is 354, and v348 is not pending though it was never applied here.
-    expect([...MIGRATIONS].sort((a, b) => a.version - b.version).filter(m => m.version > 353).map(m => m.version)).toEqual([354]);
+    // The runner applies v354 and the later guard, but not the skipped v348.
+    expect([...MIGRATIONS].sort((a, b) => a.version - b.version).filter(m => m.version > 353).map(m => m.version)).toEqual([354, 355]);
     expect(await owners(marks.ids)).toEqual(STALE_OWNERS);
     const run = await runMigrations(engine);
-    expect(run.applied).toBe(1);
+    expect(run.applied).toBe(2);
     expect(await owners(marks.ids)).toEqual(HOME_OWNERS);
     expect(await weight(marks.pageId)).toBe(0);
-    expect(await engine.getConfig('version')).toBe('354');
+    expect(await engine.getConfig('version')).toBe(String(LATEST_SCHEMA_VERSION));
     // A stale mark filed after the repair is not touched by a rerun at 354: only a migration at a higher version runs.
     const later = await seed();
     expect((await runMigrations(engine)).applied).toBe(0);
@@ -121,7 +121,7 @@ for (const backend of testBackends()) describe(`[${backend}] needs_rederive sour
     await stamp(348);
     const run = await runMigrations(engine);
     expect(run.applied).toBe(MIGRATIONS.filter(m => m.version > 348).length);
-    expect(run.applied).toBe(5);
+    expect(run.applied).toBe(7);
     expect(await owners(marks.ids)).toEqual(HOME_OWNERS);
     expect(await owners(['2000000000'])).toEqual([`pages=${STALE}`]);
     expect(await engine.getConfig('version')).toBe(String(LATEST_SCHEMA_VERSION));
@@ -142,7 +142,7 @@ for (const backend of testBackends()) describe(`[${backend}] needs_rederive sour
     await engine.executeRaw(v354.sql!);
     expect(await snapshot()).toBe(before);
     expect(await owners(marks.ids)).toEqual(HOME_OWNERS);
-    expect(await engine.getConfig('version')).toBe('354');
+    expect(await engine.getConfig('version')).toBe(String(LATEST_SCHEMA_VERSION));
     expect((await runMigrations(engine)).applied).toBe(0);
   }, 180_000);
 });

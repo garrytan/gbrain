@@ -354,8 +354,8 @@ const SOURCED = new Set(['persistence_source_bindings', 'persistence_requests', 
 
 /**
  * The checks the plan makes on each exported row, in the same pass as its digest (so the row cap holds from the first
- * page): unfinished effects and refreshes, a source incarnation the old primary does not have, and a skill request whose
- * worktree is not active (the request trigger would refuse its copy).
+ * page): unfinished effects and refreshes, a source incarnation the old primary does not have, and unfinished skill work
+ * whose worktree is not active. Terminal journal history follows the forward-migrated request guard.
  */
 async function rowChecks(ctx: ManagedCtx, diff: FailbackDiff): Promise<(relation: string, rows: readonly Row[]) => void> {
   if (diff.sources.add.length) throw managedUnavailable('managed_source_identity', `source(s) ${diff.sources.add.join(', ')} were added on the Rust engine; failback does not copy a new source's identity.`);
@@ -370,7 +370,8 @@ async function rowChecks(ctx: ManagedCtx, diff: FailbackDiff): Promise<(relation
       if (relation === 'persistence_worktree_refreshes' && OPEN_REFRESH.has(r.state ?? '')) {
         throw managedUnavailable('managed_not_drained', `worktree refresh ${r.id} of worktree ${r.worktree_id} is ${r.state} on the Rust engine. Failback does not drain the Rust store; finish it (gbrain sources refresh --resume), then run failback again.`);
       }
-      if (relation === 'persistence_requests' && r.target_kind === 'skill_bundle' && !active.has(r.worktree_id ?? '')) {
+      if (relation === 'persistence_requests' && r.target_kind === 'skill_bundle'
+        && !['committed', 'failed', 'conflict', 'cancelled'].includes(r.state ?? '') && !active.has(r.worktree_id ?? '')) {
         throw managedUnavailable('managed_publication_changed', `skill request ${r.request_id} names worktree ${r.worktree_id}, which is not active on the Rust engine; the old primary's request trigger refuses its copy.`);
       }
       if (!SOURCED.has(relation) || r.source_incarnation == null) continue;

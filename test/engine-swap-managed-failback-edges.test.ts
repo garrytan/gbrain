@@ -193,6 +193,14 @@ for (const arm of arms) {
           authority, intent_bytes, terminal_reservation, intent, worktree_id, state, outcome, completed_at, target_kind, protocol_version)
         VALUES ('local_cli', 'managed-failback', $1::uuid, 'put_skill', 'work-example', (SELECT incarnation FROM sources WHERE id = 'work-example'), 'skills/example', $1::text,
           '{}'::jsonb, 0, 0, '{"n": 1}'::jsonb, $2::uuid, 'committed', '{"ok": true}'::jsonb, now(), 'skill_bundle', 2)`, [REQ(7), WT(1)]);
+      for (const [offset, state] of ['failed', 'conflict', 'cancelled'].entries()) {
+        await execReplica(w.rust, `INSERT INTO persistence_requests
+          (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority,
+           intent_bytes, terminal_reservation, intent, worktree_id, state, target_kind, protocol_version)
+          SELECT principal_kind, principal_id, $1::uuid, operation, source_id, source_incarnation, slug, digest, authority,
+            intent_bytes, terminal_reservation, intent, worktree_id, $2, target_kind, protocol_version
+          FROM persistence_requests WHERE request_id = $3::uuid`, [REQ(20 + offset), state, REQ(7)]);
+      }
       await execReplica(w.rust, `UPDATE persistence_worktrees SET state = 'draining' WHERE id = $1::uuid`, [WT(1)]);
       await rustManaged(w.rust);
       expect((await runPlanned(w)).failback!.state).toBe('succeeded');
@@ -287,7 +295,7 @@ for (const arm of arms) {
       try {
         await execReplica(w.rust, 'UPDATE persistence_brain SET enabled = false, mode_epoch = 3 WHERE singleton = 1');
         for (const run of [() => planFailback(w.deps), () => runFailback(w.deps, 'anyhash')]) {
-          const error = await rejection(inHome(w, run));
+          const error = await rejection(inHome<unknown>(w, run));
           expect(error.reason).toBe('managed_storage');
         }
         expect(readSwapRecord(w.deps.recordPath)!.failback).toBeUndefined();

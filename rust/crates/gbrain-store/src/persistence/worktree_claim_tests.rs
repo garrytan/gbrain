@@ -725,4 +725,6 @@ fn c5_terminal_skill_history_survives_draining_but_new_and_running_work_refuse()
     for (n, state) in [(45, "queued"), (46, "running")] {
         assert!(s.insert_write_request(&input(n, state)).is_err(), "new {state} work must refuse");
     }
+    worktree(&s, WT, Some(HOST), "active");
+    assert!(s.insert_write_request(&input(47, "queued")).is_err(), "an unregistered owner must refuse");
 }

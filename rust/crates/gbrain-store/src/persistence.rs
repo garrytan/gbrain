@@ -121,6 +121,7 @@ mod publication;
 mod purge_effects;
 mod receipt_compaction;
 mod receipt_list;
+pub(crate) mod request_protocol;
 mod refresh_store;
 mod retained_sources;
 mod retention_purge;

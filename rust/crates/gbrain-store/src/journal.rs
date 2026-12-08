@@ -550,6 +550,7 @@ pub(crate) fn read_request(
 }
 
 pub(crate) fn write_request(tx: &mut dyn KvWrite, record: &RequestRecord) -> Result<()> {
+    crate::persistence::request_protocol::check(tx, record)?;
     put_json(tx, &keys::request(&record.id), record)
 }
 

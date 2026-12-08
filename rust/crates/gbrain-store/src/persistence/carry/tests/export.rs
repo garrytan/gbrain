@@ -422,3 +422,26 @@ fn a_json_null_in_a_not_null_jsonb_column_exports_as_json_null_not_sql_null() {
     // A nullable jsonb column that holds SQL NULL still exports SQL NULL.
     assert_eq!(col(&export(&s, "persistence_requests").rows[0], "outcome"), None);
 }
+
+#[test]
+fn c5_an_active_registered_owner_can_admit_and_run_a_skill_request() {
+    let s = store();
+    put_one(&s, "persistence_worktrees", full(&s, "persistence_worktrees", &[
+        ("id", U1), ("owner_host_id", U2), ("owner_epoch", "4"),
+        ("topology_generation", "1"), ("state", "active"), ("created_at", TS),
+    ]));
+    put_one(&s, "persistence_writer_protocols", protocol_row(&s, "4", "2"));
+    let input = serde_json::from_value(json!({
+        "principalKind": "local_cli", "principalId": "p1", "requestId": U3,
+        "operation": "put_skill", "sourceId": "default",
+        "sourceIncarnation": s.read_source_membership("default").unwrap().unwrap()["incarnation"],
+        "slug": "skills/example", "digest": "d", "intent": {}, "authority": {},
+        "intentBytes": 0, "terminalReservation": 0, "targetKind": "skill_bundle",
+        "protocolVersion": 2, "admitterVersion": "v", "counterKeys": [], "state": "queued", "worktreeId": U1,
+    })).unwrap();
+    let inserted = s.insert_write_request(&input).unwrap();
+    let stamp = serde_json::from_value(json!({
+        "id": inserted["id"], "token": U4, "leaseMs": 1000, "phaseJson": "{}"
+    })).unwrap();
+    assert_eq!(s.stamp_write_claim(&stamp).unwrap().unwrap()["state"], "running");
+}
