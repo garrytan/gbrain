@@ -40,12 +40,10 @@ import {
 } from './pending-import.ts';
 import { readSyncImportProvenance } from './sync-holds.ts';
 import { gbrainWroteHeldBytes } from './unimported-file.ts';
-import { readRevisionAttestations } from './sync-pass.ts';
 import { filterOwnedRefusal, nullBytesRefusal } from './sync-entry-fault.ts';
 import { assertSyncPageOrigin } from './sync-origin.ts';
 import { loadRepairBusySet, repairBusy } from './repair-busy.ts';
 import { strictPageClass } from './git-declared.ts';
-import { prepareRepairPublication, repairScreenConfig } from './file-repair.ts';
 import { conflictOrOperation, staleEditorSave } from './local-edit-adoption.ts';
 import { fileMatchesSnapshot, protectedLocalEdit, publishesDatabaseOnly } from './page-prepare.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
@@ -572,7 +570,7 @@ async function proveRevisionBoundAncestor(
       [input.sourceId, input.sourceIncarnation, input.slug, input.snapshot.revision],
     );
     const [att] = lastReq?.request_id
-      ? await readRevisionAttestations(engine, input.sourceId, input.sourceIncarnation, [{
+      ? await (await import('./sync-pass.ts')).readRevisionAttestations(engine, input.sourceId, input.sourceIncarnation, [{
         pageId: input.snapshot.page.id, requestId: lastReq.request_id, revision: input.snapshot.revision, sourcePath: input.sourcePath,
       }])
       : [];

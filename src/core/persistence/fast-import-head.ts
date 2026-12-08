@@ -54,7 +54,6 @@ import { filterOwnedRefusal, nullBytesRefusal } from './sync-entry-fault.ts';
 import { assertSyncPageOrigin } from './sync-origin.ts';
 import { loadRepairBusySet, repairBusy } from './repair-busy.ts';
 import { strictPageClass } from './git-declared.ts';
-import { prepareRepairPublication, repairScreenConfig } from './file-repair.ts';
 import { writeSwitchOn } from './switches.ts';
 import { conflictOrOperation } from './local-edit-adoption.ts';
 import {
@@ -67,6 +66,7 @@ import type { PreparedMutation } from './coordinator.ts';
 export const FAST_IMPORT_OPERATION = 'fast_import_head';
 export const FAST_IMPORT_CAPABILITY = 'fast_import_head_1';
 export const FAST_IMPORT_CHANGE_REASON = 'sync_fast_import';
+export const FAST_IMPORT_CALLER_CHECKPOINT_OP = 'fast-import-head-caller';
 
 const LOCK_RETRY_MS = 10_000;
 const PUBLISHING_WAIT_MS = 120_000;
@@ -190,6 +190,7 @@ export async function prepareFastImportHeadMutation(
     throw fastImportRefusal(row.source_id, p.path, 'page snapshot moved before fast-import');
   }
 
+  const { prepareRepairPublication, repairScreenConfig } = await import('./file-repair.ts');
   const screenConfig = await repairScreenConfig(engine, row.source_id);
   const publication = await prepareRepairPublication(engine, {
     sourceId: row.source_id, slug: row.slug, sourcePath: p.sourcePath, path: p.path, root,
@@ -297,6 +298,12 @@ export async function prepareFastImportHeadMutation(
       const fastImported: FastImportHeadRecord = {
         path: p.path, head_commit: p.headCommit, head_blob: p.headBlob, replaced_revision: p.expectedRevision,
       };
+      await tx.executeRaw(
+        `INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+         VALUES ($1, $2, jsonb_build_array($3::text::jsonb), now())
+         ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()`,
+        [FAST_IMPORT_CALLER_CHECKPOINT_OP, p.caller.id, JSON.stringify(fastImported)],
+      );
       return {
         status: ready.noop ? 'skipped' : 'updated', slug: row.slug, source_id: row.source_id,
         chunks: ready.result.chunks, imported_file: true, fast_imported_head: fastImported,
@@ -364,7 +371,10 @@ async function releaseCallerAfterFastImport(engine: BrainEngine, caller: WriteRe
        WHERE id=$1::uuid AND execution_token=$2::uuid AND state='running' RETURNING id`,
       [caller.id, caller.execution_token, JSON.stringify({ fast_imported_head: record })],
     );
-    if (held) await releaseUnpublishedClaim(tx, caller, 'head_fast_imported');
+    if (held) {
+      await clearFastImportCallerCheckpoint(tx, caller.id);
+      await releaseUnpublishedClaim(tx, caller, 'head_fast_imported');
+    }
     return !!held;
   });
   const current = (await getWriteRequestById(engine, caller.id))!;
@@ -393,7 +403,7 @@ export async function tryFastImportHead(
     return null;
   }
   // At most one fast_import_head per caller request, even after a crash between child commit and parent stamp.
-  if (await findCommittedFastImportForCaller(engine, row.id, row.source_id, row.source_incarnation)) return null;
+  if (await findCommittedFastImportForCaller(engine, row.id)) return null;
   if (!await deferralRoom(engine, row.worktree_id, FAST_IMPORT_CAPABILITY)) return null;
   const binding = await getWorktreeBinding(engine, row.source_id);
   if (!binding?.local_path || binding.worktree_id !== row.worktree_id || !insideGitCheckout(binding.local_path)) return null;
@@ -410,6 +420,7 @@ export async function tryFastImportHead(
     if (!Buffer.from(text, 'utf8').equals(bytes)) return null;
     const snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
     if (!snapshot || snapshot.page.deleted_at || snapshot.revision !== signal.expectedRevision) return null;
+    const { prepareRepairPublication, repairScreenConfig } = await import('./file-repair.ts');
     const screen = await repairScreenConfig(engine, row.source_id);
     const prep = await prepareRepairPublication(engine, {
       sourceId: row.source_id, slug: row.slug, sourcePath: signal.sourcePath, path: signal.relPath, root: signal.root,
@@ -468,36 +479,47 @@ export async function tryFastImportHead(
   return null;
 }
 
+async function clearFastImportCallerCheckpoint(engine: BrainEngine, callerId: string): Promise<void> {
+  await engine.executeRaw(
+    'DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2',
+    [FAST_IMPORT_CALLER_CHECKPOINT_OP, callerId],
+  );
+}
+
 /**
- * GST-5715 (Loop 3 #3): recovers a committed `fast_import_head` child record for `callerId` even if the host crashed
- * after the child committed and before `releaseCallerAfterFastImport` stamped `caller.intent.fast_imported_head`.
+ * GST-5715 (Loop 3 #3): O(1) primary-key lookup on `op_checkpoints` recovering a committed `fast_import_head`
+ * record for `callerId` after a crash between child commit and parent intent stamp (avoids scanning `persistence_requests`).
  */
 async function findCommittedFastImportForCaller(
   engine: BrainEngine,
   callerId: string,
-  sourceId: string,
-  sourceIncarnation: string,
 ): Promise<FastImportHeadRecord | null> {
   if (lacksRawSql(engine)) return null;
-  const [hit] = await engine.executeRaw<{ rec: FastImportHeadRecord | null }>(
-    `SELECT outcome->'fast_imported_head' AS rec FROM persistence_requests
-     WHERE source_id=$1 AND source_incarnation=$2::uuid AND operation=$3 AND state='committed'
-       AND intent->'caller'->>'id'=$4
-     ORDER BY sequence DESC LIMIT 1`,
-    [sourceId, sourceIncarnation, FAST_IMPORT_OPERATION, callerId],
+  const [hit] = await engine.executeRaw<{ rec: unknown }>(
+    'SELECT completed_keys->0 AS rec FROM op_checkpoints WHERE op=$1 AND fingerprint=$2',
+    [FAST_IMPORT_CALLER_CHECKPOINT_OP, callerId],
   );
-  return hit?.rec ?? null;
+  const raw = hit?.rec;
+  const parsed = typeof raw === 'string' ? JSON.parse(raw) as unknown : raw;
+  if (!parsed || typeof parsed !== 'object') return null;
+  return parsed as FastImportHeadRecord;
 }
 
 /** Decorates a caller's outcome when its claim was re-prepared after `fast_import_head`. */
 export async function withFastImportedHead(engine: BrainEngine, row: WriteRequest, prepared: PreparedMutation): Promise<PreparedMutation> {
   let rec = row.intent?.fast_imported_head as FastImportHeadRecord | undefined;
+  let fromCheckpoint = false;
   if (!rec && row.worktree_id && row.source_incarnation && (row.target_kind ?? 'page') === 'page'
     && row.operation !== FAST_IMPORT_OPERATION && !FAST_IMPORT_EXCLUDED_OPERATIONS.has(row.operation) && !lacksRawSql(engine)) {
-    rec = (await findCommittedFastImportForCaller(engine, row.id, row.source_id, row.source_incarnation)) ?? undefined;
+    rec = (await findCommittedFastImportForCaller(engine, row.id)) ?? undefined;
+    fromCheckpoint = rec != null;
   }
   if (!rec) return prepared;
   const apply = prepared.apply.bind(prepared);
-  prepared.apply = async (tx, preimage) => ({ ...await apply(tx, preimage) as Record<string, unknown>, fast_imported_head: rec });
+  prepared.apply = async (tx, preimage) => {
+    const outcome = await apply(tx, preimage) as Record<string, unknown>;
+    if (fromCheckpoint) await clearFastImportCallerCheckpoint(tx, row.id);
+    return { ...outcome, fast_imported_head: rec };
+  };
   return prepared;
 }

@@ -355,19 +355,28 @@ for (const backend of testBackends()) {
         fastImportSeams.afterChildCommitBeforeRelease = undefined;
       }
 
-      // Caller row was NOT stamped with intent.fast_imported_head, yet child IS committed in DB.
+      // Caller row was NOT stamped with intent.fast_imported_head, yet child IS committed in DB and O(1) op_checkpoints pointer exists.
       const [unstampedCaller] = await engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [claimed.id]);
       expect(unstampedCaller!.intent?.fast_imported_head).toBeUndefined();
+      const cpBefore = await engine.executeRaw<{ fingerprint: string }>(
+        "SELECT fingerprint FROM op_checkpoints WHERE op='fast-import-head-caller' AND fingerprint=$1",
+        [claimed.id],
+      );
+      expect(cpBefore).toHaveLength(1);
 
       // At-most-once guard: even if another external commit lands, tryFastImportHead MUST refuse a 2nd child!
       expect(await tryFastImportHead(engine, unstampedCaller!, syncLagErr)).toBeNull();
 
-      // Disable fast_import_ahead (simulating rollback/toggle off between child commit and restart): outcome STILL carries fast_imported_head!
+      // Disable fast_import_ahead (simulating rollback/toggle off between child commit and restart): outcome STILL carries fast_imported_head and cleans up op_checkpoints!
       await engine.setConfig('persistence.fast_import_ahead', 'false'); resetWriteSwitches();
       const prepared = await preparePersistedMutation(engine, unstampedCaller!, { engine: engine.kind });
       const finished = await publishMutation(engine, unstampedCaller!, prepared);
       expect(finished.state).toBe('committed');
       expect((finished.outcome as Record<string, unknown>)?.fast_imported_head).toBeDefined();
+      const cpAfter = await engine.executeRaw<{ fingerprint: string }>(
+        "SELECT fingerprint FROM op_checkpoints WHERE op='fast-import-head-caller'",
+      );
+      expect(cpAfter).toHaveLength(0);
     }, { setup, databaseUrl }), 120_000);
   });
 }
