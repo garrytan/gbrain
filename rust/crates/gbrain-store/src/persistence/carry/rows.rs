@@ -75,7 +75,7 @@ pub(super) struct Native {
 
 /// The native records of a `rows` relation; `None` for a derived one (it has none).
 pub(super) fn native(relation: &str) -> Option<Native> {
-    fn lower<'a>(id: &'a SeedRow, col: &str) -> Result<String> {
+    fn lower(id: &SeedRow, col: &str) -> Result<String> {
         Ok(part(id, col)?.to_ascii_lowercase())
     }
     fn head(key: Vec<u8>, n: usize) -> Result<Vec<u8>> {

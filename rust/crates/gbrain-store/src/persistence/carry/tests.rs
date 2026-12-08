@@ -538,7 +538,7 @@ fn a_column_the_plan_does_not_name_or_a_row_leaves_out_refuses_the_call_naming_i
         "{e}"
     );
     assert!(
-        s.carry_managed_entries(SEED, "persistence_counters", &[ok_sort.clone()])
+        s.carry_managed_entries(SEED, "persistence_counters", std::slice::from_ref(&ok_sort))
             .is_err()
             || {
                 s.carry_managed_entries(SEED, "persistence_counters", &[ok_sort])
@@ -761,7 +761,7 @@ fn a_delete_removes_the_record_and_the_entry_and_an_effect_delete_spares_a_row_t
 #[test]
 fn clear_removes_every_record_and_entry_of_a_relation_and_the_relation_can_be_carried_again() {
     let s = store();
-    for (_n, id) in [U1, U2].iter().enumerate() {
+    for id in [U1, U2].iter() {
         put_one(
             &s,
             "persistence_worktrees",
@@ -1392,7 +1392,7 @@ fn an_entry_that_is_not_the_one_its_row_derives_is_refused_and_nothing_is_kept()
             RUN,
             "persistence_worktrees",
             vec![changed],
-            &[e1.clone()]
+            std::slice::from_ref(&e1)
         ))
         .contains("carry_entry_mismatch")
     );

@@ -446,7 +446,10 @@ pub(crate) fn rebuild_request_indexes(tx: &mut dyn KvWrite) -> Result<RequestFlo
         if !sequences.insert(record.sequence) {
             failure = Some(StoreError::new(
                 crate::error::CONSTRAINT_VIOLATION,
-                format!("persistence_requests_sequence_key: sequence {} is held by two requests", record.sequence),
+                format!(
+                    "persistence_requests_sequence_key: sequence {} is held by two requests",
+                    record.sequence
+                ),
             ));
             return false;
         }
@@ -461,7 +464,11 @@ pub(crate) fn rebuild_request_indexes(tx: &mut dyn KvWrite) -> Result<RequestFlo
             floors.outstanding += 1;
         }
         index.push((
-            keys::request_by_principal(&record.principal_kind, &record.principal_id, &record.request_id),
+            keys::request_by_principal(
+                &record.principal_kind,
+                &record.principal_id,
+                &record.request_id,
+            ),
             record.id,
         ));
         true
@@ -495,10 +502,16 @@ pub(crate) fn rebuild_request_indexes(tx: &mut dyn KvWrite) -> Result<RequestFlo
         tx.delete(&key)?;
     }
     if counters.brain > 0 {
-        tx.put(&outstanding_key(None), &(counters.brain as i64).to_le_bytes())?;
+        tx.put(
+            &outstanding_key(None),
+            &(counters.brain as i64).to_le_bytes(),
+        )?;
     }
     for (principal, n) in &counters.principals {
-        tx.put(&outstanding_key(Some(principal)), &(*n as i64).to_le_bytes())?;
+        tx.put(
+            &outstanding_key(Some(principal)),
+            &(*n as i64).to_le_bytes(),
+        )?;
     }
     if floors.max_sequence > 0 {
         crate::seed::raise_counter(tx, NEXT_SEQUENCE, floors.max_sequence)?;

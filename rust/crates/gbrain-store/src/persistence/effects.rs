@@ -150,15 +150,26 @@ struct OrderEntry {
 /// refused (`constraint_violation`, as the primary key refuses them) and `tx` is left to roll back.
 pub(crate) fn rebuild_order_index(tx: &mut dyn KvWrite) -> Result<(u64, i64)> {
     let mut stale: Vec<Vec<u8>> = Vec::new();
-    scan_prefix(&*tx, &[keys::PERSISTENCE, EFFECT_ORDER], false, &mut |k, _| {
-        stale.push(k.to_vec());
-        true
-    })?;
+    scan_prefix(
+        &*tx,
+        &[keys::PERSISTENCE, EFFECT_ORDER],
+        false,
+        &mut |k, _| {
+            stale.push(k.to_vec());
+            true
+        },
+    )?;
     let mut order: Vec<(i64, OrderEntry)> = Vec::new();
     let mut failure = None;
     scan_prefix(&*tx, &[keys::PERSISTENCE, EFFECT], false, &mut |_, v| {
         match serde_json::from_slice::<EffectRecord>(v) {
-            Ok(r) => order.push((r.id, OrderEntry { request_id: r.request_id, kind: r.kind })),
+            Ok(r) => order.push((
+                r.id,
+                OrderEntry {
+                    request_id: r.request_id,
+                    kind: r.kind,
+                },
+            )),
             Err(e) => {
                 failure = Some(StoreError::from(e));
                 return false;
@@ -173,7 +184,10 @@ pub(crate) fn rebuild_order_index(tx: &mut dyn KvWrite) -> Result<(u64, i64)> {
     if let Some(pair) = order.windows(2).find(|w| w[0].0 == w[1].0) {
         return Err(StoreError::new(
             crate::error::CONSTRAINT_VIOLATION,
-            format!("persistence_effects_pkey: id {} is held by two effects", pair[0].0),
+            format!(
+                "persistence_effects_pkey: id {} is held by two effects",
+                pair[0].0
+            ),
         ));
     }
     for key in stale {

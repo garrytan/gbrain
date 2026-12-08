@@ -143,7 +143,11 @@ pub(crate) fn set_publication_flag_in(
     put_json(
         tx,
         &keys::meta(FLAG),
-        &FlagRecord { skill_bundles_enabled: enabled, writer_protocol_floor: floor, activated_at_us },
+        &FlagRecord {
+            skill_bundles_enabled: enabled,
+            writer_protocol_floor: floor,
+            activated_at_us,
+        },
     )
 }
 
