@@ -1633,3 +1633,34 @@ fn a_keyed_brain_holding_a_guest_mark_still_refuses_restore_by_name() {
         "unclassified_state: 1 (tag 0x7e)"
     );
 }
+
+#[test]
+fn missing_or_non_off_managed_brain_mode_refuses_restore_without_any_write() {
+    for mode in [
+        None,
+        Some(json!({"enabled": true, "mode_epoch": 9})),
+        Some(json!({"mode_epoch": 9})),
+        Some(json!({"enabled": null, "mode_epoch": 9})),
+    ] {
+        let s = store();
+        if let Some(mode) = mode {
+            s.write(|tx| put_json(tx, &[keys::PERSISTENCE, 0x09, 0x04], &mode))
+                .unwrap();
+        } else {
+            s.write(|tx| tx.put(&keys::meta("shared_skill_owner_protocol/w"), b"{}"))
+                .unwrap();
+        }
+        let before = dump(&s);
+        let result = s.restore_quarantine(&default_only());
+        assert!(result.is_err(), "accepted non-off/missing brain mode");
+        let error = result.unwrap_err();
+        assert_eq!(error.code, "engine_capability_missing");
+        assert!(
+            error
+                .message
+                .contains("persistence_brain_mode_missing_or_not_off"),
+            "{error:?}"
+        );
+        assert_eq!(dump(&s), before);
+    }
+}

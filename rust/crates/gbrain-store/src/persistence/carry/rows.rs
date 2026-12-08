@@ -187,6 +187,29 @@ fn req_uuid(row: &Row, col: &str) -> Result<String> {
 /// A jsonb column as a value. The carried records hold the bare value, so a number that would lose digits in it
 /// (`1.50`, `18446744073709551617`), or that a native record renders as other text than Postgres's jsonb does
 /// (`1.0`, `1.00`, `-0.0`), is refused, never rounded: `invalid_argument`, `carry_json_inexact`.
+pub(super) const JSON_COLUMNS: &[(&str, &[&str])] = &[
+    (
+        "persistence_requests",
+        &[
+            "intent",
+            "authority",
+            "recovery",
+            "outcome",
+            "error_detail",
+            "claim_phase",
+        ],
+    ),
+    (
+        "persistence_effects",
+        &["data", "recovery", "outcome", "claim_owner"],
+    ),
+    ("persistence_worktrees", &["manifest"]),
+    ("persistence_topology_changes", &["recovery", "outcome"]),
+    ("persistence_worktree_refreshes", &["outcome"]),
+    ("persistence_local_writers", &["grant_ceiling"]),
+    ("op_checkpoints", &["completed_keys"]),
+];
+
 fn json_value(row: &Row, col: &str) -> Result<Option<Value>> {
     let Some(exact) = row.exact_json(col)? else {
         return Ok(None);

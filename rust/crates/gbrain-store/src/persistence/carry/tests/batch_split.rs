@@ -340,3 +340,81 @@ fn delayed_claim_alone_refuses_after_acceptance_without_any_write() {
     assert!(e.starts_with("invalid_state: carry_sealed:"), "{e}");
     assert_eq!(bytes(&s), before);
 }
+
+fn json_fixture(s: &Store, relation: &str) -> SeedRow {
+    match relation {
+        "persistence_requests" => request(s, U1, U2, "1", "committed"),
+        "persistence_effects" => effect(s, "1", U2, "git"),
+        "persistence_worktrees" => worktree_row(s, U1),
+        "persistence_topology_changes" => change(s, U2, U3),
+        "persistence_local_writers" => full(
+            s,
+            relation,
+            &[
+                ("id", U1),
+                ("lane", "cli"),
+                ("credential_hash", "hash"),
+                ("grant_ceiling", "{}"),
+                ("created_at", TS),
+            ],
+        ),
+        "op_checkpoints" => full(
+            s,
+            relation,
+            &[
+                ("op", "test"),
+                ("fingerprint", "fp"),
+                ("completed_keys", "[]"),
+                ("updated_at", TS),
+            ],
+        ),
+        "persistence_worktree_refreshes" => full(
+            s,
+            relation,
+            &[
+                ("id", U1),
+                ("worktree_id", U2),
+                ("source_ids", "{default}"),
+                ("principal_id", U3),
+                ("owner_epoch", "1"),
+                ("topology_generation", "1"),
+                ("state", "completed"),
+                ("old_head", "a"),
+                ("target_head", "b"),
+                ("upstream_ref", "origin/main"),
+                ("preserved_uncommitted", "{}"),
+                ("outcome", "{}"),
+                ("created_at", TS),
+                ("updated_at", TS),
+            ],
+        ),
+        _ => panic!("missing JSON fixture for {relation}"),
+    }
+}
+
+#[test]
+fn every_imported_json_column_refuses_json_null_without_writing_any_bytes() {
+    for (relation, columns) in rows::JSON_COLUMNS {
+        for column in *columns {
+            let s = store();
+            let valid = json_fixture(&s, relation);
+            // Validate the fixture independently, then start with a fresh handle for each boundary.
+            assert_eq!(put(&s, relation, vec![valid]).unwrap(), 1, "{relation}");
+            let before = bytes(&s);
+            let mut invalid = json_fixture(&s, relation);
+            assert!(
+                invalid
+                    .insert((*column).into(), Some("null".into()))
+                    .is_some()
+            );
+            let result = put(&s, relation, vec![invalid]);
+            assert!(result.is_err(), "{relation}.{column}: accepted JSON null");
+            let error = code(result);
+            assert!(
+                error.starts_with("invalid_argument: carry_json_null_unsupported:"),
+                "{relation}.{column}: {error}"
+            );
+            assert_eq!(bytes(&s), before, "{relation}.{column}: wrote bytes");
+        }
+    }
+}
