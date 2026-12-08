@@ -1,3 +1,4 @@
+import type * as ReadSharedSourcesSql from '../engine-sql/read-shared-sources.ts';
 import type {AccessGroupRow} from '../engine-sql/access-control.ts';
 import type * as AccessMembersSql from '../engine-sql/access-members.ts';
 import type { SearchTelemetryBucket,SearchTelemetryRow } from '../engine-sql/telemetry.ts';
@@ -12,6 +13,7 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  readSharedSourceRows(): Promise<ReadSharedSourcesSql.ReadSharedSourceRow[]>;
   readAccessGroups(id: string | null): Promise<AccessGroupRow[]>;
   insertAccessMember(spec: AccessMembersSql.AccessMemberInsert): Promise<{ groupsCreated: string[] }>;
   readAccessStoreConfig(sourceId: string): Promise<{ store: string | null } | null>;

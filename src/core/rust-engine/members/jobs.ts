@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const JOBS_MEMBERS = {
+  readSharedSourceRows: 'access_control',
   recordSearchTelemetry: 'telemetry',
   readSearchStats: 'telemetry',
   applyRetrievalRatings: 'telemetry',

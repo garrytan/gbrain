@@ -1,3 +1,4 @@
+import * as readSharedSources from './engine-sql/read-shared-sources.ts';
 import * as handoverReadsImpl from './engine-sql/handover-reads.ts';
 import * as doctorJoinImpl from './engine-sql/doctor-join.ts';
 import * as sourceArchiveImpl from './engine-sql/source-archive.ts';
@@ -1648,6 +1649,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   readAccessGroups(id: string | null) { return accessControlImpl.readAccessGroups(this, id); }
   listHandoverReaderPages(principals: readonly string[], limit: number) { return handoverReadsImpl.listHandoverReaderPages(this.executeRaw.bind(this), principals, limit); }
   listMemberSourceRows(memberId: string | null) { return handoverReadsImpl.listMemberSourceRows(this.executeRaw.bind(this), memberId); }
+  readSharedSourceRows() { return readSharedSources.readSharedSourceRows(this); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }

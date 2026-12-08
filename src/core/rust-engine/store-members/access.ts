@@ -1,3 +1,4 @@
+import type {ReadSharedSourceRow} from '../../engine-sql/read-shared-sources.ts';
 import type {AccessGroupRow} from '../../engine-sql/access-control.ts';
 import type { AccessMemberInsert } from '../../engine-sql/access-members.ts';
 import { storeErrorCode } from '../store-errors.ts';
@@ -41,3 +42,6 @@ export const insertAccessMember: StoreMember<[spec: AccessMemberInsert], { group
 
 export const readAccessGroups: StoreMember<[id: string | null], AccessGroupRow[]> = async (brain, id) =>
   await storeCall({ member: 'readAccessGroups' }, () => brain.readAccessGroups(id)) as AccessGroupRow[];
+
+export const readSharedSourceRows: StoreMember<[], ReadSharedSourceRow[]> = async (brain) =>
+  storeCall({ member: 'readSharedSourceRows' }, () => brain.readSharedSourceRows());
