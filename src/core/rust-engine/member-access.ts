@@ -18,6 +18,7 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  'listFactRelinkOutcomes',
   'accessTokenLive', 'aliasCanonicalRefs', 'applyManagedSyncRetireLimits', 'assertCycleLease', 'backfillSearchVectors',
   'batchLoadEmotionalInputs', 'blankPurgeCoreEditNotices', 'clearQueryCache',
   'closedLoopWithActiveFact', 'codeChunksExist', 'computeFactFingerprints', 'cosinesByChunkIds',
@@ -330,7 +331,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 
 /** Served members that write: they wait while a transaction holds the writer. */
-export const WRITE_MEMBERS: ReadonlySet<string> = new Set([ 'acquireCycleLock', 'activateGenerationRows',
+export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'upsertFactRelinkAttempt', 'deleteFactRelinkMemos', 'acquireCycleLock', 'activateGenerationRows',
   'addAccessGroupMembers', 'addCodeEdges', 'addJobTokens', 'addLink', 'addLinksBatch', 'addLoopSuppression',
   'addPageTagsById', 'addPersistenceCounters', 'addSoakCounterEvent', 'addSynthesisEvidence', 'addTag',
   'addTakesBatch', 'addTimelineEntriesBatch', 'addTimelineEntry', 'addWakeCron',

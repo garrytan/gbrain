@@ -2,6 +2,7 @@
  * The facts statements of BrainEngine: doctor, cycle, purge, withdrawal, relink, repair, trust and conversation members.
  * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.
  */
+import type { FactRelinkAttempt, FactRelinkUpsertOpts, FactRelinkOutcome } from '../engine-sql/fact-relink-attempts.ts';
 import type * as AccessGrantsSql from '../engine-sql/access-grants.ts';
 import type * as DerivationTrustSql from '../engine-sql/derivation-trust.ts';
 import type { DurablePersistenceSettings } from '../engine-sql/persistence-declaration.ts';
@@ -30,6 +31,13 @@ import type { OriginRefInput } from '../engine-sql/label-door.ts';
 import type * as FactsPurgeSql from '../engine-sql/facts-purge.ts';
 
 export interface FactsStatementMembers {
+  // Facts relink attempts (engine-sql/fact-relink-attempts.ts): the `fact_relink_attempts` writes and reads relink ran through executeRaw.
+  /** Records a fact's latest relink attempt (`attempted_at` now), replacing its stored one; `keepModelAndRun` keeps the stored `model` and `run_id` on a conflict. */
+  upsertFactRelinkAttempt(sourceId: string, attempt: FactRelinkAttempt, opts?: FactRelinkUpsertOpts): Promise<void>;
+  /** The stored relink outcome of each of `factIds` in the source whose outcome is one of `outcomes`, by fact id. */
+  listFactRelinkOutcomes(sourceId: string, factIds: number[], outcomes: string[]): Promise<FactRelinkOutcome[]>;
+  /** Deletes the source's relink attempts of `tier` that name `targetSlug`. */
+  deleteFactRelinkMemos(sourceId: string, tier: string, targetSlug: string): Promise<void>;
 
   // Facts statements, command, cycle and fence reads (engine-sql/facts-cycle.ts). Each runs the statement its caller ran through executeRaw.
   /** enrich's grounding read: an entity's unexpired, unlapsed facts, highest confidence first (newest id breaks a tie), at most `limit`. */

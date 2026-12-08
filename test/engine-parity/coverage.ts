@@ -266,7 +266,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   fact_relink_writes: [],
 
   // facts_cycle: command, cycle and fence reads
-  facts_cycle: ['listActiveFactsForEntity', 'readFactSubject', 'listFactsForPage',
+  facts_cycle: ['upsertFactRelinkAttempt', 'listFactRelinkOutcomes', 'deleteFactRelinkMemos', 'listActiveFactsForEntity', 'readFactSubject', 'listFactsForPage',
     'countUnconsolidatedFactsBySource', 'maxFenceRowNum', 'readFenceRowOccupant', 'countWorldFacts'],
 
   // facts_cycle_sites: phantom redirect, fence, facts-home and file-guard statements (item 4.2)

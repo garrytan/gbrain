@@ -16,6 +16,7 @@
 
 /** Typed members that only read (lookups, counts, listings, probes, and the planning reads of a purge or a relink). */
 export const OWNER_IPC_TYPED_READS: readonly string[] = [
+  'listFactRelinkOutcomes',
   // repair-rust batches 6b and 6c: the segmented-write reads, the embed and provenance reads, the secret store reads and the secret-spans page reads
   // (engine-sql/segmented-writes.ts, page-spend.ts, embedding-provenance.ts, secret-store.ts, secret-spans-rows.ts; the store functions only `self.read`).
   // readSecretStoreSnapshot reads both tables from one snapshot and writes nothing.
@@ -350,6 +351,8 @@ const nothingLock = 'nothing: the lock is released when the call ends, so runnin
 
 /** Typed writes and the read that confirms each. */
 export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  upsertFactRelinkAttempt: 'listFactRelinkOutcomes for that source',
+  deleteFactRelinkMemos: 'listFactRelinkOutcomes for that source',
   invalidateQueryCacheRows: 'nothing: the delete removes cached search results only, so running it again deletes none of what the first run removed',
   recordRenameAlias: 'listSlugAliases for the new slug',
   retireStaleSegmentChunks: 'hasStaleSegmentChunks for that page generation',

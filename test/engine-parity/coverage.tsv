@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 817/1990
+# covered: 820/1993
 # lifecycle: 9/10
 # pages: 92/137
 # search: 7/8
@@ -50,7 +50,7 @@
 # embedding_catalog: 1/4
 # fact_relink_attempts: 0/0
 # fact_relink_writes: 0/0
-# facts_cycle: 1/7
+# facts_cycle: 4/10
 # facts_cycle_sites: 0/17
 # facts_purge: 4/75
 # purge_plan: 0/4
@@ -142,7 +142,7 @@ lockPageKeys	pages	yes	3	no	yes	yes	serves
 putPage	pages	yes	479	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
-deletePage	pages	yes	29	yes	yes	yes	serves
+deletePage	pages	yes	30	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
 softDeletePage	pages	yes	135	yes	yes	yes	serves
@@ -561,7 +561,7 @@ listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	yes	1	no	yes	yes	serves
 insertFact	facts	yes	48	yes	yes	yes	serves
 insertFacts	facts	yes	34	no	yes	yes	serves
-deleteFactsForPage	facts	yes	2	no	yes	yes	serves
+deleteFactsForPage	facts	yes	3	no	yes	yes	serves
 expireFact	facts	yes	11	no	yes	yes	serves
 listFactsByEntity	facts	yes	23	yes	yes	yes	serves
 listFactsSince	facts	yes	18	yes	yes	yes	serves
@@ -1318,6 +1318,9 @@ readChunkVectorColumn	embedding_catalog	no	0	no	-	-	-
 readEmbeddingIdentity	embedding_catalog	no	0	no	-	-	-
 listEmbeddingStores	embedding_catalog	no	0	no	-	-	-
 hasStoredVectors	embedding_catalog	yes	1	no	yes	yes	serves
+upsertFactRelinkAttempt	facts_cycle	yes	3	no	yes	yes	serves
+listFactRelinkOutcomes	facts_cycle	yes	3	no	yes	yes	serves
+deleteFactRelinkMemos	facts_cycle	yes	1	no	yes	yes	serves
 listActiveFactsForEntity	facts_cycle	no	0	no	-	-	-
 readFactSubject	facts_cycle	no	0	no	-	-	-
 listFactsForPage	facts_cycle	no	0	no	-	-	-

@@ -61,6 +61,7 @@ test/engine-parity/entity-fuzzy.test.ts	3	0
 test/engine-parity/entity-names-siblings.test.ts	1	0
 test/engine-parity/entity-variants.test.ts	4	0
 test/engine-parity/extraction.test.ts	7	0
+test/engine-parity/fact-relink-attempts.test.ts	3	0
 test/engine-parity/fact-visibility-widening.test.ts	4	1
 test/engine-parity/facts.test.ts	34	0
 test/engine-parity/family-tail-sites.test.ts	4	0
@@ -167,6 +168,7 @@ test/engine-parity/sync-import-provenance.test.ts	4	0
 test/engine-parity/sync-pass-row-first-lease.test.ts	1	0
 test/engine-parity/sync-restored-file-holds.test.ts	0	1
 test/engine-parity/sync-stamp.test.ts	1	1
+test/engine-parity/take-horizon-foundation.test.ts	1	0
 test/engine-parity/takes-prepare.test.ts	5	0
 test/engine-parity/takes.test.ts	24	2
 test/engine-parity/timeline-reads.test.ts	4	0
@@ -191,4 +193,3 @@ test/engine-parity/write-request-cancel.test.ts	2	0
 test/engine-parity/writer-admin.test.ts	5	0
 test/engine-parity/writer-registration.test.ts	2	0
 test/engine-parity/writer-status.test.ts	4	0
-test/engine-parity/take-horizon-foundation.test.ts	1	0
