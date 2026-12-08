@@ -13,6 +13,7 @@ import { openRustBrain, closeRustBrain } from './engine-parity/rust-arm.ts';
 import { memberKey, rawCall } from './engine-parity/member-hidden-fixture.ts';
 import { FIXTURE_OWNER } from './engine-parity/bound-key.ts';
 import { startServeHttp } from './helpers/live-mcp-servers.ts';
+import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
 
 const HIDDEN = 'meetings/mw-c11-private';
 const ENTITY = 'people/cedar-example';
@@ -64,6 +65,18 @@ for (const arm of arms) for (const extractor of ['operator', 'member'] as const)
     } finally { await live?.close(); await close(); }
   }, 180_000);
 }
+
+for (const arm of arms) test(`${arm}: entity card excludes an unreadable extracted source mention`, async () => {
+  const { engine, close } = await open(arm);
+  try {
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: 'Public person.', timeline: '', frontmatter: {} });
+    await engine.putPage(HIDDEN, { type: 'meeting', title: 'Private meeting', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private' } });
+    await engine.addTimelineEntry(ENTITY, { date: '2026-12-01', source: HIDDEN, summary: 'zqentity-card-private-excerpt' }, { sourceId: 'default' });
+
+    const card = await buildEntityCard(engine, 'default', ENTITY, { remote: true });
+    expect(card.card?.open_threads.map(thread => thread.text)).not.toContain('zqentity-card-private-excerpt');
+  } finally { await close(); }
+}, 180_000);
 
 for (const arm of arms) test(`${arm}: source filtering preserves public, missing, URL and manual references in the entity source`, async () => {
   const { engine, close } = await open(arm);
