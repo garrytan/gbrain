@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::error::CONSTRAINT_VIOLATION;
-use crate::kv::KvWrite;
 use crate::persistence::WriteRequestInsert;
 use crate::test_support::store;
 use crate::Store;
@@ -11,7 +10,7 @@ use serde_json::json;
 const REQUEST: &str = "b0000000-0000-4000-8000-0000000000e1";
 const SEEDED_REQUEST: &str = "b0000000-0000-4000-8000-0000000000e2";
 
-fn request(s: &Store) {
+fn request(s: &Store) -> String {
     let incarnation = s.read_source_membership("default").unwrap().unwrap()["incarnation"].clone();
     let input: WriteRequestInsert = serde_json::from_value(json!({
         "principalKind": "local_cli", "principalId": "effects-overflow", "requestId": REQUEST,
@@ -21,7 +20,7 @@ fn request(s: &Store) {
         "admitterVersion": "v", "counterKeys": [], "state": "queued",
     }))
     .unwrap();
-    s.insert_write_request(&input).unwrap();
+    s.insert_write_request(&input).unwrap()["id"].as_str().unwrap().to_owned()
 }
 
 fn seed_effect(s: &Store, id: i64) {
@@ -54,13 +53,13 @@ fn assert_exhausted(error: crate::StoreError) {
 #[test]
 fn withdrawal_effects_refuse_at_the_bigserial_ceiling_without_mutating() {
     let s = store();
-    request(&s);
+    let request = request(&s);
     seed_effect(&s, i64::MAX);
     let before = effects(&s);
 
     assert_exhausted(
         s.insert_withdrawal_effects(&WithdrawalEffectsSpec {
-            request_id: REQUEST.into(),
+            request_id: request,
             source_id: "default".into(),
             data: json!({}),
         })
@@ -72,7 +71,7 @@ fn withdrawal_effects_refuse_at_the_bigserial_ceiling_without_mutating() {
 #[test]
 fn publication_effect_batches_roll_back_when_the_second_id_reaches_the_ceiling() {
     let s = store();
-    request(&s);
+    let request = request(&s);
     seed_effect(&s, i64::MAX - 1);
     let before = effects(&s);
     let incarnation = s.read_source_membership("default").unwrap().unwrap()["incarnation"]
@@ -82,7 +81,7 @@ fn publication_effect_batches_roll_back_when_the_second_id_reaches_the_ceiling()
 
     assert_exhausted(
         s.insert_publication_effects(&PublicationEffectsSpec {
-            request_id: REQUEST.into(),
+            request_id: request,
             revision: None,
             source_id: "default".into(),
             source_incarnation: incarnation,
