@@ -13,7 +13,7 @@ import {
   DOCTOR_FACTS_TRUST_MEMBERS, countClaimLiftedRows, countConversationPipelinePages, countLegacyUnknownBySource,
   countRowTrustTiers, listPersistentWriterContention, listTrustClaimTargets, listTrustColumns,
 } from '../src/core/engine-sql/doctor-facts-trust.ts';
-import { claimedSourceSql, legacyRowSql, notConnectorSourceSql } from '../src/core/trust/claim-state.ts';
+import { claimedSourceSql, legacyRowSql, notConnectorSourceSql, unclassifiedUnknownOriginSql } from '../src/core/trust/claim-state.ts';
 import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
 
 const squash = (sql: string): string => sql.replace(/\s+/g, ' ').trim();
@@ -61,7 +61,9 @@ describe('doctor facts, fence and trust SQL text', () => {
     const { raw, calls } = recorder([{ n: '2' }]);
     expect(await countClaimLiftedRows(raw, 'takes')).toBe(2);
     // #10178: a row the owner decided since the claim (owner_decision) is settled, so the relower does not count it.
-    expect(calls).toEqual([{ sql: "SELECT count(*) AS n FROM takes WHERE write_origin->>'channel' = 'trust_claim' AND write_origin->'owner_decision' IS NULL", params: undefined }]);
+    // #11106 (master af096d47f4): a trust backfill or an earlier relower also lifted the row, so the probe counts those
+    // channels too, as master's relowerableSql (src/core/trust/backfill.ts) does.
+    expect(calls).toEqual([{ sql: "SELECT count(*) AS n FROM takes WHERE write_origin->>'channel' IN ('trust_claim', 'trust_backfill', 'trust_relower') AND write_origin->'owner_decision' IS NULL", params: undefined }]);
   });
 
   test('legacy unknown rows per source: the legacyUnknownBySource union, ceilings and scope bound', async () => {
@@ -69,12 +71,13 @@ describe('doctor facts, fence and trust SQL text', () => {
     const ceilings = { pages: 10, facts: 20, takes: 30, timeline_entries: 40 };
     expect(await countLegacyUnknownBySource(raw, ceilings, ['default'])).toEqual([{ source_id: 'default', n: 5 }]);
     expect(calls[0]!.params).toEqual([10, 20, 30, 40, ['default']]);
-    // The statement is the old union; the ceilings and the scope are bound where it spliced them.
+    // The statement is the old union; the ceilings and the scope are bound where it spliced them. Since #11106 (master
+    // af096d47f4) a row an owner or a relower placed at `unknown` on purpose is not legacy, so each arm also tests its origin.
     const old = `SELECT source_id, sum(n)::bigint AS n FROM (
-       SELECT p.source_id, count(*) AS n FROM pages p WHERE p.trust_tier = 'unknown' AND p.deleted_at IS NULL AND ${legacyRowSql('pages', 'p', ceilings)} AND p.source_id = ANY($1::text[]) GROUP BY 1
-       UNION ALL SELECT f.source_id, count(*) FROM facts f WHERE f.trust_tier = 'unknown' AND ${legacyRowSql('facts', 'f', ceilings)} AND f.source_id = ANY($1::text[]) GROUP BY 1
-       UNION ALL SELECT p.source_id, count(*) FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.trust_tier = 'unknown' AND ${legacyRowSql('takes', 't', ceilings)} AND p.source_id = ANY($1::text[]) GROUP BY 1
-       UNION ALL SELECT p.source_id, count(*) FROM timeline_entries te JOIN pages p ON p.id = te.page_id WHERE te.trust_tier = 'unknown' AND ${legacyRowSql('timeline_entries', 'te', ceilings)} AND p.source_id = ANY($1::text[]) GROUP BY 1
+       SELECT p.source_id, count(*) AS n FROM pages p WHERE p.trust_tier = 'unknown' AND ${unclassifiedUnknownOriginSql('p')} AND p.deleted_at IS NULL AND ${legacyRowSql('pages', 'p', ceilings)} AND p.source_id = ANY($1::text[]) GROUP BY 1
+       UNION ALL SELECT f.source_id, count(*) FROM facts f WHERE f.trust_tier = 'unknown' AND ${unclassifiedUnknownOriginSql('f')} AND ${legacyRowSql('facts', 'f', ceilings)} AND f.source_id = ANY($1::text[]) GROUP BY 1
+       UNION ALL SELECT p.source_id, count(*) FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.trust_tier = 'unknown' AND ${unclassifiedUnknownOriginSql('t')} AND ${legacyRowSql('takes', 't', ceilings)} AND p.source_id = ANY($1::text[]) GROUP BY 1
+       UNION ALL SELECT p.source_id, count(*) FROM timeline_entries te JOIN pages p ON p.id = te.page_id WHERE te.trust_tier = 'unknown' AND ${unclassifiedUnknownOriginSql('te')} AND ${legacyRowSql('timeline_entries', 'te', ceilings)} AND p.source_id = ANY($1::text[]) GROUP BY 1
      ) u GROUP BY source_id`;
     const bound = squash(calls[0]!.sql).replace(/\$([1-4])::bigint/g, (_, n: string) => String(Object.values(ceilings)[Number(n) - 1]))
       .replace(/\(\$5::text\[\] IS NULL OR ([a-z]+\.source_id) = ANY\(\$5::text\[\]\)\)/g, (_, column: string) => `${column} = ANY($1::text[])`);
@@ -85,11 +88,12 @@ describe('doctor facts, fence and trust SQL text', () => {
     expect(none.calls[0]!.params).toEqual([Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, null]);
   });
 
+  // The table list is master's readColumns (src/core/trust/backfill.ts), which reads page_projection_jobs as well.
   test('trust columns: the information_schema read readColumns ran', async () => {
     const { raw, calls } = recorder([{ table_name: 'pages', column_name: 'trust_tier' }]);
     expect(await listTrustColumns(raw)).toEqual([{ table_name: 'pages', column_name: 'trust_tier' }]);
     expect(calls).toEqual([{ sql: `SELECT table_name, column_name FROM information_schema.columns
-      WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`, params: [['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests', 'derivation_inputs']] }]);
+      WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`, params: [['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests', 'derivation_inputs', 'page_projection_jobs']] }]);
   });
 
   test('trust claim targets: the three source reads of trust_sources_unclaimed and relowerClaimedRows', async () => {
