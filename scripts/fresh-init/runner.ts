@@ -4,7 +4,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PAGES, fixedVector } from './fixture.ts';
-import { classify, compareRows, renderReport, importCommitted, hasSavedFact, type ProbeRow } from './report.ts';
+import { classify, compareRows, renderReport, importCommitted, hasSavedFact, writeFileAtomic, initEngineProblem, importCountProblem, writeRequestId, type ProbeRow } from './report.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const CLI = join(ROOT, 'src/cli.ts');
@@ -25,8 +25,8 @@ export async function runReport(out: string): Promise<ProbeRow[]> {
   const corpus = join(scratch, 'corpus');
   const rows: ProbeRow[] = [];
   const publish = () => {
-    writeFileSync(join(out, 'report.json'), JSON.stringify({ reportOnly: true, elapsed_ms: Date.now() - start, rows }, null, 2));
-    writeFileSync(join(out, 'report.md'), renderReport(rows, Date.now() - start));
+    writeFileAtomic(join(out, 'report.json'), JSON.stringify({ reportOnly: true, elapsed_ms: Date.now() - start, rows }, null, 2));
+    writeFileAtomic(join(out, 'report.md'), renderReport(rows, Date.now() - start));
   };
   mkdirSync(out, { recursive: true });
   for (const [path, body] of Object.entries(PAGES)) { mkdirSync(join(corpus, path, '..'), { recursive: true }); writeFileSync(join(corpus, path), body); }
@@ -39,30 +39,36 @@ export async function runReport(out: string): Promise<ProbeRow[]> {
   const env = (home: string): Record<string, string> => ({ HOME: home, GBRAIN_HOME: '', TMPDIR: join(home, 'tmp'), PATH: process.env.PATH ?? '', LANG: 'C.UTF-8', TZ: 'UTC',
     OLLAMA_BASE_URL: `http://127.0.0.1:${embedder.port}/v1`, GBRAIN_NO_ONBOARD_NUDGE: '1',
     ...(process.env.GBRAIN_RUST_ENGINE_ADDON ? { GBRAIN_RUST_ENGINE_ADDON: process.env.GBRAIN_RUST_ENGINE_ADDON } : {}) });
-  const record = (arm: string, surface: ProbeRow['surface'], verb: string, code: number, output: string, ms: number, home: string) => {
-    const cleaned = output.split(home).join('<home>');
-    const outcome = classify(code, cleaned);
+  type Run = { code: number; stdout: string; stderr: string };
+  /** Classify on all output, judge known answers on stdout, and publish only the final outcome. */
+  const record = (arm: string, surface: ProbeRow['surface'], verb: string, run: Run, ms: number, home: string, problem?: (stdout: string) => string | undefined) => {
+    const clean = (text: string) => text.split(home).join('<home>');
+    const stdout = clean(run.stdout), stderr = clean(run.stderr);
+    const outcome = classify(run.code, stderr ? `${stdout}\n${stderr}` : stdout);
     // A successful transport is not a successful operation: check independent known answers.
     const answer = ({ search: 'notes/tides', query: 'notes/bicycle', get: 'Bicycle chain care', recall: 'green tea' } as Record<string, string>)[verb];
-    if (outcome.status === 'pass' && ((verb === 'recall' && !hasSavedFact(cleaned)) || (answer && !cleaned.toLowerCase().includes(answer.toLowerCase())))) {
+    if (outcome.status === 'pass' && ((verb === 'recall' && !hasSavedFact(stdout)) || (answer && !stdout.toLowerCase().includes(answer.toLowerCase())))) {
       outcome.status = 'fail'; outcome.code = 'known_answer_missing';
     }
-    rows.push({ arm, surface, verb, ...outcome, output: cleaned, ms });
+    const issue = outcome.status === 'pass' ? problem?.(stdout) : undefined;
+    if (issue) { outcome.status = 'fail'; outcome.code = issue; }
+    rows.push({ arm, surface, verb, ...outcome, output: stdout, ...(stderr ? { stderr } : {}), ms });
     publish();
   };
   const cli = async (home: string, args: string[]) => {
     const child = Bun.spawn([process.execPath, '--no-env-file', CLI, ...args], { cwd: home, env: env(home), stdout: 'pipe', stderr: 'pipe', timeout: 60_000, killSignal: 'SIGKILL' });
     const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-    return { code, stdout, stderr, output: `${stdout}${stderr ? `\n${stderr}` : ''}` };
+    return { code, stdout, stderr };
   };
   try {
     for (const arm of ['pglite', 'rust']) for (const surface of ['cli', 'mcp'] as const) {
       const home = mkdtempSync(join(scratch, `${arm}-${surface}-`)); mkdirSync(join(home, 'tmp'));
       let t = Date.now();
       const init = await cli(home, ['init', arm === 'rust' ? '--rust' : '--pglite', ...(arm === 'pglite' ? ['--db-only'] : []), '--embedding-model', MODEL, '--json']);
-      record(arm, 'setup', `init ${surface}`, init.code, init.output, Date.now() - t, home);
-      if (init.code !== 0) {
-        for (const verb of VERBS) rows.push({ arm, surface, verb, status: 'not_run', code: classify(init.code, init.output).status === 'refused' ? 'init_refused' : 'init_failed', output: init.output.split(home).join('<home>'), ms: 0 });
+      record(arm, 'setup', `init ${surface}`, init, Date.now() - t, home, stdout => initEngineProblem(arm, stdout));
+      const setup = rows.at(-1)!;
+      if (setup.status !== 'pass') {
+        for (const verb of VERBS) rows.push({ arm, surface, verb, status: 'not_run', code: setup.status === 'refused' ? 'init_refused' : 'init_failed', output: setup.output, ms: 0 });
         publish();
         continue;
       }
@@ -70,14 +76,11 @@ export async function runReport(out: string): Promise<ProbeRow[]> {
         let embeddingFailed = false;
         for (const step of [{ verb: 'import', cli: ['import', corpus, '--json'] }, ...STEPS]) {
           t = Date.now(); const result = await cli(home, step.cli);
-          record(arm, surface, step.verb, result.code, result.output, Date.now() - t, home);
+          record(arm, surface, step.verb, result, Date.now() - t, home, step.verb === 'import' ? stdout => importCountProblem(stdout, Object.keys(PAGES).length) : undefined);
           if (step.verb === 'import') {
-            let imported = -1, valid = false;
-            try { const body = JSON.parse(result.stdout); imported = body.imported; valid = imported === 7 && body.total_files === 7 && body.errors === 0 && body.skipped === 0; } catch { /* Invalid import evidence cannot pass. */ }
-            if (!valid) Object.assign(rows.at(-1)!, { status: 'fail', code: `import_count_${imported}_of_7` });
             if (result.code === 0) {
               const began = Date.now(); const embed = await cli(home, ['embed', '--stale']);
-              record(arm, surface, 'embed', embed.code, embed.output, Date.now() - began, home);
+              record(arm, surface, 'embed', embed, Date.now() - began, home);
               embeddingFailed = rows.at(-1)!.status !== 'pass';
             }
           }
@@ -99,13 +102,15 @@ export async function runReport(out: string): Promise<ProbeRow[]> {
               const result = await client.callTool({ name: step.tool, arguments: step.args }, undefined, { timeout: 60_000 });
               let output = JSON.stringify(result), code = result.isError ? 1 : 0;
               const initial = JSON.parse((result.content as Array<{ text?: string }>)[0].text!);
-              const pending = initial.code === 'write_pending' && typeof initial.request_id === 'string';
+              const receiptId = writeRequestId(initial);
+              const pending = initial.code === 'write_pending' && receiptId !== undefined;
               if ((!result.isError || pending) && (step.verb === 'import' || step.verb === 'remember')) {
                 code = 0;
-                const id = step.verb === 'import' ? request : initial.request_id;
+                const id = step.verb === 'import' ? request : receiptId;
                 const deadline = Date.now() + 30000;
                 let done = false;
-                while (Date.now() < deadline) {
+                if (!id) output += '\nwrite_request_missing';
+                while (id && Date.now() < deadline) {
                   const receipt = await client.callTool({ name: step.verb === 'import' ? 'put_pages' : 'get_write_request', arguments: { request_id: id } }, undefined, { timeout: Math.max(1, deadline - Date.now()) });
                   if (receipt.isError) { code = 1; output = JSON.stringify(receipt); break; }
                   output = JSON.stringify(receipt);
@@ -120,11 +125,11 @@ export async function runReport(out: string): Promise<ProbeRow[]> {
                 }
                 if (!done) { code = 1; output += '\nwrite_not_settled'; }
               }
-              record(arm, surface, step.verb, code, output, Date.now() - t, home);
-            } catch (error) { record(arm, surface, step.verb, 1, String(error), Date.now() - t, home); }
+              record(arm, surface, step.verb, { code, stdout: output, stderr: '' }, Date.now() - t, home);
+            } catch (error) { record(arm, surface, step.verb, { code: 1, stdout: String(error), stderr: '' }, Date.now() - t, home); }
           }
         } catch (error) {
-          for (const verb of VERBS) record(arm, surface, verb, 1, `mcp_connect_failed: ${String(error)}`, 0, home);
+          for (const verb of VERBS) record(arm, surface, verb, { code: 1, stdout: `mcp_connect_failed: ${String(error)}`, stderr: '' }, 0, home);
         } finally { await client.close().catch(() => {}); }
       }
     }

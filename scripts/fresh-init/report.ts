@@ -1,6 +1,9 @@
+import { renameSync, rmSync, writeFileSync } from 'node:fs';
 export interface ProbeRow {
   arm: string; surface: 'cli' | 'mcp' | 'setup'; verb: string;
   status: 'pass' | 'fail' | 'refused' | 'not_run'; code: string; output: string; ms: number;
+  /** CLI diagnostics kept as evidence; known answers and comparisons read `output` (stdout) only. */
+  stderr?: string;
   comparison?: string;
 }
 export function classify(exit: number, output: string): Pick<ProbeRow, 'status' | 'code'> {
@@ -26,6 +29,33 @@ export function importCommitted(receipt: Record<string, any>, expected: number):
     receipt.counts?.committed === expected && receipt.counts?.failed === 0 &&
     Array.isArray(receipt.pages) && receipt.pages.length === expected && receipt.pages.every((p: { state: string }) => p.state === 'committed') &&
     !['queued', 'pending', 'running'].includes(receipt.links?.state);
+}
+/** Replace a checkpoint by rename so an interrupted write never leaves a truncated report. */
+export function writeFileAtomic(path: string, text: string): void {
+  const temp = `${path}.${process.pid}.tmp`;
+  try { writeFileSync(temp, text); renameSync(temp, path); } catch (error) { rmSync(temp, { force: true }); throw error; }
+}
+function jsonDocument(stdout: string): Record<string, unknown> | undefined {
+  for (const text of [stdout, ...stdout.split('\n').reverse()]) {
+    try { const doc = JSON.parse(text); if (doc && typeof doc === 'object' && !Array.isArray(doc)) return doc; } catch { /* Not a JSON document. */ }
+  }
+  return undefined;
+}
+/** A successful init must report the engine the arm asked for. */
+export function initEngineProblem(arm: string, stdout: string): string | undefined {
+  const engine = jsonDocument(stdout)?.engine;
+  return engine === arm ? undefined : `engine_mismatch_${typeof engine === 'string' ? engine : 'unreported'}`;
+}
+/** A successful CLI import must account for all seven fixture pages. */
+export function importCountProblem(stdout: string, expected: number): string | undefined {
+  const body = jsonDocument(stdout);
+  const valid = body?.imported === expected && body.total_files === expected && body.errors === 0 && body.skipped === 0;
+  return valid ? undefined : `import_count_${body ? body.imported : -1}_of_${expected}`;
+}
+/** The receipt id a remember result names: accepted writes carry it in `write_request`. */
+export function writeRequestId(body: Record<string, any>): string | undefined {
+  const id = body.write_request?.request_id;
+  return typeof id === 'string' ? id : undefined;
 }
 const VOLATILE = new Set(['created_at', 'updated_at', 'recorded_at', 'elapsed_ms', 'duration_ms', 'latency_ms']);
 export function hasSavedFact(output: string): boolean {
