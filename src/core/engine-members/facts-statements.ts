@@ -13,6 +13,9 @@ import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts'
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 
 export interface FactsStatementMembers {
+  deleteRekeyLosers(ids: number[]): Promise<void>;
+  repointSupersededToKept(ids: number[], keeps: number[]): Promise<void>;
+  clearOntologySlots(ids: number[]): Promise<void>;
   continueDerivationSweep(sourceId: string, opts: PurgeReceiptSql.DerivationSweepOptions, limits: PurgeReceiptSql.DerivationSweepLimits, hooks?: PurgeReceiptSql.DerivationSweepHooks): Promise<PurgeReceiptSql.DerivationSweepResult>;
   relationExists(table: string): Promise<boolean>;
   listDerivationClaimForms(claims: readonly string[]): Promise<string[]>;

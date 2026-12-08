@@ -123,6 +123,9 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  deleteRekeyLosers: 'listFactsByEntity with inactive facts included for the affected entity and source before another attempt',
+  repointSupersededToKept: 'listFactsByEntity with inactive facts included for the affected entity and source before another attempt',
+  clearOntologySlots: 'listFactsByEntity with inactive facts included for the affected entity and source before another attempt',
   recordSearchTelemetry: 'readSearchStats for the bucket date; totals alone do not prove one flush landed, so ask the operator before another attempt',
   insertRetrievalEvents: 'readRetrievalEvent with the same event ID before another attempt',
   applyRetrievalRatings: 'readRetrievalEvent confirms only the event; it cannot confirm a saved rating. Ask the operator to inspect the rating receipt before another attempt',
