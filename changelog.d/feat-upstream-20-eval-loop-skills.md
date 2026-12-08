@@ -1,0 +1,6 @@
+**Upgraded 20 bundled GBrain skills from the cross-modal eval loop with stricter safety gates, runnable workflows, and verified CLI/MCP flags.**
+
+### Changed
+- Updated 20 bundled skills (`academic-verify`, `article-enrichment`, `ask-user`, `blog-ingest`, `brain-pdf`, `briefing`, `bulk-ingestion` with `MANIFEST-PATTERN.md`, `citation-graph-ingest`, `cold-start`, `company-brainify` with `HISTORY-PURGE.md`, `conversation-archive`, `daily-task-manager`, `daily-task-prep`, `fact-check`, `meeting-ingestion`, `perplexity-research`, `research-compendium`, `two-tier-extraction`, `voice-note-ingest`, and `webhook-transforms` with companion `RUNNER.md`) from the GST-5707 eval-loop handoff while preserving all GBrain conformance, owner-audience, large-page, attendance-template, and brain-first contracts.
+- Fixed fresh-shell `env.sh` persistence and repeatable Step 1 backup handling in `company-brainify` and `HISTORY-PURGE.md`, restored personal-PII sweeps, and updated `test/company-brainify-export-purge.test.ts` to execute the v2.1.0 shell blocks directly.
+- Removed 6 stale `skills/skill-budgets.tsv` rows for skills that dropped below the 16,384-byte default cap (`bulk-ingestion`, `conversation-archive`, `fact-check`, `meeting-ingestion`, `research-compendium`, and `two-tier-extraction`) and regenerated `skills/skills.lock.json`, bundled skills, and plugin trees.
