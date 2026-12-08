@@ -3,10 +3,10 @@
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 
 The persistence coordinator (`src/core/persistence/`) stays TypeScript. This family stores the rows
-it reads and writes. The store methods below are native only: the TypeScript engine on this tree serves four
-persistence members (`readManagedModeRows` and `ownsSchemaTables` in `store-members/persistence.ts`,
-`readPersistenceBrainId` in `store-members/persistence-identity.ts`, `readWriterAdminState` in
-`store-members/writer-admin.ts`) and no other module in `store-members/` exports a persistence member. The rest of
+it reads and writes. Not every native method below has a TypeScript caller. Served adapters are exported through
+`src/core/rust-engine/store-members/index.ts`; they include `readManagedModeRows`, `ownsSchemaTables`,
+`readLocalWriterRow`, `insertLocalWriterRow` and the optional `registerSharedSkillOwnerProtocol` in
+`store-members/persistence.ts`, plus identity and writer-admin adapters. The remaining native-only calls from
 the journal, claim and housekeeping reads of `src/core/engine-sql/persistence-journal.ts`,
 `persistence-claims.ts` and `persistence-housekeeping.ts` either are BrainEngine members classified
 `persistence_journal` (`src/core/rust-engine/members/persistence.ts`, `members/pages.ts:22-28`), which refuse
@@ -1013,7 +1013,7 @@ Which relations are `rows` and which are `derived`:
   still covers the `job_id` the primary holds.
 - `persistence_brain`: `enabled`, `mode_epoch` and `activated_at` go to the brain mode record. The shared-skill flag
   record is not written per row: finish adopts it (see "The shared-skill flag"). `brain_id` and `writer_version_cutoff` are adopted by finish into the store's format record: a different
-  id sets `rotated_from`, `created_at_us` becomes the cutoff, and `FORMAT` on disk follows.
+  id sets `rotated_from`, a non-NULL cutoff sets `created_at_us`, and `FORMAT` on disk follows. SQL NULL remains a null writer-version cutoff.
 - `derived`: `persistence_writer_protocols` (each row is validated and its worktree checked at finish; the per-row
   `protocol_version` and `registered_at` have no native record, and keeping them would need a new record kind),
   `git_canonical_brain` (`strict_sources` must equal the number of sources whose `config.canonical` is `git`; an absent
@@ -1048,7 +1048,8 @@ primary's digest. The run therefore checks the finish result in two ways: for a 
 requires the store's `digest` to equal that hash; for every other relation it checks the row count and the entry of each
 key that changed since the pre-copy, and does not compare the store's whole-relation `digest` with a digest of the primary.
 Finish checks worktree references from source bindings, host bindings, requests, effects and refreshes, plus
-request deferred-refresh references. It rejects two active refreshes for one worktree. Other foreign keys are not checked.
+request deferred-refresh references, checkpoint-path parents, effect-to-request references and writer-protocol worktrees.
+It rejects two active refreshes for one worktree. Other foreign keys are not checked.
 
 ### Entries are derived
 
@@ -1091,8 +1092,8 @@ it`), as it is for the seeded-format publish: a store without it would not carry
 Native admission accounting keeps separate internal charge provenance; completing a carried nonterminal request releases
 its rebuilt admission charge without changing the copied request bytes. Sync claim `seen_sequence` reads the largest
 extant request sequence, not the allocation floor. A legacy store initializes a derived maximum once; normal writes maintain it and carried replacement/deletion invalidates it. Validation streams request/effect payloads and retains compact reference IDs, not all decoded payloads. Checkpoint paths must have their `(op, fingerprint)` parent at finish. Required request SQL columns and JSON-null recovery values refuse atomically. Effect allocation refuses the signed bigserial ceiling without wrapping. Decoder errors name the column without echoing its value. A carried SQL-null writer cutoff remains null in writer-version reads.
-Publication checks on a carried brain revalidate the live source binding, active worktree, current owner host/epoch and
-fresh native protocol registration for that host and epoch, not copied SQL protocol evidence. Host-ID equality is not authentication; these native calls trust the in-process caller. Native brains without a copied persistence-brain row retain their existing publication behavior.
+Publication checks on every managed native brain revalidate the live source binding, active worktree, current owner host/epoch and
+fresh native protocol registration for that host and epoch, not copied SQL protocol evidence. Host-ID equality is not authentication; these native calls trust the in-process caller. Only unmanaged native stores retain their existing publication behavior without fresh owner registration.
 
 - **Sequence floor.** The primary's request sequence can be ahead of its largest stored sequence (the newest request was
   deleted). `carryManagedFinish` takes a fourth argument, the primary's sequence as text (`carry_managed_finish_with_floor`), and raises `next_sequence` to it when it is above the carried maximum, so a number

@@ -37,20 +37,18 @@ this engine does not have.
 
 ## TypeScript journal members
 
-Four persistence members are served on a Rust brain: `readManagedModeRows()` and `ownsSchemaTables()`
-(`src/core/rust-engine/store-members/persistence.ts:14-18`), `readPersistenceBrainId()`
-(`store-members/persistence-identity.ts:7`) and `readWriterAdminState` (`store-members/writer-admin.ts`, see
-[persistence.md](persistence.md)). No other module in `store-members/` exports a persistence member. Every other
-member below is classified `persistence_journal` (or the family named in the table) in
-`src/core/rust-engine/members/persistence.ts` and `members.ts`, so a call rejects with `engine_capability_missing`
-before any work, and `servedCapabilities()` (`store-capabilities.ts`) does not report `persistence_journal`. The
-native store methods in the table exist; no TypeScript member calls them.
+The served persistence adapters are exported through `src/core/rust-engine/store-members/index.ts`. They include
+`readManagedModeRows()`, `ownsSchemaTables()`, `readLocalWriterRow()`, `insertLocalWriterRow()` and the optional
+`registerSharedSkillOwnerProtocol()` in `store-members/persistence.ts`, plus identity, writer-admin and the request
+adapters described below and in [persistence.md](persistence.md). A native store method alone does not make a
+BrainEngine member available: the exported adapters and `members.ts` determine whether a call is served or refuses
+with `engine_capability_missing`.
 
 | Member | On a Rust brain | Native store method |
 | --- | --- | --- |
 | `readManagedModeRows()` | served: `[{ enabled }]`, the stored brain mode (`writerReleaseRows({ kind: 'brain_mode' })`, `store-members/persistence.ts:9-15`). The mode is `false` until `setBrainEnabled(true)` records an activation, so a new brain reads unmanaged; the answer is the stored flag, not a constant | `brain_mode_in`, `set_brain_enabled_in` (`persistence/worktrees/release.rs:61,68`) |
 | `ownsSchemaTables()` | served: `true`, because the process that opens the store owns all of it | none |
-| `readLocalWriterRow(id, opts?)`, `insertLocalWriterRow(row)` | refuse (`members.ts:318-319`) | `brain.readLocalWriter`, `brain.insertLocalWriterRow` (`gbrain-store/src/journal.rs:953,912`) |
+| `readLocalWriterRow(id, opts?)`, `insertLocalWriterRow(row)` | served (`store-members/persistence.ts`) | `brain.readLocalWriter`, `brain.insertLocalWriterRow` (`gbrain-store/src/journal.rs:953,912`) |
 | `revokeLocalWriterRow(id)` | not a BrainEngine member on this tree; only `src/core/engine-sql/persistence-state.ts` names it | `brain.revokeLocalWriter` (`journal.rs:965`) |
 | `readJournalLimitRows()` | refuses (`members/persistence.ts:14`) | none by that name |
 | `readHeldPageRows`, `readHeldCoverageRows`, `readGitHoldRecords` | not BrainEngine members on this tree; they appear only as names in the typed-read lists of `src/core/statement-deadline.ts:108-119` and `src/core/persistence/bounded-reads.ts:102`. The git hold read is `readGitSourceHolds` (`src/core/persistence/sync-holds.ts:579`), which takes the engine as its executor | none |

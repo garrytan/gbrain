@@ -104,11 +104,11 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 386 | 6,278 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 386 | 6,287 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 324 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 106 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
-| Against the order, other functions imported | 189 | 1,841 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+| Against the order, other functions imported | 189 | 1,846 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
 
 Appendix A lists every pair with the crate it lands in.
@@ -561,7 +561,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `secret_store` | `sources` | 4 | `sources::read_source` | dep access → pages |
 | `shared_skill_catalog` | `sources` | 1 | `sources::all_sources` | dep access → pages |
 | `shared_skill_members` | `sources` | 1 | `sources::all_sources` | dep access → pages |
-| `shared_skill_publication` | `sources` | 2 | `sources::all_sources` | dep access → pages |
+| `shared_skill_publication` | `sources` | 3 | `sources::all_sources` | dep access → pages |
 | `trust` | `cascade` | 2 (test) | `cascade::remove_source_rows` | dev-dep access → pages |
 | `trust` | `generations` | 1 | `generations::page_marked` | dep access → pages |
 | `trust` | `page_body` | 7 | `page_body::purge_scan::page_is_segmented`, `page_body::segmented_reference` | dep access → pages |
@@ -641,7 +641,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `shared_skill_members` | `cli_reads` | 2 | `cli_reads::entities::arrow_text` | facade (call moves up) |
 | `shared_skill_publication` | `cli_reads` | 3 | `cli_reads::pg_text::jsonb_text` | core (helper moves down) |
 | `shared_skill_publication` | `jobs` | 1 | `jobs::cycle_lock_ids` | facade (call moves up) |
-| `shared_skill_publication` | `persistence` | 2 | `persistence::activation_blocker`, `persistence::pending_skill_revisions` | facade (call moves up) |
+| `shared_skill_publication` | `persistence` | 7 | `persistence::activation_blocker`, `persistence::pending_skill_revisions` | facade (call moves up) |
 | `trust` | `cli_reads` | 22 | `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::entities::arrow_text`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value` | facade (call moves up) |
 | `trust` | `eval_capture` | 2 | `eval_capture::decide_proposals::ReviewQueueOp` | core (type moves down) |
 | `trust` | `persistence` | 3 | `persistence::all_requests`, `persistence::parse_timestamptz` | facade (call moves up) |
@@ -1088,7 +1088,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `persistence` | `page_ops` | 4 | `page_ops::PurgeHolds` | dep ops → pages |
 | `persistence` | `pages` | 201 | `pages::PageInput`, `pages::PageRecord`, `pages::PageText::null`, `pages::PutPageOptions`, +5 | dep ops → pages |
 | `persistence` | `raw_files` | 2 | `raw_files::jsonb_order` | dep ops → pages |
-| `persistence` | `sources` | 157 | `sources::SourceInput`, `sources::SourceInput::default`, `sources::SourceRecord`, `sources::all_source_pages`, +12 | dep ops → pages |
+| `persistence` | `sources` | 156 | `sources::SourceInput`, `sources::SourceInput::default`, `sources::SourceRecord`, `sources::all_source_pages`, +12 | dep ops → pages |
 | `repair_attribution` | `pages` | 2 | `pages::all_pages` | dep ops → pages |
 | `repair_fence_scans` | `page_body` | 2 | `page_body::manifest_rows` | dep ops → pages |
 | `repair_fence_scans` | `pages` | 15 | `pages::PageRecord`, `pages::all_pages` | dep ops → pages |
@@ -1188,7 +1188,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `jobs` | `dream` | 10 | `dream::jsonb`, `dream::jsonb_check` | dep ops → facts |
 | `jobs` | `facts` | 63 | `facts::jsonb_time`, `facts::like`, `facts::purge_probe::ProbeCell`, `facts::purge_probe::ProbeRow`, +2 | dep ops → facts |
 | `jobs` | `timeline_queries` | 93 | `timeline_queries::jsonb_field_text`, `timeline_queries::jsonb_text`, `timeline_queries::timestamptz_text` | dep ops → facts |
-| `persistence` | `facts` | 29 | `facts::has_page_purges`, `facts::jsonb_time`, `facts::md5_hex`, `facts::purge_ledger::has_fact_purges`, +5 | dep ops → facts |
+| `persistence` | `facts` | 30 | `facts::has_page_purges`, `facts::jsonb_time`, `facts::md5_hex`, `facts::purge_ledger::has_fact_purges`, +5 | dep ops → facts |
 | `persistence` | `timeline` | 3 | `timeline::TimelineRecord` | dep ops → facts |
 | `persistence` | `timeline_queries` | 4 | `timeline_queries::jsonb_field_text`, `timeline_queries::jsonb_text` | dep ops → facts |
 | `repair_attribution` | `facts` | 4 | `facts::read_fact`, `facts::source_rows` | dep ops → facts |
@@ -1211,7 +1211,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `jobs` | `seed` | 1 | `seed::MANIFEST` | dep ops → sync |
-| `persistence` | `seed` | 125 | `seed::DigestInput`, `seed::IntervalDigest`, `seed::Row`, `seed::SeedRow`, +5 | dep ops → sync |
+| `persistence` | `seed` | 133 | `seed::DigestInput`, `seed::IntervalDigest`, `seed::Row`, `seed::SeedRow`, +5 | dep ops → sync |
 
 ### Corrected pre-existing owner pairs
 

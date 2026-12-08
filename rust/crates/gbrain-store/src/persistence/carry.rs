@@ -116,9 +116,8 @@ pub struct CarryFloors {
     pub max_effect_id: i64,
     /// The store identity after finish.
     pub brain_id: String,
-    /// What finish did with the shared-skill publication flag the brain row carries: `adopted`, `not_adopted` (the
-    /// row enables it but a worktree the primary would let publish has no protocol-2 registration at its current
-    /// owner epoch), or `off` (the row does not enable it).
+    /// Supported finish returns `off`. A publication-enabled brain row refuses atomically with
+    /// `engine_capability_missing` before identity, FORMAT or fence changes.
     pub shared_publication: String,
     /// Consumer rows the primary lists whose heartbeat had lapsed by `primaryNow`: they are not carried (the store
     /// keeps no consumer rows), and their digest entries stay in the relation's rows and digest.
@@ -456,7 +455,7 @@ impl Store {
         }
     }
 
-    /// `carryManagedRows({ seedId, runId, relation, rows, digests })`: stores each row as its native record (or checks
+    /// `carryManagedRows(seedId, runId, relation, rows, digests)`: stores each row as its native record (or checks
     /// it, for a derived relation) and its digest entry, in one write. `digests` align with `rows`. A row with an
     /// unknown or missing column, or one the store cannot hold, refuses the whole call and writes nothing.
     pub fn carry_managed_rows(
@@ -527,7 +526,7 @@ impl Store {
         Ok(CarryStored { stored })
     }
 
-    /// `carryManagedDelete({ seedId, runId, relation, sorts })`: removes the native record and the digest entry of each
+    /// `carryManagedDelete(seedId, runId, relation, sorts)`: removes the native record and the digest entry of each
     /// sort key (hex). A sort key with no entry is skipped. `deleted` counts the entries removed.
     pub fn carry_managed_delete(
         &self,
@@ -559,7 +558,7 @@ impl Store {
         Ok(CarryDeleted { deleted })
     }
 
-    /// `carryManagedClear({ seedId, runId, relation })`: removes every native record the run carried for `relation`
+    /// `carryManagedClear(seedId, runId, relation)`: removes every native record the run carried for `relation`
     /// and every digest entry of it, in one write, so the run can start that relation's pre-copy again (the primary
     /// truncated it, or change tracking was lost). `cleared` counts the entries removed. A relation with none clears
     /// nothing and succeeds.
@@ -591,7 +590,7 @@ impl Store {
         Ok(CarryCleared { cleared })
     }
 
-    /// `carryManagedEntries({ seedId, relation, sorts })`: the digest of each sort key (hex), in the order asked;
+    /// `carryManagedEntries(seedId, relation, sorts)`: the digest of each sort key (hex), in the order asked;
     /// `digest` is null where the store holds none. Read only.
     pub fn carry_managed_entries(
         &self,
@@ -615,7 +614,7 @@ impl Store {
             .collect()
     }
 
-    /// `carryManagedDigest({ seedId, relation })`: the entry count and digest of the whole relation. Read only.
+    /// `carryManagedDigest(seedId, relation)`: the entry count and digest of the whole relation. Read only.
     pub fn carry_managed_digest(&self, seed_id: &str, relation: &str) -> Result<IntervalDigest> {
         spec(relation)?;
         let read = self.read()?;
@@ -623,7 +622,7 @@ impl Store {
         digest_of(&*read, relation)
     }
 
-    /// `carryManagedFinish({ seedId, runId })`: rebuilds what derives from the carried records, checks the derived
+    /// `carryManagedFinish(seedId, runId)`: rebuilds what derives from the carried records, checks the derived
     /// relations, adopts the store identity, and answers the rows and digest of every relation with the floors it
     /// left. Idempotent: a second call writes the same bytes. A failed check writes nothing.
     pub fn carry_managed_finish(

@@ -2,11 +2,11 @@
 
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 
-`gbrain engine swap --to rust` switches the config file to the Rust store, then waits for a fresh process to open the
-brain there (the route probe). In that wait the config already names the store, so a process that starts then (a cron
-sync, a served writer) opens it and could write. When the probe fails, authority goes back to the old engine and that
-write would be lost. The swap run fences the store before the switch (`crates/gbrain-store/src/swap_fence.rs`,
-user guide: [docs/guides/engine-swap.md](../../../docs/guides/engine-swap.md#write-fence)).
+The CLI currently ships only a read-only swap plan, not the run. The native fence supports a future run that switches
+the config to the Rust store and waits for a fresh process to open it (the route probe). A writer starting in that wait
+could otherwise write to the new store before a failed probe returns authority to the old engine. The native primitive
+fences the store before that switch (`crates/gbrain-store/src/swap_fence.rs`);
+see the [current swap-plan guide](../../../docs/guides/engine-swap.md).
 
 ## The marker
 

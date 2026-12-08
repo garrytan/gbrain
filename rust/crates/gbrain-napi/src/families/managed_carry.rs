@@ -1,7 +1,7 @@
 //! The managed carry (`gbrain_store::persistence::carry`, rust/docs/store/persistence.md, "Managed carry"): moves the
 //! `persistence_*` relations of a managed brain into the store as native records during an engine swap. One
-//! `#[napi] impl Brain` block; the TypeScript side is the `RustStore` members of the same names
-//! (`src/core/rust-engine/store.ts`), which the swap run reaches through the shadow child.
+//! `#[napi] impl Brain` block exposes positional native addon calls. No enabled TypeScript managed-swap caller
+//! or shadow-child workflow ships in this cut.
 
 use napi::Env;
 use napi::bindgen_prelude::Object;
