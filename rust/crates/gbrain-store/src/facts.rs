@@ -57,6 +57,7 @@ pub mod cycle;
 pub mod cycle_fence;
 pub mod doctor;
 pub mod doctor_pages;
+pub mod entity_dated;
 mod embedding;
 /// Postgres `md5(text)`, for the timeline retraction check's version digests.
 pub(crate) use embedding::md5_hex;

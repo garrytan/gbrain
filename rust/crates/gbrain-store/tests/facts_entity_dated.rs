@@ -399,8 +399,14 @@ fn seeded_withdrawal(b: &Brain, hash: &str) {
 #[test]
 fn an_en_us_dated_read_hides_u1680_and_circled_letter_claims_from_its_ledger() {
     let cases = [
-        ("Alpha\u{1680}Beta", "1a989ea86150171c687b0727f218eedbb94c4665a7da9b0add1bf5de607f2bf1"),
-        ("Ⓐlpha Beta", "cd57259eaff5d4e5cfd1628ed5da065f1b98afdfb79ca296b57174dbbe95d0f9"),
+        (
+            "Alpha\u{1680}Beta",
+            "1a989ea86150171c687b0727f218eedbb94c4665a7da9b0add1bf5de607f2bf1",
+        ),
+        (
+            "Ⓐlpha Beta",
+            "cd57259eaff5d4e5cfd1628ed5da065f1b98afdfb79ca296b57174dbbe95d0f9",
+        ),
     ];
     for (i, (claim, hash)) in cases.into_iter().enumerate() {
         let b = seeded_brain(&format!("dated-en-us-{i}"), "en-us-v1");
@@ -413,7 +419,11 @@ fn an_en_us_dated_read_hides_u1680_and_circled_letter_claims_from_its_ledger() {
                 json!({ "fact": "ended and kept", "valid_from": "2018-01-01T00:00:00.000Z", "valid_until": "2019-01-01T00:00:00.000Z" }),
             ],
         );
-        assert_eq!(names(&read(&b, json!({}))["ended"]), ["ended and kept"], "{claim:?}");
+        assert_eq!(
+            names(&read(&b, json!({}))["ended"]),
+            ["ended and kept"],
+            "{claim:?}"
+        );
     }
 }
 
@@ -437,7 +447,12 @@ fn an_en_us_mention_read_hides_current_and_legacy_u85_history_hashes() {
             ],
         );
         assert_eq!(
-            names(&mentioned(&b, json!({ "phrases": [{ "text": "Alpha Beta", "pattern": "%Alpha%Beta%" }] }))["ended"]),
+            names(
+                &mentioned(
+                    &b,
+                    json!({ "phrases": [{ "text": "Alpha Beta", "pattern": "%Alpha%Beta%" }] })
+                )["ended"]
+            ),
             ["Alpha Beta ended and kept"],
             "ledger hash {hash}"
         );
@@ -448,11 +463,16 @@ fn an_en_us_mention_read_hides_current_and_legacy_u85_history_hashes() {
 fn a_native_dated_read_does_not_treat_an_en_us_hash_as_a_distinct_claim() {
     let b = seeded_brain("dated-native-cross-fold", "native-v1");
     // This is the en-US hash of `Alpha U+1680 Beta`, while the native fold retains U+1680.
-    seeded_withdrawal(&b, "1a989ea86150171c687b0727f218eedbb94c4665a7da9b0add1bf5de607f2bf1");
+    seeded_withdrawal(
+        &b,
+        "1a989ea86150171c687b0727f218eedbb94c4665a7da9b0add1bf5de607f2bf1",
+    );
     page(&b, "notes/open");
     insert(
         &b,
-        vec![json!({ "fact": "Alpha\u{1680}Beta", "valid_from": "2016-01-01T00:00:00.000Z", "valid_until": "2016-12-31T00:00:00.000Z" })],
+        vec![
+            json!({ "fact": "Alpha\u{1680}Beta", "valid_from": "2016-01-01T00:00:00.000Z", "valid_until": "2016-12-31T00:00:00.000Z" }),
+        ],
     );
     assert_eq!(names(&read(&b, json!({}))["ended"]), ["Alpha\u{1680}Beta"]);
 }

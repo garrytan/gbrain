@@ -189,7 +189,19 @@ pub(crate) fn withdrawals_of(
     visibility: &str,
     claim: &str,
 ) -> Result<Vec<(String, i64)>> {
-    let hashes = WithdrawalMatcher::load(read)?.hashes(claim);
+    let matcher = WithdrawalMatcher::load(read)?;
+    withdrawals_of_with_matcher(read, &matcher, source_id, visibility, claim)
+}
+
+/// [`withdrawals_of`] with a matcher loaded for the caller's read snapshot.
+pub(crate) fn withdrawals_of_with_matcher(
+    read: &dyn KvRead,
+    matcher: &WithdrawalMatcher,
+    source_id: &str,
+    visibility: &str,
+    claim: &str,
+) -> Result<Vec<(String, i64)>> {
+    let hashes = matcher.hashes(claim);
     let mut prefix = key(&[source_id, visibility]);
     prefix.push(0);
     let mut found = Vec::new();

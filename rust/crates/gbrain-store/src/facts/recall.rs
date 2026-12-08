@@ -180,7 +180,7 @@ fn has_call_off_cue(text: &str) -> bool {
 }
 
 /// A pool row as `FACT_POOL_COLUMNS` selects it, without the `similarity` column.
-fn plain_row(row: &FactRecord) -> Value {
+pub(crate) fn plain_row(row: &FactRecord) -> Value {
     let mut value = pool_row(row, Value::Null);
     if let Value::Object(map) = &mut value {
         map.remove("similarity");
