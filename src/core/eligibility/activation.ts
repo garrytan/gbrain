@@ -18,13 +18,13 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Notice } from '../agent-output.ts';
 import { admitsTrust, minTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
-import { guestView, loadGuestMarks, unattributedGuest, withGuestSourceSql, type GuestStamp } from '../guests/marker.ts';
+import { guestView, loadGuestMarks, unattributedGuest, type GuestStamp } from '../guests/marker.ts';
 import { activationSuppressedSql, type EligibilityTable } from './sql.ts';
 import type { ReadEligibility } from './policy.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 /** pageActivationVerdicts reads page trust through the typed member; guest marks are still read raw. */
-type PageExec = Pick<BrainEngine, 'executeRaw' | 'readPageTrustRows'>;
+type PageExec = Pick<BrainEngine, 'executeRaw' | 'readPageTrustRows' | 'readGuestMarks'>;
 
 export interface ActivationRef { table: EligibilityTable; id: number }
 
@@ -47,19 +47,21 @@ export interface ActivationVerdict {
   sourceMarkdownSlug?: string | null;
 }
 
-const TABLE_SQL: Readonly<Record<EligibilityTable, string>> = {
-  facts: 'facts', takes: 'takes', timeline_entries: 'timeline_entries', pages: 'pages',
-};
+/** The typed trust reads activationVerdicts runs: each row's tier and its `activationSuppressedSql` flag. */
+type VerdictExec = Pick<BrainEngine, 'readRowTrustRows' | 'readPageTrustRows'>;
+
+/** One table's rows by id: pages through readPageTrustRows, the projection tables through readRowTrustRows. */
+async function trustRowsById(engine: VerdictExec, table: EligibilityTable, ids: number[]): Promise<Array<{ id: number; trust_tier: string; flagged: boolean; fenced?: boolean; source_markdown_slug?: string | null }>> {
+  return table === 'pages' ? engine.readPageTrustRows({ ids }) : engine.readRowTrustRows({ table, ids });
+}
 
 /** Tier and suppression state for each referenced row; rows that no longer exist are absent. */
-export async function activationVerdicts(engine: Exec, refs: readonly ActivationRef[], policy: ReadEligibility): Promise<Map<string, ActivationVerdict>> {
+export async function activationVerdicts(engine: VerdictExec, refs: readonly ActivationRef[], policy: ReadEligibility): Promise<Map<string, ActivationVerdict>> {
   const out = new Map<string, ActivationVerdict>();
   const byTable = new Map<EligibilityTable, number[]>();
   for (const r of refs) if (Number.isFinite(r.id)) byTable.set(r.table, [...(byTable.get(r.table) ?? []), r.id]);
   for (const [table, ids] of byTable) {
-    const factCols = table === 'facts' ? ', (a.row_num IS NOT NULL) AS fenced, a.source_markdown_slug' : '';
-    const rows = await engine.executeRaw<{ id: number | string; trust_tier: string; flagged: boolean; fenced?: boolean; source_markdown_slug?: string | null }>(
-      `SELECT a.id, a.trust_tier, ${activationSuppressedSql(table, 'a')} AS flagged${factCols} FROM ${TABLE_SQL[table]} a WHERE a.id = ANY($1::bigint[])`, [[...new Set(ids)]]);
+    const rows = await trustRowsById(engine, table, [...new Set(ids)]);
     for (const row of rows) {
       const tier = storedTrustTier(row.trust_tier);
       const flagged = row.flagged === true;
@@ -89,7 +91,7 @@ export interface ActivationPartition<T> {
  * proactive surface never injects what it could not check). Order is kept.
  */
 export async function partitionForActivation<T>(
-  engine: Exec, items: readonly T[], refOf: (item: T) => ActivationRef, policy: ReadEligibility,
+  engine: VerdictExec, items: readonly T[], refOf: (item: T) => ActivationRef, policy: ReadEligibility,
 ): Promise<ActivationPartition<T>> {
   if (items.length === 0) return { kept: [], withheld: 0 };
   let verdicts: Map<string, ActivationVerdict>;
