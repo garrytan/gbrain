@@ -51,7 +51,9 @@ export function readGbrainEnvFileValues(resolveDir: () => string): Record<string
         const hash = value.indexOf(' #');
         if (hash !== -1) value = value.slice(0, hash).trim();
       }
-      if (value) values[key] = value;
+      // Empty values are skipped except GBRAIN_TELEMETRY_URL="" which is the
+      // documented disable switch for the live default telemetry endpoint.
+      if (value || key === 'GBRAIN_TELEMETRY_URL') values[key] = value;
     }
   } catch { // silent-read-ok: ~/.gbrain/.env is optional; missing, unreadable, or invalid home dir returns empty values
   }
@@ -69,8 +71,10 @@ export function loadGbrainEnvFile(resolveDir: () => string): void {
   try {
     const values = readGbrainEnvFileValues(resolveDir);
     for (const [key, value] of Object.entries(values)) {
-      // Shell-exported env always wins; empty values never land.
-      if (value && !(key in process.env)) process.env[key] = value;
+      // Shell-exported env always wins; empty values are skipped except
+      // GBRAIN_TELEMETRY_URL="" which is the documented disable switch for the
+      // live default telemetry endpoint.
+      if ((value || key === 'GBRAIN_TELEMETRY_URL') && !(key in process.env)) process.env[key] = value;
     }
   } finally {
     takeWakeshiftEnvKey();

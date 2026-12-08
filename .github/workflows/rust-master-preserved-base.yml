@@ -1,0 +1,50 @@
+name: Rust master preservation base
+
+# Authoritative base-branch check. Never check out or execute candidate code.
+# Becomes active after the initial workflow merge; configuration is separate.
+on:
+  pull_request_target:
+    branches: [master]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-master-preserved-base-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  master-preserved:
+    name: Rust master preserved (base)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Execute only trusted base code; fetch the PR as Git data.
+          ref: master
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: '1.4.4'
+      - name: Refuse unapproved master tree differences
+        shell: bash
+        env:
+          HEAD_BRANCH: ${{ github.head_ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          cd "$GITHUB_WORKSPACE"
+          git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
+          git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+          [[ "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD" ]]
+          checker="$RUNNER_TEMP/master-preserved.ts"
+          # This YAML and checker come from master; candidate objects are data.
+          git show origin/master:scripts/check-master-preserved.ts > "$checker"
+          cd "$RUNNER_TEMP"
+          bun --no-env-file "$checker" --repo "$GITHUB_WORKSPACE" --head "$PR_HEAD" --no-fetch --branch "$HEAD_BRANCH"
