@@ -3,6 +3,9 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PAGES_MEMBERS = {
+  readAdmittedWriteRequests: 'persistence_journal',
+  writeSyncAdmissionStamp: 'persistence_journal',
+  readSyncAdmissionEffects: 'persistence_journal',
   readIncompleteSyncReceipt: 'persistence_journal',
   readOpenPassWork: 'persistence_journal',
   readIncompleteSyncReceiptRows: 'persistence_journal',

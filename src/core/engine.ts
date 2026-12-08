@@ -1,3 +1,5 @@
+import type { WriteRequest } from './persistence/model.ts';
+import type { SyncAdmissionEffectsInput } from './engine-sql/sync-admission.ts';
 import type { CoreEditNoticeRow } from './engine-sql/trust-tier-reads.ts';
 import type { ExportPageKey, ExportPageKeyQuery, ExportPageRow, ExportWithdrawalRow, NormalizedFenceLines, SegmentedPageHead, BodyManifestRow, BodyManifestMeta, BodyManifestOutline } from './engine-sql/export-reads.ts';
 import type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions } from './page-state/types.ts';
@@ -1022,6 +1024,9 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind
 
   lockSourceForUpdate(sourceId: string): Promise<void>;
+  readAdmittedWriteRequests(principalKind: string, principalId: string, requestIds: readonly string[], committedOnly: boolean): Promise<WriteRequest[]>;
+  writeSyncAdmissionStamp(op: string, fingerprint: string, value: string): Promise<string>;
+  readSyncAdmissionEffects(input: SyncAdmissionEffectsInput): Promise<{ pinned: boolean; destructive: boolean }>;
   insertSource(row: import('./engine-sql/sources.ts').SourceInsert): Promise<void>;
   readPageSizeRows(sourceId: string, maxBytes: number, slugs: readonly string[] | null): Promise<import('./engine-sql/sources.ts').PageSizeRow[]>;
   holdPageEmbedding(pageId: number, reason: string): Promise<void>;

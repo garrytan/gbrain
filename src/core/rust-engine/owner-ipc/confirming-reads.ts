@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readAdmittedWriteRequests', 'readSyncAdmissionEffects',
   'computeFactFingerprints', 'listLivePageTitles',
   'readReceiptBudget', 'listCompactableReceipts', 'listCapacityCounters',
   'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readOpenPassWork',
@@ -76,6 +77,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  writeSyncAdmissionStamp: 'readOpCheckpointRecord for the same operation and fingerprint before another attempt',
   clearTieHeldGenerationRows: 'listHeldGenerationRows for the source and owner prefix before another attempt',
   holdPageEmbedding: 'readSourceRow and readPageSizeRows for the affected source; confirm before another attempt',
   insertSource: 'readSourceRow and readPageSizeRows for the affected source; confirm before another attempt',

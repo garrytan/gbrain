@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 466/708
+# covered: 469/711
+# sync_admission_direct: 3/3
 # fact_write_reads_direct: 2/2
 # receipt_diagnostics_direct: 3/3
 # checkpoint_validation_direct: 3/3
@@ -98,6 +99,9 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readAdmittedWriteRequests	sync_admission_direct	yes	1	no	yes	yes	serves
+writeSyncAdmissionStamp	sync_admission_direct	yes	1	no	yes	yes	serves
+readSyncAdmissionEffects	sync_admission_direct	yes	1	no	yes	yes	serves
 listLivePageTitles	fact_write_reads_direct	yes	1	no	yes	yes	serves
 computeFactFingerprints	fact_write_reads_direct	yes	1	no	yes	yes	serves
 readReceiptBudget	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
@@ -136,7 +140,7 @@ writerReleaseStore	writer_release_direct	yes	2	no	yes	yes	serves
 groupPublishStore	group_publish_direct	yes	2	no	yes	yes	serves
 listWriteRequestsByRequestIds	journal_group_direct	yes	3	no	yes	yes	serves
 listWriteRequestRows	journal_group_direct	yes	1	no	yes	yes	serves
-insertWriteRequestGroup	journal_group_direct	yes	4	no	yes	yes	serves
+insertWriteRequestGroup	journal_group_direct	yes	5	no	yes	yes	serves
 cancelWriteRow	journal_group_direct	yes	1	no	yes	yes	serves
 persistenceUpkeepStore	persistence_upkeep_direct	yes	2	no	yes	yes	serves
 listDerivedStreamSlugs	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
@@ -264,7 +268,7 @@ appendOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 deleteOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 readOpCheckpointRecords	persistence_journal	yes	2	no	yes	yes	serves
 writeOpCheckpointRecords	persistence_journal	yes	4	no	yes	yes	serves
-readOpCheckpointRecord	persistence_journal	yes	5	no	yes	yes	serves
+readOpCheckpointRecord	persistence_journal	yes	6	no	yes	yes	serves
 declarePersistence	persistence_journal	no	0	no	-	-	-
 requireSynchronousCommit	persistence_journal	no	0	no	-	-	-
 claimHousekeepingTurn	persistence_journal	yes	1	no	yes	yes	serves
