@@ -56,3 +56,11 @@ export const detachFenceFactRows: Member<'detachFenceFactRows'> = async (brain, 
 export const moveGuardedFenceRows: Member<'moveGuardedFenceRows'> = async (brain, moves) => {
   await storeCall({ member: 'moveGuardedFenceRows' }, () => brain.moveGuardedFenceRows(JSON.stringify(moves)));
 };
+
+export const clearChangedTakeResolutions: Member<'clearChangedTakeResolutions'> = async (brain, pageId, claims) => {
+  await storeCall({ member: 'clearChangedTakeResolutions' }, () => brain.clearChangedTakeResolutions(pageId, claims));
+};
+
+export const writeFenceTakeResolutions: Member<'writeFenceTakeResolutions'> = async (brain, pageId, resolutions) => {
+  await storeCall({ member: 'writeFenceTakeResolutions' }, () => brain.writeFenceTakeResolutions(pageId, resolutions));
+};

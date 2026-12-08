@@ -64,3 +64,25 @@ export async function expireFenceFacts(raw: Raw, sourceId: string, slug: string,
 export async function refreshFenceFactFields(raw: Raw, sourceId: string, slug: string, fieldRows: string): Promise<void> {
   await raw.executeRaw(FIELD_ROWS_SQL, [sourceId, slug, fieldRows]);
 }
+
+const CLEAR_CHANGED_RESOLUTIONS_SQL = `UPDATE takes k SET resolved_at=NULL,resolved_quality=NULL,
+        resolved_outcome=NULL,resolved_source=NULL,resolved_value=NULL,resolved_unit=NULL,resolved_by=NULL
+      FROM jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text)
+      WHERE k.page_id=$1 AND k.row_num=n.row_num AND k.resolved_at IS NOT NULL AND k.claim IS DISTINCT FROM n.claim`;
+
+const WRITE_RESOLUTIONS_SQL = `UPDATE takes k SET resolved_at=r.resolved_at::timestamptz,resolved_quality=r.resolved_quality,
+        resolved_outcome=r.resolved_outcome,resolved_source=r.resolved_source,resolved_value=r.resolved_value,resolved_unit=r.resolved_unit,
+        resolved_by=r.resolved_by
+      FROM jsonb_to_recordset($2::text::jsonb) AS r(row_num integer,resolved_at text,resolved_quality text,resolved_outcome boolean,
+        resolved_source text,resolved_value real,resolved_unit text,resolved_by text)
+      WHERE k.page_id=$1 AND k.row_num=r.row_num AND (k.resolved_at,k.resolved_quality,k.resolved_outcome,k.resolved_source,k.resolved_value,k.resolved_unit,
+        k.resolved_by) IS DISTINCT FROM (r.resolved_at::timestamptz,r.resolved_quality,r.resolved_outcome,r.resolved_source,r.resolved_value,r.resolved_unit,
+        r.resolved_by)`;
+
+export async function clearChangedTakeResolutions(raw: Raw, pageId: number, claims: string): Promise<void> {
+  await raw.executeRaw(CLEAR_CHANGED_RESOLUTIONS_SQL, [pageId, claims]);
+}
+
+export async function writeFenceTakeResolutions(raw: Raw, pageId: number, resolutions: string): Promise<void> {
+  await raw.executeRaw(WRITE_RESOLUTIONS_SQL, [pageId, resolutions]);
+}

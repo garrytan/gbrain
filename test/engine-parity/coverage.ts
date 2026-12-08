@@ -46,6 +46,7 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  take_resolution_writes_direct: ['clearChangedTakeResolutions', 'writeFenceTakeResolutions'],
   fence_position_writes_direct: ['detachFenceFactRows', 'moveGuardedFenceRows'],
   fence_fact_writes_direct: ['expireFenceFacts', 'refreshFenceFactFields'],
   fence_trust_reads_direct: ['listOccupiedFenceRowNums', 'listTrustedPrivateCopies', 'readLiveFenceFactAt', 'listFactsAboveWriter'],

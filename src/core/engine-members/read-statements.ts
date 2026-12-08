@@ -26,6 +26,8 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  writeFenceTakeResolutions(pageId: number, resolutions: string): Promise<void>;
+  clearChangedTakeResolutions(pageId: number, claims: string): Promise<void>;
   moveGuardedFenceRows(moves: readonly import('../engine-sql/trust-fence.ts').FenceRowMove[]): Promise<void>;
   detachFenceFactRows(ids: readonly number[]): Promise<void>;
   refreshFenceFactFields(sourceId: string, slug: string, fieldRows: string): Promise<void>;
