@@ -152,4 +152,31 @@ describe('fence census reads and writes', () => {
     },
   );
 
+
+  parityTest('trend records filter source and day after typed checkpoint writes', {
+    methods: ['writeOpCheckpointRecords', 'readFenceTrendRecords'],
+  }, async (engine) => {
+    await engine.writeOpCheckpointRecords('fence-trend', [
+      { fingerprint: 'a', record: { source_id: 'default', day: '2026-11-19', count: 2 } },
+      { fingerprint: 'b', record: { source_id: 'default', day: '2026-01-01', count: 4 } },
+      { fingerprint: 'c', record: { source_id: 'other', day: '2026-11-19', count: 8 } },
+    ]);
+    const rows = await engine.readFenceTrendRecords('fence-trend', ['default'], '2026-11-01');
+    expect(rows).toEqual([{ source_id: 'default', day: '2026-11-19', count: 2 }]);
+    return { rows, none: await engine.readFenceTrendRecords('missing', ['default'], '2026-01-01') };
+  });
+
+  parityTest('derived-origin parks require a tombstone and ignore unrelated checkpoint parents', {
+    methods: ['putPage', 'getPage', 'softDeletePage', 'writeOpCheckpointRecords', 'listDerivedOriginParks'],
+  }, async (engine) => {
+    await put(engine, 'notes/parked', 'a body');
+    const page = await engine.getPage('notes/parked');
+    const park = { source_id: 'default', slug: 'notes/parked', reason: 'parity-park' };
+    await engine.writeOpCheckpointRecords('derived-origin-park', [{ fingerprint: String(page!.id), record: park }]);
+    expect(await engine.listDerivedOriginParks('derived-origin-park')).toEqual([]);
+    await engine.softDeletePage('notes/parked');
+    const rows = await engine.listDerivedOriginParks('derived-origin-park');
+    expect(rows).toEqual([park as never]);
+    return { rows, other: await engine.listDerivedOriginParks('other-op') };
+  });
 });
