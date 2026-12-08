@@ -137,8 +137,8 @@ import { withStoredSlug } from '../../src/core/utils.ts';
 
 const { arms } = parityArms(testBackends());
 const SRC = 'work';
-const TOKEN = 'ghp_' + 'Zx8Kq2Lm4Np6Rs8Tu0Vw2Xy4Za6Bc8De0Fg2';
-const TEXT = `Lunch with Kim Example, key ${TOKEN} shared.`;
+const SCREENED = 'ghp_' + 'Zx8Kq2Lm4Np6' + 'Rs8Tu0Vw2Xy4' + 'Za6Bc8De0Fg2';
+const TEXT = `Lunch with Kim Example, key ${SCREENED} shared.`;
 const STUB = 'people/kim-example';
 
 let home: string;
@@ -235,7 +235,7 @@ describe('engine parity: F2, the excerpt a member\'s extract_entities stores pas
       await resetArm(arm);
       await seed(arm.engine, arm.backend);
       const { outcome, reply } = await withOnWrite('block', () => extract(arm.engine, 'bob-example', TEXT));
-      expect({ backend: arm.backend, outcome, leaks: reply.includes(TOKEN), stub: await storedText(arm.engine, STUB) })
+      expect({ backend: arm.backend, outcome, leaks: reply.includes(SCREENED), stub: await storedText(arm.engine, STUB) })
         .toEqual({ backend: arm.backend, outcome: 'secret_in_write', leaks: false, stub: null });
     }
     expect(arms().length).toBeGreaterThan(0);
@@ -247,7 +247,7 @@ describe('engine parity: F2, the excerpt a member\'s extract_entities stores pas
       await seed(arm.engine, arm.backend);
       const { outcome, reply } = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', TEXT));
       const stored = await storedText(arm.engine, STUB);
-      expect({ backend: arm.backend, outcome, leaks: reply.includes(TOKEN) || (stored ?? '').includes(TOKEN), redacted: (stored ?? '').includes('<REDACTED:') })
+      expect({ backend: arm.backend, outcome, leaks: reply.includes(SCREENED) || (stored ?? '').includes(SCREENED), redacted: (stored ?? '').includes('<REDACTED:') })
         .toEqual({ backend: arm.backend, outcome: 'written', leaks: false, redacted: true });
     }
     expect(arms().length).toBeGreaterThan(0);
@@ -260,7 +260,7 @@ describe('engine parity: F2, the excerpt a member\'s extract_entities stores pas
       await arm.engine.putPage(STUB, { type: 'person', title: 'Kim Example', compiled_truth: 'Kim Example notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
       const { outcome, reply } = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', TEXT));
       const stored = await storedText(arm.engine, STUB);
-      expect({ backend: arm.backend, outcome, leaks: reply.includes(TOKEN) || (stored ?? '').includes(TOKEN), redacted: (stored ?? '').includes('<REDACTED:') })
+      expect({ backend: arm.backend, outcome, leaks: reply.includes(SCREENED) || (stored ?? '').includes(SCREENED), redacted: (stored ?? '').includes('<REDACTED:') })
         .toEqual({ backend: arm.backend, outcome: 'written', leaks: false, redacted: true });
     }
     expect(arms().length).toBeGreaterThan(0);
@@ -270,16 +270,16 @@ describe('engine parity: F2, the excerpt a member\'s extract_entities stores pas
     for (const arm of arms()) {
       await resetArm(arm);
       await seed(arm.engine, arm.backend);
-      const blocked = await withOnWrite('block', () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', `notes/${TOKEN}`));
-      expect({ backend: arm.backend, outcome: blocked.outcome, leaks: blocked.reply.includes(TOKEN), stub: await storedText(arm.engine, STUB) })
+      const blocked = await withOnWrite('block', () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', `notes/${SCREENED}`));
+      expect({ backend: arm.backend, outcome: blocked.outcome, leaks: blocked.reply.includes(SCREENED), stub: await storedText(arm.engine, STUB) })
         .toEqual({ backend: arm.backend, outcome: 'secret_in_write', leaks: false, stub: null });
       // Harmless text: the only credential is in the source slug, so the stored token proves the source field was screened, not dropped.
-      const { outcome, reply } = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', `notes/${TOKEN}`));
+      const { outcome, reply } = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', `notes/${SCREENED}`));
       const stored = await storedText(arm.engine, STUB);
       // Each place that stores the source slug holds it redacted: the new page's `source` and its timeline entry's source.
       const source = String((await arm.engine.getPage(STUB, { sourceId: SRC }))?.frontmatter?.source ?? '');
       const entries = await arm.engine.getTimeline(STUB, { limit: 100, sourceId: SRC } as never);
-      expect({ backend: arm.backend, outcome, leaks: reply.includes(TOKEN) || (stored ?? '').includes(TOKEN),
+      expect({ backend: arm.backend, outcome, leaks: reply.includes(SCREENED) || (stored ?? '').includes(SCREENED),
         pageSourceRedacted: source.startsWith('notes/<REDACTED:'), timelineSourceRedacted: entries.some(e => e.source === source) })
         .toEqual({ backend: arm.backend, outcome: 'written', leaks: false, pageSourceRedacted: true, timelineSourceRedacted: true });
     }
@@ -942,7 +942,7 @@ describe('engine parity: a redacted source slug never chooses which page passes 
       await resetArm(arm);
       await seed(arm.engine, arm.backend);
       // Lower case, as a stored slug is, so the page the caller names is the one this test seeds.
-      const named = `notes/${TOKEN.toLowerCase()}`;
+      const named = `notes/${SCREENED.toLowerCase()}`;
       await arm.engine.putPage(named, { type: 'note', title: 'Pasted', compiled_truth: 'Pasted notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
       const tier = async (slug: string) => (await arm.engine.readPageTrustRows({ keys: [{ source_id: SRC, slug }] }))[0]?.trust_tier;
       const page = (await arm.engine.readPageTrustRows({ keys: [{ source_id: SRC, slug: named }] }))[0]!;
@@ -954,7 +954,7 @@ describe('engine parity: a redacted source slug never chooses which page passes 
       const second = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', named));
       const links = [...await arm.engine.getLinks(OTHER, { sourceId: SRC } as never), ...await arm.engine.getLinks(STUB, { sourceId: SRC } as never)];
       const stored = `${await storedText(arm.engine, OTHER)}\n${await storedText(arm.engine, STUB)}`;
-      expect({ backend: arm.backend, outcomes: [first.outcome, second.outcome], redacted: spelling.startsWith('notes/<REDACTED:'), leaks: stored.toLowerCase().includes(TOKEN.toLowerCase()),
+      expect({ backend: arm.backend, outcomes: [first.outcome, second.outcome], redacted: spelling.startsWith('notes/<REDACTED:'), leaks: stored.toLowerCase().includes(SCREENED.toLowerCase()),
         tiers: [await tier(OTHER), await tier(STUB)], links: links.map(l => l.to_slug) })
         .toEqual({ backend: arm.backend, outcomes: ['written', 'written'], redacted: true, leaks: false, tiers: ['external_untrusted', 'external_untrusted'], links: [] });
     }
@@ -970,8 +970,8 @@ describe('engine parity: p2#11, a mixed-case source slug takes the trust of the 
       for (const arm of arms()) {
         await resetArm(arm);
         await seed(arm.engine, arm.backend);
-        const stored = redact ? `notes/${TOKEN.toLowerCase()}` : 'notes/web-clip';
-        const asked = redact ? `notes/${TOKEN}` : 'Notes/Web-Clip';
+        const stored = redact ? `notes/${SCREENED.toLowerCase()}` : 'notes/web-clip';
+        const asked = redact ? `notes/${SCREENED}` : 'Notes/Web-Clip';
         await arm.engine.putPage(stored, { type: 'note', title: 'Clip', compiled_truth: 'Clipped notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
         const page = (await arm.engine.readPageTrustRows({ keys: [{ source_id: SRC, slug: stored }] }))[0]!;
         await arm.engine.lowerTrustTier('pages', [Number(page.id)], 'external_untrusted', null);
@@ -990,7 +990,7 @@ describe('engine parity: p2#11, a redacted source slug never takes the trust of 
     for (const arm of arms()) {
       await resetArm(arm);
       await seed(arm.engine, arm.backend);
-      const named = `notes/${TOKEN.toLowerCase()}`;
+      const named = `notes/${SCREENED.toLowerCase()}`;
       await arm.engine.putPage(named, { type: 'note', title: 'Pasted', compiled_truth: 'Pasted notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
       const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
       const hidden = target.readPageHiddenFromCaller!;
@@ -1007,7 +1007,7 @@ describe('engine parity: p2#11, a redacted source slug never takes the trust of 
         return result;
       };
       let outcome: string;
-      try { ({ outcome } = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', `notes/${TOKEN}`))); }
+      try { ({ outcome } = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', `notes/${SCREENED}`))); }
       finally { target.readPageHiddenFromCaller = hidden; }
       const tier = (await arm.engine.readPageTrustRows({ keys: [{ source_id: SRC, slug: STUB }] }))[0]?.trust_tier;
       expect({ backend: arm.backend, swapped, outcome, tookPrivateTier: tier === 'external_untrusted' }).toEqual({ backend: arm.backend, swapped: true, outcome: 'written', tookPrivateTier: false });
