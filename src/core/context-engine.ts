@@ -1392,7 +1392,7 @@ export function createGBrainContextEngine(ctx: {
       const activeFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
       return assembleTurn({
         sessionId, sessionKey, turnId, tokenBudget, availableTools, checkpointSid, workspaceDir,
-        messages: msgs, effectiveMessages, hasCurrentPrompt, scopeParams,
+        messages: msgs, effectiveMessages, hasCurrentPrompt, includesCurrentPrompt, currentPrompt: hasCurrentPrompt ? prompt : undefined, scopeParams,
         runtimeContext: runtimeContext as Record<string, unknown> | undefined,
         hasHostResolver: typeof ctx.resolveEntities === 'function',
         promptCacheMode: ctx.promptCacheMode, sessionScopePolicy: ctx.sessionScopePolicy,

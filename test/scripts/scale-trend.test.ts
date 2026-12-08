@@ -5,6 +5,10 @@
  * passes at 20k five nights in a row, then 50k). Both read only the reports.
  */
 import { expect, test } from 'bun:test';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { load as loadYaml } from 'js-yaml';
 import { assessCeilings, nightlyTiers, type TrendReport, type TrendRun } from '../../scripts/scale/trend.ts';
 
 const report = (engine: string, pages: number, search: number, health: number, rate: 'pass' | 'fail' = 'pass'): TrendReport => ({
@@ -48,4 +52,32 @@ test('nightly sizes: 10k + 20k until the 20k rate gate passes five nights in a r
 test('a 20k cell with no report (killed or cancelled) blocks promotion to 50k', () => {
   const pgliteMissing = runs(5, () => [report('postgres', 20_000, 1, 1)]);
   expect(nightlyTiers(pgliteMissing)).toMatchObject({ tiers: [10_000, 20_000], reason: expect.stringContaining('0 of the last 5') });
+});
+
+test('the nightly planner runs from the plan job\'s sparse checkout, and a planner crash fails the job', () => {
+  const root = join(import.meta.dir, '../..');
+  const workflow = loadYaml(readFileSync(join(root, '.github/workflows/scale-tier.yml'), 'utf8')) as {
+    jobs: { plan: { steps: Array<{ id?: string; uses?: string; run?: string; with?: Record<string, string> }> } };
+  };
+  const steps = workflow.jobs.plan.steps;
+  const sparse = [...new Set(steps.filter(s => s.uses?.startsWith('actions/checkout@'))
+    .flatMap(s => String(s.with?.['sparse-checkout'] ?? '').split('\n').map(p => p.trim()).filter(Boolean)))];
+  expect(sparse.length).toBeGreaterThan(0);
+  // The schedule branch must not swallow a crash (it hid a missing-module crash for months).
+  const plan = steps.find(s => s.id === 'plan')!.run!;
+  expect(plan).toContain('bun scripts/scale/trend.ts --json');
+  expect(plan).not.toMatch(/trend\.ts[^\n]*\|\|/);
+
+  const tree = mkdtempSync(join(tmpdir(), 'gbrain-scale-sparse-'));
+  try {
+    for (const path of sparse) cpSync(join(root, path), join(tree, path), { recursive: true });
+    const reports = join(tree, 'no-reports');
+    mkdirSync(reports);
+    const r = Bun.spawnSync([process.execPath, 'scripts/scale/trend.ts', '--json', '--dir', reports], { cwd: tree, stdout: 'pipe', stderr: 'pipe' });
+    expect(r.stderr.toString()).not.toContain('Cannot find');
+    expect(r.exitCode).toBe(0);
+    expect(JSON.parse(r.stdout.toString()).tiers).toEqual([10_000, 20_000]);
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
 });
