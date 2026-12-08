@@ -283,6 +283,7 @@ test/engine-parity/version-purge-reads-direct.test.ts
 test/engine-parity/versions-raw.test.ts
 test/engine-parity/wanted-links.test.ts
 test/engine-parity/wanted-pages-direct.test.ts
+test/engine-parity/withdrawal-claim-direct.test.ts
 test/engine-parity/withdrawal-coverage-direct.test.ts
 test/engine-parity/withdrawal-discovery-reads.test.ts
 test/engine-parity/withdrawal-match-direct.test.ts

@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
+  readFactWithdrawalClaim: 'facts',
   planFactPurgeTakes: 'takes',
   readSourceWriteRow: 'sources',
   readBeliefTombstones: 'belief_ledger',

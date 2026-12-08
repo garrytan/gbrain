@@ -1,3 +1,4 @@
+import type { FactWithdrawalClaim, FactWithdrawalClaimSpec } from '../engine.ts';
 import type { CallerPageAccessRow, PagePolicyPart } from '../engine-sql/page-visibility.ts';
 import type { PrivateOnlySlugScope } from '../engine-sql/page-visibility.ts';
 import type { WantedPageRow } from '../engine-sql/cli-reads-ops.ts';
@@ -12,6 +13,7 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  readFactWithdrawalClaim(spec: FactWithdrawalClaimSpec): Promise<FactWithdrawalClaim | null>;
   readPageWorldVisible(sourceId: string, slug: string): Promise<boolean>;
   readCallerPageAccess(pages: readonly { source_id: string; slug: string }[], opts: { policy: PagePolicyPart }): Promise<CallerPageAccessRow[]>;
   readPageHiddenFromCaller(sourceId: string, slug: string, opts: { policy: PagePolicyPart }): Promise<boolean>;
