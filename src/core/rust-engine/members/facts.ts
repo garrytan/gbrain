@@ -3,6 +3,12 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
+  listRequestsForSlugs: 'persistence_journal',
+  readJournalCeiling: 'persistence_journal',
+  sweepJournalChunk: 'persistence_journal',
+  readEffectBytes: 'persistence_journal',
+  redactWriteRequestRow: 'persistence_journal',
+  releaseTerminalBytes: 'persistence_journal',
   listRequestsCarryingClaim: 'facts',
   listStagingPartEdges: 'facts',
   listStagingsHoldingClaim: 'facts',

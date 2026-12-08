@@ -18,6 +18,7 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  'listRequestsForSlugs', 'readJournalCeiling', 'sweepJournalChunk', 'readEffectBytes',
   'listStagingPartEdges', 'listStagingsHoldingClaim', 'purgeSubjectPageLive', 'listPurgePagesById', 'listPurgeMatchCandidates', 'listRequestsCarryingClaim',
   'listWriteRequestRows', 'listWriteRequestsByRequestIds',
   'listDerivedStreamSlugs', 'listMissingPreimages', 'listBeliefCarrierEvents', 'readBeliefEventValue', 'listBeliefQuotingRows', 'listPageBeliefLifetimes', 'listPagePurgeLiveClaims', 'listPageVersionFenceBodies', 'listLifetimeClaimEvents', 'listPurgeCarrierVersions', 'listKnownBeliefSubjectKeys',
@@ -71,6 +72,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'redactWriteRequestRow', 'releaseTerminalBytes',
   'writerReleaseStore',
   'groupPublishStore',
   'insertWriteRequestGroup', 'cancelWriteRow',

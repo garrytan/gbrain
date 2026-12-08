@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'listRequestsForSlugs', 'readJournalCeiling', 'sweepJournalChunk', 'readEffectBytes',
   'listStagingPartEdges', 'listStagingsHoldingClaim', 'purgeSubjectPageLive', 'listPurgePagesById', 'listPurgeMatchCandidates', 'listRequestsCarryingClaim',
   'listWriteRequestRows', 'listWriteRequestsByRequestIds',
   'listDerivedStreamSlugs', 'listMissingPreimages', 'listBeliefCarrierEvents', 'readBeliefEventValue', 'listBeliefQuotingRows', 'listPageBeliefLifetimes', 'listPagePurgeLiveClaims', 'listPageVersionFenceBodies', 'listLifetimeClaimEvents', 'listPurgeCarrierVersions', 'listKnownBeliefSubjectKeys',
@@ -68,6 +69,9 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  redactWriteRequestRow: 'readWriteRequest and counter rows for the affected request; confirm before another attempt',
+  releaseTerminalBytes: 'readWriteRequest and counter rows for the affected request; confirm before another attempt',
+
   writerReleaseStore: 'readManagedModeRows and source bindings before another activation attempt',
   groupPublishStore: 'readWriteRequest for each affected request; confirm publication state before another attempt',
   insertWriteRequestGroup: 'readWriteRequest for the affected client request id; confirm before retrying',

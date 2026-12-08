@@ -7,7 +7,15 @@ import type * as FactsRecallSql from '../engine-sql/facts-recall.ts';
 import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
 import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts';
 
+import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
+
 export interface FactsStatementMembers {
+  listRequestsForSlugs(sourceId: string, slugs: readonly string[], limit: number, after: string): Promise<PagePurgeJournalSql.SlugRequestRow[]>;
+  readJournalCeiling(sourceId: string): Promise<string | null>;
+  sweepJournalChunk(q: PagePurgeJournalSql.JournalChunkQuery): Promise<PagePurgeJournalSql.JournalSweepChunk>;
+  readEffectBytes(requestId: string): Promise<number>;
+  redactWriteRequestRow(redaction: PagePurgeJournalSql.RequestRedaction): Promise<void>;
+  releaseTerminalBytes(key: string, bytes: number): Promise<void>;
   listStagingPartEdges(sourceId: string, keep: number, after: { id: string; part: number }): Promise<FactsPurgeSql.StagingPartEdge[]>;
   listStagingsHoldingClaim(sourceId: string, claim: string): Promise<string[]>;
   purgeSubjectPageLive(sourceId: string, slug: string): Promise<boolean>;
