@@ -499,6 +499,16 @@ test('CR-terminated JSONC line comments keep the next line', () => {
   expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
 });
 
+test('U+2028 and U+2029 end JSONC line comments and parse as whitespace', () => {
+  for (const sep of ['\u2028', '\u2029']) {
+    const f = fixture(); f.commit('tsconfig.json', `{\n// note${sep}\n"include":[]${sep}}`);
+    expect(f.run('--branch', 'fix/plain').exitCode).toBe(0);
+    f.commit('tsconfig.json', `{\n// note${sep}"compilerOptions":{"paths":{"@loader":["src/core/rust-engine/addon-loader.ts"]}}\n}`);
+    f.commit('src/eval/example/sep.ts', "import '@loader';");
+    expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+  }
+});
+
 test('baseUrl dot-slash is equivalent to dot', () => {
   const f = fixture(); f.commit('tsconfig.json', JSON.stringify({ compilerOptions: { baseUrl: './' } }));
   expect(f.run('--branch', 'fix/plain').exitCode).toBe(0);

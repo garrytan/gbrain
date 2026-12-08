@@ -124,6 +124,8 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     const paths = undone.get(commit) ?? new Set<string>(); paths.add(path); undone.set(commit, paths);
   };
   // Read master history once; per-path git log calls make large cuts quadratic.
+  let firstParents: Set<string> | undefined;
+  const mainline = () => firstParents ??= new Set(git(root, 'rev-list', '--first-parent', master).trim().split('\n'));
   const histories = new Map<string, { commit: string; blob: string; mode: string; oldBlob: string; oldMode: string }[]>();
   // Merges count only for what they changed against their first parent; side commits keep their own rows.
   const tokens = git(root, 'log', '--topo-order', '--diff-merges=first-parent', '--format=COMMIT:%H', '--raw', '-z', '--no-abbrev', '--find-renames', master).split('\0');
@@ -168,7 +170,8 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     // First-parent rows omit a merge that kept its first parent over a side carrying this revision; it discarded it.
     const ancestor = (a: string, b: string) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd: root }).status === 0;
     const same = (a: string, b: string) => spawnSync('git', ['--literal-pathspecs', 'diff', '--quiet', a, b, '--', path], { cwd: root }).status === 0;
-    const discards = (revision: string) => git(root, '--literal-pathspecs', 'log', '--merges', '--full-history', '--ancestry-path', '--format=%H %P', `${revision}..${master}`, '--', path)
+    // Only content mainline never held can have been discarded; this skips the walk for nearly every match.
+    const discards = (revision: string) => history.some(row => row.blob === blob && row.mode === mode && mainline().has(row.commit)) ? [] : git(root, '--literal-pathspecs', 'log', '--merges', '--full-history', '--ancestry-path', '--format=%H %P', `${revision}..${master}`, '--', path)
       .trim().split('\n').filter(Boolean).map(line => line.split(' ')).filter(([merge, first, ...sides]) => !ancestor(revision, first!)
         && same(first!, merge!) && sides.some(side => ancestor(revision, side) && !same(side, merge!))).map(([merge]) => merge!);
     const newer: string[] = [];
@@ -225,7 +228,7 @@ function mergedChanges(root: string, master: string, head: string): string[] {
 }
 // tsconfig is JSONC: drop comments, then trailing commas, outside strings; JSON.parse still rejects the rest.
 function parseJsonc(text: string): unknown {
-  const bare = text.replace(/^\uFEFF/, '').replace(/"(?:[^"\\\n]|\\.)*"|\/\/[^\n\r\u2028\u2029]*|\/\*[\s\S]*?\*\//g, m => m.startsWith('"') ? m : ' ');
+  const bare = text.replace(/^\uFEFF/, '').replace(/"(?:[^"\\\n]|\\.)*"|\/\/[^\n\r\u2028\u2029]*|[\u2028\u2029]|\/\*[\s\S]*?\*\//g, m => m.startsWith('"') ? m : ' ');
   return JSON.parse(bare.replace(/"(?:[^"\\\n]|\\.)*"|,(\s*[}\]])/g, (m, tail?: string) => tail ?? m));
 }
 function routingOptions(root: string, ref: string) {
