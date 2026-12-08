@@ -451,6 +451,7 @@ test/setup-pi-skill-extension.test.ts	(file-level)	8	readFileSync
 test/shadow-adapter-identity.test.ts	parallel branches	5	readFileSync
 test/shadow-drill.test.ts	the probe of the opened copy	7	readFileSync
 test/shadow-drill.test.ts	the stop word list is the Rust engine list (review round 2)	2	readFileSync
+test/shadow-follow-units.test.ts	fingerprint probe v2: per-code-point answers	6	readFileSync
 test/shadow-follow-units.test.ts	follow child	16	readFileSync
 test/shadow-replay.test.ts	comparison	2	readFileSync
 test/shadow-replay.test.ts	replay child (in-memory arms)	4	readFileSync

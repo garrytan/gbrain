@@ -4,6 +4,7 @@
  * `lower()` and `[[:space:]]` answer for every code point in one query and compares it with PGLite's (the committed fixture
  * Rust matches), then runs a corpus sample through the SQL functions. It fails only when a stored fact holds a differing code point.
  */
+import { digestQuery } from '../core/persistence/graduation-digest.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { FactFingerprints } from '../core/rust-engine/store.ts';
 import { foldReference, probeSeedFingerprintContext } from './seed-fingerprint-context.ts';
@@ -90,7 +91,10 @@ export async function probeOnPrimary(engine: BrainEngine): Promise<{ sql: Finger
     `/* shadow-follow read */ ${FOLD_TABLE_SQL}`)).map(charRow);
   // The reference is the validated fold this source seeds, not PGLite's native table.
   // The follower compares discriminating corpus hashes with its actual store before accepting this evidence.
-  const context = await probeSeedFingerprintContext((sql, params) => engine.executeRaw(sql, params ?? [])).catch(() => null);
+  const context = await probeSeedFingerprintContext(digestQuery(engine)).catch(error => {
+    if ((error as { code?: string }).code !== 'shadow_seed_fingerprint_context') throw error;
+    return null; // An unsupported primary keeps the conservative native probe, never empty success.
+  });
   const differing = differingCodePoints(chars, context ? await foldReference(context) : ref);
   let seeded = 0;
   const sample = ref.rows.filter((r) => !r.name.startsWith('seeded ') || seeded++ % SAMPLE_EVERY === 0);
