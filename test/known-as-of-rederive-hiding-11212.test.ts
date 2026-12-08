@@ -38,6 +38,7 @@ import { readPageAtTime } from '../src/core/belief/page-at-time.ts';
 import { beliefChanges } from '../src/core/belief/changes.ts';
 import { readBeliefHistory } from '../src/core/belief/history.ts';
 import { preimageGaps } from '../src/core/belief/preimages.ts';
+import { replayPurges, type PurgeMirrorLine } from '../src/core/belief/purge-mirror.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
@@ -231,20 +232,28 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       // Note: b.sourceId is a non-default source name? Create an isolated sibling sourceA & sourceB alongside 'default' so scoped misses never leak 'default'.
       const sourceA = `${b.sourceId}-a`;
       const sourceB = `${b.sourceId}-b`;
+      const sourceC = `${b.sourceId}-c`;
       const rootA = join(b.root, 'source-a');
       const rootB = join(b.root, 'source-b');
+      const rootC = join(b.root, 'source-c');
       mkdirSync(rootA, { recursive: true });
       mkdirSync(rootB, { recursive: true });
+      mkdirSync(rootC, { recursive: true });
       await b.engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2)', [sourceA, rootA]);
       await b.engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2)', [sourceB, rootB]);
+      await b.engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2)', [sourceC, rootC]);
       await claimWorktree(b.engine, sourceA, rootA);
       await claimWorktree(b.engine, sourceB, rootB);
+      await claimWorktree(b.engine, sourceC, rootC);
       const ctxA = { ...b.ctx, sourceId: sourceA };
       const ctxB = { ...b.ctx, sourceId: sourceB };
+      const ctxC = { ...b.ctx, sourceId: sourceC };
       const brainA = brainApi(b.engine, ctxA, rootA, sourceA);
       const brainB = brainApi(b.engine, ctxB, rootB, sourceB);
+      const brainC = brainApi(b.engine, ctxC, rootC, sourceC);
       await brainA.enable();
       await brainB.enable();
+      // sourceC deliberately stays WITHOUT a belief ledger until AFTER the purge (tests first-time enableBeliefLedger while marked needs_rederive).
 
       const t0 = await at(b);
       const crossSlug = 'atoms/cross-source-derived-example';
@@ -292,6 +301,13 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       );
       const litDerivedSlug = 'atoms/derived-lit#line=9';
       await importFromContent(b.engine, litDerivedSlug, beliefPage({ type: 'atom', title: 'Derived Lit', prose: 'Derived literal anchor canary_cross_lit.', frontmatter: { visibility: 'world' } }), { sourceId: sourceB, noEmbed: true });
+      const firstEnableSlug = 'atoms/first-enable-derived-example';
+      await brainC.put(firstEnableSlug, beliefPage({ type: 'atom', title: 'First Enable Derived', prose: 'Contaminated first-enable canary_first_enable_dirty.', frontmatter: { visibility: 'world' } }));
+      const dbFactSlug = 'notes/cross-dbfact-entity-example';
+      const [dbFactRow] = await b.engine.transaction(tx => withCoordinatedWrite(tx, [sourceB], () =>
+        tx.executeRaw<{ id: number }>(`INSERT INTO facts(source_id, entity_slug, fact, kind, visibility, notability, source, confidence, trust_tier)
+          VALUES($1, $2, 'Derived db fact canary_cross_dbfact', 'fact', 'world', 'medium', 'synthesis', 0.9, 'derived_synthesis') RETURNING id`, [sourceB, dbFactSlug]),
+        TEST_WRITE_ATTRIBUTION));
       const [renamedRow] = await b.engine.executeRaw<{ id: number }>(
         'SELECT id FROM pages WHERE source_id = $1 AND slug = $2',
         [b.sourceId, newSlug],
@@ -300,12 +316,18 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         'SELECT id FROM pages WHERE source_id = $1 AND slug = $2',
         [sourceB, litDerivedSlug],
       );
-      await b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId, sourceA, sourceB], async () => {
+      const [firstEnableRow] = await b.engine.executeRaw<{ id: number }>(
+        'SELECT id FROM pages WHERE source_id = $1 AND slug = $2',
+        [sourceC, firstEnableSlug],
+      );
+      await b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId, sourceA, sourceB, sourceC], async () => {
         await recordDerivationInputs(tx, { table: 'pages', id: crossRow!.id, sourceId: sourceB }, [{ table: 'pages', id: inputRow!.id }]);
         await recordDerivationInputs(tx, { table: 'pages', id: sharedARow!.id, sourceId: sourceA }, [{ table: 'pages', id: inputRow!.id }]);
         await recordDerivationInputs(tx, { table: 'pages', id: scopedARow!.id, sourceId: sourceA }, [{ table: 'pages', id: inputRow!.id }]);
         await recordDerivationInputs(tx, { table: 'pages', id: renamedRow!.id, sourceId: b.sourceId }, [{ table: 'pages', id: inputRow!.id }]);
         await recordDerivationInputs(tx, { table: 'pages', id: litRow!.id, sourceId: sourceB }, [{ table: 'pages', id: inputRow!.id }]);
+        await recordDerivationInputs(tx, { table: 'facts', id: Number(dbFactRow!.id), sourceId: sourceB }, [{ table: 'pages', id: inputRow!.id }]);
+        await recordDerivationInputs(tx, { table: 'pages', id: firstEnableRow!.id, sourceId: sourceC }, [{ table: 'pages', id: inputRow!.id }]);
       }, TEST_WRITE_ATTRIBUTION));
 
       // Before purge: local known_as_of on literal #line= slug before coverage_from returns coverage_from via readHistoricalWithLineAnchor (src/core/ops/get-page-body.ts).
@@ -396,6 +418,18 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await enableBeliefLedger(b.engine, sourceB);
       const tCrossPostHideBaseline = await at(b);
 
+      // Coverage restart on sourceB must not expose a cross-source DB-only derived fact via readBeliefHistory,
+      // either while needs_rederive is set or after needs_rederive is cleared without a clean re-assertion.
+      const dbFactHist = await readBeliefHistory(b.engine, { sourceId: sourceB, slug: dbFactSlug, remote: false });
+      expect(JSON.stringify(dbFactHist)).not.toContain('canary_cross_dbfact');
+      await b.engine.executeRaw(`DELETE FROM needs_rederive WHERE derived_table = 'facts' AND derived_id = $1`, [String(dbFactRow!.id)]);
+      const dbFactHistAfterClear = await readBeliefHistory(b.engine, { sourceId: sourceB, slug: dbFactSlug, remote: false });
+      expect(JSON.stringify(dbFactHistAfterClear)).not.toContain('canary_cross_dbfact');
+
+      // An ordinary edit on a live cross-source page while still marked needs_rederive must not reopen history once needs_rederive clears.
+      await brainB.put(crossSlug, beliefPage({ type: 'atom', title: 'Cross Derived', prose: 'Contaminated edit while marked canary_cross_while_marked.', frontmatter: { visibility: 'world' } }));
+      const tWhileMarkedEdit = await at(b);
+
       await b.engine.executeRaw(`DELETE FROM needs_rederive WHERE derived_table = 'pages' AND derived_id = $1`, [String(crossRow!.id)]);
       await brainB.put(crossSlug, beliefPage({ type: 'atom', title: 'Cross Derived', prose: 'Clean cross rederived canary_cross_rederived_clean.', frontmatter: { visibility: 'world' } }));
       const tCrossRederived = await at(b);
@@ -403,10 +437,65 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       for (const [who, ctx] of [['local', ctxB], ['remote', remoteB]] as const) {
         expect(await call(ctx, 'get_page', { slug: crossSlug, source_id: sourceB, known_as_of: tCrossPostHideBaseline, include_deleted: true }))
           .toMatchObject({ ok: false, code: 'page_not_found' });
+        expect(await call(ctx, 'get_page', { slug: crossSlug, source_id: sourceB, known_as_of: tWhileMarkedEdit, include_deleted: true }))
+          .toMatchObject({ ok: false, code: 'page_not_found' });
         const crossVersions = await call(ctx, 'get_versions', { slug: crossSlug, source_id: sourceB, known_as_of: tCrossRederived, include_body: true, diff: true });
-        expect({ who, ok: crossVersions.ok, hasClean: crossVersions.text.includes('canary_cross_rederived_clean'), leakedOld: crossVersions.text.includes('canary_cross_v') })
-          .toEqual({ who, ok: true, hasClean: true, leakedOld: false });
+        expect({ who, ok: crossVersions.ok, hasClean: crossVersions.text.includes('canary_cross_rederived_clean'), leakedOld: crossVersions.text.includes('canary_cross_v'), leakedMarked: crossVersions.text.includes('canary_cross_while_marked') })
+          .toEqual({ who, ok: true, hasClean: true, leakedOld: false, leakedMarked: false });
       }
+
+      // First-time enableBeliefLedger on sourceC while a page is still marked needs_rederive must persist a derived.hidden cutoff
+      // so clearing needs_rederive and re-deriving never exposes the baseline's contaminated preimage.
+      await enableBeliefLedger(b.engine, sourceC);
+      const tFirstBaseline = await at(b);
+      expect((await scanBeliefDrift(b.engine, sourceC, { deep: true })).drifted).toEqual([]);
+      await b.engine.executeRaw(`DELETE FROM needs_rederive WHERE derived_table = 'pages' AND derived_id = $1`, [String(firstEnableRow!.id)]);
+      await brainC.put(firstEnableSlug, beliefPage({ type: 'atom', title: 'First Enable Derived', prose: 'Clean first-enable canary_first_enable_clean.', frontmatter: { visibility: 'world' } }));
+      const tFirstRederived = await at(b);
+
+      const remoteC = { ...remoteOf(b, [sourceC]), sourceId: sourceC } as unknown as BeliefBrain['ctx'];
+      for (const [who, ctx] of [['local', ctxC], ['remote', remoteC]] as const) {
+        expect(await call(ctx, 'get_page', { slug: firstEnableSlug, source_id: sourceC, known_as_of: tFirstBaseline, include_deleted: true }))
+          .toMatchObject({ ok: false, code: 'page_not_found' });
+        const cVersions = await call(ctx, 'get_versions', { slug: firstEnableSlug, source_id: sourceC, known_as_of: tFirstRederived, include_body: true, diff: true });
+        expect({ who, ok: cVersions.ok, hasClean: cVersions.text.includes('canary_first_enable_clean'), leakedDirty: cVersions.text.includes('canary_first_enable_dirty') })
+          .toEqual({ who, ok: true, hasClean: true, leakedDirty: false });
+      }
+    }, { managed: false }), 120_000);
+
+    test('pre-ledger restore replay (no belief_events table) succeeds when derivation_inputs exist', () => brain(async b => {
+      const inputSlug = 'notes/preledger-input-example';
+      const derivedSlug = 'atoms/preledger-derived-example';
+      await b.put(inputSlug, beliefPage({ type: 'note', title: 'Preledger Input', prose: 'Preledger input body.' }));
+      await b.put(derivedSlug, beliefPage({ type: 'atom', title: 'Preledger Derived', prose: 'Preledger derived body.' }));
+      const [inputRow] = await b.engine.executeRaw<{ id: number; content_hash: string; incarnation: string }>(
+        'SELECT p.id, p.content_hash, s.incarnation::text AS incarnation FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.source_id = $1 AND p.slug = $2',
+        [b.sourceId, inputSlug],
+      );
+      const [derivedRow] = await b.engine.executeRaw<{ id: number }>(
+        'SELECT id FROM pages WHERE source_id = $1 AND slug = $2',
+        [b.sourceId, derivedSlug],
+      );
+      await b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId],
+        () => recordDerivationInputs(tx, { table: 'pages', id: derivedRow!.id, sourceId: b.sourceId }, [{ table: 'pages', id: inputRow!.id }]),
+        TEST_WRITE_ATTRIBUTION));
+      // Drop belief_events to simulate a pre-ledger (v248) archive that has derivation_inputs.
+      await b.engine.executeRaw('DROP TABLE belief_events CASCADE');
+      const reqId = randomUUID();
+      const nowIso = new Date().toISOString();
+      const lines: PurgeMirrorLine[] = [
+        { kind: 'intent', request: reqId, request_id: randomUUID(), source_id: b.sourceId, source_incarnation: inputRow!.incarnation, scope: 'page',
+          slug: inputSlug, purge_epoch: 1, content_hashes: [inputRow!.content_hash], facts: [], takes: [], lifetimes: [], recorded_at: nowIso },
+        { kind: 'committed', request: reqId, recorded_at: nowIso },
+      ];
+      const replay = await replayPurges(b.engine, { lines, archivedAt: new Date(Date.now() - 60_000).toISOString(), apply: true });
+      expect(replay.ledger).toBe('absent');
+      expect(replay.replays.length).toBe(1);
+      const [mark] = await b.engine.executeRaw<{ n: number }>(
+        `SELECT count(*)::int AS n FROM needs_rederive WHERE derived_table = 'pages' AND derived_id = $1`,
+        [String(derivedRow!.id)],
+      );
+      expect(Number(mark?.n)).toBe(1);
     }, { managed: false }), 120_000);
 
     test('local known_as_of keeps legitimate private, soft-deleted (include_deleted), and purged reads working while remote callers remain gated', () => brain(async b => {
