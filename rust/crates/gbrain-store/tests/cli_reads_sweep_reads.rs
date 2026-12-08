@@ -189,12 +189,12 @@ fn stale_pages_read_the_links_watermark_the_exclusions_and_the_body_columns() {
     assert_eq!(
         rows[0],
         json!({ "slug": "n/seg", "read_at": read_at, "updated_at_iso": "2027-01-15T08:00:03.000000Z",
-                "body_storage": "segmented", "body_bytes": 4 })
+                "body_storage": "segmented", "body_bytes": 4, "source_kind": null })
     );
     assert_eq!(
         rows[1],
         json!({ "slug": "n/a", "read_at": read_at, "updated_at_iso": "2027-01-15T08:00:00.000000Z",
-                "body_storage": "inline", "body_bytes": null })
+                "body_storage": "inline", "body_bytes": null, "source_kind": null })
     );
     // `exclude` defaults to none; `limit` keeps the newest.
     assert_eq!(

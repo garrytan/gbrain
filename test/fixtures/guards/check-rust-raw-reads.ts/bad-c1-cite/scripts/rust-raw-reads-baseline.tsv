@@ -1,0 +1,2 @@
+# fixture baseline
+src/core/ops/new-read.ts	readNames	executeRaw	1	known-gap	yes	yes	C1 reaches it through the names operation and the user sees engine_capability_missing (raw_sql) until a typed member serves it.
