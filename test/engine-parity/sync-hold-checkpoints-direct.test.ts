@@ -20,7 +20,7 @@ parityTest('hold summary and record reads preserve CAS and source incarnation bo
   expect(await engine.replaceGitHoldRow('default', inc, 'a.md', { bad: true }, record)).toBe(false);
   const next = { ...record, code: 'invalid_fence' };
   expect(await engine.replaceGitHoldRow('default', inc, 'a.md', record, next)).toBe(true);
-  expect(await engine.readGitHoldRow('default', inc, 'a.md')).toEqual(next);
+  expect(await engine.readGitHoldRow<typeof next>('default', inc, 'a.md')).toEqual(next);
   expect((await engine.readGitHoldRecords({ sourceIds: ['default'], runId: 'run-a' })).map(r => r.record)).toEqual([next]);
   expect(await engine.readGitHoldCodeCountRows(['default'])).toEqual([{ source_id: 'default', code: 'invalid_fence', n: 1 }]);
   expect(await engine.readGitImageHoldCountRows(['default'])).toEqual([{ source_id: 'default', images: 1 }]);
@@ -41,7 +41,7 @@ parityTest('pass row leases and conversions retain newest current-incarnation st
   expect(await engine.writeSyncPassRow('default', inc, value, { onlyOpen: true })).toBe(false);
   expect(await engine.writeSyncPassRow('default', inc, value, { pin: true })).toBe(true);
   expect(await engine.writeSyncPassRow('default', inc, { ...value, lease_token: 'other' })).toBe(false);
-  expect(await engine.writeSyncPassRow('default', inc, { ...value, step: 2 })).toBe(true);
+  expect(await engine.writeSyncPassRow('default', inc, Object.assign({}, value, { step: 2 }))).toBe(true);
   const row = await engine.readSyncPassRow<typeof value>('default', inc);
   expect(row!.value!.step).toBe(2);
   expect((await engine.readLiveSyncPassRows(['default'])).length).toBe(1);
