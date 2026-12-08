@@ -671,6 +671,13 @@ impl Store {
                     )),
                 };
             }
+            let brain = rows_of(&*tx, "persistence_brain")?;
+            if brain.len() != 1 || text(&brain[0], "singleton") != Some("1") {
+                return Err(StoreError::new(
+                    INVALID_STATE,
+                    "carry_incomplete: persistence_brain must contain singleton 1 before finish",
+                ));
+            }
             let stale_consumers = check_consumers(&*tx, now_us)?;
             let requests = crate::journal::rebuild_request_indexes(tx)?;
             if let Some(floor) = floor {
