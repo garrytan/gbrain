@@ -31,6 +31,7 @@ import { listLiveLocks } from '../core/db-lock.ts';
 import { drainProjections, queuePageProjection } from '../core/page-state/projections.ts';
 import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
+import { validateSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
 export { copyMigrationEventTimeline };
@@ -542,6 +543,8 @@ export async function copyPageToTarget(
   page: Page,
 ): Promise<PageCopyCounts> {
   const sourceOpts = { sourceId: page.source_id };
+  // putPage stores the normalized slug, so every later target write must address that form (source reads keep the stored spelling).
+  const targetSlug = validateSlug(page.slug);
 
   // Copy page (preserve source_id). v0.32.8 F8: thread source_id end-to-end
   // so multi-source pages migrate intact.
@@ -559,7 +562,7 @@ export async function copyPageToTarget(
                         FROM timeline_entries te WHERE te.page_id = pages.id AND te.event_page_id IS NULL), '[]'::json) AS raw_timeline
        FROM pages WHERE slug=$1 AND source_id=$2`, [page.slug, page.source_id ?? 'default', page.content_hash ?? null]);
   const asDate = (value: Date | string | null | undefined) => value == null ? null : value instanceof Date ? value : new Date(value);
-  await target.putPage(page.slug, nullifyUndefinedColumns({
+  await target.putPage(targetSlug, nullifyUndefinedColumns({
     type: page.type,
     title: page.title,
     compiled_truth: page.compiled_truth,
@@ -570,7 +573,7 @@ export async function copyPageToTarget(
       import_filename: row.import_filename, source_kind: row.source_kind, source_uri: row.source_uri, ingested_via: row.ingested_via,
       content_author: row.content_author } : {}),
   }), { ...sourceOpts, allowEmptyOverwrite: true, ...(row ? { exactContentAuthor: true } : {}) });
-  await target.setPageAliases(page.slug, page.source_id ?? 'default', normalizeAliasList(page.frontmatter?.aliases));
+  await target.setPageAliases(targetSlug, page.source_id ?? 'default', normalizeAliasList(page.frontmatter?.aliases));
 
   // #4527: putPage stamps created_at/updated_at with now() (PageInput has no
   // timestamp fields), so without this every migrated page loses its
@@ -586,7 +589,7 @@ export async function copyPageToTarget(
               updated_at = COALESCE($2, updated_at),
               ingested_at = COALESCE($5::timestamptz, ingested_at)
         WHERE slug = $3 AND source_id = $4`,
-      [page.created_at ?? null, page.updated_at ?? null, page.slug, page.source_id ?? 'default', asDate(row?.ingested_at)],
+      [page.created_at ?? null, page.updated_at ?? null, targetSlug, page.source_id ?? 'default', asDate(row?.ingested_at)],
     );
   }
 
@@ -594,7 +597,7 @@ export async function copyPageToTarget(
   // projection. The target rebuilds sanitized text under its new revision.
   const chunks = await source.getChunksWithEmbeddings(page.slug, { ...sourceOpts, includeUnsealed: true });
   if (chunks.length > 0) {
-    await target.upsertChunks(page.slug, chunks.map(c => carryChunkMetadata(c, {
+    await target.upsertChunks(targetSlug, chunks.map(c => carryChunkMetadata(c, {
       chunk_index: c.chunk_index,
       chunk_text: c.chunk_text,
       chunk_source: c.chunk_source,
@@ -608,7 +611,7 @@ export async function copyPageToTarget(
   // Copy tags
   const tags = await source.getTags(page.slug, sourceOpts);
   for (const tag of tags) {
-    await target.addTag(page.slug, tag, sourceOpts);
+    await target.addTag(targetSlug, tag, sourceOpts);
   }
 
   // Copy timeline. #4485: getTimeline defaults to LIMIT 100 (newest-first)
@@ -624,11 +627,11 @@ export async function copyPageToTarget(
   if (typeof target.executeRaw === 'function') {
     await target.executeRaw(
       'DELETE FROM timeline_entries WHERE page_id = (SELECT id FROM pages WHERE slug = $1 AND source_id = $2) AND event_page_id IS NULL',
-      [page.slug, page.source_id ?? 'default'],
+      [targetSlug, page.source_id ?? 'default'],
     );
   }
   for (const entry of timeline) {
-    await target.addTimelineEntry(page.slug, {
+    await target.addTimelineEntry(targetSlug, {
       date: entry.date,
       source: entry.source,
       summary: entry.summary,
@@ -640,12 +643,12 @@ export async function copyPageToTarget(
   // carries — the page list already decided which rows travel).
   const rawData = await source.getRawData(page.slug, undefined, { ...sourceOpts, includeDeleted: true });
   for (const rd of rawData) {
-    await target.putRawData(page.slug, rd.source, rd.data, sourceOpts);
+    await target.putRawData(targetSlug, rd.source, rd.data, sourceOpts);
   }
 
   // #6286: a page sealed on the source is rebuilt on the target before the flip (MIGRATION_PROJECTION_REASONS); one
   // the source itself had not sealed stays queued as it was, so the copy keeps its verbatim chunks and vectors.
-  await queuePageProjection(target, page.source_id ?? 'default', page.slug, row?.sealed === false ? 'engine_migration_source_unsealed' : 'engine_migration');
+  await queuePageProjection(target, page.source_id ?? 'default', targetSlug, row?.sealed === false ? 'engine_migration_source_unsealed' : 'engine_migration');
 
   return {
     chunks: chunks.length,
