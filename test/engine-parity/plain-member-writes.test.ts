@@ -33,6 +33,8 @@ import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';
 import { proposeRevision } from '../../src/core/access/policy.ts';
+import { deriveTrust } from '../../src/core/trust/taint.ts';
+import { onWrittenStub, writeEntityStub } from '../../src/core/enrichment-stub-write.ts';
 import { maintenanceTransaction } from '../../src/core/persistence/attribution.ts';
 
 const { parityTest, arms } = parityArms(testBackends());
@@ -268,4 +270,91 @@ describe('engine parity: a plain member writes on a brain with a labelled-only m
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
+  test('A proof: removed preparation rules never publish an unrestricted page', async () => {
+    const seen: unknown[] = [];
+    for (const arm of arms()) {
+      for (const tool of ['put_page', 'extract_entities'] as const) {
+        await resetArm(arm);
+        await seed(arm.engine, arm.backend);
+        const slug = tool === 'put_page' ? 'notes/by-carol' : 'people/kim-example';
+        if (tool === 'extract_entities') await arm.engine.putPage('notes/lunch', {
+          type: 'note', title: 'Lunch', compiled_truth: 'Lunch notes.', timeline: '', frontmatter: {},
+        }, { sourceId: SRC });
+        await proposeRevision(arm.engine, SRC, [{ id: 'private-folder', prefix: tool === 'put_page' ? 'notes/' : 'people/',
+          readable_by: ['member:carol-example'] }], { origin: 'cli', store: 'database' });
+        const race = removeRuleDuring(arm.engine, 'readSlugFolderRules', SRC, slug);
+        let outcome: string;
+        try { outcome = await write(arm.engine, 'carol-example', tool, tool === 'put_page' ? slug : 'notes/lunch'); }
+        finally { race.restore(); }
+        const page = await arm.engine.getPage(slug, { sourceId: SRC });
+        seen.push({ backend: arm.backend, tool, fired: race.fired(), outcome, page: page === null ? null : page.frontmatter?.readable_by ?? 'unrestricted' });
+      }
+    }
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen).toEqual(seen.map(value => ({ ...(value as object), fired: true, outcome: 'access_labelled_only_unnamed', page: null })));
+  }, 120_000);
+
+  test('B proof: later steps require both the saved row id and its current revision', async () => {
+    const seen: unknown[] = [];
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const slug = 'people/row-proof';
+      const page = await arm.engine.putPage(slug, { type: 'person', title: 'Row Proof', compiled_truth: 'Original body.', timeline: '', frontmatter: {} });
+      const first = (await arm.engine.readPageSnapshot(slug))!;
+      const target = { sourceId: 'default', slug, id: Number(page.id), revision: first.revision };
+      const attempt = async (saved: typeof target) => {
+        let called = false;
+        const result = await onWrittenStub(arm.engine, saved, async tx => {
+          called = true;
+          await tx.addTimelineEntry(slug, { date: '2025-06-18', summary: 'step', source: 'manual' });
+          return 'written';
+        });
+        return { called, value: result?.value ?? null };
+      };
+      const wrongId = await attempt({ ...target, id: target.id + 1000 });
+      await arm.engine.putPage(slug, { type: 'person', title: 'Row Proof', compiled_truth: 'Replacement body.', timeline: '', frontmatter: {} });
+      const staleRevision = await attempt({ ...target });
+      const current = (await arm.engine.readPageSnapshot(slug))!;
+      const valid = await attempt({ ...target, revision: current.revision });
+      const timeline = await arm.engine.getTimeline(slug);
+      seen.push({ backend: arm.backend, wrongId, staleRevision, valid, rows: timeline.length,
+        text: (await arm.engine.getPage(slug))!.compiled_truth });
+    }
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen).toEqual(seen.map(value => ({ ...(value as object), wrongId: { called: false, value: null },
+      staleRevision: { called: false, value: null }, valid: { called: true, value: 'written' }, rows: 1, text: 'Replacement body.' })));
+  }, 120_000);
+
+  test('B proof: a new stub commits its tier and mention step together, or rolls both back', async () => {
+    const seen: unknown[] = [];
+    for (const arm of arms()) {
+      await resetArm(arm);
+      for (const fail of [false, true]) {
+        const slug = fail ? 'people/atomic-failure' : 'people/atomic-success';
+        let sameRow = false;
+        const derivation = await deriveTrust(arm.engine, [], { channel: 'derive:test', lowerTo: ['agent_written'] });
+        let code = 'written';
+        try {
+          await writeEntityStub(arm.engine, { ctx: undefined, derivation, sourceId: 'default', scope: undefined, slug,
+            plannedIncarnation: null, stub: { type: 'person', title: 'Atomic Example', content: 'Synthetic body.', frontmatter: {} },
+            afterSave: async tx => {
+              const page = (await tx.readPageSnapshot(slug))!.page;
+              const [trust] = await tx.readPageTrustRows({ ids: [Number(page.id)] });
+              sameRow = trust?.trust_tier === derivation.trust.tier;
+              await tx.addTimelineEntry(slug, { date: '2025-06-18', source: 'manual', summary: 'atomic mention' });
+              if (fail) throw new Error('synthetic mention failure');
+            } });
+        } catch (error) { code = String((error as { code?: string }).code); }
+        const page = await arm.engine.getPage(slug);
+        seen.push({ backend: arm.backend, fail, code, sameRow, exists: page !== null,
+          rows: (await arm.engine.getTimeline(slug)).length });
+      }
+    }
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen).toEqual(seen.map(value => {
+      const row = value as { fail: boolean };
+      return { ...(value as object), code: row.fail ? 'internal_error' : 'written', sameRow: true, exists: !row.fail, rows: row.fail ? 0 : 1 };
+    }));
+  }, 120_000);
+
 });
