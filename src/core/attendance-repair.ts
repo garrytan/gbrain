@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
 import { extractPlainTextBodyAttendees } from './attendance-extraction.ts';
+import { isPageRetiredByIdSql } from './engine-sql/meeting-timeline-eligibility.ts';
 import { extractPageLinks, extractEntityRefs, attendanceEvidenceRanges, hasAttendanceEvidence,
   resolvedLinkCandidate, normalizeBasename, LINK_EXTRACTOR_VERSION_TS,
   type LinkExtractionPack, type SlugResolver } from './link-extraction.ts';
@@ -168,11 +169,14 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
   if (page.bytes > MAX_BYTES || page.compiled_truth === null) return stop('origin_size_limit');
   if (adjacent.count > MAX_EDGES) return stop('edge_limit');
   if (result.before.some(edge => edge.row_hash === null)) return stop('edge_size_limit');
+  const retiredOrigin = await isPageRetiredByIdSql(engine, page.source_id, page.id);
+  result.contentHash = attendanceRepairHash([page.compiled_truth, page.timeline, page.bytes, retiredOrigin]);
+  const fm: Record<string, unknown> = retiredOrigin ? { canonical: false } : {};
   const needed = new Set<string>(pinnedSlugs);
   const resolver: SlugResolver = { async resolve() { return null; } };
   const content = `${page.compiled_truth}\n${page.timeline ?? ''}`;
-  const hasPlainTextAttendance = extractPlainTextBodyAttendees(content, { isTranscriptLike: true }).length > 0;
-  const first = await extractPageLinks(page.slug, content, {}, page.type, resolver,
+  const hasPlainTextAttendance = !retiredOrigin && extractPlainTextBodyAttendees(content, { isTranscriptLike: true }).length > 0;
+  const first = await extractPageLinks(page.slug, content, fm, page.type, resolver,
     { pack, skipFrontmatter: true, targetType: () => 'person' });
   for (const candidate of first.candidates) {
     if (!candidate.targetSourceId || candidate.targetSourceId === page.source_id) needed.add(candidate.targetSlug);
@@ -188,8 +192,8 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
     WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL ORDER BY slug`, [page.source_id, result.lookupSlugs]) : [];
   result.endpoints = endpoints;
   const index = new Map(endpoints.map(endpoint => [endpoint.slug, endpoint]));
-  const ranges = attendanceEvidenceRanges(content);
-  const ambiguousBare = extractEntityRefs(content).filter(ref => ref.needsResolution && !ref.slug.includes('/')
+  const ranges = retiredOrigin ? [] : attendanceEvidenceRanges(content);
+  const ambiguousBare = retiredOrigin ? [] : extractEntityRefs(content).filter(ref => ref.needsResolution && !ref.slug.includes('/')
     && ref.index !== undefined && hasAttendanceEvidence(ranges, ref.index)
     && [...new Set([slugifyPath(ref.slug), normalizeBasename(ref.slug)])]
       .filter(slug => index.get(slug)?.type === 'person').length !== 1);
@@ -199,7 +203,7 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
     result.ambiguous = unresolvedBody.length + ambiguousBare.length;
     return stop('unresolved_attendees');
   }
-  const extracted = await extractPageLinks(page.slug, content, {}, page.type, resolver,
+  const extracted = await extractPageLinks(page.slug, content, fm, page.type, resolver,
     { pack, skipFrontmatter: true, targetType: (slug, source) => !source || source === page.source_id ? index.get(slug)?.type : undefined });
   const desired = new Map<string, LinkBatchInput>();
   for (const candidate of extracted.candidates) {

@@ -18,7 +18,9 @@ import { chronicleBackstopReceipt, type ChronicleBackstopReceipt, type Chronicle
 const DECIDING_OPERATIONS = new Set(['put_page', 'capture', 'edit_page', 'append_page', 'restore_page', 'revert_version']);
 const DECIDING_INTENTS = new Set(['managed_sync_import', 'connector_v2_import']);
 /** Skip reasons after which an earlier extracted generation of the page is retired (E8). */
-export const RETIRE_REASONS = ['not_chronicle_shaped', 'dream_generated', 'too_short'] as const;
+export const RETIRE_REASONS = ['not_chronicle_shaped', 'dream_generated', 'too_short', 'retired_page'] as const;
+/** SQL predicate matching a newer generation that either extracted or retired this page's earlier events (A→B→A). */
+export const SUPERSEDED_EXTRACTION_SQL = `(newer.state='extracted' OR (newer.state='skipped' AND newer.next_attempt_at IS NULL AND newer.reason IN (${RETIRE_REASONS.map(r => `'${r}'`).join(',')})))`;
 
 export interface ChronicleDecisionPage {
   type: string;
@@ -144,7 +146,7 @@ export async function upsertChronicleRow(engine: BrainEngine, w: ChronicleRowWri
      WHERE NOT (EXCLUDED.trigger='auto' AND c.trigger='backfill' AND c.state IN ('pending','failed'))
        AND (c.state <> 'extracted' OR EXISTS (SELECT 1 FROM chronicle_page_state newer
          WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
-           AND newer.state='extracted' AND newer.updated_at > c.updated_at))
+           AND ${SUPERSEDED_EXTRACTION_SQL} AND newer.updated_at > c.updated_at))
      RETURNING page_id`,
     [w.sourceId, w.pageId, w.contentHash, CHRONICLE_EXTRACTOR_VERSION, w.slug, w.state, w.reason, w.trigger,
       w.principalKind ?? null, w.principalId ?? null, w.requestId ?? null, w.noExtract === true,

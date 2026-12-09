@@ -7,39 +7,43 @@ export const RELAY_FORBIDDEN_IMPORTS_CLEAN: boolean = true;
 export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["canary.ts", "de66e00cb45c9008c4cfbf8d4c119540183238628707880290b784d69a503b61"],
 
-  ["harness/ghome-reconciler.ts", "2adee71efae5dcc53761ec90095cfb026e1f5c0c3e0a89da926d524f5b473c5e"],
+  ["harness/ghome-reconciler.ts", "e966f1c8a313813b31c40d012b2238a186c252e92101b0f6bea62661e4b36051"],
 
-  ["harness/openclaw-adapter.ts", "f6cc0d68ee80ed927f684cb0bb178d8eb4ada5e0e35eb3e1b1c0fc149309181c"],
+  ["harness/openclaw-adapter.ts", "3e8df763f5b91e8424b66884098225c3dbb380951d21b259f8cbe074416ea377"],
 
-  ["harness/types.ts", "f3f4fba6ddb787737e806cdcbe95fcb55b74300fc7b4de7fbed8b2052b9007c4"],
+  ["harness/types.ts", "9483bfc9b5ad100ff737c255b61aa36ad067db3d66fbe5084670c11139d7ad77"],
 
-  ["listener.ts", "2b09f47fd91fac858b4c0c5018e6c32a4cf7e60d0c20d3e96c2ea58efb46975c"],
+  ["listener.ts", "2458ca0a5c1d4dff3727c90d88a75f667c834538636f00c4b6839db4b5452ff4"],
 
-  ["mcp-server.ts", "beb66ab3ee7e89cc721ee54cf1035ec8c71f42fe33ab362ca107e32dfcf64da4"],
+  ["mcp-server.ts", "9479f26eb16e6bcf29e0c7ec9a4ea454b96eeaf1856f155a76474d1aa3853ffb"],
 
   ["net-guard.ts", "4bf543dc9f4f1e28c948c2d73b6111ddcba220875d07da55fb3eb13b0068a98e"],
 
-  ["operations.ts", "db34a05d8f40656a43bbf016d7c5d0c675bdca01070fca546c62ce8eb6e47bdb"],
+  ["operations.ts", "8c9315bf6abcad5a57513c9d0bd6dff2205ca1463aa1c0aa5ccacf78c3b3536b"],
 
   ["relay-files.ts", "c8826a42b6e59595ee12fab93ca477f6095020d06d3605abf5d4c46f6f5e701a"],
 
   ["sanitize.ts", "92b95ab03111727bedbd7b95499c45bc8555a16ed23223337ca57e3a9b8f0a4d"],
 
-  ["schema-contract.ts", "cf6e02693a37e0f27d3c35fd2acbb0efa468416b2e94597dfc38d30e912edf9a"],
+  ["schema-contract.ts", "d85c3bddbe051f7d67959a222ff87a05971d1eb2f234d609a51ce39967fe63aa"],
 
-  ["schema.ts", "0dc3fc24f624830458e977fadae9d92d62df90d1e03432d50e26ee091f2e67da"],
+  ["schema.ts", "c7657d2f268d873b84ef8ef1cdea675747ad40160e4e83f5263b4175ad2340e9"],
 
-  ["store-sqlite-messages.ts", "2e27056a9d722c6eaacf31b4af6c90d85ea029bedc9b8dbea514b373d0eee5f3"],
+  ["store-sqlite-messages.ts", "196414e3eae97b8b5e86398773a742c709064303e45a42e16511c3a8d7ccce32"],
 
-  ["store-sqlite-open.ts", "9706f630af8e5fb9938caa1ce6927619432d30fe17b73d5a14a63efd5ffc8abc"],
+  ["store-sqlite-open.ts", "ed8217f9610927a08101a4f0f082c6f6497129bedd1e92a9a52f1b9cbc77b721"],
 
-  ["store-sqlite.ts", "d640a6cb231a8dced832f9b475c9a823759d23968d20d38a516a67eb506c6bd4"],
+  ["store-sqlite-v1-1.ts", "80b558fe937d91adc82eb3f4fc0826d8a9aae7c7d2b8d76983c9350bef740a58"],
+
+  ["store-sqlite.ts", "c0c65ffd13007ed23921bdb0daa4e39e74f7858c2bb22db7d62a74af75119205"],
 
   ["store.ts", "b32fb769b963be53b3a4985389acc20375755823f7aefa9c791833edb2eea7d1"],
 
-  ["types.ts", "81332807c4e21b9577bb59169ca43538bd5652b19eb31e528dac42e78ecf3ac4"],
+  ["types.ts", "bd9bd687c2eea0613338b95c296c7a72a8cc22324a32232c84a224938196f312"],
 
-  ["upstream-ipc.ts", "7dcbd5b88606688c5edf61da325323ea26beea60e239c1f583b8ba51a0bd3fb9"],
+  ["upstream-ipc.ts", "953af500d7b6af468a5c8360636423fc96b3c9c992d1817f58a75d02ece1bdf6"],
+
+  ["video-permission-policy.ts", "7572557c10c283b81945c09d9eebdc149e36c243f70c959a8b093e8c3de6de21"],
 
   ["youtube-catalog.ts", "5569a37efd0b86e926ec7b4f394dbcc4c55f073e1671ace48901d4832f9e7847"],
 
