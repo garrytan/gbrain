@@ -7,14 +7,10 @@
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
-<<<<<<< HEAD
+# typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # covered: 839/1079
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
-=======
-# typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 789/1029
->>>>>>> origin/vorflux/part5-pr
 # dream_config_direct: 4/4
 # wake_forget_direct: 5/5
 # access_credentials_direct: 9/9

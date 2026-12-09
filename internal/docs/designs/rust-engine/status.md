@@ -10,11 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-<<<<<<< HEAD
-**779 of 1087 members (71.7%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 773 served by the store. 307 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
-=======
-**722 of 1031 members (70.0%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 716 served by the store. 308 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
->>>>>>> origin/vorflux/part5-pr
+**778 of 1087 members (71.6%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 772 served by the store. 308 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -36,13 +32,8 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | ingest_log | 3 | 3 | yes |
 | keyword_search | 9 | 9 | yes |
 | links | 17 | 22 | no |
-<<<<<<< HEAD
-| managed_persistence | 34 | 35 | no |
-| minion_queue | 70 | 80 | no |
-=======
 | managed_persistence | 33 | 35 | no |
-| minion_queue | 69 | 79 | no |
->>>>>>> origin/vorflux/part5-pr
+| minion_queue | 70 | 80 | no |
 | ontology | 4 | 4 | yes |
 | page_body | 32 | 36 | no |
 | page_versions | 5 | 5 | yes |
