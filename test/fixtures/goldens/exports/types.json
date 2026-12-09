@@ -193,7 +193,7 @@
           "getFile: (sourceId: string, storagePath: string) => Promise<FileRow | null>",
           "getHealth: (opts?: { sourceId?: string; sourceIds?: string[]; }) => Promise<BrainHealth>",
           "getIngestLog: (opts?: { limit?: number; sourceIds?: string[]; }) => Promise<IngestLogEntry[]>",
-          "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
+          "getLastSeen: (entitySlug: string, opts?: LastSeenOpts) => Promise<LastSeenResult>",
           "getLatestCalibrationProfile: (spec: LatestCalibrationProfileSpec) => Promise<CalibrationProfileRow | null>",
           "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
           "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
@@ -1214,6 +1214,20 @@
       {
         "kind": "interface",
         "members": [
+          "asof?: string | undefined",
+          "excludePrivate?: boolean | undefined",
+          "hideSourceMentions?: \"read\" | \"access\" | undefined",
+          "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
+          "requireSafeChunks?: boolean | undefined",
+          "sourceId?: string | undefined",
+          "sourceIds?: string[] | undefined",
+          "suppressFlagged?: boolean | undefined"
+        ],
+        "name": "LastSeenOpts"
+      },
+      {
+        "kind": "interface",
+        "members": [
           "days_ago: number | null",
           "entity_slug: string",
           "last_date: string | null",
@@ -1620,7 +1634,7 @@
           "getFile: (sourceId: string, storagePath: string) => Promise<FileRow | null>",
           "getHealth: (opts?: { sourceId?: string; sourceIds?: string[]; }) => Promise<BrainHealth>",
           "getIngestLog: (opts?: { limit?: number; sourceIds?: string[]; }) => Promise<IngestLogEntry[]>",
-          "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
+          "getLastSeen: (entitySlug: string, opts?: LastSeenOpts) => Promise<LastSeenResult>",
           "getLatestCalibrationProfile: (spec: LatestCalibrationProfileSpec) => Promise<CalibrationProfileRow | null>",
           "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
           "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
@@ -4669,7 +4683,7 @@
           "getFile: (sourceId: string, storagePath: string) => Promise<FileRow | null>",
           "getHealth: (opts?: { sourceId?: string; sourceIds?: string[]; }) => Promise<BrainHealth>",
           "getIngestLog: (opts?: { limit?: number; sourceIds?: string[]; }) => Promise<IngestLogEntry[]>",
-          "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
+          "getLastSeen: (entitySlug: string, opts?: LastSeenOpts) => Promise<LastSeenResult>",
           "getLatestCalibrationProfile: (spec: LatestCalibrationProfileSpec) => Promise<CalibrationProfileRow | null>",
           "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
           "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
@@ -8820,7 +8834,7 @@
           "getFile: (sourceId: string, storagePath: string) => Promise<FileRow | null>",
           "getHealth: (opts?: { sourceId?: string; sourceIds?: string[]; }) => Promise<BrainHealth>",
           "getIngestLog: (opts?: { limit?: number; sourceIds?: string[]; }) => Promise<IngestLogEntry[]>",
-          "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
+          "getLastSeen: (entitySlug: string, opts?: LastSeenOpts) => Promise<LastSeenResult>",
           "getLatestCalibrationProfile: (spec: CalibrationProfilesSql.LatestCalibrationProfileSpec) => Promise<calibrationProfiles.CalibrationProfileRow | null>",
           "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
           "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
@@ -12024,6 +12038,20 @@
           "summary: string"
         ],
         "name": "IngestLogInput"
+      },
+      {
+        "kind": "interface",
+        "members": [
+          "asof?: string | undefined",
+          "excludePrivate?: boolean | undefined",
+          "hideSourceMentions?: \"read\" | \"access\" | undefined",
+          "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
+          "requireSafeChunks?: boolean | undefined",
+          "sourceId?: string | undefined",
+          "sourceIds?: string[] | undefined",
+          "suppressFlagged?: boolean | undefined"
+        ],
+        "name": "LastSeenOpts"
       },
       {
         "kind": "interface",
