@@ -23,6 +23,7 @@ import type { TranscriptFormat } from './types.ts';
 import { harnessRoots, type HarnessRoot } from './detect.ts';
 import { isOpenclawArchivedFile, isOpenclawCheckpointFile, isOpenclawSkippedArtifact } from './openclaw.ts';
 import { isGrokChatHistoryFile } from './grok.ts';
+import { isGeminiCliSessionFile } from './gemini-cli.ts';
 import { isClaudeCodeSubagentFile, isClaudeCodeWorkflowArtifactFile } from './claude-code.ts';
 import { isClaudeCliSelfTranscriptPath } from '../ai/providers/claude-cli-scratch.ts';
 
@@ -77,7 +78,7 @@ function walk(dir: string, out: string[], depth = 0): void {
 
 export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpts = {}): DiscoveredFile[] {
   const out: DiscoveredFile[] = [];
-  for (const { format, root, extension } of harnessRoots(roots)) {
+  for (const { format, root, extension, extensions } of harnessRoots(roots)) {
     if (format === 'hermes') {
       const store = join(root, 'state.db');
       try {
@@ -88,10 +89,11 @@ export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpt
       }
       continue;
     }
+    const exts = extensions && extensions.length > 0 ? extensions : [extension];
     const files: string[] = [];
     walk(root, files);
     for (const p of files) {
-      if (!p.endsWith(extension) && !(opts.includeArchived && format === 'openclaw' && isOpenclawArchivedFile(p))) continue;
+      if (!exts.some((ext) => p.endsWith(ext)) && !(opts.includeArchived && format === 'openclaw' && isOpenclawArchivedFile(p))) continue;
       if (isOpenclawCheckpointFile(p) || (format === 'openclaw' && isOpenclawSkippedArtifact(p))) continue;
       // Grok: only chat_history.jsonl is a session; updates/events/rewind
       // JSONL next to it would otherwise inflate found-counts and freeze
@@ -99,6 +101,8 @@ export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpt
       // bare-UUID directory segment in another harness's tree must never
       // hide that harness's legitimate sessions.
       if (format === 'grok' && !isGrokChatHistoryFile(p)) continue;
+      // Gemini CLI: only chats/*.{jsonl,json} and depth-1 subagent chats under tmp/<project>/chats/.
+      if (format === 'gemini-cli' && !isGeminiCliSessionFile(p, root)) continue;
       // #4796: Claude Code subagent logs (<session>/subagents/agent-*.jsonl)
       // are all-isSidechain — they parse to zero turns and carry the PARENT
       // session id, so they can never import. Left in, each one is a
@@ -251,12 +255,15 @@ function pathMatchesImportedSession(path: string, sessionIds: Set<string>): bool
   const base = segs[segs.length - 1] ?? '';
   // Fast path: for claude-code/openclaw the basename stem IS the session id
   // — a Set hit avoids the O(ids) substring scan.
-  const stem = base.replace(/\.jsonl$/, '');
+  const stem = base.replace(/\.jsonl?$/, '');
   if (sessionIds.has(stem)) return true;
   const parent = segs[segs.length - 2] ?? '';
   if (sessionIds.has(parent)) return true;
+  const geminiShort = /^session-.+-([0-9a-f]{8})$/i.exec(stem)?.[1]?.toLowerCase();
   for (const id of sessionIds) {
-    if (id && base.includes(id)) return true;
+    if (!id) continue;
+    if (base.includes(id)) return true;
+    if (geminiShort && id.toLowerCase().startsWith(geminiShort)) return true;
   }
   return false;
 }
