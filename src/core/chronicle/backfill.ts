@@ -169,26 +169,52 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
   result.worst_case_usd = perPage === null ? 'unpriced' : round(worst);
   if (maxUsd !== null) result.fits_under_cap = result.queued;
   if (stamp) result.spent_usd = await campaignSpentUsd(engine, stamp.campaignId);
-  const flags = [opts.since ? `--since ${quote(opts.since)}` : '', opts.datedSince ? `--dated-since ${quote(opts.datedSince)}` : '',
-    opts.recent ? '--recent' : '', `--limit ${limit}`, maxUsd !== null ? `--max-usd ${maxUsd}` : ''].filter(Boolean).join(' ');
+  const singleSource = opts.sourceId ?? (opts.sourceIds?.length === 1 ? opts.sourceIds[0] : undefined);
+  const explicitMultiSource = !opts.sourceId && (opts.sourceIds?.length ?? 0) > 1;
+  const hasNamedSources = (!singleSource || singleSource === 'default')
+    && (await engine.listActiveSourceConfigs()).some((s) => s.id !== 'default');
+  const multiSource = explicitMultiSource || (!singleSource && hasNamedSources);
+  const emitSourceFlag = Boolean(singleSource) && (singleSource !== 'default' || hasNamedSources);
+  const selectionFlags = [
+    opts.since ? `--since ${quote(opts.since)}` : '',
+    opts.datedSince ? `--dated-since ${quote(opts.datedSince)}` : '',
+    opts.recent ? '--recent' : '',
+    `--limit ${limit}`,
+  ].filter(Boolean).join(' ');
+  const flags = [
+    emitSourceFlag && singleSource ? `--source ${quote(singleSource)}` : '',
+    selectionFlags,
+    maxUsd !== null ? `--max-usd ${maxUsd}` : '',
+  ].filter(Boolean).join(' ');
   const cost = result.estimated_usd === 'unpriced'
     ? `The chat model has no registered price, so the cost is unknown and no per-page cap applies; to bound spend, register its price (${pricingSetCommand(opts.model ?? '<model>', 'chat')}) and pass --max-usd`
     : `Estimated cost ~$${result.estimated_usd.toFixed(2)} (each page capped at $${settings.jobBudgetUsd.toFixed(2)})` +
       (maxUsd === null ? '' : `; worst case $${(result.worst_case_usd as number).toFixed(2)} of the $${maxUsd.toFixed(2)} --max-usd bound ` +
         `($${result.per_page_worst_case_usd!.toFixed(2)} per page: ${maxAttempts} attempts at the per-page cap plus one call's overshoot)`);
+  const perSourcePreview = `gbrain chronicle-backfill --source <id> ${selectionFlags} --dry-run`;
+  const capSplitHint = maxUsd !== null ? ` (allocating your $${maxUsd.toFixed(2)} --max-usd budget per source)` : '';
+  const previewSuffix = multiSource
+    ? `preview each source separately: ${perSourcePreview}${capSplitHint}`
+    : `preview: gbrain chronicle-backfill ${flags} --dry-run`;
+  const multiScopeLabel = explicitMultiSource
+    ? `multiple sources (${opts.sourceIds!.join(', ')})`
+    : 'all sources';
   const capNote = result.cap_reached
-    ? ` More eligible pages did not fit under --max-usd $${maxUsd!.toFixed(2)}; a larger bound is a new paid run, so ask the user first (preview: gbrain chronicle-backfill ${flags} --dry-run).`
+    ? ` More eligible pages did not fit under --max-usd $${maxUsd!.toFixed(2)}; a larger bound is a new paid run, so ask the user first (${previewSuffix}).`
     : '';
   if (dryRun || !opts.yes) {
-    result.next_command = result.queued > 0 ? `gbrain chronicle-backfill ${flags} --yes` : '';
+    result.next_command = result.queued > 0 && !multiSource ? `gbrain chronicle-backfill ${flags} --yes` : '';
     result.ask_user = result.queued > 0;
     result.message = result.queued === 0
       ? `Nothing to backfill: ${result.eligible} eligible page(s), ${result.already_done} already extracted or queued.`
-      : `${result.queued} page(s) would be extracted (one paid chat call each). ${cost}. Ask the user before running: ${result.next_command}` +
+      : `${result.queued} page(s) would be extracted (one paid chat call each). ${cost}. ` +
+        (multiSource
+          ? `Ask the user before running: this preview spans ${multiScopeLabel}; preview each source separately with ${perSourcePreview}${capSplitHint} and approve each source's cost before passing --yes`
+          : `Ask the user before running: ${result.next_command}`) +
         (dryRun ? '' : ' (backfill spends money, so it needs --yes; nothing was queued).');
     if (result.queued === 0 && result.cap_reached) {
       result.ask_user = true;
-      result.next_command = `gbrain chronicle-backfill ${flags} --dry-run`;
+      result.next_command = multiSource ? '' : `gbrain chronicle-backfill ${flags} --dry-run`;
       result.message = `No page fits under --max-usd $${maxUsd!.toFixed(2)}: each page can spend up to $${result.per_page_worst_case_usd!.toFixed(2)} ` +
         `(${maxAttempts} attempts at the $${settings.jobBudgetUsd.toFixed(2)} per-page cap plus one call's overshoot). Ask the user for a larger --max-usd.`;
     } else result.message += capNote;
@@ -199,14 +225,14 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
   result.ask_user = false;
   if (result.queued === 0 && result.cap_reached) {
     result.ask_user = true;
-    result.next_command = `gbrain chronicle-backfill ${flags} --dry-run`;
+    result.next_command = multiSource ? '' : `gbrain chronicle-backfill ${flags} --dry-run`;
     result.message = `Nothing queued: no page fits under --max-usd $${maxUsd!.toFixed(2)} (each page can spend up to $${result.per_page_worst_case_usd!.toFixed(2)}). Ask the user for a larger --max-usd.`;
     return result;
   }
   result.message = result.queued === 0
     ? `Nothing queued: ${result.eligible} eligible page(s), ${result.already_done} already extracted or queued.`
     : `Queued ${result.queued} page(s). ${cost}. They run in the next cycle (at most 50 per run); to run now: ${RUN_NOW_COMMAND}` +
-      (result.limit_reached ? `. More pages remain; each batch is paid, so ask the user before the next one (preview: gbrain chronicle-backfill ${flags} --dry-run).` : '.') +
+      (result.limit_reached ? `. More pages remain; each batch is paid, so ask the user before the next one (${previewSuffix}).` : '.') +
       capNote;
   return result;
 }

@@ -63,6 +63,8 @@ export interface AdvisorContext {
   now: Date;
   /** True when invoked over MCP (untrusted/no-workspace); false for local CLI. */
   remote: boolean;
+  /** Resolved readable source IDs for scoped/remote callers (omitted for brain-wide local CLI). */
+  allowedSources?: readonly string[];
 }
 
 export interface AdvisorCollector {

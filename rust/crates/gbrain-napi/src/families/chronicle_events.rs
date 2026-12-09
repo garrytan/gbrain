@@ -19,6 +19,7 @@ use gbrain_store::generations::{
     ChronicleSlugSpec, ChronicleSlugsSpec, GenerationKey, OrphanedOwnersSpec, PageContentHashQuery,
     RetiredItemKeysSpec,
 };
+use gbrain_store::page_ops::PageReadScope;
 use gbrain_store::timeline_queries::{
     EventProjectionIdSpec, EventProjectionRestoreSpec, EventProjectionRowsSpec,
     EventProjectionSlugsSpec,
@@ -156,13 +157,17 @@ impl Brain {
         })
     }
 
-    /// `listChronicleCoverageGapRows()`: resolves `[{ type, effective_date, effective_date_source, fm_date, fm_start }]`.
+    /// `listChronicleCoverageGapRows(scope)`: resolves `[{ source_id, type, effective_date, effective_date_source, fm_date, fm_start }]`.
     #[napi]
     pub fn list_chronicle_coverage_gap_rows<'env>(
         &self,
         env: &'env Env,
+        spec: Value,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.list_chronicle_coverage_gap_rows())
+        self.run(env, move |s| {
+            let scope: PageReadScope = required(spec, "listChronicleCoverageGapRows scope")?;
+            s.list_chronicle_coverage_gap_rows(&scope)
+        })
     }
 
     /// `listChronicleEventSlotRows(spec)`: resolves `[{ slug, when, where, kind }]`.
