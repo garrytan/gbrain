@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **685 module pairs** with
-**8,604 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,601 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -107,7 +107,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 | Allowed direction | 385 | 6,161 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 324 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
-| Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 109 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
+| Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 106 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
 | Against the order, other functions imported | 191 | 1,843 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
 
@@ -727,7 +727,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 |---|---|---:|---|---|
 | `identity_reviews` | `cli_reads` | 7 | `cli_reads::entities::is_collapsed`, `cli_reads::entities::is_retired`, `cli_reads::pg_text::timestamptz_text` | facade (call moves up) |
 | `identity_reviews` | `persistence` | 1 | `persistence::projection_queue::parse_timestamptz` | facade (call moves up) |
-| `link_queries` | `cli_reads` | 13 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::pg_lower`, `cli_reads::pg_text::timestamptz_text` | core (helper moves down) |
+| `link_queries` | `cli_reads` | 10 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::pg_lower`, `cli_reads::pg_text::timestamptz_text` | core (helper moves down) |
 | `link_queries` | `persistence` | 5 | `persistence::activation_started_us`, `persistence::queued_jobs` | facade (call moves up) |
 | `link_queries` | `stats` | 4 | `stats::EntityTypeFilter` | core (type moves down) |
 | `mention_state` | `cli_reads` | 2 | `cli_reads::pg_text::fm_value`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |

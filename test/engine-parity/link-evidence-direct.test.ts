@@ -126,3 +126,39 @@ test.skipIf(!rustArmRequested())('rust gap: link writers skip relationship refre
   }
  }
 }
+
+for (const reversed of [false, true]) {
+ for (const status of ['\u0130alias', '\u212Aalias', 'al\u0130as', 'al\u212Aas']) {
+  parityTest(`attendance status uses JS folding ${JSON.stringify(status)} ${reversed ? 'reversed' : 'forward'}`,
+   { methods: ['replaceDerivedLinks', 'replaceDerivedLinksBatch'] }, async engine => {
+    const retired = status.endsWith('alias');
+    await engine.putPage('people/status-person', { type: 'person', title: 'Person', compiled_truth: 'body' });
+    const results: unknown[] = [];
+    for (const member of ['replaceDerivedLinks', 'replaceDerivedLinksBatch'] as const) {
+     const slug = `meetings/status-${member.toLowerCase()}`;
+     await engine.putPage(slug, { type: 'meeting', title: 'Meeting', compiled_truth: 'body', frontmatter: { status } });
+     const snapshot = await engine.readPageSnapshot(slug, { sourceId: 'default' });
+     const origin = { slug, sourceId: 'default', expectedRevision: snapshot!.revision, sourceIncarnation: snapshot!.sourceIncarnation };
+     const links = [{ from_slug: reversed ? 'people/status-person' : slug, to_slug: reversed ? slug : 'people/status-person',
+      link_type: 'attended', link_source: 'frontmatter', origin_slug: slug, origin_source_id: 'default' }];
+     let caught: unknown, result: unknown;
+     try { result = member === 'replaceDerivedLinks' ? await engine.replaceDerivedLinks(origin, links)
+      : await engine.replaceDerivedLinksBatch([{ origin, links }]); } catch (error) { caught = error; }
+     const stored = await engine.getLinks(reversed ? 'people/status-person' : slug);
+     const matching = stored.filter(link => link.to_slug === (reversed ? slug : 'people/status-person') && link.link_type === 'attended');
+     if (retired) {
+      expect(caught).toBeInstanceOf(TypeError);
+      expect((caught as Error).message).toBe('Canonical attendance requires a live non-retired origin');
+      expect(matching).toHaveLength(0);
+      results.push({ error: (caught as Error).message });
+     } else {
+      expect(caught).toBeUndefined();
+      expect(result).toEqual(member === 'replaceDerivedLinks' ? { created: 1, removed: 0 } : [{ created: 1, removed: 0 }]);
+      expect(matching).toHaveLength(1);
+      results.push(result);
+     }
+    }
+    return results;
+   });
+ }
+}

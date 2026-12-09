@@ -36,7 +36,6 @@
 
 use crate::Store;
 use crate::chunks::{in_live_body, read_chunks, read_segment_view, segmented};
-use crate::cli_reads::reads::retired;
 use crate::env::iso;
 use crate::error::{INVALID_ARGUMENT, INVALID_STATE, REVISION_CONFLICT, Result, StoreError};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy, page_hidden};
@@ -673,6 +672,46 @@ fn is_attendance_origin_page(
     pt == "note" && fm_str("legacy_type").is_some_and(is_meeting_or_transcript)
 }
 
+/// Exact parity with `isRetiredPageFrontmatter` in `src/core/entities/resolve.ts`.
+/// This intentionally differs from the SQL retirement predicate: attendance uses JavaScript's
+/// `JSON.stringify` coercion and `String#toLowerCase`, not Postgres `->>` and `lower`.
+fn is_retired_attendance_frontmatter(frontmatter: &serde_json::Map<String, Value>) -> bool {
+    let text = |key: &str| match frontmatter.get(key) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(value)) => value.clone(),
+        Some(value) => value.to_string(),
+    };
+    let canonical = text("canonical").to_lowercase();
+    canonical == "false"
+        || canonical == "no"
+        || !text("superseded_by").trim_matches(' ').is_empty()
+        || !text("merged_into").trim_matches(' ').is_empty()
+        || attendance_status_says_redirect(&text("status"))
+}
+
+/// JavaScript's ASCII `/i` status words with `[^a-z]` boundaries. In particular, non-ASCII
+/// letters are boundaries: `\u{0130}alias` and `\u{212A}alias` match, while `al\u{0130}as` and
+/// `al\u{212A}as` do not.
+fn attendance_status_says_redirect(status: &str) -> bool {
+    let chars: Vec<char> = status.chars().collect();
+    ["alias", "redirect", "redirected"].iter().any(|word| {
+        let word: Vec<char> = word.chars().collect();
+        if word.len() > chars.len() {
+            return false;
+        }
+        (0..=chars.len().saturating_sub(word.len())).any(|start| {
+            let end = start + word.len();
+            let boundary = |at: Option<&char>| at.is_none_or(|c| !c.is_ascii_alphabetic());
+            boundary(start.checked_sub(1).and_then(|i| chars.get(i)))
+                && boundary(chars.get(end))
+                && chars[start..end]
+                    .iter()
+                    .zip(&word)
+                    .all(|(actual, expected)| actual.eq_ignore_ascii_case(expected))
+        })
+    })
+}
+
 /// `publishDerivedLinks` for one origin, inside the caller's write transaction.
 fn publish(tx: &mut dyn KvWrite, index: usize, item: &DerivedItem, now: i64) -> Result<Value> {
     let origin = &item.origin;
@@ -752,7 +791,7 @@ fn publish(tx: &mut dyn KvWrite, index: usize, item: &DerivedItem, now: i64) -> 
             ));
         }
     }
-    if retired(&page.frontmatter)
+    if is_retired_attendance_frontmatter(&page.frontmatter)
         && item
             .rows
             .iter()
