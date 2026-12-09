@@ -182,7 +182,9 @@ impl Brain {
                 &source_id,
                 &intent,
                 whole(generation, "attachWantedMarkerJob generation")?,
-                job_id.map(|j| whole(j, "attachWantedMarkerJob jobId")).transpose()?,
+                job_id
+                    .map(|j| whole(j, "attachWantedMarkerJob jobId"))
+                    .transpose()?,
             )
         })
     }
