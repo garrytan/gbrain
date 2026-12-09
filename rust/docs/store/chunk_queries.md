@@ -26,7 +26,7 @@ methods in `rust/crates/gbrain-napi/src/families/chunk_queries.rs` and the membe
 | `listWithdrawalChunks`, `deleteChunksForPages` | served |
 | `listContextualModeCandidates(sourceIds)` | served |
 | `resolveFrozenHits(hits, scope)` | served; a safe-chunk, trust or flag scope refuses |
-| `readSegmentRegions(hits)` | served; Rust-only optional member (search dedup's `segmentRegions`) |
+| `readSegmentRegions(hits)` | served on Rust and SQL engines; resolves pages from chunk IDs (search dedup's `segmentRegions`) |
 | `resolveFrozenHits(hits, scope)` | served |
 | `hasUnsealedPages({ sourceId?, sourceIds?, excludePrivate?, types?, excludeSlugPrefixes? })` | served; true when a live page in scope is below the safe-chunk fence (`chunker_version < 4`, or none recorded) |
 

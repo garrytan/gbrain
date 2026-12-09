@@ -19,7 +19,14 @@ for (const metadata of ['zero', 'missing', 'mismatched'] as const) parityTest(`s
  const { pageId } = await publishSegmentedPage(engine, 'notes/region-owner', [segmentText('A stored occurrence.\n')], { chunkTexts: true });
  await engine.sealSegmentedPage(pageId, { timelineLead: '' });
  const [chunk] = await engine.getChunks('notes/region-owner');
- const hit = { chunk_id: Number(chunk!.id), ...(metadata === 'missing' ? {} : { page_id: metadata === 'zero' ? 0 : pageId + 999999 }) };
+ let hitPageId = 0;
+ if (metadata === 'mismatched') {
+  const other = await publishSegmentedPage(engine, 'notes/other-region-owner', [segmentText('A different stored occurrence.\n')], { chunkTexts: true });
+  await engine.sealSegmentedPage(other.pageId, { timelineLead: '' });
+  hitPageId = other.pageId;
+  expect(hitPageId).not.toBe(pageId);
+ }
+ const hit = { chunk_id: Number(chunk!.id), ...(metadata === 'missing' ? {} : { page_id: hitPageId }) };
  const rows = await engine.readSegmentRegions([hit]);
  expect(rows).toEqual([{ chunk_id: Number(chunk!.id), byte_start: 0 }]);
  return rows.map(row => ({ byte_start: row.byte_start }));
