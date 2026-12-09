@@ -12,6 +12,8 @@ import {
 import { describeChronicleActivity, readChronicleLedgerStats } from '../chronicle/ledger-stats.ts';
 import { CHRONICLE_REASONS, chronicleBackfillArgv } from '../chronicle/reasons.ts';
 import { chroniclePageDate } from '../chronicle/eligibility.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
 import { callerAccessAllowedSql, privatePagesFilterForCaller, readHonorAliases, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import type { Action } from '../agent-output.ts';
 
@@ -159,6 +161,7 @@ export const collectChronicle: AdvisorCollector = {
           `SELECT p.source_id, p.type, p.effective_date, p.effective_date_source, p.frontmatter->>'date' AS fm_date, p.frontmatter->>'start' AS fm_start
              FROM pages p
             WHERE p.type IN ('meeting','conversation','calendar-event') AND p.deleted_at IS NULL
+              AND ${rederiveHiddenSql('pages', 'p')} AND ${quarantineFilterFragment('p')}
               AND p.updated_at > now() - interval '30 days'
               AND NOT EXISTS (
                 SELECT 1 FROM timeline_entries te

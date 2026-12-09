@@ -19,6 +19,8 @@ import { dbAheadOfGitEntry } from '../src/commands/doctor/checks/db-ahead-of-git
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { scanRowsBehind } from '../src/core/persistence/rows-behind.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { planGitConversion, recordConversion } from '../src/core/persistence/git-conversion.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 
 function git(root: string, ...args: string[]): string {
@@ -96,6 +98,7 @@ describe('#11284: git-gap census and direction evidence skip needs_rederive live
     expect(census.complete).toBe(true);
     expect(census.pages).toBe(1);
     expect(census.live_pages).toBe(1);
+    expect(census.rederive_hidden).toBe(1);
     expect(census.states.equal).toBe(1);
     expect(collected.map(p => p.slug)).toEqual(['notes/visible']);
 
@@ -239,5 +242,58 @@ describe('#11284: git-gap census and direction evidence skip needs_rederive live
     for (const sql of txIsolationSql) {
       expect(sql).toBe('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     }
+  }, 60_000);
+
+  test('planGitConversion and recordConversion refuse --to git when live pages are hidden in needs_rederive while censusGitGap succeeds', async () => {
+    await managedBrain(
+      async (brain) => {
+        const managed = brain.engine;
+        await performManagedSync(managed, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
+        // Create an undeclared database-only live page (no source_path, no Git file) marked needs_rederive.
+        await managed.setConfig('sync.write_through', 'false');
+        try {
+          await operationsByName.put_page!.handler(brain.ctx, {
+            slug: 'notes/db-only-hidden',
+            content: '---\ntype: note\ntitle: DB Only Hidden\n---\n\nPending rederive body.\n',
+            wait_ms: 30_000,
+          });
+        } finally {
+          await managed.setConfig('sync.write_through', 'true');
+        }
+        const [hidden] = await managed.executeRaw<{ id: string }>(
+          "SELECT id::text FROM pages WHERE source_id='default' AND slug='notes/db-only-hidden'",
+        );
+        await managed.executeRaw(
+          "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'page purge')",
+          [hidden!.id],
+        );
+
+        // Diagnostics succeed cleanly and surface the hidden count.
+        const census = await censusGitGap(managed, 'default', { sample: 5 });
+        expect(census.complete).toBe(true);
+        expect(census.pages).toBe(1);
+        expect(census.rederive_hidden).toBe(1);
+
+        // Conversion plan and atomic canonical:git flip must refuse with git_conversion_blocked.
+        await expect(planGitConversion(managed, 'default')).rejects.toMatchObject({ code: 'git_conversion_blocked' });
+        const [{ incarnation }] = await managed.executeRaw<{ incarnation: string }>(
+          "SELECT incarnation::text AS incarnation FROM sources WHERE id='default'",
+        );
+        await expect(recordConversion(managed, 'default', incarnation, 'git', 'expect-hash', 'deadbeef')).rejects.toMatchObject({ code: 'git_conversion_blocked' });
+        const [src] = await managed.executeRaw<{ strict: boolean }>(
+          "SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id='default'",
+        );
+        expect(src?.strict).toBe(false);
+      },
+      {
+        setup: ({ root: repoRoot }) => {
+          mkdirSync(join(repoRoot, 'notes'), { recursive: true });
+          git(repoRoot, 'init', '-q');
+          writeFileSync(join(repoRoot, 'notes/keep.md'), '---\ntype: note\ntitle: Keep\n---\n\nKeep body.\n');
+          git(repoRoot, 'add', '-A');
+          git(repoRoot, 'commit', '-qm', 'seed conversion source');
+        },
+      },
+    );
   }, 60_000);
 });

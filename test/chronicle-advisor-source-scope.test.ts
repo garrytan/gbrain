@@ -34,6 +34,7 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
   });
 
   beforeEach(async () => {
+    await engine.executeRaw('DELETE FROM needs_rederive');
     await engine.executeRaw('DELETE FROM timeline_entries');
     await engine.executeRaw('DELETE FROM facts');
     await engine.executeRaw('DELETE FROM pages');
@@ -202,5 +203,43 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
     const unscopedRemote = await collectChronicle.collect(ctx({ remote: true }));
     expect(unscopedRemote.filter(f => f.id.startsWith('chronicle_coverage_gap'))).toHaveLength(0);
     expect(unscopedRemote.find(f => f.id === 'ontology_conflicts')).toBeUndefined();
+  });
+
+  test('advisor coverage and chronicle-backfill skip needs_rederive and quarantined pages (local and remote)', async () => {
+    await engine.setConfig('mcp.publish_advisor', 'true');
+    await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('held-src', 'Held Source')");
+    await engine.putPage('meetings/rederive-held', {
+      type: 'meeting', title: 'Rederive Held', compiled_truth: 'a'.repeat(140), frontmatter: { date: '2026-12-07' },
+    }, { sourceId: 'held-src' });
+    await engine.putPage('meetings/quarantined', {
+      type: 'meeting', title: 'Quarantined', compiled_truth: 'b'.repeat(140),
+      frontmatter: { date: '2026-12-07', quarantine: { reason: 'junk_pattern', detail: 'synthetic', at: '2026-12-07T00:00:00Z' } },
+    }, { sourceId: 'held-src' });
+    const [heldRow] = await engine.executeRaw<{ id: string }>(
+      "SELECT id::text FROM pages WHERE source_id='held-src' AND slug='meetings/rederive-held'",
+    );
+    await engine.executeRaw(
+      "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'held-src', 'page purge')",
+      [heldRow!.id],
+    );
+
+    const localFindings = await collectChronicle.collect(ctx());
+    expect(localFindings.filter(f => f.id.startsWith('chronicle_coverage_gap'))).toHaveLength(0);
+
+    const advisorOp = operationsByName['advisor']!;
+    const remoteReport = (await advisorOp.handler({
+      engine,
+      config: {} as OperationContext['config'],
+      logger: { info() {}, warn() {}, error() {}, debug() {} } as unknown as OperationContext['logger'],
+      dryRun: false,
+      remote: true,
+      auth: { allowedSources: ['held-src'] } as unknown as OperationContext['auth'],
+    } as unknown as OperationContext, {})) as { findings: Array<{ id: string }> };
+    expect(remoteReport.findings.filter(f => f.id.startsWith('chronicle_coverage_gap'))).toHaveLength(0);
+    expect(JSON.stringify(remoteReport)).not.toContain('held-src');
+
+    const backfillDryRun = await runChronicleBackfill(engine, { sourceId: 'held-src', since: '2026-11-08', dryRun: true, now: fixedNow });
+    expect(backfillDryRun.scanned).toBe(0);
+    expect(backfillDryRun.queued).toBe(0);
   });
 });
