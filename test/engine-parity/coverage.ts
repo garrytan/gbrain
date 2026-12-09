@@ -46,6 +46,11 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  keyword_search: ["backfillSearchVectors", "ensureFactsKeywordIndex", "replaceSearchVectorTriggerFunction"],
+  sources: ["readDoctorSources", "advanceSourceCommit", "countDefaultSourceFiles", "listAdoptedSkillPackSourceIds", "listCheckoutRoots", "listGuestSourceRows", "listPendingRoster", "listStaleSyncSourceIds", "listTrustClaimTargets", "lockAllSourceRows", "readSoleSourceId", "readSourceChunkerVersion", "setSourceChunkerVersion", "writeSourceUpstreamObservation"],
+  salience: ["countZeroWeightWithTakes"],
+  telemetry: ["deleteVolunteerEventsOlderThan", "insertVolunteerEvents", "logChatUsage", "readVolunteerUsage"],
+  access_control: ["hasOAuthBoundSourceColumn", "listDanglingOAuthClients", "listMalformedReaderPages", "listPageAccessKeys", "listRecentReaderNarrowings", "listUnknownReaders"],
   dream_config_direct: ["readDreamJobStatus", "ensureDreamMapConfigRow", "lockDreamMapConfigRow", "writeDreamMapConfigRow"],
   wake_forget_direct: ["openWakeWatch", "hasWakeTermsAcceptance", "recordWakeTermsAcceptance", "forgetWakeMember", "forgetWakeCredential"],
   access_credentials_direct: ["insertAccessToken", "revokeAccessTokensNamed", "revokeAccessToken", "insertOauthClientGrant", "readOauthAccessTokenRows", "readActiveAccessTokenByHash", "deleteExpiredOauthCredentials", "readOauthCodeChallenge", "readAccessTokenReceiptGrant"],
@@ -224,7 +229,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   trust: ['upsertPageWriteGateReceipt', 'listPurgedTakeRows', 'readSourcePurgeFlags', 'insertFactWithdrawal', 'getWriteGateHoldRow', 'listWriteGateHoldRows', 'upsertWriteGateHold', 'listWriteGateReceiptsFor', 'upsertWriteGateReceipt', 'isFactPurged'],
   minion_queue: ['readOauthClient', 'readScopeSourceConfigs'],
   belief_ledger: ['readBeliefFactsById', 'endBeliefLifetime', 'readOpenBeliefLifetimes', 'insertBeliefEvents', 'readBeliefStateRows', 'markBeliefCommits'],
-  persistence_journal: ['claimHousekeepingTurn', 'completeHousekeepingTurn', 'writeOpCheckpointKeys', 'appendOpCheckpointPaths', 'deleteOpCheckpointPaths', 'readOpCheckpointRecord', 'readOpCheckpointRecords', 'writeOpCheckpointRecords', 'deleteProjectionJob', 'readCapacityForecastInputs', 'releaseUnpublishedClaim', 'findTopologyChanges', 'readOwnerHostBinding', 'readAdmissionRate', 'readWriteRequestsByRequestIds', 'readSourcePurgeEpoch', 'readJournalLimitRows', 'hasNotifierCoverage', 'readNotifierStatusRows', 'readSegmentedGateEvidence', 'lockEffectGuard', 'failEffectRow', 'completeEffectRow', 'renewEffectClaim', 'readRequestEffects', 'renewWriteClaim', 'readSourceMembership', 'insertPublicationEffects', 'compactTerminalIntent', 'lockWriteRequestsById', 'completeWriteRow', 'lockWriteRequest', 'stampWriteClaim', 'insertWriteRequest', 'lockPersistenceCounters', 'readCounterRows', 'shareLockWriteCredential', 'readAccessTokenWriteGrant', 'readOAuthClientWriteGrant', 'readWriteRequestById', 'readWriteRequest', 'requireSynchronousCommit', 'declarePersistence'],
+  persistence_journal: ["recordHeldGenerationRow", 'claimHousekeepingTurn', 'completeHousekeepingTurn', 'writeOpCheckpointKeys', 'appendOpCheckpointPaths', 'deleteOpCheckpointPaths', 'readOpCheckpointRecord', 'readOpCheckpointRecords', 'writeOpCheckpointRecords', 'deleteProjectionJob', 'readCapacityForecastInputs', 'releaseUnpublishedClaim', 'findTopologyChanges', 'readOwnerHostBinding', 'readAdmissionRate', 'readWriteRequestsByRequestIds', 'readSourcePurgeEpoch', 'readJournalLimitRows', 'hasNotifierCoverage', 'readNotifierStatusRows', 'readSegmentedGateEvidence', 'lockEffectGuard', 'failEffectRow', 'completeEffectRow', 'renewEffectClaim', 'readRequestEffects', 'renewWriteClaim', 'readSourceMembership', 'insertPublicationEffects', 'compactTerminalIntent', 'lockWriteRequestsById', 'completeWriteRow', 'lockWriteRequest', 'stampWriteClaim', 'insertWriteRequest', 'lockPersistenceCounters', 'readCounterRows', 'shareLockWriteCredential', 'readAccessTokenWriteGrant', 'readOAuthClientWriteGrant', 'readWriteRequestById', 'readWriteRequest', 'requireSynchronousCommit', 'declarePersistence'],
   facts_recall: ['listSlotRows'],
   facts_trust: ['markNeedsRederive', 'softDeleteDerivedPages', 'deactivateDerivedTakes', 'expireDerivedFacts', 'listDerivedRows', 'listFactProvenance'],
   purge_plan: ['listRequestsHoldingStagings', 'listPurgeProbeItems', 'countPurgeProbe'],
@@ -253,7 +258,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'moveChunkIndexes', 'getChunkReuseRows'],
   extraction: ['countStalePagesForExtraction', 'listStalePagesForExtraction', 'markPagesExtractedBatch', 'markPagesAttendanceBlocked',
     'countStaleFrontmatterKeyPages', 'listStaleFrontmatterKeyPages', 'stripStaleFrontmatterKeys'],
-  links: ['addLink', 'addLinksBatch', 'replaceDerivedLinks', 'replaceDerivedLinksBatch', 'removeLink', 'removeLinksByPagesAndSource',
+  links: ["writeLinkRelationshipState", "writeManualLinkTransitions", "edgeValidityCounts", "linkRelationshipKeysForPages", "listAttendedOriginSlugs", "listPageStatusByRef", "moveTwinRelationships", "probePageTypes", "readLongPageSizes", "readPageReferenceDate", "removeManualLinkTransitions", "staleLinkRelationshipKeys", 'addLink', 'addLinksBatch', 'replaceDerivedLinks', 'replaceDerivedLinksBatch', 'removeLink', 'removeLinksByPagesAndSource',
     'getLinks', 'getBacklinks', 'listLinkSources', 'findByTitleFuzzy', 'traverseGraph', 'traversePaths', 'traversePathsDetailed',
     'relationalFanout', 'relationalChainHop', 'getBacklinkCounts', 'getAdjacencyBoosts', 'getContentFlagsByPageIds',
     'getUnverifiedExtractionPageIds', 'getPageTimestamps', 'getEffectiveDates', 'getSalienceScores', 'findOrphanPages'],
@@ -263,7 +268,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'countSegmentedTimelinePages', 'countTimelineCommentMarkupRows', 'deleteTimelineRows', 'listStoredTimelineRowsOrdered', 'listTimelineOrphanPages', 'readMaxTimelineEntryId', 'sampleEffectiveDateSources', 'sampleEffectiveDates', 'storedTimelineRowsByPageIds'],
   ontology: ['mergeOntologyFact', 'getOntology', 'discoverOntologyDimensions', 'findOntologyConflicts'],
   raw_files: ['putRawData', 'getRawData', 'upsertFile', 'getFile', 'listFilesForPage', 'listFiles'],
-  takes: ['findTakeId', 'addTakesBatch', 'updateTakeEmbeddings', 'listTakes', 'searchTakes', 'searchTakesVector', 'getTakeEmbeddings',
+  takes: ["countOffGridTakeWeights", "listHeldFenceTakeRows", "listTakeRowsForPage", "readTakeRowTrust", 'findTakeId', 'addTakesBatch', 'updateTakeEmbeddings', 'listTakes', 'searchTakes', 'searchTakesVector', 'getTakeEmbeddings',
     'countStaleTakes', 'listStaleTakes', 'updateTake', 'supersedeTake', 'resolveTake', 'getScorecard', 'getCalibrationCurve',
     'addSynthesisEvidence', 'listActiveTakesForPages', 'matchTakeRows', 'deleteTakeRows'],
   dream: ['getDreamVerdict', 'putDreamVerdict', 'sweepDreamVerdicts'],
@@ -287,7 +292,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   import_guards: ['setWriteContext', 'beginSnapshotRead', 'ownsSchemaTables', 'readManagedModeRows', 'getSourceStrictness', 'readPersistenceBrainId', 'readLocalWriterRow', 'insertLocalWriterRow',
     'readTransactionSettings', 'applyTransactionSettings', 'readLedgerSource', 'isFolderRestricted'],
   cycle_locks: ['releasePageEmbeddingLease', 'renewPageEmbeddingLease', 'takePageEmbeddingLease', 'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'readCycleLocks', 'deleteCycleLock', 'deleteCycleLockIfStale'],
-  raw_sql: ['runMigration', 'executeRaw', 'executeRawDirect', 'keywordBoundedRead'],
+  raw_sql: ["listCatalogForeignKeys", 'runMigration', 'executeRaw', 'executeRawDirect', 'keywordBoundedRead'],
   code_edges: ['addCodeEdges', 'deleteCodeEdgesForChunks', 'getCallersOf', 'getCalleesOf', 'getEdgesByChunk',
     // group D (code traversal cache)
     'getCodeTraversalCache', 'putCodeTraversalCache', 'clearCodeTraversalCache'],
