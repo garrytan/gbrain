@@ -402,7 +402,7 @@ function hideCitations(body: string, hiddenSources: ReadonlySet<string>): Segmen
   return pieces;
 }
 
-function text(value: string): Segment { return { canonical: value, view: value, editable: true }; }
+function text(value: string, guardedPrefix?: number): Segment { return { canonical: value, view: value, editable: true, guardedPrefix }; }
 function unrepairedFence(): OperationError {
   return editError('edit_invalid', 'A takes or facts fence on this page is malformed.',
     'Read the page, then fix the fence (or write the whole page with put_page, which normalizes what it can) before editing it.');
@@ -424,7 +424,8 @@ function pageSegments(page: Page, tags: string[], remote: boolean, omitRows?: Re
     ...(page.timeline ? [sentinelSegment, ...timeline] : needsEmptyTimelineSentinel(page.compiled_truth ?? '') ? [text('\n\n<!-- timeline -->')] : []), text('\n')];
   return pieces.reduce<Segment[]>((out, piece) => {
     const last = out[out.length - 1];
-    if (last?.editable && piece.editable) out[out.length - 1] = text(last.canonical + piece.canonical);
+    if (last?.editable && piece.editable) out[out.length - 1] = text(last.canonical + piece.canonical,
+      last.guardedPrefix ?? (piece.guardedPrefix === undefined ? undefined : last.view.length + piece.guardedPrefix));
     else out.push(piece);
     return out;
   }, []);
@@ -562,7 +563,7 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
       const local = at - range.start;
       const replaced = seg.canonical.slice(0, local) + edit.new_text + seg.canonical.slice(local + edit.old_text.length);
       applied.push({ start: range.canonical + local, oldLen: edit.old_text.length, newLen: edit.new_text.length });
-      nextSegments[range.index] = text(replaced);
+      nextSegments[range.index] = text(replaced, seg.guardedPrefix);
     }
     segments = nextSegments;
   });

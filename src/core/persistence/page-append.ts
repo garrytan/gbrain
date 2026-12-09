@@ -213,7 +213,7 @@ async function tailCitesHidden(engine: BrainEngine, sourceId: string, text: stri
 
 /** The tail of a segmented region: its last rows' raw text, guarded when one of those rows holds a protected or facts region or `hidden` text. */
 async function segmentedRegionTail(engine: BrainEngine, sourceId: string, page: Pick<SplicePage, 'id' | 'generation'>, region: 'truth' | 'timeline', hidden?: HiddenSlug): Promise<RegionTail> {
-  const rows = await engine.executeRaw<{ sha256: Uint8Array; byte_len: number; guarded: boolean }>(`SELECT sha256, byte_len,
+  const rows = await engine.executeRaw<{ sha256: Uint8Array; byte_len: number; cut_kind: string; guarded: boolean }>(`SELECT sha256, byte_len, cut_kind,
       (protected_regions <> '[]'::jsonb OR facts_slots <> '[]'::jsonb) AS guarded FROM page_body_manifest
     WHERE page_id=$1 AND staging_id IS NULL AND gen_from<=$2 AND (gen_to IS NULL OR gen_to>$2) AND region=$3 AND byte_len > 0
     ORDER BY seq DESC LIMIT 8`, [page.id, page.generation, region]);
@@ -229,7 +229,7 @@ async function segmentedRegionTail(engine: BrainEngine, sourceId: string, page: 
   // A forced segment boundary may split one oversized citation line. Its tail
   // has no reliable header or indentation to classify, so remote hash grading
   // must fail closed rather than turn that hidden text into an oracle.
-  const continuation = tail.some(row => row.cutKind === 'forced');
+  const continuation = tail.some(row => row.cut_kind === 'forced');
   const guarded = tail.some(r => r.guarded) || (!!hidden && (continuation || await tailCitesHidden(engine, sourceId, raw.toString('utf8'), true, hidden)));
   return { region, bytes: raw.subarray(Math.max(0, raw.length - APPEND_TAIL_BYTES)), guarded };
 }
