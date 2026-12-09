@@ -29,6 +29,7 @@ import * as sources from './sources.ts';
 import * as tags from './tags.ts';
 import * as timeline from './timeline.ts';
 import * as versions from './versions.ts';
+import * as questionReads from './question-reads.ts';
 // One module per planned family (docs/designs/RUST_ENGINE_INTERFACES.md), each listed once so building one edits
 // only its own file.
 import * as pageOps from './page-ops.ts';
@@ -250,7 +251,7 @@ export const STORE_MEMBERS = {
   ...guestSources,
   ...guestNotes,
   initSchema,
-  ...config, ...sources, ...tags, ...versions, ...chunks, ...search, ...links, ...graph, ...timeline,
+  ...config, ...sources, ...tags, ...versions, ...questionReads, ...chunks, ...search, ...links, ...graph, ...timeline,
   getPage: pages.getPage, readPageSnapshot: pages.readPageSnapshot, putPage: pages.putPage, deletePage: pages.deletePage,
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
   // Planned families: a member is served once its family file exports it.
