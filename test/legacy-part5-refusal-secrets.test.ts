@@ -61,6 +61,22 @@ describe('Part 5 secret legacy SQL refusal boundary', () => {
       const sealed = await seal(engine, { sourceId: 'default', rule: 'fixture', value: `sealed-${suffix}` });
       expect(sealed.created).toBe(true);
       expect((await sealWithId(engine, { id: 'ss_abcdefabcdef', sourceId: 'default', rule: 'fixture', value: `spooled-${suffix}` })).kind).toBe('inserted');
+      const racedId = 'ss_abcdefabcdee';
+      let injected = false;
+      const racingEngine = new Proxy(engine, {
+        get(target, prop, receiver) {
+          if (prop !== 'executeRaw') return Reflect.get(target, prop, receiver);
+          return async (statement: string, params?: unknown[]) => {
+            const rows = await target.executeRaw(statement, params);
+            if (!injected && statement === 'SELECT id FROM secret_store WHERE source_id=$1 AND value_mac=$2') {
+              injected = true;
+              await insertSecretEntry(engine, { id: racedId, sourceId: 'default', rule: 'fixture', ciphertext: Buffer.from('winner').toString('base64'), nonce: Buffer.alloc(12).toString('base64'), tag: Buffer.alloc(16).toString('base64'), keyId: '0011223344556677', keyHost: 'fixture', valueMac: 'c'.repeat(64) }, 'source_value');
+            }
+            return rows;
+          };
+        },
+      });
+      expect(await sealWithId(racingEngine, { id: racedId, sourceId: 'default', rule: 'fixture', value: `different-${suffix}` })).toEqual({ kind: 'exists' });
       await recordOccurrence(engine, { entryId: sealed.id, sourceId: 'default', field: 'fixture', origin: 'repair', commit: `commit-${suffix}` });
       expect((await entryRow(engine, sealed.id)).id).toBe(sealed.id);
       expect(await occurrencesOf(engine, sealed.id)).toHaveLength(1);
@@ -74,7 +90,8 @@ describe('Part 5 secret legacy SQL refusal boundary', () => {
       expect((await applyRestore(engine, sealed.id, preview.hash, 'fixture')).status).toBe('allowed');
 
       const id = 'ss_001122334455';
-      expect(await insertSecretEntry(engine, { id, sourceId: 'default', rule: 'fixture', ciphertext: Buffer.from('fixture').toString('base64'), nonce: Buffer.alloc(12).toString('base64'), tag: Buffer.alloc(16).toString('base64'), keyId: '0011223344556677', keyHost: 'fixture', valueMac: 'a'.repeat(64) })).toEqual([{ id }]);
+      expect(await insertSecretEntry(engine, { id, sourceId: 'default', rule: 'fixture', ciphertext: Buffer.from('fixture').toString('base64'), nonce: Buffer.alloc(12).toString('base64'), tag: Buffer.alloc(16).toString('base64'), keyId: '0011223344556677', keyHost: 'fixture', valueMac: 'a'.repeat(64) }, 'source_value')).toEqual([{ id }]);
+      expect(await insertSecretEntry(engine, { id, sourceId: 'default', rule: 'fixture', ciphertext: Buffer.from('other').toString('base64'), nonce: Buffer.alloc(12).toString('base64'), tag: Buffer.alloc(16).toString('base64'), keyId: '0011223344556677', keyHost: 'fixture', valueMac: 'b'.repeat(64) }, 'any')).toEqual([]);
       expect(await readBackupEntryHold(engine, id, 'default', 'a'.repeat(64))).toEqual([{ same: true }]);
       expect(await insertBackupSecretOccurrence(engine, backupOccurrence(id), null)).toHaveLength(1);
       expect(await listSecretHoldingPages(engine, 'default', [], id)).toEqual([]);
@@ -90,7 +107,7 @@ describe('Part 5 secret legacy SQL refusal boundary', () => {
       expect(chunks).toHaveLength(1);
       await deleteChunksByIds(engine, chunks.map(chunk => Number(chunk.id)));
       expect(await listChunkTextsForRedaction(engine, Number(page!.id))).toEqual([]);
-      expect(await setRedactedRowText(engine, 'facts', 'fact', -1, 'fixture', '')).toEqual([]);
+      expect(await setRedactedRowText(engine, { store: 'facts', column: 'fact' }, -1, 'fixture')).toEqual([]);
       expect(await listVersionBodiesForRedaction(engine, Number(page!.id))).toEqual([]);
       expect(await setRetainedVersionBody(engine, -1, null, {})).toEqual([]);
       expect(await countPageVersionRows(engine, Number(page!.id))).toEqual([{ n: 0 }]);
@@ -109,7 +126,7 @@ describe('Part 5 secret legacy SQL refusal boundary', () => {
     await refusal(() => purgeSecretsForSlugs(engine, 'default', ['missing-rust']), 'deleteUnreferencedSecretEntry');
     await refusal(() => previewRestore(engine, 'ss_abcdefabcdef'), 'readRestorePageHit');
     await refusal(() => applyRestore(engine, 'ss_abcdefabcdef', 'fixture', 'fixture'), 'markSecretEntryAllowed');
-    await refusal(() => insertSecretEntry(engine, { id: 'ss_001122334455', sourceId: 'default', rule: 'fixture', ciphertext: '', nonce: '', tag: '', keyId: '', keyHost: '', valueMac: '' }), 'insertSecretEntry');
+    await refusal(() => insertSecretEntry(engine, { id: 'ss_001122334455', sourceId: 'default', rule: 'fixture', ciphertext: '', nonce: '', tag: '', keyId: '', keyHost: '', valueMac: '' }, 'source_value'), 'insertSecretEntry');
     await refusal(() => readBackupEntryHold(engine, 'ss_001122334455', 'default', 'a'.repeat(64)), 'readBackupEntryHold');
     await refusal(() => insertBackupSecretOccurrence(engine, backupOccurrence('ss_001122334455'), null), 'insertBackupSecretOccurrence');
     await refusal(() => listSecretHoldingPages(engine, 'default', [], 'ss_001122334455'), 'listSecretHoldingPages');
@@ -119,7 +136,7 @@ describe('Part 5 secret legacy SQL refusal boundary', () => {
     await refusal(() => listChunkTextsForRedaction(engine, 0), 'listChunkTextsForRedaction');
     await refusal(() => deleteChunksByIds(engine, []), 'deleteChunksByIds');
     await refusal(() => setRedactedPageFields(engine, {} as never, null, {}, '', ''), 'setRedactedPageFields');
-    await refusal(() => setRedactedRowText(engine, 'facts', 'fact', 0, '', ''), 'setRedactedRowText');
+    await refusal(() => setRedactedRowText(engine, { store: 'facts', column: 'fact' }, 0, ''), 'setRedactedRowText');
     await refusal(() => listVersionBodiesForRedaction(engine, 0), 'listVersionBodiesForRedaction');
     await refusal(() => setRetainedVersionBody(engine, 0, null, {}), 'setRetainedVersionBody');
     await refusal(() => countPageVersionRows(engine, 0), 'countPageVersionRows');

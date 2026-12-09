@@ -65,6 +65,28 @@ export const SECRET_SPANS_RECEIPT_OP = 'secret-spans-receipt';
 type Json = Record<string, unknown>;
 type LeafPath = Array<string | number>;
 type Store = 'page' | 'frontmatter' | 'timeline_entries' | 'facts' | 'takes' | 'links' | 'raw_data';
+const REDACTED_ROW_TEXT_SQL = {
+  timeline_entries: {
+    summary: 'UPDATE timeline_entries SET summary=$2 WHERE id=$1',
+    detail: 'UPDATE timeline_entries SET detail=$2 WHERE id=$1',
+    source: 'UPDATE timeline_entries SET source=$2 WHERE id=$1',
+  },
+  facts: {
+    fact: 'UPDATE facts SET fact=$2,embedding=NULL,embedded_at=NULL,embedding_model=NULL,embedded_text_hash=NULL WHERE id=$1',
+    context: 'UPDATE facts SET context=$2,embedding=NULL,embedded_at=NULL,embedding_model=NULL,embedded_text_hash=NULL WHERE id=$1',
+    value: 'UPDATE facts SET value=$2,embedding=NULL,embedded_at=NULL,embedding_model=NULL,embedded_text_hash=NULL WHERE id=$1',
+  },
+  takes: {
+    claim: 'UPDATE takes SET claim=$2,embedding=NULL,embedded_at=NULL,embedding_model=NULL,embedded_text_hash=NULL,updated_at=now() WHERE id=$1',
+    source: 'UPDATE takes SET source=$2,embedding=NULL,embedded_at=NULL,embedding_model=NULL,embedded_text_hash=NULL,updated_at=now() WHERE id=$1',
+    resolved_source: 'UPDATE takes SET resolved_source=$2,embedding=NULL,embedded_at=NULL,embedding_model=NULL,embedded_text_hash=NULL,updated_at=now() WHERE id=$1',
+  },
+  links: { context: 'UPDATE links SET context=$2 WHERE id=$1' },
+} as const;
+type RedactedRowTextStore = keyof typeof REDACTED_ROW_TEXT_SQL;
+export type RedactedRowTextTarget = {
+  [S in RedactedRowTextStore]: { store: S; column: keyof typeof REDACTED_ROW_TEXT_SQL[S] }
+}[RedactedRowTextStore];
 
 /** One stored text of a page: where it lives and its current value. */
 interface Field { key: string; text: string; store: Store; id?: number; column?: string; path?: LeafPath }
@@ -160,9 +182,10 @@ export function setRedactedPageFields(engine: BrainEngine, page: PageRow & { id:
     [page.id, title, JSON.stringify(frontmatter), compiled, timeline, contentHash({ title, type: page.type, compiled_truth: compiled, timeline, frontmatter, tags: page.tags } as never)]);
 }
 
-export function setRedactedRowText(engine: BrainEngine, store: Store, column: string, id: number, value: string, vectors: string): Promise<unknown[]> {
+export function setRedactedRowText(engine: BrainEngine, target: RedactedRowTextTarget, id: number, value: string): Promise<unknown[]> {
   requireLegacyPart5Sql(engine, 'setRedactedRowText');
-  return engine.executeRaw(`UPDATE ${store} SET ${column}=$2${vectors}${store === 'takes' ? ',updated_at=now()' : ''} WHERE id=$1`, [id, value]);
+  const sql = (REDACTED_ROW_TEXT_SQL[target.store] as Record<string, string>)[target.column];
+  return engine.executeRaw(sql, [id, value]);
 }
 
 export function listVersionBodiesForRedaction(engine: BrainEngine, pageId: number): Promise<Array<{ id: number | string; compiled_truth: string | null; frontmatter: unknown; body_storage: string | null }>> {
@@ -320,8 +343,7 @@ async function writePage(tx: BrainEngine, planned: Planned): Promise<{ unsealed:
       rawData.set(field.id!, withLeaf(rawData.get(field.id!), field.path!, result.next));
       continue;
     }
-    const vectors = field.store === 'facts' || field.store === 'takes' ? ',embedding=NULL,embedded_at=NULL,embedding_model=NULL,embedded_text_hash=NULL' : '';
-    await setRedactedRowText(tx, field.store, field.column!, field.id!, result.next, vectors);
+    await setRedactedRowText(tx, { store: field.store as RedactedRowTextStore, column: field.column! } as RedactedRowTextTarget, field.id!, result.next);
   }
   for (const [id, data] of rawData) await tx.executeRaw('UPDATE raw_data SET data=$2::text::jsonb WHERE id=$1', [id, JSON.stringify(data)]);
   if (!pageChanged) {

@@ -34,15 +34,16 @@ interface EntryRow {
 
 export interface SealResult { id: string; created: boolean; key_id: string; key_created?: string }
 export interface SecretEntryInsert { id: string; sourceId: string; rule: string; ciphertext: string; nonce: string; tag: string; keyId: string; keyHost: string; valueMac: string }
+export type SecretEntryConflictTarget = 'source_value' | 'any';
 
 const aad = (id: string, sourceId: string, rule: string) => Buffer.from(`gbrain-secret-store-v1\0${id}\0${sourceId}\0${rule}`);
 const macOf = (key: Buffer, value: string) => createHmac('sha256', macKeyOf(key)).update(value, 'utf8').digest('hex');
 
-/** The write half of seal: callers retain the conflict/readback rule around this production statement. */
-export function insertSecretEntry(engine: BrainEngine, row: SecretEntryInsert): Promise<Array<{ id: string }>> {
+/** The write half of seal and sealWithId, retaining their distinct historical conflict contracts. */
+export function insertSecretEntry(engine: BrainEngine, row: SecretEntryInsert, conflictTarget: SecretEntryConflictTarget): Promise<Array<{ id: string }>> {
   requireLegacyPart5Sql(engine, 'insertSecretEntry');
   return engine.executeRaw(`INSERT INTO secret_store (id,source_id,rule,ciphertext,nonce,tag,key_id,key_host,value_mac)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (source_id,value_mac) DO NOTHING RETURNING id`,
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ${conflictTarget === 'source_value' ? 'ON CONFLICT (source_id,value_mac)' : 'ON CONFLICT'} DO NOTHING RETURNING id`,
   [row.id, row.sourceId, row.rule, row.ciphertext, row.nonce, row.tag, row.keyId, row.keyHost, row.valueMac]);
 }
 
@@ -69,7 +70,7 @@ export async function seal(engine: BrainEngine, input: { sourceId: string; rule:
   const cipher = createCipheriv('aes-256-gcm', key.key, nonce, { authTagLength: 16 });
   cipher.setAAD(aad(id, input.sourceId, input.rule));
   const ciphertext = Buffer.concat([cipher.update(input.value, 'utf8'), cipher.final()]);
-  const inserted = await insertSecretEntry(engine, { id, sourceId: input.sourceId, rule: input.rule, ciphertext: ciphertext.toString('base64'), nonce: nonce.toString('base64'), tag: cipher.getAuthTag().toString('base64'), keyId: key.id, keyHost: storeHost(), valueMac: mac });
+  const inserted = await insertSecretEntry(engine, { id, sourceId: input.sourceId, rule: input.rule, ciphertext: ciphertext.toString('base64'), nonce: nonce.toString('base64'), tag: cipher.getAuthTag().toString('base64'), keyId: key.id, keyHost: storeHost(), valueMac: mac }, 'source_value');
   const winner = inserted[0]?.id
     ?? (await engine.executeRaw<{ id: string }>('SELECT id FROM secret_store WHERE source_id=$1 AND value_mac=$2', [input.sourceId, mac]))[0]?.id;
   if (!winner) throw opError('secret_store_unwritable', 'The secret store row could not be written or read back.', 'Run gbrain doctor --json and check the database.');
@@ -94,7 +95,7 @@ export async function sealWithId(engine: BrainEngine, input: { id: string; sourc
   const cipher = createCipheriv('aes-256-gcm', key.key, nonce, { authTagLength: 16 });
   cipher.setAAD(aad(input.id, input.sourceId, input.rule));
   const ciphertext = Buffer.concat([cipher.update(input.value, 'utf8'), cipher.final()]);
-  const inserted = await insertSecretEntry(engine, { id: input.id, sourceId: input.sourceId, rule: input.rule, ciphertext: ciphertext.toString('base64'), nonce: nonce.toString('base64'), tag: cipher.getAuthTag().toString('base64'), keyId: key.id, keyHost: storeHost(), valueMac: mac });
+  const inserted = await insertSecretEntry(engine, { id: input.id, sourceId: input.sourceId, rule: input.rule, ciphertext: ciphertext.toString('base64'), nonce: nonce.toString('base64'), tag: cipher.getAuthTag().toString('base64'), keyId: key.id, keyHost: storeHost(), valueMac: mac }, 'any');
   if (inserted.length) return { kind: 'inserted' };
   const [winner] = await engine.executeRaw<{ id: string }>('SELECT id FROM secret_store WHERE source_id=$1 AND value_mac=$2', [input.sourceId, mac]);
   return winner && winner.id !== input.id ? { kind: 'duplicate', existing: winner.id } : { kind: 'exists' };
