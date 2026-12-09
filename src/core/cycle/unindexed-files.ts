@@ -37,6 +37,7 @@ export interface UnindexedFilesPhaseOpts {
 }
 
 const errorCode = (error: unknown) => { const code = (error as { code?: unknown } | null)?.code; return typeof code === 'string' ? code : 'internal'; };
+const errorReason = (error: unknown) => { const reason = (error as { reason?: unknown } | null)?.reason; return typeof reason === 'string' ? reason : undefined; };
 
 export async function runUnindexedFilesPhase(engine: BrainEngine | null, opts: UnindexedFilesPhaseOpts): Promise<PhaseResult> {
   const base = { phase: 'unindexed_files' as const, duration_ms: 0 };
@@ -49,8 +50,8 @@ export async function runUnindexedFilesPhase(engine: BrainEngine | null, opts: U
   const timeBudgetMs = opts.deadlineAtMs == null ? UNINDEXED_SCAN_MAX_BUDGET_MS : Math.min(UNINDEXED_SCAN_MAX_BUDGET_MS, Math.floor((opts.deadlineAtMs - start) / 3));
   if (timeBudgetMs <= 0) return { ...base, status: 'skipped', summary: 'no maintenance-job time left to look for unindexed files; the next run continues', details: { reason: 'deadline' } };
   const deadlineAt = start + timeBudgetMs;
-  const rows = await engine.executeRaw<{ id: string; config: Record<string, unknown> | null; incarnation: string }>(
-    "SELECT id, config, incarnation::text AS incarnation FROM sources WHERE archived IS NOT TRUE AND local_path IS NOT NULL AND (config->>'kind') IS NULL ORDER BY id");
+  const rows = await engine.executeRaw<{ id: string; config: Record<string, unknown> | null; incarnation: string; last_commit: string | null }>(
+    "SELECT id, config, incarnation::text AS incarnation, last_commit FROM sources WHERE archived IS NOT TRUE AND local_path IS NOT NULL AND (config->>'kind') IS NULL ORDER BY id");
   const stored = await readUnindexedFiles(engine, rows.map(row => row.id));
   const scannedAt = (row: { id: string; incarnation: string }) => { const record = stored.get(row.id); return record?.incarnation === row.incarnation ? record.computed_at : ''; };
   rows.sort((a, b) => scannedAt(a).localeCompare(scannedAt(b)));
@@ -64,7 +65,11 @@ export async function runUnindexedFilesPhase(engine: BrainEngine | null, opts: U
     try {
       if (companyBrainProfile(row.config ?? {})) { skipped.push({ source_id: row.id, reason: 'company_source' }); continue; }
       const context = await resolveManagedSyncContext(engine, { sourceId: row.id, noPull: true } as SyncOpts).catch((error: unknown) => {
-        if (['owner_unavailable', 'source_changed', 'writer_coordinator_required'].includes(errorCode(error))) return errorCode(error);
+        const code = errorCode(error);
+        if (['owner_unavailable', 'source_changed', 'writer_coordinator_required'].includes(code)) return code;
+        // Skip genuine plain/content directories (never synced via Git); keep warning when a previously synced
+        // Git checkout (non-null last_commit) lost its .git directory.
+        if (code === 'sync_not_applicable' && row.last_commit === null && ['plain_directory', 'content_directory'].includes(errorReason(error) ?? '')) return code;
         throw error;
       });
       if (typeof context === 'string') { skipped.push({ source_id: row.id, reason: context }); continue; }

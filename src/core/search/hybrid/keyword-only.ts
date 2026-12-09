@@ -26,6 +26,7 @@ import { hasCJK } from '../../cjk.ts';
 import { keywordTier, MATCHED_TERM_WEIGHT } from '../cjk-keyword-sql.ts';
 import { clampSearchLimit } from '../../engine.ts';
 import { searchLimitCap } from '../eval-pool-depth.ts';
+import { filterExcludedRows } from '../query-operators.ts';
 
 const pagesOf = (r: SearchResult) => [r.slug, ...(r.collapsed ?? []).map(c => c.slug), ...(r.redirect_to ? [r.redirect_to] : [])].map(slug => `${r.source_id ?? 'default'}:${slug}`);
 
@@ -131,9 +132,9 @@ async function keylessRowStages(
   recordFullQueryAliasHits(req, aliasLookup);
   const noEmbedDeduped = inBlocks(prioritize(req, own(await collapsePool(req, dedupResults(pooled, { regions: await segmentRegions(engine, pooled) })))));
   trace?.observe('deduped', noEmbedDeduped);
-  const noEmbedPreExact = await applyAliasHopLookup(engine, noEmbedDeduped, aliasLookup, aliasHopOptsWithHygiene(req));
+  const noEmbedPreExact = filterExcludedRows(await applyAliasHopLookup(engine, noEmbedDeduped, aliasLookup, aliasHopOptsWithHygiene(req)), req.operators);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
-  const noEmbedExact = own(await applyExactLookupTier(engine, noEmbedPreExact, query, exactLookupOpts));
+  const noEmbedExact = filterExcludedRows(own(await applyExactLookupTier(engine, noEmbedPreExact, query, exactLookupOpts)), req.operators);
   const noEmbedCollapsed = own(await collapsePool(req, held.length ? [...held, ...noEmbedExact] : noEmbedExact));
   let noEmbedHopped: SearchResult[];
   if (pageBlock) {
@@ -198,8 +199,15 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
   if (keywordResults.length === 0 || keywordResults.some(r => r.keyword_relaxed) || keywordResults.length >= (searchOpts.limit ?? Infinity)) return [];
   const heldPages = new Set(pool.flatMap(pagesOf));
   let candidates: SearchResult[];
+  if (req.operators?.hasExclusions && !req.operators.compiledOrFallbackQuery) return [];
   try {
-    const anyWord = await engine.searchKeyword(query, { ...searchOpts, ...(opts?.useCache === false ? {} : { keywordTimeoutCache: true }), orFill: true });
+    const baseFillOpts = { ...searchOpts, ...(opts?.useCache === false ? {} : { keywordTimeoutCache: true }) };
+    const anyWord = req.operators?.hasExclusions
+      ? filterExcludedRows(
+          await engine.searchKeyword(req.operators.compiledOrFallbackQuery!, { ...baseFillOpts, orFallback: false }),
+          req.operators,
+        ).map(r => ({ ...r, keyword_relaxed: true as const, keyword_fill: true as const }))
+      : await engine.searchKeyword(req.lexicalQuery ?? query, { ...baseFillOpts, orFill: true });
     // Pages the keyword arm returned are left out, the rest fit the arm's limit, each scored below the arm's lowest row.
     const armPages = new Set(keywordResults.map(r => r.page_id));
     const floor = Math.min(...keywordResults.map(r => r.score));
@@ -387,9 +395,9 @@ export async function searchVectorFallback(
   recordFullQueryAliasHits(req, aliasLookup);
   const kwDeduped = prioritize(req, await collapsePool(req, dedupResults(fallbackResults, { regions: await segmentRegions(engine, fallbackResults) })));
   trace?.observe('deduped', kwDeduped);
-  const kwPreExact = await applyAliasHopLookup(engine, kwDeduped, aliasLookup, aliasHopOptsWithHygiene(req));
+  const kwPreExact = filterExcludedRows(await applyAliasHopLookup(engine, kwDeduped, aliasLookup, aliasHopOptsWithHygiene(req)), req.operators);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
-  const kwHopped = prioritizePostCollapse(req, await collapsePool(req, await applyExactLookupTier(engine, kwPreExact, query, exactLookupOpts)));
+  const kwHopped = prioritizePostCollapse(req, await collapsePool(req, filterExcludedRows(await applyExactLookupTier(engine, kwPreExact, query, exactLookupOpts), req.operators)));
   stampEvidence(kwHopped, { cosineFloor: resolvedMode.evidence_cosine_floor });
   // System One S3 evidence gate (no-op when the slot is off), at the fused path's position.
   const kwGated = await applyEvidenceGate(req.decide, query, kwHopped);

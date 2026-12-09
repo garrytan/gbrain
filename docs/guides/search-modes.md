@@ -173,10 +173,12 @@ Several of the knobs deserve a sentence:
   keyword arm never matched at all. Operators with a noisy keyword arm can set
   a floor in `(0, 1]`; `off` restores the default.
 - **`keywordOrFallback`** (on in every mode; config key
-  `search.keywordOrFallback`) relaxes the keyword and title arms from AND
-  to OR when strict AND matching finds nothing, so a multi-word query still
-  gets keyword recall instead of leaning on vectors alone. Set the config
-  key to `false` to keep strict AND matching.
+  `search.keywordOrFallback`) relaxes the keyword arm from AND to OR when
+  strict AND matching finds nothing, so a multi-word query still gets keyword
+  recall instead of leaning on vectors alone (the title arm's own fallback is
+  unaffected). Set the config key to `false` to suppress the keyword arm's
+  broad OR retry while keeping exact identifier probes and slug-handle lookups
+  active in hybrid search.
 - **`cjk_keyword_deadline_ms`** (config key `search.cjk_keyword_deadline_ms`,
   integer milliseconds, default 3000, range 500 to 30000; for example
   `gbrain config set search.cjk_keyword_deadline_ms 5000`) is the total time
