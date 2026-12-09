@@ -51,10 +51,10 @@ import { buildSegmentedProjection } from '../page-body/projection.ts';
 import { segmentWriteScope } from '../page-body/ingest.ts';
 import { spliceSegmentedBody, splicePage, type BodyReplacement, type SplicePage } from '../page-body/splice.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
-import { APPEND_TAIL_BYTES, inlineRegions, inlineRegionTail, type RegionTail } from '../page-body/tail-digest.ts';
+import { APPEND_TAIL_BYTES, inlineRegions, inlineRegionTail, tailCitesHidden, type HiddenSlug, type RegionTail } from '../page-body/tail-digest.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { pageIdentityError } from './page-identity.ts';
-import { assertSegmentedCitationsReadable, citationBlocks, hiddenCitations, writerCannotRead } from './page-edit.ts';
+import { assertSegmentedCitationsReadable, writerCannotRead } from './page-edit.ts';
 import { readEntryState } from '../page-body/entry-state.ts';
 import { remoteTargetHidden } from './page-visibility.ts';
 import { remoteLinkHint } from './page-advisories.ts';
@@ -216,29 +216,6 @@ async function storedAppendHidden(engine: BrainEngine, error: OperationError, so
 /** The region an append targets: `auto` is the last non-empty region (the timeline when it holds text). */
 const targetRegion = (region: AppendRegion, hasTimeline: boolean): 'truth' | 'timeline' => region === 'auto' ? (hasTimeline ? 'timeline' : 'truth') : region;
 const sha256Hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-
-type HiddenSlug = (slug: string) => Promise<boolean>;
-
-/**
- * Whether a citation block `hidden` hides reaches the last `APPEND_TAIL_BYTES` bytes of `text`. `partial` text is a
- * region's last rows: a leading indented line may continue a block that began before it, so it counts as hidden.
- * Only the sources of blocks that reach the window are resolved, so the check costs the tail, not the whole region.
- */
-async function tailCitesHidden(engine: BrainEngine, sourceId: string, slug: string, text: string, partial: boolean, hidden: HiddenSlug): Promise<boolean> {
-  // `partial` text may be a leading continuation of a block whose bullet sits before it: that line holds no pipe of
-  // its own, so the pipe test alone would read the tail as plain text and grade a guess of its hidden detail.
-  if (!text.includes('|') && !partial) return false;
-  const blocks = citationBlocks(text);
-  const ends: number[] = [];
-  for (let end = 0, i = 0; i < blocks.length; i++) { end += Buffer.byteLength(blocks[i]!.text, 'utf8') + 1; ends.push(end); }
-  const from = Buffer.byteLength(text, 'utf8') - APPEND_TAIL_BYTES;
-  const reaching = new Set(blocks.flatMap((block, index) =>
-    ends[index]! > from && block.source ? [block.source] : []));
-  if (!reaching.size && !(partial && blocks.length && /^\s+\S/.test(blocks[0]!.text) && ends[0]! > from)) return false;
-  const sources = await hiddenCitations(engine, sourceId, text, hidden, { pageSlug: slug, only: reaching });
-  return blocks.some((block, index) =>
-    ends[index]! > from && (sources?.has(block.source) || (partial && index === 0 && /^\s+\S/.test(block.text))));
-}
 
 /** The tail of a segmented region: its last rows' raw text, guarded when one of those rows holds a protected or facts region or `hidden` text. */
 async function segmentedRegionTail(engine: BrainEngine, sourceId: string, slug: string, page: Pick<SplicePage, 'id' | 'generation'>, region: 'truth' | 'timeline', hidden?: HiddenSlug): Promise<RegionTail> {

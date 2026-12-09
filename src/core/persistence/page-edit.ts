@@ -1575,7 +1575,14 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
       } else cut = { source: seeded, scanned: seeded.length, depth: walked.depth };
       return;
     }
-    if (rest === '' || findTimelineSourceDelimiter(rest) >= 0) return; // no bullet, no pipe, or the source is already named
+    // A dated bullet whose separator the head cut right at (the regexes need a character past the separator, and the
+    // mid-header marker above needs a pipe-free line): the source is entirely in the remainder, so the seeding path
+    // below keeps it attached instead of dropping the line's bytes unscanned. The bullet may sit mid-line (as the
+    // mid-header marker already allows) — a head that ends exactly at the pipe always has bytes before the bullet,
+    // because a line that opens with one is never long enough to reach the boundary on its own.
+    const separatorCut = rest === '' && /[ \t]*-[ \t]*(?:\*\*\d{4}(?:-\d{2}){0,2}\*\*|(?:\*\*)?\d{4}年\d{1,2}月\d{1,2}日?(?:\*\*)?)[ \t]*[|\-–—]+[ \t]*$/.test(line);
+    if (rest === '' && !separatorCut) return; // no bullet, no pipe, or the source is already named
+    if (findTimelineSourceDelimiter(rest) >= 0) return; // the source is already named
     // The line's bytes past the head belong to its rest: seed the source with them (capped), so a delimiter between
     // the head and the row's end is still found and no window of the line is ever skipped.
     let depth = 0;

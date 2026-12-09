@@ -605,4 +605,127 @@ for (const kind of testBackends()) {
       expect(diff).toContain('[hidden]');
     });
   }, 180_000);
+
+  test(`a receipt's diff never blanks an added line by matching a hidden citation line (${kind})`, async () => {
+    await fixture(kind, async () => {
+      // The caller's own added text is echoed: blanking it by a match would answer a guess of a hidden line
+      // byte for byte (confirm/deny), the same oracle class the tail-digest refusal closes.
+      const CAROL = 'carol-plus-example';
+      await addMember(engine, CAROL);
+      const auth = await memberAuth(CAROL);
+      const CITED = 'notes/j-cited-secret';
+      const TARGET = 'notes/j-edit-target';
+      const citedBody = 'A substantive cited secret page body worth quoting.';
+      const citedPage = { type: 'note', title: 'J cited secret', timeline: '', compiled_truth: citedBody, frontmatter: { readable_by: [CAROL] } };
+      await engine.putPage(CITED, citedPage, { sourceId: 'default' });
+      const block = [`**2026-12-01** | ${CITED} — ${citedBody}`, '  continuation-secret-line', '  continuation-two'].join('\n');
+      await engine.putPage(TARGET, { type: 'note', title: 'J edit target', timeline: '', compiled_truth: `Intro.\n${block}\nOutro.`, frontmatter: {} }, { sourceId: 'default' });
+      const remote = (a: Auth) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
+      const call = async (a: Auth, name: string, params: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, name, params, remote(a));
+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
+      };
+      // The edit's added line is exactly the block's continuation line, which the caller may read today.
+      const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+      const committed = await call(auth, 'edit_page', { slug: TARGET, expected_revision: revision, edits: [{ old_text: 'Intro.', new_text: '  continuation-secret-line' }], request_id: randomUUID() });
+      expect(committed.isError).toBe(false);
+      const requestId = String(committed.body.request_id);
+      // The cited page is revoked: the stored block's lines blank, but the caller's own added line is echoed.
+      const revoked = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
+      await engine.putPage(CITED, { ...citedPage, frontmatter: { readable_by: ['nobody-example'] } }, { sourceId: 'default', expectedRevision: revoked });
+      const after = await call(auth, 'get_write_request', { request_id: requestId });
+      expect(after.isError).toBe(false);
+      const diff = String((after.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+      expect(diff).toContain('+  continuation-secret-line');
+      expect(diff).toContain('[hidden]');
+    });
+  }, 180_000);
+
+  test(`a receipt's diff is withheld whole once the edited page's snapshot cannot be read back (${kind})`, async () => {
+    await fixture(kind, async () => {
+      // A page marked in needs_rederive reads as missing from readPageSnapshot while its row and its
+      // revision_write_request_id stamp survive (a soft delete instead clears the stamp, so the page-changed
+      // path already withholds there). The snapshot reading as null must withhold the diff, not serve it
+      // unredacted: the hunk below quotes a hidden citation block's continuation lines as context while its
+      // bullet sits outside the hunk, so no diff line carries a source and only the stored body's hidden line
+      // set can blank them.
+      const CAROL = 'carol-deleted-example';
+      await addMember(engine, CAROL);
+      const auth = await memberAuth(CAROL);
+      const CITED = 'notes/k-cited-secret';
+      const TARGET = 'notes/k-edit-target';
+      const citedBody = 'A substantive cited secret page body worth quoting.';
+      const citedPage = { type: 'note', title: 'K cited secret', timeline: '', compiled_truth: citedBody, frontmatter: { readable_by: [CAROL] } };
+      await engine.putPage(CITED, citedPage, { sourceId: 'default' });
+      const cont = (n: number) => `  continuation-secret-${n}`;
+      const block = [`**2026-12-01** | ${CITED} — ${citedBody}`, ...Array.from({ length: 20 }, (_, i) => cont(i))].join('\n');
+      await engine.putPage(TARGET, { type: 'note', title: 'K edit target', timeline: '', compiled_truth: `Intro.\n${block}\nOutro.`, frontmatter: {} }, { sourceId: 'default' });
+      const remote = (a: Auth) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
+      const call = async (a: Auth, name: string, params: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, name, params, remote(a));
+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
+      };
+      const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+      // The edit lands on the line after the block, so its hunk quotes the block's last continuation lines as
+      // context while the bullet itself stays outside the hunk (no source line opens the hidden-block state).
+      const committed = await call(auth, 'edit_page', { slug: TARGET, expected_revision: revision, edits: [{ old_text: 'Outro.', new_text: 'Outro edited.' }], request_id: randomUUID() });
+      expect(committed.isError).toBe(false);
+      const requestId = String(committed.body.request_id);
+      const [requestRow] = await engine.executeRaw<{ id: string }>('SELECT id::text AS id FROM persistence_requests WHERE request_id=$1::uuid', [requestId]);
+      const before = await call(auth, 'get_write_request', { request_id: requestId });
+      const diffBefore = String((before.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+      expect(diffBefore).toContain('-Outro.');
+      expect(diffBefore).toContain('  continuation-secret-19');
+      expect(diffBefore).not.toContain(CITED);
+      // The citation is revoked and the edited page's snapshot no longer reads back; the receipt must not serve
+      // the quoted text.
+      const revoked = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
+      await engine.putPage(CITED, { ...citedPage, frontmatter: { readable_by: ['nobody-example'] } }, { sourceId: 'default', expectedRevision: revoked });
+      // Synthesize the guarded state: a soft delete whose revision the receipt's own request still stamps (public
+      // deletes restamp the page, so the page-changed guard fires first; this pin holds the branch fail-closed
+      // against schema or trigger drift). set_config is transaction-local, so the stamp and the delete land together.
+      await engine.transaction(async tx => {
+        await tx.executeRaw(`SELECT set_config('gbrain.write_request', $1, true)`, [String(requestRow!.id)]);
+        await tx.executeRaw(`UPDATE pages SET deleted_at = now() WHERE source_id = 'default' AND slug = $1`, [TARGET]);
+      });
+      expect(await engine.readPageSnapshot(TARGET, { sourceId: 'default' })).toBeNull();
+      const after = await call(auth, 'get_write_request', { request_id: requestId });
+      expect(after.isError).toBe(false);
+      const diff = String((after.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+      expect(diff).not.toContain('continuation-secret-');
+      expect(diff).toContain('[hidden]');
+    });
+  }, 180_000);
+
+  test(`get_page body:'none' withholds a tail digest the tail's hidden citation guards (${kind})`, async () => {
+    await fixture(kind, async () => {
+      // The append precondition grades guesses against get_page's tail_sha256; a tail that cites a page the
+      // caller cannot read is withheld there exactly as the append refusal withholds it.
+      const CAROL = 'carol-tail-example';
+      const DANA = 'dana-tail-example';
+      await addMember(engine, CAROL);
+      await addMember(engine, DANA);
+      const CITED = 'notes/l-cited-secret';
+      const TARGET = 'notes/l-tail-target';
+      const citedBody = 'A substantive cited secret tail body worth hashing.';
+      await engine.putPage(CITED, { type: 'note', title: 'L cited secret', timeline: '', compiled_truth: citedBody, frontmatter: { readable_by: [DANA] } }, { sourceId: 'default' });
+      await engine.putPage(TARGET, { type: 'note', title: 'L tail target', timeline: '',
+        compiled_truth: `Intro.\n${'filler line\n'.repeat(400)}**2026-12-01** | ${CITED} — ${citedBody}\n  tail-continuation`, frontmatter: {} }, { sourceId: 'default' });
+      // The digest is read through the dispatch layer, as the read-privacy tests do, so the caller's access record
+      // (the read policy the guard resolves) is in scope exactly as a real remote call's is.
+      const remote = (a: Auth) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
+      const get = async (a: Auth, params: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, 'get_page', params, remote(a));
+        return { isError: out.isError === true, body: JSON.parse(String(out.content[0]!.text)) as Record<string, unknown> };
+      };
+      // The unlisted reader gets no digest: the tail cites a page she cannot read.
+      const denied = await get(await memberAuth(CAROL), { slug: TARGET, body: 'none' });
+      expect(denied.isError).toBe(false);
+      expect((denied.body.size as Record<string, unknown> | undefined)?.tail_sha256).toBeUndefined();
+      // A reader who can read the cited page keeps the digest.
+      const allowed = await get(await memberAuth(DANA), { slug: TARGET, body: 'none' });
+      expect(allowed.isError).toBe(false);
+      expect(String((allowed.body.size as Record<string, unknown> | undefined)?.tail_sha256)).toMatch(/^[0-9a-f]{64}$/);
+    });
+  }, 180_000);
 }

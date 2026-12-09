@@ -1,13 +1,15 @@
 /**
  * The append precondition's tail digest (Wave B, spec 6.1): sha256 of a region's last min(4096, region bytes) raw
  * stored bytes. get_page body:'none' returns it (tail_sha256) and append_page's expected_tail_sha256 compares against
- * it. A remote caller is never given, and cannot test, a tail holding protected or facts text: a hash of hidden text
- * is a guessing oracle. Segmented pages: page-window/segmented.ts tailDigest; inline pages: here.
+ * it. A remote caller is never given, and cannot test, a tail holding protected or facts text, or one whose citation
+ * blocks name a page that caller cannot read: a hash of hidden text is a guessing oracle. Segmented pages:
+ * page-window/segmented.ts tailDigest; inline pages: here.
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { protectedRegions } from '../fence-scan.ts';
+import { citationBlocks, hiddenCitations } from '../persistence/page-edit.ts';
 
 export const APPEND_TAIL_BYTES = 4096;
 
@@ -17,6 +19,32 @@ export interface RegionTail {
   bytes: Uint8Array;
   /** Those bytes hold protected or facts text: withheld from (and not testable by) a remote caller. */
   guarded: boolean;
+}
+
+/** The caller's cannot-read predicate a tail digest is guarded with (the read policy, or a stored write's full rule). */
+export type HiddenSlug = (slug: string) => Promise<boolean>;
+
+/**
+ * Whether a citation block `hidden` hides reaches the last `APPEND_TAIL_BYTES` bytes of `text`. `partial` text is a
+ * region's last rows: a leading indented line may continue a block that began before it, so it counts as hidden.
+ * Only the sources of blocks that reach the window are resolved, so the check costs the tail, not the whole region.
+ * The append refusal and the get_page body:'none' digest both guard with it: a hash of hidden tail text is a
+ * guessing oracle.
+ */
+export async function tailCitesHidden(engine: BrainEngine, sourceId: string, slug: string, text: string, partial: boolean, hidden: HiddenSlug): Promise<boolean> {
+  // `partial` text may be a leading continuation of a block whose bullet sits before it: that line holds no pipe of
+  // its own, so the pipe test alone would read the tail as plain text and grade a guess of its hidden detail.
+  if (!text.includes('|') && !partial) return false;
+  const blocks = citationBlocks(text);
+  const ends: number[] = [];
+  for (let end = 0, i = 0; i < blocks.length; i++) { end += Buffer.byteLength(blocks[i]!.text, 'utf8') + 1; ends.push(end); }
+  const from = Buffer.byteLength(text, 'utf8') - APPEND_TAIL_BYTES;
+  const reaching = new Set(blocks.flatMap((block, index) =>
+    ends[index]! > from && block.source ? [block.source] : []));
+  if (!reaching.size && !(partial && blocks.length && /^\s+\S/.test(blocks[0]!.text) && ends[0]! > from)) return false;
+  const sources = await hiddenCitations(engine, sourceId, text, hidden, { pageSlug: slug, only: reaching });
+  return blocks.some((block, index) =>
+    ends[index]! > from && (sources?.has(block.source) || (partial && index === 0 && /^\s+\S/.test(block.text))));
 }
 
 export const tailSha256 = (tail: RegionTail) => createHash('sha256').update(tail.bytes).digest('hex');
@@ -36,9 +64,21 @@ export async function inlineRegions(engine: Pick<BrainEngine, 'executeRaw'>, pag
   return { truth: row?.compiled_truth ?? '', timeline: row?.timeline ?? '' };
 }
 
-/** get_page body:'none' for an inline page: the digest of its last non-empty region's tail, as tailDigest reports a segmented page's. */
-export async function inlineTailDigest(engine: Pick<BrainEngine, 'executeRaw'>, pageId: number, remote: boolean): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
+/** get_page body:'none' for an inline page: the digest of its last non-empty region's tail, as tailDigest reports a
+ * segmented page's. `cites` (the caller's source, slug and cannot-read predicate) withholds the digest when a
+ * citation block reaching the tail names a page the caller cannot read, or when that check cannot run: a hash of
+ * hidden text is a guessing oracle there too. */
+export async function inlineTailDigest(engine: BrainEngine, pageId: number, remote: boolean,
+  cites?: { sourceId: string; slug: string; hidden: HiddenSlug }): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
   const { truth, timeline } = await inlineRegions(engine, pageId);
+  const text = timeline ? timeline : truth;
   const tail = timeline ? inlineRegionTail(timeline, 'timeline') : inlineRegionTail(truth, 'truth');
+  if (remote && cites) {
+    try {
+      if (await tailCitesHidden(engine, cites.sourceId, cites.slug, text, false, cites.hidden)) return {};
+    } catch { // silent-read-ok: a citation check that cannot run withholds the digest instead of grading a guess
+      return {};
+    }
+  }
   return remote && tail.guarded ? {} : { tail_sha256: tailSha256(tail), tail_region: tail.region };
 }

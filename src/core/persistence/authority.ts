@@ -123,7 +123,7 @@ async function assertSnapshotMemberLive(ctx: OperationContext): Promise<void> {
 /** The member the credential's stored binding names (access_tokens.member_id, oauth_clients.member_id), or null when unbound. */
 async function storedBindingMember(engine: AuthorityEngine, principal: WriteAuthority['principal']): Promise<string | null> {
   const [row] = await engine.executeRaw<{ member_id: string | null }>(principal.kind === 'legacy_token'
-    ? 'SELECT member_id FROM access_tokens WHERE id::text = $1'
+    ? 'SELECT member_id FROM access_tokens WHERE id = $1::uuid'
     : 'SELECT member_id FROM oauth_clients WHERE client_id = $1', [principal.id]);
   return row?.member_id ?? null;
 }
@@ -132,11 +132,12 @@ async function storedBindingMember(engine: AuthorityEngine, principal: WriteAuth
  * A stored request must still name the member its credential's stored binding names now. Admission checked the caller
  * snapshot (`assertSnapshotMemberLive`); publication and receipt reads re-resolve the credential's binding and refuse a
  * request admitted under a member the credential was rebound away from (docs/designs/GIT_CANONICAL_MEMORY.md: live
- * authorization inside the publication transaction). A request that claimed no member is not compared, and the
- * binding, not the live member identity, is the thing compared: a disabled member keeps its binding, so its stored
- * write is still refused by the page-visibility checks with the refusals they have always given, and a credential
- * whose binding is gone entirely reads as nobody there — its stored write is refused by those checks too, not with
- * this one's code. Only a credential whose binding now names a different member is refused here.
+ * authorization inside the publication transaction). The binding, not the live member identity, is the thing
+ * compared: a disabled member keeps its binding, so its stored write is still refused by the page-visibility checks
+ * with the refusals they have always given (page_not_found, readable_by_invalid), and a credential whose binding is
+ * gone entirely reads as nobody there — its stored write is refused by those checks too, not with this one's code. A
+ * request that claimed no member is refused once its credential binds (the same rule admission applies to the
+ * snapshot), and only a credential whose binding now names a different member is refused with this one's code.
  */
 async function assertStoredMemberLive(engine: AuthorityEngine, a: WriteAuthority): Promise<void> {
   if (a.admissionMember === undefined || (a.principal.kind !== 'legacy_token' && a.principal.kind !== 'oauth_client')) return;

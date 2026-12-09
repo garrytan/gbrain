@@ -187,9 +187,11 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
     const { serializePageToMarkdown } = await import('../markdown.ts');
     try {
       const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId });
-      if (!snapshot || snapshot.page.deleted_at) return new Set<string>();
+      // A body that cannot be read back is all unknown: a soft-deleted page's snapshot reads as null while its
+      // stored receipt still serves, so the diff's content is withheld instead of served unredacted.
+      if (!snapshot || snapshot.page.deleted_at) { segmented = true; return new Set(['\u0000every-line-hidden']); }
       if (isSegmentedPage(snapshot.page)) {
-        if (snapshot.page.id == null || snapshot.bodyGeneration == null) return new Set<string>();
+        if (snapshot.page.id == null || snapshot.bodyGeneration == null) { segmented = true; return new Set(['\u0000every-line-hidden']); }
         segmented = true;
         return await segmentedHiddenCitationLineTexts(ctx.engine, sourceId, { id: snapshot.page.id, generation: snapshot.bodyGeneration }, isHidden);
       }
@@ -220,10 +222,13 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
     else if (inHiddenBlock && /^\s+\S/.test(text)) { /* continuation of the hidden block */ }
     else inHiddenBlock = false;
     const hit = hiddenLines.has(text);
+    const added = line.startsWith('+');
     // A matched continuation line opens the block state, so the lines after it in the same block blank too (a
-    // removed line's old text no longer exists in the stored body, so only the state machine reaches it).
-    if (hit && !block?.source && /^\s+\S/.test(text)) inHiddenBlock = true;
-    out.push(inHiddenBlock || hit ? `${line.slice(0, 1)}[hidden]` : line);
+    // removed line's old text no longer exists in the stored body, so only the state machine reaches it). An
+    // added line is the caller's own text: it never blanks by matching, and a match on it never opens the
+    // block state — either would answer a guessed hidden line byte for byte.
+    if (hit && !added && !block?.source && /^\s+\S/.test(text)) inHiddenBlock = true;
+    out.push(inHiddenBlock || (hit && !added) ? `${line.slice(0, 1)}[hidden]` : line);
   }
   return out.join('\n');
 }

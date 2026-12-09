@@ -376,4 +376,59 @@ for (const kind of testBackends()) {
       expect(aliases).toBe(0);
     });
   }, 180_000);
+
+  test(`a segmented scan still classifies a citation bullet cut exactly after its pipe (${kind})`, async () => {
+    await fixture(kind, async () => {
+      // The 4096-char carry head ends right after the bullet's pipe: the full line regex needs a character past
+      // the separator and the mid-header marker needs a pipe-free line, so only a separator-cut branch keeps the
+      // remainder (the source's bytes) attached. Without it the whole-page citation guard never fires and a
+      // writer who cannot read the cited page edits (and probes) the hidden bytes.
+      await addMember(engine, 'capped-reader');
+      const readerToken = await mintLegacyToken(engine, { name: 'pipe-cut-reader', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: readerToken.id }, { member: 'capped-reader' });
+      const revision = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
+      await engine.putPage(CITED, { type: 'note', title: 'Hidden', compiled_truth: 'Private synthetic content.', timeline: '', frontmatter: { readable_by: ['capped-owner', 'capped-reader'] } }, { sourceId: 'default', expectedRevision: revision });
+      const slug = 'notes/pipe-cut-boundary';
+      const line = 'a'.repeat(4078) + '- **2024-01-01** |' + ` ${CITED} — hidden-summary ` + 'x'.repeat(MiB);
+      const truth = `Intro line\n${line}`;
+      const meta = { type: 'note', title: slug, frontmatter: {} };
+      const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
+        truth: stringRegion(truth), timeline: stringRegion(''), hasTimeline: false, flags: { fence_trust: 'trusted', timeline_fence_trust: 'trusted' },
+        declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
+        chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
+      await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
+      const remote = (a: Record<string, unknown>) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
+      const editCall = async (a: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, 'edit_page', { slug, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision, edits: [{ old_text: 'Intro line', new_text: 'Intro edited' }], within: { byte_start: 0, byte_end: 32 }, request_id: crypto.randomUUID() }, remote(a));
+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
+      };
+      const readerAuth = { token: readerToken.token, principal: { kind: 'legacy_token', id: readerToken.id }, member: { id: 'capped-reader', groups: [] }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] };
+      const refused = await editCall(auth);
+      console.log(`PIPE_CUT_${kind}`, JSON.stringify({ refused: [refused.isError, refused.body.code] }));
+      expect([refused.isError, refused.body.code]).toEqual([true, 'edit_protected_span']);
+      const allowed = await editCall(readerAuth);
+      expect([allowed.isError, allowed.body.code]).toEqual([false, undefined]);
+    });
+  }, 300_000);
+
+  test(`get_page body:'none' withholds a segmented tail digest its hidden citation guards (${kind})`, async () => {
+    await fixture(kind, async () => {
+      // The segmented digest path carries the same withholding rule as the inline one: the tail cites a page the
+      // unlisted caller cannot read, so its hash is a guessing oracle there too. A reader who can read the cited
+      // page keeps the digest.
+      const slug = 'notes/segmented-tail-hidden';
+      const truth = `Intro.\n${'filler line\n'.repeat(120_000)}**2026-12-01** | ${CITED} — hidden-summary\n  tail-continuation`;
+      await createSegmentedPage(engine, { slug, truth, meta: { type: 'note', title: 'Segmented tail', frontmatter: {} } });
+      const out = await dispatchToolCall(engine, 'get_page', { slug, body: 'none' }, { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+      expect(out.isError === true).toBe(false);
+      const body = JSON.parse(String(out.content[0]!.text)) as Record<string, unknown>;
+      expect((body.size as Record<string, unknown> | undefined)?.tail_sha256).toBeUndefined();
+      const readerToken = await mintLegacyToken(engine, { name: 'segmented-tail-reader', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: readerToken.id }, { member: 'capped-owner' });
+      const readerAuth = { token: readerToken.token, principal: { kind: 'legacy_token', id: readerToken.id }, member: { id: 'capped-owner', groups: [] }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] };
+      const readerOut = await dispatchToolCall(engine, 'get_page', { slug, body: 'none' }, { remote: true, transport: 'http', auth: readerAuth, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+      const readerBody = JSON.parse(String(readerOut.content[0]!.text)) as Record<string, unknown>;
+      expect(String((readerBody.size as Record<string, unknown> | undefined)?.tail_sha256)).toMatch(/^[0-9a-f]{64}$/);
+    });
+  }, 180_000);
 }
