@@ -1688,7 +1688,7 @@ export async function resolveFrozenHits(
     };
     // The page date, normalized exactly as live search rows are, so frozen
     // and live delivery hand a reader the same date fields.
-    applyEffectiveDate(row, r);
+    applyEffectiveDate(row, { ...r });
     out.push(row);
   });
   return { rows: out, unresolved };

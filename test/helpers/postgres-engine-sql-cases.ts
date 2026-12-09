@@ -215,7 +215,6 @@ const OOS = {
 
 export const DOMAIN_OF: Record<string, string> = {
   'advanceEffectRow': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
-  'listFactQuotedPageMatches': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
   'lockNoopEmbeddingWindow': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
   'maxFenceRowNum': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
   'parkEffectRow': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
