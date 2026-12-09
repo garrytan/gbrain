@@ -127,12 +127,7 @@ export async function assertOriginUnclaimed(tx: BrainEngine, target: OriginTarge
   const prefix = scope?.slugMode === 'source-root' && scope.scope ? `${scope.scope}/` : null;
   const forms = [origin, ...(prefix ? [prefix + origin] : []), ...(prefix && origin.startsWith(prefix) ? [origin.slice(prefix.length)] : [])];
   const spellings = [...new Set(forms.map(originKey))].sort();
-  for (const key of [...new Set(forms.map(lockKey))].sort()) {
-    await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`gbrain:origin:${JSON.stringify([target.sourceId, key])}`]);
-  }
-  const pathSql = process.platform === 'win32' ? "lower(replace(source_path,chr(92),'/'))=ANY($2::text[])" : 'source_path=ANY($2::text[])';
-  const holders = (await tx.executeRaw<{ slug: string; source_path: string }>(
-    `SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${pathSql} AND id<>$3 ORDER BY slug`, [target.sourceId, spellings, row?.id ?? -1]))
+  const holders = (await tx.listOriginClaims(target.sourceId, spellings, { lockKeys: [...new Set(forms.map(lockKey))].sort(), excludePageId: row?.id ?? null }))
     .filter(holder => sameOrigin(holder.source_path, holder.slug, origin, slug, scope));
   if (holders.length) throw originAlreadyClaimed(target.sourceId, origin, holders.map(holder => holder.slug), slug);
 }

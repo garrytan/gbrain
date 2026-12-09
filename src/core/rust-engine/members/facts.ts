@@ -48,6 +48,7 @@ export const FACTS_MEMBERS = {
   listFactQuotedPageMatches: 'facts',
   listOwnerTierFacts: 'facts',
   listFenceRowTrust: 'facts',
+  listGlobalPurgeWithdrawals: 'facts',
   deletePurgedPageTrustProposals: 'facts',
   listPurgeClaimFacts: 'facts',
   listPurgeClaimTakes: 'facts',

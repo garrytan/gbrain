@@ -167,8 +167,8 @@ export async function applySegmentedBody(tx: BrainEngine, input: SegmentedApplyI
   if (prepared.createRows) {
     // A create inserts its manifest rows before the flip checks its staging: a staging a fact purge aborted (and whose
     // claim-bearing texts it deleted) refuses here, not on the manifest's text foreign key.
-    const [staging] = await tx.executeRaw<{ state: string }>('SELECT state FROM page_body_stagings WHERE id=$1::uuid FOR UPDATE', [prepared.stagingId]);
-    if (!LIVE_STAGING_STATES.includes(staging?.state ?? '')) throw bodyStagingGoneError(input.slug, prepared.stagingId, staging?.state ?? null);
+    const state = await tx.lockBodyStagingState(prepared.stagingId);
+    if (!LIVE_STAGING_STATES.includes(state ?? '')) throw bodyStagingGoneError(input.slug, prepared.stagingId, state);
     pageId = (await tx.createSegmentedPageShell(input.slug, input.meta, { sourceId: input.sourceId })).id;
     await tx.stageManifestRows(prepared.createRows.map(row => ({ ...row, pageId: pageId! })));
   }

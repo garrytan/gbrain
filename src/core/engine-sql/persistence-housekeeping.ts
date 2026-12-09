@@ -13,6 +13,7 @@ import type { ProjectionScanCursor } from '../page-state/projection-window.ts';
  */
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { QueryOpts, SqlExecutor } from './executor.ts';
+import type { BrainEngine } from '../engine.ts';
 
 /**
  * `compactWriteReceiptsDetailed`'s listing (`UNRESOLVED_CALLER_REFUSAL_SQL('r')`, `OPEN_SYNC_CURSOR_EXCLUSION('r')` and
@@ -223,4 +224,43 @@ export function residentWindowCtesFragment(cursor: Pick<ProjectionScanCursor, 'a
       SELECT * FROM ((SELECT *,0 AS part FROM fwd ORDER BY source_incarnation,slug COLLATE "C") UNION ALL (SELECT *,1 AS part FROM wrap ORDER BY source_incarnation,slug COLLATE "C")) u
       ORDER BY part,source_incarnation,slug COLLATE "C" LIMIT 400) w),
     high_water AS (SELECT max(updated_at)::text AS at FROM page_projection_jobs)`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The segmented projector's claim on its page's queue row (page-body/projection.ts). The statements are the ones the
+// projector sent through `executeRaw`, with SEGMENTED_PROJECTION_CLAIM and SEGMENTED_PROJECTION_LEASE_SECONDS
+// (page-state/projections.ts) written out; test/engine-parity/segmented-projection-claims.test.ts checks both.
+
+/** `claimSegmentedProjection`: $1 source id, $2 slug, $3 the claim. No row when the page has no queued job. */
+export const CLAIM_SEGMENTED_PROJECTION_SQL = `WITH claimed AS (UPDATE page_projection_jobs SET reason=$3, updated_at=clock_timestamp()
+      WHERE source_incarnation=(SELECT incarnation FROM sources WHERE id=$1) AND slug=$2 AND NOT (split_part(reason,':',1)='segmented_projecting' AND updated_at>=now()-interval '60 seconds') RETURNING 1)
+    SELECT EXISTS (SELECT 1 FROM claimed) AS claimed WHERE EXISTS (SELECT 1 FROM claimed) OR EXISTS (SELECT 1 FROM page_projection_jobs WHERE source_incarnation=(SELECT incarnation FROM sources WHERE id=$1) AND slug=$2)`;
+
+/** `renewSegmentedProjectionClaim`: $1 source id, $2 slug, $3 the claim. */
+export const RENEW_SEGMENTED_PROJECTION_CLAIM_SQL = 'UPDATE page_projection_jobs SET updated_at=clock_timestamp() WHERE source_incarnation=(SELECT incarnation FROM sources WHERE id=$1) AND slug=$2 AND reason=$3 RETURNING 1';
+
+/** `releaseSegmentedProjectionClaim`: $1 source id, $2 slug, $3 the claim. */
+export const RELEASE_SEGMENTED_PROJECTION_CLAIM_SQL = "UPDATE page_projection_jobs SET reason='canonical_change', updated_at=clock_timestamp() WHERE source_incarnation=(SELECT incarnation FROM sources WHERE id=$1) AND slug=$2 AND reason=$3";
+
+/** A page by source and slug, as the projector names it. */
+export interface ProjectionPageRef { sourceId: string; slug: string }
+/** What a claim found: the job is now this build's, another live claim holds it, or the page has no queued job. */
+export type SegmentedProjectionClaimOutcome = 'claimed' | 'held' | 'absent';
+
+type ProjectionClaimExec = Pick<BrainEngine, 'executeRaw'>;
+
+/** Claims the page's queued job for `claim` (`segmented_projecting:<uuid>`) unless another live claim holds it. */
+export async function claimSegmentedProjection(exec: ProjectionClaimExec, ref: ProjectionPageRef, claim: string): Promise<SegmentedProjectionClaimOutcome> {
+  const [row] = await exec.executeRaw<{ claimed: boolean }>(CLAIM_SEGMENTED_PROJECTION_SQL, [ref.sourceId, ref.slug, claim]);
+  return !row ? 'absent' : row.claimed ? 'claimed' : 'held';
+}
+
+/** Moves the claim's time to now; false when the job no longer carries `claim`, changing nothing. */
+export async function renewSegmentedProjectionClaim(exec: ProjectionClaimExec, ref: ProjectionPageRef, claim: string): Promise<boolean> {
+  return (await exec.executeRaw(RENEW_SEGMENTED_PROJECTION_CLAIM_SQL, [ref.sourceId, ref.slug, claim])).length > 0;
+}
+
+/** Puts a job that still carries `claim` back to `canonical_change`. */
+export async function releaseSegmentedProjectionClaim(exec: ProjectionClaimExec, ref: ProjectionPageRef, claim: string): Promise<void> {
+  await exec.executeRaw(RELEASE_SEGMENTED_PROJECTION_CLAIM_SQL, [ref.sourceId, ref.slug, claim]);
 }

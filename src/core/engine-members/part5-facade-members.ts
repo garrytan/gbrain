@@ -12,6 +12,11 @@ import type * as AccessMembersSql from '../engine-sql/access-members.ts';
 import type { SegmentedVectorInstall, SegmentedLivePageRow, SegmentedRechunkPageRow, SegmentedRewritePageRow, SegmentedStaleRowsOpts, SegmentedStaleRowRow, LiveEmbedSegmentRow, SegmentChunkRowRow } from '../engine-sql/segmented-writes.ts';
 import type { ResolvedColumn } from '../types.ts';
 import type { TitleHitRow } from '../engine-sql/alias-fanout-reads.ts';
+import type { ProjectionPageRef, SegmentedProjectionClaimOutcome } from '../engine-sql/persistence-housekeeping.ts';
+import type { SegmentedProjectionPage } from '../engine-sql/segmented-writes.ts';
+import type { ChunkInputHash } from '../engine-sql/projection-rebuild.ts';
+import type { OriginClaimRow } from '../engine-sql/write-guards.ts';
+import type { PageWithdrawal } from '../page-state/types.ts';
 
 /** Facade contract members added in Part 5; kept separate to preserve the engine interface size ratchet. */
 export interface Part5FacadeMembers {
@@ -99,4 +104,28 @@ export interface Part5FacadeMembers {
   pruneSatisfiedWantedMarkers(sourceIds: string[]): Promise<void>;
   /** Records the host that advanced a classic source's last_commit; writes nothing when it did not change or the source does not exist. */
   recordNotifierSyncerHost(sourceId: string, hostId: string): Promise<void>;
+
+  // Typed segmented and code import members (part 5b-06).
+  /** Claims the page's queued projection job for `claim` unless another live claim (60-second lease) holds it; 'absent' when the page has no queued job. */
+  claimSegmentedProjection(ref: ProjectionPageRef, claim: string): Promise<SegmentedProjectionClaimOutcome>;
+  /** Renews `claim` on the page's queued job; false when the job no longer carries it, changing nothing. */
+  renewSegmentedProjectionClaim(ref: ProjectionPageRef, claim: string): Promise<boolean>;
+  /** Puts the page's queued job back to `canonical_change` when it still carries `claim`. */
+  releaseSegmentedProjectionClaim(ref: ProjectionPageRef, claim: string): Promise<void>;
+  /** Every chunk row of the page with its recorded embedding input hash. */
+  readChunkInputHashes(pageId: number): Promise<ChunkInputHash[]>;
+  /** Deletes the edges leaving `chunkIds` from both edge tables and clears their `edges_backfilled_at`. */
+  clearCodeEdgesLeavingChunks(chunkIds: readonly number[]): Promise<void>;
+  /** The source's '*' purges of the claim fingerprints `hashes` as withdrawals, by (visibility, fingerprint); world rows only when `worldOnly`. */
+  listGlobalPurgeWithdrawals(sourceId: string, hashes: readonly string[], worldOnly: boolean): Promise<PageWithdrawal[]>;
+  /** Takes each origin lock of `opts.lockKeys` in order, then lists the source's live pages (other than `excludePageId`) that record one of `spellings`, by slug. */
+  listOriginClaims(sourceId: string, spellings: readonly string[], opts: { lockKeys: readonly string[]; excludePageId?: number | null }): Promise<OriginClaimRow[]>;
+  /** Locks the body staging until the transaction ends and returns its state; null when it is gone. */
+  lockBodyStagingState(stagingId: string): Promise<string | null>;
+  /** The seq of the page's live manifest row at `generation` holding stored byte `byteOffset`; null when no row starts at or before it. */
+  readManifestSeqAt(pageId: number, generation: number, byteOffset: number): Promise<number | null>;
+  /** The live segmented page at (source, slug) as the projector reads it; null when missing, deleted or inline. */
+  readSegmentedProjectionPage(sourceId: string, slug: string): Promise<SegmentedProjectionPage | null>;
+  /** Deletes up to `maxRows` chunk rows the page's `generation` (live occurrences `live`) does not hold; returns the count. Checks neither storage nor generation. */
+  retireStaleSegmentChunks(pageId: number, generation: number, live: readonly number[], maxRows: number): Promise<number>;
 }

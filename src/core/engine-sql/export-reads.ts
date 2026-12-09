@@ -131,6 +131,13 @@ export async function readSegmentedPageHead(tx: Raw, pageId: number): Promise<Se
   return page;
 }
 
+/** The seq of page `pageId`'s live manifest row at `generation` that holds stored byte `byteOffset` (the last row starting at or before it), or null. */
+export async function readManifestSeqAt(tx: Raw, pageId: number, generation: number, byteOffset: number): Promise<number | null> {
+  const [row] = await tx.executeRaw<{ seq: number | string }>('SELECT seq FROM page_body_manifest WHERE page_id=$1 AND staging_id IS NULL AND gen_from<=$2 AND (gen_to IS NULL OR gen_to>$2) AND byte_start<=$3 ORDER BY byte_start DESC, seq DESC LIMIT 1',
+    [pageId, generation, byteOffset]);
+  return row ? Number(row.seq) : null;
+}
+
 /** One published manifest row of a segmented body, with the generation it was read at. Bigint columns: numbers on PGLite, strings on Postgres. */
 export interface BodyManifestRow {
   seq: number;

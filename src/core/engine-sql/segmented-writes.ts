@@ -152,3 +152,45 @@ export async function installSegmentedVectors(tx: Raw, pageId: number, column: R
   }
   return installed;
 }
+
+/** A live segmented page as the projector reads it (page-body/projection.ts): revisions as text. */
+export interface SegmentedProjectionPage {
+  id: number; body_generation: number | string; body_bytes: number | string; knowledge_revision: string; text_projection_revision: string | null;
+  title: string; frontmatter: JsonObject | null; body_flags: JsonObject | null; timeline_lead: string | null;
+}
+
+/** The live segmented page `slug` of `sourceId`; null when it is missing, deleted or inline. */
+export async function readSegmentedProjectionPage(tx: Raw, sourceId: string, slug: string): Promise<SegmentedProjectionPage | null> {
+  const [page] = await tx.executeRaw<SegmentedProjectionPage>(`SELECT id, body_generation, body_bytes, knowledge_revision::text AS knowledge_revision,
+      text_projection_revision::text AS text_projection_revision, title, frontmatter, body_flags, timeline_lead
+    FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL AND body_storage='segmented'`, [sourceId, slug]);
+  return page ?? null;
+}
+
+/**
+ * Deletes up to $4 chunk rows of page $1 that generation $2 (live occurrences $3) does not hold. The inner select is
+ * page-body/projection.ts STALE_CHUNKS_SQL, written out (test/engine-parity/segmented-projection-claims.test.ts checks it).
+ */
+export const RETIRE_STALE_CHUNKS_SQL = `DELETE FROM content_chunks c WHERE c.id=ANY(ARRAY(WITH RECURSIVE occ(o) AS (
+    SELECT (SELECT c.occurrence_id FROM content_chunks c WHERE c.page_id=$1 AND c.occurrence_id IS NOT NULL ORDER BY c.occurrence_id LIMIT 1)
+    UNION ALL
+    SELECT (SELECT c.occurrence_id FROM content_chunks c WHERE c.page_id=$1 AND c.occurrence_id>occ.o ORDER BY c.occurrence_id LIMIT 1)
+    FROM occ WHERE occ.o IS NOT NULL)
+  SELECT s.id FROM occ CROSS JOIN LATERAL (SELECT CASE WHEN occ.o=ANY($3::bigint[])
+      THEN (SELECT max(n.body_generation) FROM content_chunks n WHERE n.page_id=$1 AND n.occurrence_id=occ.o AND n.body_generation<=$2::bigint)
+      ELSE $2::bigint+1 END AS bound) b
+    CROSS JOIN LATERAL (SELECT c.id FROM content_chunks c WHERE c.page_id=$1 AND c.occurrence_id=occ.o AND c.body_generation<b.bound
+      UNION ALL SELECT c.id FROM content_chunks c WHERE c.page_id=$1 AND c.occurrence_id=occ.o AND c.body_generation IS NULL) s
+  WHERE occ.o IS NOT NULL
+  UNION ALL
+  SELECT c.id FROM content_chunks c -- chunk-visibility-ok: retirement selects the rows the live generation does not hold
+  WHERE c.page_id=$1 AND c.occurrence_id IS NULL AND (c.body_generation IS NULL OR (cardinality($3::bigint[])=0 AND c.body_generation<=$2::bigint)) LIMIT $4)) RETURNING c.id`;
+
+/**
+ * Deletes up to `maxRows` chunk rows of page `pageId` that `generation` (live occurrences `live`) does not hold: inline rows,
+ * rows of other occurrences, older duplicates of a live occurrence. Checks neither the page's storage nor its generation; the
+ * caller does, under the page lock. Returns how many it deleted.
+ */
+export async function retireStaleSegmentChunks(tx: Raw, pageId: number, generation: number, live: readonly number[], maxRows: number): Promise<number> {
+  return (await tx.executeRaw<{ id: number }>(RETIRE_STALE_CHUNKS_SQL, [pageId, generation, live, maxRows])).length;
+}

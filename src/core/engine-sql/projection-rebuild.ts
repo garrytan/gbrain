@@ -180,3 +180,12 @@ export async function queuePageProjectionJob(raw: EngineRawRead, sourceId: strin
     WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL
     ON CONFLICT(source_incarnation,slug) DO UPDATE SET revision=EXCLUDED.revision,reason=EXCLUDED.reason,updated_at=now()`, [sourceId, slug, reason]);
 }
+
+/** A chunk row's id and recorded embedding input hash. */
+export interface ChunkInputHash { id: number; embedding_input_hash: string | null }
+
+/** Every chunk row of page `pageId` with its recorded embedding input hash (page-state/contextual-proof.ts). */
+export async function readChunkInputHashes(raw: EngineRawRead, pageId: number): Promise<ChunkInputHash[]> {
+  // chunk-visibility-ok: the contextual-input proof compares every stored row's hash, never returned to a reader
+  return raw<ChunkInputHash>('SELECT id,embedding_input_hash FROM content_chunks WHERE page_id=$1', [pageId]);
+}

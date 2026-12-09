@@ -63,3 +63,9 @@ export const PURGE_VERSION_BODY_SQL = `SELECT v.id,p.slug,v.compiled_truth,v.tim
 export async function listPurgeVersionBodies(tx: Raw, query: PurgeVersionBodyQuery): Promise<PurgeVersionBodyRow[]> {
   return tx.executeRaw<PurgeVersionBodyRow>(PURGE_VERSION_BODY_SQL, [query.sourceId, [...query.pageIds], query.after, query.needle, query.escaped]);
 }
+
+/** Locks body staging `stagingId` until the transaction ends and returns its state, or null when it is gone. */
+export async function lockBodyStagingState(tx: Raw, stagingId: string): Promise<string | null> {
+  const [staging] = await tx.executeRaw<{ state: string }>('SELECT state FROM page_body_stagings WHERE id=$1::uuid FOR UPDATE', [stagingId]);
+  return staging?.state ?? null;
+}

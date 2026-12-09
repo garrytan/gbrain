@@ -33,12 +33,13 @@ export function ledgerApplies(ledger: BodyLedger): boolean {
  * a trusted body read refuses with `page_projection_stale` (read-range.ts
  * `trustedSegments` joins such a block's segments before overlaying them).
  */
-export async function overlaySegmentText(engine: Pick<BrainEngine, 'executeRaw'>, ledger: BodyLedger,
+export async function overlaySegmentText(engine: Pick<BrainEngine, 'executeRaw' | 'listGlobalPurgeWithdrawals'>, ledger: BodyLedger,
   segment: { sourceId: string; byteStart: number; entryState: unknown }, raw: string, view: 'read' | 'trusted'): Promise<string> {
   if (!ledgerApplies(ledger)) return raw;
   const query = <T>(sql: string, params?: unknown[]) => engine.executeRaw<T>(sql, params);
   const text = raw.includes('gbrain:facts:begin')
-    ? (await overlayCanonicalBodies(query, raw, '', ledger.withdrawals, { sourceId: segment.sourceId, marker: ledger.globalPurges })).compiled_truth
+    ? (await overlayCanonicalBodies(query, raw, '', ledger.withdrawals, { sourceId: segment.sourceId, marker: ledger.globalPurges },
+      (sourceId, hashes, worldOnly) => engine.listGlobalPurgeWithdrawals(sourceId, hashes, worldOnly))).compiled_truth
     : raw;
   const entryOpen = readEntryState(segment.entryState)?.withdrawal.open === true;
   if (!entryOpen && !text.includes('gbrain:facts:')) return text;

@@ -13,6 +13,7 @@ import type { SqlExecutor } from './executor.ts';
 import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { PageKind } from '../types.ts';
+import type { BrainEngine } from '../engine.ts';
 
 /** The page an origin check is about: its id, slug, recorded origin and tombstone time (null while live). */
 export interface PageOriginRow { id: number; slug: string; source_path: string | null; deleted_at: Date | string | null }
@@ -99,4 +100,25 @@ export async function readPageDatabaseOnlyReason(exec: LegacyUnscopedRead, sourc
 export async function readStoredPageTier(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<string | null> {
   const [row] = await exec.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
   return row ? row.trust_tier : null;
+}
+
+/** A live page that records one of the asked origin spellings. */
+export interface OriginClaimRow { slug: string; source_path: string }
+
+/** Live pages of source $1, other than page $3, whose origin is one of the spellings $2 (persistence/origin-guard.ts). */
+export const ORIGIN_CLAIMS_SQL = 'SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path=ANY($2::text[]) AND id<>$3 ORDER BY slug';
+/** The same on Windows, where an origin is compared lower-cased with forward slashes. */
+export const ORIGIN_CLAIMS_WIN32_SQL = "SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND lower(replace(source_path,chr(92),'/'))=ANY($2::text[]) AND id<>$3 ORDER BY slug";
+
+/**
+ * Takes the transaction-scoped origin lock of each of `opts.lockKeys` in the order given, then returns the live pages of
+ * `sourceId` (other than `opts.excludePageId`) that record one of `spellings`, by slug. Whether a holder is the same file
+ * is the caller's decision (persistence/origin-guard.ts `assertOriginUnclaimed`).
+ */
+export async function listOriginClaims(exec: Pick<BrainEngine, 'executeRaw'>, sourceId: string, spellings: readonly string[],
+  opts: { lockKeys: readonly string[]; excludePageId?: number | null }): Promise<OriginClaimRow[]> {
+  for (const key of opts.lockKeys) {
+    await exec.executeRaw('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`gbrain:origin:${JSON.stringify([sourceId, key])}`]);
+  }
+  return exec.executeRaw<OriginClaimRow>(process.platform === 'win32' ? ORIGIN_CLAIMS_WIN32_SQL : ORIGIN_CLAIMS_SQL, [sourceId, [...spellings], opts.excludePageId ?? -1]);
 }

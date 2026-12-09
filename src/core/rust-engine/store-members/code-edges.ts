@@ -1,6 +1,6 @@
 /**
- * Code edge members (BrainEngine addCodeEdges, deleteCodeEdgesForChunks, getCallersOf, getCalleesOf,
- * getEdgesByChunk). The store keeps the `code_edges_chunk` and `code_edges_symbol` rows (rust/docs/store/code_edges.md).
+ * Code edge members (BrainEngine addCodeEdges, deleteCodeEdgesForChunks, clearCodeEdgesLeavingChunks, getCallersOf,
+ * getCalleesOf, getEdgesByChunk). The store keeps the `code_edges_chunk` and `code_edges_symbol` rows (rust/docs/store/code_edges.md).
  * This shell does what the shared SQL does before its statements run (metadata and source defaults, the limit clamps,
  * the source scope, the bare-name opt-in) and maps every row through the shared `rowToCodeEdge`, so both engines
  * answer the same rows.
@@ -98,4 +98,11 @@ export const getEdgesByChunk: StoreMember<
   };
   const rows = (await storeCall({ member: 'getEdgesByChunk' }, () => brain.getEdgesByChunk(sent))) as Row[];
   return rows.map(rowToCodeEdge);
+};
+
+/** Edges leaving the chunks a code import re-maps; the store also clears their `edges_backfilled_at`. */
+export const clearCodeEdgesLeavingChunks: StoreMember<[chunkIds: readonly number[]], void> = async (brain, chunkIds) => {
+  if (chunkIds.length === 0) return;
+  const ids = chunkIds.map((id) => finiteChunkId('clearCodeEdgesLeavingChunks', id) ?? null);
+  await storeCall({ member: 'clearCodeEdgesLeavingChunks' }, () => brain.clearCodeEdgesLeavingChunks(ids));
 };

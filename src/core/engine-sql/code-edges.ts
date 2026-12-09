@@ -66,6 +66,19 @@ export async function deleteCodeEdgesForChunks(exec: SqlExecutor, chunkIds: numb
   }
 
 /**
+ * Before a code import re-maps a file's edges (code-chunks.ts `installCodeChunkEdges`): deletes the edges leaving
+ * `chunkIds` from both edge tables and clears those chunks' `edges_backfilled_at`, so the backfill sees them again.
+ * Edges pointing at the chunks stay (another file's call sites).
+ */
+export async function clearCodeEdgesLeavingChunks(exec: { executeRaw(sql: string, params?: unknown[]): Promise<unknown[]> }, chunkIds: readonly number[]): Promise<void> {
+  if (chunkIds.length === 0) return;
+  const ids = [...chunkIds];
+  await exec.executeRaw('DELETE FROM code_edges_chunk WHERE from_chunk_id = ANY($1::int[])', [ids]);
+  await exec.executeRaw('DELETE FROM code_edges_symbol WHERE from_chunk_id = ANY($1::int[])', [ids]);
+  await exec.executeRaw('UPDATE content_chunks SET edges_backfilled_at=NULL WHERE id = ANY($1::int[])', [ids]);
+}
+
+/**
  * #5439: `opts.chunkId` keys the read on chunk identity instead of the name.
  * Callers of a chunk: code_edges_chunk rows pointing at it plus
  * code_edges_symbol rows the resolver stamped with that resolved_chunk_id.

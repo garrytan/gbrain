@@ -4,6 +4,7 @@ import type { ReadQuery } from '../search/read-enrichment.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { pageHasMarkedTakeSql } from '../eligibility/sql.ts';
 import { rowToPage } from '../utils.ts';
+import { GLOBAL_PURGES_SQL, GLOBAL_WORLD_PURGES_SQL } from '../engine-sql/segmented-mirror-effects.ts';
 import type { GlobalPurgeMarker, PageSnapshot, PageSnapshotOptions, PageWithdrawal } from './types.ts';
 import { PageSnapshotAmbiguousError, REVISION_BACKFILL_PENDING } from './types.ts';
 
@@ -20,23 +21,25 @@ import { PageSnapshotAmbiguousError, REVISION_BACKFILL_PENDING } from './types.t
  * ledger itself (facts/purge-overlay.ts) before anything is published.
  */
 export async function resolveGlobalPurges(query: ReadQuery, sourceId: string, marker: GlobalPurgeMarker | undefined,
-  normalizedTexts: readonly string[]): Promise<PageWithdrawal[]> {
+  normalizedTexts: readonly string[], purges?: GlobalPurgeLookup): Promise<PageWithdrawal[]> {
   if (!marker || marker.count <= 0) return [];
   const hashes = fenceClaimHashes(normalizedTexts);
   if (!hashes.length) return [];
-  const rows = await query<{ w: PageWithdrawal }>(`SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,
-      'withdrawn_at',min(purged_at),'purged',true) AS w
-    FROM fact_purges WHERE source_id=$1 AND subject='*' AND fact_hash=ANY($2::text[]) ${marker.world_only ? "AND visibility='world'" : ''}
-    GROUP BY visibility,fact_hash ORDER BY visibility,fact_hash`, [sourceId, hashes]);
+  const worldOnly = marker.world_only;
+  if (purges) return purges(sourceId, hashes, worldOnly);
+  const rows = await query<{ w: PageWithdrawal }>(worldOnly ? GLOBAL_WORLD_PURGES_SQL : GLOBAL_PURGES_SQL, [sourceId, hashes]);
   return rows.map(r => typeof r.w === 'string' ? JSON.parse(r.w) as PageWithdrawal : r.w);
 }
+
+/** The '*' purge lookup as a typed engine member (BrainEngine `listGlobalPurgeWithdrawals`), for a caller that has one. */
+export type GlobalPurgeLookup = (sourceId: string, hashes: readonly string[], worldOnly: boolean) => Promise<PageWithdrawal[]>;
 
 /**
  * Normalize filesystem bytes with the exact ledger fingerprint rules before comparing them. `global` names the
  * snapshot's source and '*' purge marker, resolved against this text's fence rows (not the stored page's).
  */
 export async function overlayCanonicalBodies(query: ReadQuery, body: string, timeline: string, withdrawals: PageWithdrawal[],
-  global?: { sourceId: string; marker?: GlobalPurgeMarker }): Promise<{ compiled_truth: string; timeline: string }> {
+  global?: { sourceId: string; marker?: GlobalPurgeMarker }, purges?: GlobalPurgeLookup): Promise<{ compiled_truth: string; timeline: string }> {
   const pending = global?.marker && global.marker.count > 0 ? global : undefined;
   if (!withdrawals.length && !pending) return { compiled_truth: body, timeline };
   if (!body.includes('gbrain:facts:begin') && !timeline.includes('gbrain:facts:begin')) return { compiled_truth: body, timeline };
@@ -45,7 +48,7 @@ export async function overlayCanonicalBodies(query: ReadQuery, body: string, tim
       FROM unnest(string_to_array($1::text,chr(10))) WITH ORDINALITY AS lines(line,ord)) AS body,
     (SELECT string_agg(regexp_replace(lower(line),'[[:space:]]+',' ','g'),chr(10) ORDER BY ord)
       FROM unnest(string_to_array($2::text,chr(10))) WITH ORDINALITY AS lines(line,ord)) AS timeline`, [body, timeline]);
-  const resolved = pending ? await resolveGlobalPurges(query, pending.sourceId, pending.marker, [normalized.body ?? '', normalized.timeline ?? '']) : [];
+  const resolved = pending ? await resolveGlobalPurges(query, pending.sourceId, pending.marker, [normalized.body ?? '', normalized.timeline ?? ''], purges) : [];
   const all = resolved.length ? [...withdrawals, ...resolved] : withdrawals;
   return { compiled_truth: overlayWithdrawalBody(body, normalized.body ?? '', all),
     timeline: overlayWithdrawalBody(timeline, normalized.timeline ?? '', all) };

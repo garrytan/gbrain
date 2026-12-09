@@ -59,6 +59,8 @@ export const PAGES_MEMBERS = {
   readOpenPassWork: 'persistence_journal',
   readIncompleteSyncReceiptRows: 'persistence_journal',
   readSegmentedPageHead: 'pages',
+  readManifestSeqAt: 'pages',
+  listOriginClaims: 'pages',
   readPageOrigin: 'pages',
   sealImportedPage: 'pages',
   readPageIndexingState: 'pages',

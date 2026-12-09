@@ -191,6 +191,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readPageSynopses',
   'readSeedTitleSlugs',
   'listAttendanceMatches',
+  // Typed segmented and code import reads (part 5b-06); lockBodyStagingState only takes a row lock, and the store takes no origin lock in listOriginClaims.
+  'readChunkInputHashes', 'listGlobalPurgeWithdrawals', 'listOriginClaims', 'lockBodyStagingState', 'readManifestSeqAt', 'readSegmentedProjectionPage',
   'countPendingProjectionPages', 'projectionRebuildProgress',
   'readProjectionReadinessGeneration', 'readProjectionReadiness',
   'planFactPurgeTakes',
@@ -416,6 +418,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'writeSyncAdmissionStamp',
   'clearTieHeldGenerationRows',
   'holdPageEmbedding', 'insertSource', 'lockSourceForUpdate',
+  'claimSegmentedProjection', 'renewSegmentedProjectionClaim', 'releaseSegmentedProjectionClaim', 'clearCodeEdgesLeavingChunks', 'retireStaleSegmentChunks',
   'registerPurgeRedaction', 'releasePurgeRedactionsForField',
   'redactWriteRequestRow', 'releaseTerminalBytes',
   'writerReleaseStore',

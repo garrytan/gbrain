@@ -9,8 +9,7 @@ export async function reconcileContextualEmbeddingInputs(tx: BrainEngine, snapsh
   const target = await embeddingWriteTarget(tx);
   const chunks = await tx.getChunks(snapshot.page.slug, { sourceId: snapshot.page.source_id, includeUnsealed: true });
   const provenance = embeddingInputContext(target, snapshot.page.title, corpusGeneration, chunks);
-  const recorded = new Map((await tx.executeRaw<{ id: number; embedding_input_hash: string | null }>(
-    'SELECT id,embedding_input_hash FROM content_chunks WHERE page_id=$1', [snapshot.page.id])).map(r => [Number(r.id), r.embedding_input_hash]));
+  const recorded = new Map((await tx.readChunkInputHashes(snapshot.page.id)).map(r => [Number(r.id), r.embedding_input_hash]));
   const stale = chunks.filter(chunk => !chunk.embedding_is_null).filter(chunk => {
     const hash = recorded.get(Number(chunk.id)) ?? null;
     return hash === null ? isContextualMode(mode) || chunk.model !== target.provenanceModel
