@@ -1,10 +1,63 @@
 import { open } from 'fs/promises';
-import { FileDigest, type StorageBackend, type StorageConfig } from '../storage.ts';
+import {
+  abortStreamBody,
+  FileDigest,
+  isStorageAlreadyExistsError,
+  readBoundedStream,
+  StorageAlreadyExistsError,
+  StorageObjectTooLargeError,
+  validateMaxBytes,
+  type StorageBackend,
+  type StorageConfig,
+  type StorageObjectMeta,
+} from '../storage.ts';
 
 /** Size thresholds for upload method selection */
 const TUS_THRESHOLD = 100 * 1024 * 1024;   // 100 MB — use TUS resumable above this
 const TUS_CHUNK_SIZE = 6 * 1024 * 1024;     // 6 MB chunks for TUS uploads
 const SIGNED_URL_EXPIRY = 3600;             // 1 hour
+const SUPABASE_LIST_PAGE_SIZE = 1000;
+
+interface SupabaseListItem {
+  name: string;
+  id?: string | null;
+  updated_at?: string | null;
+  created_at?: string | null;
+  metadata?: { size?: number } | null;
+}
+
+function isSupabaseConflict(status: number, body: string): boolean {
+  if (status === 409) return true;
+  if (status !== 400) return false;
+  try {
+    const parsed = JSON.parse(body) as { statusCode?: string | number; error?: string; message?: string };
+    if (String(parsed.statusCode) === '409') return true;
+    if (parsed.error === 'Duplicate') return true;
+    if (typeof parsed.message === 'string' && /already exists/i.test(parsed.message)) return true;
+  } catch {
+    if (/already exists/i.test(body)) return true;
+  }
+  return false;
+}
+
+/**
+ * In the TUS 1.0.0 protocol, HTTP 409 on PATCH normally signals an Upload-Offset
+ * mismatch that must fall through to the HEAD-resync retry loop. Only classify a
+ * PATCH error as an already-exists object conflict when the body explicitly names
+ * a duplicate/already-exists condition and does not indicate an offset mismatch.
+ */
+function isSupabaseTusPatchDuplicate(status: number, body: string): boolean {
+  if (status !== 409 && status !== 400) return false;
+  if (/offset/i.test(body)) return false;
+  try {
+    const parsed = JSON.parse(body) as { error?: string; message?: string };
+    if (parsed.error === 'Duplicate') return true;
+    if (typeof parsed.message === 'string' && /already exists/i.test(parsed.message)) return true;
+  } catch {
+    if (/already exists|\bduplicate\b/i.test(body)) return true;
+  }
+  return false;
+}
 
 /** Injectable fetch seam (same shape as github-source.ts); tests stub the network. */
 export type FetchImpl = (url: string, init: RequestInit) => Promise<Response>;
@@ -35,6 +88,40 @@ export class SupabaseStorage implements StorageBackend {
 
   private url(path: string): string {
     return `${this.projectUrl}/storage/v1/object/${this.bucket}/${path}`;
+  }
+
+  private assertSafePrimitivePath(path: string): void {
+    if (!path || path.startsWith('/') || path.endsWith('/') || /[\x00-\x1f\x7f\\]/.test(path)) {
+      throw new Error(`Invalid Supabase storage object path: ${path}`);
+    }
+    if (/[#?%]/.test(path)) {
+      throw new Error(`Invalid Supabase storage object path (contains unescaped URL metacharacters): ${path}`);
+    }
+    for (const seg of path.split('/')) {
+      if (!seg || seg === '.' || seg === '..') {
+        throw new Error(`Path traversal blocked in Supabase storage object path: ${path}`);
+      }
+    }
+    const base = new URL(this.projectUrl);
+    const parsed = new URL(this.url(path));
+    const expectedPathname = `/storage/v1/object/${this.bucket}/${path}`;
+    if (
+      parsed.origin !== base.origin
+      || parsed.pathname !== expectedPathname
+      || parsed.search !== ''
+      || parsed.hash !== ''
+    ) {
+      throw new Error(`Path traversal blocked in Supabase storage object path: ${path}`);
+    }
+  }
+
+  private resolveSameOriginTusLocation(location: string, baseUrl: string): string {
+    const expectedOrigin = new URL(this.projectUrl).origin;
+    const resolved = new URL(location, baseUrl);
+    if (resolved.origin !== expectedOrigin) {
+      throw new Error(`Supabase TUS upload refused off-origin Location: ${resolved.origin}`);
+    }
+    return resolved.toString();
   }
 
   /**
@@ -81,19 +168,32 @@ export class SupabaseStorage implements StorageBackend {
     }
   }
 
+  async uploadExclusive(path: string, data: Buffer | Uint8Array, contentType?: string): Promise<void> {
+    this.assertSafePrimitivePath(path);
+    const buf = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    if (buf.byteLength >= TUS_THRESHOLD) {
+      await this.uploadTus(path, buf.byteLength, async (offset, length) => buf.subarray(offset, offset + length), contentType, false);
+    } else {
+      await this.uploadStandard(path, buf, contentType, false);
+    }
+  }
+
   /** Standard single-request upload for files < 100 MB */
-  private async uploadStandard(path: string, data: Buffer, mime?: string): Promise<void> {
+  private async uploadStandard(path: string, data: Buffer, mime?: string, upsert = true): Promise<void> {
     const res = await this.fetchImpl(this.url(path), {
       method: 'POST',
       headers: {
         ...this.headers(),
         'Content-Type': mime || 'application/octet-stream',
-        'x-upsert': 'true',
+        'x-upsert': upsert ? 'true' : 'false',
       },
       body: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) as BodyInit,
     });
     if (!res.ok) {
       const body = await res.text();
+      if (!upsert && isSupabaseConflict(res.status, body)) {
+        throw new StorageAlreadyExistsError(path, body || undefined);
+      }
       throw new Error(`Supabase upload failed: ${res.status} ${body}`);
     }
   }
@@ -108,6 +208,7 @@ export class SupabaseStorage implements StorageBackend {
     size: number,
     readChunk: (offset: number, length: number) => Promise<Buffer>,
     mime?: string,
+    upsert = true,
   ): Promise<void> {
     const tusUrl = `${this.projectUrl}/storage/v1/upload/resumable`;
     const objectName = `${this.bucket}/${path}`;
@@ -115,6 +216,7 @@ export class SupabaseStorage implements StorageBackend {
     // Step 1: Create the upload session
     const createRes = await this.fetchImpl(tusUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         ...this.headers(),
         'Tus-Resumable': '1.0.0',
@@ -124,17 +226,21 @@ export class SupabaseStorage implements StorageBackend {
           `objectName ${btoa(path)}`,
           `contentType ${btoa(mime || 'application/octet-stream')}`,
         ].join(','),
-        'x-upsert': 'true',
+        'x-upsert': upsert ? 'true' : 'false',
       },
     });
 
     if (!createRes.ok) {
       const body = await createRes.text();
+      if (!upsert && isSupabaseConflict(createRes.status, body)) {
+        throw new StorageAlreadyExistsError(path, body || undefined);
+      }
       throw new Error(`TUS create failed: ${createRes.status} ${body}`);
     }
 
-    const uploadUrl = createRes.headers.get('Location');
-    if (!uploadUrl) throw new Error('TUS create did not return Location header');
+    const rawLocation = createRes.headers.get('Location');
+    if (!rawLocation) throw new Error('TUS create did not return Location header');
+    const uploadUrl = this.resolveSameOriginTusLocation(rawLocation, tusUrl);
 
     // Step 2: Upload chunks
     let offset = 0;
@@ -148,6 +254,7 @@ export class SupabaseStorage implements StorageBackend {
           if (attempt > 0) {
             const headRes = await this.fetchImpl(uploadUrl, {
               method: 'HEAD',
+              redirect: 'error',
               headers: { ...this.headers(), 'Tus-Resumable': '1.0.0' },
             });
             if (headRes.ok) {
@@ -170,6 +277,7 @@ export class SupabaseStorage implements StorageBackend {
 
           const patchRes = await this.fetchImpl(uploadUrl, {
             method: 'PATCH',
+            redirect: 'error',
             headers: {
               ...this.headers(),
               'Tus-Resumable': '1.0.0',
@@ -182,6 +290,9 @@ export class SupabaseStorage implements StorageBackend {
 
           if (!patchRes.ok) {
             const body = await patchRes.text();
+            if (!upsert && isSupabaseTusPatchDuplicate(patchRes.status, body)) {
+              throw new StorageAlreadyExistsError(path, body || undefined);
+            }
             throw new Error(`TUS PATCH failed: ${patchRes.status} ${body}`);
           }
 
@@ -189,6 +300,7 @@ export class SupabaseStorage implements StorageBackend {
           offset = newOffset ? parseInt(newOffset, 10) : end;
           break; // Success, move to next chunk
         } catch (err) {
+          if (isStorageAlreadyExistsError(err)) throw err;
           attempt++;
           if (attempt >= maxAttempts) throw err;
           // Exponential backoff: 1s, 2s, 4s
@@ -204,6 +316,29 @@ export class SupabaseStorage implements StorageBackend {
     });
     if (!res.ok) throw new Error(`Supabase download failed: ${res.status}`);
     return Buffer.from(await res.arrayBuffer());
+  }
+
+  async downloadBounded(path: string, maxBytes: number): Promise<Buffer> {
+    validateMaxBytes(maxBytes);
+    this.assertSafePrimitivePath(path);
+    const ac = new AbortController();
+    const res = await this.fetchImpl(this.url(path), {
+      headers: this.headers(),
+      signal: ac.signal,
+    });
+    if (!res.ok) {
+      await abortStreamBody(res.body, () => ac.abort());
+      throw new Error(`Supabase download failed: ${res.status}`);
+    }
+    const contentLengthHeader = res.headers.get('content-length');
+    if (contentLengthHeader !== null) {
+      const contentLength = Number(contentLengthHeader);
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        await abortStreamBody(res.body, () => ac.abort());
+        throw new StorageObjectTooLargeError(path, maxBytes, contentLength);
+      }
+    }
+    return readBoundedStream(res.body, path, maxBytes, () => ac.abort());
   }
 
   async delete(path: string): Promise<void> {
@@ -232,6 +367,74 @@ export class SupabaseStorage implements StorageBackend {
     if (!res.ok) throw new Error(`Supabase list failed: ${res.status}`);
     const items = await res.json() as { name: string }[];
     return items.map(i => `${prefix}/${i.name}`);
+  }
+
+  async listWithMeta(prefix: string): Promise<StorageObjectMeta[]> {
+    const rootPrefix = prefix.replace(/\/+$/, '');
+    const results: StorageObjectMeta[] = [];
+    const queue: string[] = [rootPrefix];
+    const visited = new Set<string>();
+
+    while (queue.length > 0) {
+      const currentPrefix = queue.shift()!;
+      if (visited.has(currentPrefix)) continue;
+      visited.add(currentPrefix);
+
+      let offset = 0;
+      const seenFolderNames = new Set<string>();
+      const seenFileNames = new Set<string>();
+      while (true) {
+        const res = await this.fetchImpl(`${this.projectUrl}/storage/v1/object/list/${this.bucket}`, {
+          method: 'POST',
+          headers: { ...this.headers(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prefix: currentPrefix,
+            limit: SUPABASE_LIST_PAGE_SIZE,
+            offset,
+            sortBy: { column: 'name', order: 'asc' },
+          }),
+        });
+        if (!res.ok) throw new Error(`Supabase listWithMeta failed: ${res.status}`);
+        const items = await res.json() as SupabaseListItem[];
+        if (!Array.isArray(items)) {
+          throw new Error(`Supabase listWithMeta returned unexpected non-array response for prefix: ${currentPrefix}`);
+        }
+        if (items.length === 0) break;
+
+        let addedInPage = 0;
+        for (const item of items) {
+          const cleanName = typeof item?.name === 'string' ? item.name.replace(/\/+$/, '') : '';
+          if (!cleanName) continue;
+          const isFolder = item.id == null && item.metadata == null;
+          const seenSet = isFolder ? seenFolderNames : seenFileNames;
+          if (seenSet.has(cleanName)) continue;
+          seenSet.add(cleanName);
+          addedInPage++;
+          const fullKey = currentPrefix ? `${currentPrefix}/${cleanName}` : cleanName;
+          if (isFolder) {
+            if (!visited.has(fullKey)) queue.push(fullKey);
+          } else {
+            const size = typeof item.metadata?.size === 'number' ? item.metadata.size : undefined;
+            const tsRaw = item.updated_at ?? item.created_at ?? undefined;
+            const parsedTs = tsRaw ? Date.parse(tsRaw) : NaN;
+            const lastModifiedMs = Number.isFinite(parsedTs) ? parsedTs : undefined;
+            results.push({
+              key: fullKey,
+              ...(size !== undefined ? { size } : {}),
+              ...(lastModifiedMs !== undefined ? { lastModifiedMs } : {}),
+            });
+          }
+        }
+        if (items.length < SUPABASE_LIST_PAGE_SIZE) break;
+        if (addedInPage === 0) {
+          throw new Error(`Supabase listWithMeta pagination loop at prefix: ${currentPrefix}`);
+        }
+        offset += items.length;
+      }
+    }
+
+    results.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    return results;
   }
 
   /** Generate a signed URL with 1-hour expiry for private bucket access */
