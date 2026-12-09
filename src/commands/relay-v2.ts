@@ -8,8 +8,8 @@
  * src/relay/ or BrainEngine.
  */
 import { Database } from 'bun:sqlite';
-import { closeSync, existsSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, realpathSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import {
   resolveRelayV2DeploymentConfig,
@@ -24,6 +24,7 @@ import {
 } from '../relay-session/grants.ts';
 import { RelayV2StoreSecurityError, resolveDefaultRelayV2DbPath } from '../relay-session/paths.ts';
 import { openRelayV2Store } from '../relay-session/store.ts';
+import { withRelayDbInitLock } from '../relay-session/store-open.ts';
 import {
   RELAY_V2_DEFAULT_CANARY_TTL_HOURS,
   RELAY_V2_DEFAULT_GRANT_TTL_DAYS,
@@ -112,6 +113,11 @@ export function assertNotRelayV2StorePath(
   try {
     const candReal = realpathSync(candidateAbs);
     const candStat = lstatSync(candReal);
+    if (candStat.isFile() && candStat.nlink > 1) {
+      throw new RelayV2StoreSecurityError(
+        `Refusing to open multiply hard-linked Relay database path (nlink=${candStat.nlink}): ${candidateAbs}`,
+      );
+    }
     if (existsSync(defaultV2Abs)) {
       const v2Real = realpathSync(defaultV2Abs);
       const v2Stat = lstatSync(v2Real);
@@ -154,6 +160,41 @@ export function assertNotRelayV2StorePath(
       `Unable to verify whether ${candidateAbs} is a Relay v2 store (failing closed): ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+}
+
+/**
+ * Serialize Relay v1 SQLite opening against concurrent Relay v2 store
+ * initialization on the same custom path using the shared cooperative init
+ * lock, verifying zero Relay v2 markers both before and after v1 opens.
+ */
+export function withRelayV1InitGuard<T extends { close?: () => unknown }>(
+  dbPath: string,
+  openV1: () => T,
+  env: Record<string, string | undefined> = process.env,
+): T {
+  assertNotRelayV2StorePath(dbPath, env);
+  if (!dbPath || dbPath === ':memory:') {
+    return openV1();
+  }
+  const abs = resolve(dbPath);
+  const parentDir = dirname(abs);
+  if (!existsSync(parentDir)) {
+    mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+  }
+  return withRelayDbInitLock(abs, () => {
+    assertNotRelayV2StorePath(dbPath, env);
+    const store = openV1();
+    try {
+      assertNotRelayV2StorePath(dbPath, env);
+    } catch (err) {
+      try {
+        store.close?.();
+      } catch { // silent-read-ok: best-effort store close after v2-marker refusal
+      }
+      throw err;
+    }
+    return store;
+  });
 }
 
 function openV2StoreFromArgs(args: string[]) {

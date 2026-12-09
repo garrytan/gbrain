@@ -36,7 +36,7 @@ import { openRelayStore, resolveDefaultRelayDbPath, resolveDefaultRelayDir } fro
 import type { HomeworkSyncEnvelope, RelayRole, VideoPermissionDecidedBy, VideoPermissionDecision } from '../relay/types.ts';
 import { createUpstreamIpcClient, startUpstreamIpcServer } from '../relay/upstream-ipc.ts';
 import { ensureCatalogSigningKey, refreshSignedCatalog } from '../relay/youtube-catalog.ts';
-import { assertNotRelayV2StorePath, runRelayV2Canary, runRelayV2Grant } from './relay-v2.ts';
+import { runRelayV2Canary, runRelayV2Grant, withRelayV1InitGuard } from './relay-v2.ts';
 
 function readFlagValue(args: string[], flag: string): string | undefined {
   for (let i = 0; i < args.length; i++) {
@@ -107,10 +107,10 @@ function parseOptionalInt(raw: string | undefined, name: string): number | undef
 function openStoreFromArgs(args: string[]) {
   const dbPath = readFlagValue(args, '--db-path') ?? process.env.GBRAIN_RELAY_DB_PATH ?? resolveDefaultRelayDbPath();
   const postgresUrl = process.env.GBRAIN_RELAY_POSTGRES_URL;
-  if (!postgresUrl) {
-    assertNotRelayV2StorePath(dbPath);
-  }
   const brainDatabaseUrl = process.env.GBRAIN_DATABASE_URL ?? process.env.DATABASE_URL;
+  if (!postgresUrl) {
+    return withRelayV1InitGuard(dbPath, () => openRelayStore({ dbPath, postgresUrl, brainDatabaseUrl }));
+  }
   return openRelayStore({ dbPath, postgresUrl, brainDatabaseUrl });
 }
 

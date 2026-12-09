@@ -176,6 +176,20 @@ export function issueRelayV2Grant(store: RelayV2Store, opts: IssueRelayV2GrantOp
     }
   }
 
+  if (opts.role === 'admin') {
+    const targetsRestricted =
+      opts.allowed_targets !== undefined &&
+      !(opts.allowed_targets.length === 1 && opts.allowed_targets[0] === '*');
+    const harnessesRestricted =
+      opts.allowed_harnesses !== undefined &&
+      !(opts.allowed_harnesses.length === 1 && opts.allowed_harnesses[0] === '*');
+    if (targetsRestricted || harnessesRestricted) {
+      throw new Error(
+        'Admin grants cannot be scoped with allowed_targets or allowed_harnesses; issue a controller or observer grant instead',
+      );
+    }
+  }
+
   const scopes = opts.scopes !== undefined ? [...opts.scopes] : defaultScopesForRole(opts.role);
   validateRoleScopes(opts.role, scopes);
 
@@ -274,9 +288,9 @@ export function issueRelayV2Grant(store: RelayV2Store, opts: IssueRelayV2GrantOp
 }
 
 export type RelayV2AuthzAction =
-  | { surface: 'read'; session_id?: string; owner_principal_id?: string }
-  | { surface: 'control'; owner_principal_id?: string }
-  | { surface: 'approve'; owner_principal_id?: string; risk_tier: RelayV2RiskTier }
+  | { surface: 'read'; session_id?: string; owner_principal_id?: string; target_id?: string; harness_id?: string }
+  | { surface: 'control'; owner_principal_id?: string; target_id?: string; harness_id?: string }
+  | { surface: 'approve'; owner_principal_id?: string; risk_tier: RelayV2RiskTier; target_id?: string; harness_id?: string }
   | { surface: 'worker'; target_id: string }
   | { surface: 'webhook_cli' };
 
@@ -330,6 +344,25 @@ export function authorizeRelayV2Grant(
   }
   if (action.owner_principal_id && action.owner_principal_id !== grant.principal_id) {
     return { allowed: false, status: 404, reason: 'session_not_found' };
+  }
+
+  const targetRestricted = !grant.allowed_targets.includes('*');
+  const harnessRestricted = !grant.allowed_harnesses.includes('*');
+  if (targetRestricted && (requiresResolvedOwner || action.target_id !== undefined)) {
+    if (!action.target_id) {
+      return { allowed: false, status: 403, reason: 'missing_target_id' };
+    }
+    if (!grant.allowed_targets.includes(action.target_id)) {
+      return { allowed: false, status: 403, reason: 'target_not_allowed' };
+    }
+  }
+  if (harnessRestricted && (requiresResolvedOwner || action.harness_id !== undefined)) {
+    if (!action.harness_id) {
+      return { allowed: false, status: 403, reason: 'missing_harness_id' };
+    }
+    if (!grant.allowed_harnesses.includes(action.harness_id)) {
+      return { allowed: false, status: 403, reason: 'harness_not_allowed' };
+    }
   }
 
   if (grant.bound_session_id !== null) {

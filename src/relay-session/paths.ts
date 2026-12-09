@@ -169,6 +169,11 @@ export function assertPrivateFile(path: string, what: string): void {
   if (!st.isFile()) {
     throw new RelayV2StoreSecurityError(`Refusing ${what} that is not a regular file: ${path}`);
   }
+  if (st.nlink > 1) {
+    throw new RelayV2StoreSecurityError(
+      `Refusing ${what} with multiple hard links (nlink=${st.nlink}): ${path}`,
+    );
+  }
   assertOwnerOnly(st, what, path);
 }
 

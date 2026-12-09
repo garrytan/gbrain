@@ -4,6 +4,7 @@
  * compiled canary --v2 + admission gate, transitive 15-pattern forbidden-import
  * + bidirectional src/relay/ isolation guard, and admin CLI (`relay grant`).
  */
+import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
   appendFileSync,
@@ -56,6 +57,8 @@ import {
   generateRelayV2Ed25519Keypair,
   issueRelayV2Grant,
 } from '../src/relay-session/grants.ts';
+import { withRelayV1InitGuard } from '../src/commands/relay-v2.ts';
+import { RelayV2StoreSecurityError } from '../src/relay-session/paths.ts';
 import { openRelayV2Store } from '../src/relay-session/store.ts';
 import { RELAY_V1_TOKEN_PREFIX } from '../src/relay-session/types.ts';
 
@@ -589,9 +592,28 @@ describe('Relay v2 full-closure canary --v2, startup admission gate, isolation g
         }),
       ).toThrow(RelayV2Error);
 
-      // Record passing canary receipt
+      // Recorded canary MUST refuse a custom repoRoot override (including empty string '')
+      await expect(
+        runRelayV2Canary({
+          targetStore: store,
+          host: deploy.host,
+          port: deploy.port,
+          repoRoot: tmpRepo,
+          now,
+        }),
+      ).rejects.toThrow(/custom repoRoot/);
+      await expect(
+        runRelayV2Canary({
+          targetStore: store,
+          host: deploy.host,
+          port: deploy.port,
+          repoRoot: '',
+          now,
+        }),
+      ).rejects.toThrow(/custom repoRoot/);
+
+      // Unrecorded canary inspection still works against tmpRepo; record receipt to test sibling invalidation
       const receipt = await runRelayV2Canary({
-        targetStore: store,
         host: deploy.host,
         port: deploy.port,
         repoRoot: tmpRepo,
@@ -599,6 +621,7 @@ describe('Relay v2 full-closure canary --v2, startup admission gate, isolation g
       });
       expect(receipt.passed).toBe(true);
       expect(receipt.release_sha).toBe(beforeSha);
+      store.recordCanaryRun(receipt);
 
       // Startup admitted for matching (release_sha, config_hash)
       const admitted = assertRelayV2CanaryAdmission(store, {
@@ -1298,6 +1321,136 @@ describe('Relay v2 full-closure canary --v2, startup admission gate, isolation g
         const combined = (looseRes.stdout + looseRes.stderr).trim();
         expect(combined).toContain('relay_store_security_error');
       }
+
+      // Pass-10 regressions:
+      // 1. Target/harness-restricted controller denied on control/approve/read for off-allowlist or omitted session target/harness
+      // Scoped admin grants are refused at issuance so restrictions are never silently ignored
+      expect(() =>
+        issueRelayV2Grant(store, {
+          principal_id: 'alice-example',
+          role: 'admin',
+          allowed_targets: ['box-a'],
+          now: new Date(nowMs),
+        }),
+      ).toThrow(/Admin grants cannot be scoped/);
+
+      const scopedCtrl = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'scoped-ctrl',
+        role: 'controller',
+        scopes: ['session:read', 'session:control', 'session:approve'],
+        allowed_targets: ['box-a'],
+        allowed_harnesses: ['claude'],
+        now: new Date(nowMs),
+      }).grant;
+      expect(
+        authorizeRelayV2Grant(scopedCtrl, { surface: 'control', owner_principal_id: 'alice-example' }, nowMs),
+      ).toEqual({ allowed: false, status: 403, reason: 'missing_target_id' });
+      expect(
+        authorizeRelayV2Grant(
+          scopedCtrl,
+          { surface: 'control', owner_principal_id: 'alice-example', target_id: 'box-b', harness_id: 'claude' },
+          nowMs,
+        ),
+      ).toEqual({ allowed: false, status: 403, reason: 'target_not_allowed' });
+      expect(
+        authorizeRelayV2Grant(
+          scopedCtrl,
+          { surface: 'approve', owner_principal_id: 'alice-example', risk_tier: 'low', target_id: 'box-a', harness_id: 'codex' },
+          nowMs,
+        ),
+      ).toEqual({ allowed: false, status: 403, reason: 'harness_not_allowed' });
+      expect(
+        authorizeRelayV2Grant(
+          scopedCtrl,
+          { surface: 'read', session_id: 'sess_1', owner_principal_id: 'alice-example', target_id: 'box-b', harness_id: 'claude' },
+          nowMs,
+        ),
+      ).toEqual({ allowed: false, status: 403, reason: 'target_not_allowed' });
+      expect(
+        authorizeRelayV2Grant(
+          scopedCtrl,
+          { surface: 'control', owner_principal_id: 'alice-example', target_id: 'box-a', harness_id: 'claude' },
+          nowMs,
+        ).allowed,
+      ).toBe(true);
+
+      // 2. Transitive reverse isolation catches v1 -> shared helper -> v2 AND dynamic import inside v1
+      const revFixture = join(workDir, 'rev-isolation-fixture');
+      mkdirSync(join(revFixture, 'src', 'relay'), { recursive: true });
+      mkdirSync(join(revFixture, 'src', 'core'), { recursive: true });
+      mkdirSync(join(revFixture, 'src', 'relay-session'), { recursive: true });
+      writeFileSync(join(revFixture, 'src', 'relay-session', 'types.ts'), 'export const V2 = 1;\n');
+      writeFileSync(
+        join(revFixture, 'src', 'core', 'shared-bridge.ts'),
+        "import { V2 } from '../relay-session/types.ts';\nexport const bridge = V2;\n",
+      );
+      writeFileSync(
+        join(revFixture, 'src', 'relay', 'v1-entry.ts'),
+        "import { bridge } from '../core/shared-bridge.js';\nexport const x = bridge;\n",
+      );
+      const revAudit = auditRelayV2ImportClosure(revFixture);
+      expect(revAudit.bidirectionalOffenders.some((o) => o.includes('shared-bridge.ts') && o.includes('src/relay-session/types.ts'))).toBe(
+        true,
+      );
+
+      const dynFixture = join(workDir, 'rev-dyn-fixture');
+      mkdirSync(join(dynFixture, 'src', 'relay'), { recursive: true });
+      mkdirSync(join(dynFixture, 'src', 'relay-session'), { recursive: true });
+      writeFileSync(join(dynFixture, 'src', 'relay-session', 'types.ts'), 'export const V2 = 1;\n');
+      writeFileSync(
+        join(dynFixture, 'src', 'relay', 'v1-dyn.ts'),
+        'export async function load(p: string) { return import(p); }\n',
+      );
+      const dynAudit = auditRelayV2ImportClosure(dynFixture);
+      expect(dynAudit.bidirectionalOffenders.some((o) => o.includes('v1-dyn.ts') && o.includes('non-static import'))).toBe(true);
+
+      // Reverse isolation inspects transitive .tsx/.mts/.js helpers too
+      const extFixture = join(workDir, 'rev-ext-fixture');
+      mkdirSync(join(extFixture, 'src', 'relay'), { recursive: true });
+      mkdirSync(join(extFixture, 'src', 'relay-session'), { recursive: true });
+      mkdirSync(join(extFixture, 'src', 'helpers'), { recursive: true });
+      writeFileSync(join(extFixture, 'src', 'relay-session', 'types.ts'), 'export const V2 = 1;\n');
+      writeFileSync(join(extFixture, 'src', 'helpers', 'bridge.mjs'), "export { V2 } from '../relay-session/types.ts';\n");
+      writeFileSync(join(extFixture, 'src', 'helpers', 'view.tsx'), "export { V2 } from './bridge.mjs';\n");
+      writeFileSync(join(extFixture, 'src', 'relay', 'v1-ext.ts'), "export { V2 } from '../helpers/view.tsx';\n");
+      const extAudit = auditRelayV2ImportClosure(extFixture);
+      expect(
+        extAudit.bidirectionalOffenders.some((o) => o.includes('bridge.mjs') && o.includes('src/relay-session/types.ts')),
+      ).toBe(true);
+
+      // 3. Cooperative init lock + post-open guard refuses mixed v1/v2 store creation on custom path
+      const customRaceDir = join(workDir, 'custom-race');
+      mkdirSync(customRaceDir, { recursive: true, mode: 0o700 });
+      if (process.platform !== 'win32') chmodSync(customRaceDir, 0o700);
+      const customRacePath = join(customRaceDir, 'custom-relay.sqlite');
+      const v2First = openRelayV2Store({ dbPath: customRacePath, env: { GBRAIN_HOME: workDir } });
+      v2First.close();
+      let closedOnRefusal = false;
+      expect(() =>
+        withRelayV1InitGuard(
+          customRacePath,
+          () => ({ close: () => { closedOnRefusal = true; } }),
+          { GBRAIN_HOME: workDir },
+        ),
+      ).toThrow(RelayV2StoreSecurityError);
+      // Post-open guard also closes and throws if v2 tables appear inside the callback
+      const postRacePath = join(customRaceDir, 'post-race.sqlite');
+      expect(() =>
+        withRelayV1InitGuard(
+          postRacePath,
+          () => {
+            const injected = openRelayV2Store({ dbPath: ':memory:' });
+            injected.close();
+            const raw = new Database(postRacePath, { create: true, readwrite: true });
+            raw.run('CREATE TABLE relay_v2_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+            raw.close();
+            return { close: () => { closedOnRefusal = true; } };
+          },
+          { GBRAIN_HOME: workDir },
+        ),
+      ).toThrow(RelayV2StoreSecurityError);
+      expect(closedOnRefusal).toBe(true);
     } finally {
       store.close();
     }

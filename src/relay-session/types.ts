@@ -163,6 +163,7 @@ export interface RelayV2InProgressItem {
   turn_id: string | null;
   text: string;
   last_seq: number;
+  redacted?: boolean;
 }
 
 export interface RelayV2RollingSnapshot {

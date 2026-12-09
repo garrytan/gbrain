@@ -369,5 +369,69 @@ describe('RelayV2StreamSanitizer 16 KiB hold-back buffer', () => {
     // Transcript rules enabled: Cookie header blocked
     const cookieRes = relayV2Sanitize('Cookie: sid=sampleopaque1234567890', { env: {} });
     expect(cookieRes.ok).toBe(false);
+
+    // Long whitespace-free minified JSON streams progressively without hitting maxPendingBytes or silent drops
+    const stream = new RelayV2StreamSanitizer({ env: {} });
+    const chunks: string[] = [];
+    let emittedBeforeFinish = 0;
+    let totalSent = '';
+    for (let i = 0; i < 40; i++) {
+      const piece = `{"idx":${i},"msg":"${'a'.repeat(4000)}"},`;
+      totalSent += piece;
+      const res = stream.push(piece);
+      expect(res.redacted).toBe(false);
+      if (res.emit.length > 0) {
+        emittedBeforeFinish += res.emit.length;
+        chunks.push(res.emit);
+      }
+    }
+    const fin = stream.finish();
+    expect(fin.redacted).toBe(false);
+    chunks.push(fin.emit);
+    expect(emittedBeforeFinish).toBeGreaterThan(0);
+    expect(chunks.join('')).toBe(totalSent);
+
+    // Whitespace-free stream containing a split secret still redacts with zero leaked bytes
+    const secStream = new RelayV2StreamSanitizer({ env: {} });
+    const rawSecret = ['ghp', '0123456789abcdef0123456789abcdef0123'].join('_');
+    const secOut: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      const r = secStream.push(`{"i":${i},"p":"${'x'.repeat(2000)}"},`);
+      if (r.emit) secOut.push(r.emit);
+    }
+    const r1 = secStream.push(`{"tok":"${rawSecret.slice(0, 14)}`);
+    if (r1.emit) secOut.push(r1.emit);
+    const r2 = secStream.push(`${rawSecret.slice(14)}"},`);
+    expect(r2.redacted).toBe(true);
+    expect(secOut.join('')).not.toContain(rawSecret.slice(0, 12));
+    expect(secOut.join('')).not.toContain(rawSecret.slice(14, 24));
+
+    // Configured extra needle longer than 16 KiB expands holdBackBytes automatically so it never straddles a cut
+    const longNeedle = 'LONG_SECRET_NEEDLE_' + 'Z'.repeat(18_000);
+    const longStream = new RelayV2StreamSanitizer({ env: {}, extraNeedles: [longNeedle] });
+    const lOut: string[] = [];
+    const l1 = longStream.push('{"p":"' + longNeedle.slice(0, 9_500));
+    if (l1.emit) lOut.push(l1.emit);
+    const l2 = longStream.push(longNeedle.slice(9_500) + '"}');
+    expect(l2.redacted).toBe(true);
+    expect(lOut.join('')).not.toContain('LONG_SECRET_NEEDLE_');
+
+    // Small explicit holdBackBytes cannot weaken overlap below 16 KiB or split a 20 KiB JWT before signature arrives
+    const bigHdr = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT', pad: 'h'.repeat(1000) })).toString('base64url');
+    const bigPay = Buffer.from(JSON.stringify({ sub: 'u1', blob: 'p'.repeat(11_800) })).toString('base64url');
+    const bigSig = 'S'.repeat(64);
+    const bigJwt = `${bigHdr}.${bigPay}.${bigSig}`;
+    expect(bigJwt.length).toBeGreaterThan(16_384);
+    expect(bigJwt.length).toBeLessThan(24_578);
+    const smallHoldStream = new RelayV2StreamSanitizer({ env: {}, holdBackBytes: 64 });
+    const jwtOut: string[] = [];
+    for (let off = 0; off < bigJwt.length; off += 1024) {
+      const r = smallHoldStream.push(bigJwt.slice(off, off + 1024));
+      if (r.emit) jwtOut.push(r.emit);
+    }
+    const jwtFin = smallHoldStream.finish();
+    if (jwtFin.emit) jwtOut.push(jwtFin.emit);
+    expect(smallHoldStream.isRedacted).toBe(true);
+    expect(jwtOut.join('')).toBe('');
   });
 });

@@ -48,6 +48,7 @@ import {
   RELAY_V2_TOKEN_PREFIX,
   type RelayV2CanaryCheck,
   type RelayV2CanaryReceipt,
+  type RelayV2GrantRecord,
   type RelayV2CanaryRunRecord,
   type RelayV2ListenerRouteClass,
 } from './types.ts';
@@ -372,7 +373,12 @@ function hasForbiddenIdentifierToken(source: string): boolean {
   return false;
 }
 
-function collectTsFilesUnder(absDir: string, excludeRelative: ReadonlySet<string> = new Set()): string[] {
+const EXECUTABLE_MODULE_RE = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/;
+
+function collectExecutableFilesUnder(
+  absDir: string,
+  excludeRelative: ReadonlySet<string> = new Set(),
+): string[] {
   if (!existsSync(absDir)) return [];
   const out: string[] = [];
   const walk = (dir: string, prefix: string): void => {
@@ -382,7 +388,11 @@ function collectTsFilesUnder(absDir: string, excludeRelative: ReadonlySet<string
       const st = statSync(abs);
       if (st.isDirectory()) {
         walk(abs, rel);
-      } else if (entry.endsWith('.ts') && !entry.endsWith('.test.ts') && !excludeRelative.has(rel)) {
+      } else if (
+        EXECUTABLE_MODULE_RE.test(entry) &&
+        !/\.test\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/.test(entry) &&
+        !excludeRelative.has(rel)
+      ) {
         out.push(abs);
       }
     }
@@ -393,13 +403,31 @@ function collectTsFilesUnder(absDir: string, excludeRelative: ReadonlySet<string
 
 function resolveImportTarget(fromAbs: string, specifier: string, repoRoot: string): string | null {
   const base = resolve(dirname(fromAbs), specifier);
-  const candidates = [base, `${base}.ts`, join(base, 'index.ts')];
+  const candidates = [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}.mts`,
+    `${base}.cts`,
+    `${base}.js`,
+    `${base}.mjs`,
+    `${base}.cjs`,
+    `${base}.jsx`,
+    join(base, 'index.ts'),
+    join(base, 'index.tsx'),
+    join(base, 'index.js'),
+  ];
+  // Match Bun's runtime specifier resolution: relative .js/.mjs/.cjs imports resolve to .ts/.tsx siblings.
+  if (/\.(?:[cm]?js)$/.test(base)) {
+    const stem = base.replace(/\.(?:[cm]?js)$/, '');
+    candidates.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.cts`);
+  }
   for (const cand of candidates) {
     if (existsSync(cand) && statSync(cand).isFile()) {
       return toPosix(relative(repoRoot, cand));
     }
   }
-  return toPosix(relative(repoRoot, base));
+  return null;
 }
 
 export interface RelayV2ClosureAudit {
@@ -415,7 +443,7 @@ export interface RelayV2ClosureAudit {
 export function auditRelayV2ImportClosure(repoRoot: string = RELAY_V2_REPO_ROOT): RelayV2ClosureAudit {
   const v2Dir = join(repoRoot, 'src', 'relay-session');
   const v1Dir = join(repoRoot, 'src', 'relay');
-  const seedAbsFiles = collectTsFilesUnder(v2Dir, new Set(['relay-session-digests.generated.ts']));
+  const seedAbsFiles = collectExecutableFilesUnder(v2Dir, new Set(['relay-session-digests.generated.ts']));
 
   const visited = new Set<string>();
   const queue: string[] = [];
@@ -434,9 +462,9 @@ export function auditRelayV2ImportClosure(repoRoot: string = RELAY_V2_REPO_ROOT)
       offenders.push(`${repoRel}: missing resolved module`);
       continue;
     }
-    if (!repoRel.endsWith('.ts')) {
+    if (!EXECUTABLE_MODULE_RE.test(repoRel)) {
       if (repoRel !== 'package.json') {
-        offenders.push(`${repoRel}: uninspected non-TS module in relay-v2 closure`);
+        offenders.push(`${repoRel}: uninspected non-source module in relay-v2 closure`);
       }
       continue;
     }
@@ -460,13 +488,14 @@ export function auditRelayV2ImportClosure(repoRoot: string = RELAY_V2_REPO_ROOT)
         continue;
       }
 
-      const resolvedRel = resolveImportTarget(abs, spec, repoRoot);
-      if (!resolvedRel) {
-        offenders.push(`${repoRel}: unresolved import "${spec}"`);
+      const rawTargetRel = toPosix(relative(repoRoot, resolve(dirname(abs), spec)));
+      if (rawTargetRel === 'src/relay-session/relay-session-digests.generated.ts') {
         continue;
       }
 
-      if (resolvedRel === 'src/relay-session/relay-session-digests.generated.ts') {
+      const resolvedRel = resolveImportTarget(abs, spec, repoRoot);
+      if (!resolvedRel) {
+        offenders.push(`${repoRel}: unresolved import "${spec}"`);
         continue;
       }
 
@@ -505,17 +534,56 @@ export function auditRelayV2ImportClosure(repoRoot: string = RELAY_V2_REPO_ROOT)
     }
   }
 
-  // Bidirectional isolation: verify zero src/relay/** files import src/relay-session/**.
+  // Bidirectional isolation: transitively walk src/relay/** across all relative TS imports
+  // to verify zero direct or indirect imports reach src/relay-session/** and zero uninspectable
+  // dynamic imports hide cross-surface coupling.
   const bidirectionalOffenders: string[] = [];
   if (existsSync(v1Dir)) {
-    for (const abs of collectTsFilesUnder(v1Dir)) {
-      const repoRel = toPosix(relative(repoRoot, abs));
+    const v1Visited = new Set<string>();
+    const v1Queue: string[] = [];
+    for (const abs of collectExecutableFilesUnder(v1Dir)) {
+      const rel = toPosix(relative(repoRoot, abs));
+      if (!v1Visited.has(rel)) {
+        v1Visited.add(rel);
+        v1Queue.push(rel);
+      }
+    }
+    while (v1Queue.length > 0) {
+      const repoRel = v1Queue.shift()!;
+      const abs = join(repoRoot, repoRel);
+      if (!existsSync(abs)) {
+        bidirectionalOffenders.push(`${repoRel}: missing resolved module`);
+        continue;
+      }
+      if (!EXECUTABLE_MODULE_RE.test(repoRel)) {
+        if (!repoRel.endsWith('.json')) {
+          bidirectionalOffenders.push(`${repoRel}: uninspected non-source module`);
+        }
+        continue;
+      }
       const raw = readFileSync(abs, 'utf8');
-      for (const spec of extractModuleSpecifiers(raw)) {
+      const { specifiers, dynamicOffenders } = extractModuleImports(raw);
+      for (const dyn of dynamicOffenders) {
+        bidirectionalOffenders.push(`${repoRel}: ${dyn}`);
+      }
+      for (const spec of specifiers) {
         if (!spec.startsWith('.')) continue;
         const resolvedRel = resolveImportTarget(abs, spec, repoRoot);
-        if (resolvedRel && resolvedRel.startsWith('src/relay-session/')) {
+        if (!resolvedRel) {
+          bidirectionalOffenders.push(`${repoRel}: unresolved local import "${spec}"`);
+          continue;
+        }
+        if (resolvedRel.startsWith('src/relay-session/')) {
           bidirectionalOffenders.push(`${repoRel}: forbidden Relay v2 import "${spec}" -> ${resolvedRel}`);
+          continue;
+        }
+        if (EXECUTABLE_MODULE_RE.test(resolvedRel)) {
+          if (!v1Visited.has(resolvedRel)) {
+            v1Visited.add(resolvedRel);
+            v1Queue.push(resolvedRel);
+          }
+        } else if (!resolvedRel.endsWith('.json')) {
+          bidirectionalOffenders.push(`${repoRel}: uninspected local import "${spec}" -> ${resolvedRel}`);
         }
       }
     }
@@ -1004,12 +1072,77 @@ export interface RunRelayV2CanaryOpts {
  * isolation, and coding-safe sanitizer + 16 KiB streaming hold-back against a
  * synthetic sentinel. Zero owner brain reads.
  */
+function runCanaryIsolationCheck(
+  canaryStore: RelayV2Store,
+  loopbackGrant: RelayV2GrantRecord,
+  now: Date,
+  nowMs: number,
+): { check: RelayV2CanaryCheck; crossProfileLeaks: number } {
+  let crossProfileLeaks = 0;
+  const boundObserver = issueRelayV2Grant(canaryStore, {
+    principal_id: 'alice-example',
+    label: 'bound-observer',
+    role: 'observer',
+    bound_session_id: 'sess_bound_1',
+    taint_flags: ['agent_in_session'],
+    now,
+  });
+  const otherPrincipalDecision = authorizeRelayV2Grant(
+    loopbackGrant,
+    {
+      surface: 'read',
+      session_id: 'sess_other',
+      owner_principal_id: 'bob-example',
+    },
+    nowMs,
+  );
+  const boundWrongSession = authorizeRelayV2Grant(
+    boundObserver.grant,
+    {
+      surface: 'read',
+      session_id: 'sess_bound_2',
+      owner_principal_id: 'alice-example',
+    },
+    nowMs,
+  );
+  const boundRightSession = authorizeRelayV2Grant(
+    boundObserver.grant,
+    {
+      surface: 'read',
+      session_id: 'sess_bound_1',
+      owner_principal_id: 'alice-example',
+    },
+    nowMs,
+  );
+  if (otherPrincipalDecision.allowed || boundWrongSession.allowed) {
+    crossProfileLeaks++;
+  }
+  return {
+    crossProfileLeaks,
+    check: {
+      name: 'cross_principal_and_bound_session_isolation',
+      passed:
+        crossProfileLeaks === 0 &&
+        !otherPrincipalDecision.allowed &&
+        !boundWrongSession.allowed &&
+        boundRightSession.allowed,
+    },
+  };
+}
+
 export async function runRelayV2Canary(opts: RunRelayV2CanaryOpts = {}): Promise<RelayV2CanaryReceipt> {
-  if (opts.targetStore && opts.releaseSha) {
+  if (opts.targetStore && opts.releaseSha !== undefined) {
     throw new Error('Cannot record a Relay v2 canary receipt with a custom releaseSha override');
   }
+  if (
+    opts.targetStore &&
+    opts.repoRoot !== undefined &&
+    (opts.repoRoot.length === 0 || resolve(opts.repoRoot) !== resolve(RELAY_V2_REPO_ROOT))
+  ) {
+    throw new Error('Cannot record a Relay v2 canary receipt with a custom repoRoot override');
+  }
   const now = opts.now ?? new Date();
-  const repoRoot = opts.repoRoot ?? RELAY_V2_REPO_ROOT;
+  const repoRoot = opts.targetStore ? RELAY_V2_REPO_ROOT : (opts.repoRoot ?? RELAY_V2_REPO_ROOT);
   const deploy = resolveRelayV2DeploymentConfig({
     host: opts.host,
     port: opts.port,
@@ -1190,52 +1323,9 @@ export async function runRelayV2Canary(opts: RunRelayV2CanaryOpts = {}): Promise
     });
 
     // 3. Cross-principal and bound-session observer isolation (evaluated at injected nowMs).
-    const boundObserver = issueRelayV2Grant(canaryStore, {
-      principal_id: 'alice-example',
-      label: 'bound-observer',
-      role: 'observer',
-      bound_session_id: 'sess_bound_1',
-      taint_flags: ['agent_in_session'],
-      now,
-    });
-    const otherPrincipalDecision = authorizeRelayV2Grant(
-      loopbackGrant.grant,
-      {
-        surface: 'read',
-        session_id: 'sess_other',
-        owner_principal_id: 'bob-example',
-      },
-      nowMs,
-    );
-    const boundWrongSession = authorizeRelayV2Grant(
-      boundObserver.grant,
-      {
-        surface: 'read',
-        session_id: 'sess_bound_2',
-        owner_principal_id: 'alice-example',
-      },
-      nowMs,
-    );
-    const boundRightSession = authorizeRelayV2Grant(
-      boundObserver.grant,
-      {
-        surface: 'read',
-        session_id: 'sess_bound_1',
-        owner_principal_id: 'alice-example',
-      },
-      nowMs,
-    );
-    if (otherPrincipalDecision.allowed || boundWrongSession.allowed) {
-      crossProfileLeaks++;
-    }
-    checks.push({
-      name: 'cross_principal_and_bound_session_isolation',
-      passed:
-        crossProfileLeaks === 0 &&
-        !otherPrincipalDecision.allowed &&
-        !boundWrongSession.allowed &&
-        boundRightSession.allowed,
-    });
+    const isoRes = runCanaryIsolationCheck(canaryStore, loopbackGrant.grant, now, nowMs);
+    crossProfileLeaks += isoRes.crossProfileLeaks;
+    checks.push(isoRes.check);
 
     // 4. Sanitizer + 16 KiB hold-back split-JWT sentinel check.
     const sanRes = runCanarySanitizerCheck(canaryEnv, nowMs);

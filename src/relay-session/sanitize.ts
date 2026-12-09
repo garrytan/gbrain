@@ -46,6 +46,32 @@ const SECRET_PATH_URL_ENV_RE = /(?:^|_)(?:WEBHOOK|SECRET|TOKEN|PRIVATE)(?:$|_)/i
 /** Relay v1 + v2 tokens (including short/partial 16+ hex tokens). */
 const RELAY_TOKEN_RE = /gbrain_(?:rl|rs)_[0-9a-f]{16,}/i;
 
+/** Maximum span matched by LONG_JWT_CANDIDATE_RE (4096 + 1 + 16384 + 1 + 4096 = 24,578 bytes). */
+export const RELAY_V2_MAX_JWT_SPAN_BYTES = 4096 + 1 + 16384 + 1 + 4096;
+
+/**
+ * Compute the detector-aware overlap window (in bytes) required to catch any
+ * split JWT (up to 24,578 bytes), configured environment/extra needle, or
+ * forbidden host path across chunk/delta boundaries.
+ */
+export function computeRelayV2ScanOverlapBytes(opts: RelayV2SanitizeOpts = {}): number {
+  const env = opts.env ?? process.env;
+  const needles = buildEnvSecretNeedles(env, opts.extraNeedles ?? []);
+  const forbiddenDirs = buildForbiddenDirNeedles(env, opts.gbrainHome, opts.homeDir);
+  let maxNeedleBytes = 0;
+  for (const n of needles) {
+    maxNeedleBytes = Math.max(maxNeedleBytes, Buffer.byteLength(n, 'utf8'));
+  }
+  for (const d of forbiddenDirs) {
+    maxNeedleBytes = Math.max(maxNeedleBytes, Buffer.byteLength(d, 'utf8'));
+  }
+  return Math.max(
+    RELAY_V2_STREAM_HOLD_BACK_BYTES,
+    RELAY_V2_MAX_JWT_SPAN_BYTES + 64,
+    maxNeedleBytes + 64,
+  );
+}
+
 /**
  * Bounded 3-segment base64url JWT candidate matcher (linear-time, handles up to
  * 16 KiB claim payloads AND whitespace-prefixed JSON payloads like '  {"sub":...}').
@@ -499,15 +525,12 @@ export interface RelayV2StreamFinishResult {
   redacted: boolean;
 }
 
-function findSafeHoldBackCut(pending: string, holdBackBytes: number): number {
-  const totalBytes = Buffer.byteLength(pending, 'utf8');
-  if (totalBytes <= holdBackBytes) return 0;
-
+function findIndexLeavingTailBytes(text: string, minTailBytes: number): number {
   let tailBytes = 0;
-  let cut = pending.length;
-  while (cut > 0 && tailBytes < holdBackBytes) {
+  let cut = text.length;
+  while (cut > 0 && tailBytes < minTailBytes) {
     cut--;
-    const code = pending.charCodeAt(cut);
+    const code = text.charCodeAt(cut);
     if (code >= 0xdc00 && code <= 0xdfff && cut > 0) {
       cut--;
       tailBytes += 4;
@@ -519,11 +542,35 @@ function findSafeHoldBackCut(pending: string, holdBackBytes: number): number {
       tailBytes += 3;
     }
   }
-  if (cut <= 0) return 0;
+  return cut;
+}
 
-  // Snap backward to a whitespace/newline boundary so we never split mid-token.
+function findSafeHoldBackCut(pending: string, holdBackBytes: number, minRawTailBytes: number): number {
+  const totalBytes = Buffer.byteLength(pending, 'utf8');
+  if (totalBytes <= holdBackBytes) return 0;
+
+  const rawCut = findIndexLeavingTailBytes(pending, holdBackBytes);
+  if (rawCut <= 0) return 0;
+
+  let cut = rawCut;
+  // Prefer snapping backward to a whitespace/newline boundary so we never split mid-token.
   while (cut > 0 && !/[\r\n\t ]/.test(pending[cut - 1]!)) {
     cut--;
+  }
+  // For long whitespace-free streams (e.g. minified JSON/bundles), fall back to a
+  // token-safe structural delimiter once buffered bytes pass 2x holdBackBytes, or a
+  // raw cut only once buffered bytes pass max(4x holdBackBytes, minRawTailBytes + holdBackBytes)
+  // while keeping at least minRawTailBytes (covering full JWT + needle spans) in the tail.
+  if (cut <= 0 && totalBytes >= holdBackBytes * 2) {
+    let delimCut = rawCut;
+    while (delimCut > 0 && !/[,;{}\[\]()]/.test(pending[delimCut - 1]!)) {
+      delimCut--;
+    }
+    if (delimCut > 0) {
+      cut = delimCut;
+    } else if (totalBytes >= Math.max(holdBackBytes * 4, minRawTailBytes + holdBackBytes)) {
+      cut = findIndexLeavingTailBytes(pending, Math.max(holdBackBytes, minRawTailBytes));
+    }
   }
   if (cut <= 0) return 0;
 
@@ -555,6 +602,7 @@ function findSafeHoldBackCut(pending: string, holdBackBytes: number): number {
  */
 export class RelayV2StreamSanitizer {
   private readonly holdBackBytes: number;
+  private readonly minDetectorOverlapBytes: number;
   private readonly idleStallMs: number;
   private readonly maxPendingBytes: number;
   private readonly needles: readonly string[];
@@ -563,17 +611,36 @@ export class RelayV2StreamSanitizer {
   private readonly normHome: string | undefined;
 
   private pending = '';
+  private scannedCleanChars = 0;
   private redacted = false;
   private lastChunkAtMs: number | null = null;
   private stallNoticeEmitted = false;
 
   constructor(opts: RelayV2StreamSanitizerOpts = {}) {
     const env = opts.env ?? process.env;
-    this.holdBackBytes = Math.max(opts.holdBackBytes ?? RELAY_V2_STREAM_HOLD_BACK_BYTES, 16);
-    this.idleStallMs = Math.max(opts.idleStallMs ?? RELAY_V2_STREAM_DEFAULT_IDLE_STALL_MS, 100);
-    this.maxPendingBytes = Math.max(opts.maxPendingBytes ?? RELAY_V2_STREAM_MAX_PENDING_BYTES, this.holdBackBytes * 2);
     this.needles = buildEnvSecretNeedles(env, opts.extraNeedles ?? []);
     this.forbiddenDirs = buildForbiddenDirNeedles(env, opts.gbrainHome, opts.homeDir);
+    let maxNeedleBytes = 0;
+    for (const n of this.needles) {
+      maxNeedleBytes = Math.max(maxNeedleBytes, Buffer.byteLength(n, 'utf8'));
+    }
+    for (const d of this.forbiddenDirs) {
+      maxNeedleBytes = Math.max(maxNeedleBytes, Buffer.byteLength(d, 'utf8'));
+    }
+    this.holdBackBytes = Math.max(
+      opts.holdBackBytes ?? RELAY_V2_STREAM_HOLD_BACK_BYTES,
+      RELAY_V2_STREAM_HOLD_BACK_BYTES,
+      maxNeedleBytes + 64,
+    );
+    this.minDetectorOverlapBytes = Math.max(
+      this.holdBackBytes,
+      RELAY_V2_MAX_JWT_SPAN_BYTES + 64,
+    );
+    this.idleStallMs = Math.max(opts.idleStallMs ?? RELAY_V2_STREAM_DEFAULT_IDLE_STALL_MS, 100);
+    this.maxPendingBytes = Math.max(
+      opts.maxPendingBytes ?? RELAY_V2_STREAM_MAX_PENDING_BYTES,
+      this.minDetectorOverlapBytes * 2,
+    );
     this.workspaceRoots = normalizeWorkspaceRoots(opts.allowedWorkspaceRoots);
     let rawHome = opts.homeDir;
     if (!rawHome) {
@@ -611,22 +678,34 @@ export class RelayV2StreamSanitizer {
     const pendingBytes = this.pendingByteLength;
     if (pendingBytes > this.maxPendingBytes) {
       this.pending = '';
+      this.scannedCleanChars = 0;
       this.redacted = true;
       return { emit: '', redacted: true, pendingBytes: 0 };
     }
 
-    // Fail closed immediately if a complete secret or forbidden path is already present.
-    if (sanitizeLeafString(this.pending, this.needles, this.forbiddenDirs, this.workspaceRoots, this.normHome) === null) {
+    // Scan newly arrived bytes plus a full detector overlap (covering JWT + needle spans
+    // and pulled back to any open PEM header) so push() stays O(chunk + overlap).
+    let scanStart = Math.max(0, this.scannedCleanChars - this.minDetectorOverlapBytes);
+    if (scanStart > 0) {
+      const pemIdx = this.pending.lastIndexOf('-----BEGIN ', scanStart);
+      if (pemIdx >= 0) {
+        scanStart = pemIdx;
+      }
+    }
+    const scanWindow = scanStart === 0 ? this.pending : this.pending.slice(scanStart);
+    if (sanitizeLeafString(scanWindow, this.needles, this.forbiddenDirs, this.workspaceRoots, this.normHome) === null) {
       this.pending = '';
+      this.scannedCleanChars = 0;
       this.redacted = true;
       return { emit: '', redacted: true, pendingBytes: 0 };
     }
+    this.scannedCleanChars = this.pending.length;
 
     if (pendingBytes <= this.holdBackBytes) {
       return { emit: '', redacted: false, pendingBytes };
     }
 
-    const cut = findSafeHoldBackCut(this.pending, this.holdBackBytes);
+    const cut = findSafeHoldBackCut(this.pending, this.holdBackBytes, this.minDetectorOverlapBytes);
     if (cut <= 0) {
       return { emit: '', redacted: false, pendingBytes };
     }
@@ -635,11 +714,13 @@ export class RelayV2StreamSanitizer {
     const cleaned = sanitizeLeafString(candidate, this.needles, this.forbiddenDirs, this.workspaceRoots, this.normHome);
     if (cleaned === null) {
       this.pending = '';
+      this.scannedCleanChars = 0;
       this.redacted = true;
       return { emit: '', redacted: true, pendingBytes: 0 };
     }
 
     this.pending = this.pending.slice(cut);
+    this.scannedCleanChars = Math.max(0, this.scannedCleanChars - cut);
     return {
       emit: cleaned,
       redacted: false,
@@ -672,6 +753,7 @@ export class RelayV2StreamSanitizer {
   finish(): RelayV2StreamFinishResult {
     if (this.redacted) {
       this.pending = '';
+      this.scannedCleanChars = 0;
       return { emit: '', redacted: true };
     }
     if (this.pending.length === 0) {
@@ -679,6 +761,7 @@ export class RelayV2StreamSanitizer {
     }
     const tail = this.pending;
     this.pending = '';
+    this.scannedCleanChars = 0;
     const cleaned = sanitizeLeafString(tail, this.needles, this.forbiddenDirs, this.workspaceRoots, this.normHome);
     if (cleaned === null) {
       this.redacted = true;

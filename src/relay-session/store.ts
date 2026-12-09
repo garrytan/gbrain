@@ -22,15 +22,17 @@ import { relayV2Sanitize, type RelayV2SanitizeOpts } from './sanitize.ts';
 import { openHardenedRelayV2Db } from './store-open.ts';
 import {
   emptyRollingSnapshot,
+  extractAdvertisedCapabilityId,
   foldEventIntoSnapshot,
   mapCanaryRow,
   mapEventRow,
   mapGrantRow,
   mapSessionRow,
   mapTargetRow,
-  parseJsonObjectSafe,
   parseRollingSnapshot,
+  parseStrictIsoMs,
   sha256Hex,
+  stageRelayV2EventsForAppend,
 } from './store-rows.ts';
 import {
   RELAY_V2_DEFAULT_DEDUPE_TTL_MS,
@@ -172,15 +174,19 @@ export interface OpenRelayV2StoreOpts {
   dbPath?: string;
   env?: Record<string, string | undefined>;
   extraV1Paths?: readonly string[];
+  sanitizeOpts?: RelayV2SanitizeOpts;
 }
 
 export class RelayV2Store {
   readonly db: Database;
   readonly dbPath: string;
+  private readonly defaultSanitizeOpts: RelayV2SanitizeOpts;
+  private readonly sessionSanitizeOpts = new Map<string, RelayV2SanitizeOpts>();
 
-  constructor(db: Database, dbPath: string) {
+  constructor(db: Database, dbPath: string, defaultSanitizeOpts: RelayV2SanitizeOpts = {}) {
     this.db = db;
     this.dbPath = dbPath;
+    this.defaultSanitizeOpts = defaultSanitizeOpts;
   }
 
   close(): void {
@@ -241,45 +247,61 @@ export class RelayV2Store {
     const maxLanes = input.max_lanes ?? 4;
     const taintFlags = input.taint_flags ?? [];
 
-    this.db
-      .prepare(
-        `INSERT INTO relay_v2_grants (
-          grant_id, principal_id, label, role, token_sha256, ed25519_pubkey_b64url,
-          require_route, allowed_tailnet_node_id, allowed_tailnet_tag,
-          bound_target_id, bound_session_id, max_isolation_level, worker_trust_tier,
-          worker_allowed_drivers_json, worker_allowed_roots_json,
-          scopes_json, allowed_targets_json, allowed_harnesses_json,
-          max_concurrent_sessions, max_lanes, taint_flags_json,
-          created_at, expires_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        grantId,
-        input.principal_id,
-        input.label,
-        input.role,
-        input.token_sha256 ?? null,
-        input.ed25519_pubkey_b64url ?? null,
-        requireRoute,
-        input.allowed_tailnet_node_id ?? null,
-        input.allowed_tailnet_tag ?? null,
-        input.bound_target_id ?? null,
-        input.bound_session_id ?? null,
-        input.max_isolation_level ?? null,
-        input.worker_trust_tier ?? null,
-        input.worker_allowed_drivers ? JSON.stringify(input.worker_allowed_drivers) : null,
-        input.worker_allowed_roots ? JSON.stringify(input.worker_allowed_roots) : null,
-        JSON.stringify(input.scopes),
-        JSON.stringify(allowedTargets),
-        JSON.stringify(allowedHarnesses),
-        maxConcurrent,
-        maxLanes,
-        JSON.stringify(taintFlags),
-        createdAt,
-        expiresAt,
-      );
-
-    return this.getGrantById(grantId)!;
+    return this.inImmediateTx(() => {
+      if (input.ed25519_pubkey_b64url) {
+        const activeKey = this.db
+          .prepare(
+            'SELECT grant_id, expires_at FROM relay_v2_grants WHERE ed25519_pubkey_b64url = ? AND revoked_at IS NULL',
+          )
+          .get(input.ed25519_pubkey_b64url) as { grant_id: string; expires_at: string } | null;
+        if (activeKey) {
+          const existingExpMs = parseStrictIsoMs(activeKey.expires_at);
+          if (existingExpMs === null || existingExpMs <= parsedCreatedMs) {
+            this.db
+              .prepare('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL')
+              .run(createdAt, activeKey.grant_id);
+          }
+        }
+      }
+      this.db
+        .prepare(
+          `INSERT INTO relay_v2_grants (
+            grant_id, principal_id, label, role, token_sha256, ed25519_pubkey_b64url,
+            require_route, allowed_tailnet_node_id, allowed_tailnet_tag,
+            bound_target_id, bound_session_id, max_isolation_level, worker_trust_tier,
+            worker_allowed_drivers_json, worker_allowed_roots_json,
+            scopes_json, allowed_targets_json, allowed_harnesses_json,
+            max_concurrent_sessions, max_lanes, taint_flags_json,
+            created_at, expires_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          grantId,
+          input.principal_id,
+          input.label,
+          input.role,
+          input.token_sha256 ?? null,
+          input.ed25519_pubkey_b64url ?? null,
+          requireRoute,
+          input.allowed_tailnet_node_id ?? null,
+          input.allowed_tailnet_tag ?? null,
+          input.bound_target_id ?? null,
+          input.bound_session_id ?? null,
+          input.max_isolation_level ?? null,
+          input.worker_trust_tier ?? null,
+          input.worker_allowed_drivers ? JSON.stringify(input.worker_allowed_drivers) : null,
+          input.worker_allowed_roots ? JSON.stringify(input.worker_allowed_roots) : null,
+          JSON.stringify(input.scopes),
+          JSON.stringify(allowedTargets),
+          JSON.stringify(allowedHarnesses),
+          maxConcurrent,
+          maxLanes,
+          JSON.stringify(taintFlags),
+          createdAt,
+          expiresAt,
+        );
+      return this.getGrantById(grantId)!;
+    });
   }
 
   getGrantById(grantId: string): RelayV2GrantRecord | null {
@@ -298,7 +320,9 @@ export class RelayV2Store {
 
   getGrantByPubkey(ed25519PubkeyB64url: string): RelayV2GrantRecord | null {
     const row = this.db
-      .prepare('SELECT * FROM relay_v2_grants WHERE ed25519_pubkey_b64url = ?')
+      .prepare(
+        'SELECT * FROM relay_v2_grants WHERE ed25519_pubkey_b64url = ? ORDER BY (revoked_at IS NULL) DESC, created_at DESC LIMIT 1',
+      )
       .get(ed25519PubkeyB64url) as Record<string, unknown> | null;
     return row ? mapGrantRow(row) : null;
   }
@@ -581,9 +605,36 @@ export class RelayV2Store {
           }
         }
       }
+      const sanTarget = relayV2Sanitize(
+        {
+          label: input.label,
+          meta: input.meta ?? {},
+          drivers: input.drivers ?? [],
+          harnesses: input.harnesses ?? [],
+        },
+        { allowedWorkspaceRoots: input.allowed_workspace_roots },
+      );
+      if (!sanTarget.ok) {
+        throw relaySecretBlockedError('target registration metadata matched secret or forbidden host path policy');
+      }
       const effectiveIsolation: RelayV2IsolationLevel =
         grant.max_isolation_level === 'same_uid_advisory' ? 'same_uid_advisory' : input.isolation_level;
       const canEnforce = effectiveIsolation === 'os_isolated' && input.can_enforce_approvals ? 1 : 0;
+      if (canEnforce === 0) {
+        const terminalList = RELAY_V2_TERMINAL_SESSION_STATUSES.map(() => '?').join(', ');
+        const activeEnforced = this.db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM relay_v2_sessions
+             WHERE lease_owner_target_id = ? AND require_enforced_approvals = 1 AND status NOT IN (${terminalList})`,
+          )
+          .get(input.target_id, ...RELAY_V2_TERMINAL_SESSION_STATUSES) as { cnt: number };
+        if (activeEnforced.cnt > 0) {
+          const osTargets = this.listTargets({ status: 'online' })
+            .filter((t) => t.can_enforce_approvals && t.target_id !== input.target_id)
+            .map((t) => t.target_id);
+          throw relayTargetCannotEnforceApprovalsError(osTargets);
+        }
+      }
       this.db
         .prepare(
           `INSERT INTO relay_v2_targets (
@@ -610,19 +661,19 @@ export class RelayV2Store {
         .run(
           input.target_id,
           input.grant_id,
-          input.label,
+          sanTarget.value.label,
           input.kind,
           effectiveIsolation,
           input.trust_tier,
           canEnforce,
           JSON.stringify(input.allowed_workspace_roots),
           input.worker_incarnation_id,
-          JSON.stringify(input.drivers ?? []),
-          JSON.stringify(input.harnesses ?? []),
+          JSON.stringify(sanTarget.value.drivers),
+          JSON.stringify(sanTarget.value.harnesses),
           input.transport,
           input.status ?? 'online',
           lastSeenAt,
-          JSON.stringify(input.meta ?? {}),
+          JSON.stringify(sanTarget.value.meta),
         );
       return this.getTarget(input.target_id)!;
     });
@@ -697,6 +748,26 @@ export class RelayV2Store {
       if (workerGrant.worker_allowed_drivers !== null && !workerGrant.worker_allowed_drivers.includes(input.driver_id)) {
         throw new Error(
           `Target ${input.lease_owner_target_id} worker grant does not permit driver "${input.driver_id}"`,
+        );
+      }
+      const advertisedDrivers = new Set(
+        target.drivers
+          .map((d) => extractAdvertisedCapabilityId(d, ['driver_id', 'id']))
+          .filter((id): id is string => id !== null),
+      );
+      if (!advertisedDrivers.has(input.driver_id)) {
+        throw new Error(
+          `Target ${input.lease_owner_target_id} does not advertise driver "${input.driver_id}"`,
+        );
+      }
+      const advertisedHarnesses = new Set(
+        target.harnesses
+          .map((h) => extractAdvertisedCapabilityId(h, ['harness_id', 'id', 'name']))
+          .filter((id): id is string => id !== null),
+      );
+      if (!advertisedHarnesses.has(input.harness_id)) {
+        throw new Error(
+          `Target ${input.lease_owner_target_id} does not advertise harness "${input.harness_id}"`,
         );
       }
       if (input.require_enforced_approvals && !target.can_enforce_approvals) {
@@ -833,18 +904,20 @@ export class RelayV2Store {
       return { pruned_count: 0, min_retained_seq: sess.min_retained_seq };
     }
 
-    const rows = this.db
-      .prepare('SELECT * FROM relay_v2_session_events WHERE session_id = ? ORDER BY seq ASC')
-      .all(sessionId) as Record<string, unknown>[];
-    const events = rows.map(mapEventRow);
+    const metaRows = this.db
+      .prepare('SELECT seq, bytes FROM relay_v2_session_events WHERE session_id = ? ORDER BY seq ASC')
+      .all(sessionId) as Array<{ seq: number; bytes: number }>;
 
-    let keepCount = events.length;
-    let keepBytes = events.reduce((acc, e) => acc + e.bytes, 0);
+    const targetEvents = maxRetainedEvents >= 10 ? Math.max(1, Math.floor(maxRetainedEvents * 0.9)) : maxRetainedEvents;
+    const targetBytes = maxRetainedBytes >= 1024 ? Math.max(1, Math.floor(maxRetainedBytes * 0.9)) : maxRetainedBytes;
+
+    let keepCount = metaRows.length;
+    let keepBytes = stats.total_bytes;
     let pruneCount = 0;
 
-    while (pruneCount < events.length - 1 && (keepCount > maxRetainedEvents || keepBytes > maxRetainedBytes)) {
+    while (pruneCount < metaRows.length - 1 && (keepCount > targetEvents || keepBytes > targetBytes)) {
       keepCount--;
-      keepBytes -= events[pruneCount]!.bytes;
+      keepBytes -= metaRows[pruneCount]!.bytes;
       pruneCount++;
     }
 
@@ -855,29 +928,45 @@ export class RelayV2Store {
       return { pruned_count: 0, min_retained_seq: sess.min_retained_seq };
     }
 
-    const pruned = events.slice(0, pruneCount);
-    const newMinRetainedSeq = events[pruneCount]!.seq;
+    const newMinRetainedSeq = metaRows[pruneCount]!.seq;
+    const prunedRows = this.db
+      .prepare('SELECT * FROM relay_v2_session_events WHERE session_id = ? AND seq < ? ORDER BY seq ASC')
+      .all(sessionId, newMinRetainedSeq) as Record<string, unknown>[];
+    const pruned = prunedRows.map(mapEventRow);
     const sessRow = this.db
       .prepare('SELECT rolling_snapshot_json FROM relay_v2_sessions WHERE session_id = ?')
       .get(sessionId) as { rolling_snapshot_json: string };
     const snapshot = parseRollingSnapshot(sessRow.rolling_snapshot_json);
 
+    let prunedHasPlan = false;
     for (const ev of pruned) {
+      if (ev.kind === 'plan.update' && !ev.redacted && ev.payload_json) prunedHasPlan = true;
       foldEventIntoSnapshot(snapshot, ev, sanitizeOpts);
     }
+
+    const newerRetainedPlan = this.db
+      .prepare(
+        "SELECT 1 FROM relay_v2_session_events WHERE session_id = ? AND seq >= ? AND kind = 'plan.update' AND redacted = 0 LIMIT 1",
+      )
+      .get(sessionId, newMinRetainedSeq);
+    const compactedPlanJson = snapshot.latest_plan !== null ? JSON.stringify(snapshot.latest_plan) : null;
+    const updateLatestPlanSql =
+      prunedHasPlan && !newerRetainedPlan && compactedPlanJson !== null
+        ? 'latest_plan_json = ?'
+        : 'latest_plan_json = COALESCE(latest_plan_json, ?)';
 
     this.db
       .prepare(
         `UPDATE relay_v2_sessions
          SET rolling_snapshot_json = ?,
-             latest_plan_json = COALESCE(?, latest_plan_json),
+             ${updateLatestPlanSql},
              min_retained_seq = ?,
              updated_at = ?
          WHERE session_id = ?`,
       )
       .run(
         JSON.stringify(snapshot),
-        snapshot.latest_plan !== null ? JSON.stringify(snapshot.latest_plan) : null,
+        compactedPlanJson,
         newMinRetainedSeq,
         nowIso,
         sessionId,
@@ -909,12 +998,21 @@ export class RelayV2Store {
     const dedupeExpiresAt = new Date(nowMs + dedupeTtlMs).toISOString();
     const maxRetainedEvents = opts.maxRetainedEvents ?? RELAY_V2_DEFAULT_MAX_RETAINED_EVENTS;
     const maxRetainedBytes = opts.maxRetainedBytes ?? RELAY_V2_DEFAULT_MAX_RETAINED_BYTES;
-    const sanitizeOpts: RelayV2SanitizeOpts = opts.sanitizeOpts ?? {};
+    const sanitizeOpts: RelayV2SanitizeOpts =
+      opts.sanitizeOpts ?? this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
 
-    return this.inImmediateTx(() => {
+    const result = this.inImmediateTx(() => {
       const sess = this.db
-        .prepare('SELECT lease_epoch, lease_expires_at, last_seq, min_retained_seq FROM relay_v2_sessions WHERE session_id = ?')
-        .get(sessionId) as { lease_epoch: number; lease_expires_at: string; last_seq: number; min_retained_seq: number } | null;
+        .prepare(
+          'SELECT lease_epoch, lease_expires_at, last_seq, min_retained_seq, rolling_snapshot_json FROM relay_v2_sessions WHERE session_id = ?',
+        )
+        .get(sessionId) as {
+        lease_epoch: number;
+        lease_expires_at: string;
+        last_seq: number;
+        min_retained_seq: number;
+        rolling_snapshot_json: string;
+      } | null;
       if (!sess) {
         throw new Error(`Session not found: ${sessionId}`);
       }
@@ -924,9 +1022,6 @@ export class RelayV2Store {
       if (!(Date.parse(sess.lease_expires_at) > nowMs)) {
         throw relayEpochMismatchError(sessionId, leaseEpoch, sess.lease_epoch);
       }
-
-      let lastSeq = sess.last_seq;
-      const appended: Array<{ event_id: string; seq: number; deduplicated: boolean }> = [];
 
       const findDedupe = this.db.prepare(
         'SELECT seq, payload_sha256 FROM relay_v2_event_dedupe WHERE session_id = ? AND event_id = ?',
@@ -944,42 +1039,32 @@ export class RelayV2Store {
         `INSERT OR IGNORE INTO relay_v2_event_dedupe (session_id, event_id, seq, payload_sha256, expires_at)
          VALUES (?, ?, ?, ?, ?)`,
       );
+      const redactPriorEvent = this.db.prepare(
+        'UPDATE relay_v2_session_events SET redacted = 1, payload_json = NULL, bytes = 0 WHERE session_id = ? AND seq = ?',
+      );
 
-      for (const ev of events) {
-        if (!Number.isFinite(Date.parse(ev.ts))) {
-          throw new Error(`Event ${ev.event_id} has invalid timestamp`);
-        }
-        const envCheck = relayV2Sanitize(
-          { event_id: ev.event_id, turn_id: ev.turn_id ?? null, item_id: ev.item_id ?? null },
-          sanitizeOpts,
-        );
-        if (!envCheck.ok) {
-          throw relaySecretBlockedError('event envelope identifier matched secret or forbidden path policy');
-        }
-        let isRedacted = ev.redacted === true;
-        const incomingRaw = isRedacted ? null : ev.payload_json;
-        if (ev.payload_sha256 !== undefined) {
-          const incomingSha = sha256Hex(incomingRaw ?? '');
-          if (ev.payload_sha256 !== incomingSha) {
-            throw relayIdempotencyConflictError(ev.event_id, 'payload_sha256_mismatch');
-          }
-        }
-        // Enforce write-boundary sanitization so unscanned secrets NEVER enter SQLite/WAL.
-        let storedPayload: string | null = null;
-        if (incomingRaw !== null) {
-          const parsedObj = parseJsonObjectSafe(incomingRaw);
-          if (parsedObj === null) {
-            throw new Error(`Event ${ev.event_id} payload_json must be a JSON object when non-null`);
-          }
-          const san = relayV2Sanitize(parsedObj, sanitizeOpts);
-          if (!san.ok) {
-            isRedacted = true;
-            storedPayload = null;
-          } else {
-            storedPayload = JSON.stringify(san.value);
-          }
-        }
-        const payloadSha = sha256Hex(storedPayload ?? '');
+      const snapshot = parseRollingSnapshot(sess.rolling_snapshot_json);
+      const { staged, seqsToRedactInDb, taintedSnapshotItems } = stageRelayV2EventsForAppend({
+        db: this.db,
+        sessionId,
+        events,
+        snapshot,
+        sanitizeOpts,
+        isAlreadyCommitted: (eventId) =>
+          Boolean(findDedupe.get(sessionId, eventId) || findRetainedEvent.get(sessionId, eventId)),
+      });
+
+      for (const seq of seqsToRedactInDb) {
+        redactPriorEvent.run(sessionId, seq);
+      }
+
+      let lastSeq = sess.last_seq;
+      let latestPlanJson: string | null = null;
+      const appended: Array<{ event_id: string; seq: number; deduplicated: boolean }> = [];
+
+      for (const item of staged) {
+        const { ev, isRedacted, storedPayload, sanitizedObj, dedupePayloadSha } = item;
+        const payloadSha = dedupePayloadSha;
         const existingDedupe = findDedupe.get(sessionId, ev.event_id) as { seq: number; payload_sha256: string } | null;
         if (existingDedupe) {
           if (existingDedupe.payload_sha256 !== payloadSha) {
@@ -1018,12 +1103,40 @@ export class RelayV2Store {
           bytes,
         );
         insertDedupe.run(sessionId, ev.event_id, seq, payloadSha, dedupeExpiresAt);
+        if (ev.kind === 'plan.update' && !isRedacted && sanitizedObj !== null) {
+          latestPlanJson = JSON.stringify(sanitizedObj.plan ?? sanitizedObj);
+        }
         appended.push({ event_id: ev.event_id, seq, deduplicated: false });
       }
 
-      this.db
-        .prepare('UPDATE relay_v2_sessions SET last_seq = ?, updated_at = ? WHERE session_id = ?')
-        .run(lastSeq, nowIso, sessionId);
+      if (taintedSnapshotItems.size > 0) {
+        for (const itemId of taintedSnapshotItems) {
+          const cur = snapshot.in_progress_items[itemId];
+          if (cur) {
+            snapshot.in_progress_items[itemId] = { ...cur, text: '[redacted]', redacted: true };
+          }
+        }
+        this.db
+          .prepare(
+            `UPDATE relay_v2_sessions
+             SET last_seq = ?,
+                 latest_plan_json = COALESCE(?, latest_plan_json),
+                 rolling_snapshot_json = ?,
+                 updated_at = ?
+             WHERE session_id = ?`,
+          )
+          .run(lastSeq, latestPlanJson, JSON.stringify(snapshot), nowIso, sessionId);
+      } else {
+        this.db
+          .prepare(
+            `UPDATE relay_v2_sessions
+             SET last_seq = ?,
+                 latest_plan_json = COALESCE(?, latest_plan_json),
+                 updated_at = ?
+             WHERE session_id = ?`,
+          )
+          .run(lastSeq, latestPlanJson, nowIso, sessionId);
+      }
 
       const compacted = this.compactInsideTx(sessionId, maxRetainedEvents, maxRetainedBytes, nowIso, sanitizeOpts);
       return {
@@ -1033,16 +1146,29 @@ export class RelayV2Store {
         pruned_count: compacted.pruned_count,
       };
     });
+    if (opts.sanitizeOpts) {
+      this.sessionSanitizeOpts.set(sessionId, opts.sanitizeOpts);
+    }
+    return result;
   }
 
   compactSessionEvents(
     sessionId: string,
-    opts: { maxRetainedEvents?: number; maxRetainedBytes?: number; now?: Date } = {},
+    opts: {
+      maxRetainedEvents?: number;
+      maxRetainedBytes?: number;
+      now?: Date;
+      sanitizeOpts?: RelayV2SanitizeOpts;
+    } = {},
   ): { pruned_count: number; min_retained_seq: number } {
     const nowIso = (opts.now ?? new Date()).toISOString();
     const maxRetainedEvents = opts.maxRetainedEvents ?? RELAY_V2_DEFAULT_MAX_RETAINED_EVENTS;
     const maxRetainedBytes = opts.maxRetainedBytes ?? RELAY_V2_DEFAULT_MAX_RETAINED_BYTES;
-    return this.inImmediateTx(() => this.compactInsideTx(sessionId, maxRetainedEvents, maxRetainedBytes, nowIso));
+    const sanitizeOpts =
+      opts.sanitizeOpts ?? this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
+    return this.inImmediateTx(() =>
+      this.compactInsideTx(sessionId, maxRetainedEvents, maxRetainedBytes, nowIso, sanitizeOpts),
+    );
   }
 
   private inReadTx<T>(fn: () => T): T {
@@ -1062,7 +1188,12 @@ export class RelayV2Store {
 
   readSessionEvents(
     sessionId: string,
-    opts: { afterSeq?: number; limit?: number; from?: 'latest' | 'min_retained' } = {},
+    opts: {
+      afterSeq?: number;
+      limit?: number;
+      from?: 'latest' | 'min_retained';
+      sanitizeOpts?: RelayV2SanitizeOpts;
+    } = {},
   ): ReadSessionEventsResult {
     return this.inReadTx(() => {
       const sess = this.getSession(sessionId);
@@ -1080,8 +1211,10 @@ export class RelayV2Store {
           .all(sessionId) as Record<string, unknown>[];
         const retainedEvents = retainedRows.map(mapEventRow);
         if (from === 'latest') {
+          const readSanitizeOpts =
+            opts.sanitizeOpts ?? this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
           for (const ev of retainedEvents) {
-            foldEventIntoSnapshot(snapshot, ev);
+            foldEventIntoSnapshot(snapshot, ev, readSanitizeOpts);
           }
           // Reconcile effective_status against authoritative session status (e.g. live revocation -> stopping).
           snapshot.effective_status = sess.status;
@@ -1204,6 +1337,9 @@ export class RelayV2Store {
   // ── v2 Canary Runs (strictly disjoint from v1 relay_canary_runs) ──────────
 
   recordCanaryRun(receipt: RelayV2CanaryReceipt): number {
+    if (parseStrictIsoMs(receipt.recorded_at) === null || parseStrictIsoMs(receipt.expires_at) === null) {
+      throw new Error('Canary receipt recorded_at and expires_at must be valid ISO-8601 timestamps');
+    }
     const res = this.db
       .prepare(
         `INSERT INTO relay_v2_canary_runs (
@@ -1247,8 +1383,16 @@ export class RelayV2Store {
       .get(opts.release_sha, opts.config_hash) as Record<string, unknown> | null;
     if (!row) return null;
     const record = mapCanaryRow(row);
-    const nowIso = (opts.now ?? new Date()).toISOString();
-    if (!record.passed || record.expires_at <= nowIso) {
+    const recordedMs = parseStrictIsoMs(record.recorded_at);
+    const expiresMs = parseStrictIsoMs(record.expires_at);
+    const nowMs = (opts.now ?? new Date()).getTime();
+    if (
+      !record.passed ||
+      recordedMs === null ||
+      expiresMs === null ||
+      !(recordedMs <= expiresMs) ||
+      !(expiresMs > nowMs)
+    ) {
       return null;
     }
     return record;
@@ -1270,5 +1414,5 @@ export function openRelayV2Store(opts: OpenRelayV2StoreOpts = {}): RelayV2Store 
     env,
     extraV1Paths: opts.extraV1Paths,
   });
-  return new RelayV2Store(db, location);
+  return new RelayV2Store(db, location, opts.sanitizeOpts ?? { env });
 }

@@ -38,7 +38,7 @@ export const RELAY_V2_SCHEMA_STATEMENTS: readonly string[] = [
     label TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('controller', 'observer', 'worker', 'admin')),
     token_sha256 TEXT UNIQUE,
-    ed25519_pubkey_b64url TEXT UNIQUE,
+    ed25519_pubkey_b64url TEXT,
     require_route TEXT NOT NULL DEFAULT 'any' CHECK (require_route IN ('any', 'loopback', 'tailnet')),
     allowed_tailnet_node_id TEXT,
     allowed_tailnet_tag TEXT,
@@ -66,6 +66,8 @@ export const RELAY_V2_SCHEMA_STATEMENTS: readonly string[] = [
     CHECK (allowed_tailnet_tag IS NULL OR require_route = 'tailnet')
   )`,
   `CREATE INDEX IF NOT EXISTS relay_v2_grants_bound_session_idx ON relay_v2_grants (bound_session_id) WHERE bound_session_id IS NOT NULL`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS relay_v2_grants_active_pubkey_uq ON relay_v2_grants (ed25519_pubkey_b64url) WHERE ed25519_pubkey_b64url IS NOT NULL AND revoked_at IS NULL`,
+  `CREATE INDEX IF NOT EXISTS relay_v2_grants_pubkey_idx ON relay_v2_grants (ed25519_pubkey_b64url) WHERE ed25519_pubkey_b64url IS NOT NULL`,
 
   // 2. Registered Execution Targets
   `CREATE TABLE IF NOT EXISTS relay_v2_targets (
@@ -412,15 +414,98 @@ function applyPragmas(db: Database, expectWal: boolean): void {
   db.run('PRAGMA synchronous = FULL');
 }
 
-function assertNoRelayV1Tables(db: Database): void {
+function assertEmptyOrRelayV2Db(db: Database): void {
   const placeholders = V1_MARKER_TABLES.map(() => '?').join(', ');
-  const rows = db
+  const v1Rows = db
     .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${placeholders})`)
     .all(...V1_MARKER_TABLES) as Array<{ name: string }>;
-  if (rows.length > 0) {
+  if (v1Rows.length > 0) {
     throw new RelayV2StoreSecurityError(
-      `Refusing to open Relay v1 database as Relay v2 store (found v1 tables: ${rows.map((r) => r.name).join(', ')})`,
+      `Refusing to open Relay v1 database as Relay v2 store (found v1 tables: ${v1Rows.map((r) => r.name).join(', ')})`,
     );
+  }
+
+  // Use GLOB 'sqlite_*' (literal underscore, unlike LIKE wildcard '_') and inspect
+  // ALL user schema objects (tables, views, triggers, indexes) so user views or
+  // tables like sqliteData are never mistaken for an empty database.
+  const userObjects = db
+    .prepare("SELECT type, name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'")
+    .all() as Array<{ type: string; name: string }>;
+  if (userObjects.length === 0) return;
+
+  const hasV2Meta = userObjects.some((o) => o.type === 'table' && o.name === 'relay_v2_meta');
+  const foreignObjects = userObjects.map((o) => o.name).filter((name) => !name.startsWith('relay_v2_'));
+  if (!hasV2Meta || foreignObjects.length > 0) {
+    const sample =
+      foreignObjects.length > 0
+        ? foreignObjects.slice(0, 6).join(', ')
+        : userObjects.slice(0, 6).map((o) => `${o.type}:${o.name}`).join(', ');
+    throw new RelayV2StoreSecurityError(
+      `Refusing to initialize Relay v2 store on populated non-v2 SQLite database (objects: ${sample})`,
+    );
+  }
+}
+
+const INIT_LOCK_WAIT_MS = 5_000;
+const activeInitLocks = new Set<string>();
+
+/**
+ * OS-kernel-enforced exclusive initialization lock (<dbPath>.init.lock, mode 0600)
+ * backed by SQLite POSIX fcntl locking (BEGIN IMMEDIATE + busy_timeout) and shared
+ * by Relay v2 store opening and Relay v1 CLI opening. Concurrent first-open calls
+ * on a custom --db-path serialize strictly, and crashed/SIGKILLed holders release
+ * their lock instantaneously via the kernel with zero stale-lock or reaper races.
+ */
+export function withRelayDbInitLock<T>(dbPath: string, fn: () => T): T {
+  if (!dbPath || dbPath === ':memory:') return fn();
+  const lockPath = `${canonicalPathOrParent(resolve(dbPath))}.init.lock`;
+  if (activeInitLocks.has(lockPath)) return fn();
+
+  try {
+    createPrivateFile(lockPath);
+    assertPrivateFile(lockPath, 'relay init lock');
+  } catch (err: unknown) {
+    if (err instanceof RelayV2StoreSecurityError) throw err;
+    throw new RelayV2StoreSecurityError(
+      `Unable to prepare Relay DB initialization lock (${lockPath}): ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  let lockDb: Database;
+  try {
+    lockDb = new Database(lockPath, { create: true, readwrite: true });
+  } catch (err: unknown) {
+    throw new RelayV2StoreSecurityError(
+      `Unable to open Relay DB initialization lock (${lockPath}): ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  let locked = false;
+  try {
+    lockDb.run(`PRAGMA busy_timeout = ${INIT_LOCK_WAIT_MS}`);
+    lockDb.run('BEGIN IMMEDIATE');
+    locked = true;
+    activeInitLocks.add(lockPath);
+    return fn();
+  } catch (err: unknown) {
+    if (!locked) {
+      throw new RelayV2StoreSecurityError(
+        `Unable to acquire Relay DB initialization lock (${lockPath}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    throw err;
+  } finally {
+    activeInitLocks.delete(lockPath);
+    if (locked) {
+      try {
+        lockDb.run('ROLLBACK');
+      } catch { // silent-read-ok: best-effort lock release
+      }
+    }
+    try {
+      lockDb.close();
+    } catch { // silent-read-ok: best-effort lock close
+    }
   }
 }
 
@@ -447,7 +532,7 @@ const ORDERED_MIGRATIONS: ReadonlyArray<{ version: number; run: (db: Database) =
 export function applyRelayV2Schema(db: Database): void {
   db.run('BEGIN IMMEDIATE');
   try {
-    assertNoRelayV1Tables(db);
+    assertEmptyOrRelayV2Db(db);
     db.run('CREATE TABLE IF NOT EXISTS relay_v2_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     db.prepare('INSERT OR IGNORE INTO relay_v2_meta (key, value) VALUES (?, ?)').run('schema_version', '0');
 
@@ -526,20 +611,49 @@ export function openHardenedRelayV2Db(opts: OpenRelayV2DbOpts): { db: Database; 
   assertNotRelayV1DbAlias(location, env, extraV1Paths);
   ensurePrivateDir(dirname(location), 'relay v2 directory');
   assertNotRelayV1DbAlias(location, env, extraV1Paths);
-  createPrivateFile(location);
-  assertPrivateFile(location, 'relay v2 database');
-  assertPrivateSidecars(location);
 
-  const db = new Database(location, { readwrite: true, create: false, strict: true });
-  try {
-    // Refuse Relay v1 tables before PRAGMA journal_mode=WAL can touch the file.
-    assertNoRelayV1Tables(db);
-    applyPragmas(db, true);
-    applyRelayV2Schema(db);
+  const inspectExistingReadOnly = (): void => {
+    const existingStat = lstatOrNull(location);
+    if (!existingStat) return;
+    assertPrivateFile(location, 'relay v2 database');
     assertPrivateSidecars(location);
-  } catch (err) {
-    db.close();
-    throw err;
-  }
-  return { db, location };
+    if (existingStat.size === 0) return;
+    let roDb: Database | null = null;
+    try {
+      roDb = new Database(location, { readonly: true, strict: true });
+      roDb.run('PRAGMA busy_timeout = 5000');
+      assertEmptyOrRelayV2Db(roDb);
+    } catch (err) {
+      if (err instanceof RelayV2StoreSecurityError) throw err;
+      throw new RelayV2StoreSecurityError(
+        `Refusing to open non-Relay-v2 file at ${location}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      roDb?.close();
+    }
+  };
+
+  // Refuse populated unrelated or v1 databases read-only before creating any lockfile or WAL.
+  inspectExistingReadOnly();
+
+  return withRelayDbInitLock(location, () => {
+    assertNotRelayV1DbAlias(location, env, extraV1Paths);
+    inspectExistingReadOnly();
+    createPrivateFile(location);
+    assertPrivateFile(location, 'relay v2 database');
+    assertPrivateSidecars(location);
+
+    const db = new Database(location, { readwrite: true, create: false, strict: true });
+    try {
+      // Re-verify empty or positive Relay v2 identity before PRAGMA journal_mode=WAL can touch the file.
+      assertEmptyOrRelayV2Db(db);
+      applyPragmas(db, true);
+      applyRelayV2Schema(db);
+      assertPrivateSidecars(location);
+    } catch (err) {
+      db.close();
+      throw err;
+    }
+    return { db, location };
+  });
 }
