@@ -20,6 +20,7 @@ import { writerOnboardingPreflight } from './onboarding.ts';
 import { assertWriterAdminUnlocked, readWriterAdminLock, setWriterAdminLock } from './admin-lock.ts';
 import { listBlockingEffects } from './blocking-effects.ts';
 import { listWriterVersions } from './writer-versions.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 
@@ -319,6 +320,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     return { ...await readTerminalFailures(engine, writerFailuresQuery(sourceId, params)) };
   }
   if (operation === 'writer_status') {
+    requireLegacyPart5Sql(engine, 'listWriterVersions');
     keys(params, ['source_id', 'probe']);
     bool(params, 'probe');
     const adminState = await writerAdminState(engine);

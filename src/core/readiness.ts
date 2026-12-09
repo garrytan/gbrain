@@ -48,6 +48,7 @@ import { validateMountId } from './brain-registry.ts';
 import { agentProcessMarker } from './interaction.ts';
 import { resolveGbrainBin } from './gbrain-bin.ts';
 import { resolveWritebackConfigFromFile } from './facts/writeback-config.ts';
+import { requireLegacyPart5Sql } from './legacy-part5-surface.ts';
 import { liveStatusMarkers, type HttpStatusMarker } from './serve-http-status-marker.ts';
 import { initialStatusState, statusFix, statusHeadline, type StatusReason } from '../mcp/status-mode.ts';
 
@@ -599,7 +600,8 @@ async function bounded(probe: Prober, engine: BrainEngine): Promise<ReadinessEnt
     const out = await Promise.race([probe.run(engine), timeout]);
     if (out === 'timeout') return [failedEntry(probe.capability, 'probe_timeout')];
     return Array.isArray(out) ? out : [out];
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'engine_capability_missing') throw error;
     return [failedEntry(probe.capability, 'probe_failed')];
   } finally {
     clearTimeout(timer);
@@ -607,6 +609,7 @@ async function bounded(probe: Prober, engine: BrainEngine): Promise<ReadinessEnt
 }
 
 async function countWaitingJobs(engine: BrainEngine): Promise<number> {
+  requireLegacyPart5Sql(engine, 'countWaitingJobs');
   // PGLite facts-absorb jobs belong to the automatic facts drain (its own readiness entry), not a worker.
   const [row] = await engine.executeRaw<{ n: number }>(engine.kind === 'pglite'
     ? `SELECT count(*)::int AS n FROM minion_jobs WHERE status = 'waiting' AND name <> 'facts-absorb'`

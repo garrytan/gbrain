@@ -19,6 +19,7 @@ import { refreshFenceClear } from './worktree-refresh-schema.ts';
 import { pageBatchChildRequestIds } from './page-batch-id.ts';
 import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 /**
  * `snapshot` is the publication's final read of the page, including deleted rows, in this transaction.
@@ -229,6 +230,7 @@ const REARMABLE = `e.request_id=ANY($1::uuid[])
 
 /** Whether any of these requests has a target rearmWithheldTargets would re-arm; a pass opens its re-arm transaction only then. */
 export async function hasRearmableTargets(engine: SqlEngine, requestIds: readonly string[]): Promise<boolean> {
+  requireLegacyPart5Sql(engine, 'hasRearmableTargets');
   if (!requestIds.length) return false;
   return (await engine.executeRaw(`SELECT 1 FROM persistence_effects e WHERE ${REARMABLE} LIMIT 1`, [[...new Set(requestIds)], WITHHELD_BY_MIRROR])).length > 0;
 }
@@ -258,6 +260,7 @@ export async function rearmWithheldTargets(engine: SqlEngine, requestIds: readon
  */
 export async function claimCoalescedGitEffects(engine: BrainEngine, hostId: string, worktreeId: string, limit: number,
   deadOwners: readonly string[] = []): Promise<PersistenceEffect[]> {
+  requireLegacyPart5Sql(engine, 'claimCoalescedGitEffects');
   if (limit <= 0) return [];
   const rows = await engine.transactionDirect(async tx => {
     await declarePersistenceProtocol(tx);
