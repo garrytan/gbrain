@@ -138,7 +138,28 @@ for (const kind of ['token', 'client'] as const) {
       const f = await fixture(arm.engine, arm.backend, kind);
       const omitted = { ...f.auth }; delete omitted.member;
       await bindCredential(f.store, { kind, id: f.auth.principal!.id }, { member: OTHER });
+      // A remote frame with no member claim is refused on every arm; a trusted-local call without one keeps its early return.
       await denied(() => check(f, omitted, null));
+      const local = { engine: f.engine, auth: omitted, remote: false } as unknown as OperationContext;
+      await assertCallerSnapshotLive(local);
+      const remote = { engine: f.engine, auth: omitted, remote: true } as unknown as OperationContext;
+      await denied(() => assertCallerSnapshotLive(remote));
+    });
+  });
+  test(`R1 ${kind}: a falsy non-boolean hidePrivate flag cannot disable private-page filtering`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind);
+      await f.store.putPage('notes/owner-secret', { type: 'note', title: 'Secret', compiled_truth: 'Keep unchanged.', timeline: '', frontmatter: { visibility: 'private' } }, { sourceId: SRC });
+      // A plain member's stored record keeps private pages hidden, so a claimed record with
+      // hidePrivate: 0 (falsy, not the boolean false) is a widening the check used to miss.
+      const memberAuth = { ...f.auth, member: { id: OTHER, groups: [] } } as AuthInfo;
+      await bindCredential(f.store, { kind, id: f.auth.principal!.id }, { member: OTHER });
+      const own = await record({ ...f, auth: memberAuth });
+      const widens = { ...own, owner: false, ownerReads: false, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] } as unknown as CallerAccess;
+      (widens as unknown as { hidePrivate: number }).hidePrivate = 0;
+      await denied(() => check(f, memberAuth, widens, 'list_skills'), 'access_mismatch');
+      expect((await f.store.getPage('notes/owner-secret', { sourceId: SRC }))!.compiled_truth).toBe('Keep unchanged.');
     });
   });
   test(`N3-9 ${kind}: malformed member claims produce the typed authority refusal`, async () => {

@@ -416,7 +416,9 @@ export async function assertCallerSnapshotLive(ctx: OperationContext): Promise<v
   const principal = ctx.auth?.principal as { kind?: unknown; id?: unknown } | undefined;
   if (!principal || (principal.kind !== 'legacy_token' && principal.kind !== 'oauth_client') || typeof principal.id !== 'string') return;
   const claim = ctx.auth?.member;
-  if (claim === undefined) return;
+  // A trusted local call never carried a remote claim, so an omitted member stays allowed there; a remote
+  // call with an omitted member claim is refused before any receipt lookup.
+  if (claim === undefined && ctx.remote === false) return;
   const claimedIdentity = claim === null ? [] : claim && typeof claim === 'object' && !Array.isArray(claim)
     && typeof claim.id === 'string' && ACCESS_ID_RE.test(claim.id)
     && Array.isArray(claim.groups) && claim.groups.every(g => typeof g === 'string' && ACCESS_ID_RE.test(g))

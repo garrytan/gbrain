@@ -331,6 +331,9 @@ async function setupFixtureSource(brain: TrustBrain, fixture: BrainBenchFixture)
     auth: {
       token: '', clientId: minted.id, principal: { kind: 'legacy_token', id: minted.id },
       sourceId, allowedSources: sourceIds, scopes: ['read', 'write'],
+      // The token is bound to no member, so an honest verifier claims none (the omitted-claim
+      // refusal treats a remote call without a member claim as a stale or forged snapshot).
+      member: null,
     },
   } as unknown as OperationContext;
   const local = { ...base, remote: false } as unknown as OperationContext;

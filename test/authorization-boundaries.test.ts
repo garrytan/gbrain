@@ -31,7 +31,7 @@ describe('operation authorization boundaries', () => {
     const clientId = 'authorization-boundary-client';
     const caller = () => context({ engine, config: { engine: 'pglite', embedding_disabled: true },
       auth: { token: 'synthetic-token', clientId, principal: { kind: 'oauth_client', id: clientId },
-        sourceId: 'source-a', scopes: ['read', 'write'], allowedOperations: ['forget_fact'] } });
+        sourceId: 'source-a', scopes: ['read', 'write'], allowedOperations: ['forget_fact'], member: null } });
 
     beforeAll(async () => {
       engine = new PGLiteEngine();

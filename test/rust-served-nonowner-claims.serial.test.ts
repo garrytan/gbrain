@@ -61,7 +61,7 @@ type Conn = { request(kind: 'fn', member: string, args: unknown[]): Promise<unkn
 /** `ok`, or the refusal's code and reason (`permission_denied:access_mismatch`). */
 const outcomeOf = (p: Promise<unknown>) => p.then(() => 'ok', (e: { code?: string; reason?: string; message?: string }) =>
   `${e.code ?? e.message}${e.reason ? `:${e.reason}` : ''}`);
-const bobClient = (over: Partial<AuthInfo> = {}) => ({ clientId: 'bob-client', principal: { kind: 'oauth_client', id: 'bob-client' }, scopes: ['read', 'write'], sourceId: 'default', ...over });
+const bobClient = (over: Partial<AuthInfo> = {}) => ({ clientId: 'bob-client', principal: { kind: 'oauth_client', id: 'bob-client' }, scopes: ['read', 'write'], sourceId: 'default', member: { id: MEMBER, groups: [] }, ...over });
 /** The record the store gives bob's client, as an honest client's dispatch builds it. */
 const bobRecord = async () => await remoteCallerAccess(owner as unknown as BrainEngine, { token: '', clientId: 'bob-client', scopes: ['read', 'write'], principal: { kind: 'oauth_client', id: 'bob-client' } } as never,
   undefined, 'http', null, undefined, false) as CallerAccess;
@@ -212,14 +212,19 @@ describeAddon('remote writes a served client claims for a member credential', ()
     await owner.removeAccessGroupMembers('legacy-group', ['drift-member']);
     // The drifted snapshot runs under the live record, so its answers equal a fresh honest claim's byte for byte.
     const honestAuth = { clientId: 'drift-client', principal: { kind: 'oauth_client', id: 'drift-client' }, scopes: ['read', 'write'], sourceId: 'default', member: { id: 'drift-member', groups: [] } };
-    const answerOf = async (auth: Record<string, unknown>) => {
+    const answerOf = async (auth: Record<string, unknown>): Promise<string> => {
       const conn = servedConnectionOf(client) as unknown as Conn;
-      const answer = await withRemoteCaller(true, () => conn.request('fn', OWNER_RUN_OPERATION,
-        ['list_write_requests', {}, { transport: 'http', sourceId: 'default', surfaceCeiling: 'full' }, { auth }]));
-      return JSON.stringify((answer as { result?: unknown }).result);
+      try {
+        const answer = await withRemoteCaller(true, () => conn.request('fn', OWNER_RUN_OPERATION,
+          ['list_write_requests', {}, { transport: 'http', sourceId: 'default', surfaceCeiling: 'full' }, { auth }]));
+        return JSON.stringify((answer as { result?: unknown }).result);
+      } catch (error) { return `${(error as { code?: string }).code}:${(error as { reason?: string }).reason ?? ''}`; }
     };
-    expect(await answerOf(driftAuth)).toBe(await answerOf(honestAuth));
-    expect(await send('put_page', await put('notes/kept-group', 'Taken.', []), driftAuth, null)).toBe('ok');
+    // Group drift is a stale identity: the claim refuses member_mismatch on every operation,
+    // and an honest claim of the same credential still answers.
+    expect(await answerOf(driftAuth)).toBe('permission_denied:member_mismatch');
+    expect((await answerOf(honestAuth))).not.toContain('member_mismatch');
+    expect(await send('put_page', await put('notes/kept-group', 'Taken.', []), driftAuth, null)).toBe('permission_denied:member_mismatch');
     // A stale record-less frame whose credential was re-bound to the owner: never promoted.
     await owner.insertOauthClient({ client_id: 'stale-rebind-client', client_name: 'stale-rebind-client', scope: 'read write', source_id: 'default' } as never);
     await bindCredential(owner as unknown as BrainEngine, { kind: 'client', id: 'stale-rebind-client' }, { member: MEMBER });

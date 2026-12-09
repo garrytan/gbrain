@@ -92,9 +92,15 @@ async function storedRecord(engine: BrainEngine, principal: Principal, claimed: 
   const audience = claimed.audience?.length ? claimed.audience as readonly AudiencePrincipal[] : null;
   const readOnly = op.mutating === false;
   const eligible = readOnly && name !== 'context_pack' && name !== 'delta';
-  const grant = !eligible ? null : principal.kind === 'legacy_token'
-    ? grantFromTokenRow((await engine.readAccessTokenWriteGrant(principal.id))!)
-    : grantFromClient(grantFromRow((await engine.readOauthClient(principal.id)) as never));
+  // The grant row is re-read here, after the liveness read above: a credential removed in between
+  // fails closed with its typed refusal instead of a null dereference.
+  const grantRow = principal.kind === 'legacy_token' ? await engine.readAccessTokenWriteGrant(principal.id) : null;
+  if (principal.kind === 'legacy_token' && (!grantRow || grantRow.revoked_at != null)) throw refused('credential_revoked', name);
+  const clientRow = principal.kind === 'oauth_client' ? await engine.readOauthClient(principal.id) : null;
+  if (principal.kind === 'oauth_client' && (!clientRow || clientRow.deleted_at != null)) throw refused('credential_revoked', name);
+  const grant = !eligible ? null
+    : grantRow ? grantFromTokenRow(grantRow)
+    : clientRow ? grantFromClient(grantFromRow(clientRow as never)) : null;
   const own = await remoteCallerAccess(engine, auth, grant ? privatePagesSources(grant) : undefined, transport, audience, undefined, readOnly);
   return { ...own, privateFactSources: grant && !audience ? privateFactsSources(grant) : [] };
 }
@@ -105,8 +111,8 @@ function narrows(c: CallerAccess, r: Partial<CallerAccess>): boolean {
     && canonical(c.audience ?? null) === canonical(r.audience ?? null)
     && canonical(c.audienceIdentities ?? []) === canonical(r.audienceIdentities ?? [])
     && canonical(c.actor ?? null) === canonical(r.actor ?? null)
-    && (!c.owner || !!r.owner) && (!c.ownerReads || !!r.owner) && (!c.lineage || !!r.lineage)
-    && (c.hidePrivate !== false || r.hidePrivate === false)
+    && (!c.owner || !!r.owner) && (!c.ownerReads || !!r.ownerReads) && (!c.lineage || !!r.lineage)
+    && (!!c.hidePrivate || !r.hidePrivate)
     && within(c.privateReadableSources, r.privateReadableSources) && within(c.privateFactSources, r.privateFactSources)
     && within(c.satisfiedRuleIds, r.satisfiedRuleIds) && within(c.audienceKindMembers, r.audienceKindMembers)
     && (r.folderCoverage ?? []).every(f => (c.folderCoverage ?? []).some(g => canonical(g) === canonical(f)))
@@ -150,6 +156,13 @@ export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: O
   // frame to a binding the caller did not prove. A member-key session always carries its record (frame-access.ts,
   // session.ts), so a record-less frame is never a member-key session.
   const own = await storedAccess();
+  // (d) The binding above was read before the store record was built: a credential rebound to a wider member in
+  // between must not hand an already-verified claim the new binding's wider record. Re-check the claim against a
+  // fresh read, so a mid-call rebind answers member_mismatch instead of promoting the call.
+  if (sorted(claim ?? undefined) !== sorted(await memberIdentityFor(engine, { principal }))) throw refused('member_mismatch', name);
   if (claimed !== null && !narrows(claimed, own)) throw refused('access_mismatch', name);
-  return { auth, access: claimed ?? own, claimed: null, bound: null };
+  // The store's remote policy always governs the session (its serves axes, its privacy relaxation): the claimed record
+  // keeps its own narrower visibility but never carries a policy the store did not build, so a record whose remotePolicy
+  // is absent or null cannot switch off the session's mandatory private-page forcing downstream.
+  return { auth, access: claimed ? { ...claimed, remotePolicy: own.remotePolicy } : own, claimed: null, bound: null };
 }

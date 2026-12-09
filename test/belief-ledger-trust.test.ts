@@ -109,7 +109,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       const base = { engine, config: { engine: engine.kind, embedding_disabled: true }, sourceId, dryRun: false, logger: quiet };
       return { engine, sourceId,
         remote: { ...base, remote: true, transport: 'http', takesHoldersAllowList: ['world'],
-          auth: { token: '', clientId: minted.id, principal: { kind: 'legacy_token', id: minted.id } as Principal, sourceId, allowedSources: [sourceId], scopes: ['read', 'write'] } } as unknown as OperationContext,
+          auth: { token: '', clientId: minted.id, principal: { kind: 'legacy_token', id: minted.id } as Principal, sourceId, allowedSources: [sourceId], scopes: ['read', 'write'], member: null } } as unknown as OperationContext,
         local: { ...base, remote: false } as unknown as OperationContext };
     }
     const withHome = (fn: () => Promise<void>) => () => withEnv({ GBRAIN_HOME: home }, fn);
