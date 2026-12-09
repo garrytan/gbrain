@@ -138,11 +138,24 @@ command runs, or Postgres will reject the trigger recreation with
   all-terms. The hybrid keyword arm also has one time budget,
   `search.cjk_keyword_deadline_ms` (integer milliseconds, default 3000,
   range 500 to 30000; `gbrain config set search.cjk_keyword_deadline_ms
-  5000`). On Postgres the normal scoring gets two thirds of it; if that
-  times out, a capped retry scores at most 2,000 matching chunks (all-terms
-  matches before partial ones) in the remaining third. On PGLite, which
-  cannot interrupt a running query, a brain past 50,000 chunks always uses
-  the capped stage. When the cap or the budget cut the candidates, the search
+  5000`). On Postgres the bounded arm narrows matching chunk IDs first
+  (ordering longer, more selective CJK terms first and deferring
+  term-frequency scoring to primary-key lookups over matched IDs). When
+  strict matches exceed the 2,000-chunk cap and full scoring times out, the
+  remaining budget scores the cached candidate IDs without rescanning
+  `content_chunks`; when an OR fallback times out, strict matches already
+  found are preserved instead of rolled back. On large CJK Postgres corpora,
+  operators can also build an optional online GIN trigram index (no schema
+  migration required) so 3+ character CJK `LIKE`/`ILIKE` predicates and
+  mixed-length `AND` queries use a bitmap index scan:
+
+  ```sql
+  CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_chunks_chunk_text_trgm
+    ON content_chunks USING gin (chunk_text gin_trgm_ops);
+  ```
+
+  On PGLite, which cannot interrupt a running query, a brain past 50,000
+  chunks always uses the capped stage. When the cap or the budget cut the candidates, the search
   reports the degraded stage `keyword_candidates_incomplete`: an incomplete
   keyword search is not evidence that the brain has nothing, and the next
   step is to narrow with `--source-id` (MCP `source_id`) or raise the
