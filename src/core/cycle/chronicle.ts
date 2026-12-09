@@ -40,7 +40,7 @@ import { retireOrphanedChronicleEvents } from '../chronicle/publish.ts';
 import { failExhaustedCampaignRows } from '../chronicle/campaign.ts';
 import { defaultJudge, type ChronicleDropReason, type ChronicleJudge } from '../chronicle/extract-events.ts';
 import {
-  RETIRE_REASONS, chronicleDailyRemaining, decideChronicle, pruneChronicleReservations, upsertChronicleRow,
+  RETIRE_REASONS, SUPERSEDED_EXTRACTION_SQL, chronicleDailyRemaining, decideChronicle, pruneChronicleReservations, upsertChronicleRow,
 } from '../chronicle/ledger.ts';
 import { CHRONICLE_REASONS, type ChronicleReasonCode } from '../chronicle/reasons.ts';
 
@@ -78,7 +78,10 @@ async function discover(engine: BrainEngine, sourceId: string, ctx: {
           OR EXISTS (SELECT 1 FROM chronicle_page_state e
             WHERE e.page_id=p.id AND e.state='extracted' AND cardinality(e.event_hashes) > 0))
         AND NOT EXISTS (SELECT 1 FROM chronicle_page_state c
-          WHERE c.page_id=p.id AND c.content_hash=p.content_hash AND c.extractor_version=$5)
+          WHERE c.page_id=p.id AND c.content_hash=p.content_hash AND c.extractor_version=$5
+            AND NOT (c.state='extracted' AND EXISTS (SELECT 1 FROM chronicle_page_state newer
+              WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
+                AND ${SUPERSEDED_EXTRACTION_SQL} AND newer.updated_at > c.updated_at)))
       ORDER BY p.updated_at, p.id LIMIT $6`,
     [sourceId, ctx.activatedAt.toISOString(), [...CHRONICLE_TYPES], prefixes, CHRONICLE_EXTRACTOR_VERSION, DISCOVERY_PER_SOURCE]);
   if (ctx.dryRun) return pages.length;

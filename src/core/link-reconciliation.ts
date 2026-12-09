@@ -13,6 +13,7 @@ import { isSegmentedPage } from './page-body/page-shape.ts';
 import { extractSegmentedPageLinks } from './page-body/segment-links.ts';
 import type { TemporalBody } from './link-temporal-apply.ts';
 import { buildPersonAttendanceIndex, isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extraction.ts';
+import { isRetiredPageFrontmatter } from './entities/resolve.ts';
 
 export interface LinkPageMetadata {
   slug: string;
@@ -226,7 +227,8 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
   opts: { pack: LinkExtractionPack | null; globalBasename: boolean }): Promise<number | null | undefined> {
   const { metadata, resolver, resolve } = ownership;
   const parsed = parseMarkdown(content, `${slug}.md`, { activePack: opts.pack?.page_types ? { page_types: opts.pack.page_types } : undefined });
-  const extracted = await extractPageLinks(slug, content, parsed.frontmatter, snapshot.page.type, resolver,
+  const effectiveFrontmatter = isRetiredPageFrontmatter(snapshot.page.frontmatter) ? snapshot.page.frontmatter : parsed.frontmatter;
+  const extracted = await extractPageLinks(slug, content, effectiveFrontmatter, snapshot.page.type, resolver,
     { ...opts, skipFrontmatter: !includeFrontmatter, targetType: (targetSlug, targetSourceId) => {
       const result = resolve(slug, { targetSlug, targetSourceId, linkType: '', context: '' });
       return result.ok ? metadata.get(`${result.toSourceId}\0${targetSlug}`)?.type : undefined;

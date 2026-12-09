@@ -17,6 +17,10 @@ import { chronicleBackstopReceipt } from '../src/core/chronicle/reasons.ts';
 import { runBackfillAttended } from '../src/core/repair/backfill-attended.ts';
 import { previewAttendanceRepair } from '../src/core/attendance-repair.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { fileLinkOwnership, replaceFileLinks } from '../src/core/link-reconciliation.ts';
+import { upsertChronicleRow } from '../src/core/chronicle/ledger.ts';
+import { CHRONICLE_EXTRACTOR_VERSION } from '../src/core/chronicle/contract.ts';
+import { openSegmentedLinkSession } from '../src/core/page-body/segment-links.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 
 let engine: PGLiteEngine;
@@ -443,5 +447,109 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
       "SELECT p.slug FROM timeline_entries t JOIN pages p ON p.id = t.page_id WHERE p.source_id = 'src-tl-race' AND t.source = 'extract-timeline-from-meetings:meetings/race-meeting' ORDER BY p.slug",
     );
     expect(written.map(r => r.slug)).toEqual(['people/bob-race']);
+  });
+
+  test('p5 red-team #2: stale-file replaceFileLinks and derived-links block attended edges on DB-retired meetings', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-stale-fs', 'src-stale-fs', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await importFromContent(engine, 'people/alice-fs', '---\ntype: person\ntitle: Alice FS\n---\n', { noEmbed: true, sourceId: 'src-stale-fs' });
+    await importFromContent(engine, 'meetings/retired-db', '---\ntype: meeting\ntitle: Retired In DB\nmerged_into: meetings/live-other\n---\n\nAttendees: [[people/alice-fs]]\n', { noEmbed: true, sourceId: 'src-stale-fs' });
+
+    const staleFileContent = '---\ntype: meeting\ntitle: Retired In DB\nattendees:\n  - Alice FS\n---\n\nAttendees: [[people/alice-fs]]\n';
+    const ownership = await fileLinkOwnership(engine, 'src-stale-fs');
+    const snap = await engine.readPageSnapshot('meetings/retired-db', { sourceId: 'src-stale-fs' });
+    expect(snap).not.toBeNull();
+    await replaceFileLinks(engine, 'meetings/retired-db', 'src-stale-fs', [], true, snap!, ownership, staleFileContent, { pack: null, globalBasename: false });
+
+    const edges = await engine.executeRaw<{ from_slug: string }>(
+      "SELECT pf.slug AS from_slug FROM links l JOIN pages pf ON pf.id = l.from_page_id JOIN pages pt ON pt.id = l.to_page_id WHERE pt.source_id = 'src-stale-fs' AND pt.slug = 'meetings/retired-db' AND l.link_type = 'attended'",
+    );
+    expect(edges).toEqual([]);
+
+    const snap2 = await engine.readPageSnapshot('meetings/retired-db', { sourceId: 'src-stale-fs' });
+    await expect(engine.replaceDerivedLinks(
+      { slug: 'meetings/retired-db', sourceId: 'src-stale-fs', expectedRevision: snap2!.revision, sourceIncarnation: snap2!.sourceIncarnation },
+      [{ from_slug: 'people/alice-fs', to_slug: 'meetings/retired-db', from_source_id: 'src-stale-fs', to_source_id: 'src-stale-fs', origin_slug: 'meetings/retired-db', origin_source_id: 'src-stale-fs', link_type: 'attended', link_source: 'frontmatter', context: 'frontmatter.attendees: Alice FS' }],
+    )).rejects.toThrow();
+  });
+
+  test('p5 red-team #3: reverting a chronicle retirement (A -> retired B -> A) reopens A for extraction/backfill', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-unretire', 'src-unretire', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    const bodyA = '---\ntype: meeting\ntitle: Unretire Meeting\ndate: 2026-06-05\n---\n\n' + 'Substantive product roadmap review discussion with clear launch dates and decisions. '.repeat(5);
+    const bodyB = '---\ntype: meeting\ntitle: Unretire Meeting\ndate: 2026-06-05\nmerged_into: meetings/other\n---\n\n' + 'Substantive product roadmap review discussion with clear launch dates and decisions. '.repeat(5);
+
+    await importFromContent(engine, 'meetings/unretire', bodyA, { noEmbed: true, sourceId: 'src-unretire' });
+    const [pageA] = await engine.executeRaw<{ id: number; content_hash: string }>(
+      "SELECT id, content_hash FROM pages WHERE source_id = 'src-unretire' AND slug = 'meetings/unretire'",
+    );
+
+    await engine.executeRaw(
+      "INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, reason, trigger, event_hashes, updated_at) VALUES ('src-unretire', $1, $2, $3, 'meetings/unretire', 'extracted', NULL, 'auto', ARRAY['evt-a'], now() - interval '10 minutes')",
+      [pageA.id, pageA.content_hash, CHRONICLE_EXTRACTOR_VERSION],
+    );
+
+    await importFromContent(engine, 'meetings/unretire', bodyB, { noEmbed: true, sourceId: 'src-unretire' });
+    const [pageB] = await engine.executeRaw<{ content_hash: string }>(
+      "SELECT content_hash FROM pages WHERE source_id = 'src-unretire' AND slug = 'meetings/unretire'",
+    );
+    await engine.executeRaw(
+      "INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, reason, trigger, next_attempt_at, updated_at) VALUES ('src-unretire', $1, $2, $3, 'meetings/unretire', 'skipped', 'retired_page', 'auto', NULL, now() - interval '1 minute')",
+      [pageA.id, pageB.content_hash, CHRONICLE_EXTRACTOR_VERSION],
+    );
+
+    await importFromContent(engine, 'meetings/unretire', bodyA, { noEmbed: true, sourceId: 'src-unretire' });
+
+    const bf = await runChronicleBackfill(engine, { sourceId: 'src-unretire', dryRun: true, recent: false });
+    expect(bf.already_done).toBe(0);
+    expect(bf.eligible).toBe(1);
+
+    const reopened = await upsertChronicleRow(engine, {
+      sourceId: 'src-unretire',
+      pageId: Number(pageA.id),
+      contentHash: pageA.content_hash,
+      slug: 'meetings/unretire',
+      state: 'pending',
+      reason: null,
+      trigger: 'auto',
+      nextAttemptAt: new Date(),
+    });
+    expect(reopened).toBe(true);
+  });
+
+  test('p5 red-team #4 + specialist #1: segmented meeting indexed while retired emits no attended edges and rescans speakers when un-retired', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-seg', 'src-seg', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await importFromContent(engine, 'people/alice-seg', '---\ntype: person\ntitle: Alice Seg\n---\n', { noEmbed: true, sourceId: 'src-seg' });
+    await importFromContent(engine, 'people/bob-seg', '---\ntype: person\ntitle: Bob Seg\n---\n', { noEmbed: true, sourceId: 'src-seg' });
+
+    const filler = ('Quarterly planning notes and background context without speaker labels.\n').repeat(40000);
+    const bigBody = `## Transcript\n\nAlice Seg: Opening remarks on Q4 launch.\n\n${filler}\n\nBob Seg: Closing remarks on Q4 launch.\n`;
+
+    const resolver = makeResolver(engine, { mode: 'batch', sourceId: 'src-seg' });
+    const targetType = (slug: string) => (slug.startsWith('people/') ? 'person' : 'meeting');
+
+    await importFromContent(engine, 'meetings/seg-retire', `---\ntype: meeting\ntitle: Segmented Meeting\nmerged_into: meetings/other\n---\n\n${bigBody}`, { noEmbed: true, sourceId: 'src-seg' });
+    const [segRow1] = await engine.executeRaw<{ id: number; body_storage: string; frontmatter: Record<string, unknown> }>(
+      "SELECT id, body_storage, frontmatter FROM pages WHERE source_id = 'src-seg' AND slug = 'meetings/seg-retire'",
+    );
+    expect(segRow1.body_storage).toBe('segmented');
+    const sess1 = await openSegmentedLinkSession(engine, { id: Number(segRow1.id), slug: 'meetings/seg-retire', source_id: 'src-seg', type: 'meeting', frontmatter: segRow1.frontmatter }, resolver, {});
+    expect(sess1).not.toBeNull();
+    const res1 = await sess1!.finish({ targetType });
+    expect(res1.candidates.filter(c => c.linkType === 'attended')).toEqual([]);
+
+    await importFromContent(engine, 'meetings/seg-retire', `---\ntype: meeting\ntitle: Segmented Meeting\n---\n\n${bigBody}`, { noEmbed: true, sourceId: 'src-seg' });
+    const [segRow2] = await engine.executeRaw<{ id: number; frontmatter: Record<string, unknown> }>(
+      "SELECT id, frontmatter FROM pages WHERE source_id = 'src-seg' AND slug = 'meetings/seg-retire'",
+    );
+    const sess2 = await openSegmentedLinkSession(engine, { id: Number(segRow2.id), slug: 'meetings/seg-retire', source_id: 'src-seg', type: 'meeting', frontmatter: segRow2.frontmatter }, resolver, {});
+    expect(sess2).not.toBeNull();
+    const res2 = await sess2!.finish({ targetType });
+    const attendedTargets = res2.candidates.filter(c => c.linkType === 'attended').map(c => c.targetSlug).sort();
+    expect(attendedTargets).toEqual(['people/alice-seg', 'people/bob-seg']);
   });
 });

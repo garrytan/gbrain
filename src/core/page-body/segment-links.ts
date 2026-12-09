@@ -281,8 +281,8 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
     into.headsOut = heads(open);
     into.head = keyDigest(head);
     into.tail = keyDigest(JSON.stringify([heads(tailHeads), tail, !shifted && run.index === 0 && run.region === 'truth']));
-    into.plainSpeakers = [...speakers];
-    into.plainSpeakersTranscriptLike = transcriptLike;
+    into.plainSpeakers = attendanceOrigin ? [...speakers] : undefined;
+    into.plainSpeakersTranscriptLike = attendanceOrigin ? transcriptLike : undefined;
     info.set(run.index, into);
     reading = null;
   };
@@ -290,11 +290,11 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
     close();
     const output = stored.get(run.index);
     if (output && sameJson(output.headsIn, heads(open)) && (!attendanceOrigin || (Array.isArray(output.plainSpeakers) && output.plainSpeakersTranscriptLike === transcriptLike))) {
-      info.set(run.index, { chars: output.chars, roles: output.roles, headsIn: output.headsIn, headsOut: output.headsOut, head: output.head, tail: output.tail, plainSpeakers: output.plainSpeakers ?? [], plainSpeakersTranscriptLike: output.plainSpeakersTranscriptLike });
+      info.set(run.index, { chars: output.chars, roles: output.roles, headsIn: output.headsIn, headsOut: output.headsOut, head: output.head, tail: output.tail, plainSpeakers: output.plainSpeakers, plainSpeakersTranscriptLike: output.plainSpeakersTranscriptLike });
       open = [...output.headsOut];
       return false;
     }
-    reading = { run, info: { chars: 0, roles: [null, null, null], headsIn: heads(open), headsOut: [], head: '', tail: '', plainSpeakers: [], plainSpeakersTranscriptLike: transcriptLike },
+    reading = { run, info: { chars: 0, roles: [null, null, null], headsIn: heads(open), headsOut: [], head: '', tail: '', plainSpeakers: undefined, plainSpeakersTranscriptLike: undefined },
       speakers: new Set(), head: '', tail: [], tailChars: 0, tailHeads: heads(open), shifted: false };
     return true;
   }, (run, block) => {
