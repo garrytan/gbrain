@@ -449,6 +449,8 @@ export const RUST_ENGINE_MEMBERS = {
   ...CONTENT_MEMBERS,
   ...FACTS_MEMBERS,
   ...DOCTOR_MEMBERS,
+  ...CYCLE_MEMBERS,
+  ...PERSISTENCE_MEMBERS,
   // This type reference loads the temporary doctor-interface augmentation without a runtime import.
   readPeoplePromotionReceipt: 'persistence_journal' as import('./register-people-promotion-receipts.ts').ReceiptMemberClass,
   listPendingPeoplePromotions: 'persistence_journal',
@@ -456,8 +458,6 @@ export const RUST_ENGINE_MEMBERS = {
   patchPeoplePromotionReceipt: 'persistence_journal',
   acquirePeoplePromotionLease: 'persistence_journal',
   releasePeoplePromotionLease: 'persistence_journal',
-  ...CYCLE_MEMBERS,
-  ...PERSISTENCE_MEMBERS,
   ...ACCESS_MEMBERS,
   ...JOBS_MEMBERS,
   ...LEDGER_MEMBERS,
