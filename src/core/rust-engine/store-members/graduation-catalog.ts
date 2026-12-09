@@ -7,7 +7,9 @@
  * Export only BrainEngine members from this file.
  */
 import type { CatalogForeignKey, CatalogKeyspace, CatalogRelations } from '../../engine-sql/graduation-catalog.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { storeCall, type StoreMember } from './common.ts';
+import { capabilityMissing } from '../errors.ts';
+import { RECEIPT_STOP_OWNERS } from '../receipt-stops.ts';
 
 interface StoreKeyspaceCatalog { format_version: number; keyspaces: CatalogKeyspace[] }
 
@@ -21,5 +23,7 @@ export const readCatalogSchemaVersion: StoreMember<[], number | null> = async (b
   return typeof info.schema_version === 'number' ? info.schema_version : null;
 };
 
-export const listCatalogForeignKeys: StoreMember<[], CatalogForeignKey[]> = async () =>
-  refuseMember('listCatalogForeignKeys', 'the store checks each family\'s references in code and keeps no list of them');
+export const listCatalogForeignKeys: StoreMember<[], CatalogForeignKey[]> = async () => {
+  throw capabilityMissing('raw_sql', "listCatalogForeignKeys (the store checks each family's references in code and keeps no list of them)",
+    'none', RECEIPT_STOP_OWNERS.listCatalogForeignKeys);
+};

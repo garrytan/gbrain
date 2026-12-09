@@ -69,6 +69,8 @@ describe('Part 6a access-control capability proof', () => {
     },
   );
 
+  // Master 1fe246f7e6 v085 installs the bound-source FK only on Postgres.
+  // Rust preserves master's PGLite diagnostic behavior; Postgres retains its rejection.
   test('OAuth dangling-client diagnostic receives a typed-writer positive row where the bound-source foreign key is not enforced', async () => {
     for (const arm of arms()) {
       await resetArm(arm);

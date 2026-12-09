@@ -167,7 +167,7 @@ describe('Part 6a sources capability proof', () => {
       expect(freshness).toHaveLength(1);
       expect(freshness[0]).toMatchObject({ id: 'sync-target', upstream_commit: 'upstream-a', upstream_behind: 2 });
       expect(new Date(freshness[0]!.upstream_checked_at!).toISOString()).toBe('2026-02-03T04:05:06.000Z');
-      return { stale, sole, target: target ? { id: target.id, local_path: target.local_path, config: target.config } : null, freshness, missing };
+      return { stale, sole, target: target ? { id: target.id, local_path: target.local_path, config: target.config } : null, freshness: freshness.map(({ last_sync_at, ...row }) => ({ ...row, synced: last_sync_at !== null })), missing };
     },
   );
 });

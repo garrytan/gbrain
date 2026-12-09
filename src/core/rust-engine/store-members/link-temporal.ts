@@ -198,9 +198,14 @@ export const replaceSearchVectorTriggerFunction: StoreMember<[target: 'pages' | 
 };
 
 export const backfillSearchVectors: StoreMember<[target: 'pages' | 'chunks', opts: Pick<VectorBackfillOpts, 'lang' | 'checkpoint' | 'tick'>], number> =
-  async (_brain, _target, opts) => {
+  async (brain, target, opts) => {
     storeLanguage('backfillSearchVectors', opts.lang);
-    return 0;
+    // The native index already reflects every stored row. Report the rows maintained,
+    // including progress, rather than pretending a populated index contains no work.
+    const counts = await countSearchVectorRows(brain);
+    const count = counts[target];
+    if (count > 0) opts.tick?.(count);
+    return count;
   };
 
 export const ensureFactsKeywordIndex: StoreMember<[lang: string, notice?: (line: string) => void], 'present' | 'swapped'> = async (_brain, lang) => {

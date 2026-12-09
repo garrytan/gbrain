@@ -18,7 +18,7 @@ parityTest('foreign-key inventory returns real SQL page constraints or the exact
       expect(error).toMatchObject({
         code: 'engine_capability_missing',
         reason: 'raw_sql',
-        detail: "member=listCatalogForeignKeys (the store checks each family's references in code and keeps no list of them) capability=raw_sql outcome=none written=nothing",
+        detail: "member=listCatalogForeignKeys (the store checks each family's references in code and keeps no list of them) capability=raw_sql outcome=none written=nothing owner=\"part 6\" due=\"2026-12-10T07:59:59Z\"",
       });
       expect(await engine.getPage(slug, { sourceId: 'default' })).toEqual(before);
       throw error;

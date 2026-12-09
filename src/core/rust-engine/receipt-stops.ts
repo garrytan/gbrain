@@ -20,6 +20,7 @@ const NOV_24 = PURGE_DUE.nov24;
 const NOV_25 = PURGE_DUE.nov25;
 
 export const RECEIPT_STOP_OWNERS: Readonly<Record<string, KnownStop>> = {
+  listCatalogForeignKeys: { owner: 'part 6', due: '2026-12-10T07:59:59Z' },
   // The live fact contexts that quote the purged claims (the same report).
   listFactContextsForPurgeProbe: { owner: PURGE_OWNERS.factContextProbe, due: NOV_24 },
   // The page purge receipt's four reads.

@@ -110,6 +110,10 @@ const OOS = {
 } as const;
 
 export const DOMAIN_OF: Record<string, string> = {
+  "writeSourceUpstreamObservation": "out-of-scope:sources (member=writeSourceUpstreamObservation; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:147)",
+  "backfillSearchVectors": "out-of-scope:keyword_search (member=backfillSearchVectors; SQL=src/core/search-vector-backfill.ts; parity=test/engine-parity/part6-keyword-proof.test.ts:21)",
+  "listCatalogForeignKeys": "out-of-scope:raw_sql (member=listCatalogForeignKeys; SQL=src/core/engine-sql/graduation-catalog.ts; parity=test/engine-parity/part6-catalog-proof.test.ts:8; loss=engine_capability_missing/raw_sql; owner=part 6; due=2026-12-10T07:59:59Z)",
+  "listDanglingOAuthClients": "out-of-scope:access_control (member=listDanglingOAuthClients; SQL=src/core/engine-sql/graduation-drain.ts; parity=test/engine-parity/part6-access-control-proof.test.ts:75; inherited=master 1fe246f7e6 PGLite accepts/detects, Postgres rejects 23503, Rust matches PGLite)",
   "countOffGridTakeWeights": "out-of-scope:takes (member=countOffGridTakeWeights; SQL=src/core/engine-sql/takes-reads.ts; parity=test/engine-parity/part6-takes-proof.test.ts:42)",
   "listTakeRowsForPage": "out-of-scope:takes (member=listTakeRowsForPage; SQL=src/core/engine-sql/takes-reads.ts; parity=test/engine-parity/part6-takes-proof.test.ts:51)",
   "readTakeRowTrust": "out-of-scope:takes (member=readTakeRowTrust; SQL=src/core/engine-sql/takes-reads.ts; parity=test/engine-parity/part6-takes-proof.test.ts:51)",

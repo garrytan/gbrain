@@ -21,6 +21,7 @@ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infe
 interface StoreSource {
   id: string; name: string | null; local_path: string | null; archived: boolean; config: Record<string, unknown>; incarnation: string;
   last_sync_at: string | null; chunker_version: string | null;
+  upstream_checked_at: string | null; upstream_commit: string | null; upstream_behind: number | null;
 }
 
 const live = (s: StoreSource): boolean => !s.archived;
@@ -35,7 +36,9 @@ const claimed = (s: StoreSource): boolean => 'trust_claimed_at' in s.config && s
 
 function freshness(s: StoreSource): DoctorSourceRows['freshness'] {
   return { id: s.id, name: s.name ?? '', local_path: s.local_path, last_sync_at: s.last_sync_at ? new Date(s.last_sync_at) : null, last_commit: null,
-    chunker_version: s.chunker_version, newest_content_at: null, config: s.config, upstream_checked_at: null, upstream_commit: null, upstream_behind: null };
+    chunker_version: s.chunker_version, newest_content_at: null, config: s.config,
+    upstream_checked_at: s.upstream_checked_at ? new Date(s.upstream_checked_at) : null,
+    upstream_commit: s.upstream_commit, upstream_behind: s.upstream_behind };
 }
 
 type Projection<V extends DoctorSourceVariant> = (rows: StoreSource[], scope: DoctorSourceScope) => DoctorSourceRows[V][];
