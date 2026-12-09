@@ -495,6 +495,7 @@ test/engine-parity/source-order-callers.test.ts
 test/engine-parity/source-suggestion.test.ts
 test/engine-parity/source-verify-reads.test.ts
 test/engine-parity/sources-add-json.test.ts
+test/engine-parity/sources-not-readable.test.ts
 test/engine-parity/spend-log.test.ts
 test/engine-parity/stats-pages-by-type-ties.test.ts
 test/engine-parity/stats-vectors.test.ts
