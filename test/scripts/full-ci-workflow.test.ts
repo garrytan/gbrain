@@ -99,6 +99,22 @@ describe('full CI on pull requests', () => {
     }
   });
 
+  test('test.yml omits native-locks from dynamic-ci job-keys when changes skips it (native-scope == smoke)', () => {
+    const filter = unit.jobs['dynamic-ci']!;
+    const needs = Array.isArray(filter.needs) ? filter.needs : filter.needs ? [filter.needs] : [];
+    expect(needs).toContain('changes');
+    const step = filter.steps!.find(s => s.uses?.startsWith('trunk-io/dynamic-ci@'))!;
+    const rawKeys = step.with!['job-keys']!;
+    const smokeKeys = template(rawKeys, { event: 'pull_request', outputs: { 'native-scope': 'smoke' } }).split(',');
+    expect(smokeKeys).toEqual(['security-regressions', 'stress-changed-tests', 'enumeration-census-tests']);
+    for (const scope of ['primary', 'full', '']) {
+      const keptKeys = template(rawKeys, { event: 'pull_request', outputs: { 'native-scope': scope } }).split(',');
+      expect(keptKeys, scope || 'empty').toEqual(['security-regressions', 'native-locks', 'stress-changed-tests', 'enumeration-census-tests']);
+    }
+    // With native-locks omitted from job-keys (empty verdict), changes alone still skips native-locks on smoke PRs.
+    expect(runs(unit, { event: 'pull_request', outputs: { 'native-scope': 'smoke', convergence: 'skip' }, verdicts: {} })).not.toContain('native-locks');
+  });
+
   // persistence-validation.yml and tla-spec.yml carry their own filter jobs: in Learning mode (an empty or 'true'
   // verdict) every lane runs, only an exact 'false' skips one lane, and every other event skips the filter and runs every lane.
   test('the persistence and TLA+ workflows gate each lane on its own verdict and never filter another event', () => {
