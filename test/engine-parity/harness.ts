@@ -94,6 +94,7 @@ function assertNever(value: never): never {
 /** The Rust arm: a new brain directory per case (reset), removed when the arm closes. */
 async function openRustArm(): Promise<ParityArm> {
   const opened = await openRustBrain();
+  await opened.engine.initSchema();
   const dirs = [opened.dir];
   const arm: ParityArm = {
     backend: 'rust',

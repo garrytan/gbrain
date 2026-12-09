@@ -526,6 +526,14 @@ describe('write map coverage', () => {
     expect(unclassified).toEqual([...UNMAPPED_WRITE_MEMBERS].sort());
   });
 
+  test('C1a registrations retain unmapped invalidation behavior without changing inherited entries', () => {
+    const additions = ['acquirePeoplePromotionLease', 'admitJob', 'advanceEffectRow', 'insertPeoplePromotionReceipt', 'lockNoopEmbeddingWindow', 'maxFenceRowNum', 'parkEffectRow', 'patchPeoplePromotionReceipt', 'probeNoopEmbeddingSettle', 'probeTargetRows', 'projectionRebuildProgress', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost', 'releasePeoplePromotionLease', 'requeueEffectRow', 'retryBusyEffectRow', 'retryEffectRow', 'selectClaimableEffect', 'settleNoopEmbeddingRows'];
+    for (const name of additions) {
+      expect(UNMAPPED_WRITE_MEMBERS.has(name)).toBe(true);
+      expect(memberKind(name)).toBe('unmapped');
+    }
+  });
+
   test('the 12 members the N3 step added are classified: six writers mapped or ignored, six reads read-only', () => {
     for (const name of ['attachSourcePath', 'closeOpenLoop', 'upsertOpenLoop', 'deleteTimelineRows']) expect(memberKind(name)).toBe('mapped');
     for (const name of ['expireMemoryProposals', 'purgeMemoryProposals']) expect(memberKind(name)).toBe('ignored');
