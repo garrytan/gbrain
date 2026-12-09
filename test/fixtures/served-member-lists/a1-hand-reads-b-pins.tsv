@@ -124,7 +124,7 @@ readLedgerSource	a1 row	UNPLACED	none	no B flow names it
 readLocalWriterRow	a1 row	UNPLACED	none	no B flow names it
 readManagedModeRows	a1 row	UNPLACED	none	no B flow names it
 readManifest	a1 row	UNPLACED	none	no B flow names it
-readPageSnapshot	a1 row	B0	inferred	name match: config scoped form or get_page
+readPageSnapshot	server-pinned	B0	inferred	name match: config scoped form or get_page
 readPageSnapshotsBatch	a1 row	B0	inferred	name match: config scoped form or get_page
 readPersistenceBrainId	a1 row	UNPLACED	none	no B flow names it
 readProjectionReadiness	a1 row	UNPLACED	none	no B flow names it

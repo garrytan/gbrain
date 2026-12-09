@@ -160,7 +160,6 @@ readOAuthClientMemberGrant	the OAuth client id is the principal claim the client
 readOAuthClientReceiptGrant	the OAuth client id is the principal claim the client sends; the client's grant columns come back for any live client id named
 readOAuthClientWriteGrant	answers the scopes, source and deletion of any client-named OAuth client; the server guard (served/remote-arg-scope.ts) refuses any client but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 readOwnerOnlySourceConfig	answers the full config of any source the client names, an owner-only source included; the server guard (served/remote-arg-scope.ts) refuses a source outside the grant and answers only the owner-only mark, row kept by ruling EMBER-L3-g1-split:1727-PST
-readPageSnapshot	page snapshot; privacy flag-gated
 readPageSnapshotsBatch	client picks page refs; no PAGE_ID_GUARDS entry
 readPageTrustRows	Client picks ids or keys; returns source_id, slug, trust tier and write_origin of any page, deleted ones included; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readPersistenceBrainId	host brain id, no page data; one remote read: the A1 swap probe token's only allowed call

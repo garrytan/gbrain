@@ -822,6 +822,11 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     if (!narrowed) return empty(null);
     return run(slug, { ...narrowed, excludePrivate: hidePrivate(obj(opts).excludePrivate, floor) }, ...rest);
   },
+  readPageSnapshot: (_e, grant, [slug, opts, ...rest], { floor }) => {
+    const narrowed = narrowSources(obj(opts), grant);
+    if (!narrowed) return empty(null);
+    return run(slug, { ...narrowed, excludePrivate: hidePrivate(obj(opts).excludePrivate, floor) }, ...rest);
+  },
   countInboundLinks: inbound(0),
   readEntityInboundEdges: inbound([]),
   countWorldFacts: (_e, grant, [opts, ...rest], { floor }) => {

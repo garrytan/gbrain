@@ -155,8 +155,11 @@ function guardedCall(engine: object, member: string, method: Member, route: Call
 function guardedMember(engine: object, member: string, plain: Member, route: CallRoute): Member | undefined {
   if (member === 'insertRetrievalEvents') return retrievalEventPolicy(engine, plain, isRemoteCaller);
   // The page policy, whatever transaction carries the read and whatever flag the client sent (see the header).
-  if (member === 'readPageSnapshot') return (...args) => (isRemoteCaller() && inNonOwnerMemberSession()
-    ? plain(args[0], { ...(args[1] as object | undefined), excludePrivate: true }, ...args.slice(2)) : plain(...args));
+  if (member === 'readPageSnapshot') {
+    const read = plain;
+    plain = (...args) => (isRemoteCaller() && inNonOwnerMemberSession()
+      ? read(args[0], { ...(args[1] as object | undefined), excludePrivate: true }, ...args.slice(2)) : read(...args));
+  }
   const scoped = remoteArgScope(engine, member, plain, isRemoteCaller, route);
   if (scoped) return scoped;
   // Output-aware guards (served/remote-scan-guard.ts): the answer, not the arguments, is checked.

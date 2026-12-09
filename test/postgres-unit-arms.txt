@@ -1472,6 +1472,7 @@ test/rust-init-db-only.serial.test.ts
 test/rust-init-embedding-width.serial.test.ts
 test/rust-init-first-run-migrations.serial.test.ts
 test/rust-remember-embedding-config.serial.test.ts
+test/rust-served-member-txn-page-read.serial.test.ts
 test/rust-session-owner-reads.serial.test.ts
 test/rust-writer-failures-source-check.serial.test.ts
 test/salience-enrich-parity.test.ts

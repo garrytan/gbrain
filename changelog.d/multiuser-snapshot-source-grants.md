@@ -1,0 +1,1 @@
+Remote page snapshot reads now apply the caller's source grant before the backend reads a page. An open page outside the grant answers as missing, including in held write transactions and nested snapshots. Owner reads and reads within the grant stay unchanged.

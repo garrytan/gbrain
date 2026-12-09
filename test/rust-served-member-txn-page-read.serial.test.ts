@@ -32,7 +32,13 @@ import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
+import { createRustSource, loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { remoteMemberPolicy } from '../src/core/rust-engine/served/remote-member-policy.ts';
+import { withRemoteCaller } from '../src/core/remote-caller.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { withMemberClaim } from '../src/core/member-claim.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
@@ -52,6 +58,57 @@ let owner: RustEngine;
 let listener: ServedListener;
 const keys: Record<string, string> = {};
 
+for (const arm of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(HAVE_ADDON ? ['rust'] : [])]) {
+  test(`${arm}: snapshot source narrowing matches an explicit member source scope`, async () => {
+    const opened = arm === 'postgres' ? await isolatedPersistencePostgres(process.env.DATABASE_URL!) : null;
+    const rustDir = arm === 'rust' ? mkdtempSync(join(tmpdir(), 'gbrain-snapshot-source-')) : '';
+    const engine = opened?.engine ?? (rustDir ? openRustEngine({ addon: await loadRustArmAddon(), databasePath: rustDir }) as unknown as BrainEngine : new PGLiteEngine());
+    try {
+      if (!opened) { await engine.connect(rustDir ? { engine: 'rust', database_path: rustDir } as never : {}); await engine.initSchema(); }
+      if (rustDir) await createRustSource(engine, 'ungranted', {});
+      else await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('ungranted', 'ungranted')", []);
+      await engine.putPage('notes/outside-grant', NOTE('Outside grant', {}), { sourceId: 'ungranted' });
+      await engine.putPage('notes/granted', NOTE('Granted', {}));
+      await engine.putPage('notes/granted', NOTE('Hidden twin', {}), { sourceId: 'ungranted' });
+      const asMember = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () =>
+        withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, () =>
+          withMemberClaim({ clientId: 'member-client', sourceId: 'default', allowedSources: null }, fn)));
+      const read = async (reader: BrainEngine) => {
+        const seen: unknown[][] = [];
+        const guarded = remoteMemberPolicy(reader, 'readPageSnapshot', function(this: BrainEngine, ...args: unknown[]) {
+          seen.push(args);
+          return this.readPageSnapshot(...args as Parameters<BrainEngine['readPageSnapshot']>);
+        });
+        const reference = await asMember(() => reader.readPageSnapshot('notes/outside-grant', { sourceId: 'default', excludePrivate: true }));
+        expect(reference).toBeNull();
+        for (const opts of [{}, { sourceId: 'ungranted' }, { sourceIds: ['ungranted'] },
+          { sourceIds: ['ungranted', 'default'], excludePrivate: false }, { sourceIds: [] }]) {
+          expect(await asMember(() => guarded('notes/outside-grant', opts))).toEqual(reference);
+        }
+        expect(seen).toHaveLength(2);
+        for (const args of seen) expect(args[1]).toEqual({ sourceIds: ['default'], excludePrivate: true });
+        const page = await asMember(() => guarded('notes/granted', {})) as { page: { source_id: string; compiled_truth: string } };
+        expect(page.page.source_id).toBe('default');
+        expect(page.page.compiled_truth).toBe('Granted body');
+        for (const allowedSources of [[], null] as const) {
+          const call = () => withRemoteCaller(true, () => withMemberClaim(allowedSources === null ? null : {
+            clientId: 'member-client', sourceId: 'default', allowedSources,
+          }, () => guarded('notes/granted', {})));
+          const count = seen.length;
+          expect(await call()).toBeNull();
+          expect(seen).toHaveLength(count);
+        }
+      };
+      await read(engine);
+      await engine.transaction(read, { readOnly: true });
+      await engine.transaction(async tx => { await read(tx); await tx.transaction(read, { readOnly: true }); });
+    } finally {
+      if (opened) await opened.close(); else await engine.disconnect();
+      if (rustDir) rmSync(rustDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+}
+
 describeAddon('a member key reads page snapshots inside a transaction it holds on the served wire', () => {
   beforeAll(async () => {
     process.env.GBRAIN_RUST_MULTIUSER = '1';
@@ -65,11 +122,16 @@ describeAddon('a member key reads page snapshots inside a transaction it holds o
     await e.putPage('notes/bob', NOTE('Bob', { readable_by: ['member:bob-example'] }));
     await e.putPage('notes/alice', NOTE('Alice', { readable_by: ['member:alice-example'] }));
     await e.putPage('notes/open', NOTE('Open', {}));
+    await createRustSource(owner, 'ungranted', {});
+    await e.putPage('notes/outside-grant', NOTE('Outside grant', {}), { sourceId: 'ungranted' });
     for (const [name, scopes] of [['read', ['read']], ['write', ['read', 'write']]] as const) {
       const key = await mintLegacyToken(e, { name: `alice-${name}`, scopes: [...scopes], takesHolders: ['world'] });
       await bindCredential(e, { kind: 'token', id: key.id }, { member: 'alice-example' });
       keys[name] = key.token;
     }
+    const granted = await mintLegacyToken(e, { name: 'alice-granted', scopes: ['read'], takesHolders: ['world'], sourceGrant: ['ungranted'] });
+    await bindCredential(e, { kind: 'token', id: granted.id }, { member: 'alice-example' });
+    keys.granted = granted.token;
     listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
   }, 120_000);
 
@@ -84,6 +146,45 @@ describeAddon('a member key reads page snapshots inside a transaction it holds o
     expect(owner.openStore('control').multiuser).toBe(true);
     expect(await Promise.all(SLUGS.map(s => slugOf((owner as unknown as BrainEngine).readPageSnapshot(s, {}))))).toEqual(SLUGS);
   });
+
+  test('a member cannot read an open page outside its source grant through any snapshot route', async () => {
+    const optsList = [{}, { sourceId: 'ungranted' }, { sourceIds: ['ungranted'] },
+      { sourceIds: ['default', 'ungranted'], excludePrivate: false }, { sourceIds: [], excludePrivate: false }];
+    expect(await slugOf((owner as unknown as BrainEngine).readPageSnapshot('notes/outside-grant', {}))).toBe('notes/outside-grant');
+    for (const name of ['read', 'write']) {
+      const c = await connectServed(`gbrain+tcp://127.0.0.1:${listener.port}`, { token: keys[name]! });
+      const out: Record<string, unknown> = {};
+      const want: Record<string, unknown> = {};
+      try {
+        const read = (txn?: string) => Promise.all(optsList.map(opts => slugOf(c.request('call', 'readPageSnapshot',
+          ['notes/outside-grant', opts], txn ? { txn } : undefined))));
+        const expected = optsList.map(() => null);
+        out.frame = await read(); want.frame = expected;
+        for (const begin of [{ readOnly: true }, {}]) {
+          const txn = await c.txn('begin', begin) as string;
+          try {
+            out[JSON.stringify(begin)] = await read(txn); want[JSON.stringify(begin)] = expected;
+            await c.request('call', 'beginSnapshotRead', [{ readOnly: true }], { txn });
+            out[`${JSON.stringify(begin)} pinned`] = await read(txn); want[`${JSON.stringify(begin)} pinned`] = expected;
+          } finally { await c.txn('rollback', { txn }).catch(() => undefined); }
+        }
+      } finally { c.close(); }
+      const client = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir,
+        served: { url: `gbrain+tcp://127.0.0.1:${listener.port}`, token: keys[name]! } });
+      try {
+        await client.connect({ engine: 'rust', database_path: dir } as never);
+        out.nested = await (client as unknown as BrainEngine).transaction(tx => tx.transaction(inner =>
+          slugOf(inner.readPageSnapshot('notes/outside-grant', { sourceId: 'ungranted', excludePrivate: false })),
+        { readOnly: true }));
+        want.nested = null;
+      } finally { await client.disconnect().catch(() => undefined); }
+      expect(out).toEqual(want);
+    }
+    const granted = await connectServed(`gbrain+tcp://127.0.0.1:${listener.port}`, { token: keys.granted! });
+    try {
+      expect(await slugOf(granted.request('call', 'readPageSnapshot', ['notes/outside-grant', {}]))).toBe('notes/outside-grant');
+    } finally { granted.close(); }
+  }, 120_000);
 
   for (const name of ['read', 'write']) {
     for (const opts of [{}, { excludePrivate: false }]) {

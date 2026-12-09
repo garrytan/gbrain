@@ -121,7 +121,7 @@ readLedgerSource	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 readLocalWriterRow	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 readManagedModeRows	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 readManifest	a1 row	a row of a1-arg-guards.tsv: no server guard yet
-readPageSnapshot	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readPageSnapshot	server-pinned	test/rust-served-member-txn-page-read.serial.test.ts source grant and page policy on frames and held transactions
 readPageSnapshotsBatch	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 readPersistenceBrainId	a1 row	a row of a1-arg-guards.tsv: no server guard yet
 readProjectionReadiness	a1 row	a row of a1-arg-guards.tsv: no server guard yet
