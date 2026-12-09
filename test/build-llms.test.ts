@@ -182,6 +182,22 @@ describe("CLAUDE.md restructure content contracts", () => {
     }
   });
 
+  test("README.md has a dedicated ## Privacy section right above ## Docs covering telemetry and network boundaries", () => {
+    const readme = readFileSync(join(repoRoot, "README.md"), "utf8");
+    const privacyIdx = readme.indexOf("\n## Privacy\n");
+    const docsIdx = readme.indexOf("\n## Docs\n");
+    expect(privacyIdx).toBeGreaterThan(-1);
+    expect(docsIdx).toBeGreaterThan(privacyIdx);
+    const section = readme.slice(privacyIdx, docsIdx);
+    expect(section).toContain("off unless you opt in");
+    expect(section).toContain("gbrain telemetry off");
+    expect(section).toContain("GBRAIN_TELEMETRY=off");
+    expect(section).toContain("docs/guides/telemetry.md");
+    expect(section).toContain("gbrain transcripts archive off");
+    expect(section).toContain("docs/guides/memory-boundaries.md");
+    expect(section).toContain("docs/guides/conversation-archive.md");
+  });
+
   test("canonical agent contract files stay lean (AGENTS.md + CLAUDE.md + INSTALL_FOR_AGENTS.md)", () => {
     const agentsBytes = Buffer.byteLength(readFileSync(join(repoRoot, "AGENTS.md"), "utf8"), "utf8");
     const claudeBytes = Buffer.byteLength(readFileSync(join(repoRoot, "CLAUDE.md"), "utf8"), "utf8");

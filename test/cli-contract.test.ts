@@ -155,6 +155,18 @@ const JSON_ROWS: Record<string, JsonRow> = {
     okOnEmpty: true,
     okE2E: 'test/relay-canary-catalog.test.ts',
   },
+  // Additive v1.1 relay subcommands (GST-5739): run pre-connect against standalone relay.sqlite.
+  'relay digest-list': {
+    ok: ['relay', 'digest-list', '--child', 'child-a', '--json'],
+    fail: ['relay', 'digest-list', '--json'],
+    okOnEmpty: true,
+  },
+  'relay homework-push': {
+    ok: ['relay', 'homework-push', '--json'],
+    fail: ['relay', 'homework-push', '--json'],
+    okOnEmpty: true,
+    okE2E: 'test/relay-v1-1.test.ts',
+  },
 };
 
 function parsedShape(mode: 'document' | 'ndjson', stdout: string): unknown[] {

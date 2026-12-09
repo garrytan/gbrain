@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { open } from 'fs/promises';
 import {
   S3Client,
@@ -13,13 +13,78 @@ import {
   ListObjectsV2Command,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { FileDigest, type StorageBackend, type StorageConfig } from '../storage.ts';
+import {
+  abortStreamBody,
+  FileDigest,
+  isStorageObjectTooLargeError,
+  readBoundedStream,
+  StorageAlreadyExistsError,
+  StorageObjectTooLargeError,
+  validateMaxBytes,
+  type StorageBackend,
+  type StorageConfig,
+  type StorageObjectMeta,
+} from '../storage.ts';
 
 const MIN_PART_SIZE = 16 * 1024 * 1024;
 const MAX_PART_SIZE = 5 * 1024 * 1024 * 1024;
 const MAX_PARTS = 10_000;
 /** Lifetime of a presigned GET (getUrl): one hour, as the Supabase backend's signed URL. */
 const SIGNED_URL_EXPIRY_S = 3600;
+const WRITE_NONCE_HEADER = 'gbrain-write-nonce';
+
+function isS3NotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+  return e.name === 'NotFound' || e.name === 'NoSuchKey' || e.Code === 'NotFound' || e.Code === 'NoSuchKey' || e.$metadata?.httpStatusCode === 404;
+}
+
+function isS3ForbiddenError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+  return e.name === 'Forbidden' || e.name === 'AccessDenied' || e.Code === 'Forbidden' || e.Code === 'AccessDenied' || e.$metadata?.httpStatusCode === 403;
+}
+
+function isS3PreconditionFailed(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+  return e.$metadata?.httpStatusCode === 412
+    || e.name === 'PreconditionFailed'
+    || e.Code === 'PreconditionFailed';
+}
+
+function isS3ConditionalConflict(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+  return e.$metadata?.httpStatusCode === 409
+    || e.name === 'ConditionalRequestConflict'
+    || e.Code === 'ConditionalRequestConflict';
+}
+
+function extractWriteNonce(metadata: Record<string, string> | undefined): string | undefined {
+  if (!metadata) return undefined;
+  for (const [k, v] of Object.entries(metadata)) {
+    if (k.toLowerCase() === WRITE_NONCE_HEADER) return v;
+  }
+  return undefined;
+}
+
+function normalizeEtag(etag: string | undefined): string | undefined {
+  return etag ? etag.replace(/^"|"$/g, '') : undefined;
+}
+
+function parseLastModifiedMs(value: unknown): number | undefined {
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? ms : undefined;
+  }
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value === 'string') {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms : undefined;
+  }
+  return undefined;
+}
 
 /** Multipart part size for `size` bytes within S3's limits: 5 MiB..5 GiB per part, at most 10,000 parts. */
 export function multipartPartSize(size: number): number {
@@ -126,6 +191,128 @@ export class S3Storage implements StorageBackend {
     }
   }
 
+  /**
+   * Create an object exclusively via `IfNoneMatch: '*'` plus write-nonce read-back verification.
+   * Requires `s3:PutObject` and `s3:GetObject`; `s3:ListBucket` is optional (AWS returns 403
+   * instead of 404 when HEADing a missing key without `s3:ListBucket`).
+   */
+  async uploadExclusive(path: string, data: Buffer | Uint8Array, contentType?: string): Promise<void> {
+    const body = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    const nonce = randomBytes(16).toString('hex');
+
+    let alreadyExists = false;
+    try {
+      await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: path }));
+      alreadyExists = true;
+    } catch (err) {
+      if (!isS3NotFoundError(err) && !isS3ForbiddenError(err)) throw err;
+    }
+    if (alreadyExists) throw new StorageAlreadyExistsError(path);
+
+    let putRes;
+    try {
+      putRes = await this.client.send(new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: path,
+        Body: body,
+        ContentType: contentType || 'application/octet-stream',
+        IfNoneMatch: '*',
+        Metadata: { [WRITE_NONCE_HEADER]: nonce },
+      }));
+    } catch (err) {
+      const is412 = isS3PreconditionFailed(err);
+      const is409 = isS3ConditionalConflict(err);
+      if (is412 || is409) {
+        // An AWS SDK retry after a committed first PUT can return 412 for our own object,
+        // and 409 ConditionalRequestConflict can also follow a concurrent DELETE leaving the key absent.
+        let probeRes;
+        try {
+          probeRes = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: path }));
+        } catch (probeErr) {
+          if (isS3NotFoundError(probeErr) || isS3ForbiddenError(probeErr)) {
+            if (is412) throw new StorageAlreadyExistsError(path);
+            throw err;
+          }
+          throw err;
+        }
+        if (extractWriteNonce(probeRes.Metadata) === nonce) return;
+        throw new StorageAlreadyExistsError(path);
+      }
+      throw err;
+    }
+
+    let headRes;
+    try {
+      headRes = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: path }));
+    } catch (err) {
+      if (isS3NotFoundError(err)) {
+        throw new Error(`S3 uploadExclusive verification failed: object ${path} missing on read-back; creation outcome is indeterminate`);
+      }
+      throw err;
+    }
+
+    const putEtag = normalizeEtag(putRes?.ETag);
+    const headEtag = normalizeEtag(headRes.ETag);
+    const storedNonce = extractWriteNonce(headRes.Metadata);
+    if (storedNonce !== undefined) {
+      if (storedNonce !== nonce) {
+        throw new StorageAlreadyExistsError(path, 'write-nonce mismatch on read-back; another writer won');
+      }
+      if (putEtag && headEtag && putEtag !== headEtag) {
+        throw new StorageAlreadyExistsError(path, 'ETag mismatch on read-back; another writer won');
+      }
+      if (headRes.ContentLength !== undefined && headRes.ContentLength !== body.byteLength) {
+        throw new StorageAlreadyExistsError(path, 'content length mismatch on read-back; another writer won');
+      }
+      return;
+    }
+
+    if (putEtag && headEtag && putEtag !== headEtag) {
+      throw new StorageAlreadyExistsError(path, 'ETag mismatch on read-back; another writer won');
+    }
+    if (headRes.ContentLength !== undefined && headRes.ContentLength !== body.byteLength) {
+      throw new StorageAlreadyExistsError(path, 'content length mismatch on read-back; another writer won');
+    }
+
+    const ac = new AbortController();
+    let getRes;
+    try {
+      getRes = await this.client.send(
+        new GetObjectCommand({ Bucket: this.bucket, Key: path }),
+        { abortSignal: ac.signal },
+      );
+    } catch (err) {
+      if (isS3NotFoundError(err)) {
+        throw new Error(`S3 uploadExclusive verification failed: object ${path} missing during GetObject read-back; creation outcome is indeterminate`);
+      }
+      throw err;
+    }
+    const getNonce = extractWriteNonce(getRes.Metadata);
+    if (getNonce !== undefined && getNonce !== nonce) {
+      await abortStreamBody(getRes.Body, () => ac.abort());
+      throw new StorageAlreadyExistsError(path, 'write-nonce mismatch on GetObject read-back; another writer won');
+    }
+    if (getRes.ContentLength !== undefined && getRes.ContentLength !== body.byteLength) {
+      await abortStreamBody(getRes.Body, () => ac.abort());
+      throw new StorageAlreadyExistsError(path, 'content length mismatch on GetObject read-back; another writer won');
+    }
+    if (!getRes.Body) {
+      throw new StorageAlreadyExistsError(path, 'empty body on read-back verification');
+    }
+    let readBack: Buffer;
+    try {
+      readBack = await readBoundedStream(getRes.Body, path, body.byteLength, () => ac.abort());
+    } catch (err) {
+      if (isStorageObjectTooLargeError(err)) {
+        throw new StorageAlreadyExistsError(path, 'read-back object larger than written payload; another writer won');
+      }
+      throw err;
+    }
+    if (Buffer.compare(readBack, body) !== 0) {
+      throw new StorageAlreadyExistsError(path, 'read-back bytes mismatch; another writer won');
+    }
+  }
+
   async download(path: string): Promise<Buffer> {
     const res = await this.client.send(new GetObjectCommand({
       Bucket: this.bucket,
@@ -133,6 +320,21 @@ export class S3Storage implements StorageBackend {
     }));
     if (!res.Body) throw new Error(`S3 download returned empty body: ${path}`);
     return Buffer.from(await res.Body.transformToByteArray());
+  }
+
+  async downloadBounded(path: string, maxBytes: number): Promise<Buffer> {
+    validateMaxBytes(maxBytes);
+    const ac = new AbortController();
+    const res = await this.client.send(
+      new GetObjectCommand({ Bucket: this.bucket, Key: path }),
+      { abortSignal: ac.signal },
+    );
+    if (res.ContentLength !== undefined && res.ContentLength > maxBytes) {
+      await abortStreamBody(res.Body, () => ac.abort());
+      throw new StorageObjectTooLargeError(path, maxBytes, res.ContentLength);
+    }
+    if (!res.Body) throw new Error(`S3 download returned empty body: ${path}`);
+    return readBoundedStream(res.Body, path, maxBytes, () => ac.abort());
   }
 
   async hashObject(path: string): Promise<{ size: number; sha256: string }> {
@@ -170,6 +372,43 @@ export class S3Storage implements StorageBackend {
       Prefix: prefix,
     }));
     return (res.Contents || []).map(obj => obj.Key!).filter(Boolean);
+  }
+
+  async listWithMeta(prefix: string): Promise<StorageObjectMeta[]> {
+    const normalizedPrefix = prefix === '' ? '' : `${prefix.replace(/\/+$/, '')}/`;
+    const results: StorageObjectMeta[] = [];
+    const seenTokens = new Set<string>();
+    let continuationToken: string | undefined;
+    do {
+      const res = await this.client.send(new ListObjectsV2Command({
+        Bucket: this.bucket,
+        ...(normalizedPrefix ? { Prefix: normalizedPrefix } : {}),
+        ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
+      }));
+      for (const obj of res.Contents || []) {
+        if (!obj.Key) continue;
+        if (obj.Key.endsWith('/') && (obj.Size === 0 || obj.Size === undefined)) continue;
+        if (normalizedPrefix && !obj.Key.startsWith(normalizedPrefix)) continue;
+        const lastModifiedMs = parseLastModifiedMs(obj.LastModified);
+        results.push({
+          key: obj.Key,
+          ...(typeof obj.Size === 'number' ? { size: obj.Size } : {}),
+          ...(lastModifiedMs !== undefined ? { lastModifiedMs } : {}),
+        });
+      }
+      if (res.IsTruncated === true && !res.NextContinuationToken) {
+        throw new Error(`S3 listWithMeta truncated without NextContinuationToken for prefix: ${prefix}`);
+      }
+      const nextToken = res.IsTruncated !== false ? res.NextContinuationToken : undefined;
+      if (nextToken) {
+        if (seenTokens.has(nextToken)) {
+          throw new Error(`S3 listWithMeta pagination loop: repeated ContinuationToken for prefix: ${prefix}`);
+        }
+        seenTokens.add(nextToken);
+      }
+      continuationToken = nextToken;
+    } while (continuationToken);
+    return results;
   }
 
   /** A SigV4 presigned GET for `path` that expires after SIGNED_URL_EXPIRY_S, so a private bucket's object opens from anywhere. */
