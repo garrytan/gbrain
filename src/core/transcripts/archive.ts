@@ -46,6 +46,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { importFromContent } from '../import-file.ts';
 import { embedStalePages } from '../embed-stale.ts';
 import { embedBatchWithBackoff } from '../embed-retry.ts';
+import { currentEmbeddingSignature } from '../embedding.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
@@ -940,7 +941,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       // it alone would rewrite every archived day of a session that is read again (`gbrain identity backfill` covers
       // stored Google and iMessage connector pages, not archived transcript days).
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash));
-      const lost = before?.ids ? before.ids.some(id => !ids.includes(id)) : (before?.messages ?? 0) > rendered.messages;
+      const lost = conv.harness !== 'gemini-cli' && (before?.ids ? before.ids.some(id => !ids.includes(id)) : (before?.messages ?? 0) > rendered.messages);
       if (before?.hash && lost) {
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
@@ -1097,8 +1098,10 @@ async function embedArchivedSlugs(
       throw err;
     }
   };
+  const embedSig = currentEmbeddingSignature();
   const emb = await embedStalePages(engine, [...slugs], sourceId, {
     ...(signal ? { signal } : {}),
+    ...(embedSig !== null ? { embeddingSignature: embedSig } : {}),
     embedFn: trackedEmbed,
   });
   result.embedded = {

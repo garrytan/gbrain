@@ -211,6 +211,15 @@ describe('GST-5928: Gemini CLI transcript adapter & discovery', () => {
     const roots = [{ format: 'gemini-cli' as const, root: linkedTmp, extension: '.jsonl' as const, extensions: ['.jsonl', '.json'] }];
     expect(discoverTranscriptFiles(roots)).toEqual([]);
     await expect(drain(geminiCliAdapter.parse(join(linkedTmp, 'proj', 'chats', 'session-2026-12-08T10-00-aaaa1111.jsonl')))).rejects.toThrow(/symlink/);
+
+    // Non-gemini harnesses (e.g. symlinked ~/.codex/sessions) still follow symlinked roots as before.
+    const codexReal = makeTmp('gb-codex-real-');
+    mkdirSync(join(codexReal, '2026', '12', '08'), { recursive: true });
+    writeFileSync(join(codexReal, '2026', '12', '08', 'rollout-abc.jsonl'), JSON.stringify({ type: 'session_meta', timestamp: '2026-12-08T10:00:00Z', payload: { id: 'abc' } }) + '\n');
+    const codexLink = join(base, 'codex-sessions-link');
+    symlinkSync(codexReal, codexLink);
+    const codexFiles = discoverTranscriptFiles([{ format: 'codex', root: codexLink, extension: '.jsonl' }]);
+    expect(codexFiles).toHaveLength(1);
   });
 
   test('does not misclassify Claude Code, Codex, ChatGPT export, or Claude.ai export files', () => {
@@ -286,6 +295,18 @@ describe('GST-5928: Gemini CLI end-to-end ingest & archive on PGLite', () => {
     const archRes = await runTranscriptArchive(engine, { mode: 'run', readers, now: new Date('2026-12-08T13:00:00Z') });
     expect(archRes.written).toBe(2);
     expect(archRes.days.every((d) => d.harness === 'gemini-cli')).toBe(true);
+
+    // Gemini CLI $rewindTo + new message updates the day archive instead of freezing in 'kept'.
+    writeFileSync(file, [
+      JSON.stringify({ sessionId: 'deadbeef-0000-4000-8000-000000000001', projectHash: 'proj-alpha', startTime: '2026-12-08T12:00:00.000Z' }),
+      JSON.stringify({ id: 'u1', timestamp: '2026-12-08T12:00:01.000Z', type: 'user', content: 'Remember alice-example joined fund-a.' }),
+      JSON.stringify({ id: 'g1', timestamp: '2026-12-08T12:00:05.000Z', type: 'gemini', content: 'Noted for alice-example at fund-a.' }),
+      JSON.stringify({ $rewindTo: 'g1' }),
+      JSON.stringify({ id: 'g2', timestamp: '2026-12-08T12:00:10.000Z', type: 'gemini', content: 'Updated note after rewind for widget-co.' }),
+    ].join('\n'));
+    const rewindArch = await runTranscriptArchive(engine, { mode: 'run', readers, now: new Date('2026-12-08T13:05:00Z') });
+    expect(rewindArch.days.some((d) => d.status === 'written')).toBe(true);
+    expect(rewindArch.days.some((d) => d.status === 'kept')).toBe(false);
 
     const legacyDir = join(base, 'legacy-archive');
     mkdirSync(legacyDir, { recursive: true });

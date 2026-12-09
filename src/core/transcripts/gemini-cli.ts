@@ -135,11 +135,18 @@ function nonBlockingReadFlags(): number {
 function readContainedText(targetPath: string, rootReal: string, maxBytes: number): string | null {
   const real = safeNonSymlinkWithin(targetPath, rootReal, 'file');
   if (!real) return null;
+  let preStat;
+  try {
+    preStat = lstatSync(real);
+    if (preStat.isSymbolicLink() || !preStat.isFile()) return null;
+  } catch {
+    return null;
+  }
   let fd: number | undefined;
   try {
     fd = openSync(real, nonBlockingReadFlags());
     const st = fstatSync(fd);
-    if (!st.isFile() || st.size > maxBytes) return null;
+    if (!st.isFile() || st.size > maxBytes || st.dev !== preStat.dev || st.ino !== preStat.ino) return null;
     return readFileSync(fd, 'utf8');
   } catch { // silent-read-ok: optional .project_root / projects.json fails closed to unattributed cwd
     return null;
@@ -458,10 +465,11 @@ function validateGeminiAncestryNotSymlinked(filePath: string): string | null {
 }
 
 function readRegularFileBounded(path: string, maxBytes: number): { ok: true; text: string; bytesRead: number } | { ok: false; error: string } {
+  let preStat;
   try {
-    const lst = lstatSync(path);
-    if (lst.isSymbolicLink()) return { ok: false, error: 'refused symlink' };
-    if (!lst.isFile()) return { ok: false, error: 'not a regular file' };
+    preStat = lstatSync(path);
+    if (preStat.isSymbolicLink()) return { ok: false, error: 'refused symlink' };
+    if (!preStat.isFile()) return { ok: false, error: 'not a regular file' };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -472,6 +480,7 @@ function readRegularFileBounded(path: string, maxBytes: number): { ok: true; tex
     fd = openSync(path, nonBlockingReadFlags());
     const st = fstatSync(fd);
     if (!st.isFile()) return { ok: false, error: 'not a regular file' };
+    if (st.dev !== preStat.dev || st.ino !== preStat.ino) return { ok: false, error: 'path changed between check and open' };
     if (st.size > maxBytes) return { ok: false, error: `file exceeds byte cap (${st.size} > ${maxBytes})` };
     const buf = readFileSync(fd);
     return { ok: true, text: buf.toString('utf8'), bytesRead: buf.byteLength };
@@ -672,7 +681,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
     const expectedEmpty = sessions === 0 && skippedLines === 0 && malformedTurns === 0;
     return {
       bytesRead,
-      skippedLines,
+      skippedLines: skippedLines + malformedTurns,
       truncated: false,
       sessions,
       expectedEmpty: expectedEmpty || undefined,

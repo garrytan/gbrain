@@ -89,11 +89,13 @@ export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpt
       }
       continue;
     }
-    try {
-      const rootStat = lstatSync(root);
-      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) continue;
-    } catch {
-      continue;
+    if (format === 'gemini-cli') {
+      try {
+        const rootStat = lstatSync(root);
+        if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) continue;
+      } catch {
+        continue;
+      }
     }
     const exts = extensions && extensions.length > 0 ? extensions : [extension];
     const files: string[] = [];

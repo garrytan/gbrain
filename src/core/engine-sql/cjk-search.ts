@@ -237,8 +237,11 @@ export async function searchKeywordCJK(
       }
       strictSeed = probe.slice(0, cap);
       strictSeedExact = false;
-      const full = await fullScoring(exec, query, ctx, orFallback);
-      return { kind: 'full', rows: full };
+      const fullStrict = await rows(exec, query, ctx);
+      if (orFallback && fullStrict.length < ctx.limit) {
+        return { kind: 'exact', all: strictSeed, rows: fullStrict };
+      }
+      return { kind: 'full', rows: fullStrict };
     },
     observe,
   );
