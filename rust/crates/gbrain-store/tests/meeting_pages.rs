@@ -77,7 +77,13 @@ fn attendance_matches_rank_email_then_exact_then_slug() {
         "Robert",
         json!({ "aliases": ["Bobby", 7, null], "email": " MAILTO:Bob@Example.com " }),
     );
-    page(&store, "people/jose", "person", "Jos\u{e9}  \u{d8}rsted", json!({ "emails": ["jose@example.com"] }));
+    page(
+        &store,
+        "people/jose",
+        "person",
+        "Jos\u{e9}  \u{d8}rsted",
+        json!({ "emails": ["jose@example.com"] }),
+    );
     page(&store, "people/sam-a", "person", "Sam Alpha", json!({}));
     page(&store, "people/sam-b", "person", "SAM", json!({}));
     page(&store, "notes/erin", "note", "Erin", json!({}));
@@ -93,16 +99,39 @@ fn attendance_matches_rank_email_then_exact_then_slug() {
             .map(|r| (r.slug, r.by_email, r.exact, r.has_email))
             .collect::<Vec<_>>()
     };
-    let row = |slug: &str, by_email: bool, exact: bool, has_email: bool| (slug.to_owned(), by_email, exact, has_email);
-    assert_eq!(m(&["people/alice"], "nobody", "", "", "nobody"), vec![row("people/alice", false, true, false)]);
-    assert_eq!(m(&[], "ALICE example", "", "", "alice example"), vec![row("people/alice", false, true, false)]);
-    assert_eq!(m(&[], "7", "", "", "7"), vec![row("people/bob", false, true, true)]);
-    assert_eq!(m(&[], "", "bob@example.com", "", ""), vec![row("people/bob", true, false, true)]);
-    assert_eq!(m(&[], "jose orsted", "", "", "jose orsted"), vec![row("people/jose", false, true, true)]);
+    let row = |slug: &str, by_email: bool, exact: bool, has_email: bool| {
+        (slug.to_owned(), by_email, exact, has_email)
+    };
+    assert_eq!(
+        m(&["people/alice"], "nobody", "", "", "nobody"),
+        vec![row("people/alice", false, true, false)]
+    );
+    assert_eq!(
+        m(&[], "ALICE example", "", "", "alice example"),
+        vec![row("people/alice", false, true, false)]
+    );
+    assert_eq!(
+        m(&[], "7", "", "", "7"),
+        vec![row("people/bob", false, true, true)]
+    );
+    assert_eq!(
+        m(&[], "", "bob@example.com", "", ""),
+        vec![row("people/bob", true, false, true)]
+    );
+    assert_eq!(
+        m(&[], "jose orsted", "", "", "jose orsted"),
+        vec![row("people/jose", false, true, true)]
+    );
     assert_eq!(
         m(&[], "sam", "", "sam %", "sam"),
-        vec![row("people/sam-b", false, true, false), row("people/sam-a", false, false, false)]
+        vec![
+            row("people/sam-b", false, true, false),
+            row("people/sam-a", false, false, false)
+        ]
     );
     assert!(m(&[], "Erin", "", "", "erin").is_empty());
-    assert_eq!(attendance_fold(" Stra\u{df}e \t \u{152}uvre "), "strasse oeuvre");
+    assert_eq!(
+        attendance_fold(" Stra\u{df}e \t \u{152}uvre "),
+        "strasse oeuvre"
+    );
 }

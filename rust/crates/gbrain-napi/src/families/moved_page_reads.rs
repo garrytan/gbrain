@@ -74,7 +74,10 @@ impl Brain {
         lookup: Value,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.list_attendance_matches(&source_id, &required(lookup, "listAttendanceMatches lookup")?)
+            s.list_attendance_matches(
+                &source_id,
+                &required(lookup, "listAttendanceMatches lookup")?,
+            )
         })
     }
 

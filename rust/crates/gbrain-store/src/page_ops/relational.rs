@@ -33,7 +33,13 @@ fn served(page: &PageRecord) -> bool {
 }
 
 const MEETING_KINDS: [&str; 3] = ["meeting", "transcript", "call"];
-const MEETING_PREFIXES: [&str; 5] = ["meetings/", "meeting/", "transcripts/", "transcript/", "calls/"];
+const MEETING_PREFIXES: [&str; 5] = [
+    "meetings/",
+    "meeting/",
+    "transcripts/",
+    "transcript/",
+    "calls/",
+];
 
 /// The attendance clause `readSeedTitleSlugs` adds when `types` names `meeting`: a `source` page whose
 /// lowered `subtype` or `legacy_type` is a meeting kind or whose lowered slug starts with a meeting
@@ -46,7 +52,9 @@ fn meeting_like(page: &PageRecord) -> bool {
     match page.page_type.as_str() {
         "source" => {
             let slug = pg_lower(&page.slug);
-            kind("subtype") || kind("legacy_type") || MEETING_PREFIXES.iter().any(|p| slug.starts_with(p))
+            kind("subtype")
+                || kind("legacy_type")
+                || MEETING_PREFIXES.iter().any(|p| slug.starts_with(p))
         }
         "note" => kind("legacy_type"),
         _ => false,

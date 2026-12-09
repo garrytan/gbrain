@@ -20,8 +20,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::Store;
 use crate::aliases::alias_row_slugs;
 use crate::cli_reads::pg_text::{fm_text, is_pg_space, pg_lower};
-use crate::facts::like;
-use crate::error::Result;
+use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::links::no_nul;
 use crate::pages::all_pages;
 
@@ -83,17 +82,20 @@ impl Store {
                 .flat_map(|key| as_list(fm.get(*key)))
                 .collect();
             let by_email = !input.email.is_empty()
-                && emails.iter().any(|em| pg_lower(&strip_mailto(em.trim_matches(' '))) == input.email);
+                && emails
+                    .iter()
+                    .any(|em| pg_lower(&strip_mailto(em.trim_matches(' '))) == input.email);
             let title = attendance_fold(&p.title);
             let exact = input.slugs.contains(&p.slug)
                 || (!input.lookup_name.is_empty()
                     && (title == input.folded_name
                         || pg_lower(&p.title) == name
-                        || as_list(fm.get("aliases"))
-                            .iter()
-                            .any(|al| pg_lower(al) == name || attendance_fold(al) == input.folded_name)
+                        || as_list(fm.get("aliases")).iter().any(|al| {
+                            pg_lower(al) == name || attendance_fold(al) == input.folded_name
+                        })
                         || alias_slugs.contains(&p.slug)));
-            let prefixed = !input.first_prefix.is_empty() && like(&title, &input.first_prefix, false)?;
+            let prefixed =
+                !input.first_prefix.is_empty() && like_escaped(&title, &input.first_prefix)?;
             if !(exact || by_email || prefixed) {
                 continue;
             }
@@ -207,4 +209,61 @@ fn alias_text(value: &Value) -> Option<String> {
         Value::String(s) => Some(s.clone()),
         other => Some(crate::cli_reads::pg_text::jsonb_text(other)),
     }
+}
+
+/// `text LIKE pattern ESCAPE '\\'`: `%` any run, `_` one character, `\x` the character `x`. A pattern that
+/// ends with the escape character refuses, as Postgres does. One backtrack point (the last `%`).
+fn like_escaped(text: &str, pattern: &str) -> Result<bool> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Tok {
+        Any,
+        One,
+        Lit(char),
+    }
+    let mut toks = Vec::new();
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        toks.push(match c {
+            '%' => Tok::Any,
+            '_' => Tok::One,
+            '\\' => match chars.next() {
+                Some(next) => Tok::Lit(next),
+                None => {
+                    return Err(StoreError::new(
+                        INVALID_ARGUMENT,
+                        "LIKE pattern must not end with escape character",
+                    ));
+                }
+            },
+            other => Tok::Lit(other),
+        });
+    }
+    let text: Vec<char> = text.chars().collect();
+    let (mut t, mut p) = (0usize, 0usize);
+    let mut star: Option<(usize, usize)> = None;
+    while t < text.len() {
+        match toks.get(p) {
+            Some(Tok::Any) => {
+                star = Some((p, t));
+                p += 1;
+            }
+            Some(Tok::One) => {
+                t += 1;
+                p += 1;
+            }
+            Some(Tok::Lit(c)) if *c == text[t] => {
+                t += 1;
+                p += 1;
+            }
+            _ => match star {
+                Some((sp, st)) => {
+                    p = sp + 1;
+                    t = st + 1;
+                    star = Some((sp, st + 1));
+                }
+                None => return Ok(false),
+            },
+        }
+    }
+    Ok(toks[p..].iter().all(|tok| *tok == Tok::Any))
 }
