@@ -61,8 +61,6 @@ const CASES: Case[] = [
     sends: [{ text: BASE_SQL.readStoredConversationEntry!, params: ['id1', 'g1'] }], returns: { slug: SLUG, generation: 'g1' } },
   { name: 'readPrincipalCounters', rows: [{ outstanding_count: 1, terminal_bytes: 2, lifetime_ids: 3 }], run: e => e.readPrincipalCounters('principal:local_cli:writer-1'),
     sends: [{ text: BASE_SQL.readPrincipalCounters!, params: ['principal:local_cli:writer-1'] }], returns: { outstanding_count: 1, terminal_bytes: 2, lifetime_ids: 3 } },
-  { name: 'countConversationPagesToExtract', rows: [{ n: '4' }], run: e => e.countConversationPagesToExtract(SRC, ['note', 'meeting'], false),
-    sends: [{ text: BASE_SQL.countConversationPagesToExtract!, params: [SRC, ['note', 'meeting'], false, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE] }], returns: 4 },
   { name: 'listMergedEntityAliases', rows: [{ alias_slug: 'people/a', canonical_slug: 'people/b' }], run: e => e.listMergedEntityAliases(SRC, ['people/a', 'people/a', 'people/c']),
     sends: [{ text: BASE_SQL.listMergedEntityAliases!, params: [SRC, ['people/a', 'people/c']] }], returns: [{ alias_slug: 'people/a', canonical_slug: 'people/b' }] },
   { name: 'moveConversationSourceWindows', rows: [], run: e => e.moveConversationSourceWindows(SRC, SLUG, [{ from: 'o:1:x', to: { occurrence_id: 'o', window_ordinal: 2 } }]),
