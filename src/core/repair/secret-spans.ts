@@ -55,6 +55,7 @@ import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { contentHash } from '../utils.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
 import { redactFields, residualMatches, resolveSecretRules, spanCounts, type FieldRedaction, type SecretRuleSet } from '../secret-spans.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { allowedMatcher, markerOf, recordOccurrence, seal } from '../secret-store/store.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
 
@@ -64,11 +65,33 @@ export const SECRET_SPANS_RECEIPT_OP = 'secret-spans-receipt';
 type Json = Record<string, unknown>;
 type LeafPath = Array<string | number>;
 type Store = 'page' | 'frontmatter' | 'timeline_entries' | 'facts' | 'takes' | 'links' | 'raw_data';
+const REDACTED_ROW_TEXT_SQL = {
+  timeline_entries: {
+    summary: 'UPDATE timeline_entries SET summary=$2 WHERE id=$1',
+    detail: 'UPDATE timeline_entries SET detail=$2 WHERE id=$1',
+    source: 'UPDATE timeline_entries SET source=$2 WHERE id=$1',
+  },
+  facts: {
+    fact: 'UPDATE facts SET fact=$2,embedding=NULL,embedded_at=NULL,embedding_model=NULL,embedded_text_hash=NULL WHERE id=$1',
+    context: 'UPDATE facts SET context=$2,embedding=NULL,embedded_at=NULL,embedding_model=NULL,embedded_text_hash=NULL WHERE id=$1',
+    value: 'UPDATE facts SET value=$2,embedding=NULL,embedded_at=NULL,embedding_model=NULL,embedded_text_hash=NULL WHERE id=$1',
+  },
+  takes: {
+    claim: 'UPDATE takes SET claim=$2,embedding=NULL,embedded_at=NULL,embedding_model=NULL,embedded_text_hash=NULL,updated_at=now() WHERE id=$1',
+    source: 'UPDATE takes SET source=$2,embedding=NULL,embedded_at=NULL,embedding_model=NULL,embedded_text_hash=NULL,updated_at=now() WHERE id=$1',
+    resolved_source: 'UPDATE takes SET resolved_source=$2,embedding=NULL,embedded_at=NULL,embedding_model=NULL,embedded_text_hash=NULL,updated_at=now() WHERE id=$1',
+  },
+  links: { context: 'UPDATE links SET context=$2 WHERE id=$1' },
+} as const;
+type RedactedRowTextStore = keyof typeof REDACTED_ROW_TEXT_SQL;
+export type RedactedRowTextTarget = {
+  [S in RedactedRowTextStore]: { store: S; column: keyof typeof REDACTED_ROW_TEXT_SQL[S] }
+}[RedactedRowTextStore];
 
 /** One stored text of a page: where it lives and its current value. */
 interface Field { key: string; text: string; store: Store; id?: number; column?: string; path?: LeafPath }
 
-interface PageRow {
+export interface PageRow {
   id: number; source_id: string; slug: string; title: string; type: string; page_kind: string; frontmatter: Json | null;
   compiled_truth: string | null; timeline: string | null; body_storage: string; body_bytes: number | string | null; generation: string;
   body_flags: Json | null; revision: string; contextual_retrieval_mode: string | null; corpus_generation: string | null; tags: string[];
@@ -127,9 +150,62 @@ const PAGE_SQL = `SELECT p.id,p.source_id,p.slug,p.title,p.type,p.page_kind,p.fr
     COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id=p.id),'[]'::jsonb) AS tags
   FROM pages p WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL`;
 
+export function readPageRedactionRow(engine: BrainEngine, sourceId: string, slug: string): Promise<PageRow[]> {
+  requireLegacyPart5Sql(engine, 'readPageRedactionRow');
+  return engine.executeRaw(PAGE_SQL, [sourceId, slug]);
+}
+
+export function listTimelineDedupRows(engine: BrainEngine, pageId: number): Promise<Array<{ id: number | string; page_id: number | string; date: string; summary: string; source: string }>> {
+  requireLegacyPart5Sql(engine, 'listTimelineDedupRows');
+  return engine.executeRaw(`SELECT id,page_id,date::text AS date,summary,source
+    FROM timeline_entries WHERE page_id IN (SELECT page_id FROM timeline_entries WHERE page_id=$1 OR event_page_id=$1)`, [pageId]);
+}
+
+export function readRawDataValue(engine: BrainEngine, id: number): Promise<Array<{ data: unknown }>> {
+  requireLegacyPart5Sql(engine, 'readRawDataValue');
+  return engine.executeRaw('SELECT data FROM raw_data WHERE id=$1', [id]);
+}
+
+export function listChunkTextsForRedaction(engine: BrainEngine, pageId: number): Promise<Array<{ id: number | string; chunk_text: string; doc_comment: string | null }>> {
+  requireLegacyPart5Sql(engine, 'listChunkTextsForRedaction');
+  return engine.executeRaw('SELECT id,chunk_text,doc_comment FROM content_chunks WHERE page_id=$1 -- chunk-visibility-ok: every stored row of the page is checked for a value', [pageId]);
+}
+
+export function deleteChunksByIds(engine: BrainEngine, ids: number[]): Promise<unknown[]> {
+  requireLegacyPart5Sql(engine, 'deleteChunksByIds');
+  return engine.executeRaw('DELETE FROM content_chunks WHERE id=ANY($1::int[])', [ids]);
+}
+
+export function setRedactedPageFields(engine: BrainEngine, page: PageRow & { id: number }, title: string | null, frontmatter: Json, compiled: string, timeline: string): Promise<unknown[]> {
+  requireLegacyPart5Sql(engine, 'setRedactedPageFields');
+  return engine.executeRaw('UPDATE pages SET title=$2,frontmatter=$3::text::jsonb,compiled_truth=$4,timeline=$5,content_hash=$6,updated_at=now() WHERE id=$1',
+    [page.id, title, JSON.stringify(frontmatter), compiled, timeline, contentHash({ title, type: page.type, compiled_truth: compiled, timeline, frontmatter, tags: page.tags } as never)]);
+}
+
+export function setRedactedRowText(engine: BrainEngine, target: RedactedRowTextTarget, id: number, value: string): Promise<unknown[]> {
+  requireLegacyPart5Sql(engine, 'setRedactedRowText');
+  const sql = (REDACTED_ROW_TEXT_SQL[target.store] as Record<string, string>)[target.column];
+  return engine.executeRaw(sql, [id, value]);
+}
+
+export function listVersionBodiesForRedaction(engine: BrainEngine, pageId: number): Promise<Array<{ id: number | string; compiled_truth: string | null; frontmatter: unknown; body_storage: string | null }>> {
+  requireLegacyPart5Sql(engine, 'listVersionBodiesForRedaction');
+  return engine.executeRaw('SELECT id,compiled_truth,frontmatter,body_storage FROM page_versions WHERE page_id=$1 ORDER BY id', [pageId]);
+}
+
+export function setRetainedVersionBody(engine: BrainEngine, id: number | string, truth: string | null, frontmatter: unknown): Promise<unknown[]> {
+  requireLegacyPart5Sql(engine, 'setRetainedVersionBody');
+  return engine.executeRaw('UPDATE page_versions SET compiled_truth=$2,frontmatter=$3::text::jsonb WHERE id=$1', [id, truth, JSON.stringify(frontmatter)]);
+}
+
+export function countPageVersionRows(engine: BrainEngine, pageId: number): Promise<Array<{ n: number }>> {
+  requireLegacyPart5Sql(engine, 'countPageVersionRows');
+  return engine.executeRaw('SELECT count(*)::int AS n FROM page_versions WHERE page_id=$1', [pageId]);
+}
+
 /** Every stored text of one live page, in a stable order, or why the page is not redacted here. */
 async function readFields(engine: BrainEngine, sourceId: string, slug: string): Promise<Read | Refusal> {
-  const [page] = await engine.executeRaw<PageRow>(PAGE_SQL, [sourceId, slug]);
+  const [page] = await readPageRedactionRow(engine, sourceId, slug);
   if (!page) return 'page_not_found';
   if (page.page_kind !== 'markdown') return 'page_kind_unsupported';
   const id = Number(page.id);
@@ -184,8 +260,7 @@ async function planRefusal(engine: BrainEngine, planned: Planned): Promise<PlanR
   if (changed.some(result => /^facts\/\d+\/value$/.test(result.key))) return 'fact_value_unsupported';
   if (!changed.some(result => result.key.startsWith('timeline_entries/'))) return null;
   const next = new Map(planned.results.map(result => [result.key, result.next]));
-  const rows = await engine.executeRaw<{ id: number | string; page_id: number | string; date: string; summary: string; source: string }>(`SELECT id,page_id,date::text AS date,summary,source
-    FROM timeline_entries WHERE page_id IN (SELECT page_id FROM timeline_entries WHERE page_id=$1 OR event_page_id=$1)`, [planned.read.page.id]);
+  const rows = await listTimelineDedupRows(engine, planned.read.page.id);
   const keys = new Set<string>();
   for (const row of rows) {
     const key = JSON.stringify([String(row.page_id), row.date, next.get(`timeline_entries/${row.id}/summary`) ?? row.summary, next.get(`timeline_entries/${row.id}/source`) ?? row.source]);
@@ -257,20 +332,18 @@ async function writePage(tx: BrainEngine, planned: Planned): Promise<{ unsealed:
     if (applied.complete) await sealSegmentedPage(tx, page.id);
     else unsealed = true;
   } else if (pageChanged) {
-    await tx.executeRaw('UPDATE pages SET title=$2,frontmatter=$3::text::jsonb,compiled_truth=$4,timeline=$5,content_hash=$6,updated_at=now() WHERE id=$1',
-      [page.id, title, JSON.stringify(frontmatter), compiled, timeline, contentHash({ title, type: page.type, compiled_truth: compiled, timeline, frontmatter, tags: page.tags } as never)]);
+    await setRedactedPageFields(tx, page, title, frontmatter, compiled, timeline);
   }
   const rawData = new Map<number, unknown>();
   for (const [index, result] of planned.results.entries()) {
     const field = fieldOf(index);
     if (!result.spans.length || field.store === 'page' || field.store === 'frontmatter') continue;
     if (field.store === 'raw_data') {
-      if (!rawData.has(field.id!)) rawData.set(field.id!, (await tx.executeRaw<{ data: unknown }>('SELECT data FROM raw_data WHERE id=$1', [field.id]))[0]?.data);
+      if (!rawData.has(field.id!)) rawData.set(field.id!, (await readRawDataValue(tx, field.id!))[0]?.data);
       rawData.set(field.id!, withLeaf(rawData.get(field.id!), field.path!, result.next));
       continue;
     }
-    const vectors = field.store === 'facts' || field.store === 'takes' ? ',embedding=NULL,embedded_at=NULL,embedding_model=NULL,embedded_text_hash=NULL' : '';
-    await tx.executeRaw(`UPDATE ${field.store} SET ${field.column}=$2${vectors}${field.store === 'takes' ? ',updated_at=now()' : ''} WHERE id=$1`, [field.id, result.next]);
+    await setRedactedRowText(tx, { store: field.store as RedactedRowTextStore, column: field.column! } as RedactedRowTextTarget, field.id!, result.next);
   }
   for (const [id, data] of rawData) await tx.executeRaw('UPDATE raw_data SET data=$2::text::jsonb WHERE id=$1', [id, JSON.stringify(data)]);
   if (!pageChanged) {
@@ -283,10 +356,9 @@ async function writePage(tx: BrainEngine, planned: Planned): Promise<{ unsealed:
   const values = valuesOf(planned);
   const holds = (text: string | null | undefined) => !!text && values.some(value => text.includes(value));
   if (page.body_storage !== 'segmented') {
-    const chunks = await tx.executeRaw<{ id: number | string; chunk_text: string; doc_comment: string | null }>(
-      'SELECT id,chunk_text,doc_comment FROM content_chunks WHERE page_id=$1 -- chunk-visibility-ok: every stored row of the page is checked for a value', [page.id]);
+    const chunks = await listChunkTextsForRedaction(tx, page.id);
     const doomed = chunks.filter(chunk => holds(chunk.chunk_text) || holds(chunk.doc_comment)).map(chunk => Number(chunk.id));
-    if (doomed.length) await tx.executeRaw('DELETE FROM content_chunks WHERE id=ANY($1::int[])', [doomed]);
+    if (doomed.length) await deleteChunksByIds(tx, doomed);
     await queuePageProjection(tx, page.source_id, page.slug, 'secret_spans');
   }
   const derivations = await tx.executeRaw<{ pipeline: string; occurrence_id: number | string; output: unknown }>(
@@ -334,8 +406,7 @@ async function bindToStore(tx: BrainEngine, planned: Planned, createdBy: string,
   const ordered = [...entries].sort((a, b) => b[0].length - a[0].length);
   const swap = (text: string) => ordered.reduce((out, [value, entry]) => out.split(value).join(markerOf(entry.rule, entry.id)), text);
   let versions = 0, segmented = 0;
-  for (const row of await tx.executeRaw<{ id: number | string; compiled_truth: string | null; frontmatter: unknown; body_storage: string | null }>(
-    'SELECT id,compiled_truth,frontmatter,body_storage FROM page_versions WHERE page_id=$1 ORDER BY id', [page.id])) {
+  for (const row of await listVersionBodiesForRedaction(tx, page.id)) {
     if (row.body_storage === 'segmented') { segmented++; continue; }
     const truth = row.compiled_truth === null ? null : swap(row.compiled_truth);
     const original = row.frontmatter ?? {};
@@ -345,7 +416,7 @@ async function bindToStore(tx: BrainEngine, planned: Planned, createdBy: string,
       if (next !== leaf.text) frontmatter = withLeaf(frontmatter, leaf.path, next);
     }
     if (truth === row.compiled_truth && frontmatter === original) continue;
-    await tx.executeRaw('UPDATE page_versions SET compiled_truth=$2,frontmatter=$3::text::jsonb WHERE id=$1', [row.id, truth, JSON.stringify(frontmatter)]);
+    await setRetainedVersionBody(tx, row.id, truth, frontmatter);
     versions++;
   }
   return { entries, versions, segmented_versions: segmented };
@@ -510,7 +581,7 @@ export const secretSpansRepair: RepairHandler = {
           continue;
         }
         if (!changedOf(plan).length) { residuals.clean!++; continue; }
-        const [versions] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM page_versions WHERE page_id=$1', [read.page.id]);
+        const [versions] = await countPageVersionRows(engine, read.page.id);
         const page = summaryOf(plan, Number(versions?.n ?? 0));
         planned.push(page);
         residuals.pages_to_redact!++;

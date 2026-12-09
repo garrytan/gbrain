@@ -13,6 +13,7 @@ import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { withCoordinatedWrite, withTrustKeep, withWriteAttribution } from '../persistence/context.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { resealAfterRestore, restoreMarkersOnPage } from '../repair/secret-spans.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { entryRow, markerOf, occurrencesOf, openEntry, secretsAudit } from './store.ts';
 
 export interface RestorePreview {
@@ -25,6 +26,7 @@ const previewCommand = (id: string) => `gbrain secrets restore ${id}`;
 
 /** The pages a restore would change: recorded occurrences whose live page still holds the marker. */
 export async function previewRestore(engine: BrainEngine, id: string): Promise<RestorePreview> {
+  requireLegacyPart5Sql(engine, 'readRestorePageHit');
   const row = await entryRow(engine, id);
   openEntry(row);
   const marker = markerOf(row.rule, row.id);
@@ -46,6 +48,7 @@ export async function previewRestore(engine: BrainEngine, id: string): Promise<R
 export interface RestoreResult { id: string; restored: Array<{ slug: string; markers: number; fields: string[] }>; skipped: Array<{ slug: string; reason: string }>; status: 'allowed' }
 
 export async function applyRestore(engine: BrainEngine, id: string, expect: string, actor: string): Promise<RestoreResult> {
+  requireLegacyPart5Sql(engine, 'markSecretEntryAllowed');
   const preview = await previewRestore(engine, id);
   if (preview.hash !== expect) throw previewChangedError(expect, preview.command);
   const row = await entryRow(engine, id);

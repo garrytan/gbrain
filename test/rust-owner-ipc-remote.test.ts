@@ -68,17 +68,27 @@ describe('a client of the owner, for a remote caller', () => {
   test('every member of the remote read list is a forwarded member, and no write is on it', () => {
     const routes = OWNER_IPC_ROUTES as Record<string, string>;
     expect([...OWNER_IPC_REMOTE_READS].filter(member => routes[member] !== 'forward')).toEqual([]);
-    for (const write of ['putPage', 'deletePage', 'executeRaw', 'executeRawDirect', 'setConfig', 'acquireCycleLock', 'resolveTake', 'applyTransactionSettings']) {
+    for (const write of ['putPage', 'deletePage', 'executeRaw', 'executeRawDirect', 'setConfig', 'acquireCycleLock', 'resolveTake', 'applyTransactionSettings',
+      'countBrainLivePages', 'readSegmentRegions', 'readLedgerSource', 'writerReleaseStore', 'groupPublishStore', 'persistenceUpkeepStore', 'topologyStore', 'gitDurabilityStore']) {
       expect(OWNER_IPC_REMOTE_READS.has(write)).toBe(false);
+    }
+    for (const factory of ['writerReleaseStore', 'groupPublishStore', 'persistenceUpkeepStore', 'topologyStore', 'gitDurabilityStore']) {
+      expect(routes[factory]).toBe('refuse');
     }
   });
 
-  test('a write is refused with engine_capability_missing and the owner never runs it', async () => {
+  test('writes, transaction-opening reads, and managed store factories are refused with engine_capability_missing and the owner never runs them', async () => {
     ran.length = 0;
-    const out = await refusal(withRemoteCaller(true, () => client.putPage!('remote/page', {})));
-    expect(out.code).toBe('engine_capability_missing');
-    expect(out.message).toContain("a remote caller's write is not sent to the brain owner");
-    expect(await refusal(withRemoteCaller(true, () => client.executeRaw!('DELETE FROM pages')))).toMatchObject({ code: 'engine_capability_missing' });
+    const remote = (member: string, args: unknown[] = []) => withRemoteCaller(true, () => client[member]!(...args));
+    for (const [member, args] of [
+      ['putPage', ['remote/page', {}]], ['executeRaw', ['DELETE FROM pages']], ['countBrainLivePages', []],
+      ['readSegmentRegions', [[{ page_id: 1, chunk_id: 1 }]]], ['readLedgerSource', ['default']],
+      ['writerReleaseStore', []], ['groupPublishStore', []], ['persistenceUpkeepStore', []], ['topologyStore', []], ['gitDurabilityStore', []],
+    ] as const) {
+      const out = await refusal(remote(member, [...args]));
+      expect(out.code).toBe('engine_capability_missing');
+      expect(out.message).toContain(member.endsWith('Store') ? 'transactions, reserved connections and engine callbacks do not cross the owner socket' : "a remote caller's write is not sent to the brain owner");
+    }
     expect(ran).toEqual([]);
   });
 

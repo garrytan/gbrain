@@ -1,10 +1,131 @@
+import type {OauthClientProbe,DeletedOAuthClient} from '../engine-sql/access-credentials.ts';
+import type {LegacyTokenGrantColumns,AccessTokenGrantWrite,AccessTokenPrivateAxis} from '../engine-sql/access-credentials.ts';
+import type {ActiveTokenTarget} from '../engine-sql/access-credentials.ts';
+import type {ActiveTokenGrantField} from '../engine-sql/access-credentials.ts';
+import type {AccessRuleChanges,AccessRestampWindow} from '../engine-sql/access-policy.ts';
+import type {AccessRevisionInsert} from '../engine-sql/access-policy.ts';
+import type {AccessRuleRow,AccessRevisionQuery,AccessRevisionRow,AccessCoverageRow,AccessPolicyMarks} from '../engine-sql/access-policy.ts';
+import type {PeopleFolderCount} from '../engine-sql/access-setup.ts';
+import type {OauthClientGrantPersist} from '../engine-sql/client-grants.ts';
+import type {OauthTokenInsert} from '../engine-sql/access-credentials.ts';
+import type {OauthTokenRow} from '../engine-sql/access-credentials.ts';
+import type {OauthClientRow} from '../engine-sql/oauth-clients.ts';
+import type {OauthCodeInsert,OauthCodeRow} from '../engine-sql/access-credentials.ts';
+import type { OauthClientGrantInsert, OauthTokenRung, TokenByHashCaller } from '../engine-sql/access-credentials.ts';
+import type * as ReadSharedSourcesSql from '../engine-sql/read-shared-sources.ts';
+import type {AccessGroupRow} from '../engine-sql/access-control.ts';
+import type * as AccessMembersSql from '../engine-sql/access-members.ts';
+import type { SearchTelemetryBucket,SearchTelemetryRow } from '../engine-sql/telemetry.ts';
+import type * as RetrievalFeedbackSql from '../engine-sql/retrieval-feedback.ts';
+import type * as BeliefPurgeSql from '../engine-sql/belief-purge.ts';
 
 import type { AccessMemberLookup, AccessMemberRow, AudiencePrincipalRows, FolderAccessRows, LiveMemberRow, MayActForVia, MemberBindingVia } from '../engine-sql/access-control.ts';
 import type { ScopeSourceLock } from '../engine-sql/access-credentials.ts';
 import type * as BeliefLedgerSql from '../engine-sql/belief-ledger.ts';
 import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 
+import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
+
 export interface LedgerMembers {
+  readOauthClientColumns(probe: OauthClientProbe): Promise<string[]>;
+  deleteOAuthClient(clientId: string): Promise<DeletedOAuthClient | null>;
+  listAudienceAccessMembers(): Promise<string[]>;
+  lockOauthClientName(lockKey: string): Promise<void>;
+  readSourceAttestState(id: string): Promise<{ archived: boolean; config: unknown } | null>;
+  readLiveOauthClients(): Promise<OauthClientRow[]>;
+  writeAccessTokenPrivateGrant(id: string, axis: AccessTokenPrivateAxis, value: string): Promise<void>;
+  writeAccessTokenGrant(id: string, write: AccessTokenGrantWrite): Promise<number | null>;
+  convertLegacyAccessTokenGrant(id: string, columns: LegacyTokenGrantColumns): Promise<Record<string, unknown> | null>;
+  touchAccessTokenLastUsed(id: string, unified: boolean): Promise<void>;
+  lockLegacyAccessTokens(): Promise<Record<string, unknown>[]>;
+  lockActiveAccessTokens(target: ActiveTokenTarget): Promise<Record<string, unknown>[]>;
+  setAccessTokenReadSharedRevision(id: string, revision: number | null): Promise<void>;
+  readActiveAccessTokenGrant(id: string, field: ActiveTokenGrantField): Promise<{ value: unknown } | null>;
+  accessTokenLive(id: string): Promise<boolean>;
+  readTokenLifetimeClampedClients(): Promise<string[]>;
+  setOauthClientTokenTtl(clientId: string, ttlSeconds: number): Promise<boolean>;
+  oauthClientLive(clientId: string): Promise<boolean>;
+  replaceAccessInvalidCoverage(sourceId: string, prefixes: readonly string[], detail: unknown): Promise<void>;
+  finishAccessRestamp(sourceId: string): Promise<number>;
+  restampAccessWindow(sourceId: string, after: number, batch: number): Promise<AccessRestampWindow>;
+  applyAccessRuleChanges(sourceId: string, changes: AccessRuleChanges): Promise<void>;
+  approveAccessPolicyRevision(sourceId: string, revision: number, actor: string): Promise<void>;
+  markAccessRevisionsApplied(sourceId: string, upTo?: number): Promise<void>;
+  insertAccessPolicyRevision(row: AccessRevisionInsert): Promise<void>;
+  lockAccessPolicy(sourceId: string): Promise<void>;
+  ensureAccessPolicyState(sourceId: string): Promise<void>;
+  writeAccessStoreConfig(sourceId: string, store: string): Promise<void>;
+  readAccessPolicyMarks(sourceId: string, operationId?: string): Promise<AccessPolicyMarks>;
+  hasAccessPolicyState(sourceId: string): Promise<boolean>;
+  readAccessStateUnreadable(): Promise<boolean>;
+  listAccessCoverage(sourceId: string): Promise<AccessCoverageRow[]>;
+  readAccessPolicyRevisions(query: AccessRevisionQuery): Promise<AccessRevisionRow[]>;
+  listAccessRules(sourceId: string): Promise<AccessRuleRow[]>;
+  countPeopleFolderPages(): Promise<PeopleFolderCount[]>;
+  filterUnarchivedSourceIds(ids: readonly string[]): Promise<string[]>;
+  readLatestCatalogProvenanceAudit(clientId: string): Promise<unknown | null>;
+  persistOauthClientGrant(grant: OauthClientGrantPersist): Promise<boolean>;
+  listAccessTokenRows(): Promise<Record<string, unknown>[]>;
+  deleteOauthTokenByHash(hash: string, clientId: string): Promise<void>;
+  deleteOauthClientTokens(clientId: string): Promise<void>;
+  deleteOauthClientCodes(clientId: string): Promise<void>;
+  issueOauthTokens(rows: readonly OauthTokenInsert[]): Promise<void>;
+  deleteOauthRefreshToken(tokenHash: string, clientId: string): Promise<void>;
+  readOauthRefreshTokenForUpdate(tokenHash: string, clientId: string): Promise<OauthTokenRow | null>;
+  oauthClientHoldsAuthorization(clientId: string): Promise<boolean>;
+  setOauthClientReadSharedRevision(clientId: string, revision: number | null): Promise<void>;
+  softDeleteOauthClient(clientId: string): Promise<void>;
+  readOauthClientForUpdate(clientId: string): Promise<OauthClientRow | null>;
+  listOauthClients(): Promise<OauthClientRow[]>;
+  readSourceArchivedForShare(id: string): Promise<boolean | null>;
+  deleteOauthCode(codeHash: string, clientId: string): Promise<void>;
+  readOauthCodeForUpdate(codeHash: string, clientId: string): Promise<OauthCodeRow | null>;
+  insertOauthCode(row: OauthCodeInsert): Promise<void>;
+  listUnboundTokenNames(): Promise<string[]>;
+  listAccessPrefixSlugs(sourceId: string, prefixes: string | readonly string[]): Promise<string[]>;
+  readSharedSourceRows(): Promise<ReadSharedSourcesSql.ReadSharedSourceRow[]>;
+  readAccessGroups(id: string | null): Promise<AccessGroupRow[]>;
+  insertAccessMember(spec: AccessMembersSql.AccessMemberInsert): Promise<{ groupsCreated: string[] }>;
+  readAccessStoreConfig(sourceId: string): Promise<{ store: string | null } | null>;
+  readSearchStats(cutoffDate: string): Promise<SearchTelemetryRow[]>;
+  recordSearchTelemetry(bucket: SearchTelemetryBucket): Promise<void>;
+  applyRetrievalRatings(args: RetrievalFeedbackSql.RetrievalRatingBatch): Promise<RetrievalFeedbackSql.AppliedRatingRow[]>;
+  readRetrievalEvent(id: string): Promise<RetrievalFeedbackSql.RetrievalEventRead | null>;
+  insertRetrievalEvents(events: RetrievalFeedbackSql.RetrievalEventInsert[]): Promise<void>;
+  countOauthAccessTokens(from: number, to: number | null): Promise<number>;
+  /** Revoke every active access token with this exact name; the revoked ids (none on a store that keeps no credentials). */
+  revokeAccessTokensNamed(name: string): Promise<string[]>;
+  /** Revoke the active access token with this id (a UUID); its name, or null when no active token has it. */
+  revokeAccessToken(id: string): Promise<string | null>;
+  /** Insert a scoped OAuth client with its register audit row (a store that keeps no grant audit writes the client only). */
+  insertOauthClientGrant(row: OauthClientGrantInsert): Promise<void>;
+  /** The bearer check's OAuth token read at one rung of its degrade ladder. */
+  readOauthAccessTokenRows(hash: string, rung: OauthTokenRung): Promise<Record<string, unknown>[]>;
+  /** The bearer check's whole row (`SELECT *`) of the token not revoked with this hash, or null. */
+  readActiveAccessTokenByHash(hash: string, caller: TokenByHashCaller): Promise<Record<string, unknown> | null>;
+  /** Delete the OAuth tokens and codes that expired before `nowEpochSeconds`; the count of both (a store that keeps none deletes none). */
+  deleteExpiredOauthCredentials(nowEpochSeconds: number): Promise<number>;
+  /** The PKCE challenge of an unexpired code of this client (its client not soft-deleted), or null. */
+  readOauthCodeChallenge(codeHash: string, clientId: string, nowEpochSeconds: number): Promise<string | null>;
+  readBeliefTombstones(sourceId: string, factFps: readonly string[], takeFps: readonly string[]): Promise<string[]>;
+  readLegacyClaimFingerprints(sourceId: string, claims: readonly string[]): Promise<BeliefLedgerSql.LegacyClaimFingerprintRow[]>;
+  readBeliefRedactions(sourceId: string, subjectKeys: readonly string[], fieldHashes: readonly string[]): Promise<BeliefLedgerSql.BeliefSuppression[]>;
+  registerPurgeRedaction(row: BeliefPurgeSql.PurgeRedactionInsert): Promise<void>;
+  releasePurgeRedactionsForField(row: BeliefPurgeSql.PurgeRedactionRelease): Promise<string[]>;
+  listDerivedStreamSlugs(sourceId: string, factIds: readonly number[], takeIds: readonly number[], pageIds: readonly number[]): Promise<Array<{ ref: string; slug: string }>>;
+  listMissingPreimages(pageIds: readonly number[], revisions: readonly string[]): Promise<number[]>;
+  redactPurgedBeliefKeys(input: BeliefPurgeLedgerSql.RedactPurgedKeysInput): Promise<number>;
+  listBeliefCarrierEvents(sourceId: string, after: number): Promise<BeliefPurgeLedgerSql.BeliefCarrierEvent[]>;
+  readBeliefEventValue(sourceId: string, id: number): Promise<BeliefPurgeLedgerSql.BeliefEventValue | null>;
+  rewriteBeliefEventFields(input: BeliefPurgeLedgerSql.BeliefEventRewrite): Promise<void>;
+  rechainBeliefPriorHash(input: BeliefPurgeLedgerSql.BeliefPriorRechain): Promise<void>;
+  listBeliefQuotingRows(kind: BeliefPurgeLedgerSql.BeliefQuotingKind, sourceId: string, after: number): Promise<BeliefPurgeLedgerSql.BeliefQuotingRow[]>;
+  listPageBeliefLifetimes(sourceId: string, slug: string, pageId: number): Promise<string[]>;
+  listPagePurgeLiveClaims(sourceId: string, slug: string, pageId: number): Promise<Array<{ claim: string; fp: string }>>;
+  listPageVersionFenceBodies(pageId: number, after: number): Promise<Array<{ id: number; compiled_truth: string; timeline: string | null }>>;
+  listLifetimeClaimEvents(sourceId: string, lifetimes: readonly string[], after: number): Promise<Array<{ id: number; claim: string | null; claim_fp: string | null }>>;
+  listPurgeCarrierVersions(sourceId: string, versionIds: readonly number[]): Promise<BeliefPurgeLedgerSql.PurgeCarrierVersion[]>;
+  listKnownBeliefSubjectKeys(sourceId: string, keys: readonly string[]): Promise<string[]>;
   /** Inserts the event rows in `ord` order, skipping an event key already recorded; returns how many were inserted. */
   insertBeliefEvents(rows: readonly BeliefLedgerSql.BeliefEventInsertRow[]): Promise<number>;
   /** The post-commit mark of each publication with a committed event: one observation time, never below its newest event, never replaced. */

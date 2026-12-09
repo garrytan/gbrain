@@ -1,3 +1,4 @@
+import type { SyncCheckpointAdvance } from '../../engine-sql/sources.ts';
 /** Source members (BrainEngine listAllSources, updateSourceConfig, getSource, listSourceLocalPaths, getSourceStrictness). */
 import type { SourceDetailRow, SourceRow } from '../../engine.ts';
 import type { ImportOriginDirRow, SlugSampleRow } from '../../engine-sql/sources.ts';
@@ -38,3 +39,9 @@ export const sampleImportedDirSlugs: StoreMember<[sourceId: string, dirUris: str
 
 export const sampleDefaultHashTwinSlugs: StoreMember<[targetSourceId: string], SlugSampleRow[]> = async (brain, targetSourceId) =>
   (await storeCall({ member: 'sampleDefaultHashTwinSlugs', sourceId: targetSourceId }, () => brain.sampleDefaultHashTwinSlugs(targetSourceId))) as SlugSampleRow[];
+
+export const advanceSyncCheckpoint: StoreMember<[input: SyncCheckpointAdvance], { advanced: boolean; pinnedSlugMode: string | null }> = (brain, input) =>
+  storeCall({ member: 'advanceSyncCheckpoint', sourceId: input.sourceId }, () => brain.advanceSyncCheckpoint({
+    sourceId: input.sourceId, incarnation: input.incarnation, commit: input.commit, from: input.from,
+    acceptAtCommit: input.acceptAtCommit, slugMode: input.slugMode, keepPinnedSlugMode: input.keepPinnedSlugMode,
+  })) as Promise<{ advanced: boolean; pinnedSlugMode: string | null }>;

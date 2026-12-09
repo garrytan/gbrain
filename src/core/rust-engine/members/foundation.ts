@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FOUNDATION_MEMBERS = {
+  readCurrentWriteTrust: 'transactions',
+  setLocalStatementTimeout: 'transactions',
   beginSnapshotRead: 'transactions',
   declarePersistence: 'transactions',
   requireSynchronousCommit: 'transactions',

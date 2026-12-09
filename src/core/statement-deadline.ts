@@ -43,7 +43,7 @@ import { DOCTOR_CHECKPOINT_MEMBERS } from './engine-sql/doctor-checkpoints.ts';
 import { DOCTOR_TERMINAL_MEMBERS } from './engine-sql/doctor-terminal.ts';
 import { DOCTOR_BRAIN_MEMBERS } from './engine-sql/doctor-brain.ts';
 import { DOCTOR_SYNC_MEMBERS } from './engine-sql/doctor-sync.ts';
-import { DOCTOR_FACTS_TRUST_MEMBERS } from './engine-sql/doctor-facts-trust.ts';
+import { DOCTOR_FACTS_TRUST_MEMBERS } from './engine-sql/doctor-facts-trust-members.ts';
 import { FENCE_CENSUS_MEMBERS } from './engine-sql/fence-census.ts';
 import { DOCTOR_SRC_MEMBERS } from './engine-sql/doctor-sources.ts';
 
