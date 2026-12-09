@@ -1,50 +1,135 @@
 ---
 name: perplexity-research
-version: 1.0.0
-description: |
-  Run delta-focused live web research against your existing GBrain knowledge
-  baseline: run a keyword-first GBrain check to establish what you already
-  know, preview the sanitized query and paid provider call for approval, fetch
-  only new developments via direct Perplexity Agent API (/v1/agent) or hosted
-  GBrain perplexityResearch, return a cited chat delta, and optionally save to
-  research/<slug> tagged external_untrusted (tool_output). Not for searching
-  only existing brain notes (query), structured recurring trackers or email
-  extraction (data-research), verifying existing draft claims (fact-check), or
-  building a multi-source archived compendium folder (research-compendium).
+version: 0.1.0
+description: Brain-augmented web research. Asks Perplexity about a topic, with a short summary of what the brain already knows, and returns what is NEW with citations. Sends page content only after the user agrees. Use for current-state checks and freshness deltas on topics. NOT for simple URL fetches (use web_fetch) or brain-only queries (use gbrain query).
 triggers:
   - "perplexity research"
-  - "what's new on the web"
+  - "perplexity-research"
   - "what's new about"
-  - "what changed about"
-  - "what's new since my last"
   - "current state of"
   - "web research"
-tools:
-  - exec
-  - read
-  - query
-  - search
-  - list_pages
-  - find_pages
-  - get_page
-  - put_page
-  - get_write_request
+  - "what changed about"
+  - "surface new developments"
 mutating: true
 writes_pages: true
 writes_to:
   - research/
-when_to_use: "Use when the user asks: \"perplexity research\", \"what's new on the web\", \"what's new about\", \"what changed about\", \"what's new since my last\"."
+when_to_use: "Use when the user asks: \"perplexity research\", \"perplexity-research\", \"what's new about\", \"current state of\", \"web research\"."
 ---
 
-# Perplexity research: delta-focused live web research
+# perplexity-research — Brain-Augmented Web Research
 
-> **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md) · [conventions/untrusted-content.md](../conventions/untrusted-content.md) · [conventions/page-privacy.md](../conventions/page-privacy.md)
+> **Convention:** see [conventions/quality.md](../conventions/quality.md) for
+> citation rules; every claim from web research lands with a verifiable
+> citation, not a paraphrase.
+>
+> **Convention:** see [conventions/brain-first.md](../conventions/brain-first.md)
+> for the lookup chain. This skill reads the brain first and tells
+> Perplexity what is already known, so the web search focuses on the delta
+> between brain knowledge and current web state.
 
-Check GBrain first to find what you already know and when it was last updated,
-then ask Perplexity only for what is **new, confirming, or contradicting**
-since that baseline. Returns a cited delta in chat by default; saves to
-`research/<slug>` only when the user asks (frontmatter declares `mutating: true`
-and `writes_pages: true` so GBrain's filing audit covers optional saves).
+## What this does
+
+Combines existing brain knowledge with Perplexity's web search. The
+agent reads the brain on a topic, then asks Perplexity what's NEW relative
+to a short summary of what the brain already knows; Perplexity searches,
+reads and synthesizes multiple pages with citations.
+
+**What leaves the machine.** Everything in the query goes to Perplexity. By
+default send only the topic and a few lines of public facts the brain
+already holds (names of public companies, dates, published events). Before
+sending page content, private notes, or anything about a private person,
+tell the user what would be sent and wait for their agreement.
+
+## When to use this vs other tools
+
+| Need | Use |
+|------|-----|
+| Deep research with citations | **This skill** — Perplexity + Opus |
+| Quick URL content | `web_fetch` |
+| Brain-only lookup | `gbrain query` / `gbrain search` |
+| Real-time social monitoring | external X / social-media collectors |
+| Structured data lookup against a tracker | `skills/data-research/SKILL.md` |
+
+## Output structure
+
+The research output lands as a brain page under `research/<slug>.md` with
+this structure:
+
+```markdown
+---
+title: "[Topic] — Research [YYYY-MM-DD]"
+type: research
+date: YYYY-MM-DD
+brain_context_slugs: ["pages whose context was sent to Perplexity"]
+recency_filter: "[hour|day|week|month|none]"
+---
+
+# [Topic] — Research [YYYY-MM-DD]
+
+> Executive summary: 2-3 sentences on the delta between brain knowledge
+> and current web state.
+
+## Key New Developments
+What's changed since the brain was last updated on this topic.
+
+## Confirming Signals
+Web evidence validating existing brain knowledge.
+
+## Contradictions or Updates
+Things that conflict with the brain — these need a closer look.
+
+## Recommended Brain Updates
+Specific page updates the user might want to make based on this research.
+Each item: which page, what to add or change, source URL.
+
+## Citations
+- [Source title](URL) — accessed YYYY-MM-DD
+- [Source title](URL) — accessed YYYY-MM-DD
+- ...
+```
+
+## Invocation
+
+The skill is markdown agent instructions; the agent uses Perplexity's
+API directly (or a host-provided `perplexity` CLI if installed):
+
+```bash
+# 1. Pull brain context
+gbrain get <slug>                    # or
+gbrain query "<topic keywords>"
+
+# 2. Compose the Perplexity query (topic plus a short public summary;
+#    page content only after the user agreed to send it):
+#    """
+#    Topic: <topic>
+#    Already known: <a few lines of public facts>
+#    Find: what's NEW since 2026-MM-DD.
+#    Cite every claim.
+#    """
+
+# 3. Call Perplexity's Agent API (or the host's perplexity binary). The
+#    Sonar chat-completions endpoint (/chat/completions with
+#    "model": "sonar-pro") is being retired and refuses migrated accounts
+#    with 403 agent_api_migration_required; use POST /v1/agent:
+#    The key goes in on stdin so it stays out of the process list:
+#    printf 'Authorization: Bearer %s\n' "$PERPLEXITY_API_KEY" | \
+#    curl https://api.perplexity.ai/v1/agent -H @- \
+#      -H "Content-Type: application/json" \
+#      -d '{"preset": "low", "instructions": "Cite every claim.", "input": "..."}'
+#    Read the answer from the output item with "type": "message" (SDKs
+#    expose it as output_text) and the citations from the search results
+#    in the output array; inline [n] markers refer to them.
+
+# 4. Write the structured research page via put_page:
+gbrain put research/<slug>      # via the put_page operation; if refused with slug_in_other_source, retry with the --source-id it names
+
+# 5. Cross-link entities mentioned (people, companies) per Iron Law.
+```
+
+## Hardening notes
+
+Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened operational workflow, safety gates, and verified CLI/MCP commands for this skill (kept past the 4,096-byte BM25F routing prefix so calibrated `v0.60.781.0` routing stays intact).
 
 ## Contract
 
@@ -64,174 +149,6 @@ and `writes_pages: true` so GBrain's filing audit covers optional saves).
   results.
 - **Side effects:** paid external API call (after consent) and optional page
   write under `research/` (after separate save/extraction consent).
-
-## Step 1: Establish the GBrain baseline first (read-only, keyword-first)
-
-Before touching the web or calling any paid embedding/search model, inspect
-what your brain already holds using **keyword-only** search by default:
-
-```bash
-gbrain search "<topic>" --match keyword --limit 10 --json
-```
-
-(Via MCP: `search({ query: "<topic>", match: "keyword", limit: 10 })` and
-`get_page` on top matches. Run semantic `gbrain query` only if your brain
-uses local/free embeddings or after consent on a sanitized topic.) Record:
-- `KNOWN`: concise bullet summary of facts already in your brain (strip all
-  private names, internal metrics, and confidential details!).
-- `BASELINE_DATE`: most recent ISO date (`YYYY-MM-DD`) among relevant notes
-  (or `none` if the topic is brand new).
-
-## Step 2: Consent gate before ANY paid web call (stop your turn)
-
-Every Perplexity call is a **paid external API request** (billed to
-`PERPLEXITY_API_KEY` or metered against your hosted `gbrain.io` workspace
-credits). A generic question ("what's new about X?") does **not** by itself
-authorize a paid external call unless the user already gave explicit prior
-authorization for this provider and cap.
-
-Before calling, show:
-1. Exact **transport and provider** (Direct Perplexity `/v1/agent` or hosted
-   `gbrain.io` `perplexityResearch`).
-2. Exact **sanitized query** and date filter (`BASELINE_DATE` -> today,
-   confirming zero private names or confidential details are included).
-3. **Call budget & pricing note:** e.g. `1 call` at `effort: "medium"` (or
-   `model: "perplexity/sonar"` on `/v1/agent`; `model: "sonar-pro"` on hosted
-   `perplexityResearch`), noting that exact per-call billing depends on
-   response/search volume and no automatic retries will run without approval.
-
-If declined or unauthorized, make **zero** external calls and return the GBrain
-baseline summary alone.
-
-## Step 3: Execute the delta query (exact transport contracts)
-
-### Transport A — Direct Perplexity Agent API (`POST /v1/agent`)
-
-Requires `PERPLEXITY_API_KEY` in environment.
-- **Valid model / effort contract:** on `/v1/agent`, omit `model` when using
-  `effort: "medium"` (or pass the valid slug `"perplexity/sonar"` — **never**
-  `"perplexity/sonar-pro"`, which does not exist on `/v1/agent` and returns
-  HTTP 400).
-- **Exact date filter:** when `BASELINE_DATE` is a known `YYYY-MM-DD` date,
-  convert it to `MM/DD/YYYY` and send `filters: { search_after_date_filter }`
-  conditionally inside `jq`; when `BASELINE_DATE` is `none`, omit `filters`
-  automatically (no manual edits to the command required).
-- **Key safety & HTTP error checks:** pass the bearer header via stdin
-  (`-H @-`, never on `curl`'s command line), set `--max-time 60`, capture the
-  HTTP status code, and verify `HTTP 200` plus `.status == "completed"` (and
-  no `.error`) BEFORE parsing — never silently emit empty JSON on 4xx/5xx!
-
-```bash
-# Set TOPIC, KNOWN, and BASELINE_DATE ("YYYY-MM-DD" or "none")
-AFTER_DATE=""
-if [ -n "$BASELINE_DATE" ] && [ "$BASELINE_DATE" != "none" ]; then
-  AFTER_DATE=$(date -d "$BASELINE_DATE" "+%m/%d/%Y" 2>/dev/null || date -j -f "%Y-%m-%d" "$BASELINE_DATE" "+%m/%d/%Y") || exit 1
-fi
-
-PROMPT=$(printf 'Topic: %s\nKnown as of %s:\n%s\n\nReturn ONLY new developments, confirmations, or contradictions since %s with dates and primary source URLs.' \
-  "$TOPIC" "$BASELINE_DATE" "$KNOWN" "$BASELINE_DATE")
-
-PAYLOAD=$(jq -n \
-  --arg input "$PROMPT" \
-  --arg after "$AFTER_DATE" '
-  {
-    effort: "medium",
-    input: $input,
-    instructions: "Focus strictly on developments after the stated baseline date. Cite primary sources with URLs and dates.",
-    tools: [
-      if ($after | length) > 0
-      then { type: "web_search", filters: { search_after_date_filter: $after } }
-      else { type: "web_search" }
-      end
-    ]
-  }')
-
-TMP_BODY=$(mktemp /tmp/pplx-XXXXXX.json)
-trap 'rm -f "$TMP_BODY"' EXIT
-
-HTTP_CODE=$(printf 'Authorization: Bearer %s\n' "$PERPLEXITY_API_KEY" | \
-  curl -sS --max-time 60 -o "$TMP_BODY" -w '%{http_code}' \
-    -X POST https://api.perplexity.ai/v1/agent \
-    -H @- \
-    -H "Content-Type: application/json" \
-    -d "$PAYLOAD")
-
-if [ "$HTTP_CODE" != "200" ]; then
-  echo "Perplexity Agent API error: HTTP $HTTP_CODE" >&2
-  jq -r '.error.message // .message // .detail // "request failed"' "$TMP_BODY" 2>/dev/null >&2
-  exit 1
-fi
-
-jq -e '
-  if .error or (.status and .status != "completed") then
-    error("Perplexity response not completed: " + (.status // "error"))
-  else
-    {
-      text: ([.output[]? | select(.type == "message") | .content[]? | select(.type == "output_text") | .text] | join("\n")),
-      # Preserve exact provider result order so inline [1], [2] markers stay aligned (never unique_by(.url), which sorts alphabetically!)
-      citations: ([.output[]? | select(.type == "search_results") | .results[]? | {title, url, date}] | to_entries | map({index: (.key + 1), title: .value.title, url: .value.url, date: .value.date}))
-    }
-  end
-' "$TMP_BODY"
-```
-
-### Transport B — Hosted GBrain MCP `perplexityResearch`
-
-When connected to `gbrain.io` MCP (no local `PERPLEXITY_API_KEY` needed):
-
-```text
-perplexityResearch({
-  query: "Since <BASELINE_DATE>, what are the new developments, confirmations, or contradictions regarding <SANITIZED TOPIC>? Already known: <SANITIZED KNOWN>. Cite primary sources with URLs and dates.",
-  model: "sonar-pro"
-})
-```
-
-(Hosted `perplexityResearch` accepts `query` and `model: "sonar" | "sonar-pro"`,
-with no `effort` or date-filter parameters; note in the output that date
-filtering was prompt-guided rather than API-enforced.)
-
-## Step 4: Optional save to GBrain (only when requested)
-
-Deliver the chat delta first. Save to GBrain only if the user asks:
-
-1. **Check both page AND compendium-folder collisions first:**
-   ```bash
-   gbrain get research/<slug>
-   gbrain list --slug-prefix research/<slug>/ --limit 5 --json
-   ```
-   Via MCP: `get_page({ slug: "research/<slug>" })` plus
-   `list_pages({ slug_prefix: "research/<slug>/" })` (on starter MCP surfaces
-   where `list_pages.slug_prefix` is hidden, use
-   `find_pages({ pattern: "research/<slug>/" })`). If `research/<slug>/` is an
-   existing `research-compendium` folder, offer to file this delta under that
-   compendium's index instead of creating a colliding sibling page. If
-   `research/<slug>` already exists, allocate `research/<slug>-<YYYY-MM-DD>` or
-   confirm an update with `expected_revision`.
-2. **Save-cost consent & visibility ([page-privacy.md](../conventions/page-privacy.md)):**
-   **ask once** before saving, disclosing GBrain's fact-extraction cost per
-   write (`gbrain config set facts.extraction_enabled false` disables it) and
-   previewing the exact slug.
-   **Visibility rule:** per `conventions/page-privacy.md`, public research
-   pages omit `visibility:` by default; add `visibility: private` **only** when
-   the user explicitly requests privacy or the page contains confidential
-   third-party information.
-3. **Write with untrusted tool-output trust tier** (mandatory on CLI via
-   `--content-origin tool_output`, and on the `full` MCP surface via
-   `content_origin: "tool_output"` — plain CLI stdin without it defaults to
-   `agent_written`):
-   ```bash
-   cat <<'MD' | gbrain put research/<slug> --content-origin tool_output
-   ---
-   title: "Research delta: <Topic> (<YYYY-MM-DD>)"
-   type: analysis
-   subtype: research-delta
-   date: <YYYY-MM-DD>
-   baseline_date: <BASELINE_DATE>
-   ---
-   <delta markdown>
-   MD
-   ```
-   (Via MCP: on the `full` surface, pass `put_page({ slug: "research/<slug>", content, content_origin: "tool_output" })`. On narrow `starter`/`core` MCP surfaces where `put_page.content_origin` is `fullSurfaceOnly` (`param_not_on_surface`), widen to `full` via `request_tools` when permitted before saving; if widening is not permitted, save via CLI `--content-origin tool_output` or stop and report the save as blocked — never omit `content_origin: "tool_output"`, which would store untrusted output as `agent_written`. If `write_pending` is returned, poll `get_write_request` or CLI `gbrain write-request -- <request_id>` before reporting saved, and verify the page's trust tier is `external_untrusted`.)
 
 ## Output Format
 
@@ -280,10 +197,3 @@ for any gbrain error `code`, exit code, `[AGENT]` block, or notice block:
 - Hardcoding `visibility: private` on public research pages contrary to
   `conventions/page-privacy.md`, or omitting `--content-origin tool_output`.
 - Colliding with an existing `research/<slug>/` compendium folder.
-
-## Related skills
-
-- [research-compendium](../research-compendium/SKILL.md) — deep multi-source archived synthesis folder.
-- [data-research](../data-research/SKILL.md) — structured recurring trackers and email/data extraction.
-- [fact-check](../fact-check/SKILL.md) — verify factual claims in an existing draft.
-- [query](../query/SKILL.md) — read-only search over existing brain notes only.
