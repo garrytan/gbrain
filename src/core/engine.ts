@@ -242,8 +242,23 @@ export interface PageTrustRow { id: number; source_id: string; slug: string; tru
 export interface RowTrustLookup { table: 'facts' | 'takes' | 'timeline_entries'; ids: readonly number[] }
 /** One fact, take or timeline row's trust fields; `flagged` marks an activation-suppressed row, `contested` its first pending supersede proposal (`tp<id>:challenger|challenged`, never set on a timeline row), `precedence` a fact's source class, or `approved` when it came from an allowed-claims page (eligibility/precedence.ts, C3; null on a take or timeline row). */
 export interface RowTrustRow { id: number; trust_tier: string; write_origin: unknown; flagged: boolean; contested: string | null; precedence: string | null }
-/** A live page with its frontmatter aliases and knowledge revision (`listLinkPageMetadata`). */
-export interface LinkPageMetadataRow { slug: string; source_id: string; type: string; title: string; aliases?: unknown; knowledge_revision: string }
+/** A live page with its aliases, attendance metadata, and knowledge revision (`listLinkPageMetadata`). */
+export interface LinkPageMetadataRow {
+  slug: string;
+  source_id: string;
+  type: string;
+  title: string;
+  aliases?: unknown;
+  page_aliases?: unknown;
+  email?: unknown;
+  emails?: unknown;
+  subtype?: unknown;
+  legacy_type?: unknown;
+  category?: unknown;
+  source_type?: unknown;
+  tags?: unknown;
+  knowledge_revision: string;
+}
 /** One stored non-event timeline row (`listStoredTimelineRows`); `date` is `YYYY-MM-DD`. */
 export interface StoredTimelineRow { id: number; date: string; source: string; summary: string; detail: string | null }
 /** A page and the knowledge revision `filterPagesAtRevision` checks it is still at. */

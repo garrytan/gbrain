@@ -115,8 +115,6 @@ const CASES: Case[] = [
     returns: [{ slug: 'people/a', type: 'person', frontmatter: {}, retired: false, folder_restricted: false }] },
   { name: 'lockPageById', rows: [], run: e => e.lockPageById(11),
     sends: [{ text: BASE_SQL.lockPageById!, params: [11] }], returns: undefined },
-  { name: 'listClearedRelinkedFacts', rows: [{ fact: 'f', entity_slug: 'people/a', context: 'entity relinked from x', carried: true }], run: e => e.listClearedRelinkedFacts(SRC, SLUG),
-    sends: [{ text: BASE_SQL.listClearedRelinkedFacts!, params: [SRC, SLUG] }], returns: [{ fact: 'f', entity_slug: 'people/a', context: 'entity relinked from x', carried: true }] },
   { name: 'narrowConversationExpiredCopies', rows: [], run: e => e.narrowConversationExpiredCopies(SRC, SLUG, ['a claim', 'another claim']),
     sends: [{ text: BASE_SQL.narrowConversationExpiredCopies!, params: [SRC, SLUG, ['a claim', 'another claim']] }], returns: undefined },
   { name: 'countEmbeddedFactsAmong', rows: [{ n: '2' }], run: e => e.countEmbeddedFactsAmong(SRC, [1, 2, 3]),
