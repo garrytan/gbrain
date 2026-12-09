@@ -70,7 +70,7 @@ for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM =
       const from = await engine.putPage('atomic/state-from', { type: 'note', title: 'From', compiled_truth: 'body' });
       const to = await engine.putPage('atomic/state-to', { type: 'note', title: 'To', compiled_truth: 'body' });
       await addRelationship(engine, from.slug, to.slug);
-      const write = { upserts: [state(from.id, to.id)], removals: [{ from_page_id: from.id, to_page_id: to.id, link_type: 'works_at', scope: 'missing' }], changed: 1 };
+      const write = { upserts: [state(from.id, to.id)], removals: [{ from_page_id: from.id, to_page_id: to.id, link_type: 'works_at', scope: 'world' as const }], changed: 1 };
       if (backend === 'rust') {
         await expect(engine.writeLinkRelationshipState({ ...write, upserts: [...write.upserts, state(999999, to.id)] })).rejects.toThrow();
       } else {
