@@ -220,23 +220,44 @@ impl RowFacts<'_> {
             }
         }
         if e.subject_kind == "fact" {
-            let lifetime_slug = e.page_lifetime.as_ref()
-                .and_then(|lifetime| get_json::<LifetimeRecord>(self.read, &record_key(lifetime)).ok().flatten())
+            let lifetime_slug = e
+                .page_lifetime
+                .as_ref()
+                .and_then(|lifetime| {
+                    get_json::<LifetimeRecord>(self.read, &record_key(lifetime))
+                        .ok()
+                        .flatten()
+                })
                 .map(|lifetime| lifetime.slug);
             for fact in source_rows(self.read, &e.source_id)? {
-                let stream_slug = fact.source_markdown_slug.as_deref().or(fact.entity_slug.as_deref());
-                let stream = stream_slug == Some(e.slug.as_str()) || stream_slug == lifetime_slug.as_deref();
+                let stream_slug = fact
+                    .source_markdown_slug
+                    .as_deref()
+                    .or(fact.entity_slug.as_deref());
+                let stream =
+                    stream_slug == Some(e.slug.as_str()) || stream_slug == lifetime_slug.as_deref();
                 let simple = subject_part(e, 0).as_deref() == Some("f")
-                    && fact.dimension.is_none() && fact.visibility == e.visibility
-                    && fact_fingerprint(&fact.fact) == e.claim_fp.clone().or_else(|| subject_part(e, 3)).unwrap_or_default();
-                let ontology = subject_part(e, 0).as_deref() == Some("o") && fact.dimension == subject_part(e, 2)
-                    && fact.value_hash == subject_part(e, 3) && fact.visibility == e.visibility;
-                let hash = subject_part(e, 0).as_deref() == Some("h") && fact_fingerprint(&fact.fact) == subject_part(e, 3).unwrap_or_default();
+                    && fact.dimension.is_none()
+                    && fact.visibility == e.visibility
+                    && fact_fingerprint(&fact.fact)
+                        == e.claim_fp
+                            .clone()
+                            .or_else(|| subject_part(e, 3))
+                            .unwrap_or_default();
+                let ontology = subject_part(e, 0).as_deref() == Some("o")
+                    && fact.dimension == subject_part(e, 2)
+                    && fact.value_hash == subject_part(e, 3)
+                    && fact.visibility == e.visibility;
+                let hash = subject_part(e, 0).as_deref() == Some("h")
+                    && fact_fingerprint(&fact.fact) == subject_part(e, 3).unwrap_or_default();
                 let asserted_after_mark = matches!(e.origin.as_str(), "live" | "unmanaged")
                     && e.event_type == "fact.asserted"
                     && !event_needs_rederive(e)
-                    && marked_at(self.read, "facts", fact.id)?.is_some_and(|marked| e.recorded_at_us > marked);
-                if stream && (simple || ontology || hash) && fact.expired_at_us.is_none()
+                    && marked_at(self.read, "facts", fact.id)?
+                        .is_some_and(|marked| e.recorded_at_us > marked);
+                if stream
+                    && (simple || ontology || hash)
+                    && fact.expired_at_us.is_none()
                     && (fact_hidden_by_rederive(self.read, &fact)? || asserted_after_mark)
                 {
                     return Ok(true);
@@ -244,26 +265,42 @@ impl RowFacts<'_> {
             }
         }
         if e.subject_kind == "take" {
-            let lifetime_page_id = e.page_lifetime.as_ref()
-                .and_then(|lifetime| get_json::<LifetimeRecord>(self.read, &record_key(lifetime)).ok().flatten())
+            let lifetime_page_id = e
+                .page_lifetime
+                .as_ref()
+                .and_then(|lifetime| {
+                    get_json::<LifetimeRecord>(self.read, &record_key(lifetime))
+                        .ok()
+                        .flatten()
+                })
                 .and_then(|lifetime| u64::try_from(lifetime.page_id?).ok());
             for take in all_takes(self.read)? {
-                let Some(page) = read_page_by_id(self.read, take.page_id)? else { continue };
-                let holder = value_text(&e.value, "holder").map(str::to_owned)
+                let Some(page) = read_page_by_id(self.read, take.page_id)? else {
+                    continue;
+                };
+                let holder = value_text(&e.value, "holder")
+                    .map(str::to_owned)
                     .or_else(|| self.take_holder(e).ok().flatten());
-                let kind = value_text(&e.value, "kind").map(str::to_owned)
+                let kind = value_text(&e.value, "kind")
+                    .map(str::to_owned)
                     .or_else(|| self.take_value(e, "kind").ok().flatten());
-                let matches = (subject_part(e, 0).as_deref() == Some("t") && fact_fingerprint(&take.claim) == e.claim_fp.clone().unwrap_or_default()
+                let matches = (subject_part(e, 0).as_deref() == Some("t")
+                    && fact_fingerprint(&take.claim) == e.claim_fp.clone().unwrap_or_default()
                     && Some(take.holder.as_str()) == holder.as_deref()
                     && Some(take.kind.as_str()) == kind.as_deref())
-                    || (subject_part(e, 0).as_deref() == Some("h") && fact_fingerprint(&take.claim) == subject_part(e, 3).unwrap_or_default());
+                    || (subject_part(e, 0).as_deref() == Some("h")
+                        && fact_fingerprint(&take.claim) == subject_part(e, 3).unwrap_or_default());
                 let asserted_after_mark = matches!(e.origin.as_str(), "live" | "unmanaged")
                     && e.event_type == "take.asserted"
                     && !event_needs_rederive(e)
-                    && marked_at(self.read, "takes", take.id)?.is_some_and(|marked| e.recorded_at_us > marked);
-                if take.source_id == e.source_id && take.active
-                    && (page.slug == e.slug || Some(take.page_id) == lifetime_page_id) && matches
-                    && (take_hidden_by_rederive(self.read, take.id, take.page_id)? || asserted_after_mark)
+                    && marked_at(self.read, "takes", take.id)?
+                        .is_some_and(|marked| e.recorded_at_us > marked);
+                if take.source_id == e.source_id
+                    && take.active
+                    && (page.slug == e.slug || Some(take.page_id) == lifetime_page_id)
+                    && matches
+                    && (take_hidden_by_rederive(self.read, take.id, take.page_id)?
+                        || asserted_after_mark)
                 {
                     return Ok(true);
                 }
@@ -312,9 +349,10 @@ impl RowFacts<'_> {
         if let Some(error) = failure {
             return Err(error);
         }
-        for hidden in events.iter().filter(|h| {
-            h.id != e.id && (h.event_type == HIDDEN || event_needs_rederive(h))
-        }) {
+        for hidden in events
+            .iter()
+            .filter(|h| h.id != e.id && (h.event_type == HIDDEN || event_needs_rederive(h)))
+        {
             let page_match = e.page_lifetime.is_some()
                 && hidden.subject_kind == "page"
                 && hidden.page_lifetime == e.page_lifetime;
@@ -324,27 +362,43 @@ impl RowFacts<'_> {
             if !(page_match || subject_match) {
                 continue;
             }
-            let reopened = e.id > hidden.id && e.origin != "backfill" && events.iter().any(|r| {
-                r.id > hidden.id
-                    && r.id <= e.id
-                    && matches!(r.origin.as_str(), "live" | "unmanaged")
-                    && !event_needs_rederive(r)
-                    && if page_match {
-                        r.subject_kind == "page"
-                            && r.page_lifetime == hidden.page_lifetime
-                            && (r.event_type == "page.published"
-                                || (r.event_type == "page.restored"
-                                    && value_text(&Some(r.cause.clone()), "op") != Some("restore_page")))
-                            && value_text(&r.value, "deleted") != Some("true")
-                    } else {
-                        r.subject_kind == hidden.subject_kind
-                            && r.subject_key == hidden.subject_key
-                            && matches!(r.event_type.as_str(),
-                                "fact.asserted" | "fact.revised" | "fact.adopted" | "fact.transferred"
-                                | "take.asserted" | "take.revised" | "take.resolved" | "take.unresolved" | "take.transferred"
-                                | "link.asserted" | "link.revised" | "link.transferred" | "link.transition_added" | "link.transition_revised")
-                    }
-            });
+            let reopened = e.id > hidden.id
+                && e.origin != "backfill"
+                && events.iter().any(|r| {
+                    r.id > hidden.id
+                        && r.id <= e.id
+                        && matches!(r.origin.as_str(), "live" | "unmanaged")
+                        && !event_needs_rederive(r)
+                        && if page_match {
+                            r.subject_kind == "page"
+                                && r.page_lifetime == hidden.page_lifetime
+                                && (r.event_type == "page.published"
+                                    || (r.event_type == "page.restored"
+                                        && value_text(&Some(r.cause.clone()), "op")
+                                            != Some("restore_page")))
+                                && value_text(&r.value, "deleted") != Some("true")
+                        } else {
+                            r.subject_kind == hidden.subject_kind
+                                && r.subject_key == hidden.subject_key
+                                && matches!(
+                                    r.event_type.as_str(),
+                                    "fact.asserted"
+                                        | "fact.revised"
+                                        | "fact.adopted"
+                                        | "fact.transferred"
+                                        | "take.asserted"
+                                        | "take.revised"
+                                        | "take.resolved"
+                                        | "take.unresolved"
+                                        | "take.transferred"
+                                        | "link.asserted"
+                                        | "link.revised"
+                                        | "link.transferred"
+                                        | "link.transition_added"
+                                        | "link.transition_revised"
+                                )
+                        }
+                });
             if !reopened {
                 return Ok(true);
             }
@@ -398,7 +452,10 @@ impl RowFacts<'_> {
             if inc != e.source_incarnation {
                 continue;
             }
-            if let Some(value) = value_text(&load_event(self.read, OP, &e.source_id, &inc, id)?.value, field) {
+            if let Some(value) = value_text(
+                &load_event(self.read, OP, &e.source_id, &inc, id)?.value,
+                field,
+            ) {
                 return Ok(Some(value.to_owned()));
             }
         }

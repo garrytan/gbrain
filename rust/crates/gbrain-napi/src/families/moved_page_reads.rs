@@ -71,10 +71,7 @@ impl Brain {
         query: serde_json::Value,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.list_attendance_matches(
-                &source_id,
-                &required(query, "listAttendanceMatches query")?,
-            )
+            s.list_attendance_matches(&source_id, &required(query, "listAttendanceMatches query")?)
         })
     }
 
