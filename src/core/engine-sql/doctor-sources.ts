@@ -239,3 +239,5 @@ export async function countDefaultSourceFiles(raw: EngineRawRead): Promise<Defau
         WHERE source_id = 'default' AND deleted_at IS NULL`);
   return { live: Number(row?.live ?? 0), file_backed: Number(row?.file_backed ?? 0) };
 }
+
+export * from './doctor-sources-part6a.ts';

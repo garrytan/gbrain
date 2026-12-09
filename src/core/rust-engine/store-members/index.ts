@@ -1,3 +1,44 @@
+import { listAttendedOriginSlugs as cut0 } from './part6a-cli-reads-import.ts';
+import { listStaleSyncSourceIds as cut1 } from './part6a-cli-sources.ts';
+import { lockAllSourceRows as cut2 } from './part6a-cli-sources.ts';
+import { readSoleSourceId as cut3 } from './part6a-cli-sources.ts';
+import { writeSourceUpstreamObservation as cut4 } from './part6a-cli-sources.ts';
+import { listMalformedReaderPages as cut5 } from './doctor-acc.ts';
+import { listRecentReaderNarrowings as cut6 } from './doctor-acc.ts';
+import { listUnknownReaders as cut7 } from './doctor-acc.ts';
+import { listTrustClaimTargets as cut8 } from './doctor-facts-trust.ts';
+import { countDefaultSourceFiles as cut9 } from './doctor-sources.ts';
+import { listAdoptedSkillPackSourceIds as cut10 } from './doctor-sources.ts';
+import { listCheckoutRoots as cut11 } from './doctor-sources.ts';
+import { listGuestSourceRows as cut12 } from './doctor-sources.ts';
+import { listPendingRoster as cut13 } from './doctor-sources.ts';
+import { listCatalogForeignKeys as cut14 } from './graduation-catalog.ts';
+import { hasOAuthBoundSourceColumn as cut15 } from './graduation-drain.ts';
+import { listDanglingOAuthClients as cut16 } from './graduation-drain.ts';
+import { readSourceChunkerVersion as cut17 } from './part6a-import-members.ts';
+import { setSourceChunkerVersion as cut18 } from './part6a-import-members.ts';
+import { probePageTypes as cut19 } from './part6a-link-queries.ts';
+import { readLongPageSizes as cut20 } from './part6a-link-queries.ts';
+import { backfillSearchVectors as cut21 } from './link-temporal.ts';
+import { edgeValidityCounts as cut22 } from './link-temporal.ts';
+import { ensureFactsKeywordIndex as cut23 } from './link-temporal.ts';
+import { linkRelationshipKeysForPages as cut24 } from './link-temporal.ts';
+import { listPageStatusByRef as cut25 } from './link-temporal.ts';
+import { readPageReferenceDate as cut26 } from './link-temporal.ts';
+import { removeManualLinkTransitions as cut27 } from './link-temporal.ts';
+import { replaceSearchVectorTriggerFunction as cut28 } from './link-temporal.ts';
+import { staleLinkRelationshipKeys as cut29 } from './link-temporal.ts';
+import { listPageAccessKeys as cut30 } from './repair-applies.ts';
+import { countOffGridTakeWeights as cut31 } from './takes-reads.ts';
+import { countZeroWeightWithTakes as cut32 } from './takes-reads.ts';
+import { listHeldFenceTakeRows as cut33 } from './takes-reads.ts';
+import { listTakeRowsForPage as cut34 } from './takes-reads.ts';
+import { readTakeRowTrust as cut35 } from './takes-reads.ts';
+import { logChatUsage as cut36 } from './telemetry.ts';
+import { moveTwinRelationships as cut37 } from './twin-merge.ts';
+import { deleteVolunteerEventsOlderThan as cut38 } from './volunteer-events.ts';
+import { insertVolunteerEvents as cut39 } from './volunteer-events.ts';
+import { readVolunteerUsage as cut40 } from './volunteer-events.ts';
 /**
  * The BrainEngine members the Rust engine serves from its store, keyed by member name. `RustEngine` installs each on its
  * prototype (rust-engine.ts); a member in `RUST_ENGINE_MEMBERS` that is not here refuses with `engine_capability_missing`.
@@ -60,6 +101,47 @@ const initSchema: StoreMember<[], void> = async () => undefined;
 
 export const STORE_MEMBERS = {
   initSchema,
+  listAttendedOriginSlugs: cut0,
+  listStaleSyncSourceIds: cut1,
+  lockAllSourceRows: cut2,
+  readSoleSourceId: cut3,
+  writeSourceUpstreamObservation: cut4,
+  listMalformedReaderPages: cut5,
+  listRecentReaderNarrowings: cut6,
+  listUnknownReaders: cut7,
+  listTrustClaimTargets: cut8,
+  countDefaultSourceFiles: cut9,
+  listAdoptedSkillPackSourceIds: cut10,
+  listCheckoutRoots: cut11,
+  listGuestSourceRows: cut12,
+  listPendingRoster: cut13,
+  listCatalogForeignKeys: cut14,
+  hasOAuthBoundSourceColumn: cut15,
+  listDanglingOAuthClients: cut16,
+  readSourceChunkerVersion: cut17,
+  setSourceChunkerVersion: cut18,
+  probePageTypes: cut19,
+  readLongPageSizes: cut20,
+  backfillSearchVectors: cut21,
+  edgeValidityCounts: cut22,
+  ensureFactsKeywordIndex: cut23,
+  linkRelationshipKeysForPages: cut24,
+  listPageStatusByRef: cut25,
+  readPageReferenceDate: cut26,
+  removeManualLinkTransitions: cut27,
+  replaceSearchVectorTriggerFunction: cut28,
+  staleLinkRelationshipKeys: cut29,
+  listPageAccessKeys: cut30,
+  countOffGridTakeWeights: cut31,
+  countZeroWeightWithTakes: cut32,
+  listHeldFenceTakeRows: cut33,
+  listTakeRowsForPage: cut34,
+  readTakeRowTrust: cut35,
+  logChatUsage: cut36,
+  moveTwinRelationships: cut37,
+  deleteVolunteerEventsOlderThan: cut38,
+  insertVolunteerEvents: cut39,
+  readVolunteerUsage: cut40,
   ...config, ...sources, ...tags, ...versions, ...chunks, ...search, ...links, ...graph, ...timeline,
   getPage: pages.getPage, readPageSnapshot: pages.readPageSnapshot, putPage: pages.putPage, deletePage: pages.deletePage,
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,

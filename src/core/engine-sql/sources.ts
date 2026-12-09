@@ -306,3 +306,5 @@ export interface SourceRoutingRow { id: string; local_path: string | null; archi
 
 /** Live page counts of `default` against every other source (`countDefaultSourceSplit`). */
 export interface DefaultSourceSplit { defaultPages: number; nonDefaultPages: number; nonDefaultSources: number }
+
+export * from './sources-part6a.ts';

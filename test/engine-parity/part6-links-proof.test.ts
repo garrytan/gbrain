@@ -1,0 +1,154 @@
+/**
+ * Populated three-engine proof for the Part 6a links capability batch.
+ *
+ * Each scenario uses the engine's typed link producers and then observes a
+ * changed relationship, scoped page, or twin state. No raw SQL fixture bypasses
+ * the SQL oracle or the Rust store adapter.
+ */
+import { describe, expect } from 'bun:test';
+import type { BrainEngine, LinkBatchInput } from '../../src/core/engine.ts';
+import type { RelationshipStateRow } from '../../src/core/link-relationships.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { parityArms } from './harness.ts';
+import { chunk, installChunks } from './chunk-fixtures.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const note = (title: string, extra: Record<string, unknown> = {}) => ({
+  type: 'note' as const,
+  title,
+  compiled_truth: `${title} body`,
+  timeline: '',
+  effective_date: new Date('2026-01-02T03:04:05.000Z'),
+  effective_date_source: 'date' as const,
+  ...extra,
+});
+
+const key = (from_page_id: number, to_page_id: number, link_type: string) => ({ from_page_id, to_page_id, link_type });
+const keyView = (rows: Array<{ from_page_id: number; to_page_id: number; link_type: string }>) =>
+  rows.map(row => `${row.from_page_id}>${row.to_page_id}:${row.link_type}`).sort();
+
+async function temporalLink(engine: BrainEngine, from: string, to: string, linkType = 'works_at'): Promise<void> {
+  const rows: LinkBatchInput[] = [{ from_slug: from, to_slug: to, link_type: linkType, context: 'proof relationship',
+    link_source: 'markdown', origin_slug: from, origin_field: 'body', from_source_id: 'default', to_source_id: 'default',
+    origin_source_id: 'default' }];
+  expect(await engine.addLinksBatch(rows)).toBe(1);
+}
+
+function relationshipState(from: number, to: number, type: string, status = 'live'): RelationshipStateRow[] {
+  return (['all', 'world'] as const).map(scope => ({
+    ...key(from, to, type), scope, source_id: 'default', semantics: 'state', valid_ranges: '{[2026-01-01,)}', status_now: status,
+    first_start: '2026-01-01', last_start: '2026-01-01', last_end: null, undated_present: 0, undated_past: 0, disputed: false,
+    recorded_at: '2026-01-01T00:00:00.000Z', retired_at: null, evidence_hash: `${scope === 'all' ? 'a' : 'b'}`.repeat(64),
+  }));
+}
+
+describe('Part 6a links capability proof', () => {
+  parityTest(
+    'relationship keys become stale from typed evidence, clear after state is written, and remove the manual producer after the transition is deleted',
+    { methods: ['linkRelationshipKeysForPages', 'staleLinkRelationshipKeys', 'removeManualLinkTransitions', 'edgeValidityCounts', 'listPageStatusByRef'] },
+    async engine => {
+      const from = await engine.putPage('links/from', note('From', { frontmatter: { status: 'active' } }));
+      const to = await engine.putPage('links/to', note('To', { frontmatter: { status: 'review' } }));
+      const ignored = await engine.putPage('links/ignored', note('Ignored'));
+      const relation = key(from.id, to.id, 'works_at');
+      await temporalLink(engine, from.slug, to.slug);
+      expect(await engine.writeManualLinkTransitions({ from: from.slug, to: to.slug, linkType: 'works_at', sourceId: 'default' }, [
+        { kind: 'start', occurred_on: '2026-01-01' },
+      ])).toMatchObject({ inserted: 1, key: relation });
+
+      const touched = await engine.linkRelationshipKeysForPages([from.id, ignored.id]);
+      const staleBefore = await engine.staleLinkRelationshipKeys(10);
+      const states = relationshipState(from.id, to.id, 'works_at');
+      expect(await engine.writeLinkRelationshipState({ upserts: states, removals: [], changed: states.length })).toBe(2);
+      const counts = await engine.edgeValidityCounts({ sourceIds: ['default'], staleLimit: 10 });
+      const staleAfterState = await engine.staleLinkRelationshipKeys(10);
+      const removed = await engine.removeManualLinkTransitions({ from: from.slug, to: to.slug, linkType: 'works_at', sourceId: 'default' });
+      const staleAfterRemoval = await engine.staleLinkRelationshipKeys(10);
+      const status = await engine.listPageStatusByRef([
+        { source_id: 'default', slug: from.slug }, { source_id: 'default', slug: to.slug }, { source_id: 'default', slug: 'missing' },
+      ], { excludePrivate: true });
+
+      expect(keyView(touched)).toEqual(keyView([relation]));
+      expect(keyView(staleBefore)).toEqual(keyView([relation]));
+      expect(counts?.byStatus).toEqual([{ status: 'live', n: 1 }]);
+      expect(keyView(staleAfterState)).toEqual([]);
+      expect(keyView(removed)).toEqual(keyView([relation]));
+      // Deleting every transition leaves no manual producer, so there is no stale key to derive.
+      expect(keyView(staleAfterRemoval)).toEqual([]);
+      expect(status).toEqual([
+        { source_id: 'default', slug: 'links/from', status: 'active' },
+        { source_id: 'default', slug: 'links/to', status: 'review' },
+      ]);
+      return { touched: keyView(touched), staleBefore: keyView(staleBefore), counts, staleAfterState: keyView(staleAfterState),
+        removed: keyView(removed), staleAfterRemoval: keyView(staleAfterRemoval), status };
+    },
+  );
+
+  parityTest(
+    'page probes and sizes observe live populated pages while private and deleted rows stay outside their declared read controls',
+    { methods: ['probePageTypes', 'readLongPageSizes', 'readPageReferenceDate', 'listPageStatusByRef', 'listAttendedOriginSlugs'] },
+    async engine => {
+      const open = await engine.putPage('links/open', note('Open', { compiled_truth: 'open', timeline: 'event', frontmatter: { status: 'open' } }));
+      const secret = await engine.putPage('links/secret', note('Secret', { compiled_truth: 'secret', frontmatter: { visibility: 'private', status: 'secret' } }));
+      const deleted = await engine.putPage('links/deleted', note('Deleted', { type: 'person' }));
+      await engine.putPage('links/attended', note('Attended'));
+      await temporalLink(engine, 'links/attended', 'links/attended', 'attended');
+      await engine.softDeletePage('links/deleted');
+
+      const worldScope = { sourceId: 'default', excludePrivate: true };
+      const worldTypes = await engine.probePageTypes([['note'], ['person'], []], worldScope);
+      // The long-page preflight intentionally sees only sealed text projections. Install normal typed chunks, which
+      // seals each populated page across every engine without bypassing the projection producer.
+      await installChunks(engine, open.slug, [chunk(0, 'open')]);
+      await installChunks(engine, secret.slug, [chunk(0, 'secret')]);
+      const worldSizes = await engine.readLongPageSizes([open.id, secret.id, deleted.id], worldScope, { includeTimeline: true });
+      const allSizes = await engine.readLongPageSizes([open.id, secret.id, deleted.id], { sourceId: 'default' }, { includeTimeline: false });
+      const openDate = await engine.readPageReferenceDate('default', open.slug);
+      const missingDate = await engine.readPageReferenceDate('default', 'missing');
+      const worldStatuses = await engine.listPageStatusByRef([
+        { source_id: 'default', slug: open.slug }, { source_id: 'default', slug: secret.slug }, { source_id: 'default', slug: deleted.slug },
+      ], { excludePrivate: true });
+      const grantedStatuses = await withCallerAccess({ privateReadableSources: ['default'], hidePrivate: true }, () =>
+        engine.listPageStatusByRef([{ source_id: 'default', slug: secret.slug }], { excludePrivate: true }));
+      const attended = await engine.listAttendedOriginSlugs('default', ['links/attended', 'links/open']);
+
+      expect(worldTypes).toEqual({ present: [true, false, false], available: ['note'] });
+      expect(worldSizes).toEqual([{ id: open.id, chars: 30, bytes: 30 }]);
+      expect(allSizes).toEqual([{ id: open.id, chars: 4, bytes: 9 }, { id: secret.id, chars: 6, bytes: 6 }]);
+      expect(openDate).toBe('2026-01-02T03:04:05.000000Z');
+      expect(missingDate).toBeNull();
+      expect(worldStatuses).toEqual([{ source_id: 'default', slug: open.slug, status: 'open' }]);
+      expect(grantedStatuses).toEqual([{ source_id: 'default', slug: secret.slug, status: 'secret' }]);
+      expect(attended).toEqual(['links/attended']);
+      return { worldTypes, worldSizes: worldSizes.map(({ chars, bytes }) => ({ chars, bytes })),
+        allSizes: allSizes.map(({ chars, bytes }) => ({ chars, bytes })), openDate, missingDate, worldStatuses, grantedStatuses, attended };
+    },
+  );
+
+  parityTest(
+    'twin relationship moves preserve live typed evidence on the survivor and report the moved relationship state',
+    { methods: ['moveTwinRelationships', 'linkRelationshipKeysForPages'] },
+    async engine => {
+      const twin = await engine.putPage('links/twin', note('Twin'));
+      const survivor = await engine.putPage('links/survivor', note('Survivor'));
+      const target = await engine.putPage('links/target', note('Target'));
+      await temporalLink(engine, twin.slug, target.slug);
+      expect(await engine.writeManualLinkTransitions({ from: twin.slug, to: target.slug, linkType: 'works_at', sourceId: 'default' }, [
+        { kind: 'start', occurred_on: '2026-01-01' },
+      ])).toMatchObject({ inserted: 1 });
+      const moved = await engine.moveTwinRelationships({ twinId: twin.id, survivorId: survivor.id });
+      const survivorKeys = await engine.linkRelationshipKeysForPages([survivor.id]);
+      const expected = key(survivor.id, target.id, 'works_at');
+      expect(keyView(moved.before)).toEqual(keyView([key(twin.id, target.id, 'works_at'), key(twin.id, target.id, 'works_at')]));
+      expect(keyView(moved.after)).toEqual(keyView([expected, expected]));
+      expect(moved.linksMoved).toHaveLength(1);
+      expect(moved.transitionsMoved).toBe(1);
+      expect(moved.deduplicated).toBe(0);
+      expect(keyView(survivorKeys)).toEqual(keyView([expected]));
+      return { before: moved.before.length, after: moved.after.length, linksMoved: moved.linksMoved.length,
+        transitionsMoved: moved.transitionsMoved, deduplicated: moved.deduplicated, survivorKeys: survivorKeys.length };
+    },
+  );
+});

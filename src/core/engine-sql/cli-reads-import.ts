@@ -155,3 +155,5 @@ function isUndefinedColumnError(err: unknown): boolean {
   if (e.code === '42703') return true;
   return typeof e.message === 'string' && /column .* does not exist/i.test(e.message);
 }
+
+export * from './cli-reads-import-part6a.ts';

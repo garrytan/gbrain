@@ -91,3 +91,7 @@ export async function listExtractionPendingPages(raw: EngineRawRead, opts: { sou
        LIMIT ${opts.limit} OFFSET ${opts.offset}`);
   return raw<ExtractionPendingRow>(text, params);
 }
+
+export * from './cli-reads-ops-part6a.ts';
+
+export type { LongPageSizeRow } from '../search/long-page-sizes.ts';

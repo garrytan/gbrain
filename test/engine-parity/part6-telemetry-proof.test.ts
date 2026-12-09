@@ -1,0 +1,100 @@
+/**
+ * Populated telemetry parity proof for the 6a capability batch.
+ *
+ * Volunteer writes are admitted only for an existing page; their usage remains source-scoped and reflects a later
+ * typed retrieval. Retention first keeps a fresh admitted record at the ordinary cutoff, then deletes it at a
+ * bounded future cutoff.
+ */
+import { expect } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const page = (title: string) => ({ type: 'note' as const, title, compiled_truth: `${title} body`, timeline: '' });
+
+function usage(rows: Awaited<ReturnType<BrainEngine['readVolunteerUsage']>>) {
+  return rows.map(row => ({
+    match_arm: row.match_arm,
+    channel: row.channel,
+    volunteered: Number(row.volunteered),
+    used: Number(row.used),
+  }));
+}
+
+parityTest('volunteer telemetry admits existing pages only, retains a deleted event as unused, and scopes use counts to its source', {
+  methods: ['insertVolunteerEvents', 'readVolunteerUsage'],
+}, async (engine, backend) => {
+  await createSource(engine, backend, 'telemetry-other');
+  const live = await engine.putPage('notes/live', page('Live volunteer'));
+  await engine.putPage('notes/deleted', page('Deleted volunteer'));
+  await engine.putPage('notes/other', page('Other source volunteer'), { sourceId: 'telemetry-other' });
+  await engine.insertVolunteerEvents([
+    { source_id: 'default', slug: 'notes/live', confidence: 0.9, match_arm: 'live', rationale: 'fixture', channel: 'op' },
+    { source_id: 'default', slug: 'notes/deleted', confidence: 0.8, match_arm: 'deleted', rationale: 'fixture', channel: 'op' },
+    { source_id: 'default', slug: 'notes/missing', confidence: 0.7, match_arm: 'missing', rationale: 'fixture', channel: 'op' },
+    { source_id: 'telemetry-other', slug: 'notes/other', confidence: 0.6, match_arm: 'other', rationale: 'fixture', channel: 'watch' },
+  ]);
+  await engine.bumpPageRetrievals([Number(live.id)]);
+  await engine.softDeletePage('notes/deleted');
+
+  const defaultRows = usage(await engine.readVolunteerUsage(['default'], 30));
+  const bothRows = usage(await engine.readVolunteerUsage(['default', 'telemetry-other'], 30));
+  expect(defaultRows).toEqual([
+    { match_arm: 'deleted', channel: 'op', volunteered: 1, used: 0 },
+    { match_arm: 'live', channel: 'op', volunteered: 1, used: 1 },
+  ]);
+  expect(bothRows).toEqual([
+    { match_arm: 'deleted', channel: 'op', volunteered: 1, used: 0 },
+    { match_arm: 'live', channel: 'op', volunteered: 1, used: 1 },
+    { match_arm: 'other', channel: 'watch', volunteered: 1, used: 0 },
+  ]);
+  return { defaultRows, bothRows };
+});
+
+parityTest('volunteer retention keeps a fresh admitted record at the ordinary cutoff then deletes it at a bounded future cutoff', {
+  methods: ['readVolunteerUsage', 'deleteVolunteerEventsOlderThan'],
+}, async engine => {
+  await engine.putPage('notes/retained', page('Retention volunteer'));
+  await engine.insertVolunteerEvents([
+    { source_id: 'default', slug: 'notes/retained', confidence: 0.9, match_arm: 'retention', rationale: 'fixture', channel: 'op' },
+  ]);
+  expect(usage(await engine.readVolunteerUsage(['default'], 10_000))).toEqual([
+    { match_arm: 'retention', channel: 'op', volunteered: 1, used: 0 },
+  ]);
+  expect(await engine.deleteVolunteerEventsOlderThan(30)).toBe(0);
+  const deleted = await engine.deleteVolunteerEventsOlderThan(-1);
+  const left = usage(await engine.readVolunteerUsage(['default'], 10_000));
+  expect({ deleted, left }).toEqual({ deleted: 1, left: [] });
+  return { deleted, left };
+});
+
+parityTest('chat usage typed writes aggregate priced and unpriced calls exactly while excluding an old row from the window', {
+  methods: ['logChatUsage'],
+}, async engine => {
+  await engine.logChatUsage({
+    model: 'fixture:old', provider: 'fixture', phase: null, input_tokens: 99, output_tokens: 98,
+    cache_read_tokens: 97, cache_write_tokens: 96, cost_usd: 9, created_at: '2000-01-01T00:00:00.000Z',
+  });
+  await engine.logChatUsage({
+    model: 'fixture:alpha', provider: 'fixture', phase: null, input_tokens: 2, output_tokens: 3,
+    cache_read_tokens: 5, cache_write_tokens: 7, cost_usd: 0.5, created_at: '2026-12-08T00:00:00.000Z',
+  });
+  await engine.logChatUsage({
+    model: 'fixture:alpha', provider: 'fixture', phase: null, input_tokens: 11, output_tokens: 13,
+    cache_read_tokens: 17, cache_write_tokens: 19, cost_usd: null, created_at: '2026-12-08T00:01:00.000Z',
+  });
+  await engine.logChatUsage({
+    model: 'fixture:beta', provider: null, phase: 'job:proof', input_tokens: 23, output_tokens: 29,
+    cache_read_tokens: 31, cache_write_tokens: 37, cost_usd: 0.75, created_at: '2026-12-08T00:02:00.000Z',
+  });
+
+  const result = await engine.readChatUsage(30);
+  expect(result.rows).toEqual([
+    { model: 'fixture:beta', phase: 'job:proof', calls: 1, input_tokens: 23, output_tokens: 29, cache_read_tokens: 31, cache_write_tokens: 37, cost_usd: 0.75, unpriced_calls: 0 },
+    { model: 'fixture:alpha', phase: null, calls: 2, input_tokens: 13, output_tokens: 16, cache_read_tokens: 22, cache_write_tokens: 26, cost_usd: 0.5, unpriced_calls: 1 },
+  ]);
+  expect(new Date(result.logged_since!).toISOString()).toBe('2000-01-01T00:00:00.000Z');
+  return { rows: result.rows, logged_since: new Date(result.logged_since!).toISOString() };
+});
