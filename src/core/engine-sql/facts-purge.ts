@@ -22,6 +22,7 @@ import type { WriteRequest } from '../persistence/model.ts';
 import { carriesClaimSql } from '../facts/claim-match-sql.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export type { EngineRawRead } from './cli-reads-ops.ts';
 export type { UnfencedFactRow } from '../facts/unfenced-facts.ts';
@@ -388,7 +389,7 @@ export interface PurgeGitEffectRow { id: string; state: string; request_id: stri
 
 /** scanPurgeTrailers: the checkout of the source, null for none or a source without one. */
 export async function readPurgeSourceLocalPath(raw: EngineRawRead | Pick<BrainEngine, 'executeRaw' | 'capabilities'>, sourceId: string): Promise<string | null> {
-  if (typeof raw !== 'function') (await import('../legacy-part5-surface.ts')).requireLegacyPart5Sql(raw, 'readPurgeSourceLocalPath');
+  if (typeof raw !== 'function') requireLegacyPart5Sql(raw, 'readPurgeSourceLocalPath');
   const query: EngineRawRead = typeof raw === 'function' ? raw : raw.executeRaw.bind(raw);
   const [source] = await query<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id = $1', [sourceId]);
   return source?.local_path ?? null;
@@ -399,7 +400,7 @@ export async function readPurgeSourceLocalPath(raw: EngineRawRead | Pick<BrainEn
  * redaction; `foldedJson` is the folded needle as JSON text without its quotes.
  */
 export async function listGitEffectsCarryingReason(raw: EngineRawRead | Pick<BrainEngine, 'executeRaw' | 'capabilities'>, sourceId: string, needle: string, escaped: string, foldedJson: string): Promise<PurgeGitEffectRow[]> {
-  if (typeof raw !== 'function') (await import('../legacy-part5-surface.ts')).requireLegacyPart5Sql(raw, 'listGitEffectsCarryingReason');
+  if (typeof raw !== 'function') requireLegacyPart5Sql(raw, 'listGitEffectsCarryingReason');
   const query: EngineRawRead = typeof raw === 'function' ? raw : raw.executeRaw.bind(raw);
   return query<PurgeGitEffectRow>(`SELECT e.id::text AS id, e.state, r.request_id::text AS request_id, e.data
     FROM persistence_effects e JOIN persistence_requests r ON r.id = e.request_id
