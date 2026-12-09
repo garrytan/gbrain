@@ -7,6 +7,7 @@
  */
 
 export const RELAY_CONTRACT_VERSION = '1.0.0' as const;
+export const RELAY_V1_1_CONTRACT_VERSION = '1.1.0' as const;
 export const RELAY_SURFACE_NAME = 'relay' as const;
 export const RELAY_ENDPOINT_PATH = '/relay/mcp' as const;
 export const RELAY_MAX_BODY_BYTES = 32768 as const;
@@ -48,6 +49,19 @@ export const RELAY_INTENTS = [
 ] as const;
 
 export type RelayIntentName = (typeof RELAY_INTENTS)[number];
+
+/** Additive v1.1 companion intents (never alter frozen v1.0.0 RELAY_INTENTS). */
+export const RELAY_V1_1_INTENTS = [
+  'bobochang.youtube.video_permission.v1',
+  'bobochang.activity.detailed_digest.v1',
+  'bobochang.homework.sync.v1',
+  'bobochang.karma.sync.v1',
+] as const;
+
+export type RelayV11IntentName = (typeof RELAY_V1_1_INTENTS)[number];
+
+export const RELAY_ALL_INTENTS = [...RELAY_INTENTS, ...RELAY_V1_1_INTENTS] as const;
+export type RelayAnyIntentName = (typeof RELAY_ALL_INTENTS)[number];
 
 export const RELAY_MESSAGE_STATUSES = [
   'queued',
@@ -92,7 +106,7 @@ export interface RelayCapabilitiesOutput {
   role: RelayRole;
   upstream_status: RelayUpstreamStatus;
   last_seen_at?: string | null;
-  supported_intents: RelayIntentName[];
+  supported_intents: RelayAnyIntentName[];
   max_payload_bytes: number;
   rate_limit: RelayRateLimitInfo;
 }
@@ -101,7 +115,7 @@ export interface RelaySendInput {
   thread_id?: string;
   lane?: string;
   kind: RelayMessageKind;
-  intent?: RelayIntentName;
+  intent?: RelayAnyIntentName;
   payload?: Record<string, unknown>;
   text?: string;
   idempotency_key: string;
@@ -325,6 +339,262 @@ export interface AskDadNotePayload {
 }
 
 // ---------------------------------------------------------------------------
+// 4 Additive v1.1 bobochang.*.v1 Companion Intent Contracts
+// ---------------------------------------------------------------------------
+
+export type VideoPermissionRiskLevel = 'low' | 'medium' | 'high' | 'blocked';
+
+export type VideoPermissionSafetyFlag =
+  | 'profanity_excessive'
+  | 'dangerous_activity'
+  | 'inappropriate_mature'
+  | 'violence'
+  | 'clickbait_slop'
+  | 'unverified_channel';
+
+export type VideoPermissionDecision =
+  | 'approved_by_dad'
+  | 'declined_by_dad'
+  | 'approved_by_ai'
+  | 'declined_by_ai'
+  | 'awaiting_parent';
+
+export type VideoPermissionDecidedBy = 'parent' | 'ai_policy';
+
+export interface VideoPermissionSafetyScan {
+  risk_level: VideoPermissionRiskLevel;
+  profanity_count: number;
+  profanity_per_minute: number;
+  flags: VideoPermissionSafetyFlag[];
+}
+
+export interface VideoPermissionRequest {
+  request_id: string;
+  video_id: string;
+  video_title: string;
+  channel_id?: string;
+  channel_title: string;
+  duration_seconds: number;
+  thumbnail_url: string;
+  explanation_mode: 'written' | 'voice_transcript';
+  explanation_text: string;
+  intelligibility_score: number;
+  safety_scan: VideoPermissionSafetyScan;
+  allow_ai_instant_decision: boolean;
+}
+
+export interface VideoPermissionResponse {
+  decision: VideoPermissionDecision;
+  decided_by: VideoPermissionDecidedBy;
+  reply_message: string | null;
+  undoable_until?: string | null;
+  video_id: string;
+}
+
+export interface RelayVideoPermissionAuditInput {
+  op_id: string;
+  queue_id: string;
+  request_id: string;
+  child_id: string;
+  video_id: string;
+  decision: VideoPermissionDecision;
+  decided_by: VideoPermissionDecidedBy;
+  reply_message: string | null;
+  risk_level: VideoPermissionRiskLevel;
+  intelligibility_score: number;
+  requires_parent_pin?: boolean;
+  undoable_until: string | null;
+}
+
+export interface RelayVideoPermissionAuditRecord {
+  op_id: string;
+  queue_id: string;
+  request_id: string;
+  child_id: string;
+  video_id: string;
+  decision: VideoPermissionDecision;
+  decided_by: VideoPermissionDecidedBy;
+  reply_message: string | null;
+  risk_level: VideoPermissionRiskLevel;
+  intelligibility_score: number;
+  requires_parent_pin: boolean;
+  undoable_until: string | null;
+  override_decision: 'approved_by_dad' | 'declined_by_dad' | null;
+  override_reply_message: string | null;
+  overridden_at: string | null;
+  override_op_id: string | null;
+  override_resolved_at: string | null;
+  undone_override_op_ids: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export type VideoPermissionOverrideReason =
+  | 'not_found'
+  | 'not_ai_decision'
+  | 'message_not_answered'
+  | 'window_expired'
+  | 'already_overridden'
+  | 'not_overridden'
+  | 'parent_pin_required'
+  | 'stale_override';
+
+export type ActivityDetailedDigestAgeBand = 'age_6_8' | 'age_9_12';
+
+export interface ActivityWatchedItem {
+  video_id: string;
+  title: string;
+  channel_title: string;
+  watched_seconds: number;
+  duration_seconds: number;
+  completion_ratio: number;
+  topics: string[];
+}
+
+export interface ActivityInteractions {
+  searches: string[];
+  likes_count: number;
+  not_interested_count: number;
+  permission_requests_count: number;
+  ask_bobo_topics: string[];
+  games_played: Array<{ id: string; title: string; minutes: number }>;
+  chores_completed: number;
+}
+
+export interface ActivityEmergingInterest {
+  topic: string;
+  summary: string;
+  confidence: number;
+}
+
+export interface ActivityBlockedModerationSummary {
+  total_blocked: number;
+  by_reason: {
+    profanity: number;
+    dangerous: number;
+    inappropriate: number;
+    shorts_stripped: number;
+  };
+  sample_blocked_titles: string[];
+}
+
+export interface ActivityDetailedDigestRequest {
+  digest_id: string;
+  window_start_iso: string;
+  window_end_iso: string;
+  child_age_band: ActivityDetailedDigestAgeBand;
+  total_watch_minutes: number;
+  watched_items: ActivityWatchedItem[];
+  interactions: ActivityInteractions;
+  emerging_interests: ActivityEmergingInterest[];
+  blocked_moderation_summary: ActivityBlockedModerationSummary;
+}
+
+export interface ActivityDetailedDigestResponse {
+  recorded: boolean;
+  digest_id: string;
+}
+
+export interface RelayStoredActivityDigest {
+  child_id: string;
+  digest_id: string;
+  window_start_iso: string;
+  window_end_iso: string;
+  child_age_band: ActivityDetailedDigestAgeBand;
+  total_watch_minutes: number;
+  payload: ActivityDetailedDigestRequest;
+  recorded_at: string;
+}
+
+export type HomeworkSource = 'schoology' | 'parent';
+export type HomeworkStatus = 'pending' | 'overdue' | 'submitted_by_kid' | 'verified_done';
+
+export interface HomeworkAssignment {
+  assignment_id: string;
+  source: HomeworkSource;
+  course_name: string;
+  title: string;
+  due_at_iso: string | null;
+  status: HomeworkStatus;
+  estimated_minutes: number;
+  reward_karma_points: number;
+  reward_bonus_watch_minutes: number;
+  url_redacted: true;
+}
+
+export interface HomeworkCheckinInput {
+  assignment_id: string;
+  completed_at: string;
+  self_checked: boolean;
+  needs_parent_review?: boolean;
+}
+
+export interface HomeworkSyncRequest {
+  since_iso?: string;
+  checkins?: HomeworkCheckinInput[];
+}
+
+export interface HomeworkSyncEnvelope {
+  child_id: string;
+  synced_at_iso: string;
+  assignments: HomeworkAssignment[];
+}
+
+export type KarmaPillar = 'kindness' | 'responsibility' | 'health' | 'curiosity' | 'honesty';
+
+export interface KarmaPillarScores {
+  kindness: number;
+  responsibility: number;
+  health: number;
+  curiosity: number;
+  honesty: number;
+}
+
+export interface KarmaEventRecord {
+  event_id: string;
+  pillar: KarmaPillar;
+  title: string;
+  points: number;
+  occurred_at_iso: string;
+}
+
+export interface KarmaSyncRequest {
+  child_id?: string;
+  total_karma: number;
+  level_title: string;
+  pillar_scores: KarmaPillarScores;
+  bedtime_9pm_streak: number;
+  tomorrow_bonus_watch_minutes: number;
+  meals_completed_today: number;
+  recent_events: KarmaEventRecord[];
+}
+
+export interface KarmaSyncResponse {
+  recorded: boolean;
+  child_id: string;
+  total_karma: number;
+  level_title: string;
+  pillar_scores: KarmaPillarScores;
+  bedtime_9pm_streak: number;
+  tomorrow_bonus_watch_minutes: number;
+  meals_completed_today: number;
+  synced_at_iso: string;
+}
+
+export interface RelayStoredKarmaState {
+  child_id: string;
+  total_karma: number;
+  level_title: string;
+  pillar_scores: KarmaPillarScores;
+  bedtime_9pm_streak: number;
+  tomorrow_bonus_watch_minutes: number;
+  meals_completed_today: number;
+  recent_events: KarmaEventRecord[];
+  synced_at_iso: string;
+  updated_at: string;
+}
+
+// ---------------------------------------------------------------------------
 // Principal, Token, Canary, Catalog, Reconciler & Store Contracts
 // ---------------------------------------------------------------------------
 
@@ -468,7 +738,7 @@ export interface RelayUpstreamWorkItem {
   child_id: string;
   device_id: string;
   kind: RelayMessageKind;
-  intent: RelayIntentName | null;
+  intent: RelayAnyIntentName | null;
   payload: Record<string, unknown> | null;
   text: string | null;
   status: RelayMessageStatus;
@@ -489,6 +759,7 @@ export interface RelayUpstreamRespondInput {
   error_code?: string | null;
   expected_reconciler_generation?: number;
   finalized_reconciler_record?: RelayReconcilerRecord;
+  video_permission_audit?: RelayVideoPermissionAuditInput;
 }
 
 export interface RelayReconcilerRecord {
@@ -496,7 +767,7 @@ export interface RelayReconcilerRecord {
   op_id: string;
   message_id: string;
   child_id: string;
-  intent: RelayIntentName;
+  intent: RelayAnyIntentName;
   ghome_op_id: string | null;
   decision: 'yes' | 'no' | 'delegated' | null;
   resolved_at: string | null;
@@ -515,6 +786,14 @@ export interface RelayReconcilerRecord {
   parent_note?: string | null;
   /** Configured star reward resolved when a chore.checkin was triaged (1..50). */
   chore_stars?: number | null;
+  /** Additive v1.1 decision code (keeps v1.0 decision backward-compatible). */
+  bobochang_decision?: VideoPermissionDecision | null;
+  /** Additive v1.1 decider attribution ('parent' | 'ai_policy'). */
+  decided_by?: VideoPermissionDecidedBy | null;
+  /** Additive v1.1 custom parent/AI reply message (<=300 chars, sanitized). */
+  reply_message?: string | null;
+  /** Additive v1.1 YouTube video_id for video_permission reconciliation. */
+  video_id?: string | null;
 }
 
 export interface RelayAuditEntry {
@@ -533,7 +812,7 @@ export interface CreateRelayMessageInput {
   thread_id?: string;
   lane?: string;
   kind: RelayMessageKind;
-  intent: RelayIntentName | null;
+  intent: RelayAnyIntentName | null;
   payload: Record<string, unknown> | null;
   text: string | null;
   idempotency_key: string;
@@ -564,7 +843,7 @@ export interface RelayMessageRecord {
   child_id: string;
   device_id: string;
   kind: RelayMessageKind;
-  intent: RelayIntentName | null;
+  intent: RelayAnyIntentName | null;
   status: RelayMessageStatus;
   response: Record<string, unknown> | null;
   result_ref: string | null;
@@ -599,7 +878,7 @@ export interface RelayStore {
   touchEndpoint(endpoint_id: string, status?: RelayUpstreamStatus, nowMs?: number): void;
   touchEndpointSeen(endpoint_id: string, nowMs?: number): void;
   getUpstreamStatus(nowMs?: number): { status: RelayUpstreamStatus; last_seen_at: string | null };
-  getAdvertisedIntents(nowMs?: number): RelayIntentName[] | null;
+  getAdvertisedIntents(nowMs?: number): RelayAnyIntentName[] | null;
 
   // Messages, idempotency, poll, history, results, cancel
   createMessage(input: CreateRelayMessageInput, nowMs?: number): CreateRelayMessageOutcome;
@@ -704,6 +983,31 @@ export interface RelayStore {
   getReconcilerState(queue_id: string): RelayReconcilerRecord | null;
   upsertReconcilerState(record: RelayReconcilerRecord): void;
   listPendingReconcilerStates(): RelayReconcilerRecord[];
+
+  // Additive v1.1 video permission audit, detailed digests, homework & karma
+  recordVideoPermissionAudit(record: RelayVideoPermissionAuditInput, nowMs?: number): RelayVideoPermissionAuditRecord;
+  getVideoPermissionAudit(op_id: string): RelayVideoPermissionAuditRecord | null;
+  listVideoPermissionAudits(child_id: string, limit?: number): RelayVideoPermissionAuditRecord[];
+  overrideVideoPermissionAudit(input: {
+    op_id: string;
+    decision: 'approved_by_dad' | 'declined_by_dad' | 'undo';
+    reply_message: string | null;
+    pin_verified?: boolean;
+    override_op_id?: string | null;
+    override_resolved_at?: string | null;
+    nowMs?: number;
+  }): { applied: boolean; reason?: VideoPermissionOverrideReason; audit?: RelayVideoPermissionAuditRecord };
+
+  putActivityDigest(child_id: string, digest: ActivityDetailedDigestRequest, nowMs?: number): RelayStoredActivityDigest;
+  getActivityDigest(child_id: string, digest_id: string): RelayStoredActivityDigest | null;
+  listActivityDigests(opts: { child_id: string; since_iso?: string; until_iso?: string; limit?: number }): RelayStoredActivityDigest[];
+
+  putHomeworkSnapshot(snapshot: HomeworkSyncEnvelope, nowMs?: number): HomeworkSyncEnvelope;
+  getHomeworkSnapshot(child_id: string): HomeworkSyncEnvelope | null;
+  syncHomeworkForChild(child_id: string, checkins: HomeworkCheckinInput[], nowMs?: number): HomeworkSyncEnvelope;
+
+  upsertKarmaState(child_id: string, payload: KarmaSyncRequest, nowMs?: number): RelayStoredKarmaState;
+  getKarmaState(child_id: string): RelayStoredKarmaState | null;
 
   // Audit & event notifications
   appendAudit(entry: RelayAuditEntry): void;
