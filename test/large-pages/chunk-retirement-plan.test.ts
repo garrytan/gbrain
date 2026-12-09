@@ -18,6 +18,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { retireStaleSegmentChunks } from '../../src/core/engine-sql/segmented-writes.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { buildSegmentedProjection, hasStaleChunks } from '../../src/core/page-body/projection.ts';
 import { flipInput, publishSegmentedPage, segmentText, stageGeneration } from '../helpers/page-body-fixtures.ts';
@@ -57,6 +58,8 @@ function measured(engine: BrainEngine, log: StatementWork[], inTx = false): Brai
           return target.executeRaw(sql, params);
         };
       }
+      if (prop === 'retireStaleSegmentChunks') return (pageId: number, generation: number, live: readonly number[], maxRows: number) =>
+        retireStaleSegmentChunks(measured(target, log, inTx), pageId, generation, live, maxRows);
       if (prop === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>) => target.transaction(tx => fn(measured(tx, log, true)));
       const value = Reflect.get(target, prop, target);
       return typeof value === 'function' ? value.bind(target) : value;
