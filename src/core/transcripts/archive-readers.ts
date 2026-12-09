@@ -90,9 +90,15 @@ export async function loadSession(harness: TranscriptFormat, sessionId: string, 
   const bases = new Set<string | undefined>();
   const seen = new Set<string>();
   const messages: TranscriptMessage[] = [];
+  let allMutableClean = paths.length > 0;
   for (const path of paths) {
+    let matchedPath = false;
     for await (const session of parseFile(path, harness)) {
       if (session.meta.harness !== harness || session.meta.sessionId !== sessionId) continue;
+      matchedPath = true;
+      if ((session.meta.raw as { mutable_clean_parse?: unknown } | undefined)?.mutable_clean_parse !== true) {
+        allMutableClean = false;
+      }
       bases.add(session.meta.ownerBasis);
       const last = session.messages[session.messages.length - 1]?.timestamp ?? '';
       if (!meta || last > metaNewest) { meta = session.meta; metaNewest = last; }
@@ -103,10 +109,14 @@ export async function loadSession(harness: TranscriptFormat, sessionId: string, 
         messages.push(m);
       }
     }
+    if (!matchedPath) allMutableClean = false;
   }
   if (!meta || messages.length === 0) return null;
   // GST-3216: the user turns are the owner's only when every file of the session says so on the same signal.
   if (bases.size !== 1) { const { ownerBasis: _mixed, ...rest } = meta; meta = rest; }
+  if (!allMutableClean && meta.raw && 'mutable_clean_parse' in meta.raw) {
+    meta = { ...meta, raw: { ...meta.raw, mutable_clean_parse: false } };
+  }
   messages.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
   return { harness, conversationKey: sessionId, session: { meta, messages }, via: 'file' };
 }
