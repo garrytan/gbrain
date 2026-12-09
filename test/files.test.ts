@@ -259,6 +259,7 @@ describe('collectFiles (production import)', () => {
 import { readFileSync as readFileSync2297, existsSync as existsSync2297 } from 'fs';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runFiles } from '../src/commands/files.ts';
+import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 
 describe('files upload-raw git-storage branch (#2297)', () => {
   let engine: PGLiteEngine;
@@ -511,6 +512,34 @@ describe('files verify git lane (per-source root resolution)', () => {
       cap.restore();
       exitSpy.mockRestore();
       rmSync(srcDir, { recursive: true, force: true });
+    }
+  });
+
+  test('verify rethrows a typed source-root refusal instead of silently using the fallback root', async () => {
+    await engine.executeRaw(
+      `INSERT INTO files (source_id, filename, storage_path, size_bytes, content_hash, metadata)
+       VALUES ('vault', 'refused-root.txt', 'notes/refused-root.txt', 1, 'hash', '{"storage":"git"}'::jsonb)`,
+    );
+    const member = spyOn(engine, 'readSourceLocalPathForVerify')
+      .mockRejectedValue(capabilityMissing('sources', 'readSourceLocalPathForVerify'));
+    try {
+      await expect(runFiles(engine, ['verify'])).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    } finally {
+      member.mockRestore();
+    }
+  });
+
+  test('verify still falls back only when the sources table is absent on a pre-migration brain', async () => {
+    const missingSources = Object.assign(new Error('relation "sources" does not exist'), { code: '42P01', table_name: 'sources' });
+    const member = spyOn(engine, 'readSourceLocalPathForVerify').mockRejectedValue(missingSources);
+    const exitSpy = spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`EXIT:${code}`);
+    }) as never);
+    try {
+      await expect(runFiles(engine, ['verify'])).rejects.toThrow('EXIT:1');
+    } finally {
+      exitSpy.mockRestore();
+      member.mockRestore();
     }
   });
 });
