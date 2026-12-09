@@ -16,8 +16,14 @@ const { parityTest } = parityArms(testBackends());
 
 const page = (title: string) => ({ type: 'note' as const, title, compiled_truth: `${title} body`, timeline: '' });
 
-const daysAgo = (days: number, fraction = '000000') => new Date(Date.now() - days * 86_400_000)
+/** One fixture timestamp keeps sequential PGLite, PostgreSQL, and Rust arms byte-identical. */
+const TELEMETRY_FIXTURE_NOW = Date.now();
+
+const daysAgo = (days: number, fraction = '000000') => new Date(TELEMETRY_FIXTURE_NOW - days * 86_400_000)
   .toISOString().replace(/\.\d{3}Z$/, `.${fraction}Z`);
+
+/** Advance the real clock between sequential parity arms without mocking global runtime time. */
+const tickFixtureClock = () => new Promise<void>((resolve) => setTimeout(resolve, 1_100));
 
 function usageContext(engine: BrainEngine): OperationContext {
   return {
@@ -112,6 +118,7 @@ parityTest('chat usage typed writes aggregate priced and unpriced calls exactly 
     { model: 'fixture:alpha', phase: null, calls: 2, input_tokens: 13, output_tokens: 16, cache_read_tokens: 22, cache_write_tokens: 26, cost_usd: 0.5, unpriced_calls: 1 },
   ]);
   expect(result.logged_since).toMatch(/\.123456\+00$/);
+  await tickFixtureClock();
   return { rows: result.rows, logged_since: result.logged_since };
 });
 
