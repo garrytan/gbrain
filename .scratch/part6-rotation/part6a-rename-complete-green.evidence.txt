@@ -1,0 +1,38 @@
+bun test v1.4.5 (a7733435c)
+
+test/part6-source-lock-invariant.test.ts:
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) PostgreSQL source-row locks > share locks discriminate modes, retain archived rows, and release on commit and rollback [3609.11ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) PostgreSQL source-row locks > update locks discriminate modes, retain archived rows, and release on commit and rollback [3711.62ms]
+(pass) native source transaction exclusion > share holder prevents typed source mutation until commit [256.29ms]
+(pass) native source transaction exclusion > share holder prevents native source writer until commit [238.57ms]
+(pass) native source transaction exclusion > share holder prevents typed source mutation until rollback [235.72ms]
+(pass) native source transaction exclusion > share holder prevents native source writer until rollback [237.46ms]
+(pass) native source transaction exclusion > update holder prevents typed source mutation until commit [238.83ms]
+(pass) native source transaction exclusion > update holder prevents native source writer until commit [238.03ms]
+(pass) native source transaction exclusion > update holder prevents typed source mutation until rollback [237.10ms]
+(pass) native source transaction exclusion > update holder prevents native source writer until rollback [236.42ms]
+
+test/engine-parity/part6-sources-proof.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) Part 6a sources capability proof > doctor source rows keep a typed guest row, a config-only guest, live checkout roots, and an isolated pending roster after archiving another populated source [211.15ms]
+(pass) Part 6a sources capability proof > default source file counts distinguish file-backed live pages, unbacked live pages, and a deleted file-backed page [181.24ms]
+(pass) Part 6a sources capability proof > adopted skill-pack source enumeration includes a current-incarnation live head and excludes an ordinary populated source [142.43ms]
+(pass) Part 6a sources capability proof > trust claim targets classify claimed, ordinary, connector, and archived source rows without widening a named scope [108.59ms]
+(pass) Part 6a sources capability proof > source controls distinguish the sole default source, a stale historic source, fresh rows, and a persisted upstream observation [118.62ms]
+(pass) checkout roots include only the requested host bindings, preserve null source identity, and deduplicate paths [133.06ms]
+(pass) pending roster reads committed sync anchors and host roots for live bound pathless sources [125.98ms]
+(pass) sole-source and stale-source reads distinguish populated fresh and historical sources without the Part 5 freshness reader [130.20ms]
+(pass) source rename changes only the display name, preserves identity and pages, and ignores unknown IDs [178.54ms]
+(pass) sources rename CLI preserves exact output and reaches typed members on every engine [106.88ms]
+[rust arm] test/engine-parity/part6-sources-proof.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 20 pass
+ 0 fail
+ 291 expect() calls
+Ran 20 tests across 2 files. [15.44s]

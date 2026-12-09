@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part6-sources-proof.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+244 | }, async (engine, backend) => {
+245 |   await createSource(engine, backend, 'rename-target', { retained: true }, '/fixture/rename');
+246 |   await createSource(engine, backend, 'rename-other');
+247 |   await engine.putPage('rename/page', note('Unchanged page'), { sourceId: 'rename-target' });
+248 |   const before = await engine.getSource('rename-target');
+249 |   expect(await engine.renameSource('rename-target', "Display 'name' → renamed")).toBe(true);
+                            ^
+TypeError: [pglite] engine.renameSource is not a function. (In 'engine.renameSource("rename-target", "Display 'name' \u2192 renamed")', 'engine.renameSource' is undefined)
+      at <anonymous> (/code/garrytan/part6a-cut/test/engine-parity/part6-sources-proof.test.ts:249:23)
+      at async <anonymous> (/code/garrytan/part6a-cut/test/engine-parity/harness.ts:387:25)
+(fail) source rename changes only the display name, preserves identity and pages, and ignores unknown IDs [113.44ms]
+[rust arm] test/engine-parity/part6-sources-proof.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 8 filtered out
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [4.49s]

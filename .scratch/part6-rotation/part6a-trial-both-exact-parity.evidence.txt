@@ -1,0 +1,129 @@
+bun test v1.4.5 (a7733435c)
+
+test/part6-source-lock-invariant.test.ts:
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) PostgreSQL source-row locks > share locks discriminate modes, retain archived rows, and release on commit and rollback [3521.25ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) PostgreSQL source-row locks > update locks discriminate modes, retain archived rows, and release on commit and rollback [3652.72ms]
+(pass) native source transaction exclusion > share holder prevents typed source mutation until commit [252.13ms]
+(pass) native source transaction exclusion > share holder prevents native source writer until commit [238.82ms]
+(pass) native source transaction exclusion > share holder prevents typed source mutation until rollback [234.91ms]
+(pass) native source transaction exclusion > share holder prevents native source writer until rollback [236.81ms]
+(pass) native source transaction exclusion > update holder prevents typed source mutation until commit [237.98ms]
+(pass) native source transaction exclusion > update holder prevents native source writer until commit [237.91ms]
+(pass) native source transaction exclusion > update holder prevents typed source mutation until rollback [237.75ms]
+(pass) native source transaction exclusion > update holder prevents native source writer until rollback [236.70ms]
+
+test/engine-parity/part6-sources-proof.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) Part 6a sources capability proof > doctor source rows keep a typed guest row, a config-only guest, live checkout roots, and an isolated pending roster after archiving another populated source [214.32ms]
+(pass) Part 6a sources capability proof > default source file counts distinguish file-backed live pages, unbacked live pages, and a deleted file-backed page [178.85ms]
+(pass) Part 6a sources capability proof > adopted skill-pack source enumeration includes a current-incarnation live head and excludes an ordinary populated source [139.73ms]
+(pass) Part 6a sources capability proof > trust claim targets classify claimed, ordinary, connector, and archived source rows without widening a named scope [113.27ms]
+(pass) Part 6a sources capability proof > source controls distinguish the sole default source, a stale historic source, fresh rows, and a persisted upstream observation [129.18ms]
+(pass) checkout roots include only the requested host bindings, preserve null source identity, and deduplicate paths [152.86ms]
+(pass) pending roster reads committed sync anchors and host roots for live bound pathless sources [128.44ms]
+(pass) sole-source and stale-source reads distinguish populated fresh and historical sources without the Part 5 freshness reader [136.12ms]
+(pass) source rename changes only the display name, preserves identity and pages, and ignores unknown IDs [126.55ms]
+(pass) sources rename CLI preserves exact output and reaches typed members on every engine [108.62ms]
+[pglite arm] test/engine-parity/part6-sources-proof.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part6-sources-proof.test.ts: 10 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part6-sources-proof.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part6-access-control-proof.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) Part 6a access-control capability proof > OAuth bound-source schema is present, accepts a client bound to a populated real source, and returns no false dangling rows for that valid client [181.09ms]
+(pass) Part 6a access-control capability proof > OAuth dangling-client diagnostic receives a typed-writer positive row where the bound-source foreign key is not enforced [102.17ms]
+(pass) Part 6a access-control capability proof > reader diagnostics retain malformed pages, unknown and removed readers, an empty group, and exclude valid or deleted reader pages [244.31ms]
+(pass) Part 6a access-control capability proof > reader narrowing returns a page that gained readers from its newest broad version and excludes an already-restricted page within the supplied seven-day window [163.44ms]
+(pass) Part 6a access-control capability proof > page access keys preserve derived readers and raw labels, distinguish a private snapshot, and omit an unknown page id [142.72ms]
+[pglite arm] test/engine-parity/part6-access-control-proof.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part6-access-control-proof.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part6-access-control-proof.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part6-takes-proof.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) take weight health counts a populated real off-grid counterexample [204.74ms]
+(pass) take rows and health retain private, deleted, and other-source populated pages while reading exact rows and stamped trust [164.45ms]
+(pass) held take-fence reads expose populated resolved rows only for the exact held source, kind, and owner generation [148.70ms]
+(pass) salience take health counts active zero-weight pages and nonzero pages despite private, deleted, inactive, and source boundaries [198.55ms]
+[pglite arm] test/engine-parity/part6-takes-proof.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part6-takes-proof.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part6-takes-proof.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part6-keyword-proof.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) keyword trigger replacement preserves populated page and chunk searches [257.74ms]
+(pass) keyword backfill on populated pages and chunks reports the rebuilt rows and keeps search content [158.48ms]
+(pass) an existing English facts index stays present with populated facts [129.74ms]
+[pglite arm] test/engine-parity/part6-keyword-proof.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part6-keyword-proof.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part6-keyword-proof.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part6-links-proof.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) Part 6a links capability proof > relationship keys become stale from typed evidence, clear after state is written, and remove the manual producer after the transition is deleted [297.57ms]
+(pass) Part 6a links capability proof > page probes and sizes observe live populated pages while private and deleted rows stay outside their declared read controls [298.81ms]
+(pass) Part 6a links capability proof > twin relationship moves preserve live typed evidence on the survivor and report the moved relationship state [162.89ms]
+[pglite arm] test/engine-parity/part6-links-proof.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part6-links-proof.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part6-links-proof.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part6-catalog-proof.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) foreign-key inventory returns real SQL page constraints or the exact KV catalog stop before mutation [214.73ms]
+[pglite arm] test/engine-parity/part6-catalog-proof.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part6-catalog-proof.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part6-catalog-proof.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part6-chunks-proof.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) source chunker stamps replace a value without changing another source or creating a missing source [190.76ms]
+[pglite arm] test/engine-parity/part6-chunks-proof.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part6-chunks-proof.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part6-chunks-proof.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part6-telemetry-proof.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+34 |     { source_id: 'default', slug: 'notes/live', confidence: 0.9, match_arm: 'live', rationale: 'fixture', channel: 'op' },
+35 |     { source_id: 'default', slug: 'notes/deleted', confidence: 0.8, match_arm: 'deleted', rationale: 'fixture', channel: 'op' },
+36 |     { source_id: 'default', slug: 'notes/missing', confidence: 0.7, match_arm: 'missing', rationale: 'fixture', channel: 'op' },
+37 |     { source_id: 'telemetry-other', slug: 'notes/other', confidence: 0.6, match_arm: 'other', rationale: 'fixture', channel: 'watch' },
+38 |   ]);
+39 |   await engine.bumpPageRetrievals([Number(live.id)]);
+                    ^
+TypeError: [pglite] engine.bumpPageRetrievals is not a function. (In 'engine.bumpPageRetrievals([Number(live.id)])', 'engine.bumpPageRetrievals' is undefined)
+      at <anonymous> (/code/garrytan/part6a-on-part5-trial/test/engine-parity/part6-telemetry-proof.test.ts:39:16)
+      at async <anonymous> (/code/garrytan/part6a-on-part5-trial/test/engine-parity/harness.ts:424:25)
+(fail) volunteer telemetry admits existing pages only, retains a deleted event as unused, and scopes use counts to its source [111.33ms]
+(pass) volunteer retention keeps a fresh admitted record at the ordinary cutoff then deletes it at a bounded future cutoff [171.04ms]
+(pass) chat usage typed writes aggregate priced and unpriced calls exactly while excluding an old row from the window [102.20ms]
+[pglite arm] test/engine-parity/part6-telemetry-proof.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part6-telemetry-proof.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part6-telemetry-proof.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+1 tests failed:
+(fail) volunteer telemetry admits existing pages only, retains a deleted event as unused, and scopes use counts to its source [111.33ms]
+
+ 39 pass
+ 1 fail
+ 612 expect() calls
+Ran 40 tests across 9 files. [42.19s]

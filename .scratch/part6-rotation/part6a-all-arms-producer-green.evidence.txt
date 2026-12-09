@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/part6a-producer-baseline.test.ts:
+  Setting up brain schema (v349)...
+(pass) pglite: populated source prerequisite renameSource [3432.24ms]
+  Setting up brain schema (v349)...
+(pass) pglite: populated source prerequisite advanceSourceCommit [2162.73ms]
+  Setting up brain schema (v349)...
+(pass) pglite: populated source prerequisite readDoctorSources [1942.89ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) postgres: populated source prerequisite renameSource [3632.17ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) postgres: populated source prerequisite advanceSourceCommit [2390.66ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) postgres: populated source prerequisite readDoctorSources [1866.97ms]
+(pass) rust: populated source prerequisite renameSource [55.43ms]
+(pass) rust: populated source prerequisite advanceSourceCommit [33.37ms]
+(pass) rust: populated source prerequisite readDoctorSources [30.66ms]
+
+ 9 pass
+ 0 fail
+ 9 expect() calls
+Ran 9 tests across 1 file. [16.17s]

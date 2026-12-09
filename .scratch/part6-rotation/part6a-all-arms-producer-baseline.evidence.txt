@@ -1,0 +1,106 @@
+bun test v1.4.5 (a7733435c)
+
+test/part6a-producer-baseline.test.ts:
+  Setting up brain schema (v349)...
+10 |       try {
+11 |         if (rust) await createRustSource(engine, 'populated-source', { fixture: true });
+12 |         else await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES ('populated-source','populated-source','{\"fixture\":true}'::jsonb)");
+13 |         await engine.putPage('source/page', { type: 'note', title: 'Populated', compiled_truth: 'Source proof', timeline: '' }, { sourceId: 'populated-source' });
+14 |         const api = engine as any;
+15 |         const result = member === 'renameSource' ? await api.renameSource('populated-source', 'Renamed')
+                                                                  ^
+TypeError: api.renameSource is not a function. (In 'api.renameSource("populated-source", "Renamed")', 'api.renameSource' is undefined)
+      at <anonymous> (/code/garrytan/part6a-producer-baseline/test/part6a-producer-baseline.test.ts:15:62)
+(fail) pglite: populated source prerequisite renameSource [1703.74ms]
+  Setting up brain schema (v349)...
+11 |         if (rust) await createRustSource(engine, 'populated-source', { fixture: true });
+12 |         else await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES ('populated-source','populated-source','{\"fixture\":true}'::jsonb)");
+13 |         await engine.putPage('source/page', { type: 'note', title: 'Populated', compiled_truth: 'Source proof', timeline: '' }, { sourceId: 'populated-source' });
+14 |         const api = engine as any;
+15 |         const result = member === 'renameSource' ? await api.renameSource('populated-source', 'Renamed')
+16 |           : member === 'advanceSourceCommit' ? await api.advanceSourceCommit('populated-source', 'commit-proof')
+                                                              ^
+TypeError: api.advanceSourceCommit is not a function. (In 'api.advanceSourceCommit("populated-source", "commit-proof")', 'api.advanceSourceCommit' is undefined)
+      at <anonymous> (/code/garrytan/part6a-producer-baseline/test/part6a-producer-baseline.test.ts:16:58)
+(fail) pglite: populated source prerequisite advanceSourceCommit [1477.88ms]
+  Setting up brain schema (v349)...
+12 |         else await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES ('populated-source','populated-source','{\"fixture\":true}'::jsonb)");
+13 |         await engine.putPage('source/page', { type: 'note', title: 'Populated', compiled_truth: 'Source proof', timeline: '' }, { sourceId: 'populated-source' });
+14 |         const api = engine as any;
+15 |         const result = member === 'renameSource' ? await api.renameSource('populated-source', 'Renamed')
+16 |           : member === 'advanceSourceCommit' ? await api.advanceSourceCommit('populated-source', 'commit-proof')
+17 |           : await api.readDoctorSources('freshness', { sourceId: 'populated-source' });
+                           ^
+TypeError: api.readDoctorSources is not a function. (In 'api.readDoctorSources("freshness", { sourceId: "populated-source" })', 'api.readDoctorSources' is undefined)
+      at <anonymous> (/code/garrytan/part6a-producer-baseline/test/part6a-producer-baseline.test.ts:17:23)
+(fail) pglite: populated source prerequisite readDoctorSources [1428.11ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+10 |       try {
+11 |         if (rust) await createRustSource(engine, 'populated-source', { fixture: true });
+12 |         else await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES ('populated-source','populated-source','{\"fixture\":true}'::jsonb)");
+13 |         await engine.putPage('source/page', { type: 'note', title: 'Populated', compiled_truth: 'Source proof', timeline: '' }, { sourceId: 'populated-source' });
+14 |         const api = engine as any;
+15 |         const result = member === 'renameSource' ? await api.renameSource('populated-source', 'Renamed')
+                                                                  ^
+TypeError: api.renameSource is not a function. (In 'api.renameSource("populated-source", "Renamed")', 'api.renameSource' is undefined)
+      at <anonymous> (/code/garrytan/part6a-producer-baseline/test/part6a-producer-baseline.test.ts:15:62)
+(fail) postgres: populated source prerequisite renameSource [1923.67ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+11 |         if (rust) await createRustSource(engine, 'populated-source', { fixture: true });
+12 |         else await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES ('populated-source','populated-source','{\"fixture\":true}'::jsonb)");
+13 |         await engine.putPage('source/page', { type: 'note', title: 'Populated', compiled_truth: 'Source proof', timeline: '' }, { sourceId: 'populated-source' });
+14 |         const api = engine as any;
+15 |         const result = member === 'renameSource' ? await api.renameSource('populated-source', 'Renamed')
+16 |           : member === 'advanceSourceCommit' ? await api.advanceSourceCommit('populated-source', 'commit-proof')
+                                                              ^
+TypeError: api.advanceSourceCommit is not a function. (In 'api.advanceSourceCommit("populated-source", "commit-proof")', 'api.advanceSourceCommit' is undefined)
+      at <anonymous> (/code/garrytan/part6a-producer-baseline/test/part6a-producer-baseline.test.ts:16:58)
+(fail) postgres: populated source prerequisite advanceSourceCommit [1725.13ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+12 |         else await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES ('populated-source','populated-source','{\"fixture\":true}'::jsonb)");
+13 |         await engine.putPage('source/page', { type: 'note', title: 'Populated', compiled_truth: 'Source proof', timeline: '' }, { sourceId: 'populated-source' });
+14 |         const api = engine as any;
+15 |         const result = member === 'renameSource' ? await api.renameSource('populated-source', 'Renamed')
+16 |           : member === 'advanceSourceCommit' ? await api.advanceSourceCommit('populated-source', 'commit-proof')
+17 |           : await api.readDoctorSources('freshness', { sourceId: 'populated-source' });
+                           ^
+TypeError: api.readDoctorSources is not a function. (In 'api.readDoctorSources("freshness", { sourceId: "populated-source" })', 'api.readDoctorSources' is undefined)
+      at <anonymous> (/code/garrytan/part6a-producer-baseline/test/part6a-producer-baseline.test.ts:17:23)
+(fail) postgres: populated source prerequisite readDoctorSources [1687.64ms]
+10 |       try {
+11 |         if (rust) await createRustSource(engine, 'populated-source', { fixture: true });
+12 |         else await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES ('populated-source','populated-source','{\"fixture\":true}'::jsonb)");
+13 |         await engine.putPage('source/page', { type: 'note', title: 'Populated', compiled_truth: 'Source proof', timeline: '' }, { sourceId: 'populated-source' });
+14 |         const api = engine as any;
+15 |         const result = member === 'renameSource' ? await api.renameSource('populated-source', 'Renamed')
+                                                                  ^
+TypeError: api.renameSource is not a function. (In 'api.renameSource("populated-source", "Renamed")', 'api.renameSource' is undefined)
+      at <anonymous> (/code/garrytan/part6a-producer-baseline/test/part6a-producer-baseline.test.ts:15:62)
+(fail) rust: populated source prerequisite renameSource [49.19ms]
+11 |         if (rust) await createRustSource(engine, 'populated-source', { fixture: true });
+12 |         else await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES ('populated-source','populated-source','{\"fixture\":true}'::jsonb)");
+13 |         await engine.putPage('source/page', { type: 'note', title: 'Populated', compiled_truth: 'Source proof', timeline: '' }, { sourceId: 'populated-source' });
+14 |         const api = engine as any;
+15 |         const result = member === 'renameSource' ? await api.renameSource('populated-source', 'Renamed')
+16 |           : member === 'advanceSourceCommit' ? await api.advanceSourceCommit('populated-source', 'commit-proof')
+                                                              ^
+TypeError: api.advanceSourceCommit is not a function. (In 'api.advanceSourceCommit("populated-source", "commit-proof")', 'api.advanceSourceCommit' is undefined)
+      at <anonymous> (/code/garrytan/part6a-producer-baseline/test/part6a-producer-baseline.test.ts:16:58)
+(fail) rust: populated source prerequisite advanceSourceCommit [30.22ms]
+12 |         else await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES ('populated-source','populated-source','{\"fixture\":true}'::jsonb)");
+13 |         await engine.putPage('source/page', { type: 'note', title: 'Populated', compiled_truth: 'Source proof', timeline: '' }, { sourceId: 'populated-source' });
+14 |         const api = engine as any;
+15 |         const result = member === 'renameSource' ? await api.renameSource('populated-source', 'Renamed')
+16 |           : member === 'advanceSourceCommit' ? await api.advanceSourceCommit('populated-source', 'commit-proof')
+17 |           : await api.readDoctorSources('freshness', { sourceId: 'populated-source' });
+                           ^
+TypeError: api.readDoctorSources is not a function. (In 'api.readDoctorSources("freshness", { sourceId: "populated-source" })', 'api.readDoctorSources' is undefined)
+      at <anonymous> (/code/garrytan/part6a-producer-baseline/test/part6a-producer-baseline.test.ts:17:23)
+(fail) rust: populated source prerequisite readDoctorSources [29.85ms]
+
+ 0 pass
+ 9 fail
+Ran 9 tests across 1 file. [10.45s]
