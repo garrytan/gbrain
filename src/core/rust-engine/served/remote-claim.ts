@@ -105,8 +105,11 @@ function narrows(c: CallerAccess, r: Partial<CallerAccess>): boolean {
     && within(c.satisfiedRuleIds, r.satisfiedRuleIds) && within(c.audienceKindMembers, r.audienceKindMembers)
     && (r.folderCoverage ?? []).every(f => (c.folderCoverage ?? []).some(g => canonical(g) === canonical(f)))
     && (!r.labelledOnly || c.labelledOnly === true) && (!r.restricted || c.restricted === true)
-    && (!r.ownerReadsRestricted || c.ownerReadsRestricted === true) && (!r.applyRemoteReadPolicy || c.applyRemoteReadPolicy === true)
-    && (c.remotePolicy == null || (c.remotePolicy.ownerMember ?? null) === (r.remotePolicy?.ownerMember ?? null));
+    && (!c.ownerReadsRestricted || !!r.ownerReadsRestricted) && (!r.applyRemoteReadPolicy || c.applyRemoteReadPolicy === true)
+    && (c.remotePolicy == null || (c.remotePolicy.ownerMember ?? null) === (r.remotePolicy?.ownerMember ?? null))
+    && (!c.remotePolicy?.privacyRelaxed || !!r.remotePolicy?.privacyRelaxed)
+    && (!c.remotePolicy?.membersReadLineage || !!r.remotePolicy?.membersReadLineage)
+    && (!c.remotePolicy?.ownerReadsRestricted || !!r.remotePolicy?.ownerReadsRestricted);
 }
 
 /**
@@ -128,11 +131,13 @@ export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: O
   if (auth.member !== undefined && sorted(auth.member ? identityFor(auth.member.id, auth.member.groups) : []) !== sorted(bound)) {
     const id = await engine.readCredentialMemberId({ kind: principal.kind === 'oauth_client' ? 'client' : 'token', id: principal.id });
     const member = id === null ? null : await engine.readLiveMember('member', id);
+    // Fail closed: a stale caller snapshot never promotes its call to the replacement member. Only a frame with no
+    // caller access record (a member key's session) resolves to the live binding; the reader and scope checks then
+    // answer with the same refusals the SQL/embedded engines give (readable_by_invalid, requester_scope_required).
+    if (claimed !== null) return;
     const current = { ...auth, member: member ? { id: member.id, groups: member.groups } : null } as AuthInfo;
     const access = await storedRecord(engine, principal, claimed ?? { audience: null, actor: null } as CallerAccess, op,
       typeof transport === 'string' ? transport : 'http', name);
-    // Keep an already narrower caller snapshot: rebinding must not promote a refused reader to its replacement.
-    if (claimed !== null && narrows(claimed, access)) return;
     return { auth: current, access, claimed: auth.member, bound: current.member };
   }
   if (claimed === null) return;

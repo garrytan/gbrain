@@ -146,6 +146,23 @@ describeAddon('remote writes a served client claims for a member credential', ()
       .toEqual({ diary: 'First.', alice: 'First.', planted: null });
   });
 
+  test('owner restricted reads cannot widen a claim but can narrow the stored grant', async () => {
+    const auth = { token: '', clientId: 'alice-client', scopes: ['read', 'write'], principal: { kind: 'oauth_client', id: 'alice-client' }, member: { id: OWNER, groups: [] } };
+    await owner.unsetConfig('access.owner_reads_restricted');
+    const ordinary = await remoteCallerAccess(owner as unknown as BrainEngine, auth as never, undefined, 'http', null, undefined, true);
+    expect(ordinary.ownerReadsRestricted).not.toBe(true);
+    expect(await send('list_write_requests', {}, auth, { ...ordinary, ownerReadsRestricted: true })).toBe('permission_denied:access_mismatch');
+    for (const field of ['privacyRelaxed', 'membersReadLineage', 'ownerReadsRestricted'] as const) {
+      expect(await send('list_write_requests', {}, auth, { ...ordinary, remotePolicy: { ...ordinary.remotePolicy!, [field]: true } })).toBe('permission_denied:access_mismatch');
+    }
+    await owner.setConfig('access.owner_reads_restricted', '1');
+    const narrowed = await remoteCallerAccess(owner as unknown as BrainEngine, auth as never, undefined, 'http', null, undefined, true);
+    expect(narrowed.ownerReadsRestricted).toBe(true);
+    expect(await send('list_write_requests', {}, auth, { ...narrowed, ownerReadsRestricted: false })).toBe('ok');
+    expect(await send('list_write_requests', {}, auth, narrowed)).toBe('ok');
+    await owner.unsetConfig('access.owner_reads_restricted');
+  });
+
   // Item 5 A/B: the claim-replacement branch warns exactly once (IDs only) when the claimed member differs, stays
   // silent when it matches, and the rebuilt record answers with the bound member's whole-operation data (list_skills
   // source reach; run_doctor report bytes), losing nothing the bound member owns.

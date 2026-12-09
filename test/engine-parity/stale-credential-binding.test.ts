@@ -1,3 +1,5 @@
+import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
+import { OWNER_RUN_OPERATION } from '../../src/core/rust-engine/owner-ipc/forwarded-names.ts';
 /**
  * A verifier's member snapshot must not remain authoritative after a credential
  * is disabled or rebound before dispatch.
@@ -6,9 +8,11 @@ import { expect } from 'bun:test';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { addMember, bindCredential, disableMember } from '../../src/core/access/members.ts';
+import { OperationError } from '../../src/core/ops/contract.ts';
 import { mintLegacyToken } from '../../src/core/token-mint.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { createSource, parityArms } from './harness.ts';
+import { servedOwnerOf } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -65,6 +69,7 @@ parityTest('a rebound credential snapshot cannot validate readers as its replace
   methods: ['readAccessTokenMemberGrant', 'readAccessMembers', 'writeCredentialBinding'],
 }, async engine => {
   const auth = await staleAuth(engine);
+  await ensureMember(engine, BOB);
   await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB });
   const out = await call(engine, 'put_page', { slug: 'notes/for-bob', content: '---\ntitle: Bob\nreadable_by: [bob-example]\n---\nBody.' }, auth);
   expect(out.text).toContain('readable_by_invalid');
@@ -74,20 +79,53 @@ parityTest('a rebound credential snapshot cannot validate readers as its replace
 });
 
 parityTest('a rebind between dispatch identity and reader admission cannot name its replacement', {
-  methods: ['readStoredBodyBytes', 'writeCredentialBinding'],
+  methods: ['readAccessMembers', 'writeCredentialBinding'],
 }, async engine => {
   const auth = await staleAuth(engine);
   let rebound = false;
   const hooked = new Proxy(engine, { get(target, prop, receiver) {
     const value = Reflect.get(target, prop, receiver);
-    if (prop !== 'readStoredBodyBytes' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+    if (prop === Symbol.for('gbrain.served-connection') && value) return new Proxy(value, { get(connection, key) {
+      const method = Reflect.get(connection, key);
+      if (key !== 'request') return typeof method === 'function' ? method.bind(connection) : method;
+      return async (...args: unknown[]) => {
+        if (args[1] === OWNER_RUN_OPERATION && !rebound) { rebound = true; await bindCredential((servedOwnerOf(engine) as BrainEngine | undefined) ?? engine, { kind: 'token', id: auth.principal.id }, { member: BOB }); }
+        return method.apply(connection, args);
+      };
+    } });
+    if (prop !== 'readAccessMembers' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
     return async (...args: unknown[]) => {
       const result = await value.apply(target, args);
-      if (!rebound) { rebound = true; await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB }); }
+      if (!servedConnectionOf(engine) && !rebound && (args[0] as { id?: string })?.id === ALICE) { rebound = true; await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB }); }
       return result;
     };
   } }) as BrainEngine;
+  await ensureMember(engine, BOB);
   const out = await call(hooked, 'put_page', { slug: 'notes/race', content: '---\ntitle: Race\nreadable_by: [bob-example]\n---\nBody.' }, auth);
+  expect(rebound).toBe(true);
+  expect(out.text).toContain('readable_by_invalid');
   expect(out).toEqual({ isError: true, text: expect.not.stringContaining(BOB) });
   return { refused: out.isError };
 });
+
+parityTest('a rebound labelled-only replacement cannot broaden a stale writer snapshot', {
+  methods: ['readAccessTokenMemberGrant', 'readAccessMembers', 'writeCredentialBinding', 'setAccessMemberLabelledOnly'],
+}, async engine => {
+  const auth = await staleAuth(engine);
+  await ensureMember(engine, BOB);
+  await engine.setAccessMemberLabelledOnly(BOB, true);
+  await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB });
+  const out = await call(engine, 'put_page', { slug: 'notes/labelled-replacement', content: '---\ntitle: Replacement\nreadable_by: [bob-example]\n---\nBody.' }, auth);
+  expect(out.text).toContain('readable_by_invalid');
+  expect(out).toEqual({ isError: true, text: expect.not.stringContaining(BOB) });
+  return { refused: out.isError };
+});
+
+
+
+/** One member per id per arm: the parity harness shares its engine across this file's cases. */
+async function ensureMember(engine: BrainEngine, id: string) {
+  try { await addMember(engine, id, {}); } catch (error) {
+    if (!(error instanceof OperationError) || (error as { reason?: string }).reason !== 'exists') throw error;
+  }
+}

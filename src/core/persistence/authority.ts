@@ -71,6 +71,12 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   const actingFor: WriteAuthority['actingFor'] = access?.actor ? { ...access.actor } : access?.audience?.length ? [...access.audience] : undefined;
   const boundMember = principal.kind === 'legacy_token' || principal.kind === 'oauth_client'
     ? await ctx.engine.readCredentialMemberId({ kind: principal.kind === 'legacy_token' ? 'token' : 'client', id: principal.id }) : null;
+  // A stale caller snapshot must not resolve to the credential's replacement member: the snapshot's own member claim
+  // either matches the live binding or the write resolves to nobody (receipts stay unreadable, writes refuse).
+  const claimedMember = ctx.auth?.member && typeof ctx.auth.member === 'object' ? ctx.auth.member.id : null;
+  if (claimedMember !== null && claimedMember !== boundMember) {
+    deny('The caller snapshot names a member this credential is no longer bound to.');
+  }
   const a: WriteAuthority = {
     ...(ctx.agentLabel ? { agentLabel: ctx.agentLabel } : {}),
     version: 1, principal, remote: ctx.remote !== false, sourceId, sourceIncarnation,
