@@ -29,8 +29,7 @@ export { EXACT_SLUG_SHAPE_RE, exactSlugCandidates } from './exact-slug-candidate
 import { SLUG_WORD_CHARS, SLUG_VARIATION_SELECTORS_RE } from './cjk.ts';
 import { foldNonDecomposingLatin } from './latin-fold.ts';
 import { normalizeSlug } from './utils.ts';
-import { attachCanonicalTargetResolver, attachRetiredTargetCheck, collapseSqlAttendanceMatches, getCanonicalTargetResolver, isGlobalBasenameResolver, isIdentityEntity, isKnownRetiredTarget, isRetiredPageFrontmatter, makeKnownRetiredAttendanceChecker, markGlobalBasenameResolver, resolveLivePageSlug, resolveLiveSlugsBatchWithStatus, retiredPageSql, sameEntityName } from './entities/resolve.ts';
-import { loadRetiredContributorEmailInfo } from './engine-sql/retirement-lookup.ts';
+import { isIdentityEntity, isRetiredPageFrontmatter, sameEntityName } from './entities/resolve.ts';
 // #3190: pack-aware link typing. link-inference imports only manifest-v1
 // (zod) + redos-guard (node:vm) — no cycle back into this module.
 import type { SchemaPackManifest } from './schema-pack/manifest-v1.ts';
@@ -1795,11 +1794,7 @@ export function makeResolver(
     return idx;
   }
 
-  const pageOpts = opts.sourceId ? { sourceId: opts.sourceId } : undefined;
-  const checkKnownRetired = makeKnownRetiredAttendanceChecker(engine, opts.sourceId, {
-    parse: parseAttendanceEntry, nameKey: attendanceNameKey, exactSlugs: exactSlugCandidates,
-    hintForms: t => [normalizeBasename(t), slugifySegment(t)].filter(Boolean), basenameMatches: async t => queryBasenameIndex(await ensureBasenameIndex(), t) });
-  return attachRetiredTargetCheck(attachCanonicalTargetResolver(markGlobalBasenameResolver({
+  return {
     async resolveAttendance(name: string, dirHint?: string | string[]): Promise<string | null> {
       const sourceId = opts.sourceId ?? 'default';
       const parsed = parseAttendanceEntry(name);
@@ -1820,33 +1815,26 @@ export function makeResolver(
       const emailMatchSql = `($4::text <> '' AND (EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('email')}) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('emails')}) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4)))`;
       const exactSql = `(slug=ANY($2::text[]) OR ($3::text <> '' AND (${foldSql('title')}=$6 OR lower(title)=lower($3) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('aliases')}) al WHERE lower(al)=lower($3) OR ${foldSql('al')}=$6) OR ($6::text <> '' AND EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6)))))`;
       const hasEmailSql = `(EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('email')}) em WHERE trim(em) LIKE '%@%') OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('emails')}) em WHERE trim(em) LIKE '%@%'))`;
-      const rawLimit = 50;
-      const rawMatches = await engine.executeRaw<{ slug: string; by_email?: boolean; exact?: boolean; has_email?: boolean; retired?: boolean }>(`SELECT slug,
-        ${emailMatchSql} AS by_email, ${exactSql} AS exact, ${hasEmailSql} AS has_email, ${retiredPageSql('pages')} AS retired
+      const matches = await engine.executeRaw<{ slug: string; by_email?: boolean; exact?: boolean; has_email?: boolean }>(`SELECT slug,
+        ${emailMatchSql} AS by_email, ${exactSql} AS exact, ${hasEmailSql} AS has_email
         FROM pages
         WHERE source_id=$1 AND deleted_at IS NULL AND type='person'
           AND (${exactSql} OR ${emailMatchSql} OR ($5::text <> '' AND ${foldSql('title')} LIKE $5 ESCAPE '\\'))
         ORDER BY by_email DESC, exact DESC, slug ASC
-        LIMIT ${rawLimit}`,
+        LIMIT 4`,
       [sourceId, slugs, lookupName, email, firstPrefix, foldedName]);
-      const matches = await collapseSqlAttendanceMatches(engine, sourceId, rawMatches, email);
       const emailHits = matches.filter(r => r.by_email === true);
-      const truncated = rawMatches.length >= rawLimit;
-      const emailTruncated = truncated && rawMatches[rawMatches.length - 1]?.by_email === true;
       let resolved: string | null = null;
-      if (emailHits.length === 1 && !emailTruncated) resolved = emailHits[0].slug;
-      else if (!truncated && emailHits.length === 0 && lookupName && matches.length === 1 && matches[0].exact !== false) {
-        if (!email) resolved = matches[0].slug;
-        else if (matches[0].has_email !== true) {
-          const retiredEmail = await loadRetiredContributorEmailInfo(engine, sourceId, matches[0].slug, email);
-          if (retiredEmail.byEmail || !retiredEmail.hasEmail) resolved = matches[0].slug;
-        }
-      }
+      if (emailHits.length === 1) resolved = emailHits[0].slug;
+      else if (emailHits.length === 0 && lookupName && matches.length === 1 && matches[0].exact !== false && (!email || matches[0].has_email !== true)) resolved = matches[0].slug;
       if (attendanceCache.size >= attendanceCacheLimit) attendanceCache.clear();
       attendanceCache.set(cacheKey, resolved);
       return resolved;
     },
     async resolveBasenameMatches(name: string): Promise<string[]> {
+      // Issue #972 (codex [P2] DRY): shared query so resolver + FS + doctor
+      // return the same matches in the same stable order. Memoized per
+      // resolver: a shared opts.basenameIndex may grow while a page extracts.
       if (!basenameMatches.has(name)) basenameMatches.set(name, queryBasenameIndex(await ensureBasenameIndex(), name));
       return [...basenameMatches.get(name)!];
     },
@@ -1869,82 +1857,94 @@ export function makeResolver(
       // candidate (the value itself when slug-shaped, then the slug sync
       // mints for that path), then a rename alias. Exact lookups only, so a
       // miss falls through to the steps below and never invents an edge.
-      let sawDeadEndRedirect = false;
       for (const candidate of exactSlugCandidates(trimmed)) {
-        const page = await engine.getPage(candidate, pageOpts); // gbrain-allow-unscoped-getpage: read-only wikilink resolution; unscoped-when-no-source is the documented single-source behavior
+        // Same source scope as the basename index above (#972): a wikilink in
+        // source A must not resolve to a same-slug page in source B.
+        const page = await engine.getPage(candidate, opts.sourceId ? { sourceId: opts.sourceId } : undefined); // gbrain-allow-unscoped-getpage: read-only wikilink resolution; unscoped-when-no-source is the documented single-source behavior
         if (page) {
-          const live = await resolveLivePageSlug(engine, candidate, page, opts.sourceId);
-          if (live) { cache.set(cacheKey, live); return live; }
-          if (isRetiredPageFrontmatter(page.frontmatter)) sawDeadEndRedirect = true;
-          continue;
+          cache.set(cacheKey, candidate);
+          return candidate;
         }
+        // A renamed page leaves `old -> new` in slug_aliases; links written
+        // against the old slug keep resolving to the page that moved.
         if (typeof engine.resolveSlugWithAlias === 'function') {
-          const scope = opts.sourceId ?? 'default';
-          const canonical = await engine.resolveSlugWithAlias(candidate, scope);
-          const aliased = canonical !== candidate ? await engine.getPage(canonical, { sourceId: scope }) : null;
-          const live = aliased ? await resolveLivePageSlug(engine, canonical, aliased, scope) : null;
-          if (live) { cache.set(cacheKey, live); return live; }
-          if (aliased && isRetiredPageFrontmatter(aliased.frontmatter)) sawDeadEndRedirect = true;
+          const canonical = await engine.resolveSlugWithAlias(candidate, opts.sourceId ?? 'default');
+          if (canonical !== candidate && await engine.getPage(canonical, { sourceId: opts.sourceId ?? 'default' })) {
+            cache.set(cacheKey, canonical);
+            return canonical;
+          }
         }
       }
-      if (sawDeadEndRedirect) { cache.set(cacheKey, null); return null; }
 
-      // Step 2: dir-hint + slugify → exact getPage (#4855 two grammars, #11205 retirement redirect).
+      // Step 2: dir-hint + slugify → exact getPage. Two grammars (#4855):
+      // normalizeBasename (#2367) folds stroke letters to ASCII via latin-fold,
+      // while slugifySegment — the page-slug grammar sync mints — keeps them
+      // (#3417), so a page synced from `Đức Example.md` lives at the unfolded
+      // slug. Exact lookups only, so trying both can never false-positive.
       const forms = new Set([normalizeBasename(trimmed), slugifySegment(trimmed)]);
       for (const hint of hints) {
         if (!hint) continue;
         for (const form of forms) {
           const candidate = `${hint}/${form}`;
-          const page = await engine.getPage(candidate, pageOpts); // gbrain-allow-unscoped-getpage: read-only wikilink resolution; unscoped-when-no-source is the documented single-source behavior
+          const page = await engine.getPage(candidate, opts.sourceId ? { sourceId: opts.sourceId } : undefined); // gbrain-allow-unscoped-getpage: read-only wikilink resolution; unscoped-when-no-source is the documented single-source behavior
           if (page) {
-            const live = await resolveLivePageSlug(engine, candidate, page, opts.sourceId);
-            if (live) { cache.set(cacheKey, live); return live; }
-            if (isRetiredPageFrontmatter(page.frontmatter)) sawDeadEndRedirect = true;
+            cache.set(cacheKey, candidate);
+            return candidate;
           }
         }
       }
-      if (sawDeadEndRedirect) { cache.set(cacheKey, null); return null; }
 
       // Step 2.5 (#5749): with link_resolution.global_basename on, a unique
       // page whose slug basename IS the name wins before fuzzy or keyword
-      // evidence about some other page (exact-name-first precedence, #5769).
+      // evidence about some other page — the exact-name-first precedence of
+      // resolveEntitySlug (#5769). Without it the live keyword step let a
+      // transcript that repeats the term take over a correct frontmatter edge.
       if (resolveOpts?.globalBasename) {
-        const rawMatches = queryBasenameIndex(await ensureBasenameIndex(), trimmed).filter(s => s !== resolveOpts.selfSlug);
-        if (rawMatches.length > 0) {
-          const batch = await resolveLiveSlugsBatchWithStatus(engine, opts.sourceId, rawMatches);
-          if (batch.hasDeadEnd) { cache.set(cacheKey, null); return null; }
-          const matches = batch.live.filter(s => s !== resolveOpts.selfSlug);
-          if (matches.length === 1) { cache.set(cacheKey, matches[0]); return matches[0]; }
-          if (matches.length === 0) { cache.set(cacheKey, null); return null; }
+        const matches = queryBasenameIndex(await ensureBasenameIndex(), trimmed)
+          .filter(s => s !== resolveOpts.selfSlug);
+        if (matches.length === 1) {
+          cache.set(cacheKey, matches[0]);
+          return matches[0];
         }
       }
 
-      // Step 3: pg_trgm fuzzy title match — both modes (#1436 source-scoped,
-      // sameEntityName guard for identity entities, #11205 follow retirement).
+      // Step 3: pg_trgm fuzzy title match — both modes. Tries each hint in
+      // order; first hint with a ≥0.55 similarity match wins. If no hints,
+      // try the whole pages table. When opts.sourceId is set, the fuzzy
+      // search is constrained to that source (and skips soft-deleted pages)
+      // so cross-source slug suggestions don't get silently dropped at the
+      // FK filter downstream. Mirrors the same scope fix `tryFuzzyMatch` got
+      // via #1436.
+      // A person, company, fund or organization candidate must carry the
+      // same name tokens (sameEntityName): a near-name like "Carol Exampl" never
+      // links to a different person's page and stays unresolved instead.
       const searchHints = hints.length > 0 ? hints : [undefined];
-      const resolveConfident = async (slug: string): Promise<string | null> => {
-        const page = await engine.getPage(slug, pageOpts); // gbrain-allow-unscoped-getpage: read-only confidence check on a candidate the fuzzy lookup just returned
-        if (!page || (isIdentityEntity(slug, page.type) && !sameEntityName(trimmed, page.title, slug))) return null;
-        return resolveLivePageSlug(engine, slug, page, opts.sourceId);
+      const confident = async (slug: string): Promise<boolean> => {
+        const page = await engine.getPage(slug, opts.sourceId ? { sourceId: opts.sourceId } : undefined); // gbrain-allow-unscoped-getpage: read-only confidence check on a candidate the fuzzy lookup just returned
+        return !!page && (!isIdentityEntity(slug, page.type) || sameEntityName(trimmed, page.title, slug));
       };
       for (const hint of searchHints) {
         const match = await engine.findByTitleFuzzy(trimmed, hint, 0.55, opts.sourceId);
-        const live = match ? await resolveConfident(match.slug) : null;
-        if (live) { cache.set(cacheKey, live); return live; }
+        if (match && await confident(match.slug)) {
+          cache.set(cacheKey, match.slug);
+          return match.slug;
+        }
       }
 
-      // Step 4: live-mode ONLY — fall back to keyword search (expand: false).
+      // Step 4: live-mode ONLY — fall back to hybrid search. expand: false
+      // is MANDATORY (see operations-query-hidden-haiku learning). Batch
+      // mode skips this step entirely to keep migration deterministic.
       if (opts.mode === 'live') {
         try {
           const results = await engine.searchKeyword(trimmed, { limit: 3, ...(opts.sourceId ? { sourceId: opts.sourceId } : {}) });
           if (results.length > 0 && results[0].score >= 0.8) {
+            // Filter by dir hint if provided.
             const top = hints.length > 0
               ? results.find(r => hints.some(h => r.slug.startsWith(`${h}/`)))
               : results[0];
             if (top && (!isIdentityEntity(top.slug, top.type) || sameEntityName(trimmed, top.title, top.slug))) {
-              const page = await engine.getPage(top.slug, pageOpts); // gbrain-allow-unscoped-getpage: read-only retirement check on keyword hit
-              const live = page ? await resolveLivePageSlug(engine, top.slug, page, opts.sourceId) : top.slug;
-              if (live) { cache.set(cacheKey, live); return live; }
+              cache.set(cacheKey, top.slug);
+              return top.slug;
             }
           }
         } catch { /* search errors are non-fatal; fall through to null */ }
@@ -1954,7 +1954,7 @@ export function makeResolver(
       cache.set(cacheKey, null);
       return null;
     },
-  }), (slugs) => resolveLiveSlugsBatchWithStatus(engine, opts.sourceId, slugs)), checkKnownRetired);
+  };
 }
 
 // ─── Frontmatter extractor ──────────────────────────────────────
@@ -2099,22 +2099,15 @@ export async function extractFrontmatterLinks(
               ? Promise.resolve(null)
               : resolver.resolve(linkTarget, mapping.dirHint, allowBasename ? { globalBasename: true, selfSlug: slug } : undefined));
           if (!resolved && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
-            && ((canonicalAttendance && resolver.resolveAttendance)
-              ? (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/'))
-              : !isGlobalBasenameResolver(resolver))) {
-            const canonFn = getCanonicalTargetResolver(resolver);
-            const rawHits = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
-            const canon = canonFn ? await canonFn(rawHits) : { live: rawHits, hasDeadEnd: false };
-            if (!canon.hasDeadEnd) {
-              const rawMatches = canon.live.filter((s) => s !== slug);
-              if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);
-              const matches = canonicalAttendance && targetType ? rawMatches.filter(s => targetType(s) === 'person') : rawMatches;
-              if (matches.length === 1) resolved = matches[0];
-            }
+            && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
+            const rawMatches = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
+            if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);
+            const matches = canonicalAttendance && targetType ? rawMatches.filter(s => targetType(s) === 'person') : rawMatches;
+            if (matches.length === 1) resolved = matches[0];
           }
         }
         if (!resolved) {
-          if (mapping.type === 'attended' && (hasExplicitSlugField || isExplicitAttendanceRef(lookupValue) || isExplicitAttendanceRef(name)) && !(await isKnownRetiredTarget(resolver, linkTarget, mapping.dirHint))) attendanceComplete = false;
+          if (mapping.type === 'attended' && (hasExplicitSlugField || isExplicitAttendanceRef(lookupValue) || isExplicitAttendanceRef(name))) attendanceComplete = false;
           unresolved.push({ field, name, ...(qualified ? { reason: 'missing_target' as const } : {}) });
           continue;
         }

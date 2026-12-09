@@ -79,7 +79,7 @@ import { addProjectedPageTimeline, addProjectedTimelineBatch } from '../core/tru
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { pathToSlug, slugifyPath, slugifySegment, readMetafilePagesMode, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
-import { getPageTargetResolver, indexMarkdownTree, indexSlugPath, loadFsPageTypesWithRetirement, markdownWalk, maskYamlFrontmatter, withEndpointPageTypes, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
+import { indexMarkdownTree, indexSlugPath, markdownWalk, withEndpointPageTypes, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
 // v0.41.18.0: withRetry + isRetryableConnError + WithRetryOpts moved to
 // src/core/retry.ts as the canonical primitive. Engine methods
 // (addLinksBatch/addTimelineEntriesBatch/upsertChunks) now self-retry via
@@ -480,7 +480,15 @@ async function loadSourceLinkPacks(engine: BrainEngine, sourceIds: string[], pac
   }
 }
 
-const loadFsPageTypes = loadFsPageTypesWithRetirement;
+function loadFsPageTypes(files: ReadonlyArray<{ path: string; relPath: string }>, pack: LinkExtractionPack | null): Map<string, string> {
+  const types = new Map<string, string>();
+  const activePack = pack?.page_types ? { page_types: pack.page_types } : undefined;
+  for (const file of files) {
+    try { types.set(pathToSlug(file.relPath), parseMarkdown(readFileSync(file.path, 'utf-8'), file.relPath, { activePack }).type); }
+    catch { types.set(pathToSlug(file.relPath), 'unknown'); }
+  }
+  return types;
+}
 
 /**
  * Old slugs of renamed pages (slug_aliases), mapped to their current slug when
@@ -511,8 +519,6 @@ export async function extractLinksFromFile(
   // Renamed pages: `allSlugs` also holds their old slugs (see
   // loadSlugAliasTargets), which resolve here to the page's current slug.
   const canonical = (target: string) => opts?.aliases?.get(target) ?? target;
-  const targetResolver = getPageTargetResolver(opts?.pageTypes);
-  const resolveTarget = (target: string): string | null => { const c = canonical(target); return targetResolver ? targetResolver(c) : c; };
   const slug = pathToSlug(relPath);
   const fileDir = dirname(relPath);
   // Issue #972: globalBasename routes bare `[[name]]` wikilinks through
@@ -530,7 +536,7 @@ export async function extractLinksFromFile(
   // Issue #972 (codex [P2]): strip code fences before scanning so a
   // `[[name]]` inside a code block doesn't create an FS edge. Mirrors the
   // DB path, which goes through extractEntityRefs (which strips internally).
-  const scanContent = stripCodeBlocks(maskYamlFrontmatter(content));
+  const scanContent = stripCodeBlocks(content);
   const isRetiredOrigin = isRetiredPageFrontmatter(fm);
   const isAttendancePage = isAttendanceOriginPage({ type: guessedPageType, slug, frontmatter: fm });
   const attendanceRanges = !isRetiredOrigin && isAttendancePage ? attendanceEvidenceRanges(content) : [];
@@ -594,11 +600,9 @@ export async function extractLinksFromFile(
     const hints = Array.isArray(dirHint) ? dirHint : dirHint ? [dirHint] : ['people'];
     const candidates = value.includes('/') ? [value] : hints.flatMap(hint =>
       [...new Set([normalizeBasename(value), slugifySegment(value)])].filter(Boolean).map(form => `${hint}/${form}`));
-    const matches = [...new Set(candidates.filter(c => allSlugs.has(c))
-      .map(c => resolveTarget(c))
-      .filter((t): t is string => t !== null
-        && (opts?.pageTypes?.get(t) ?? parseMarkdown('', `${t}.md`, { activePack }).type) === 'person'))];
-    return matches.length === 1 ? matches[0] : null;
+    const matches = [...new Set(candidates.filter(c => allSlugs.has(c)
+      && (opts?.pageTypes?.get(canonical(c)) ?? parseMarkdown('', `${canonical(c)}.md`, { activePack }).type) === 'person'))];
+    return matches.length === 1 ? canonical(matches[0]) : null;
   };
   if (!isRetiredOrigin && isAttendancePage && !packOwnsAttendance) {
     for (const item of extractPlainTextBodyAttendees(content, { isTranscriptLike: isTranscriptLikeOrigin({ type: guessedPageType, slug, frontmatter: fm }) })) {
@@ -614,15 +618,20 @@ export async function extractLinksFromFile(
       async resolve(name: string, dirHint?: string | string[]): Promise<string | null> {
         if (!name) return null;
         const trimmed = name.trim();
+        // Same exact candidates as makeResolver step 1 (slug-shaped value,
+        // then the slug sync mints for the path). Exact Set membership
+        // guards it, so no false positives.
         const exact = exactSlugCandidates(trimmed).find(candidate => allSlugs.has(candidate));
-        if (exact) return resolveTarget(exact);
+        if (exact) return canonical(exact);
         const hints = Array.isArray(dirHint) ? dirHint : (dirHint ? [dirHint] : []);
+        // Both slug grammars, as in makeResolver step 2 (#4855): the folded
+        // basename form and the unfolded page-slug form sync mints.
         const forms = new Set([normalizeBasename(trimmed), slugifySegment(trimmed)]);
         for (const hint of hints) {
           if (!hint) continue;
           for (const form of forms) {
             const candidate = `${hint}/${form}`;
-            if (allSlugs.has(candidate)) return resolveTarget(candidate);
+            if (allSlugs.has(candidate)) return canonical(candidate);
           }
         }
         return null;

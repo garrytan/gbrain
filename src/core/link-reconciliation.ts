@@ -12,8 +12,7 @@ import { DerivedLinkSettingsChangedError } from './derived-links.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
 import { extractSegmentedPageLinks } from './page-body/segment-links.ts';
 import type { TemporalBody } from './link-temporal-apply.ts';
-import { buildPersonAttendanceIndex, collapseRetiredAttendancePeople, isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extraction.ts';
-import { attachCanonicalTargetResolver, attachRetiredTargetCheck, attachTraversedRedirects, consumeTraversedRedirects, isRetiredPageFrontmatter, markGlobalBasenameResolver, resolveRetiredChainFromMap, type TraversedRedirectRef } from './entities/resolve.ts';
+import { buildPersonAttendanceIndex, isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extraction.ts';
 
 export interface LinkPageMetadata {
   slug: string;
@@ -29,10 +28,6 @@ export interface LinkPageMetadata {
   category?: unknown;
   source_type?: unknown;
   tags?: unknown;
-  canonical?: unknown;
-  status?: unknown;
-  superseded_by?: unknown;
-  merged_into?: unknown;
   knowledge_revision: string;
 }
 
@@ -49,8 +44,7 @@ const LINK_PAGE_METADATA_COLUMNS = `p.slug, p.source_id, p.type, p.title, p.fron
   pa.page_aliases, p.frontmatter->>'email' AS email, p.frontmatter->'emails' AS emails,
   p.frontmatter->>'subtype' AS subtype, p.frontmatter->>'legacy_type' AS legacy_type,
   p.frontmatter->>'category' AS category, p.frontmatter->>'source_type' AS source_type,
-  p.frontmatter->'tags' AS tags, p.frontmatter->'canonical' AS canonical, p.frontmatter->'status' AS status,
-  p.frontmatter->'superseded_by' AS superseded_by, p.frontmatter->'merged_into' AS merged_into, p.knowledge_revision`;
+  p.frontmatter->'tags' AS tags, p.knowledge_revision`;
 
 const PAGE_ALIASES_JOIN = `LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm) AS page_aliases FROM page_aliases pa
   WHERE pa.source_id = p.source_id AND pa.slug = p.slug) pa ON true`;
@@ -63,91 +57,26 @@ export async function loadLinkPageMetadata(engine: Pick<BrainEngine, 'executeRaw
 export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sourceId: string): SlugResolver {
   const inSource = pages.filter(page => page.source_id === sourceId);
   const index = buildSourceLocalReferenceIndex(inSource);
-  const bySourceSlug = new Map<string, Map<string, LinkPageMetadata>>();
+  const slugsBySource = new Map<string, Set<string>>();
   for (const page of pages) {
-    let map = bySourceSlug.get(page.source_id);
-    if (!map) { map = new Map(); bySourceSlug.set(page.source_id, map); }
-    map.set(page.slug, page);
+    let set = slugsBySource.get(page.source_id);
+    if (!set) { set = new Set(); slugsBySource.set(page.source_id, set); }
+    set.add(page.slug);
   }
-  const inSourceBySlug = bySourceSlug.get(sourceId) ?? new Map<string, LinkPageMetadata>();
-  const traversed = new Map<string, TraversedRedirectRef>();
-  const recordHop = (srcId: string, hopSlug: string): void => {
-    traversed.set(`${srcId}\0${hopSlug}`, { sourceId: srcId, slug: hopSlug });
-  };
-  const canonicalize = (srcId: string, slug: string): string | null => {
-    const map = bySourceSlug.get(srcId);
-    if (!map) return null;
-    const { target, hops } = resolveRetiredChainFromMap(map, slug);
-    for (const hop of hops) recordHop(srcId, hop);
-    return target?.slug ?? null;
-  };
-  const canonicalizeBatch = (slugs: readonly string[]) => {
-    const live = new Set<string>();
-    const deadEnds: string[] = [];
-    for (const s of slugs) {
-      const target = canonicalize(sourceId, s);
-      if (target) live.add(target);
-      else deadEnds.push(s);
-    }
-    return { live: [...live], hasDeadEnd: deadEnds.length > 0, deadEnds };
-  };
-  const personRows = inSource.filter(page => page.type === 'person').map(page => ({
+  const people = inSource.filter(page => page.type === 'person').map(page => ({
     slug: page.slug,
-    type: page.type,
     title: page.title,
     aliases: page.aliases,
     extraAliases: Array.isArray(page.page_aliases) ? page.page_aliases.filter((v): v is string => typeof v === 'string') : undefined,
     email: page.email,
     emails: page.emails,
-    canonical: page.canonical,
-    status: page.status,
-    superseded_by: page.superseded_by,
-    merged_into: page.merged_into,
   }));
-  const collapsed = collapseRetiredAttendancePeople(personRows, inSourceBySlug);
-  const attendanceIndex = buildPersonAttendanceIndex(collapsed.people);
-  const deadRetiredPeople = personRows.filter(p => collapsed.retiredToLive.get(p.slug) === null);
-  const deadRetiredIndex = deadRetiredPeople.length > 0 ? buildPersonAttendanceIndex(deadRetiredPeople) : null;
-  const checkKnownRetired = async (name: string, dirHint?: string | string[]): Promise<boolean> => {
-    if (!name) return false;
-    let value = name.trim();
-    const colon = value.indexOf(':');
-    if (colon !== -1 && isValidSourceId(value.slice(0, colon))) {
-      const targetSrc = value.slice(0, colon);
-      const rest = value.slice(colon + 1).trim();
-      const map = bySourceSlug.get(targetSrc);
-      const found = map?.get(rest) ?? map?.get(slugifyPath(rest));
-      return Boolean(found && isRetiredPageFrontmatter(found as unknown as Record<string, unknown>) && canonicalize(targetSrc, found.slug) === null);
-    }
-    const parsed = parseAttendanceEntry(value);
-    const lookup = parsed.explicitSlug ?? value;
-    const directMatches = index.resolveMatches(lookup, dirHint);
-    if (directMatches.length > 0) {
-      const batch = canonicalizeBatch(directMatches);
-      return batch.hasDeadEnd && batch.live.length === 0;
-    }
-    if (deadRetiredIndex) {
-      const res = deadRetiredIndex.resolve(value, dirHint, sourceId);
-      if (res.status === 'matched') { canonicalize(sourceId, res.slug); return true; }
-      if (res.status === 'ambiguous') return true;
-    }
-    if (!lookup.includes('/')) {
-      const bm = index.basenameMatches(lookup);
-      if (bm.length > 0) {
-        const batch = canonicalizeBatch(bm);
-        return batch.hasDeadEnd && batch.live.length === 0;
-      }
-    }
-    return false;
-  };
-  return attachTraversedRedirects(attachRetiredTargetCheck(attachCanonicalTargetResolver(markGlobalBasenameResolver({
+  const attendanceIndex = buildPersonAttendanceIndex(people);
+  return {
     async resolveAttendance(name, dirHint) {
       if (!name) return null;
       const res = attendanceIndex.resolve(name, dirHint, sourceId);
-      if (res.status === 'matched') {
-        for (const contribSlug of collapsed.retiredContributorsByLive.get(res.slug) ?? []) recordHop(sourceId, contribSlug);
-        return res.slug;
-      }
+      if (res.status === 'matched') return res.slug;
       if (res.status === 'unmatched') {
         const parsed = parseAttendanceEntry(name);
         if (parsed.explicitSlug && (!parsed.sourcePrefix || parsed.sourcePrefix === sourceId)) {
@@ -156,7 +85,7 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
       }
       return null;
     },
-    async resolve(name, dirHint, resolveOpts?) {
+    async resolve(name, dirHint) {
       if (!name) return null;
       let value = name.trim();
       const colon = value.indexOf(':');
@@ -164,35 +93,19 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
         if (value.slice(0, colon) !== sourceId) return null;
         value = value.slice(colon + 1);
       }
-      const rawMatches = index.resolveMatches(value, dirHint);
-      if (rawMatches.length > 0) {
-        const batch = canonicalizeBatch(rawMatches);
-        if (batch.hasDeadEnd) return null;
-        return batch.live.length === 1 ? batch.live[0] : null;
-      }
-      if (resolveOpts?.globalBasename) {
-        const bmRaw = index.basenameMatches(value).filter(s => s !== resolveOpts.selfSlug);
-        const batch = canonicalizeBatch(bmRaw);
-        if (batch.hasDeadEnd) return null;
-        const bm = batch.live.filter(s => s !== resolveOpts.selfSlug);
-        if (bm.length === 1) return bm[0];
-      }
-      return null;
+      const matches = index.resolveMatches(value, dirHint);
+      return matches.length === 1 ? matches[0] : null;
     },
     async resolveQualified(targetSourceId, targetSlug) {
-      const map = bySourceSlug.get(targetSourceId);
-      if (!map) return null;
+      const set = slugsBySource.get(targetSourceId);
+      if (!set) return null;
       const trimmed = targetSlug.trim();
-      if (map.has(trimmed)) return canonicalize(targetSourceId, trimmed);
+      if (set.has(trimmed)) return trimmed;
       const slugified = slugifyPath(trimmed);
-      return map.has(slugified) ? canonicalize(targetSourceId, slugified) : null;
+      return set.has(slugified) ? slugified : null;
     },
     async resolveBasenameMatches(name) { return index.basenameMatches(name); },
-  }), async (slugs) => canonicalizeBatch(slugs)), checkKnownRetired), () => {
-    const out = [...traversed.values()];
-    traversed.clear();
-    return out;
-  });
+  };
 }
 
 export interface SourceLinkReconciliationResult {
@@ -253,7 +166,6 @@ export async function reconcileSourceLinks(
           const resolved = sourcesOf.resolve({ targetSlug: slug, targetSourceId: source, linkType: '', context: '' });
           return resolved.ok ? metadata.get(`${resolved.toSourceId}\0${slug}`)?.type : undefined;
         } };
-      consumeTraversedRedirects(resolver);
       // A segmented body is read block by block, and its temporal inputs with it (the publication never reads it).
       const extracted: PageLinksResult & { temporalBody?: TemporalBody } = isSegmentedPage(page)
         ? await extractSegmentedPageLinks(engine, { id: Number(page.id), slug: page.slug, source_id: sourceId, type: page.type, frontmatter: page.frontmatter },
@@ -282,10 +194,9 @@ export async function reconcileSourceLinks(
         originSourceId: sourceId, crossSourceAllowed: sourcesOf.crossSourceAllowed, resolve: sourcesOf.resolve }) : [];
       let written: { created: number; removed: number };
       try {
-        const traversedHops = consumeTraversedRedirects(resolver);
         written = await engine.replaceDerivedLinks({ slug: page.slug, sourceId,
           expectedRevision: snapshot.revision, sourceIncarnation }, rows, { lineGrammar: grammar,
-          wanted: { producers: ['body', 'frontmatter'], rows: wanted, readAt }, expectedEndpoints: capturedLinkEndpoints(rows, metadata, undefined, traversedHops),
+          wanted: { producers: ['body', 'frontmatter'], rows: wanted, readAt }, expectedEndpoints: capturedLinkEndpoints(rows, metadata),
           ...(extracted.temporalBody ? { temporalBody: extracted.temporalBody } : {}) });
       } catch (error) {
         if (!(error instanceof DerivedLinkSettingsChangedError)) throw error;
@@ -315,7 +226,6 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
   opts: { pack: LinkExtractionPack | null; globalBasename: boolean }): Promise<number | null | undefined> {
   const { metadata, resolver, resolve } = ownership;
   const parsed = parseMarkdown(content, `${slug}.md`, { activePack: opts.pack?.page_types ? { page_types: opts.pack.page_types } : undefined });
-  consumeTraversedRedirects(resolver);
   const extracted = await extractPageLinks(slug, content, parsed.frontmatter, snapshot.page.type, resolver,
     { ...opts, skipFrontmatter: !includeFrontmatter, targetType: (targetSlug, targetSourceId) => {
       const result = resolve(slug, { targetSlug, targetSourceId, linkType: '', context: '' });
@@ -335,11 +245,10 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
     if (!resolved.ok) return null;
     rows.push(resolvedLinkCandidate(candidate, slug, sourceId, resolved));
   }
-  const traversedHops = consumeTraversedRedirects(resolver);
   const result = await engine.replaceDerivedLinks({ slug, sourceId, expectedRevision: snapshot.revision,
     sourceIncarnation: snapshot.sourceIncarnation }, rows, { includeFrontmatter, preserveExisting: true,
     includeLegacyNullProducer: false,
-    expectedEndpoints: capturedLinkEndpoints(rows, metadata, undefined, traversedHops) });
+    expectedEndpoints: capturedLinkEndpoints(rows, metadata) });
   return result.created;
 }
 
@@ -455,16 +364,10 @@ export function makeLinkSourceResolver(pageSlug: string, pageSourceId: string,
  * rule lives; the managed preparation and both DB walks call it.
  */
 export function capturedLinkEndpoints(links: LinkBatchInput[], metadata: ReadonlyMap<string, Pick<LinkPageMetadata, 'slug' | 'source_id' | 'knowledge_revision'>>,
-  origin?: { slug: string; sourceId: string }, extraEndpoints?: ReadonlyArray<TraversedRedirectRef>) {
+  origin?: { slug: string; sourceId: string }) {
   const keys = new Set(links.flatMap(link => [
     `${link.from_source_id ?? 'default'}\0${link.from_slug}`, `${link.to_source_id ?? 'default'}\0${link.to_slug}`,
   ]));
-  if (extraEndpoints) {
-    for (const ep of extraEndpoints) {
-      const k = `${ep.sourceId}\0${ep.slug}`;
-      if (metadata.has(k)) keys.add(k);
-    }
-  }
   if (origin) keys.delete(`${origin.sourceId}\0${origin.slug}`);
   return [...keys].map(key => {
     const endpoint = metadata.get(key);

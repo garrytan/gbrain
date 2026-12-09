@@ -15,7 +15,6 @@ import type { BrainEngine, LinkBatchInput } from '../engine.ts';
 import type { PageType } from '../types.ts';
 import {
   buildPersonAttendanceIndex,
-  collapseRetiredAttendancePeople,
   type PersonAttendanceIndex,
 } from '../attendance-extraction.ts';
 import { beliefCoveredSources, unmanagedBeliefPoint } from '../belief/projection-point.ts';
@@ -37,16 +36,13 @@ import { buildSourceLocalReferenceIndex } from '../source-local-reference-index.
 import { withoutGuestSources } from '../guests/derived.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { isValidSourceId } from '../source-id.ts';
-import { attachCanonicalTargetResolver } from '../entities/resolve.ts';
 import {
   listBackfillSources,
   loadAttendanceOriginBatch,
   loadExistingAttendedPairs,
   loadLivePersonEndpointKeys,
   loadSourcePeopleForBackfill,
-  loadSourceRetiredRedirectsForBackfill,
   loadUnchangedOriginKeys,
-  loadUnchangedRetiredPersonKeys,
   type BackfillOriginRow,
 } from '../engine-sql/attendance-backfill.ts';
 
@@ -106,8 +102,6 @@ interface SourceBackfillContext {
   sourceId: string;
   index: PersonAttendanceIndex;
   basenameMatches: (name: string) => string[];
-  retiredToLive: Map<string, string | null>;
-  retiredContributorsByLive: Map<string, Array<{ sourceId: string; slug: string; revision: string | null }>>;
   personSlugs: Set<string>;
   personRevisions: Map<string, string | null>;
   pack: LinkExtractionPack | null;
@@ -125,7 +119,7 @@ interface ResolutionTelemetry {
 }
 
 function makeBackfillResolver(ctx: SourceBackfillContext, telemetry: ResolutionTelemetry): SlugResolver {
-  return attachCanonicalTargetResolver({
+  return {
     async resolveAttendance(name: string, dirHint?: string | string[]): Promise<string | null> {
       const res = ctx.index.resolve(name, dirHint, ctx.sourceId);
       if (res.status === 'matched') return res.slug;
@@ -159,56 +153,17 @@ function makeBackfillResolver(ctx: SourceBackfillContext, telemetry: ResolutionT
     async resolveBasenameMatches(name: string): Promise<string[]> {
       return ctx.basenameMatches(name);
     },
-  }, async (slugs) => {
-    const live = new Set<string>();
-    const deadEnds: string[] = [];
-    for (const s of slugs) {
-      const target = ctx.retiredToLive.get(s) ?? null;
-      if (target) live.add(target);
-      else deadEnds.push(s);
-    }
-    return { live: [...live], hasDeadEnd: deadEnds.length > 0, deadEnds };
-  });
+  };
 }
 
 async function loadSourceContext(engine: BrainEngine, sourceId: string): Promise<SourceBackfillContext> {
-  const [peopleRows, retiredRedirectRows, resolvedPack] = await Promise.all([
+  const [peopleRows, resolvedPack] = await Promise.all([
     loadSourcePeopleForBackfill(engine, sourceId),
-    loadSourceRetiredRedirectsForBackfill(engine, sourceId),
     loadActivePackForEngine(engine, { remote: false, sourceId }),
   ]);
   const pack = resolvedPack.manifest;
-  const allPagesBySlug = new Map<string, { slug: string; type?: string; canonical?: unknown; status?: unknown; superseded_by?: unknown; merged_into?: unknown }>();
-  for (const r of retiredRedirectRows) allPagesBySlug.set(r.slug, r);
-  const personInputs = peopleRows.map(p => ({
-    id: p.id,
-    slug: p.slug,
-    type: 'person',
-    title: p.title,
-    email: p.email,
-    emails: p.emails,
-    aliases: p.aliases,
-    extraAliases: Array.isArray(p.page_aliases) ? p.page_aliases.filter((v): v is string => typeof v === 'string') : undefined,
-    canonical: p.canonical,
-    status: p.status,
-    superseded_by: p.superseded_by,
-    merged_into: p.merged_into,
-  }));
-  for (const p of personInputs) allPagesBySlug.set(p.slug, p);
-  const collapsed = collapseRetiredAttendancePeople(personInputs, allPagesBySlug);
-  const liveRows = peopleRows.filter(p => collapsed.retiredToLive.get(p.slug) === p.slug);
-  const personSlugs = new Set(liveRows.map(p => p.slug));
-  const allRevisions = new Map<string, string | null>();
-  for (const r of retiredRedirectRows) allRevisions.set(r.slug, r.knowledge_revision ?? null);
-  for (const p of peopleRows) allRevisions.set(p.slug, p.knowledge_revision ?? null);
-  const personRevisions = new Map(liveRows.map(p => [p.slug, p.knowledge_revision ?? null]));
-  const retiredContributorsByLive = new Map<string, Array<{ sourceId: string; slug: string; revision: string | null }>>();
-  for (const [liveSlug, retiredSlugs] of collapsed.retiredContributorsByLive) {
-    retiredContributorsByLive.set(
-      liveSlug,
-      retiredSlugs.map(slug => ({ sourceId, slug, revision: allRevisions.get(slug) ?? null })),
-    );
-  }
+  const personSlugs = new Set(peopleRows.map(p => p.slug));
+  const personRevisions = new Map(peopleRows.map(p => [p.slug, p.knowledge_revision ?? null]));
   const localRefIndex = buildSourceLocalReferenceIndex(peopleRows.map(p => ({
     slug: p.slug,
     source_id: sourceId,
@@ -217,13 +172,19 @@ async function loadSourceContext(engine: BrainEngine, sourceId: string): Promise
     aliases: p.aliases,
     knowledge_revision: p.knowledge_revision ?? '',
   })));
-  const index = buildPersonAttendanceIndex(collapsed.people);
+  const index = buildPersonAttendanceIndex(peopleRows.map(p => ({
+    id: p.id,
+    slug: p.slug,
+    title: p.title,
+    email: p.email,
+    emails: p.emails,
+    aliases: p.aliases,
+    extraAliases: Array.isArray(p.page_aliases) ? p.page_aliases.filter((v): v is string => typeof v === 'string') : undefined,
+  })));
   return {
     sourceId,
     index,
     basenameMatches: name => localRefIndex.basenameMatches(name),
-    retiredToLive: collapsed.retiredToLive,
-    retiredContributorsByLive,
     personSlugs,
     personRevisions,
     pack,
@@ -436,7 +397,6 @@ export async function runBackfillAttended(
     const batchInserts: LinkBatchInput[] = [];
     const batchOrigins = new Map<string, { sourceId: string; slug: string; revision: string | null }>();
     const batchPeople = new Map<string, { sourceId: string; slug: string; revision: string | null }>();
-    const batchRedirectRefs = new Map<string, { sourceId: string; slug: string; revision: string | null }>();
 
     for (const row of batch) {
       pagesScanned++;
@@ -479,9 +439,6 @@ export async function runBackfillAttended(
           slug: personSlug,
           revision: ctx.personRevisions.get(personSlug) ?? null,
         });
-        for (const contrib of ctx.retiredContributorsByLive.get(personSlug) ?? []) {
-          batchRedirectRefs.set(`${contrib.sourceId}\0${contrib.slug}`, contrib);
-        }
         if (sampleEdges.length < MAX_SAMPLES) {
           sampleEdges.push({
             source_id: row.source_id,
@@ -512,21 +469,13 @@ export async function runBackfillAttended(
           const rowsForSource = bySource.get(sid)!;
           const originsForSource = [...batchOrigins.values()].filter(o => o.sourceId === sid);
           const peopleForSource = [...batchPeople.values()].filter(p => p.sourceId === sid);
-          const redirectRefsForSource = [...batchRedirectRefs.values()].filter(r => r.sourceId === sid);
-          const ctxForSource = await getContext(sid);
           const validateAndInsert = async () => {
             const unchangedOrigins = await loadUnchangedOriginKeys(tx, originsForSource);
             const livePeople = await loadLivePersonEndpointKeys(tx, peopleForSource);
-            const unchangedRedirects = redirectRefsForSource.length > 0
-              ? await loadUnchangedRetiredPersonKeys(tx, redirectRefsForSource)
-              : null;
-            const verified = rowsForSource.filter(r => {
-              const fromSid = r.from_source_id ?? 'default';
-              const contribs = ctxForSource.retiredContributorsByLive.get(r.from_slug);
-              return unchangedOrigins.has(`${r.origin_source_id ?? 'default'}\0${r.origin_slug ?? r.to_slug}`)
-                && livePeople.has(`${fromSid}\0${r.from_slug}`)
-                && (!contribs || contribs.every(c => unchangedRedirects?.has(`${c.sourceId}\0${c.slug}`)));
-            });
+            const verified = rowsForSource.filter(r =>
+              unchangedOrigins.has(`${r.origin_source_id ?? 'default'}\0${r.origin_slug ?? r.to_slug}`)
+              && livePeople.has(`${r.from_source_id ?? 'default'}\0${r.from_slug}`),
+            );
             if (verified.length === 0) return 0;
             return tx.addLinksBatch(verified, { auditSite: 'addLinksBatch' });
           };

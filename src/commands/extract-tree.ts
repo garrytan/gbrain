@@ -6,29 +6,9 @@
 import { readFileSync, readdirSync, lstatSync } from 'fs';
 import { join, relative } from 'path';
 import { parseMarkdown } from '../core/markdown.ts';
-import { FRONTMATTER_CLOSE_RE } from '../core/data-frontmatter.ts';
-
-/** Replace YAML/JSON frontmatter bytes with spaces while preserving line breaks and body character offsets. */
-export function maskYamlFrontmatter(text: string): string {
-  const bomLen = text.startsWith('\uFEFF') ? 1 : 0;
-  const withoutBom = bomLen ? text.slice(1) : text;
-  const blankLead = /^(?:[\t ]*\r?\n)+(?=---)/.exec(withoutBom);
-  const leadLen = bomLen + (blankLead ? blankLead[0].length : 0);
-  const afterLead = text.slice(leadLen);
-  const opening = /^---([^\r\n]*)(?:\r?\n|$)/.exec(afterLead);
-  if (!opening || opening[1]!.startsWith('-') || opening[1]!.trimEnd().endsWith('---')) return text;
-  const lang = opening[1]!.trim().toLowerCase();
-  if (lang !== '' && lang !== 'yaml' && lang !== 'yml' && lang !== 'json') return text;
-  const rest = afterLead.slice(opening[0].length);
-  const closing = FRONTMATTER_CLOSE_RE.exec(rest);
-  if (!closing) return text;
-  const endOffset = leadLen + opening[0].length + closing.index + closing[0].length;
-  return text.slice(0, endOffset).replace(/[^\r\n]/g, ' ') + text.slice(endOffset);
-}
 import type { LinkExtractionPack } from '../core/link-extraction.ts';
 import { pathToSlug, pruneDir, isSyncable, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
 import { diskMetafileHeads, metafilePagePredicate } from '../core/sync-metafile-pages.ts';
-import { isRetiredPageFrontmatter, MAX_RETIREMENT_HOPS, resolveRetiredTargetFromMap, type RetirementMetadata } from '../core/entities/resolve.ts';
 
 /** The walk behind `walkMarkdownFiles`, in its order; yields after each directory it finishes. */
 export function* markdownWalk(dir: string, d: string, emit: (file: { path: string; relPath: string }) => void,
@@ -80,53 +60,6 @@ export function indexSlugPath(index: Map<string, string>, slug: string, relPath:
 /** What link extraction reads a page type through: a whole-tree map (full `gbrain extract`) or the sync hook's endpoint lookup. */
 export type PageTypeLookup = Pick<ReadonlyMap<string, string>, 'get'>;
 
-const PAGE_TARGET_RESOLVERS = new WeakMap<PageTypeLookup, (slug: string) => string | null>();
-
-export function attachPageTargetResolver(lookup: PageTypeLookup, resolver: (slug: string) => string | null): void {
-  PAGE_TARGET_RESOLVERS.set(lookup, resolver);
-}
-
-export function getPageTargetResolver(lookup: PageTypeLookup | undefined): ((slug: string) => string | null) | undefined {
-  return lookup ? PAGE_TARGET_RESOLVERS.get(lookup) : undefined;
-}
-
-export function loadFsPageTypesWithRetirement(
-  files: ReadonlyArray<{ path: string; relPath: string }>,
-  pack: LinkExtractionPack | null,
-): Map<string, string> {
-  const types = new Map<string, string>();
-  const retired = new Map<string, RetirementMetadata & { slug: string }>();
-  const activePack = pack?.page_types ? { page_types: pack.page_types } : undefined;
-  for (const file of files) {
-    const slug = pathToSlug(file.relPath);
-    try {
-      const parsed = parseMarkdown(readFileSync(file.path, 'utf-8'), file.relPath, { activePack });
-      types.set(slug, parsed.type);
-      if (isRetiredPageFrontmatter(parsed.frontmatter)) {
-        retired.set(slug, {
-          slug,
-          canonical: parsed.frontmatter.canonical,
-          status: parsed.frontmatter.status,
-          superseded_by: parsed.frontmatter.superseded_by,
-          merged_into: parsed.frontmatter.merged_into,
-        });
-      } else {
-        retired.delete(slug);
-      }
-    } catch { types.set(slug, 'unknown'); retired.delete(slug); }
-  }
-  if (retired.size > 0) {
-    attachPageTargetResolver(types, (startSlug) => {
-      if (!retired.has(startSlug)) return startSlug;
-      return resolveRetiredTargetFromMap(
-        { get: (s) => retired.get(s) ?? (types.has(s) ? { slug: s } : undefined) },
-        startSlug,
-      )?.slug ?? null;
-    });
-  }
-  return types;
-}
-
 /**
  * GBRA-133 2b.1: the sync hook's page types, parsed from the files of the link endpoints its pages actually look up
  * instead of from every file in the tree (`loadFsPageTypes`, which full `gbrain extract` keeps). `pass` runs the
@@ -142,54 +75,19 @@ export async function withEndpointPageTypes<T>(repoPath: string, tree: MarkdownT
   const lastWalked = slugToPath.size === files.length ? null : new Map(files.map(file => [file.slug, file.relPath]));
   const activePack = pack?.page_types ? { page_types: pack.page_types } : undefined;
   const types = new Map<string, string>();
-  const retired = new Map<string, (RetirementMetadata & { slug: string }) | null>();
   for (;;) {
     const missing = new Set<string>();
-    const lookup: PageTypeLookup = {
-      get: (slug) => {
-        const type = types.get(slug);
-        if (type === undefined && slugToPath.has(slug)) missing.add(slug);
-        return type;
-      },
-    };
-    attachPageTargetResolver(lookup, (startSlug) => {
-      let current: string | null = startSlug;
-      const seen = new Set<string>();
-      while (current && !seen.has(current) && seen.size <= MAX_RETIREMENT_HOPS) {
-        seen.add(current);
-        if (!types.has(current)) {
-          if (slugToPath.has(current)) { missing.add(current); return current; }
-          return null;
-        }
-        const meta = retired.get(current);
-        if (!meta) return current;
-        const resolved = resolveRetiredTargetFromMap(
-          { get: (s) => {
-            if (!types.has(s)) { if (slugToPath.has(s)) missing.add(s); return undefined; }
-            return retired.get(s) ?? { slug: s };
-          } },
-          current,
-        );
-        return resolved?.slug ?? null;
-      }
-      return null;
-    });
-    const result = await pass(lookup);
+    const result = await pass({ get: (slug) => {
+      const type = types.get(slug);
+      if (type === undefined && slugToPath.has(slug)) missing.add(slug);
+      return type;
+    } });
     if (!missing.size) return result;
     for (const slug of missing) {
       const relPath = lastWalked?.get(slug) ?? slugToPath.get(slug)!;
       // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relPath is an entry of the walkMarkdownFiles(repoPath) walk the caller indexed, never caller input
-      try {
-        const parsed = parseMarkdown(readFileSync(join(repoPath, relPath), 'utf-8'), relPath, { activePack });
-        types.set(slug, parsed.type);
-        retired.set(slug, isRetiredPageFrontmatter(parsed.frontmatter) ? {
-          slug,
-          canonical: parsed.frontmatter.canonical,
-          status: parsed.frontmatter.status,
-          superseded_by: parsed.frontmatter.superseded_by,
-          merged_into: parsed.frontmatter.merged_into,
-        } : null);
-      } catch { types.set(slug, 'unknown'); retired.set(slug, null); }
+      try { types.set(slug, parseMarkdown(readFileSync(join(repoPath, relPath), 'utf-8'), relPath, { activePack }).type); }
+      catch { types.set(slug, 'unknown'); }
     }
   }
 }

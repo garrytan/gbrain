@@ -15,6 +15,8 @@ import { isChronicleEligible } from '../src/core/chronicle/eligibility.ts';
 import { decideChronicle, RETIRE_REASONS } from '../src/core/chronicle/ledger.ts';
 import { chronicleBackstopReceipt } from '../src/core/chronicle/reasons.ts';
 import { runBackfillAttended } from '../src/core/repair/backfill-attended.ts';
+import { previewAttendanceRepair } from '../src/core/attendance-repair.ts';
+import { importFromContent } from '../src/core/import-file.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 
 let engine: PGLiteEngine;
@@ -358,9 +360,88 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
         [slug],
       );
       expect(isRetiredPageFrontmatter(fm), label).toBe(row.retired);
-      if (label === 'merged-tab' || label === 'superseded-crlf') {
+      if (label === 'superseded-ws') {
         expect(row.retired, label).toBe(false);
       }
+      if (label === 'merged-tab' || label === 'superseded-crlf') {
+        expect(row.retired, label).toBe(true);
+      }
     }
+  });
+
+  test('Astra #5: attendance-repair suppresses attended edges on retired meetings', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-ar', 'src-ar', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await importFromContent(engine, 'people/alice-ar', '---\ntype: person\ntitle: Alice Repair\n---\n', { noEmbed: true, sourceId: 'src-ar' });
+    await importFromContent(engine, 'meetings/live-ar', '---\ntype: meeting\ntitle: Live AR\n---\n\nAttendees: [[people/alice-ar]]\n', { noEmbed: true, sourceId: 'src-ar' });
+    await importFromContent(engine, 'meetings/retired-ar', '---\ntype: meeting\ntitle: Retired AR\nmerged_into: meetings/live-ar\n---\n\nAttendees: [[people/alice-ar]]\n', { noEmbed: true, sourceId: 'src-ar' });
+
+    const preview = await previewAttendanceRepair(engine, { remote: false, sourceId: 'src-ar' });
+    const liveOrigin = preview.origins.find(o => o.page.slug === 'meetings/live-ar');
+    const retiredOrigin = preview.origins.find(o => o.page.slug === 'meetings/retired-ar');
+    expect(liveOrigin?.add.length).toBe(1);
+    expect(retiredOrigin?.add.length ?? 0).toBe(0);
+  });
+
+  test('Astra #7: extractTimelineFromMeetings rechecks retirement inside flush before inserting rows', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-tl-race', 'src-tl-race', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await importFromContent(engine, 'people/alice-race', '---\ntype: person\ntitle: Alice Race\n---\n', { noEmbed: true, sourceId: 'src-tl-race' });
+    await importFromContent(engine, 'people/bob-race', '---\ntype: person\ntitle: Bob Race\n---\n', { noEmbed: true, sourceId: 'src-tl-race' });
+    await importFromContent(engine, 'meetings/race-meeting', '---\ntype: meeting\ntitle: Race Meeting\ndate: 2026-06-01\n---\n\nDiscussed with Alice Race and Bob Race.\n', { noEmbed: true, sourceId: 'src-tl-race' });
+    await engine.addLinksBatch([
+      { from_slug: 'people/alice-race', to_slug: 'meetings/race-meeting', from_source_id: 'src-tl-race', to_source_id: 'src-tl-race', origin_slug: 'meetings/race-meeting', origin_source_id: 'src-tl-race', link_type: 'attended', link_source: 'frontmatter' },
+      { from_slug: 'people/bob-race', to_slug: 'meetings/race-meeting', from_source_id: 'src-tl-race', to_source_id: 'src-tl-race', origin_slug: 'meetings/race-meeting', origin_source_id: 'src-tl-race', link_type: 'attended', link_source: 'frontmatter' },
+    ]);
+
+    // Retire the meeting right after discovery (before flush writes timeline_entries)
+    let retiredOnce = false;
+    const origExec = engine.executeRaw.bind(engine);
+    const wrapped = async (...args: any[]) => {
+      const res = await (origExec as any)(...args);
+      if (!retiredOnce && typeof args[0] === 'string' && args[0].includes("l.link_type = 'attended'")) {
+        retiredOnce = true;
+        delete (engine as any).executeRaw;
+        await origExec(
+          "UPDATE pages SET frontmatter = frontmatter || '{\"merged_into\":\"meetings/other\"}'::jsonb WHERE source_id = 'src-tl-race' AND slug = 'meetings/race-meeting'",
+        );
+      }
+      return res;
+    };
+    (engine as any).executeRaw = wrapped;
+    try {
+      const res = await extractTimelineFromMeetings(engine, { sourceIdFilter: 'src-tl-race' });
+      expect(res.entries_created).toBe(0);
+    } finally {
+      delete (engine as any).executeRaw;
+    }
+
+    // Now restore the meeting and instead retire only people/alice-race right before flush
+    await engine.executeRaw(
+      "UPDATE pages SET frontmatter = frontmatter - 'merged_into' WHERE source_id = 'src-tl-race' AND slug = 'meetings/race-meeting'",
+    );
+    let retiredAttendee = false;
+    (engine as any).executeRaw = async (...args: any[]) => {
+      const res = await (origExec as any)(...args);
+      if (!retiredAttendee && typeof args[0] === 'string' && args[0].includes("l.link_type = 'attended'")) {
+        retiredAttendee = true;
+        delete (engine as any).executeRaw;
+        await origExec(
+          "UPDATE pages SET frontmatter = frontmatter || '{\"canonical\":false}'::jsonb WHERE source_id = 'src-tl-race' AND slug = 'people/alice-race'",
+        );
+      }
+      return res;
+    };
+    try {
+      await extractTimelineFromMeetings(engine, { sourceIdFilter: 'src-tl-race' });
+    } finally {
+      delete (engine as any).executeRaw;
+    }
+    const written = await engine.executeRaw<{ slug: string }>(
+      "SELECT p.slug FROM timeline_entries t JOIN pages p ON p.id = t.page_id WHERE p.source_id = 'src-tl-race' AND t.source = 'extract-timeline-from-meetings:meetings/race-meeting' ORDER BY p.slug",
+    );
+    expect(written.map(r => r.slug)).toEqual(['people/bob-race']);
   });
 });

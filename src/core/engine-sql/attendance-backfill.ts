@@ -19,20 +19,6 @@ export interface BackfillPersonRow {
   emails: unknown;
   aliases: unknown;
   page_aliases: unknown;
-  canonical?: unknown;
-  status?: unknown;
-  superseded_by?: unknown;
-  merged_into?: unknown;
-  knowledge_revision: string | null;
-}
-
-export interface BackfillRetiredRedirectRow {
-  slug: string;
-  type: string;
-  canonical?: unknown;
-  status?: unknown;
-  superseded_by?: unknown;
-  merged_into?: unknown;
   knowledge_revision: string | null;
 }
 
@@ -96,10 +82,6 @@ export async function loadSourcePeopleForBackfill(
            p.frontmatter->'emails' AS emails,
            p.frontmatter->'aliases' AS aliases,
            pa.page_aliases,
-           p.frontmatter->'canonical' AS canonical,
-           p.frontmatter->'status' AS status,
-           p.frontmatter->'superseded_by' AS superseded_by,
-           p.frontmatter->'merged_into' AS merged_into,
            p.knowledge_revision::text AS knowledge_revision
     FROM pages p
     LEFT JOIN (
@@ -114,29 +96,6 @@ export async function loadSourcePeopleForBackfill(
     ORDER BY p.id ASC
   `);
   return engine.executeRaw<BackfillPersonRow>(q.text, q.params);
-}
-
-/** Load retired non-person pages for one source so multi-hop person redirects through intermediate hops resolve and fence cleanly. */
-export async function loadSourceRetiredRedirectsForBackfill(
-  engine: Pick<BrainEngine, 'executeRaw'>,
-  sourceId: string,
-): Promise<BackfillRetiredRedirectRow[]> {
-  const q = renderFragment(sqlFragment`
-    SELECT p.slug,
-           p.type,
-           p.frontmatter->'canonical' AS canonical,
-           p.frontmatter->'status' AS status,
-           p.frontmatter->'superseded_by' AS superseded_by,
-           p.frontmatter->'merged_into' AS merged_into,
-           p.knowledge_revision::text AS knowledge_revision
-    FROM pages p
-    WHERE p.source_id = ${sourceId}
-      AND p.deleted_at IS NULL
-      AND p.type <> 'person'
-      AND ${trustedSql(retiredPageSql('p'))}
-    ORDER BY p.id ASC
-  `);
-  return engine.executeRaw<BackfillRetiredRedirectRow>(q.text, q.params);
 }
 
 /**
@@ -159,9 +118,9 @@ export async function loadAttendanceOriginBatch(
            p.knowledge_revision::text AS knowledge_revision
     FROM pages p
     WHERE p.deleted_at IS NULL
-      AND NOT ${trustedSql(retiredPageSql('p'))}
       AND p.source_id = ANY(${opts.sourceIds}::text[])
       AND p.id > ${opts.afterId}
+      AND NOT ${trustedSql(retiredPageSql('p'))}
       AND (p.frontmatter IS NULL OR NOT (p.frontmatter ? 'quarantine'))
       AND COALESCE(p.links_extract_failure->>'state', '') <> 'held'
       AND (
@@ -260,32 +219,6 @@ export async function loadLivePersonEndpointKeys(
      AND p.slug = v.slug
     WHERE p.deleted_at IS NULL
       AND p.type = 'person'
-      AND NOT ${trustedSql(retiredPageSql('p'))}
-      AND p.knowledge_revision::text IS NOT DISTINCT FROM v.expected_rev
-    ORDER BY p.source_id, p.slug
-    FOR SHARE OF p
-  `);
-  const rows = await tx.executeRaw<{ source_id: string; slug: string }>(q.text, q.params);
-  return new Set(rows.map(row => `${row.source_id}\0${row.slug}`));
-}
-
-/** Inside the apply transaction, lock (FOR SHARE) and confirm every traversed retired redirect hop still holds its revision. */
-export async function loadUnchangedRetiredPersonKeys(
-  tx: Pick<BrainEngine, 'executeRaw'>,
-  people: ReadonlyArray<{ sourceId: string; slug: string; revision: string | null }>,
-): Promise<Set<string>> {
-  if (people.length === 0) return new Set();
-  const sourceIds = people.map(p => p.sourceId);
-  const slugs = people.map(p => p.slug);
-  const revisions = people.map(p => p.revision);
-  const q = renderFragment(sqlFragment`
-    SELECT p.source_id, p.slug
-    FROM unnest(${sourceIds}::text[], ${slugs}::text[], ${revisions}::text[]) AS v(source_id, slug, expected_rev)
-    JOIN pages p
-      ON p.source_id = v.source_id
-     AND p.slug = v.slug
-    WHERE p.deleted_at IS NULL
-      AND ${trustedSql(retiredPageSql('p'))}
       AND p.knowledge_revision::text IS NOT DISTINCT FROM v.expected_rev
     ORDER BY p.source_id, p.slug
     FOR SHARE OF p

@@ -34,9 +34,6 @@ import { privatePagesFilterForCaller, remoteReadFloorSql } from '../search/priva
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { BASENAME_DIRS, PREFIX_EXPANSION_DIRS } from './basename-dirs.ts';
-import { isRetiredPageFrontmatter, MAX_RETIREMENT_HOPS, redirectSlug, RETIRED_WS_SQL, retiredPageSql, trimAsciiWs } from './retirement.ts';
-export { isRetiredPageFrontmatter, MAX_RETIREMENT_HOPS, redirectSlug, RETIRED_WS_SQL, retiredPageSql };
-import { isKnownRetiredDeadEndSql, resolveLiveSlugsBatchSql, type LiveSlugBatchResult } from '../engine-sql/retirement-lookup.ts';
 
 /**
  * Canonicalize a free-form entity reference to a page slug.
@@ -240,7 +237,42 @@ export function sameEntityName(reference: string, candidateTitle: string | null 
  * and a merged company or a superseded decision is still a record of its own
  * unless it names a target.
  */
+const RETIRED_STATUS_RE = /(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)/i;
 
+function trimSpaces(value: string): string {
+  return value.replace(/^ +| +$/g, '');
+}
+
+function jsonbText(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+/** JS mirror of `retiredPageSql` and Rust `cli_reads/{entities,reads}.rs` (Postgres `jsonb ->> key` coercion and U+0020 `btrim`). */
+export function isRetiredPageFrontmatter(frontmatter: Record<string, unknown> | null | undefined): boolean {
+  if (!frontmatter || typeof frontmatter !== 'object') return false;
+  const canonical = jsonbText(frontmatter.canonical).toLowerCase();
+  if (canonical === 'false' || canonical === 'no') return true;
+  if (trimSpaces(jsonbText(frontmatter.superseded_by)) !== '') return true;
+  if (trimSpaces(jsonbText(frontmatter.merged_into)) !== '') return true;
+  if (RETIRED_STATUS_RE.test(jsonbText(frontmatter.status))) return true;
+  return false;
+}
+
+export function retiredPageSql(p: string): string {
+  return `(lower(COALESCE(${p}.frontmatter->>'canonical', '')) IN ('false', 'no')
+    OR btrim(COALESCE(${p}.frontmatter->>'superseded_by', '')) <> ''
+    OR btrim(COALESCE(${p}.frontmatter->>'merged_into', '')) <> ''
+    OR lower(COALESCE(${p}.frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)')`;
+}
+
+export const MAX_RETIREMENT_HOPS = 5;
+
+/** A frontmatter redirect value as a slug: `[[people/x|X]]`, `people/x.md` and `/people/x` are `people/x`. */
+function redirectSlug(value: string): string | null {
+  const slug = value.trim().replace(/^\[\[/, '').replace(/\]\]$/, '').split('|')[0].trim().replace(/\.md$/i, '').replace(/^\/+/, '');
+  return slug || null;
+}
 
 /**
  * #6898: the live page that answers for `slug`. A page that is not retired
@@ -252,291 +284,29 @@ export function sameEntityName(reference: string, candidateTitle: string | null 
  * so it is followed whatever its type; the strict resolver still applies its
  * fact-entity check to the page it lands on.
  */
-const GLOBAL_BASENAME_AWARE = Symbol('gbrain.globalBasenameAware');
-const CANONICAL_TARGET_RESOLVER = Symbol('gbrain.canonicalTargetResolver');
-const RETIRED_TARGET_CHECK = Symbol('gbrain.retiredTargetCheck');
-const TRAVERSED_REDIRECTS = Symbol('gbrain.traversedRedirects');
-
-export type CanonicalTargetBatchResolver = (slugs: readonly string[]) => Promise<LiveSlugBatchResult>;
-export type RetiredTargetCheckFn = (name: string, dirHint?: string | string[]) => Promise<boolean>;
-
-export function markGlobalBasenameResolver<T extends object>(resolver: T): T {
-  Object.defineProperty(resolver, GLOBAL_BASENAME_AWARE, { value: true });
-  return resolver;
-}
-
-export function isGlobalBasenameResolver(resolver: object): boolean {
-  return (resolver as Record<symbol, unknown>)[GLOBAL_BASENAME_AWARE] === true;
-}
-
-export function attachCanonicalTargetResolver<T extends object>(resolver: T, fn: CanonicalTargetBatchResolver): T {
-  Object.defineProperty(resolver, CANONICAL_TARGET_RESOLVER, { value: fn });
-  return resolver;
-}
-
-export function getCanonicalTargetResolver(resolver: object): CanonicalTargetBatchResolver | undefined {
-  const fn = (resolver as Record<symbol, unknown>)[CANONICAL_TARGET_RESOLVER];
-  return typeof fn === 'function' ? (fn as CanonicalTargetBatchResolver) : undefined;
-}
-
-export function attachRetiredTargetCheck<T extends object>(resolver: T, fn: RetiredTargetCheckFn): T {
-  Object.defineProperty(resolver, RETIRED_TARGET_CHECK, { value: fn });
-  return resolver;
-}
-
-export async function isKnownRetiredTarget(resolver: object, name: string, dirHint?: string | string[]): Promise<boolean> {
-  const fn = (resolver as Record<symbol, unknown>)[RETIRED_TARGET_CHECK];
-  return typeof fn === 'function' ? (fn as RetiredTargetCheckFn)(name, dirHint) : false;
-}
-
-export function makeKnownRetiredAttendanceChecker(
-  engine: Pick<BrainEngine, 'getPage'> & Partial<Pick<BrainEngine, 'executeRaw'>>,
-  sourceId: string | undefined,
-  helpers: {
-    parse: (raw: string) => { explicitSlug?: string; name?: string; email?: string };
-    nameKey: (name: string) => string;
-    exactSlugs: (name: string) => string[];
-    hintForms: (name: string) => string[];
-    basenameMatches: (name: string) => Promise<string[]>;
-  },
-): RetiredTargetCheckFn {
-  return async (name: string, dirHint?: string | string[]): Promise<boolean> => {
-    const trimmed = name.trim();
-    if (!trimmed) return false;
-    const parsed = helpers.parse(trimmed);
-    const target = parsed.explicitSlug ?? parsed.name ?? trimmed;
-    const hints = Array.isArray(dirHint) ? dirHint : dirHint ? [dirHint] : [];
-    const foldedName = target && !target.includes('/') ? helpers.nameKey(target) : '';
-    const candidateSlugs = [
-      ...helpers.exactSlugs(target),
-      ...(!target.includes('/') ? [
-        ...hints.flatMap(h => helpers.hintForms(target).map(f => `${h}/${f}`)),
-        ...(await helpers.basenameMatches(target)),
-      ] : []),
-    ];
-    if (typeof engine.executeRaw === 'function') {
-      return isKnownRetiredDeadEndSql(engine as Pick<BrainEngine, 'executeRaw'>, sourceId ?? 'default', {
-        candidateSlugs, lookupName: target, foldedName, email: parsed.email ?? '',
-      });
-    }
-    const batch = await resolveLiveSlugsBatchWithStatus(engine, sourceId, candidateSlugs);
-    return batch.hasDeadEnd && batch.live.length === 0;
-  };
-}
-
-export interface TraversedRedirectRef {
-  sourceId: string;
-  slug: string;
-}
-
-export function attachTraversedRedirects<T extends object>(resolver: T, consume: () => TraversedRedirectRef[]): T {
-  Object.defineProperty(resolver, TRAVERSED_REDIRECTS, { value: consume });
-  return resolver;
-}
-
-export function consumeTraversedRedirects(resolver: object): TraversedRedirectRef[] {
-  const fn = (resolver as Record<symbol, unknown>)[TRAVERSED_REDIRECTS];
-  return typeof fn === 'function' ? (fn as () => TraversedRedirectRef[])() : [];
-}
-
-export interface RetirementMetadata {
-  canonical?: unknown;
-  status?: unknown;
-  superseded_by?: unknown;
-  merged_into?: unknown;
-}
-
-/** Follow `superseded_by` / `merged_into` across an in-memory map, returning the live target and all traversed retired hops. */
-export function resolveRetiredChainFromMap<T extends RetirementMetadata>(
-  bySlug: { get(slug: string): T | undefined },
-  startSlug: string,
-): { target: T | null; hops: string[] } {
-  const seen = new Set<string>();
-  const hops: string[] = [];
-  let current: string | null = startSlug;
-  while (current && !seen.has(current) && seen.size <= MAX_RETIREMENT_HOPS) {
-    seen.add(current);
-    const row = bySlug.get(current);
-    if (!row) return { target: null, hops };
-    if (!isRetiredPageFrontmatter(row as unknown as Record<string, unknown>)) return { target: row, hops };
-    hops.push(current);
-    const raw =
-      (typeof row.superseded_by === 'string' && trimAsciiWs(row.superseded_by)) ||
-      (typeof row.merged_into === 'string' && trimAsciiWs(row.merged_into)) ||
-      '';
-    current = raw ? redirectSlug(raw) : null;
-  }
-  return { target: null, hops };
-}
-
-/** Follow `superseded_by` / `merged_into` across an in-memory map with cycle and hop-cap guards. */
-export function resolveRetiredTargetFromMap<T extends RetirementMetadata>(
-  bySlug: { get(slug: string): T | undefined },
-  startSlug: string,
-): T | null {
-  return resolveRetiredChainFromMap(bySlug, startSlug).target;
-}
-
-/** Check whether a page's frontmatter declares any email address and whether it matches `targetEmail`. */
-export function frontmatterEmailMatch(
-  frontmatter: Record<string, unknown> | null | undefined,
-  targetEmail: string,
-): { byEmail: boolean; hasEmail: boolean } {
-  if (!frontmatter || typeof frontmatter !== 'object') return { byEmail: false, hasEmail: false };
-  const norm = targetEmail.trim().toLowerCase();
-  let byEmail = false;
-  let hasEmail = false;
-  const inspect = (v: unknown) => {
-    if (typeof v !== 'string') return;
-    const trimmed = v.trim();
-    if (trimmed.includes('@')) hasEmail = true;
-    if (norm && trimmed.replace(/^mailto:/i, '').toLowerCase() === norm) byEmail = true;
-  };
-  for (const key of ['email', 'emails'] as const) {
-    const val = frontmatter[key];
-    if (Array.isArray(val)) for (const item of val) inspect(item);
-    else inspect(val);
-  }
-  return { byEmail, hasEmail };
-}
-
-export interface RawAttendanceMatch {
-  slug: string;
-  by_email?: boolean;
-  exact?: boolean;
-  has_email?: boolean;
-  retired?: boolean;
-}
-
-/** Collapse raw SQL person matches across retirement chains and verify canonical email evidence. */
-export async function collapseSqlAttendanceMatches(
-  engine: BrainEngine,
-  sourceId: string,
-  rawMatches: readonly RawAttendanceMatch[],
-  email: string,
-): Promise<Array<{ slug: string; by_email?: boolean; exact?: boolean; has_email?: boolean }>> {
-  const deduped = new Map<string, { slug: string; by_email?: boolean; exact?: boolean; has_email?: boolean }>();
-  for (const r of rawMatches) {
-    let targetSlug: string | null = r.slug;
-    let byEmail = r.by_email;
-    let hasEmail = r.has_email;
-    if (r.retired) {
-      const live = await followRetirement(engine, sourceId, r.slug);
-      targetSlug = live && live.type === 'person' ? live.slug : null;
-      if (live && targetSlug) {
-        const em = frontmatterEmailMatch(live.frontmatter, email);
-        byEmail = byEmail || em.byEmail;
-        hasEmail = hasEmail || em.hasEmail;
-      }
-    }
-    if (!targetSlug) continue;
-    const prev = deduped.get(targetSlug);
-    deduped.set(targetSlug, prev
-      ? { slug: targetSlug, by_email: prev.by_email || byEmail, exact: prev.exact || r.exact, has_email: prev.has_email || hasEmail }
-      : { slug: targetSlug, by_email: byEmail, exact: r.exact, has_email: hasEmail });
-  }
-  return [...deduped.values()];
-}
-
 export async function followRetirement(
   engine: BrainEngine,
-  source_id: string | undefined,
+  source_id: string,
   slug: string,
   privacy = '',
-): Promise<{ slug: string; type: string | null; frontmatter?: Record<string, unknown> | null } | null> {
+): Promise<{ slug: string; type: string | null } | null> {
   const seen = new Set<string>();
-  let scope: string | undefined = source_id;
   let current: string | null = slug;
   while (current && !seen.has(current) && seen.size <= MAX_RETIREMENT_HOPS) {
     seen.add(current);
-    const [row]: Array<{ slug: string; source_id?: string; type: string | null; frontmatter?: Record<string, unknown> | null; retired: boolean; target: string | null }> = await engine.executeRaw(
-      `SELECT p.slug, p.source_id, p.type, p.frontmatter, ${retiredPageSql('p')} AS retired,
-              COALESCE(NULLIF(btrim(p.frontmatter->>'superseded_by', ${RETIRED_WS_SQL}), ''), NULLIF(btrim(p.frontmatter->>'merged_into', ${RETIRED_WS_SQL}), '')) AS target
+    const [row]: Array<{ slug: string; type: string | null; retired: boolean; target: string | null }> = await engine.executeRaw(
+      `SELECT p.slug, p.type, ${retiredPageSql('p')} AS retired,
+              COALESCE(NULLIF(btrim(p.frontmatter->>'superseded_by'), ''), NULLIF(btrim(p.frontmatter->>'merged_into'), '')) AS target
          FROM pages p
-        WHERE ($1::text IS NULL OR p.source_id = $1) AND p.slug = $2 AND p.deleted_at IS NULL ${privacy}
-        ORDER BY (${retiredPageSql('p')}) ASC, p.source_id ASC
+        WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL ${privacy}
         LIMIT 1`,
-      [scope ?? null, current],
+      [source_id, current],
     );
     if (!row) return null;
-    scope ??= row.source_id;
-    if (!row.retired) return { slug: row.slug, type: row.type, frontmatter: row.frontmatter };
+    if (!row.retired) return { slug: row.slug, type: row.type };
     current = row.target ? redirectSlug(row.target) : null;
   }
   return null;
-}
-
-/**
- * Given a page already fetched by `getPage`, return its live canonical slug:
- * returns `slug` immediately when not retired (0 extra queries), or follows
- * `superseded_by` / `merged_into` up to `MAX_RETIREMENT_HOPS` with cycle guard.
- * Returns null on dead-ends, cycles, or hop-cap overflow (never the retired slug).
- */
-export async function resolveLivePageSlug(
-  engine: Pick<BrainEngine, 'getPage'> & Partial<Pick<BrainEngine, 'executeRaw'>>,
-  slug: string,
-  page: { source_id?: string; frontmatter?: Record<string, unknown> | null },
-  sourceId?: string,
-): Promise<string | null> {
-  if (!isRetiredPageFrontmatter(page.frontmatter)) return slug;
-  const scope = sourceId ?? page.source_id ?? 'default';
-  if (typeof engine.executeRaw === 'function') {
-    const live = await followRetirement(engine as BrainEngine, scope, slug);
-    return live?.slug ?? null;
-  }
-  const seen = new Set<string>([slug]);
-  let current: { frontmatter?: Record<string, unknown> | null } | null = page;
-  while (current && seen.size <= MAX_RETIREMENT_HOPS) {
-    const fm = current.frontmatter;
-    const rawTarget =
-      (typeof fm?.superseded_by === 'string' && trimAsciiWs(fm.superseded_by)) ||
-      (typeof fm?.merged_into === 'string' && trimAsciiWs(fm.merged_into)) ||
-      '';
-    const next = rawTarget ? redirectSlug(rawTarget) : null;
-    if (!next || seen.has(next)) return null;
-    seen.add(next);
-    const nextPage = await engine.getPage(next, { sourceId: scope }); // gbrain-allow-unscoped-getpage: scoped to resolved source
-    if (!nextPage) return null;
-    if (!isRetiredPageFrontmatter(nextPage.frontmatter)) return next;
-    current = nextPage;
-  }
-  return null;
-}
-
-/**
- * Resolve a small list of candidate slugs to their distinct live canonical slugs
- * without fetching full page snapshots (body/timeline). Falls back to `getPage`
- * only for minimal test doubles lacking `executeRaw`.
- */
-export async function resolveLiveSlugsBatchWithStatus(
-  engine: Pick<BrainEngine, 'getPage'> & Partial<Pick<BrainEngine, 'executeRaw'>>,
-  sourceId: string | undefined,
-  slugs: readonly string[],
-): Promise<LiveSlugBatchResult> {
-  if (slugs.length === 0) return { live: [], hasDeadEnd: false, deadEnds: [] };
-  const unique = [...new Set(slugs)];
-  if (typeof engine.executeRaw === 'function') {
-    return resolveLiveSlugsBatchSql(engine as Pick<BrainEngine, 'executeRaw'>, sourceId, unique);
-  }
-  const pageOpts = sourceId ? { sourceId } : undefined;
-  const out = new Set<string>();
-  const deadEnds: string[] = [];
-  for (const s of unique) {
-    const page = await engine.getPage(s, pageOpts); // gbrain-allow-unscoped-getpage: fallback for minimal mock engine without executeRaw
-    if (!page) { out.add(s); continue; }
-    const live = await resolveLivePageSlug(engine, s, page, sourceId);
-    if (live) out.add(live);
-    else deadEnds.push(s);
-  }
-  return { live: [...out], hasDeadEnd: deadEnds.length > 0, deadEnds };
-}
-
-export async function resolveLiveSlugsBatch(
-  engine: Pick<BrainEngine, 'getPage'> & Partial<Pick<BrainEngine, 'executeRaw'>>,
-  sourceId: string | undefined,
-  slugs: readonly string[],
-): Promise<string[]> {
-  return (await resolveLiveSlugsBatchWithStatus(engine, sourceId, slugs)).live;
 }
 
 /** #6898: the distinct live pages that answer for `slugs` (see followRetirement); unfollowable ones drop out. */
