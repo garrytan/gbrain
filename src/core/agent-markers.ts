@@ -8,7 +8,7 @@
  * marker tokens lose their opening bracket, so a page title or model name
  * cannot open or close a block. Field names come from the fixed vocabulary.
  */
-import { actionSteps, inertText, shellQuote, type Decision, type DecisionOption, type RenderedNotice } from './agent-output.ts';
+import { actionSteps, inertText, MAX_USER_MESSAGE, shellQuote, type Decision, type DecisionOption, type RenderedNotice } from './agent-output.ts';
 
 /** One decision option line body: `<id>: <label>`, plus the command that applies it. */
 function optionText(o: DecisionOption): string {
@@ -19,7 +19,7 @@ export const AGENT_FIELDS = ['ask', 'why', 'risk', 'consent', 'actor', 'next', '
 export type AgentField = (typeof AGENT_FIELDS)[number];
 
 const MAX_FIELD = 1_000;
-const MAX_SHOW_USER = 4_000;
+const MAX_SHOW_USER = MAX_USER_MESSAGE;
 
 const BARE_PROTOCOL_NEXT = /^(?:ask_user|tell_user_to_run|run|wait|report)$/;
 const PROTOCOL_NEXT_PREFIX = /^(?:ask_user|tell_user_to_run|run|wait|report):\s*/;
@@ -34,6 +34,7 @@ export function agentBlock(fields: Partial<Record<AgentField, string>>, opts: { 
   (opts.decisions ?? []).forEach((d, i) => {
     lines.push(`${i + 1}. ${inertText(d.question, MAX_FIELD)} (id: ${inertText(d.id, 80)})`);
     for (const o of d.options) lines.push(`   - ${optionText(o)}`);
+    if (d.recommended) lines.push(`   recommended: ${inertText(d.recommended, 80)}`);
     lines.push(`   default: ${inertText(d.default, 80)} — ${inertText(d.default_reason, MAX_FIELD)}`);
   });
   if (opts.showUser) lines.push('[SHOW USER]', inertText(opts.showUser, MAX_SHOW_USER), '[/SHOW USER]');
@@ -75,6 +76,7 @@ export function humanBlock(fields: Partial<Record<AgentField, string>>, opts: { 
   (opts.decisions ?? []).forEach((d, i) => {
     lines.push(`${i + 1}. ${inertText(d.question, MAX_FIELD)}`);
     for (const o of d.options) lines.push(`   - ${optionText(o)}`);
+    if (d.recommended) lines.push(`   recommended: ${inertText(d.recommended, 80)}`);
     lines.push(`   default: ${inertText(d.default, 80)} — ${inertText(d.default_reason, MAX_FIELD)}`);
   });
   return lines.length > 0 ? `${lines.join('\n')}\n` : '';
@@ -105,7 +107,7 @@ export function renderCliNotices(notices: readonly RenderedNotice[], opts: { jso
         `Note [${n.code}]: ${n.why}`,
         ...(steps.length > 0 ? [`  Fix: ${steps[0]}`, ...steps.slice(1).map(s => `  Then: ${s}`)] : []),
         ...(n.decisions ?? []).flatMap(d => [
-          `  ${inertText(d.question, MAX_FIELD)} (default: ${inertText(d.default, 80)})`,
+          `  ${inertText(d.question, MAX_FIELD)} (default: ${inertText(d.default, 80)}${d.recommended ? `, recommended: ${inertText(d.recommended, 80)}` : ''})`,
           ...d.options.map(o => `    - ${optionText(o)}`),
         ]),
       ];

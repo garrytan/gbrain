@@ -9,15 +9,16 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { safeHexEqual } from '../core/timing-safe.ts';
 import { relaySanitize } from './sanitize.ts';
-import { SqliteRelayMessages, isoAt } from './store-sqlite-messages.ts';
+import { isoAt } from './store-sqlite-messages.ts';
+import { SqliteRelayV11 } from './store-sqlite-v1-1.ts';
 import { RelayStoreSecurityError, assertPrivateSidecars, openHardenedRelayDb } from './store-sqlite-open.ts';
 import {
-  RELAY_INTENTS,
+  RELAY_ALL_INTENTS,
   type ChoreCheckinResponse,
+  type RelayAnyIntentName,
   type RelayAuditEntry,
   type RelayCanaryReceipt,
   type RelayEndpointRecord,
-  type RelayIntentName,
   type RelayMintedToken,
   type RelayReconcilerRecord,
   type RelayRespondChoreCheckinInput,
@@ -70,7 +71,7 @@ function tokenRecord(row: TokenRow | RelayTokenRecord): RelayTokenRecord {
   };
 }
 
-export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore {
+export class SqliteRelayStore extends SqliteRelayV11 implements RelayStore {
   readonly kind = 'sqlite' as const;
   readonly location: string;
   private auditAppends = 0;
@@ -194,7 +195,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
    * endpoint's capabilities instead of failing open to all intents. Returns
    * null only when no endpoint has ever declared supported_intents.
    */
-  getAdvertisedIntents(nowMs: number = Date.now()): RelayIntentName[] | null {
+  getAdvertisedIntents(nowMs: number = Date.now()): RelayAnyIntentName[] | null {
     const rows = this.stmt(
       'SELECT status, last_seen_at, capabilities_json FROM relay_endpoints ORDER BY last_seen_at DESC',
     ).all() as Array<{
@@ -202,10 +203,10 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
       last_seen_at: string;
       capabilities_json: string;
     }>;
-    const allowed = new Set<string>(RELAY_INTENTS);
-    const liveDeclared = new Set<RelayIntentName>();
+    const allowed = new Set<string>(RELAY_ALL_INTENTS);
+    const liveDeclared = new Set<RelayAnyIntentName>();
     let hasLiveDeclaration = false;
-    let latestFallback: RelayIntentName[] | null = null;
+    let latestFallback: RelayAnyIntentName[] | null = null;
     for (const row of rows) {
       let caps: Record<string, unknown> | null = null;
       try {
@@ -215,15 +216,15 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
       }
       if (!caps || !Array.isArray(caps.supported_intents)) continue;
       const intents = caps.supported_intents.filter(
-        (item): item is RelayIntentName => typeof item === 'string' && allowed.has(item),
+        (item): item is RelayAnyIntentName => typeof item === 'string' && allowed.has(item),
       );
-      if (latestFallback === null) latestFallback = RELAY_INTENTS.filter((i) => intents.includes(i));
+      if (latestFallback === null) latestFallback = RELAY_ALL_INTENTS.filter((i) => intents.includes(i));
       const age = nowMs - Date.parse(row.last_seen_at);
       if (age > RELAY_UPSTREAM_ASLEEP_MS || row.status === 'offline') continue;
       hasLiveDeclaration = true;
       for (const intent of intents) liveDeclared.add(intent);
     }
-    if (hasLiveDeclaration) return RELAY_INTENTS.filter((intent) => liveDeclared.has(intent));
+    if (hasLiveDeclaration) return RELAY_ALL_INTENTS.filter((intent) => liveDeclared.has(intent));
     return latestFallback;
   }
 
@@ -444,7 +445,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
     response?: ChoreCheckinResponse;
   } {
     return this.tx(() => {
-      if (!this.assertReconcilerGeneration(input.op_id, input.expected_reconciler_generation)) {
+      if (!this.assertReconcilerGeneration(input.op_id, input.expected_reconciler_generation, input.finalized_reconciler_record)) {
         return { applied: false, reason: 'stale_epoch' as const };
       }
       const row = this.leasedRow(input.op_id, input.lease_epoch, nowMs);
@@ -489,6 +490,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
           status: 'answered',
           response: { ...response },
           error_code: null,
+          expected_reconciler_generation: input.expected_reconciler_generation,
           finalized_reconciler_record: input.finalized_reconciler_record,
         },
         nowMs,
@@ -516,7 +518,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
     balance?: RelayStarBalance;
   } {
     return this.tx(() => {
-      if (!this.assertReconcilerGeneration(input.op_id, input.expected_reconciler_generation)) {
+      if (!this.assertReconcilerGeneration(input.op_id, input.expected_reconciler_generation, input.finalized_reconciler_record)) {
         return { applied: false, reason: 'stale_epoch' as const };
       }
       const row = this.leasedRow(input.op_id, input.lease_epoch, nowMs);
@@ -537,6 +539,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
             status: 'failed',
             response: null,
             error_code: 'parent_declined',
+            expected_reconciler_generation: input.expected_reconciler_generation,
             finalized_reconciler_record: input.finalized_reconciler_record,
           },
           nowMs,
@@ -567,6 +570,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
             status: 'failed',
             response: null,
             error_code: 'invalid_redemption_cost',
+            expected_reconciler_generation: input.expected_reconciler_generation,
             finalized_reconciler_record: input.finalized_reconciler_record,
           },
           nowMs,
@@ -590,6 +594,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
               status: 'failed',
               response: null,
               error_code: 'insufficient_stars',
+              expected_reconciler_generation: input.expected_reconciler_generation,
               finalized_reconciler_record: input.finalized_reconciler_record,
             },
             nowMs,
@@ -617,6 +622,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
           status: 'answered',
           response: null,
           error_code: null,
+          expected_reconciler_generation: input.expected_reconciler_generation,
           finalized_reconciler_record: input.finalized_reconciler_record,
         },
         nowMs,
@@ -656,6 +662,11 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
     if (record.parent_note !== undefined && record.parent_note !== null) {
       if (!relaySanitize(record.parent_note, 'outbound').ok) {
         throw new RelayStoreSecurityError('Refusing secret- or path-bearing parent_note in reconciler state');
+      }
+    }
+    if (record.reply_message !== undefined && record.reply_message !== null) {
+      if (!relaySanitize(record.reply_message, 'outbound').ok) {
+        throw new RelayStoreSecurityError('Refusing secret- or path-bearing reply_message in reconciler state');
       }
     }
     this.tx(() => {
@@ -709,7 +720,7 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
 
   /** Metadata only. Free-form fields are reduced to fixed alphabets so a method name or payload can never land here. */
   appendAudit(entry: RelayAuditEntry): void {
-    const intent = (RELAY_INTENTS as readonly string[]).includes(entry.intent ?? '') ? entry.intent : null;
+    const intent = (RELAY_ALL_INTENTS as readonly string[]).includes(entry.intent ?? '') ? entry.intent : null;
     this.tx(() => {
       this.stmt('INSERT INTO relay_audit (at, token_id, child_id, tool, intent, status, bytes, latency_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
         label(entry.at, /^[0-9TZ:.+-]{10,40}$/, isoAt(Date.now())),

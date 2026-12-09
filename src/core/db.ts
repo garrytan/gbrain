@@ -262,6 +262,56 @@ export function resolvePoolSize(explicit?: number): number {
   return DEFAULT_POOL_SIZE_FALLBACK;
 }
 
+const processEnv = (): Record<string, string | undefined> => process.env;
+
+export const DEFAULT_POOL_IDLE_TIMEOUT_S = 20;
+/** Max safe 32-bit signed setTimeout delay in seconds (Math.floor(2_147_483_647 / 1000)). */
+export const MAX_POOL_IDLE_TIMEOUT_S = 2_147_483;
+
+let warnedBadIdleTimeout = false;
+/** Test-only: reset the warn-once latch. */
+export function _resetIdleTimeoutWarningForTests(): void {
+  warnedBadIdleTimeout = false;
+}
+
+/**
+ * Client-pool idle connection timeout in seconds for every postgres() call
+ * site (module singleton, engine instance pool, ConnectionManager read +
+ * direct pools). Default stays 20 s to preserve #5370 (idle pool drain) and
+ * #9712 (scale-to-zero). Override via GBRAIN_POOL_IDLE_TIMEOUT_S:
+ *
+ *   GBRAIN_POOL_IDLE_TIMEOUT_S=300  # keep warm for 5 min without keepalives
+ *   GBRAIN_POOL_IDLE_TIMEOUT_S=0    # disable idle closing (null in postgres.js)
+ */
+export function resolveIdleTimeoutSeconds(
+  env: Record<string, string | undefined> = processEnv(),
+): number | null {
+  const raw = env.GBRAIN_POOL_IDLE_TIMEOUT_S;
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && Number.isInteger(parsed) && parsed >= 0) {
+      if (parsed === 0) return null;
+      if (parsed > MAX_POOL_IDLE_TIMEOUT_S) {
+        if (!warnedBadIdleTimeout) {
+          warnedBadIdleTimeout = true;
+          process.stderr.write(
+            `[gbrain] Clamping GBRAIN_POOL_IDLE_TIMEOUT_S=${parsed} to ${MAX_POOL_IDLE_TIMEOUT_S}s (max 32-bit timer; use 0 to disable idle closing)\n`,
+          );
+        }
+        return MAX_POOL_IDLE_TIMEOUT_S;
+      }
+      return parsed;
+    }
+    if (!warnedBadIdleTimeout) {
+      warnedBadIdleTimeout = true;
+      process.stderr.write(
+        `[gbrain] Ignoring invalid GBRAIN_POOL_IDLE_TIMEOUT_S=${JSON.stringify(raw)} (want a non-negative integer of seconds; 0 disables); using the ${DEFAULT_POOL_IDLE_TIMEOUT_S}s default\n`,
+      );
+    }
+  }
+  return DEFAULT_POOL_IDLE_TIMEOUT_S;
+}
+
 let warnedBadMaxLifetime = false;
 /** Test-only: reset the warn-once latch. */
 export function _resetMaxLifetimeWarningForTests(): void {
@@ -292,7 +342,7 @@ export function _resetMaxLifetimeWarningForTests(): void {
  * default. The env param is injectable so tests never mutate process.env.
  */
 export function resolveMaxLifetimeSeconds(
-  env: Record<string, string | undefined> = process.env,
+  env: Record<string, string | undefined> = processEnv(),
 ): number | null | (() => number) {
   const raw = env.GBRAIN_POOL_MAX_LIFETIME_S;
   if (raw !== undefined && raw !== '') {
@@ -533,7 +583,7 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
     const timeouts = resolveSessionTimeouts();
     const opts: Record<string, unknown> = {
       max: resolvePoolSize(config.pool_max),
-      idle_timeout: 20,
+      idle_timeout: resolveIdleTimeoutSeconds(),
       connect_timeout: resolveUrlConnectTimeout(url),
       // Explicit (matches the postgres.js implicit default; GBRAIN_POOL_MAX_LIFETIME_S overrides).
       max_lifetime: resolveMaxLifetimeSeconds(),
