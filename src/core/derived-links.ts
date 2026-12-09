@@ -297,12 +297,14 @@ async function publishDerivedLinks(tx: BrainEngine, origin: DerivedLinkOrigin, p
   if (ambiguous.length) throw new DerivedLinkRepairRequiredError();
   if (missing.length) throw new DerivedLinkEndpointChangedError('A derived link endpoint changed or was deleted');
   if (changed.length) throw new DerivedLinkEndpointChangedError('A derived link endpoint changed after type resolution');
+  if (isRetiredPageFrontmatter(snapshot.page.frontmatter) && rows.some(row => row.link_type === 'attended')) {
+    throw new TypeError('Canonical attendance requires a live non-retired origin');
+  }
   const reversed = rows.filter(row => row.link_type === 'attended' && row.origin_slug
     && row.to_slug === origin.slug && row.to_source_id === origin.sourceId
     && (row.from_slug !== origin.slug || row.from_source_id !== origin.sourceId));
   if (reversed.length) {
     if (!isAttendanceOriginPage({ type: snapshot.page.type, slug: snapshot.page.slug, frontmatter: snapshot.page.frontmatter })
-      || isRetiredPageFrontmatter(snapshot.page.frontmatter)
       || reversed.some(row => row.link_source !== 'frontmatter' && !opts.expectedEndpoints?.some(endpoint =>
       endpoint.slug === row.from_slug && endpoint.sourceId === row.from_source_id))) {
       throw new TypeError('Canonical attendance requires a meeting origin and revision-bound person endpoints');

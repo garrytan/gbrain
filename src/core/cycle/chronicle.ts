@@ -81,9 +81,12 @@ async function discover(engine: BrainEngine, sourceId: string, ctx: {
           WHERE c.page_id=p.id AND c.content_hash=p.content_hash AND c.extractor_version=$5
             AND NOT (c.state='extracted' AND EXISTS (SELECT 1 FROM chronicle_page_state newer
               WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
-                AND ${SUPERSEDED_EXTRACTION_SQL} AND newer.updated_at > c.updated_at)))
+                AND ${SUPERSEDED_EXTRACTION_SQL} AND newer.updated_at > c.updated_at))
+            AND NOT (c.state='skipped' AND c.next_attempt_at IS NULL AND c.reason = ANY($7::text[]) AND EXISTS (SELECT 1 FROM chronicle_page_state newer
+              WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
+                AND newer.state='extracted' AND cardinality(newer.event_hashes) > 0 AND newer.updated_at > c.updated_at)))
       ORDER BY p.updated_at, p.id LIMIT $6`,
-    [sourceId, ctx.activatedAt.toISOString(), [...CHRONICLE_TYPES], prefixes, CHRONICLE_EXTRACTOR_VERSION, DISCOVERY_PER_SOURCE]);
+    [sourceId, ctx.activatedAt.toISOString(), [...CHRONICLE_TYPES], prefixes, CHRONICLE_EXTRACTOR_VERSION, DISCOVERY_PER_SOURCE, [...RETIRE_REASONS]]);
   if (ctx.dryRun) return pages.length;
   for (const page of pages) {
     const base = { sourceId, pageId: Number(page.id), contentHash: page.content_hash, slug: page.slug, trigger: 'auto' as const };

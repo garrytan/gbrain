@@ -17,7 +17,7 @@ import { chronicleBackstopReceipt } from '../src/core/chronicle/reasons.ts';
 import { runBackfillAttended } from '../src/core/repair/backfill-attended.ts';
 import { previewAttendanceRepair } from '../src/core/attendance-repair.ts';
 import { importFromContent } from '../src/core/import-file.ts';
-import { fileLinkOwnership, replaceFileLinks } from '../src/core/link-reconciliation.ts';
+import { fileLinkOwnership, replaceFileLinks, replacePageFileLinks } from '../src/core/link-reconciliation.ts';
 import { upsertChronicleRow } from '../src/core/chronicle/ledger.ts';
 import { CHRONICLE_EXTRACTOR_VERSION } from '../src/core/chronicle/contract.ts';
 import { openSegmentedLinkSession } from '../src/core/page-body/segment-links.ts';
@@ -551,5 +551,71 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
     const res2 = await sess2!.finish({ targetType });
     const attendedTargets = res2.candidates.filter(c => c.linkType === 'attended').map(c => c.targetSlug).sort();
     expect(attendedTargets).toEqual(['people/alice-seg', 'people/bob-seg']);
+  });
+
+  test('p6 red-team #1: re-retiring a meeting to an earlier retired hash (A -> B -> A -> B) rediscovers B and reschedules retirement', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-reretire', 'src-reretire', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await engine.setConfig('auto_chronicle', 'true');
+    await engine.executeRaw(
+      "INSERT INTO config (key, value) VALUES ('chronicle.activated_at', (now() - interval '1 day')::text) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    );
+    const bodyA = '---\ntype: meeting\ntitle: Reretire Meeting\ndate: 2026-06-06\n---\n\n' + 'Substantive architecture decision review with clear milestones and action owners. '.repeat(5);
+    const bodyB = '---\ntype: meeting\ntitle: Reretire Meeting\ndate: 2026-06-06\nmerged_into: meetings/other\n---\n\n' + 'Substantive architecture decision review with clear milestones and action owners. '.repeat(5);
+
+    await importFromContent(engine, 'meetings/reretire', bodyA, { noEmbed: true, sourceId: 'src-reretire' });
+    const [pA] = await engine.executeRaw<{ id: number; content_hash: string }>(
+      "SELECT id, content_hash FROM pages WHERE source_id = 'src-reretire' AND slug = 'meetings/reretire'",
+    );
+    await importFromContent(engine, 'meetings/reretire', bodyB, { noEmbed: true, sourceId: 'src-reretire' });
+    const [pB] = await engine.executeRaw<{ content_hash: string }>(
+      "SELECT content_hash FROM pages WHERE source_id = 'src-reretire' AND slug = 'meetings/reretire'",
+    );
+
+    // 1. Earlier completed retirement of B (next_attempt_at IS NULL, t-10m)
+    await engine.executeRaw(
+      "INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, reason, trigger, next_attempt_at, updated_at) VALUES ('src-reretire', $1, $2, $3, 'meetings/reretire', 'skipped', 'retired_page', 'auto', NULL, now() - interval '10 minutes')",
+      [pA.id, pB.content_hash, CHRONICLE_EXTRACTOR_VERSION],
+    );
+    // 2. Later extraction of A produced live events (t-1m)
+    await engine.executeRaw(
+      "INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, reason, trigger, event_hashes, updated_at) VALUES ('src-reretire', $1, $2, $3, 'meetings/reretire', 'extracted', NULL, 'auto', ARRAY['evt-a2'], now() - interval '1 minute')",
+      [pA.id, pA.content_hash, CHRONICLE_EXTRACTOR_VERSION],
+    );
+    // 3. Page is now back on retired content hash B (updated_at > activated_at)
+    await runPhaseChronicle(engine, { dryRun: false, maxItems: 0 });
+    const [rowB] = await engine.executeRaw<{ state: string; reason: string | null; next_attempt_at: string | null }>(
+      "SELECT state, reason, next_attempt_at::text AS next_attempt_at FROM chronicle_page_state WHERE source_id = 'src-reretire' AND page_id = $1 AND content_hash = $2 AND extractor_version = $3",
+      [pA.id, pB.content_hash, CHRONICLE_EXTRACTOR_VERSION],
+    );
+    expect(rowB.state).toBe('skipped');
+    expect(rowB.reason).toBe('retired_page');
+    expect(rowB.next_attempt_at).not.toBeNull();
+  });
+
+  test('p6 red-team #2: forward attended edges on a DB-retired meeting are blocked in derived-links and downgraded in replacePageFileLinks', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-fwd-retire', 'src-fwd-retire', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await importFromContent(engine, 'people/alice-fwd', '---\ntype: person\ntitle: Alice Fwd\n---\n', { noEmbed: true, sourceId: 'src-fwd-retire' });
+    await importFromContent(engine, 'meetings/retired-fwd', '---\ntype: meeting\ntitle: Retired Fwd\nmerged_into: meetings/live-fwd\n---\n\nMet with [[people/alice-fwd]].\n', { noEmbed: true, sourceId: 'src-fwd-retire' });
+
+    // Direct replaceDerivedLinks with a forward (meeting -> person) attended row targeting a retired origin must reject
+    const snap = await engine.readPageSnapshot('meetings/retired-fwd', { sourceId: 'src-fwd-retire' });
+    await expect(engine.replaceDerivedLinks(
+      { slug: 'meetings/retired-fwd', sourceId: 'src-fwd-retire', expectedRevision: snap!.revision, sourceIncarnation: snap!.sourceIncarnation },
+      [{ from_slug: 'meetings/retired-fwd', to_slug: 'people/alice-fwd', from_source_id: 'src-fwd-retire', to_source_id: 'src-fwd-retire', origin_slug: 'meetings/retired-fwd', origin_source_id: 'src-fwd-retire', link_type: 'attended', link_source: 'markdown', context: 'Met with Alice Fwd' }],
+    )).rejects.toThrow();
+
+    // replacePageFileLinks with stale forward attended row from a stale checkout downgrades to mentions (keeps link, no attended)
+    const ownership = await fileLinkOwnership(engine, 'src-fwd-retire');
+    await replacePageFileLinks(engine, 'meetings/retired-fwd', 'src-fwd-retire', [
+      { from_slug: 'meetings/retired-fwd', to_slug: 'people/alice-fwd', link_type: 'attended', link_source: 'markdown', context: 'Met with Alice Fwd' },
+    ], false, ownership);
+    const links = await engine.executeRaw<{ link_type: string }>(
+      "SELECT l.link_type FROM links l JOIN pages pf ON pf.id = l.from_page_id WHERE pf.source_id = 'src-fwd-retire' AND pf.slug = 'meetings/retired-fwd'",
+    );
+    expect(links.map(l => l.link_type)).toEqual(['mentions']);
   });
 });

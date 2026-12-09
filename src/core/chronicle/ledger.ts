@@ -20,7 +20,7 @@ const DECIDING_INTENTS = new Set(['managed_sync_import', 'connector_v2_import'])
 /** Skip reasons after which an earlier extracted generation of the page is retired (E8). */
 export const RETIRE_REASONS = ['not_chronicle_shaped', 'dream_generated', 'too_short', 'retired_page'] as const;
 /** SQL predicate matching a newer generation that either extracted or retired this page's earlier events (A→B→A). */
-export const SUPERSEDED_EXTRACTION_SQL = `(newer.state='extracted' OR (newer.state='skipped' AND newer.reason IN (${RETIRE_REASONS.map(r => `'${r}'`).join(',')})))`;
+export const SUPERSEDED_EXTRACTION_SQL = `(newer.state='extracted' OR (newer.state='skipped' AND newer.next_attempt_at IS NULL AND newer.reason IN (${RETIRE_REASONS.map(r => `'${r}'`).join(',')})))`;
 
 export interface ChronicleDecisionPage {
   type: string;

@@ -486,7 +486,7 @@ export async function prepareMeetingTimeline(engine: BrainEngine, row: WriteRequ
     }
   }
   const snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id });
-  if (!snapshot || snapshot.page.id !== Number(row.page_id) || isRetiredPageFrontmatter(snapshot.page.frontmatter)) throw opError('page_identity_changed', 'The page was deleted or replaced before its meeting timeline was written.',
+  if (!snapshot || snapshot.page.id !== Number(row.page_id)) throw opError('page_identity_changed', 'The page was deleted or replaced before its meeting timeline was written.',
     `Page ${row.slug} in source ${row.source_id} changed before its queued meeting timeline rows ran, so nothing was written. Run gbrain extract timeline --from-meetings --source db again.`);
   await authorizeWrite(engine, row.authority, 'submit_job', row.slug);
   const queued = rows as MeetingTimelineRow[];
