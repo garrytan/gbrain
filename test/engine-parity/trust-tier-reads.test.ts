@@ -1,6 +1,7 @@
 
 import type { BrainEngine, LinkBatchInput } from '../../src/core/engine.ts';
-import { createSource, parityArms } from './harness.ts';
+import { createSource, parityArms, resetArm } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { VALID_TIME_CURRENT_ORD } from '../../src/core/engine-sql/trust-tier-reads.ts';
 import { applyTemporalEvidence, relationshipKeysForOrigin } from '../../src/core/link-temporal-apply.ts';
@@ -24,9 +25,9 @@ import { quoteTimelineRows } from '../../src/core/ops/timeline-quote.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { addProjectedPageTimeline } from '../../src/core/trust/timeline-projection.ts';
 import { PageMissingError } from '../../src/core/engine-errors.ts';
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, arms } = parityArms(testBackends());
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** Run `fn` in a transaction whose write trust settings declare `tier` and the owner's promotion to it; `null` writes with no declared tier. */
@@ -76,6 +77,107 @@ async function doctorTrustScan(engine: BrainEngine) {
   if (!Array.isArray(checks)) throw new Error('doctor trust_scan skipped');
   return checks[0];
 }
+
+/** Nonempty receipt-backed rows: these readers used to have TS adapters but no native bridges. */
+async function seedFlaggedPageReads(engine: BrainEngine, backend: Parameters<typeof createSource>[1]) {
+  await createSource(engine, backend, 'flag-other');
+  await createSource(engine, backend, 'flag-claim');
+  const pages = [
+    { source: 'default', slug: 'flag/agent', tier: 'agent_written', families: ['override'] },
+    { source: 'default', slug: 'flag/unknown', tier: null, families: ['credential'] },
+    { source: 'flag-other', slug: 'flag/other', tier: 'agent_written', families: ['exfiltration'] },
+    { source: 'default', slug: 'flag/quarantined', tier: null, families: ['standing_instruction'], quarantined: true },
+    { source: 'default', slug: 'flag/deleted', tier: null, families: ['override'] },
+    { source: 'default', slug: 'flag/pending', tier: 'agent_written', families: ['override'] },
+    { source: 'default', slug: 'flag/trusted', tier: 'operator_curated', families: ['override'] },
+    { source: 'default', slug: 'flag/nonactivation', tier: 'agent_written', families: ['format'] },
+    { source: 'default', slug: 'flag/nonflag-verdict', tier: 'agent_written', families: ['override'], nonflagVerdict: true },
+    { source: 'default', slug: 'flag/no-receipt', tier: 'agent_written', families: [] },
+    { source: 'flag-claim', slug: 'flag/claim-unknown', tier: null, families: ['override'] },
+  ];
+  const ids = new Map<string, number>();
+  for (const p of pages) {
+    await declared(engine, p.tier, tx => tx.putPage(p.slug, {
+      type: 'note', title: `T ${p.slug}`, compiled_truth: `body ${p.slug}`, timeline: '',
+      frontmatter: p.quarantined ? { quarantine: null } : {},
+    }, { sourceId: p.source }));
+    const page = await engine.getPage(p.slug, { sourceId: p.source });
+    expect(page).not.toBeNull();
+    ids.set(p.slug, page!.id);
+    const tiers = await engine.listPageTrustTiersByKey([{ source_id: p.source, slug: p.slug }]);
+    expect(tiers).toEqual([{ id: page!.id, source_id: p.source, slug: p.slug, trust_tier: p.tier ?? 'unknown' }]);
+    if (p.families.length) await engine.upsertPageWriteGateReceipt(p.source, p.slug, {
+      ...receipt(p.families), ...(p.nonflagVerdict ? { verdict: 'quarantine' as const } : {}),
+    });
+  }
+  await engine.softDeletePage('flag/deleted', { sourceId: 'default' });
+  await engine.insertTrustProposal({
+    action: 'lower_page', sourceId: 'default', target: { table: 'pages', id: ids.get('flag/pending')! },
+    before: { trust_tier: 'agent_written' }, after: { trust_tier: 'unknown' }, proposer: 'bridge-regression',
+  });
+  // Make the source claim-pending only after its unknown page has been written.
+  await engine.updateSourceConfig('flag-claim', {
+    trust_tier: OWNER_TIER_FLOOR, [TRUST_CLAIMED_AT_KEY]: '2026-01-01T00:00:00Z',
+  });
+  return ids;
+}
+
+describe('trust native bridge regression', () => {
+  // Plain tests intentionally do not turn a typed refusal into passing parity evidence.
+  test('listFlaggedPages returns receipt-backed rows with source/time and review exclusions', async () => {
+    expect(arms().length).toBeGreaterThan(0);
+    if (rustArmRequested()) expect(arms().some(arm => arm.backend === 'rust')).toBe(true);
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const engine = arm.engine;
+      await seedFlaggedPageReads(engine, arm.backend);
+      const key = (r: { source_id: string; slug: string }) => `${r.source_id}:${r.slug}`;
+      const expected = ['default:flag/agent', 'default:flag/unknown', 'flag-other:flag/other'];
+      const rows = (await engine.listFlaggedPages({})).map(row => {
+        // The raw SQL row type declares string; PGLite and the Rust adapter return Date.
+        // Check the runtime value rather than asserting a different return type.
+        const updatedAt: unknown = row.updated_at;
+        if (!(updatedAt instanceof Date)) throw new Error(`${arm.backend}: expected flagged-page updated_at Date`);
+        return { ...row, updated_at: updatedAt };
+      });
+      expect(rows.map(key)).toEqual(expected);
+      expect(rows.map(r => [r.title, r.trust_tier])).toEqual([
+        ['T flag/agent', 'agent_written'], ['T flag/unknown', 'unknown'], ['T flag/other', 'agent_written'],
+      ]);
+      expect(rows.every(r => r.updated_at instanceof Date && Number.isFinite(r.updated_at.getTime()))).toBe(true);
+      expect(rows.map(r => r.updated_at.getTime())).toEqual(rows.map(r => r.updated_at.getTime()).toSorted((a, b) => a - b));
+      expect((await engine.listFlaggedPages({ sourceId: 'default' })).map(key)).toEqual(expected.slice(0, 2));
+      expect(await engine.listFlaggedPages({ sourceId: 'missing' })).toEqual([]);
+      const other = rows.find(r => r.source_id === 'flag-other')!;
+      expect((await engine.listFlaggedPages({ sourceId: 'flag-other', since: other.updated_at })).map(key)).toEqual([expected[2]!]);
+      // The stored stamp may have microseconds: the next millisecond must exclude this row.
+      expect(await engine.listFlaggedPages({ sourceId: 'flag-other', since: new Date(other.updated_at.getTime() + 1) })).toEqual([]);
+      expect(await engine.listFlaggedPages({ sourceId: 'flag-claim' })).toEqual([]);
+      await engine.updateSourceConfig('flag-claim', { [TRUST_CLAIM_LIFTED_AT_KEY]: '2026-01-02T00:00:00Z' });
+      expect((await engine.listFlaggedPages({ sourceId: 'flag-claim' })).map(key)).toEqual(['flag-claim:flag/claim-unknown']);
+      console.log(`[trust bridge regression] ${arm.backend}: listFlaggedPages nonempty assertions passed`);
+    }
+  });
+
+  test('listActivationSuppressedPageIds returns nonempty sorted unique ids independently of review exclusions', async () => {
+    expect(arms().length).toBeGreaterThan(0);
+    if (rustArmRequested()) expect(arms().some(arm => arm.backend === 'rust')).toBe(true);
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const engine = arm.engine;
+      const ids = await seedFlaggedPageReads(engine, arm.backend);
+      const expected = ['flag/agent', 'flag/unknown', 'flag/other', 'flag/quarantined', 'flag/deleted', 'flag/pending', 'flag/claim-unknown']
+        .map(slug => ids.get(slug)!).toSorted((a, b) => a - b);
+      const input = [...ids.values()].reverse();
+      input.push(expected[0]!, expected[0]!, -1, Math.max(...ids.values()) + 1000);
+      expect(expected.length).toBeGreaterThan(0);
+      expect(await engine.listActivationSuppressedPageIds(input)).toEqual(expected);
+      expect(await engine.listActivationSuppressedPageIds([ids.get('flag/trusted')!, ids.get('flag/nonactivation')!, ids.get('flag/nonflag-verdict')!, ids.get('flag/no-receipt')!])).toEqual([]);
+      expect(await engine.listActivationSuppressedPageIds([])).toEqual([]);
+      console.log(`[trust bridge regression] ${arm.backend}: listActivationSuppressedPageIds nonempty assertions passed`);
+    }
+  });
+});
 
 describe('engine parity: typed trust tier reads', () => {
   parityTest(
