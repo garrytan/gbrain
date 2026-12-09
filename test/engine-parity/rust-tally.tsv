@@ -11,7 +11,6 @@ test/engine-parity/attendance-pages.test.ts	1	0
 test/engine-parity/attest-rights.test.ts	1	0
 test/engine-parity/attested-actor-link.test.ts	1	0
 test/engine-parity/backlinks-hidden-target.test.ts	3	0
-test/engine-parity/belief-ledger.test.ts	13	1
 test/engine-parity/belief-ledger.test.ts	14	0
 test/engine-parity/belief-state-rederive.test.ts	1	0
 test/engine-parity/brief-reads.test.ts	6	0
@@ -27,7 +26,6 @@ test/engine-parity/chunk-vector-overflow.test.ts	1	0
 test/engine-parity/chunks.test.ts	16	0
 test/engine-parity/cli-reads-export.test.ts	17	1
 test/engine-parity/cli-reads-import.test.ts	21	0
-test/engine-parity/cli-reads-ops.test.ts	24	0
 test/engine-parity/cli-reads-ops.test.ts	25	0
 test/engine-parity/code-eval-salience.test.ts	13	0
 test/engine-parity/collate-aggregated-lists.test.ts	4	0
