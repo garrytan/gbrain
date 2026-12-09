@@ -813,6 +813,7 @@ jobs:
           lane private-reads "env $req bash scripts/run-with-receipt.sh rust-private-reads private-reads -- $t test/rust-engine-private-reads.test.ts"
           lane transaction-gate "env $req bash scripts/run-with-receipt.sh rust-store transaction-gate -- $t test/rust-engine-transaction-gate.test.ts"
           lane transaction-lifetime "env $req bash scripts/run-with-receipt.sh rust-store transaction-lifetime -- $t test/rust-engine-transaction-lifetime.test.ts"
+          lane legacy-refusals "env $arm $t test/consumer-registry-refusal.test.ts test/embedding-held-pages-refusal.test.ts"
           lane store "env $arm $t test/rust-engine-store.test.ts test/rust-engine-shell.test.ts test/rust-engine-differential.test.ts test/rust-engine-store-snapshot.test.ts"
           # Each path is quoted for the lane's command line. A discovery that finds no parity file fails the step
           # (the loop alone would run no parity lane and stay green). The lifecycle file checks that initSchema on an

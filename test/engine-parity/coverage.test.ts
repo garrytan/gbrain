@@ -48,6 +48,27 @@ describe('engine parity coverage list', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test('a non-ambient module declaration cannot augment an engine interface', () => {
+    const dir = mkdtempSync(join('/var/tmp', 'receipt-census-'));
+    try {
+      const file = join(dir, 'non-ambient.ts');
+      const target = join(import.meta.dir, '../../src/core/engine-members/doctor.ts');
+      writeFileSync(file, `module ${JSON.stringify(target)} { interface DoctorMembers { nonAmbientReceiptProbe(): Promise<void>; } }`);
+      expect(interfaceMethods([file])).not.toContain('nonAmbientReceiptProbe');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('a declare module whose target is not an engine interface cannot augment coverage', () => {
+    const dir = mkdtempSync(join('/var/tmp', 'receipt-census-'));
+    try {
+      const target = join(dir, 'not-an-engine-interface.ts');
+      const file = join(dir, 'non-engine-target.ts');
+      writeFileSync(target, 'export interface DoctorMembers {}');
+      writeFileSync(file, `declare module ${JSON.stringify(target)} { interface DoctorMembers { nonEngineReceiptProbe(): Promise<void>; } }`);
+      expect(interfaceMethods([file])).not.toContain('nonEngineReceiptProbe');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('a truly missing method remains absent and fails the census', () => {
     const methods = interfaceMethods([]);
     expect(methods).not.toContain('trulyMissingReceiptProbe');

@@ -1,8 +1,16 @@
 /** Rust refuses the legacy consumer-registry SQL boundary before a probe, renewal, or delete can run. */
 import { expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
+import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { requireLegacyPart5Sql } from '../src/core/legacy-part5-surface.ts';
 import { probeLiveFullConsumer } from '../src/core/persistence/consumer-heartbeat.ts';
-import { openRustBrain, removeBrainDir } from './engine-parity/rust-arm.ts';
+import { openRustBrain, removeBrainDir, rustArmAddonPath, rustArmRequested } from './engine-parity/rust-arm.ts';
+
+const HAVE_ADDON = detectAddonTarget() !== null && existsSync(rustArmAddonPath());
+if (rustArmRequested() && !HAVE_ADDON) {
+  throw new Error(`GBRAIN_TEST_RUST_ARM=1 but ${rustArmAddonPath()} does not exist; run bun run rust:build`);
+}
+const withRustArm = test.skipIf(!rustArmRequested() || !HAVE_ADDON);
 
 type Refusal = { code?: unknown; reason?: unknown; detail?: unknown; envelope?: { code?: unknown; detail?: { reason?: unknown; detail?: unknown } } };
 
@@ -21,7 +29,7 @@ function expectRefusal(run: () => unknown, member: string): void {
   throw new Error(`expected ${member} to refuse`);
 }
 
-test('consumer registry legacy paths retain their exact Rust refusals', async () => {
+withRustArm('consumer registry legacy paths retain their exact Rust refusals', async () => {
   const rust = await openRustBrain();
   try {
     try {
