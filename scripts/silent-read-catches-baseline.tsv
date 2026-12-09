@@ -146,7 +146,6 @@ src/commands/doctor/checks/embedding-health.ts#runEmbeddingProvider	capability_r
 src/commands/doctor/checks/embedding-health.ts#runEmbeddingProvider	catch_empty	4
 src/commands/doctor/checks/embedding-health.ts#runEmbeddingQueryPrefix	catch_empty	1
 src/commands/doctor/checks/embedding-identity.ts#runEmbeddingIdentity	capability_refusal_swallowed	1
-src/commands/doctor/checks/embedding-plane.ts#embeddingPlaneDisagreementCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/engine-fit.ts#pgliteScaleCheck	catch_empty	1
 src/commands/doctor/checks/entity-duplicates.ts#runPersonTitleDuplicates	capability_refusal_swallowed	1
 src/commands/doctor/checks/extraction-input.ts#runExtractionInputTruncatedCheck	capability_refusal_swallowed	2
@@ -1026,6 +1025,7 @@ src/core/embedding-readiness.ts#prepareEmbeddingProjections	capability_refusal_s
 src/core/embedding-restamp.ts#restampCurrentSpaceSignatures	capability_refusal_swallowed	1
 src/core/embedding-state.ts#keylessFix	catch_empty	1
 src/core/engine-sql/chunks.ts#upsertChunksOnce	catch_empty	1
+src/core/engine-sql/embedding-catalog.ts#readEmbeddingIdentity	promise_catch_empty	1	moved from src/core/stored-embedding-identity.ts#readStoredEmbeddingIdentity; the model read stays best-effort
 src/core/enrichment-service.ts#writeManagedEntities<anon@4>	capability_refusal_swallowed	1
 src/core/entities/identity-decisions.ts#parseDecisionFile	catch_empty	1
 src/core/entities/resolve-on-save.ts#resolveExtractedEntitiesForSave	capability_refusal_swallowed	1
@@ -1959,7 +1959,6 @@ src/core/storage-manifest/adopt.ts#applyFinalize	capability_refusal_swallowed	1
 src/core/storage-manifest/adopt.ts#indexShelfCommits	promise_catch_empty	1
 src/core/storage/s3.ts#S3Storage.getContentHash	catch_empty	1
 src/core/storage/s3.ts#S3Storage.uploadFile	promise_catch_empty	1
-src/core/stored-embedding-identity.ts#readStoredEmbeddingIdentity	promise_catch_empty	1
 src/core/surface-audit.ts#writeSurfaceChangeAudit	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/sweep.ts#bankSegmentLinks	catch_empty	2
 src/core/sweep.ts#corpusHasPendingFiles	promise_catch_empty	1
