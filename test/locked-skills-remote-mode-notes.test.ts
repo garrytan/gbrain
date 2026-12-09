@@ -167,18 +167,35 @@ describe('locked skills remote / thin-client degradation notes (GST-6068 / Decis
 
   test('security and transport accuracy invariants hold across annotated skills', () => {
     const coldSkill = readFileSync(join(SKILLS_DIR, 'cold-start', 'SKILL.md'), 'utf8');
+    const coldHard = readFileSync(join(SKILLS_DIR, 'cold-start', 'hardening.md'), 'utf8');
     expect(coldSkill).toContain('whoami.shared === false');
-    expect(coldSkill).toContain('independently confirms the destination brain has a declared personal audience');
+    expect(coldSkill).toContain('effective destination readers (including unbound tokens/OAuth clients)');
+    expect(coldHard).toContain('unbound tokens/OAuth clients');
     const voiceSkill = readFileSync(join(SKILLS_DIR, 'voice-note-ingest', 'SKILL.md'), 'utf8');
+    const voiceHard = readFileSync(join(SKILLS_DIR, 'voice-note-ingest', 'hardening.md'), 'utf8');
     expect(voiceSkill).toContain('whoami.shared === false');
+    expect(voiceSkill).toContain('unbound tokens/OAuth clients');
+    expect(voiceHard).toContain('unbound tokens/OAuth clients');
     const brainPdfSkill = readFileSync(join(SKILLS_DIR, 'brain-pdf', 'SKILL.md'), 'utf8');
     expect(brainPdfSkill).toContain('include_content: true');
+    expect(brainPdfSkill).toContain('(source_id, slug)');
+    expect(brainPdfSkill).toContain('invalid_frontmatter');
     const convSkill = readFileSync(join(SKILLS_DIR, 'conversation-archive', 'SKILL.md'), 'utf8');
+    const convHard = readFileSync(join(SKILLS_DIR, 'conversation-archive', 'hardening.md'), 'utf8');
     expect(convSkill).toContain('gbrain delete <slug> --purge');
     expect(convSkill).toContain('permission_denied');
     expect(convSkill).toContain('trust_tier: "external_untrusted"');
+    expect(convSkill).toContain('unbound tokens/OAuth clients');
+    expect(convSkill).toContain('whoami.write_source');
+    expect(convHard).toContain('whoami.write_source');
+    expect(convHard).toContain('unbound tokens/OAuth clients');
+    const tteHard = readFileSync(join(SKILLS_DIR, 'two-tier-extraction', 'hardening.md'), 'utf8');
+    expect(tteHard).toContain('unbound tokens/OAuth clients');
+    expect(tteHard).toContain('visibility: private');
     const webhookHard = readFileSync(join(SKILLS_DIR, 'webhook-transforms', 'hardening.md'), 'utf8');
     expect(webhookHard).toContain('Do **not** deploy `RUNNER.md` unmodified against a thin-client launcher');
+    expect(webhookHard).toContain('WEBHOOK_STATE_DIR="$WT_DIR"');
+    expect(webhookHard).toContain('1 MiB - 4 KiB');
     const prepHard = readFileSync(join(SKILLS_DIR, 'daily-task-prep', 'hardening.md'), 'utf8');
     expect(prepHard).toContain('open_loops({ group_by: "none", limit: 50 })');
     expect(prepHard).toContain('stale_sources');
