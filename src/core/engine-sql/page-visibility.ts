@@ -1,4 +1,4 @@
-import { callerAccessAllowedSql, privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { callerAccessAllowedSql, privatePagesFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
 import type { TimedRawRead } from './entity-reads.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { renderFragment } from './fragment.ts';
@@ -88,7 +88,7 @@ export async function readPageHiddenFromCaller(exec: LegacyUnscopedRead, sourceI
 
 export async function readPageWorldVisible(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<boolean> {
   const { rows: [page] } = await exec.run<{ world: boolean }>(
-    sqlFragment`SELECT ${trustedSql(privatePagesFilterFragment('p'))} AS world FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${slug} AND p.deleted_at IS NULL`);
+    sqlFragment`SELECT ${trustedSql(withoutCallerAccess(() => privatePagesFilterFragment('p')))} AS world FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${slug} AND p.deleted_at IS NULL`);
   return page?.world === true;
 }
 

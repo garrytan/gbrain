@@ -8,7 +8,7 @@
  * no-caller policy `privatePagesFilterFragment('p')`, sent as its flags.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { privatePagesFilterFragment } from '../../search/private-visibility.ts';
+import { privatePagesFilterFragment, withoutCallerAccess } from '../../search/private-visibility.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { refuseUnmodelledLineage, storePageTextPolicy } from './private-provenance.ts';
 
@@ -55,7 +55,7 @@ export const listLifetimeClaimEvents: Member<'listLifetimeClaimEvents'> = (brain
   storeCall({ member: 'listLifetimeClaimEvents', sourceId }, () => brain.listLifetimeClaimEvents(sourceId, [...lifetimes], Number(after)));
 
 export const listPurgeCarrierVersions: Member<'listPurgeCarrierVersions'> = async (brain, sourceId, versionIds) => {
-  const visibility = storePageTextPolicy('listPurgeCarrierVersions', () => privatePagesFilterFragment('p'));
+  const visibility = storePageTextPolicy('listPurgeCarrierVersions', () => withoutCallerAccess(() => privatePagesFilterFragment('p')));
   await refuseUnmodelledLineage(brain, 'listPurgeCarrierVersions', visibility);
   return storeCall({ member: 'listPurgeCarrierVersions', sourceId }, () => brain.listPurgeCarrierVersions({ sourceId, versionIds: versionIds.map(Number), visibility }));
 };

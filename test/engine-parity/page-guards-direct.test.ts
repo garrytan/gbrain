@@ -1,5 +1,6 @@
 /** Contract: caller guards distinguish privacy from access, source scope, missing rows, and soft deletion. */
 import { expect } from 'bun:test';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
@@ -30,4 +31,11 @@ parityTest('page guards keep source boundaries and missing or deleted rows disti
   expect(rows).toEqual([{source_id:'default',slug:'notes/same',readable:false}]);
   expect(await engine.readCallerPageAccess([],{policy:'read'})).toEqual([]);
   return rows;
+});
+parityTest('world visibility stays closed for an owner caller on an owner-only page', {methods:['readPageWorldVisible']}, async (engine, backend) => {
+  await createSource(engine, backend, 'vault', { owner_only: true });
+  await engine.putPage('notes/owner-only', { type:'note', title:'Owner only', compiled_truth:'fixture' }, { sourceId:'vault' });
+  expect(await withCallerAccess({ owner:true, identity:['member:owner'], lineage:true }, () =>
+    engine.readPageWorldVisible('vault', 'notes/owner-only'))).toBe(false);
+  return { world: await engine.readPageWorldVisible('vault', 'notes/owner-only') };
 });

@@ -7,6 +7,7 @@ import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { BeliefEventInsertRow } from '../../src/core/engine-sql/belief-ledger.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
@@ -91,4 +92,15 @@ parityTest('belief purge inventory reads page streams and missing version positi
     versions: await engine.listPageVersionFenceBodies(id, 0), carriers: await engine.listPurgeCarrierVersions('default', []) };
   expect(rows).toEqual({ facts: [], takes: [], links: [], lifetimes: [], claims: [], versions: [], carriers: [] });
   return { slugs: streams.map(r => r.slug), rows };
+});
+parityTest('purge carrier visibility stays closed for an owner caller on an owner-only page', {
+  methods: ['listPurgeCarrierVersions'],
+}, async (engine, backend) => {
+  await createSource(engine, backend, 'vault', { owner_only: true });
+  await engine.putPage('notes/carrier', { type: 'note', title: 'Carrier', compiled_truth: 'version body' }, { sourceId: 'vault' });
+  const version = await engine.createVersion('notes/carrier', { sourceId: 'vault' });
+  const rows = await withCallerAccess({ owner: true, identity: ['member:owner'], lineage: true }, () =>
+    engine.listPurgeCarrierVersions('vault', [Number(version.id)]));
+  expect(rows).toMatchObject([{ slug: 'notes/carrier', visible: false, compiled_truth: 'version body' }]);
+  return rows.map(row => ({ slug: row.slug, visible: row.visible, compiled_truth: row.compiled_truth }));
 });

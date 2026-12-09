@@ -8,7 +8,7 @@
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
-import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { privatePagesFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
 import { REDACT_PURGED_KEYS_LEGACY_SQL } from '../belief/legacy-fingerprint.ts';
 
 /** `redactPurgedBeliefKeys`' argument. `legacyClaims`: the purged claims that may have a pre-v353 fingerprint. */
@@ -143,7 +143,7 @@ export async function listLifetimeClaimEvents(exec: LegacyUnscopedRead, sourceId
 /** The versions of the source among `versionIds`, in id order, with their page, its slug and whether it passes the no-caller page policy. */
 export async function listPurgeCarrierVersions(exec: LegacyUnscopedRead, sourceId: string, versionIds: readonly number[]): Promise<PurgeCarrierVersion[]> {
   const { text, params } = renderFragment(sqlFragment`SELECT p.id AS page_id, p.slug,
-        (${trustedSql(privatePagesFilterFragment('p'))}) AS visible, v.compiled_truth, v.timeline
+        (${trustedSql(withoutCallerAccess(() => privatePagesFilterFragment('p')))}) AS visible, v.compiled_truth, v.timeline
       FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE p.source_id = ${sourceId} AND v.id = ANY(${[...versionIds]}::bigint[]) ORDER BY v.id`);
   return exec.executeRaw<PurgeCarrierVersion>(text, params);
 }

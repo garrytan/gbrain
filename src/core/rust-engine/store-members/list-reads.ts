@@ -1,5 +1,5 @@
 import type {ChatCensusRow} from '../../engine-sql/list-reads.ts';
-import {privatePagesFilterFragment} from '../../search/private-visibility.ts';
+import {privatePagesFilterFragment,withoutCallerAccess} from '../../search/private-visibility.ts';
 import {refuseUnmodelledLineage,storePageTextPolicy,type StorePrivacyPolicy} from './private-provenance.ts';
 import type { PageReadPolicy } from '../../types.ts';
 import type { PageSourceIdRow } from '../../engine-sql/list-reads.ts';
@@ -31,7 +31,7 @@ export const readRetainedSources: StoreMember<[sourceIds: readonly string[]], st
   (await storeCall({ member: 'readRetainedSources' }, () => brain.readRetainedSources([...sourceIds]))) as string[];
 
 export const readChatCensusRows: StoreMember<[sourceIds: readonly string[], chatTypes: readonly string[], dmTypes: readonly string[], hidePrivate: boolean], ChatCensusRow[]> = async (brain, sourceIds, chatTypes, dmTypes, hidePrivate) => {
-  const excludePrivate = hidePrivate ? storePageTextPolicy('readChatCensusRows', () => privatePagesFilterFragment('p')) : null;
+  const excludePrivate = hidePrivate ? storePageTextPolicy('readChatCensusRows', () => withoutCallerAccess(() => privatePagesFilterFragment('p'))) : null;
   await refuseUnmodelledLineage(brain, 'readChatCensusRows', excludePrivate ?? undefined);
   return (await storeCall({ member: 'readChatCensusRows' }, () => brain.readChatCensusRows({ sourceIds: [...sourceIds], chatTypes: [...chatTypes], dmTypes: [...dmTypes], excludePrivate }))) as ChatCensusRow[];
 };
