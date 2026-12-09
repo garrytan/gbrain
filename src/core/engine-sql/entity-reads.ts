@@ -497,7 +497,7 @@ export interface ExtractionLagCounts { total: number; stale: number; attendance_
 export async function readExtractionLagCounts(exec: TimedRawRead, q: ExtractionLagQuery): Promise<ExtractionLagCounts | undefined> {
   const { timeoutMs, ...shape } = q;
   const { text, params } = extractionLagStatement(shape);
-  return (await exec.executeRaw<ExtractionLagCounts>(text, params, { timeoutMs: timeoutMs ?? 10_000 }))[0];
+  return (await exec.executeRaw<ExtractionLagCounts>(text, params, { timeoutMs: timeoutMs ?? 10_000, jitOff: true }))[0];
 }
 
 export interface IgnoredLabelPageRow { type: string | null; frontmatter: Record<string, unknown> | null }
