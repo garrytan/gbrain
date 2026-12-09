@@ -224,7 +224,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'countStaleChunks', 'countStaleFrontmatterKeyPages', 'countStalePagesForExtraction', 'countStaleTakes',
   'countUnconsolidatedFacts', 'dailyDecideSpend', 'decideConflictNoEntityCounts', 'decideSlotUsage',
   'discoverOntologyDimensions', 'findAnomalies', 'findByTitleFuzzy', 'findCandidateDuplicates', 'findDuplicatePage',
-  'findDuplicatePages', 'findOntologyConflicts', 'findOrphanPages', 'findPages', 'findTrajectory',
+  'findDuplicatePages', 'findOntologyConflicts', 'findOrphanPages', 'findPages', 'findPagesByTitles', 'findTrajectory',
   'generatedPagesIn', 'getAdjacencyBoosts', 'getAllConfig', 'getAllSlugs', 'getBacklinkCounts', 'getBacklinks',
   'getCalibrationCurve', 'getCalleesOf', 'getCallersOf', 'getChunkPage', 'getChunkWindows', 'getChunks',
   'getChunksWithEmbeddings', 'getConfig', 'getConfigValues', 'getContentFlagsByPageIds',

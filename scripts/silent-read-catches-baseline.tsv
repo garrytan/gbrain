@@ -1732,7 +1732,6 @@ src/core/schema-pack/write-vocabulary.ts#loadActivePackForWriteVocabulary	catch_
 src/core/search/alias-fanout.ts#aliasFanoutMax	promise_catch_empty	1
 src/core/search/alias-fanout.ts#namesOf	promise_catch_empty	1
 src/core/search/alias-fanout.ts#resolveQueryEntities	promise_catch_empty	2
-src/core/search/alias-fanout.ts#resolveQueryEntities<anon@2>	capability_refusal_swallowed	1
 src/core/search/alias-fanout.ts#resolveQueryEntities<anon@2>	promise_catch_empty	1
 src/core/search/alias-fanout.ts#titleOf	promise_catch_empty	1
 src/core/search/alias-fanout.ts#withAliasFanOut	promise_catch_empty	1

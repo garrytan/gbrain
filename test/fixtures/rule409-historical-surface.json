@@ -64,7 +64,6 @@
     "findConsolidatedTakeIds",
     "findConsolidatedTakes",
     "findConsolidationPageIds",
-    "findPagesByTitles",
     "gitEffectStore",
     "hasChronicleSkipDecision",
     "hasGuestSource",

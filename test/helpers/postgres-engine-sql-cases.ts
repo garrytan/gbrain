@@ -773,6 +773,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'vacuumPurgedTables': OOS.factsPurgeSites,
   'writeTrustScanCursor': OOS.trustScan,
   'aliasFanoutRead': OOS.helper,
+  'findPagesByTitles': OOS.aliasFanoutReads,
   'beginSnapshotRead': OOS.importGuards,
   'cliReads': OOS.helper,
   'compactTerminalIntent': OOS.journal,

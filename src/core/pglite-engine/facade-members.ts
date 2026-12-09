@@ -52,6 +52,7 @@ import type { ExactScanOpts } from '../search/exact-scan.ts';
 import * as gitHoldsImpl from '../engine-sql/git-holds.ts';
 import * as memoryMutationReads from '../engine-sql/memory-mutation-reads.ts';
 import * as listReadsImpl from '../engine-sql/list-reads.ts';
+import * as aliasFanoutReadsImpl from '../engine-sql/alias-fanout-reads.ts';
 import * as purgeReceiptImpl from '../engine-sql/purge-receipt.ts';
 import * as fenceHoldsImpl from '../engine-sql/fence-holds.ts';
 import * as remirrorEffects from '../engine-sql/segmented-mirror-effects.ts';
@@ -158,6 +159,10 @@ export class PgliteFacadeMembers {
   declare private readonly _pageTransaction: boolean;
   declare private readonly engineSql: SqlExecutor;
   declare private readonly rawRead: cliReadsOpsImpl.EngineRawRead;
+
+  findPagesByTitles(titleNorms: readonly string[], sourceIds: readonly string[], types: readonly string[], opts?: { excludePrivate?: boolean }) {
+    return aliasFanoutReadsImpl.findPagesByTitles(unscopedExecutor(this.engineSql, 'alias fan-out reads: master engine.executeRaw, unscoped'), titleNorms, sourceIds, types, opts);
+  }
   declare private readonly untimedRead: entityReadsImpl.TimedRawRead;
   declare private readonly linkRead: ReturnType<typeof unscopedExecutor>;
   declare private readonly timelineRead: ReturnType<typeof unscopedExecutor>;
