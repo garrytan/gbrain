@@ -18,6 +18,8 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  'readPageExtractionWatermark', 'readPageExtractionReceipt', 'filterPagesAtRevision',
+  'readExtractReceiptSlot', 'readExtractReceiptSeal',
   'accessTokenLive', 'aliasCanonicalRefs', 'applyManagedSyncRetireLimits', 'assertCycleLease', 'backfillSearchVectors',
   'batchLoadEmotionalInputs', 'blankPurgeCoreEditNotices', 'clearPageChildOrphans', 'clearQueryCache',
   'closedLoopWithActiveFact', 'codeChunksExist', 'computeFactFingerprints', 'cosinesByChunkIds',
@@ -449,6 +451,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'commitPageExtraction', 'clearPageExtractionState', 'writePageExtractionReceipt',
+  'pruneInlineVersionsById', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes',
   // Changes transaction state and must wait behind pending nested transactions, even though its root call is a no-op.
   'markTransactionReadOnly',
   'abortPurgedStagings', 'acquireCycleLock', 'activateGenerationRows',
