@@ -460,9 +460,11 @@ pub(crate) fn group_write_in(
                     }
                 }
             }
-            Ok(Value::Array(
-                if recorded { ready.iter().map(|(r, _)| json!(r.id)).collect() } else { Vec::new() },
-            ))
+            Ok(Value::Array(if recorded {
+                ready.iter().map(|(r, _)| json!(r.id)).collect()
+            } else {
+                Vec::new()
+            }))
         }
         GroupWrite::ClearRecoveries {
             resolved,

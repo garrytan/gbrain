@@ -225,10 +225,8 @@ pub(crate) fn read_incomplete_sync_receipt_rows_in(
         .into_iter()
         .map(|r| r.id.as_str())
         .collect();
-    let mut rows: Vec<&RequestRecord> = all
-        .iter()
-        .filter(|r| ids.contains(r.id.as_str()))
-        .collect();
+    let mut rows: Vec<&RequestRecord> =
+        all.iter().filter(|r| ids.contains(r.id.as_str())).collect();
     rows.sort_by_key(|r| r.sequence);
     rows.truncate(LIST_LIMIT);
     rows.into_iter()
@@ -377,8 +375,11 @@ mod tests {
         let selected = page(1, "queued", 1);
         let mut foreign = record(2, Some(OTHER_W), "queued", "managed_sync_import", "run", 1);
         foreign["request_id"] = selected["request_id"].clone();
-        let rows = read_incomplete_sync_receipt_rows_in(&records(vec![foreign, selected]), &spec(&[], &[]))
-            .unwrap();
+        let rows = read_incomplete_sync_receipt_rows_in(
+            &records(vec![foreign, selected]),
+            &spec(&[], &[]),
+        )
+        .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["slug"], json!("notes/1"));
     }
