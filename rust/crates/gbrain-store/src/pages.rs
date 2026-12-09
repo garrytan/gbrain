@@ -1139,6 +1139,67 @@ pub(crate) fn find_in_scope(
     Ok(None)
 }
 
+/// Whether the page is excluded from reads until its derived fields are recomputed.
+///
+/// The rederive marker belongs to the page domain even though its storage implementation lives in
+/// `generations`: page readers should not need to depend on that implementation detail.
+pub(crate) fn rederive_hidden(read: &dyn KvRead, page_id: u64) -> Result<bool> {
+    page_marked(read, page_id)
+}
+
+/// Whether the page's source exists and is archived.
+///
+/// A missing source is deliberately not treated as archived. This preserves callers that use
+/// `is_some_and(archived)` rather than a live-source admission check.
+pub(crate) fn source_archived(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
+    Ok(crate::sources::read_source(read, &page.source_id)?.is_some_and(|source| source.archived))
+}
+
+/// Exact parity with `isAttendanceOriginPage` in `src/core/attendance-extraction.ts`.
+///
+/// This is page classification shared by link publication and relational page reads.
+pub(crate) fn is_attendance_origin_page(
+    page_type: &str,
+    slug: &str,
+    frontmatter: &serde_json::Map<String, Value>,
+) -> bool {
+    let pt = page_type.trim().to_ascii_lowercase();
+    if matches!(
+        pt.as_str(),
+        "meeting" | "transcript" | "conversation" | "call"
+    ) {
+        return true;
+    }
+    let is_meeting_or_transcript = |value: &str| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "meeting" | "transcript" | "call"
+        )
+    };
+    let frontmatter_string = |key: &str| frontmatter.get(key).and_then(Value::as_str);
+    if pt == "source" {
+        if frontmatter_string("subtype").is_some_and(is_meeting_or_transcript)
+            || frontmatter_string("legacy_type").is_some_and(is_meeting_or_transcript)
+        {
+            return true;
+        }
+        let lower_slug = slug.to_ascii_lowercase();
+        if [
+            "meetings/",
+            "meeting/",
+            "transcripts/",
+            "transcript/",
+            "calls/",
+        ]
+        .iter()
+        .any(|prefix| lower_slug.starts_with(prefix))
+        {
+            return true;
+        }
+    }
+    pt == "note" && frontmatter_string("legacy_type").is_some_and(is_meeting_or_transcript)
+}
+
 fn parse_date(text: &str, what: &str) -> Result<i64> {
     let full = if text.len() == 10 {
         format!("{text}T00:00:00Z")

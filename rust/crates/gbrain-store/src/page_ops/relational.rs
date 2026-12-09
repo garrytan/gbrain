@@ -14,8 +14,7 @@ use crate::cli_reads::reads::retired;
 use crate::error::Result;
 use crate::facts::OwnerOnlyCache;
 use crate::generations::needs_rederive::page_marked;
-use crate::link_queries::is_attendance_origin_page;
-use crate::pages::{PageRecord, all_pages, read_page};
+use crate::pages::{PageRecord, all_pages, is_attendance_origin_page, read_page};
 use crate::trust::TrustPolicy;
 use serde_json::{Value, json};
 
@@ -197,7 +196,8 @@ impl Store {
             if p.source_id == source_id
                 && p.deleted_at_us.is_none()
                 && (types.contains(&p.page_type)
-                    || (attendance_origins && is_attendance_origin_page(&p.page_type, &p.slug, &p.frontmatter)))
+                    || (attendance_origins
+                        && is_attendance_origin_page(&p.page_type, &p.slug, &p.frontmatter)))
                 && pg_lower(&p.title) == wanted
                 && !retired(&p.frontmatter)
                 && !page_marked(&*read, p.id)?

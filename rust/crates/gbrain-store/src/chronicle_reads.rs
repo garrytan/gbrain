@@ -12,7 +12,7 @@ use crate::Store;
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::kv::KvRead;
-use crate::pages::{PageRecord, all_pages};
+use crate::pages::{PageRecord, all_pages, rederive_hidden, source_archived};
 use crate::timeline::parse_date;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -89,8 +89,8 @@ impl Store {
                 continue;
             }
             if page.frontmatter.contains_key("quarantine")
-                || crate::generations::page_marked(&*read, page.id)?
-                || crate::sources::read_source(&*read, &page.source_id)?.is_some_and(|s| s.archived)
+                || rederive_hidden(&*read, page.id)?
+                || source_archived(&*read, &page)?
             {
                 continue;
             }

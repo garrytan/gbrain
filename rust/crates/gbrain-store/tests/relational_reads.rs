@@ -263,7 +263,7 @@ fn the_title_seed_names_at_most_two_live_unretired_typed_pages() {
     let types = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let seed = |title: &str, t: &[&str]| {
         store
-            .read_seed_title_slugs("default", &types(t), title)
+            .read_seed_title_slugs("default", &types(t), title, false)
             .unwrap()
     };
     assert_eq!(seed("ACME example", &["company"]), vec!["companies/acme"]);
@@ -273,7 +273,7 @@ fn the_title_seed_names_at_most_two_live_unretired_typed_pages() {
     assert!(seed("Acme Example", &[]).is_empty());
     assert!(
         store
-            .read_seed_title_slugs("other", &types(&["company"]), "Acme Example")
+            .read_seed_title_slugs("other", &types(&["company"]), "Acme Example", false)
             .unwrap()
             .is_empty()
     );
