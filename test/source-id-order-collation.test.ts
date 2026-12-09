@@ -94,7 +94,10 @@ describe('sources id sorts use byte order', () => {
     const good = scanText('y.ts', 'const a = `SELECT id FROM sources ORDER BY id COLLATE "C"`;\n'
       + "const b = \"SELECT id FROM sources ORDER BY (id = 'default') DESC, id COLLATE \\\"C\\\"\";\n"
       + "const c = 'SELECT id FROM sources ORDER BY id FOR UPDATE';\n"
-      + "const d = 'SELECT slug FROM pages ORDER BY id';\n");
+      // `j.id` is deliberately a non-source id while the query reads sources: do not widen the
+      // guard into a blanket rule for every `id` in a sources query.
+      + "const d = 'SELECT j.id FROM sources s JOIN minion_jobs j ON j.source_id=s.id ORDER BY j.id';\n"
+      + "const e = 'SELECT slug FROM pages ORDER BY id';\n");
     expect(good).toEqual([]);
   });
 

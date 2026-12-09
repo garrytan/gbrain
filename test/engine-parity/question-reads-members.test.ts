@@ -15,6 +15,11 @@ const SRC = 'default';
 const OTHER = 'other';
 const ENTITY = 'people/alice-example';
 
+async function served<T>(run: () => Promise<T>): Promise<T | { refused: string | null }> {
+  try { return await run(); }
+  catch (e) { return { refused: (e as { code?: string } | null)?.code ?? null }; }
+}
+
 async function insert(engine: BrainEngine, sourceId: string, fact: string, entitySlug: string) {
   return engine.insertFact({
     fact,
@@ -38,7 +43,13 @@ describe('engine parity: pinned-question fact reads', () => {
       await insert(engine, OTHER, 'Alice led another source launch.', ENTITY);
       const newest = await insert(engine, SRC, 'Alice leads the current launch.', ENTITY);
 
-      const rows = await engine.listQuestionEvidenceFacts(SRC, [ENTITY, ENTITY, 'people/missing']);
+      const read = await served(() => engine.listQuestionEvidenceFacts(SRC, [ENTITY, ENTITY, 'people/missing']));
+      if ('refused' in read) {
+        // This stays an assertion rather than a thrown refusal: unregistering the store member must make the Rust arm red.
+        expect(read).toEqual({ refused: null });
+        return read;
+      }
+      const rows = read;
       const none = await engine.listQuestionEvidenceFacts(SRC, []);
       const shape = rows.map(row => ({
         id: Number(row.id) === Number(newest.id) ? 'newest' : Number(row.id) === Number(old.id) ? 'old' : 'unexpected',
@@ -68,14 +79,19 @@ describe('engine parity: pinned-question fact reads', () => {
       const latest = await insert(engine, SRC, 'Alice latest fact.', ENTITY);
       await insert(engine, OTHER, 'Alice other-source fact.', ENTITY);
       const facts = {
-        anyAfterFirst: await engine.hasNewQuestionFacts(SRC, Number(first.id), null),
-        entityAfterFirst: await engine.hasNewQuestionFacts(SRC, Number(first.id), ENTITY),
-        otherEntityAfterFirst: await engine.hasNewQuestionFacts(SRC, Number(first.id), 'people/bob-example'),
-        expiredDoesNotCount: await engine.hasNewQuestionFacts(SRC, Number(otherEntity.id), ENTITY),
-        atLatest: await engine.hasNewQuestionFacts(SRC, Number(latest.id), null),
-        otherSourceHasNewerFact: await engine.hasNewQuestionFacts(OTHER, Number(latest.id), null),
-        missing: await engine.hasNewQuestionFacts(SRC, 0, 'people/missing'),
+        anyAfterFirst: await served(() => engine.hasNewQuestionFacts(SRC, Number(first.id), null)),
+        entityAfterFirst: await served(() => engine.hasNewQuestionFacts(SRC, Number(first.id), ENTITY)),
+        otherEntityAfterFirst: await served(() => engine.hasNewQuestionFacts(SRC, Number(first.id), 'people/bob-example')),
+        expiredDoesNotCount: await served(() => engine.hasNewQuestionFacts(SRC, Number(otherEntity.id), ENTITY)),
+        atLatest: await served(() => engine.hasNewQuestionFacts(SRC, Number(latest.id), null)),
+        otherSourceHasNewerFact: await served(() => engine.hasNewQuestionFacts(OTHER, Number(latest.id), null)),
+        missing: await served(() => engine.hasNewQuestionFacts(SRC, 0, 'people/missing')),
       };
+      const refusal = Object.values(facts).find(value => typeof value !== 'boolean');
+      if (refusal) {
+        expect(refusal).toEqual({ refused: null });
+        return facts;
+      }
       expect(facts).toEqual({
         anyAfterFirst: true,
         entityAfterFirst: true,

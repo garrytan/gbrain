@@ -58,6 +58,26 @@ describe('engine parity: git-sync route members', () => {
     return result;
   });
 
+  parityTest('advanceSourcePurgeEpoch increments only its source, returns null for an unknown source, and rolls back with its transaction', { methods: ['advanceSourcePurgeEpoch', 'readSourcePurgeEpoch', 'transaction'] }, async (engine, backend) => {
+    await createSource(engine, backend, 'repo', {}, '/srv/brain/repo');
+    await createSource(engine, backend, 'repo-2', {}, '/srv/brain/repo-2');
+    const first = await engine.advanceSourcePurgeEpoch('repo');
+    const second = await engine.advanceSourcePurgeEpoch('repo');
+    const otherBefore = await engine.readSourcePurgeEpoch('repo-2');
+    const unknown = await engine.advanceSourcePurgeEpoch('missing');
+    let inside: string | number | null = null;
+    await engine.transaction(async tx => {
+      inside = await tx.advanceSourcePurgeEpoch('repo');
+      throw new Error('rollback source purge epoch');
+    }).catch(e => expect((e as Error).message).toBe('rollback source purge epoch'));
+    const result = {
+      first: Number(first), second: Number(second), inside: Number(inside), after: Number(await engine.readSourcePurgeEpoch('repo')),
+      otherBefore: Number(otherBefore), otherAfter: Number(await engine.readSourcePurgeEpoch('repo-2')), unknown,
+    };
+    expect(result).toEqual({ first: 1, second: 2, inside: 3, after: 2, otherBefore: 0, otherAfter: 0, unknown: null });
+    return result;
+  });
+
   parityTest('listSourcePathPages lists the live pages of one source that have a source path', { methods: ['listSourcePathPages'] }, async (engine, backend) => {
     await createSource(engine, backend, 'repo', {}, '/srv/brain/repo');
     await createSource(engine, backend, 'repo-2', {}, '/srv/brain/repo-2');
