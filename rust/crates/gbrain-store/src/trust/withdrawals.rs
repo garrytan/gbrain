@@ -9,7 +9,7 @@
 //! Deleting a source removes its withdrawals (`ON DELETE CASCADE`, [`remove_source_rows`]). A slug
 //! rename does not move them; the rename callers move them with `moveFactWithdrawalSubject`.
 
-use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1, fact_fingerprint_v2};
 use crate::access_rules::{AccessRuleRecord, COVERAGE, PendingCoverageRecord, RULE, each};
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
@@ -186,7 +186,34 @@ pub(crate) fn withdrawals_of(
     visibility: &str,
     claim: &str,
 ) -> Result<Vec<(String, i64)>> {
-    let hashes = [fact_fingerprint(claim), fact_fingerprint_v1(claim)];
+    withdrawals_under(
+        read,
+        source_id,
+        visibility,
+        &[fact_fingerprint(claim), fact_fingerprint_v1(claim)],
+    )
+}
+
+/// [`withdrawals_of`] that also matches the claim's v2 fingerprint ([`fact_fingerprint_v2`]), as `eligibleFactEmbedding`
+/// (src/core/facts/embedding-identity.ts) does: a fact withdrawn only under a v2 hash a shadow seed copied stays out of
+/// the embedding scans, so its text never reaches the provider.
+pub(crate) fn withdrawals_of_with_v2(
+    read: &dyn KvRead,
+    source_id: &str,
+    visibility: &str,
+    claim: &str,
+) -> Result<Vec<(String, i64)>> {
+    let mut hashes = vec![fact_fingerprint(claim), fact_fingerprint_v1(claim)];
+    hashes.extend(fact_fingerprint_v2(claim));
+    withdrawals_under(read, source_id, visibility, &hashes)
+}
+
+fn withdrawals_under(
+    read: &dyn KvRead,
+    source_id: &str,
+    visibility: &str,
+    hashes: &[String],
+) -> Result<Vec<(String, i64)>> {
     let mut prefix = key(&[source_id, visibility]);
     prefix.push(0);
     let mut found = Vec::new();
@@ -838,6 +865,22 @@ mod tests {
             fact_fingerprint_v1("x"),
             "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
         );
+    }
+
+    #[test]
+    fn legacy_v2_read_matches_source_visibility_and_subject() {
+        let s = store();
+        let claim = "alpha\u{85}beta";
+        let hash = fact_fingerprint_v2(claim).unwrap();
+        let k = key(&["default", "world", "people/example", &hash]);
+        s.write(|tx| put_json(tx, &k, &WithdrawalRecord { withdrawn_at_us: 1 })).unwrap();
+        let read = s.read().unwrap();
+        assert_eq!(withdrawals_of_with_v2(&*read, "default", "world", claim).unwrap(),
+            vec![("people/example".to_string(), 1)]);
+        assert!(withdrawals_of(&*read, "default", "world", claim).unwrap().is_empty());
+        assert!(withdrawals_of_with_v2(&*read, "other", "world", claim).unwrap().is_empty());
+        assert!(withdrawals_of_with_v2(&*read, "default", "private", claim).unwrap().is_empty());
+        assert!(withdrawals_of_with_v2(&*read, "default", "world", "another claim").unwrap().is_empty());
     }
 
     #[test]
