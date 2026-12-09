@@ -8,6 +8,7 @@
 // phase and `chronicle-backfill` all call it; time rules (recency, invite
 // end, settle window) apply only when the caller passes the policy for them.
 import type { PageType } from '../types.ts';
+import { isRetiredPageFrontmatter } from '../entities/resolve.ts';
 
 export type ChronicleEligibility =
   | { ok: true }
@@ -80,6 +81,7 @@ function meetingEnd(fm: Record<string, unknown> | null | undefined): Date | null
 export function isChronicleEligible(input: ChronicleEligibilityInput, policy?: ChronicleTimePolicy): ChronicleEligibility {
   const { type, slug } = input;
   if (input.dreamGenerated === true) return { ok: false, reason: 'dream_generated' };
+  if (isRetiredPageFrontmatter(input.frontmatter)) return { ok: false, reason: 'retired_page' };
   // Diary: never extract events from private interiority. Event: anti-loop.
   if (type === 'diary' || slug.startsWith('life/diary/')) return { ok: false, reason: 'diary_excluded' };
   if (type === 'event' || slug.startsWith('life/events/')) return { ok: false, reason: 'event_self' };
