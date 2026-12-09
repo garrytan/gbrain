@@ -13,6 +13,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import type { SkillMetadata } from '../src/core/shared-skills/model.ts';
+import { proveOldOAuthDigest } from './helpers/old-oauth-membership-digest.ts';
 
 let engine: BrainEngine;
 let close: () => Promise<void>;
@@ -271,6 +272,10 @@ test('serving epoch invalidates issued batches after recovery without asserting 
   await engine.executeRaw('UPDATE shared_skill_state SET serving_epoch=$1::uuid', [randomUUID()]);
   await expect(syncBrain(ctx, ack(first))).rejects.toMatchObject({ code: 'invalid_acknowledgment' });
   expect((await syncBrain(ctx, params(first))).batch_token).not.toBe(first.batch_token);
+});
+
+test('an OAuth batch issued before member_id joined its authority digest requires a fresh acknowledgment', async () => {
+  await proveOldOAuthDigest(await context());
 });
 
 test('membership rejoin and issued batch history are bounded', async () => {

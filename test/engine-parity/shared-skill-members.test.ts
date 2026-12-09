@@ -51,8 +51,25 @@ import { submissionAuthority } from '../../src/core/persistence/authority.ts';
 import { cancelWriteRequest } from '../../src/core/persistence/control.ts';
 import { submitSharedSkillMutation } from '../../src/core/shared-skills/publication.ts';
 import { LATEST_VERSION } from '../../src/core/migrate.ts';
+import { proveOldOAuthDigest } from '../helpers/old-oauth-membership-digest.ts';
 
 const { parityTest } = parityArms(testBackends());
+
+parityTest('an old OAuth membership digest refuses its acknowledgment without advancing progress', {
+  methods: ['insertOauthClient', 'readOAuthClientMemberGrant', 'readSharedSkillServingEpoch', 'enrollSharedSkillMember',
+    'readSharedSkillMember', 'readSharedSkillDeliveryBatch', 'issueSharedSkillDeliveryBatch', 'acknowledgeSharedSkillDeliveryBatch'],
+}, async (engine, backend) => {
+  await installSingletons(engine, backend);
+  await engine.setConfig('mcp.publish_skills', 'true');
+  const allowedOperations = ['join_brain', 'sync_brain_skills', 'leave_brain', 'list_skills', 'get_skill', 'get_skill_asset'];
+  await engine.insertOauthClient({ client_id: 'digest-upgrade-example', client_name: 'Synthetic digest fixture', source_id: 'default',
+    scope: 'read skills_member_self', allowed_operations: allowedOperations });
+  const ctx = { engine, remote: true, sourceId: 'default', config: { engine: engine.kind }, dryRun: false,
+    logger: { info() {}, warn() {}, error() {} }, auth: { token: '', clientId: 'digest-upgrade-example',
+      principal: { kind: 'oauth_client', id: 'digest-upgrade-example' }, scopes: ['read', 'skills_member_self'],
+      issuedScopes: ['read', 'skills_member_self'], allowedOperations, sourceId: 'default', allowedSources: ['default'] } } as OperationContext;
+  return proveOldOAuthDigest(ctx);
+});
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const A = 'd0000000-0000-4000-8000-0000000000a1';
