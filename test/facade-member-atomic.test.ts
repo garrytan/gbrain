@@ -18,17 +18,6 @@ const STAGING = '11111111-1111-4111-8111-111111111111';
 type Backend = 'pglite' | 'postgres' | 'rust';
 type Opened = { engine: BrainEngine; close: () => Promise<void> };
 
-async function open(backend: Backend): Promise<Opened> {
-  if (backend === 'pglite') {
-    const engine = new PGLiteEngine();
-    await engine.connect({});
-    await engine.initSchema();
-    return { engine, close: () => engine.disconnect() };
-  }
-  if (backend === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
-  const rust: RustBrainDir = await openRustBrain();
-  return { engine: rust.engine as unknown as BrainEngine, close: async () => { await rust.engine.disconnect(); removeBrainDir(rust.dir); } };
-}
 
 function injectSecondStatement(engine: BrainEngine, marker: string) {
   let seen = 0;
@@ -55,7 +44,19 @@ async function seedCredential(engine: BrainEngine) {
 for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])] as Backend[]) {
   describe(`facade multi-statement atomicity (${backend})`, () => {
     let opened: Opened;
-    beforeAll(async () => { opened = await open(backend); }, 120_000);
+    beforeAll(async () => {
+      if (backend === 'pglite') {
+        const engine = new PGLiteEngine();
+        await engine.connect({});
+        await engine.initSchema();
+        opened = { engine, close: () => engine.disconnect() };
+      } else if (backend === 'postgres') {
+        opened = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+      } else {
+        const rust: RustBrainDir = await openRustBrain();
+        opened = { engine: rust.engine as unknown as BrainEngine, close: async () => { await rust.engine.disconnect(); removeBrainDir(rust.dir); } };
+      }
+    }, 120_000);
     afterAll(async () => { await opened?.close(); });
 
     test.skipIf(backend !== 'postgres')('readAccessTokenMemberGrant reserves an unbounded preparation read only when its lock option asks for one', async () => {

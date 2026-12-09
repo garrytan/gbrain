@@ -142,9 +142,9 @@ export async function listLifetimeClaimEvents(exec: LegacyUnscopedRead, sourceId
 
 /** The versions of the source among `versionIds`, in id order, with their page, its slug and whether it passes the no-caller page policy. */
 export async function listPurgeCarrierVersions(exec: LegacyUnscopedRead, sourceId: string, versionIds: readonly number[]): Promise<PurgeCarrierVersion[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT p.id AS page_id, p.slug,
-        (${trustedSql(withoutCallerAccess(() => privatePagesFilterFragment('p')))}) AS visible, v.compiled_truth, v.timeline
-      FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE p.source_id = ${sourceId} AND v.id = ANY(${[...versionIds]}::bigint[]) ORDER BY v.id`);
+  const { text, params } = withoutCallerAccess(() => renderFragment(sqlFragment`SELECT p.id AS page_id, p.slug,
+        (${trustedSql(privatePagesFilterFragment('p'))}) AS visible, v.compiled_truth, v.timeline
+      FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE p.source_id = ${sourceId} AND v.id = ANY(${[...versionIds]}::bigint[]) ORDER BY v.id`));
   return exec.executeRaw<PurgeCarrierVersion>(text, params);
 }
 
