@@ -13,3 +13,6 @@ export const readInlinePageRegions: StoreMember<[pageId: number], InlinePageRegi
   if (pageId < 1) return null;
   return storeCall({ member: 'readInlinePageRegions' }, () => brain.readInlinePageRegions(pageId));
 };
+
+export const readPageDatabaseOnlyReason: StoreMember<[sourceId: string, slug: string], string | null> = async (brain, sourceId, slug) =>
+  (await storeCall({ member: 'readPageDatabaseOnlyReason', sourceId, slug }, () => brain.readPageDatabaseOnlyReason(sourceId, slug))) ?? null;

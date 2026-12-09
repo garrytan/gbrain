@@ -6,3 +6,6 @@ export const listActiveFactsForEntity: Member<'listActiveFactsForEntity'> = (bra
 
 export const readFactSubject: Member<'readFactSubject'> = (brain, id) =>
   storeCall({ member: 'readFactSubject' }, () => brain.readFactSubject(id));
+
+export const readPageFileOrigin: Member<'readPageFileOrigin'> = async (brain, sourceId, slug, opts) =>
+  (await storeCall({ member: 'readPageFileOrigin', sourceId, slug }, () => brain.readPageFileOrigin({ sourceId, slug, includeDeleted: opts?.includeDeleted ?? false }))) ?? null;

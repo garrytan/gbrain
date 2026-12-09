@@ -4,6 +4,8 @@ import type { MemberClass } from '../members.ts';
 
 export const PERSISTENCE_MEMBERS = {
   readSharedSkillCatalogIdentity: 'persistence_journal',
+  recordNotifierSyncerHost: 'persistence_journal',
+  pruneSatisfiedWantedMarkers: 'persistence_journal',
   readSharedSkillServingEpoch: 'persistence_journal',
   readAccessTokenMemberGrant: 'persistence_journal',
   readOAuthClientReceiptGrant: 'persistence_journal',

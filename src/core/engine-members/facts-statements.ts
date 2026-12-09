@@ -1,3 +1,4 @@
+import type { PageFileOrigin } from '../engine-sql/facts-cycle.ts';
 import type * as AccessGrantsSql from '../engine-sql/access-grants.ts';
 import type * as OntologyRepairSql from '../engine-sql/ontology-repair.ts';
 import type * as PurgeReceiptSql from '../engine-sql/purge-receipt.ts';
@@ -293,4 +294,6 @@ export interface FactsStatementMembers {
   declarePersistence(opts?: { durable?: DurablePersistenceSettings }): Promise<string | null>;
   /** Synchronous commit for the rest of the current transaction (engine-sql/persistence-declaration.ts); nothing outside one. */
   requireSynchronousCommit(): Promise<void>;
+  /** The recorded file origin of the live page at (source, slug), a tombstone too with `includeDeleted`; null for none. */
+  readPageFileOrigin(sourceId: string, slug: string, opts?: { includeDeleted?: boolean }): Promise<PageFileOrigin | null>;
 }

@@ -111,6 +111,10 @@ import * as cliReadsOps from './cli-reads-ops.ts';
 import * as purgeReceipt from './purge-receipt.ts';
 import * as cliReadsExport from './cli-reads-export.ts';
 import * as writeGuards from './write-guards.ts';
+import * as fileClaims from './file-claims.ts';
+import * as pageMutationReads from './page-mutation-reads.ts';
+import * as mentionPass from './mention-pass.ts';
+import * as notifier from './notifier.ts';
 import * as factsCycle from './facts-cycle.ts';
 import * as fenceHolds from './fence-holds.ts';
 import * as syncRunReads from './sync-run-reads.ts';
@@ -156,6 +160,7 @@ export const STORE_MEMBERS = {
   // Queue health reads (rust/crates/gbrain-store/src/jobs/health.rs).
   ...jobsHealth,
   // Import-path members: source and resolver reads, persistence identity and mode, cycle locks, the seal read.
+  ...fileClaims, ...pageMutationReads, ...mentionPass, ...notifier,
   ...cliSources, ...cliReadsImport, ...cliEntities, ...importMembers, ...jobs, ...persistenceIdentity, ...persistence, ...writerAdmin,
   // Access reads the store answers (rust/docs/store/access-members.md).
   ...poolPairs, ...originPurgeReads, ...tokenGrantWrites, ...tokenLockTouch, ...tokenLiveGrants, ...accessPolicyMutations, ...accessPolicyRevisions, ...accessPolicyState, ...accessPolicyReads, ...accessSetupReads, ...linkEvidence, ...trustFence, ...quotedTakes, ...pageSpend, ...wakeReads, ...dreamConfig, ...timelineRepairReads, ...oauthClientReads, ...oauthCodes, ...jobsAccessTokens, ...c1Privacy, ...lexicalReads, ...repairPlanScans, ...handoverReads, ...sourceArchive, ...factsTrust, ...pagePurgeSweep, ...pagePurge, ...retentionPurge, ...pagePurgeHolds, ...ontologyRepair, ...doctorAcc, ...telemetry, ...retrievalFeedback, ...pageVisibility, ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...effectWorker, ...gitHolds, ...takesReads, ...writeMisc, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords,

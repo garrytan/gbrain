@@ -242,6 +242,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readAdmissionSource', 'readEntityOpenLoops', 'readHealthMemoClock', 'readMaxTimelineEntryId',
   'readMemoryProposal', 'readOpCheckpointKeys', 'readPendingProposalSummary', 'readSourceState',
   'sampleEffectiveDateSources', 'sampleEffectiveDates', 'sharedSkillPackTablePresent', 'storedTimelineRowsByPageIds',
+  'listQuarantinedSlugs', 'readReasonPurgeTombstones', 'readSyncDispatchRow', 'isSourceClaimed', 'readSourceMaxPageId', 'listFileClaimCandidates', 'readStoredPageHead', 'readPageDatabaseOnlyReason', 'listMentionSourceIds', 'readPageStampTimes', 'readPageFileOrigin', 'readSourceLocalPath',
 ]);
 
 const page = 'getPage for that slug and source';
@@ -256,6 +257,9 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  recordNotifierSyncerHost: 'readNotifierStatusRows for that source',
+  pruneSatisfiedWantedMarkers: 'readNotifierStatusRows for that source',
+  admitJob: 'listWaitingByQueue for that queue; an idempotent submission coalesces onto the row a first attempt inserted',
   readWriteWatermarkRow: 'readWriteWatermarkRow for that source',
   readLedgerSource: 'readLedgerSource for that source',
   readSharedSkillCatalogIdentity: 'readPersistenceBrainId and readSharedSkillServingEpoch; the secret creation is idempotent, so retry only after those reads answer',
