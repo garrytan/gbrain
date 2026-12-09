@@ -17,7 +17,7 @@ import { operationsByName } from '../src/core/operations.ts';
 import { parseFactsFence } from '../src/core/facts-fence.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { parseTakesFence } from '../src/core/takes-fence.ts';
-import { emptyFenceBlock } from '../src/core/generations/fence.ts';
+import { emptyFenceBlock, readFenceBlocks } from '../src/core/generations/fence.ts';
 import { publishManagedEntityFacts } from '../src/core/facts/managed-fact-write.ts';
 import { runFactsRelink } from '../src/core/facts/relink.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
@@ -209,4 +209,69 @@ for (const backend of testBackends()) {
       }, opts), 180_000);
     });
   }
+
+  describe(`cross-fence isolation and malformed-fence hold clearing (${backend})`, () => {
+    const opts = { databaseUrl };
+    const plantMalformedBody = async (engine: BrainEngine, root: string, slug: string, compiledTruth: string) => {
+      const trimmed = compiledTruth.trim();
+      const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'],
+        () => tx.executeRaw("UPDATE pages SET compiled_truth=$1 WHERE source_id='default' AND slug=$2", [trimmed, slug]),
+        TEST_WRITE_ATTRIBUTION));
+      const updated = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      writeFileSync(join(root, `${slug}.md`), serializePageToMarkdown(updated.page, updated.tags));
+    };
+
+    test('remember repairs a malformed paired facts table and clears an outstanding fact_fence hold', () => managedBrain(async ({ engine, ctx, root }) => {
+      const slug = 'people/alice-example';
+      await put(ctx, slug, PERSON('Alice v1.\n'));
+      await remember(ctx, slug, FACT_A);
+      await put(ctx, slug, PERSON('Alice v2, rewritten without the facts section.\n'));
+      expect(await held(engine, slug)).toEqual([{ kind: 'fact_fence' }]);
+      const malformed = `# Alice Example\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n`
+        + `| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n`
+        + `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n`
+        + `| 1 | ${FACT_A} | signal | 1.0 | world | medium | 2026-01-01 |  | chat |  |\n<!--- gbrain:facts:end -->\n`;
+      await plantMalformedBody(engine, root, slug, malformed);
+      await remember(ctx, slug, FACT_B);
+      expect(await fenceFacts(engine, slug)).toEqual([FACT_A, FACT_B].sort());
+      expect(await held(engine, slug)).toEqual([]);
+    }, opts), 180_000);
+
+    test('remember leaves an unclosed takes fence and its take_fence hold untouched', () => managedBrain(async ({ engine, ctx, root }) => {
+      const slug = 'companies/acme-example';
+      await put(ctx, slug, COMPANY('Acme v1.\n'));
+      await op(ctx, 'takes_add', { slug, claim: TAKE_A, kind: 'bet', holder: 'world' });
+      await op(ctx, 'takes_add', { slug, claim: TAKE_B, kind: 'bet', holder: 'world' });
+      await put(ctx, slug, COMPANY('Acme v2, rewritten without the takes section.\n'));
+      expect(await held(engine, slug)).toEqual([{ kind: 'take_fence' }]);
+      const unclosedTakes = `# Acme Example\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n`
+        + `| # | claim | kind | who | weight | since | source |\n`
+        + `|---|-------|------|-----|--------|-------|--------|\n`
+        + `| 1 | ${TAKE_A} | bet | world | 0.5 | 2026-01-01 | manual |\n`;
+      await plantMalformedBody(engine, root, slug, unclosedTakes);
+      await remember(ctx, slug, FACT_A);
+      const stored = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page;
+      expect(readFenceBlocks(stored, 'facts').state).toBe('parsed');
+      expect(readFenceBlocks(stored, 'takes').state).toBe('absent');
+      expect(await held(engine, slug)).toEqual([{ kind: 'take_fence' }]);
+      expect((await takes(engine, slug)).map(t => t.claim)).toEqual([TAKE_A, TAKE_B]);
+    }, opts), 180_000);
+
+    test('takes_add normalizing a partial unclosed takes fence keeps the take_fence hold while rows are unreconciled', () => managedBrain(async ({ engine, ctx, root }) => {
+      const slug = 'companies/acme-example';
+      await put(ctx, slug, COMPANY('Acme v1.\n'));
+      await op(ctx, 'takes_add', { slug, claim: TAKE_A, kind: 'bet', holder: 'world' });
+      await op(ctx, 'takes_add', { slug, claim: TAKE_B, kind: 'bet', holder: 'world' });
+      await put(ctx, slug, COMPANY('Acme v2, rewritten without the takes section.\n'));
+      expect(await held(engine, slug)).toEqual([{ kind: 'take_fence' }]);
+      const partialUnclosed = `# Acme Example\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n`
+        + `| # | claim | kind | who | weight | since | source |\n`
+        + `|---|-------|------|-----|--------|-------|--------|\n`
+        + `| 1 | ${TAKE_A} | bet | world | 0.5 | 2026-01-01 | manual |\n`;
+      await plantMalformedBody(engine, root, slug, partialUnclosed);
+      await op(ctx, 'takes_add', { slug, claim: 'Acme Example launches v2 in Q3', kind: 'bet', holder: 'world' });
+      expect(await held(engine, slug)).toEqual([{ kind: 'take_fence' }]);
+    }, opts), 180_000);
+  });
 }

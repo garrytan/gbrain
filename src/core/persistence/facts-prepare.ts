@@ -196,7 +196,6 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   // #5575 B3: the extraction's declared tier, never above its origin page's; a new holding page's marker carries it too.
   const taint = await managedFactsTrust(engine, p);
   const page0 = snapshot?.page ?? (holding ? { slug: row.slug, source_id: row.source_id, type: 'note', title: 'Unattributed memory', compiled_truth: '', timeline: '', frontmatter: newHoldingPageFrontmatter(row, taint?.trust.tier) } as unknown as NonNullable<typeof snapshot>['page'] : null);
-  const priorHadParsedFence = snapshot !== null && readFenceBlocks({ compiled_truth: snapshot.page.compiled_truth ?? '', timeline: snapshot.page.timeline ?? '' }, 'facts').state === 'parsed';
   // #6188 (D20): the entity's stored fence is normalized in this same write; a residual refuses typed `target_fence_malformed`.
   const target = snapshot ? await normalizeTargetFences(engine, { sourceId: row.source_id, slug: row.slug, kind: 'facts', page: snapshot.page }) : null;
   // #6686: the fence is edited in the section it lives in (a lone timeline fence stays below the sentinel); the other section is kept byte for byte.
@@ -259,7 +258,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     entries.push({ fact: filed, duplicateId: null, rowNum, supersedes, gate });
   }
   const next = fence.page();
-  const clearHold = !priorHadParsedFence && readFenceBlocks(next, 'facts').state === 'parsed';
+  const clearHold = snapshot !== null && readFenceBlocks(next, 'facts').state === 'parsed';
   const canonicalFacts = extractFactsFromFenceText(parseFactsFenceFor(next[section], { slug: row.slug }).facts, row.slug, row.source_id, { pageEffectiveDate: pageDate ?? undefined });
   for (const entry of entries) {
     if (entry.rowNum === undefined) continue;

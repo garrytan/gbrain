@@ -689,7 +689,6 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
       outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'before'));
       return;
     }
-    const priorHadParsedFence = readFenceBlocks({ compiled_truth: bytes }, 'facts').state === 'parsed';
     const fence = await planFence(engine, sourceId, entitySlug, bytes, group);
     if ('warnings' in fence) {
       outcome.failed_pages.push(`${entitySlug} (${fence.warnings.join('; ')})`);
@@ -723,7 +722,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
           [a.row_num, entitySlug, a.id, sourceId, a.fact],
         );
       }
-      if (!priorHadParsedFence && readFenceBlocks({ compiled_truth: tmpBody }, 'facts').state === 'parsed') {
+      if (readFenceBlocks({ compiled_truth: tmpBody }, 'facts').state === 'parsed') {
         await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId, ownerKey: fenceOwnerKey(entitySlug) });
       }
       assertSourceFilesystemActive();

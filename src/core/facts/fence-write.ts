@@ -521,7 +521,6 @@ export async function writeFactsToFence(
       } catch (err) {
         console.warn(`[facts.fence] FACTS_ROW_NUM_HINT_UNAVAILABLE: ${target.slug} (source ${target.sourceId}): ${err instanceof Error ? err.message : String(err)}; numbering from the file alone`);
       }
-      const priorHadParsedFence = readFenceBlocks({ compiled_truth: body }, 'facts').state === 'parsed';
       body = (await withHeldFactsFence(engine, target.sourceId, target.slug, { compiled_truth: body })).compiled_truth;
       const fenceRefusal = refuseUnparsedFence(body, target, filePath);
       if (fenceRefusal) return { inserted: 0, ids: [], fenceWriteFailed: true, fenceRefusal, ...withdrawnSkipped };
@@ -591,7 +590,7 @@ export async function writeFactsToFence(
         source_session: facts[i].sessionId,
       }));
 
-      const clearHold = !priorHadParsedFence && readFenceBlocks({ compiled_truth: tmpBody }, 'facts').state === 'parsed';
+      const clearHold = readFenceBlocks({ compiled_truth: tmpBody }, 'facts').state === 'parsed';
       const result = await commitFenceWriteTransaction(engine, { target, filePath, tmpPath, tmpBody, fileBefore, stored, enriched, facts, derivation, clearHold });
       if (!result) {
         rmSync(tmpPath, { force: true });
@@ -648,7 +647,10 @@ async function commitFenceWriteTransaction(
         if (ok) mirrored = true;
         return ok;
       },
-      err => console.warn(`[facts.fence] FACTS_PAGE_MIRROR_FAILED: ${target.slug} (source ${target.sourceId}): ${err instanceof Error ? err.message : String(err)}; page cache stale until gbrain sync --source ${target.sourceId}`))) return null;
+      err => {
+        mirrored = false;
+        console.warn(`[facts.fence] FACTS_PAGE_MIRROR_FAILED: ${target.slug} (source ${target.sourceId}): ${err instanceof Error ? err.message : String(err)}; page cache stale until gbrain sync --source ${target.sourceId}`);
+      })) return null;
     if (!stored && await readStoredBody(tx, target.sourceId, target.slug, true)) return null;
     const inserted = await insertFenceRows(tx, target.sourceId, enriched, facts, derivation);
     if (clearHold && mirrored) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: target.sourceId, ownerKey: fenceOwnerKey(target.slug) });
