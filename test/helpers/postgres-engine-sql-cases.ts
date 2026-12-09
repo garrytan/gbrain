@@ -2832,7 +2832,13 @@ export const EXTRA_READ_CASES: SqlCase[] = [
   ...variants('listPageRefsForSlugs', [['default', (e) => e.listPageRefsForSlugs(['a', 'b'])]]),
   ...variants('listCredentialMemberBindings', [['default', (e) => e.listCredentialMemberBindings(['alice-laptop', 'alice-agent'])]]),
   ...variants('readOwnMemberFactIds', [['member', (e) => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, () => e.readOwnMemberFactIds('default', [1, 2]))]]),
-  ...variants('readPageFeedbackWeights', [['default', (e) => e.readPageFeedbackWeights([1, 2])]]),
+  // The master feedback stage called executeRaw directly. Record both its real
+  // nonempty call and the typed facade's local empty fast path; neither opens
+  // an RLS-scoped transaction.
+  ...variants('readPageFeedbackWeights', [
+    ['default', (e) => e.readPageFeedbackWeights([1, 2])],
+    ['empty', (e) => e.readPageFeedbackWeights([])],
+  ]),
   ...variants('readPageDateFieldsByIds', [['default', (e) => e.readPageDateFieldsByIds([1, 2])]]),
   ...variants('readAdmittedPageDateFields', [
     ['default', (e) => e.readAdmittedPageDateFields([{ source_id: 'default', slug: 'meetings/a' }], {})],
