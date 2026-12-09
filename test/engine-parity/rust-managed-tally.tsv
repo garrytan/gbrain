@@ -234,6 +234,7 @@ test/engine-parity/slug-normalize.test.ts	4	13
 test/engine-parity/slug-spelling-repair-reads.test.ts	1	1
 test/engine-parity/source-federate-writes.test.ts	1	2
 test/engine-parity/source-suggestion.test.ts	1	0
+test/engine-parity/sources-not-readable.test.ts	1	0
 test/engine-parity/spend-log.test.ts	11	0
 test/engine-parity/stats-pages-by-type-ties.test.ts	2	0
 test/engine-parity/stats-vectors.test.ts	3	0
@@ -252,6 +253,7 @@ test/engine-parity/take-horizon-foundation.test.ts	1	0
 test/engine-parity/take-purge-ledger.test.ts	4	0
 test/engine-parity/take-purge-loop-mute-keys.test.ts	2	0
 test/engine-parity/take-purge-overlay.test.ts	2	0
+test/engine-parity/take-trust-checkpoints.test.ts	2	0
 test/engine-parity/take-trust-fields.test.ts	7	0
 test/engine-parity/take-trust-reads.test.ts	3	0
 test/engine-parity/take-wave-surface.test.ts	1	0
