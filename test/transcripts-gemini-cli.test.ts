@@ -169,14 +169,19 @@ describe('GST-5928: Gemini CLI transcript adapter & discovery', () => {
     expect(sessions[0]!.messages[1]!.text).toBe('Milestone 1 ships next week.');
   });
 
-  test('gracefully skips malformed files and refuses symlinks without throwing', async () => {
+  test('gracefully skips malformed files, marks thought/tool-only turns expectedEmpty, and throws on symlink/over-cap/symlinked-root', async () => {
     const base = makeTmp();
     const badJson = join(base, 'session-bad.json');
     const badJsonl = join(base, 'session-bad.jsonl');
+    const thoughtOnly = join(base, 'session-thought.jsonl');
     const target = join(base, 'real.jsonl');
     const link = join(base, 'link.jsonl');
     writeFileSync(badJson, '{not valid json');
     writeFileSync(badJsonl, 'not json at all\n{{{');
+    writeFileSync(thoughtOnly, [
+      JSON.stringify({ sessionId: 's-thought', projectHash: 'p1', startTime: '2026-12-08T10:00:00.000Z' }),
+      JSON.stringify({ id: 'g1', timestamp: '2026-12-08T10:00:01.000Z', type: 'gemini', content: [{ text: 'hidden', thought: true }, { functionCall: { name: 'search', args: {} } }] }),
+    ].join('\n'));
     writeFileSync(target, JSON.stringify({ sessionId: 's1', startTime: '2026-12-08T10:00:00.000Z' }) + '\n');
     symlinkSync(target, link);
 
@@ -187,9 +192,25 @@ describe('GST-5928: Gemini CLI transcript adapter & discovery', () => {
     const r2 = await drain(geminiCliAdapter.parse(badJsonl));
     expect(r2.sessions).toEqual([]);
     expect(r2.diag.skippedLines).toBe(2);
-    const r3 = await drain(geminiCliAdapter.parse(link));
-    expect(r3.sessions).toEqual([]);
-    expect(r3.diag.partialError).toContain('symlink');
+    const rThought = await drain(geminiCliAdapter.parse(thoughtOnly));
+    expect(rThought.sessions).toEqual([]);
+    expect(rThought.diag.expectedEmpty).toBe(true);
+    await expect(drain(geminiCliAdapter.parse(link))).rejects.toThrow(/symlink/);
+    await expect(drain(geminiCliAdapter.parse(target, { maxBytes: 10 }))).rejects.toThrow(/byte cap/);
+
+    // Symlinked tmp root is refused by both discovery and direct parse.
+    const outside = makeTmp('gb-gem-out-');
+    const outsideChats = join(outside, 'proj', 'chats');
+    mkdirSync(outsideChats, { recursive: true });
+    const outsideSession = join(outsideChats, 'session-2026-12-08T10-00-aaaa1111.jsonl');
+    writeFileSync(outsideSession, JSON.stringify({ sessionId: 'aaaa1111', startTime: '2026-12-08T10:00:00.000Z' }) + '\n');
+    const gemHome = join(base, '.gemini');
+    mkdirSync(gemHome, { recursive: true });
+    const linkedTmp = join(gemHome, 'tmp');
+    symlinkSync(outside, linkedTmp);
+    const roots = [{ format: 'gemini-cli' as const, root: linkedTmp, extension: '.jsonl' as const, extensions: ['.jsonl', '.json'] }];
+    expect(discoverTranscriptFiles(roots)).toEqual([]);
+    await expect(drain(geminiCliAdapter.parse(join(linkedTmp, 'proj', 'chats', 'session-2026-12-08T10-00-aaaa1111.jsonl')))).rejects.toThrow(/symlink/);
   });
 
   test('does not misclassify Claude Code, Codex, ChatGPT export, or Claude.ai export files', () => {
@@ -239,16 +260,32 @@ describe('GST-5928: Gemini CLI end-to-end ingest & archive on PGLite', () => {
     const ingestRes = await runTranscriptsIngest(engine, { paths: [file], sourceId: 'default' });
     expect(ingestRes.sessionsImported).toBe(1);
 
+    // Add an unimported subagent chat under chats/<parentId>/<childId>.jsonl to verify gapFiles counts it separately.
+    const subDir = join(chatsDir, 'deadbeef-0000-4000-8000-000000000001');
+    mkdirSync(subDir, { recursive: true });
+    const subFile = join(subDir, 'child-subagent-99.jsonl');
+    writeFileSync(subFile, [
+      JSON.stringify({ sessionId: 'child-subagent-99', kind: 'subagent', startTime: '2026-12-08T12:01:00.000Z' }),
+      JSON.stringify({ id: 'u1', timestamp: '2026-12-08T12:01:01.000Z', type: 'user', content: 'Subagent task.' }),
+    ].join('\n'));
+    const discoveredWithSub = discoverTranscriptFiles(roots);
+    expect(discoveredWithSub).toHaveLength(2);
+
     const imported = await indexImportedSessions(engine, 'default');
-    const rows = buildStatusRows(discovered, imported, roots);
-    expect(rows).toEqual([{ format: 'gemini-cli', found: 1, importedSessions: 1, gapFiles: 0 }]);
+    const rows = buildStatusRows(discoveredWithSub, imported, roots);
+    expect(rows).toEqual([{ format: 'gemini-cli', found: 2, importedSessions: 1, gapFiles: 1 }]);
+
+    // Over-cap session fails ingest and holds cleanScan=false so --since last never skips it.
+    const overCap = await runTranscriptsIngest(engine, { paths: [subFile], sourceId: 'default', maxBytes: 10 });
+    expect(overCap.cleanScan).toBe(false);
+    expect(overCap.files[0]?.error).toMatch(/byte cap/);
 
     await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
     await setArchiveEnabled(engine, true);
     const readers = fileArchiveReaders(roots).filter((r) => r.harness === 'gemini-cli');
     const archRes = await runTranscriptArchive(engine, { mode: 'run', readers, now: new Date('2026-12-08T13:00:00Z') });
-    expect(archRes.written).toBe(1);
-    expect(archRes.days[0]!.harness).toBe('gemini-cli');
+    expect(archRes.written).toBe(2);
+    expect(archRes.days.every((d) => d.harness === 'gemini-cli')).toBe(true);
 
     const legacyDir = join(base, 'legacy-archive');
     mkdirSync(legacyDir, { recursive: true });

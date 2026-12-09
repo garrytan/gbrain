@@ -108,7 +108,10 @@ async function cappedScoring(exec: Exec, query: string, ctx: CjkKeywordCtx, orFa
   const strict = all.length > 0 ? await rows(exec, query, ctx, { candidateIds: all }) : [];
   if (allHit || !orFallback || strict.length >= ctx.limit) return { rows: strict, capHit: allHit };
   const room = cap - all.length;
-  if (room <= 0) return { rows: strict, capHit: false };
+  if (room <= 0) {
+    const extra = await candidates(exec, query, ctx, { match: 'any', cap: 1, excludeIds: all });
+    return { rows: strict, capHit: extra.length > 0 };
+  }
   const partialProbe = await candidates(exec, query, ctx, { match: 'any', cap: room + 1, excludeIds: all });
   const partialHit = partialProbe.length > room;
   const partial = partialHit ? partialProbe.slice(0, room) : partialProbe;
@@ -216,6 +219,7 @@ export async function searchKeywordCJK(
         : run.deadlineMs)
   );
   let strictSeed: number[] | null = null;
+  let strictSeedExact = false;
   type Phase1Result =
     | { kind: 'exact'; all: number[]; rows: Record<string, unknown>[] }
     | { kind: 'full'; rows: Record<string, unknown>[] };
@@ -226,11 +230,14 @@ export async function searchKeywordCJK(
     async (exec) => {
       const probe = await candidates(exec, query, ctx, { match: 'all', cap: cap + 1 });
       if (probe.length <= cap) {
+        strictSeed = probe;
+        strictSeedExact = true;
         const strict = probe.length > 0 ? await rows(exec, query, ctx, { candidateIds: probe }) : [];
         return { kind: 'exact', all: probe, rows: strict };
       }
       strictSeed = probe.slice(0, cap);
-      const full = await rows(exec, query, ctx);
+      strictSeedExact = false;
+      const full = await fullScoring(exec, query, ctx, orFallback);
       return { kind: 'full', rows: full };
     },
     observe,
@@ -298,8 +305,13 @@ export async function searchKeywordCJK(
       (exec) => rows(exec, query, ctx, { candidateIds: seed }),
       observe,
     );
-    report(!scored ? { incomplete: true, reason: 'timeout', capped: true } : { incomplete: true, reason: 'candidate_budget', capped: true });
-    return (scored ?? []).map(toResult);
+    if (!scored) {
+      report({ incomplete: true, reason: 'timeout', capped: true });
+      return [];
+    }
+    const completeExact = strictSeedExact && (!orFallback || scored.length >= ctx.limit);
+    report(completeExact ? { incomplete: false, capped: false } : { incomplete: true, reason: 'candidate_budget', capped: true });
+    return scored.map(toResult);
   }
 
   if (orFallback) {

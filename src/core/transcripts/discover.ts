@@ -89,6 +89,12 @@ export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpt
       }
       continue;
     }
+    try {
+      const rootStat = lstatSync(root);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) continue;
+    } catch {
+      continue;
+    }
     const exts = extensions && extensions.length > 0 ? extensions : [extension];
     const files: string[] = [];
     walk(root, files);
@@ -250,16 +256,18 @@ export function resolveTranscriptPageSlugs(
  * basename is always `chat_history.jsonl` and the session id is the parent
  * directory UUID (or summary.json `info.id`, which matches that UUID).
  */
-function pathMatchesImportedSession(path: string, sessionIds: Set<string>): boolean {
+function pathMatchesImportedSession(path: string, sessionIds: Set<string>, format: TranscriptFormat): boolean {
   const segs = path.split(/[/\\]/);
   const base = segs[segs.length - 1] ?? '';
   // Fast path: for claude-code/openclaw the basename stem IS the session id
   // — a Set hit avoids the O(ids) substring scan.
   const stem = base.replace(/\.jsonl?$/, '');
   if (sessionIds.has(stem)) return true;
-  const parent = segs[segs.length - 2] ?? '';
-  if (sessionIds.has(parent)) return true;
-  const geminiShort = /^session-.+-([0-9a-f]{8})$/i.exec(stem)?.[1]?.toLowerCase();
+  if (format === 'grok') {
+    const parent = segs[segs.length - 2] ?? '';
+    if (sessionIds.has(parent)) return true;
+  }
+  const geminiShort = format === 'gemini-cli' ? /^session-.+-([0-9a-f]{8})$/i.exec(stem)?.[1]?.toLowerCase() : undefined;
   for (const id of sessionIds) {
     if (!id) continue;
     if (base.includes(id)) return true;
@@ -292,7 +300,7 @@ export function buildStatusRows(
     const sessionIds = imported.byHarness.get(format) ?? new Set<string>();
     let gapFiles: number | null = null;
     if (format !== 'hermes') {
-      gapFiles = files.filter((f) => !pathMatchesImportedSession(f.path, sessionIds)).length;
+      gapFiles = files.filter((f) => !pathMatchesImportedSession(f.path, sessionIds, format)).length;
     }
     return { format, found: files.length, importedSessions: sessionIds.size, gapFiles };
   });

@@ -263,8 +263,65 @@ describe('#10613: CJK candidate SQL & bounded executor fast-path', () => {
 
     expect(rows.map((r) => r.slug)).toEqual(['notes/strict-one', 'notes/best-partial-ranked']);
     expect(metas[0]).toMatchObject({ incomplete: false, capped: false });
-    // Proves uncapped full OR scoring ran without unnest()
-    expect(sqls.some((s) => !s.includes('SELECT cc.id AS chunk_id') && !s.includes('unnest(') && s.includes('OR'))).toBe(true);
+    // Proves uncapped full OR scoring ran without unnest() (matches OR-joined LIKE predicate, not ORDER BY)
+    expect(sqls.some((s) => !s.includes('SELECT cc.id AS chunk_id') && !s.includes('unnest(') && s.includes(' OR '))).toBe(true);
+  });
+
+  test('when strict probe hits cap+1 but dedup collapses strict pages below limit, runs OR fallback instead of returning short', async () => {
+    const sqls: string[] = [];
+    const scoped: ScopedReadRunner = async (read) => {
+      const exec = {
+        unsafe: async (sql: string) => {
+          if (sql.includes('set_config')) return { rows: [], affectedRows: 0 };
+          sqls.push(sql);
+          if (sql.includes('SELECT cc.id AS chunk_id')) {
+            return { rows: [{ chunk_id: 1 }, { chunk_id: 2 }, { chunk_id: 3 }], affectedRows: 0 };
+          }
+          if (sql.includes(' OR ')) {
+            return { rows: [fakeRow(1, 'notes/strict-page'), fakeRow(2, 'notes/partial-page')], affectedRows: 0 };
+          }
+          return { rows: [fakeRow(1, 'notes/strict-page')], affectedRows: 0 };
+        },
+      } as unknown as SqlExecutor;
+      return read(scopedRead(exec));
+    };
+
+    const metas: CjkKeywordMeta[] = [];
+    const rows = await searchKeywordCJK(scoped, '予算 見直し', ctx({
+      limit: 2,
+      opts: { orFallback: true, cjkKeyword: { deadlineMs: 3000, candidateCap: 2, onMeta: (m) => metas.push(m) } },
+    }), 'postgres');
+
+    expect(rows.map((r) => r.slug)).toEqual(['notes/strict-page', 'notes/partial-page']);
+    expect(metas[0]).toMatchObject({ incomplete: false, capped: false });
+    expect(sqls.some((s) => s.includes(' OR '))).toBe(true);
+  });
+
+  test('exact strict probe caches strictSeed before scoring so a scoring timeout retries by PK instead of returning empty', async () => {
+    let scoreCalls = 0;
+    const scoped: ScopedReadRunner = async (read) => {
+      const exec = {
+        unsafe: async (sql: string) => {
+          if (sql.includes('set_config')) return { rows: [], affectedRows: 0 };
+          if (sql.includes('SELECT cc.id AS chunk_id')) {
+            return { rows: [{ chunk_id: 77 }], affectedRows: 0 };
+          }
+          scoreCalls++;
+          if (scoreCalls === 1) throw timeoutErr();
+          return { rows: [fakeRow(7, 'notes/retry-recovered')], affectedRows: 0 };
+        },
+      } as unknown as SqlExecutor;
+      return read(scopedRead(exec));
+    };
+
+    const metas: CjkKeywordMeta[] = [];
+    const rows = await searchKeywordCJK(scoped, '予算', ctx({
+      opts: { cjkKeyword: { deadlineMs: 3000, candidateCap: 10, onMeta: (m) => metas.push(m) } },
+    }), 'postgres');
+
+    expect(scoreCalls).toBe(2);
+    expect(rows.map((r) => r.slug)).toEqual(['notes/retry-recovered']);
+    expect(metas[0]).toMatchObject({ incomplete: false, capped: false });
   });
 
   test('when strict < limit and uncapped OR full scoring times out, PK-scores cached strict+partial seed with zero content_chunks rescan', async () => {
@@ -363,16 +420,27 @@ describe('#10613: PGLite parity without ANALYZE & bounded performance guard', ()
     expect(metas[0]).toMatchObject({ incomplete: true, reason: 'candidate_budget', capped: true });
   }, 60_000);
 
-  test('exact match count equal to candidateCap is complete (cap+1 probe avoids false candidate_budget)', async () => {
+  test('exact match count equal to candidateCap is complete when no partial rows exist, and reports candidate_budget when partial matches exist', async () => {
     for (let i = 0; i < 3; i++) await addPage(`notes/exact-${i}`, `予算 見直し ${i}`);
-    const metas: CjkKeywordMeta[] = [];
-    const rows = await engine.searchKeyword('予算 見直し', {
+    const metas1: CjkKeywordMeta[] = [];
+    const rows1 = await engine.searchKeyword('予算 見直し', {
       limit: 10,
       orFallback: true,
-      cjkKeyword: { deadlineMs: 3000, candidateCap: 3, pgliteCappedChunks: 0, onMeta: (m) => metas.push(m) },
+      cjkKeyword: { deadlineMs: 3000, candidateCap: 3, pgliteCappedChunks: 0, onMeta: (m) => metas1.push(m) },
     });
-    expect(rows).toHaveLength(3);
-    expect(metas[0]).toMatchObject({ incomplete: false, capped: true });
+    expect(rows1).toHaveLength(3);
+    expect(metas1[0]).toMatchObject({ incomplete: false, capped: true });
+
+    // Adding a partial-only match means room=0 missed partial candidates -> must report candidate_budget!
+    await addPage('notes/partial-only', '予算 のみのメモ');
+    const metas2: CjkKeywordMeta[] = [];
+    const rows2 = await engine.searchKeyword('予算 見直し', {
+      limit: 10,
+      orFallback: true,
+      cjkKeyword: { deadlineMs: 3000, candidateCap: 3, pgliteCappedChunks: 0, onMeta: (m) => metas2.push(m) },
+    });
+    expect(rows2).toHaveLength(3);
+    expect(metas2[0]).toMatchObject({ incomplete: true, reason: 'candidate_budget', capped: true });
   }, 60_000);
 
   test('optional pg_trgm GIN index on content_chunks.chunk_text accelerates buildCJKCandidateSql on 3+ char and mixed CJK AND queries', async () => {

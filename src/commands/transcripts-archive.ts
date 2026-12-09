@@ -145,9 +145,14 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
     for (const line of result.info) console.log('  ' + line);
     for (const e of result.errors) console.log('  error: ' + (e.reader ?? e.harness + (e.day ? ' ' + e.day : '')) + ' ' + e.code + ': ' + e.message);
     if (result.embedded) {
+      const suffix = result.embedded.aborted
+        ? ' (aborted)'
+        : result.embedded.failed
+          ? ' (' + result.embedded.failed + ' batch failure(s))'
+          : '';
       console.log(result.embedded.skipped
         ? '  embedding skipped (' + result.embedded.skipped + ')'
-        : '  embedded ' + result.embedded.pages + ' page(s), ' + result.embedded.chunks + ' chunk(s)');
+        : '  embedded ' + result.embedded.pages + ' page(s), ' + result.embedded.chunks + ' chunk(s)' + suffix);
     }
     if (sub === 'backfill' && result.written) console.log('  backfilled pages are keyword-only; preview their embedding cost with: gbrain embed --held --dry-run');
   });

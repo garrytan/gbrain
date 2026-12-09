@@ -111,9 +111,12 @@ function isWithinCanonical(candidateReal: string, rootReal: string): boolean {
   return rel !== '' && !relativeEscapesRoot(rel);
 }
 
-function safeNonSymlinkWithin(targetPath: string, rootReal: string): string | null {
+function safeNonSymlinkWithin(targetPath: string, rootReal: string, expectKind?: 'file' | 'dir'): string | null {
   try {
-    if (lstatSync(targetPath).isSymbolicLink()) return null;
+    const lst = lstatSync(targetPath);
+    if (lst.isSymbolicLink()) return null;
+    if (expectKind === 'file' && !lst.isFile()) return null;
+    if (expectKind === 'dir' && !lst.isDirectory()) return null;
     const real = realpathSync(targetPath);
     return isWithinCanonical(real, rootReal) ? real : null;
   } catch {
@@ -121,13 +124,20 @@ function safeNonSymlinkWithin(targetPath: string, rootReal: string): string | nu
   }
 }
 
+function nonBlockingReadFlags(): number {
+  return (
+    constants.O_RDONLY |
+    (typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0) |
+    (typeof constants.O_NONBLOCK === 'number' ? constants.O_NONBLOCK : 0)
+  );
+}
+
 function readContainedText(targetPath: string, rootReal: string, maxBytes: number): string | null {
-  const real = safeNonSymlinkWithin(targetPath, rootReal);
+  const real = safeNonSymlinkWithin(targetPath, rootReal, 'file');
   if (!real) return null;
-  const flags = constants.O_RDONLY | (typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0);
   let fd: number | undefined;
   try {
-    fd = openSync(real, flags);
+    fd = openSync(real, nonBlockingReadFlags());
     const st = fstatSync(fd);
     if (!st.isFile() || st.size > maxBytes) return null;
     return readFileSync(fd, 'utf8');
@@ -322,6 +332,38 @@ function extractMessageText(msg: GeminiMessage): string {
   return decode(msg.content) || decode(msg.displayContent);
 }
 
+function isRecognizedPart(part: unknown): boolean {
+  if (typeof part === 'string') return true;
+  if (!part || typeof part !== 'object' || Array.isArray(part)) return false;
+  const p = part as Record<string, unknown>;
+  return (
+    typeof p.text === 'string' ||
+    p.thought === true ||
+    'functionCall' in p ||
+    'functionResponse' in p ||
+    'inlineData' in p ||
+    'fileData' in p ||
+    'executableCode' in p ||
+    'codeExecutionResult' in p
+  );
+}
+
+function isRecognizedNonTextTurn(msg: GeminiMessage): boolean {
+  const rec = msg as Record<string, unknown>;
+  const contentOk =
+    msg.content === undefined ||
+    msg.content === null ||
+    typeof msg.content === 'string' ||
+    (Array.isArray(msg.content) && msg.content.every(isRecognizedPart)) ||
+    isRecognizedPart(msg.content);
+  if (!contentOk) return false;
+  if (msg.content === '' || (Array.isArray(msg.content) && msg.content.length === 0)) return true;
+  if (Array.isArray(msg.content) && msg.content.length > 0) return true;
+  if (isRecognizedPart(msg.content)) return true;
+  if (Array.isArray(rec.toolCalls) || Array.isArray(rec.thoughts)) return true;
+  return false;
+}
+
 function mergeMetadata(meta: GeminiMetadata, src: Record<string, unknown>): void {
   if (!meta.sessionId && typeof src.sessionId === 'string' && src.sessionId.trim()) meta.sessionId = src.sessionId.trim();
   if (!meta.startTime && typeof src.startTime === 'string' && src.startTime.trim()) meta.startTime = utcTimestamp(src.startTime);
@@ -387,16 +429,47 @@ function applyRewind(messages: Map<string, GeminiMessage>, rewindId: string): vo
   for (const id of toDelete) messages.delete(id);
 }
 
+function validateGeminiAncestryNotSymlinked(filePath: string): string | null {
+  const ancestry = resolveChatAncestry(filePath);
+  if (!ancestry) return null;
+  const parent = dirname(filePath);
+  const dirsToCheck = ancestry.isSubagentPath
+    ? [ancestry.tmpDir, ancestry.projectDir, dirname(parent), parent]
+    : [ancestry.tmpDir, ancestry.projectDir, parent];
+  for (const dir of dirsToCheck) {
+    try {
+      const lst = lstatSync(dir);
+      if (lst.isSymbolicLink()) return `refused symlink ancestor: ${dir}`;
+      if (!lst.isDirectory()) return `ancestor is not a directory: ${dir}`;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
+  try {
+    const tmpReal = realpathSync(ancestry.tmpDir);
+    const fileReal = realpathSync(filePath);
+    if (!isWithinCanonical(fileReal, tmpReal)) {
+      return `gemini-cli session path escapes tmp root: ${filePath}`;
+    }
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+  return null;
+}
+
 function readRegularFileBounded(path: string, maxBytes: number): { ok: true; text: string; bytesRead: number } | { ok: false; error: string } {
   try {
-    if (lstatSync(path).isSymbolicLink()) return { ok: false, error: 'refused symlink' };
+    const lst = lstatSync(path);
+    if (lst.isSymbolicLink()) return { ok: false, error: 'refused symlink' };
+    if (!lst.isFile()) return { ok: false, error: 'not a regular file' };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
-  const flags = constants.O_RDONLY | (typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0);
+  const ancestryErr = validateGeminiAncestryNotSymlinked(path);
+  if (ancestryErr) return { ok: false, error: ancestryErr };
   let fd: number | undefined;
   try {
-    fd = openSync(path, flags);
+    fd = openSync(path, nonBlockingReadFlags());
     const st = fstatSync(fd);
     if (!st.isFile()) return { ok: false, error: 'not a regular file' };
     if (st.size > maxBytes) return { ok: false, error: `file exceeds byte cap (${st.size} > ${maxBytes})` };
@@ -444,14 +517,8 @@ export const geminiCliAdapter: TranscriptAdapter = {
     const maxBytes = opts.maxBytes ?? TRANSCRIPT_JSONL_HARD_CAP;
     const file = readRegularFileBounded(path, maxBytes);
     if (!file.ok) {
-      return {
-        bytesRead: 0,
-        skippedLines: 0,
-        truncated: false,
-        sessions: 0,
-        partialError: file.error,
-        zeroSessionsReason: file.error,
-      };
+      // Throw (matching grok.ts) so ingest records a file error and holds the --since last watermark.
+      throw new Error(`gemini-cli session rejected: ${file.error}`);
     }
 
     const { text, bytesRead } = file;
@@ -464,7 +531,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
     const messagesMap = new Map<string, GeminiMessage>();
     let syntheticIdx = 0;
     let skippedLines = 0;
-    let turnShapedRows = 0;
+    let malformedTurns = 0;
 
     const putMessage = (msg: GeminiMessage) => {
       const id = typeof msg.id === 'string' && msg.id ? msg.id : `__msg_${syntheticIdx++}`;
@@ -562,9 +629,11 @@ export const geminiCliAdapter: TranscriptAdapter = {
     const turns: TranscriptMessage[] = [];
     for (const msg of messagesMap.values()) {
       if (msg.type !== 'user' && msg.type !== 'gemini') continue;
-      turnShapedRows++;
       const turnText = extractMessageText(msg);
-      if (!turnText) continue;
+      if (!turnText) {
+        if (!isRecognizedNonTextTurn(msg)) malformedTurns++;
+        continue;
+      }
       const ts = utcTimestamp(msg.timestamp) || meta.startTime || meta.lastUpdated || '';
       turns.push({
         role: msg.type === 'user' ? 'user' : 'assistant',
@@ -600,7 +669,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
       };
     }
 
-    const expectedEmpty = sessions === 0 && skippedLines === 0 && turnShapedRows === 0;
+    const expectedEmpty = sessions === 0 && skippedLines === 0 && malformedTurns === 0;
     return {
       bytesRead,
       skippedLines,

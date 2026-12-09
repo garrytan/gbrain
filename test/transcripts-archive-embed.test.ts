@@ -136,6 +136,22 @@ describe('GST-5928: live-session archive embedding option & quiet_minutes=0', ()
     expect(await embeddedChunkCount()).toBe(0);
   }, 60_000);
 
+  test('embed: true surfaces provider errors and abort in result.embedded and result.errors while preserving written archive pages', async () => {
+    const readers = [staticReader('gemini-cli', [conversation('gemini-cli', 'gem-err', [
+      ['user', '2026-12-08T10:00:00.000Z', 'Important note that must survive embed failure.'],
+    ])])];
+    const res = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers,
+      now: new Date('2026-12-08T10:05:00.000Z'),
+      embed: true,
+      embedFn: async () => { throw new Error('provider 503'); },
+    });
+    expect(res.written).toBe(1);
+    expect(res.embedded?.failed).toBeGreaterThan(0);
+    expect(res.errors.some((e) => e.code === 'archive_embed_failed')).toBe(true);
+  }, 60_000);
+
   test('CLI rejects --embed on backfill and rejects invalid --quiet-minutes', async () => {
     const { runTranscriptsArchive } = await import('../src/commands/transcripts-archive.ts');
     const exitSpy = spyOn(process, 'exit').mockImplementation(((code?: number) => {

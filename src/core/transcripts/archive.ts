@@ -45,6 +45,7 @@ import type { Action } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { importFromContent } from '../import-file.ts';
 import { embedStalePages } from '../embed-stale.ts';
+import { embedBatchWithBackoff } from '../embed-retry.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
@@ -231,7 +232,7 @@ export interface ArchiveRunResult {
   /** The run reached deadlineAtMs and left conversations for the next run. */
   stopped_at_deadline?: boolean;
   /** Present when mode='run' was called with embed: true (GST-5928). */
-  embedded?: { pages: number; chunks: number; skipped?: string };
+  embedded?: { pages: number; chunks: number; skipped?: string; failed?: number; aborted?: boolean };
 }
 
 export interface ArchiveRunOpts {
@@ -1019,9 +1020,9 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   }
   if (!dryRun && touched.size) await engine.setConfig(pendingKey, JSON.stringify(indexWrites.filter(w => w.outcome.status !== 'written' && w.outcome.status !== 'accepted' && w.outcome.status !== 'unchanged').map(w => w.outcome.day).sort()));
   recordArchiveOutcomes(result, pending, indexWrites);
-  if (!dryRun && embedLive) await embedArchivedSlugs(engine, sourceId, embedSlugs, result, opts.embedFn, ctx.signal);
   pastDeadline();
   if (result.stopped_at_deadline) result.info.push('the run reached its time limit; the conversations it did not reach wait for the next run');
+  if (!dryRun && embedLive) await embedArchivedSlugs(engine, sourceId, embedSlugs, result, opts.embedFn, ctx.signal);
   if (result.deferred_days.length) result.info.push(result.deferred_days.length + ' older day(s) wait for the next backfill run (' + ARCHIVE_BACKFILL_CAP_KEY + ' caps one run)');
   return result;
 }
@@ -1072,17 +1073,45 @@ async function embedArchivedSlugs(
   embedFn?: ArchiveRunOpts['embedFn'],
   signal?: AbortSignal,
 ): Promise<void> {
-  if (slugs.size === 0) { result.embedded = { pages: 0, chunks: 0 }; return; }
+  if (slugs.size === 0) {
+    result.embedded = result.accepted > 0 && result.written === 0
+      ? { pages: 0, chunks: 0, skipped: 'managed_pending' }
+      : { pages: 0, chunks: 0 };
+    return;
+  }
   if (!embedFn && await embeddingSendBlocked(engine)) {
     result.embedded = { pages: 0, chunks: 0, skipped: 'embedding_disabled' };
     result.info.push('archive embedding skipped: embeddings are disabled for this brain');
     return;
   }
+  const baseEmbed = embedFn ?? (async (texts: string[], o: { abortSignal?: AbortSignal }) =>
+    embedBatchWithBackoff(texts, { abortSignal: o.abortSignal }));
+  let providerErrors = 0;
+  let firstError: string | undefined;
+  const trackedEmbed: typeof baseEmbed = async (texts, o) => {
+    try {
+      return await baseEmbed(texts, o);
+    } catch (err) {
+      providerErrors++;
+      if (firstError === undefined) firstError = err instanceof Error ? err.message : String(err);
+      throw err;
+    }
+  };
   const emb = await embedStalePages(engine, [...slugs], sourceId, {
     ...(signal ? { signal } : {}),
-    ...(embedFn ? { embedFn } : {}),
+    embedFn: trackedEmbed,
   });
-  result.embedded = { pages: emb.pagesProcessed, chunks: emb.embedded };
+  result.embedded = {
+    pages: emb.pagesProcessed,
+    chunks: emb.embedded,
+    ...(providerErrors > 0 ? { failed: providerErrors } : {}),
+    ...(emb.aborted ? { aborted: true } : {}),
+  };
+  if (emb.aborted) {
+    result.errors.push({ harness: 'archive', reader: 'embed', code: 'archive_embed_aborted', message: 'archive embedding aborted before finishing all archived pages' });
+  } else if (providerErrors > 0) {
+    result.errors.push({ harness: 'archive', reader: 'embed', code: 'archive_embed_failed', message: `archive embedding failed on ${providerErrors} batch(es): ${firstError ?? 'unknown error'}` });
+  }
 }
 
 function readDays(value: string | null): string[] {
