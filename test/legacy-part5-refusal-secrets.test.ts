@@ -8,7 +8,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { countPageVersionRows, deleteChunksByIds, listChunkTextsForRedaction, listTimelineDedupRows, listVersionBodiesForRedaction, readPageRedactionRow, readRawDataValue, setRedactedPageFields, setRedactedRowText, setRetainedVersionBody } from '../src/core/repair/secret-spans.ts';
 import { applyRestore, previewRestore } from '../src/core/secret-store/restore.ts';
-import { allowedMatcher, entryRow, insertBackupRows, insertBackupSecretOccurrence, insertSecretEntry, listEntries, listSecretHoldingPages, occurrencesOf, purgeSecretsForSlugs, readBackupEntryHold, recordOccurrence, seal, sealWithId } from '../src/core/secret-store/store.ts';
+import { allowedMatcher, entryRow, insertBackupRows, insertBackupSecretOccurrence, insertSecretEntry, listEntries, listSecretHoldingPages, occurrencesOf, purgeSecretsForSlugs, readBackupEntryHold, recordOccurrence, seal, sealWithId, type BackupEntryRow } from '../src/core/secret-store/store.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -53,6 +53,11 @@ const refusal = async (run: () => Promise<unknown>, member: string) => {
 
 const backupOccurrence = (entryId: string) => ({ entry_id: entryId, source_id: 'default', page_id: null, slug: null, field: 'fixture', origin: 'archive' as const,
   commit_sha: 'fixture-commit', path: 'fixture', line: 1, pre_field_sha256: null, created_by: 'fixture', created_at: '2020-01-01T00:00:00.000Z' });
+const backupEntry = (id: string): BackupEntryRow => ({
+  id, source_id: 'default', rule: 'fixture', ciphertext: Buffer.from('backup-fixture').toString('base64'), nonce: Buffer.alloc(12).toString('base64'),
+  tag: Buffer.alloc(16).toString('base64'), key_id: '0011223344556677', key_host: 'fixture', value_mac: 'd'.repeat(64), status: 'active',
+  created_at: '2020-01-01T00:00:00.000Z', updated_at: '2020-01-01T00:00:00.000Z',
+});
 
 describe('Part 5 secret legacy SQL refusal boundary', () => {
   test('each direct secret-store product helper preserves SQL behavior and the actual Rust engine names its first historical boundary', async () => withEnv({ GBRAIN_HOME: home }, async () => {
@@ -83,8 +88,30 @@ describe('Part 5 secret legacy SQL refusal boundary', () => {
       expect((await listEntries(engine, { sourceId: 'default' })).map(row => row.id)).toContain(sealed.id);
       await engine.executeRaw("UPDATE secret_store SET status='allowed' WHERE id=$1", [sealed.id]);
       expect((await allowedMatcher(engine, 'default'))(`sealed-${suffix}`)).toBe(true);
-      expect(await insertBackupRows(engine, [], [])).toEqual({ entries: 0, occurrences: 0, skipped_no_page: 0 });
-      expect(await purgeSecretsForSlugs(engine, 'default', [`missing-${suffix}`])).toEqual({ occurrences: 0, entries: 0 });
+      const backupId = 'ss_111111111111';
+      const entriesBeforeBackup = await engine.executeRaw<{ n: number | string }>('SELECT count(*) AS n FROM secret_store');
+      expect(await insertBackupRows(engine, [backupEntry(backupId)], [])).toEqual({ entries: 1, occurrences: 0, skipped_no_page: 0 });
+      expect(await engine.executeRaw('SELECT id,source_id,rule,ciphertext,nonce,tag,key_id,key_host,value_mac,status FROM secret_store WHERE id=$1', [backupId])).toEqual([expect.objectContaining({
+        id: backupId, source_id: 'default', rule: 'fixture', value_mac: 'd'.repeat(64), status: 'active',
+      })]);
+      const entriesAfterBackup = await engine.executeRaw<{ n: number | string }>('SELECT count(*) AS n FROM secret_store');
+      expect(Number(entriesAfterBackup[0]!.n)).toBe(Number(entriesBeforeBackup[0]!.n) + 1);
+
+      const purged = await seal(engine, { sourceId: 'default', rule: 'fixture', value: `purged-${suffix}` });
+      const retained = await seal(engine, { sourceId: 'default', rule: 'fixture', value: `retained-${suffix}` });
+      const purgeSlug = `notes/purge-${suffix}`;
+      const retainedSlug = `notes/retain-${suffix}`;
+      await importFromContent(engine, purgeSlug, '---\ntype: note\ntitle: Purge\n---\n\nFixture\n', { noEmbed: true, sourceId: 'default' });
+      await importFromContent(engine, retainedSlug, '---\ntype: note\ntitle: Retain\n---\n\nFixture\n', { noEmbed: true, sourceId: 'default' });
+      const [purgePage] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2', ['default', purgeSlug]);
+      const [retainedPage] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2', ['default', retainedSlug]);
+      await recordOccurrence(engine, { entryId: purged.id, sourceId: 'default', pageId: purgePage!.id, slug: purgeSlug, field: 'fixture', origin: 'repair' });
+      await recordOccurrence(engine, { entryId: retained.id, sourceId: 'default', pageId: retainedPage!.id, slug: retainedSlug, field: 'fixture', origin: 'repair' });
+      expect(await purgeSecretsForSlugs(engine, 'default', [purgeSlug])).toEqual({ occurrences: 1, entries: 1 });
+      expect(await engine.executeRaw('SELECT id FROM secret_store WHERE id=$1', [purged.id])).toEqual([]);
+      expect(await engine.executeRaw('SELECT entry_id FROM secret_store_occurrence WHERE entry_id=$1', [purged.id])).toEqual([]);
+      expect(await engine.executeRaw('SELECT id FROM secret_store WHERE id=$1', [retained.id])).toEqual([{ id: retained.id }]);
+      expect(await engine.executeRaw('SELECT entry_id FROM secret_store_occurrence WHERE entry_id=$1', [retained.id])).toEqual([{ entry_id: retained.id }]);
       const preview = await previewRestore(engine, sealed.id);
       expect(preview.pages).toEqual([]);
       expect((await applyRestore(engine, sealed.id, preview.hash, 'fixture')).status).toBe('allowed');
