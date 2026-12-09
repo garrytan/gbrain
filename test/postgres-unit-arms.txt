@@ -157,6 +157,8 @@ test/embedding-disabled-rechecks-9715.test.ts
 test/enforced-member-writes-setting.serial.test.ts
 test/enforced-member-writes.serial.test.ts
 test/enforced-member.serial.test.ts
+test/engine-parity/a2-referrer-held-contracts.test.ts
+test/engine-parity/a2-retrieval-snapshot-contracts.test.ts
 test/engine-parity/alias-fanout-reads.test.ts
 test/engine-parity/backlinks-hidden-target.test.ts
 test/engine-parity/chunk-page-segmented.test.ts
@@ -170,6 +172,7 @@ test/engine-parity/cycle-locks.test.ts
 test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
 test/engine-parity/duplicate-import.test.ts
+test/engine-parity/entity-read-a2-contracts.test.ts
 test/engine-parity/extraction.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/field-usage.test.ts

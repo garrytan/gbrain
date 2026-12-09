@@ -46,6 +46,32 @@ function shape(claim: NotifierLeaseClaim): unknown {
 }
 
 describe('engine parity: commit notifier lease and host sources', () => {
+  // Recovery must inspect one original source: the global 1000-row window can omit a committed marker.
+  parityTest('readWantedMarkers inspects a source beyond the global 1000-row window', {
+    methods: ['upsertWantedMarker', 'readWantedMarkers'],
+  }, async (engine, backend) => {
+    for (let i = 0; i < 334; i++) {
+      const sourceId = `marker-${String(i).padStart(4, '0')}`;
+      await createSource(engine, backend, sourceId);
+      for (const intent of ['freshness', 'pull', 'full'] as const) {
+        await engine.upsertWantedMarker({ sourceId, intent, wantedHead: 'earlier', requestedBy: 'notifier' });
+      }
+    }
+    const sourceId = 'zz-marker-target';
+    await createSource(engine, backend, sourceId);
+    const committed = await engine.upsertWantedMarker({ sourceId, intent: 'pull', wantedHead: 'target-head', requestedBy: 'notifier' });
+    expect(committed).not.toBeNull();
+    const global = await engine.readWantedMarkers(null);
+    const scoped = await engine.readWantedMarkers([sourceId]);
+    expect(global).toHaveLength(1000);
+    expect(global.some(row => row.source_id === sourceId)).toBe(false);
+    expect(scoped).toEqual([committed!]);
+    return { globalCount: global.length, globallyVisible: false, scoped: scoped.map(row => ({
+      source_id: row.source_id, intent: row.intent, wanted_head: row.wanted_head,
+      generation: row.generation, requested_by: row.requested_by, job_id: row.job_id,
+    })) };
+  });
+
   parityTest('claimNotifierLease: first claim wins, renewals keep the fence, a live lease refuses another owner, expiry hands it over', { methods: ['claimNotifierLease'] }, async (engine) => {
     const claim = (ownerId: string, leaseMs: number, kind = 'serve', pid = 101, hostId = HOST) =>
       engine.claimNotifierLease({ hostId, ownerId, kind, pid, leaseMs });

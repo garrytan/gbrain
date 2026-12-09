@@ -1,4 +1,6 @@
 file	equal	stopped	stop_reason
+test/engine-parity/a2-referrer-held-contracts.test.ts	4	0
+test/engine-parity/a2-retrieval-snapshot-contracts.test.ts	2	0
 test/engine-parity/access-flag.test.ts	1	0
 test/engine-parity/access-policy.test.ts	14	0
 test/engine-parity/access-read-log.test.ts	3	0
@@ -59,6 +61,7 @@ test/engine-parity/entity-card-references.test.ts	2	0
 test/engine-parity/entity-card-timeline.test.ts	1	1
 test/engine-parity/entity-fuzzy.test.ts	3	0
 test/engine-parity/entity-names-siblings.test.ts	1	0
+test/engine-parity/entity-read-a2-contracts.test.ts	7	0
 test/engine-parity/entity-variants.test.ts	4	0
 test/engine-parity/extraction.test.ts	7	0
 test/engine-parity/fact-visibility-widening.test.ts	4	1
@@ -108,7 +111,7 @@ test/engine-parity/migrate-engine-source.test.ts	0	2
 test/engine-parity/mirror-read-only-flag.test.ts	1	0
 test/engine-parity/needs-rederive-pages.test.ts	0	1
 test/engine-parity/notifier-freshness.test.ts	3	0
-test/engine-parity/notifier.test.ts	4	0
+test/engine-parity/notifier.test.ts	5	0
 test/engine-parity/oauth-http.test.ts	3	0
 test/engine-parity/oauth-lifecycle.test.ts	4	0
 test/engine-parity/oauth-revocation.test.ts	4	0
