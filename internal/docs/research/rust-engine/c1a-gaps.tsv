@@ -1,0 +1,4 @@
+# Named C1a gaps. Columns: member, owner, reason.
+probeLiveConsumerRows	consumer registry: later 5b slice, not C1a	Rust has no consumer registry; refuse rather than report an invented empty registry.
+renewConsumerRow	consumer registry: later 5b slice, not C1a	Rust has no consumer registry; refuse rather than report an unrecorded renewal.
+deleteConsumerRow	consumer registry: later 5b slice, not C1a	Rust has no consumer registry; refuse rather than report an unrecorded deletion.

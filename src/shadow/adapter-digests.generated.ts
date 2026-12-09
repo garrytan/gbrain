@@ -227,7 +227,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/persistence-upkeep.ts", "5383ada140e243ae59395e6de931fec8a797adf5f65f4716ffcef86846081894"],
 
-  ["store-members/persistence.ts", "e4053cbfaa11b8e9fb03ee4ebf97fa97a4cbb2fdfacaf663eb5de21d6b0e78fe"],
+  ["store-members/persistence.ts", "a9a2cf81257347c665cb93c964d43f9a5c93eac3dbc4e9741970f5a0b4b2153e"],
 
   ["store-members/pool-pairs.ts", "1b053a022d9a5e91477b3d3c212b01d7eee103086e031bba88f376f39bbfe92f"],
 

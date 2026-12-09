@@ -159,7 +159,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   effect_claim_stamp_direct: ['stampEffectClaim'],
   effect_settle_direct: ['advanceEffectRow', 'retryEffectRow', 'retryBusyEffectRow', 'requeueEffectRow', 'parkEffectRow', 'selectClaimableEffect', 'listEffectRecoveries', 'readMirrorGateRows'],
   embedding_noop_settle: ['probeNoopEmbeddingSettle', 'lockNoopEmbeddingWindow', 'readNoopEmbeddingCandidates', 'settleNoopEmbeddingRows'],
-  consumer_rows: ['probeLiveConsumerRows', 'renewConsumerRow', 'deleteConsumerRow'],
+  consumer_registry_refusal: ['probeLiveConsumerRows', 'renewConsumerRow', 'deleteConsumerRow'],
   remember_fence_numbers: ['maxFenceRowNum', 'readStoredPageTier'],
   exact_scan_direct: ['scanExactBatch', 'readExactSnippetChunks', 'listExactRescanChunks'],
   git_hold_retry_direct: ['requestGitHoldRetry'],

@@ -199,7 +199,7 @@ test/engine-parity/clock-timeout-direct.test.ts
 test/engine-parity/code-eval-salience.test.ts
 test/engine-parity/config-ingest.test.ts
 test/engine-parity/connector-attempt-direct.test.ts
-test/engine-parity/consumer-rows.test.ts
+test/engine-parity/consumer-registry-refusal.test.ts
 test/engine-parity/credential-bindings-direct.test.ts
 test/engine-parity/current-write-trust-direct.test.ts
 test/engine-parity/cycle-locks.test.ts

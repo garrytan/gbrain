@@ -121,7 +121,7 @@
 # effect_claim_stamp_direct: 1/1
 # effect_settle_direct: 8/8
 # embedding_noop_settle: 4/4
-# consumer_rows: 3/3
+# consumer_registry_refusal: 3/3
 # remember_fence_numbers: 2/2
 # exact_scan_direct: 3/3
 # git_hold_retry_direct: 1/1
@@ -523,9 +523,9 @@ probeNoopEmbeddingSettle	embedding_noop_settle	yes	2	no	yes	yes	serves
 lockNoopEmbeddingWindow	embedding_noop_settle	yes	2	no	yes	yes	serves
 readNoopEmbeddingCandidates	embedding_noop_settle	yes	2	no	yes	yes	serves
 settleNoopEmbeddingRows	embedding_noop_settle	yes	2	no	yes	yes	serves
-probeLiveConsumerRows	consumer_rows	yes	2	no	yes	yes	serves
-renewConsumerRow	consumer_rows	yes	2	no	yes	yes	serves
-deleteConsumerRow	consumer_rows	yes	1	no	yes	yes	serves
+probeLiveConsumerRows	consumer_registry_refusal	yes	1	no	yes	yes	refuses:persistence_journal
+renewConsumerRow	consumer_registry_refusal	yes	1	no	yes	yes	refuses:persistence_journal
+deleteConsumerRow	consumer_registry_refusal	yes	1	no	yes	yes	refuses:persistence_journal
 readStoredPageTier	remember_fence_numbers	yes	1	no	yes	yes	serves
 maxFenceRowNum	remember_fence_numbers	yes	1	no	yes	yes	serves
 scanExactBatch	exact_scan_direct	yes	6	no	yes	yes	serves

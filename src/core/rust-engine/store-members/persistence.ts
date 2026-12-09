@@ -1,6 +1,6 @@
 import type { RemirrorEffectState } from '../../engine-sql/segmented-mirror-effects.ts';
 import { withdrawalEffectsData, type WithdrawalEffectsSpec } from '../../engine-sql/persistence-journal.ts';
-import type { ConsumerProbe, ConsumerRenewal, ConsumerRowKey, ConsumerRowRead, TopologyChangeInsert } from '../../engine-sql/persistence-claims.ts';
+import type { TopologyChangeInsert } from '../../engine-sql/persistence-claims.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import { managedServed, heldRefusal } from './managed-hold.ts';
 import { refusing } from './constraint-errors.ts';
@@ -208,12 +208,4 @@ export const insertRemirrorEffects: StoreMember<[requestId: string, sourceId: st
 export const readRemirrorEffects: StoreMember<[requestId: string], RemirrorEffectState[]> = (brain, requestId) =>
   storeCall({ member: 'readRemirrorEffects' }, () => brain.readRemirrorEffects(requestId)) as Promise<RemirrorEffectState[]>;
 
-/**
- * The consumer rows: the Rust store keeps no `persistence_consumers` rows (gbrain-store persistence/housekeeping.rs and
- * worktree_admission.rs read none), so a live-consumer probe finds none and a renewal or delete has no row to change.
- */
-export const probeLiveConsumerRows: StoreMember<[probe: ConsumerProbe, opts?: { signal?: AbortSignal; direct?: boolean }], ConsumerRowRead[]> = async () => [];
-
-export const renewConsumerRow: StoreMember<[renewal: ConsumerRenewal, opts?: { signal?: AbortSignal }], void> = async () => undefined;
-
-export const deleteConsumerRow: StoreMember<[key: ConsumerRowKey, opts?: { signal?: AbortSignal }], void> = async () => undefined;
+/** Consumer registry is intentionally absent from the native store; these public members refuse through the member table. */
