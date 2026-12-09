@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import type { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { isEngineCapabilityRefusal } from '../src/core/engine-capability-refusal.ts';
 import { readUnreviewedSyncTombstones } from '../src/core/persistence/sync-delete-tombstones.ts';
@@ -31,28 +32,18 @@ import { claimChronicleRow } from '../src/core/chronicle/execute.ts';
 import type { ChronicleLedgerRow } from '../src/core/chronicle/contract.ts';
 import { countConversationPipelinePages, countLegacyUnknownBySource } from '../src/core/engine-sql/doctor-facts-trust.ts';
 import { readPurgeSourceLocalPath, listGitEffectsCarryingReason } from '../src/core/engine-sql/facts-purge.ts';
-import { openRustBrain, removeBrainDir, type RustBrainDir } from './engine-parity/rust-arm.ts';
+import { openRustBrain, removeBrainDir, rustArmRequested, type RustBrainDir } from './engine-parity/rust-arm.ts';
+
+const productRequested = process.env.RUN_PART5_LEGACY_PRODUCT_TESTS === '1';
+const postgresUrl = productRequested ? requirePostgresTestDatabase() : null;
+if (productRequested && !rustArmRequested()) {
+  throw new Error('RUN_PART5_LEGACY_PRODUCT_TESTS=1 requires GBRAIN_TEST_RUST_ARM=1; requested product arms never skip');
+}
 
 let sql: PGLiteEngine;
 let postgres: PostgresEngine;
 let closePostgres: () => Promise<void>;
 let rust: RustBrainDir;
-const POSTGRES_URL = 'postgres://postgres:postgres@127.0.0.1:5443/part5_refusal_other';
-
-beforeAll(async () => {
-  sql = new PGLiteEngine();
-  await sql.connect({});
-  await sql.initSchema();
-  ({ engine: postgres, close: closePostgres } = await isolatedPersistencePostgres(POSTGRES_URL));
-  rust = await openRustBrain();
-}, 120_000);
-
-afterAll(async () => {
-  await sql.disconnect();
-  await closePostgres?.();
-  await rust?.engine.disconnect();
-  if (rust) removeBrainDir(rust.dir);
-});
 
 interface Refusal { code?: string; reason?: string; detail?: string }
 
@@ -69,11 +60,25 @@ async function refusalOf(run: () => Promise<unknown>): Promise<Refusal> {
 function expectRawSqlMember(error: Refusal, member: string): void {
   expect(error.code).toBe('engine_capability_missing');
   expect(error.reason).toBe('raw_sql');
-  expect(error.detail).toContain(`member=${member}`);
-  expect(error.detail).toContain('outcome=none written=nothing');
+  expect(error.detail).toBe(`member=${member} capability=raw_sql outcome=none written=nothing`);
 }
 
-describe('Part 5 legacy refusal product paths', () => {
+describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => {
+  beforeAll(async () => {
+    sql = new PGLiteEngine();
+    await sql.connect({});
+    await sql.initSchema();
+    ({ engine: postgres, close: closePostgres } = await isolatedPersistencePostgres(postgresUrl!));
+    rust = await openRustBrain();
+  }, 120_000);
+
+  afterAll(async () => {
+    await sql.disconnect();
+    await closePostgres();
+    await rust.engine.disconnect();
+    removeBrainDir(rust.dir);
+  });
+
   test('sync tombstone scan retains SQL result and names its Rust loss', async () => {
     expect(await readUnreviewedSyncTombstones(sql, 1)).toEqual([]);
     expect(await readUnreviewedSyncTombstones(postgres, 1)).toEqual([]);
@@ -198,6 +203,25 @@ describe('Part 5 legacy refusal product paths', () => {
     expectRawSqlMember(await refusalOf(() => runSetCrMode(rust.engine, ['missing', 'title'])), 'setSourceContextualMode');
   });
 
+  test('seeded repair paths retain SQL shapes and write effects', async () => {
+    for (const engine of [sql, postgres]) {
+      const [page] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages(source_id,slug,type,title,compiled_truth,source_path)
+        VALUES('default','part5/seed','note','Part 5 seed','fixture','part5/seed.md') RETURNING id`);
+      expect(await countLivePagesAtPathPrefix(engine, 'part5/')).toBe(1);
+      expect(await listLivePagesBySourcePaths(engine, 'default', ['part5/seed.md'], -1)).toEqual([{
+        id: page!.id, slug: 'part5/seed', revision: expect.any(String), source_path: 'part5/seed.md',
+      }]);
+      const [take] = await engine.executeRaw<{ id: number }>(`INSERT INTO takes(page_id,row_num,claim,kind,holder,weight,since_date,source,active)
+        VALUES($1,1,'fixture','fact','self',1,'2026-01-01','fixture',true) RETURNING id`, [page!.id]);
+      const validFrom = '2026-01-01T00:00:00Z';
+      const [fact] = await engine.executeRaw<{ id: number }>(`INSERT INTO facts(source_id,entity_slug,fact,source,valid_from,valid_until,consolidated_into)
+        VALUES('default','part5/seed','fixture','fixture',$1::timestamptz,$1::timestamptz,$2) RETURNING id`, [validFrom, take!.id]);
+      expect(await restoreConsolidationTie(engine, { source_id: 'default', id: fact!.id, entity_slug: 'part5/seed', take_id: take!.id, valid_from: validFrom, partners: [] })).toBe(true);
+      expect(await engine.executeRaw<{ valid_until: string | null }>('SELECT valid_until::text AS valid_until FROM facts WHERE id=$1', [fact!.id]))
+        .toEqual([{ valid_until: null }]);
+    }
+  });
+
   test('operation-level guards retain SQL results and named Rust losses', async () => {
     const selection = { source_id: 'default', created_before: new Date(0).toISOString(), classes: [], ids: null, ids_file: null, after: 0, undo: null };
     const row = { source_id: 'default', page_id: 1, content_hash: 'missing', extractor_version: 2, slug: 'missing', state: 'pending' } as ChronicleLedgerRow;
@@ -218,7 +242,9 @@ describe('Part 5 legacy refusal product paths', () => {
     expect(await countConversationPipelinePages(legacyCallback, [], [])).toBe(7);
     for (const engine of [sql, postgres]) {
       expect(await countConversationPipelinePages(engine, [], [])).toBe(0);
-      expect(await countLegacyUnknownBySource(engine, null)).toEqual([]);
+      expect(await countLegacyUnknownBySource(engine, null)).toEqual([
+        { source_id: 'default', n: expect.any(Number) },
+      ]);
       expect(await readPurgeSourceLocalPath(engine, 'default')).toBeNull();
       expect(await listGitEffectsCarryingReason(engine, 'default', 'x', 'x', 'x')).toEqual([]);
     }
