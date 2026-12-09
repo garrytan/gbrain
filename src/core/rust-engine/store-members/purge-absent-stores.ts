@@ -7,7 +7,7 @@ export const STORE_ABSENT_PROBE_TABLES: ReadonlySet<string> = new Set([
   // The store keeps no learning ledger (master's v334 learning_items; the nightly learning pass is TypeScript-only).
   'learning_items',
   // The store keeps no provider batch items and no people candidate labels or promotion receipts (master's v346 and v347
-  // tables, written only through raw SQL, which the Rust engine refuses), so a purge's probe of one finds nothing.
+  // tables, written only through raw SQL, which the Rust engine refuses); relationExists refuses these probes too.
   'model_batch_items', 'people_candidate_labels', 'people_promotion_receipts',
 ]);
 
