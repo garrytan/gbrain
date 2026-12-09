@@ -56,6 +56,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'listActiveSourceConfigs', 'markSourceSynced',
   // cli reads (engine-sql/cli-reads-import.ts): the source list, a source's incarnation and company-brain receipt, and the guest lookup.
   'listSourceRecords', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow',
+  // named sync and import source routing (5b-03): the routing, claim, quarantine and tombstone reads, the file-claim and page-head preparation reads, the mention and extraction stamp reads, the notifier writes and job admission.
+  'admitJob', 'isSourceClaimed', 'listQuarantinedSlugs', 'readReasonPurgeTombstones', 'readSyncDispatchRow', 'readStoredPageHead', 'readPageDatabaseOnlyReason', 'readSourceMaxPageId', 'listFileClaimCandidates', 'readSourceLocalPath', 'readPageFileOrigin', 'listMentionSourceIds', 'readPageStampTimes', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost',
   // entity reads and writer state: the ignored-privacy-label notice reads, the committed page's frontmatter, the writer-admin state, and whether this role owns the schema tables.
   'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'ownsSchemaTables',
   // Cycle-lock leases

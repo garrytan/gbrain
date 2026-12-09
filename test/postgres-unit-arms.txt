@@ -357,6 +357,10 @@ test/engine-parity/sync-admission-direct.test.ts
 test/engine-parity/sync-aliases.test.ts
 test/engine-parity/sync-hold-checkpoints-direct.test.ts
 test/engine-parity/sync-restored-file-holds.test.ts
+test/engine-parity/sync-routing-file-claims-direct.test.ts
+test/engine-parity/sync-routing-job-admission-direct.test.ts
+test/engine-parity/sync-routing-notifier-direct.test.ts
+test/engine-parity/sync-routing-reads-direct.test.ts
 test/engine-parity/take-fence-direct.test.ts
 test/engine-parity/take-resolution-writes-direct.test.ts
 test/engine-parity/takes.test.ts

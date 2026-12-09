@@ -4,6 +4,7 @@ import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
   deletePurgedPageHolds: 'facts',
+  readPageFileOrigin: 'facts',
   deleteOriginHoldRows: 'persistence_journal',
   listNearestFacts: 'facts',
   listCallOffCueFacts: 'facts',

@@ -9,3 +9,11 @@
 export interface MentionRaw {
   executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]>;
 }
+
+/**
+ * Every source id, in byte order. The statement sorts with `COLLATE "C"` because the Rust store sorts the ids bytewise;
+ * a database collation (en_US) would order `acme-example` and `acme2` the other way round.
+ */
+export async function listMentionSourceIds(raw: MentionRaw): Promise<Array<{ id: string }>> {
+  return raw.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id COLLATE "C"');
+}

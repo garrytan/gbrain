@@ -340,6 +340,10 @@ export const FAMILIES: Record<string, readonly string[]> = {
   owner_only: ['ownerOnlyMarkTriggers'],
   wanted_links: ['lockRegisteredSourceIds', 'replaceWantedLinkRows'],
   salience_enrich: ['batchLoadEmotionalInputs', 'setEmotionalWeightBatch', 'getRecentSalience', 'listEnrichCandidates', 'findAnomalies'],
+  sync_routing_reads_direct: ['listQuarantinedSlugs','readSourceLocalPath','readReasonPurgeTombstones','isSourceClaimed','readSyncDispatchRow'],
+  sync_routing_file_claims_direct: ['readSourceMaxPageId','listFileClaimCandidates','listMentionSourceIds','readPageStampTimes','readPageFileOrigin','readStoredPageHead','readPageDatabaseOnlyReason'],
+  sync_routing_notifier_direct: ['recordNotifierSyncerHost','pruneSatisfiedWantedMarkers'],
+  sync_routing_job_admission_direct: ['admitJob'],
 };
 
 /**

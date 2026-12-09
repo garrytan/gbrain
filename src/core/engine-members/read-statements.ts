@@ -1,3 +1,4 @@
+import type {FileClaimCandidateRow,FileClaimCandidatesRead} from '../engine-sql/file-claims.ts';
 import type {HeldRowsQuery,GuardedTakeRowsQuery,GuardedTakeRow} from '../engine-sql/trust-fence.ts';
 import type {TakesLeavingFence} from '../engine-sql/takes-reads.ts';
 import type {InlinePageRegionsRow} from '../engine-sql/write-guards.ts';
@@ -151,4 +152,10 @@ export interface ReadStatementMembers {
   readCursorEdition(spec: { pageId: number; revision: string }): Promise<CursorEditionRow | null>;
   /** Whether a purge hid the page until it is derived again (a `needs_rederive` row names it). */
   pageAwaitsRederive(pageId: number): Promise<boolean>;
+  /** The highest page id of the source (0 for none): the upper bound of a file-claim scan. */
+  readSourceMaxPageId(sourceId: string): Promise<number>;
+  /** One window of the live pages whose recorded file could claim the target's file, ascending by id. */
+  listFileClaimCandidates(read: FileClaimCandidatesRead): Promise<FileClaimCandidateRow[]>;
+  /** A source's checkout path; null for no source or no path. */
+  readSourceLocalPath(sourceId: string): Promise<string | null>;
 }

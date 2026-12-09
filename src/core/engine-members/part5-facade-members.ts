@@ -1,3 +1,6 @@
+import type { ReasonPurgeTombstone } from '../engine-sql/sources.ts';
+import type { SyncDispatchRow } from '../engine-sql/sync-dispatch.ts';
+import type { StoredPageHead } from '../engine-sql/page-mutation-reads.ts';
 import type * as DreamCycleSql from '../engine-sql/dream-cycle.ts';
 import type { SyncAdmissionEffectsInput } from '../engine-sql/sync-admission.ts';
 import type { SyncCheckpointAdvance } from '../engine-sql/sources.ts';
@@ -75,4 +78,20 @@ export interface Part5FacadeMembers {
   readCredentialBindingForUpdate(target: AccessMembersSql.CredentialTarget, opts: { readsUnscoped: boolean }): Promise<AccessMembersSql.CredentialBindingRow | undefined>;
   writeCredentialBinding(target: AccessMembersSql.CredentialTarget, binding: AccessMembersSql.CredentialBinding): Promise<void>;
   writeCredentialReadsUnscoped(target: AccessMembersSql.CredentialTarget, readsUnscoped: boolean): Promise<void>;
+  /** Whether a writer binding claims the source's current incarnation (classic sync refuses a claimed source); false for an unknown source. */
+  isSourceClaimed(sourceId: string): Promise<boolean>;
+  /** The slugs of the source's live quarantined pages, in no set order. */
+  listQuarantinedSlugs(sourceId: string): Promise<string[]>;
+  /** The source's reason-purge tombstones: the one `pair` when given, else every pair by commit then path. */
+  readReasonPurgeTombstones(sourceId: string, pair?: ReasonPurgeTombstone): Promise<ReasonPurgeTombstone[]>;
+  /** The routing row a single-source sync reads before it takes the drain lease; undefined when it cannot be read. */
+  readSyncDispatchRow(sourceId: string): Promise<SyncDispatchRow | undefined>;
+  /** The stored type, tier, title, frontmatter and body storage of the page at (source, slug), soft-deleted or not; null for none. */
+  readStoredPageHead(sourceId: string, slug: string): Promise<StoredPageHead | null>;
+  /** The `database_only_reason` of the page at (source, slug), live or a tombstone; null for none or no reason. */
+  readPageDatabaseOnlyReason(sourceId: string, slug: string): Promise<string | null>;
+  /** Deletes the freshness and pull markers of `sourceIds` that name the head the source already reached. */
+  pruneSatisfiedWantedMarkers(sourceIds: string[]): Promise<void>;
+  /** Records the host that advanced a classic source's last_commit; writes nothing when it did not change or the source does not exist. */
+  recordNotifierSyncerHost(sourceId: string, hostId: string): Promise<void>;
 }
