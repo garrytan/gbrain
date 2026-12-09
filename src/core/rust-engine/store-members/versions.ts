@@ -75,6 +75,13 @@ export const pruneHoldingPageVersions: StoreMember<[pageId: number], number> = a
   return storeCall({ member }, () => brain.pruneHoldingPageVersions(pageId));
 };
 
+export const pruneInlineVersionsById: StoreMember<[page: { pageId: number; sourceId: string; slug: string; type?: string | null; keep?: number | null }, versionIds: readonly number[]], number> = async (brain, page, versionIds) => {
+  const member = 'pruneInlineVersionsById';
+  requireInteger(member, 'page id', page.pageId);
+  for (const versionId of versionIds) requireInteger(member, 'version id', versionId);
+  return storeCall({ member, sourceId: page.sourceId, slug: page.slug }, () => brain.pruneInlineVersionsById({ ...page, versionIds: [...versionIds] }));
+};
+
 /** The page's newest version id stamped with `tier`, or null (engine-sql/version-reasons.ts readLatestVersionIdAtTier). */
 export const readLatestVersionIdAtTier: StoreMember<[pageId: number, tier: string], number | null> = async (brain, pageId, tier) => {
   const member = 'readLatestVersionIdAtTier';
