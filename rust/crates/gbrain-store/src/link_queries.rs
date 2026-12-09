@@ -36,6 +36,7 @@
 
 use crate::Store;
 use crate::chunks::{in_live_body, read_chunks, read_segment_view, segmented};
+use crate::cli_reads::reads::retired;
 use crate::env::iso;
 use crate::error::{INVALID_ARGUMENT, INVALID_STATE, REVISION_CONFLICT, Result, StoreError};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy, page_hidden};
@@ -750,6 +751,17 @@ fn publish(tx: &mut dyn KvWrite, index: usize, item: &DerivedItem, now: i64) -> 
                 "A derived link endpoint changed after type resolution",
             ));
         }
+    }
+    if retired(&page.frontmatter)
+        && item
+            .rows
+            .iter()
+            .any(|row| opt(&row.link_type) == "attended")
+    {
+        return Err(invalid_state(
+            "attendance_retired",
+            "Canonical attendance requires a live non-retired origin",
+        ));
     }
     let reversed: Vec<&LinkBatchInput> = item
         .rows

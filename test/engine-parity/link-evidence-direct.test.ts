@@ -97,3 +97,32 @@ test.skipIf(!rustArmRequested())('rust gap: link writers skip relationship refre
   expect(after.assertions).toHaveLength(1);
  });
 });
+
+{
+ for (const reversed of [false, true]) {
+  for (const retirement of [{ canonical: false }, { superseded_by: 'meetings/newer' }]) {
+   parityTest(`derived links refuse retired attended origins ${reversed ? 'reversed' : 'forward'} ${JSON.stringify(retirement)}`,
+    { methods: ['replaceDerivedLinks', 'replaceDerivedLinksBatch'] }, async engine => {
+     const slug = 'meetings/retired';
+     await engine.putPage('people/alice-example', { type: 'person', title: 'Example person', compiled_truth: 'body' });
+     await engine.putPage(slug, { type: 'meeting', title: 'Retired meeting', compiled_truth: 'body', frontmatter: retirement });
+     const snapshot = await engine.readPageSnapshot(slug, { sourceId: 'default' });
+     const origin = { slug, sourceId: 'default', expectedRevision: snapshot!.revision, sourceIncarnation: snapshot!.sourceIncarnation };
+     const links = [{ from_slug: reversed ? 'people/alice-example' : slug, to_slug: reversed ? slug : 'people/alice-example',
+      link_type: 'attended', link_source: 'frontmatter', origin_slug: slug, origin_source_id: 'default' }];
+     for (const member of ['replaceDerivedLinks', 'replaceDerivedLinksBatch'] as const) {
+      let caught: unknown;
+      try {
+       if (member === 'replaceDerivedLinks') await engine.replaceDerivedLinks(origin, links);
+       else await engine.replaceDerivedLinksBatch([{ origin, links }]);
+      } catch (error) { caught = error; }
+      expect(caught).toBeInstanceOf(TypeError);
+      expect((caught as Error).message).toBe('Canonical attendance requires a live non-retired origin');
+      expect(await engine.getLinks(slug)).toEqual([]);
+      expect(await engine.getLinks('people/alice-example')).toEqual([]);
+     }
+     return { error: 'Canonical attendance requires a live non-retired origin', links: [] };
+    });
+  }
+ }
+}
