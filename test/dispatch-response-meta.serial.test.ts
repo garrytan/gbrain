@@ -39,6 +39,10 @@ const engineStub = {
   getConfig: async () => null,
   // Cat 40 Hard F2: the strict keyword count every search reports (no matches here).
   countKeywordPages: async () => 0,
+  // The real search handler may enter its typed keyword-fill arm and always schedules the typed retrieval stamp.
+  searchKeyword: async () => [],
+  bumpPageRetrievals: async () => {},
+  readSourcesNotReadable: async () => false,
   executeRaw: async (sql: string) => sql.includes('AS pending') ? [{ pending: false }] : [],
   // No pages and no saved facts in this fake brain: the typed trust and saved-facts reads find nothing.
   readPageTrustRows: async () => [],

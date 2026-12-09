@@ -477,6 +477,7 @@ describe('engine parity: fact purge plan, transaction and segment-storage statem
   // uploads by design, and its page window keeps no read-view digest cache), so the seed and the readback are SQL and the
   // Rust arm stops on raw_sql there. A store-format change would be needed to keep them; it is not made.
   parityTest('listStagingPartEdges, deletePurgedStagingParts and deletePageViewDigests read and delete the upload parts and read-view digests, which have no typed writer', {
+    // RUST_ENGINE.md#named-permanent-losses: the Rust arm has no upload parts or view digests.
     methods: ['createSegmentedPageShell', 'openBodyStaging', 'transaction', 'listStagingPartEdges', 'listStagingsHoldingClaim', 'deletePurgedStagingParts', 'deletePageViewDigests', 'executeRaw'],
   }, async (engine, backend) => {
     await createSource(engine, backend, 'other');
@@ -594,6 +595,7 @@ describe('engine parity: fact purge plan, transaction and segment-storage statem
   // and no typed member writes or reads them), so the seed and the readback are SQL and the Rust arm stops on raw_sql
   // there. A store-format change would be needed to keep them; it is not made.
   parityTest('blankPurgeCoreEditNotices blanks the base text of the source\'s core edit notices that quote a purged claim, which have no typed writer', {
+    // RUST_ENGINE.md#named-permanent-losses: the Rust arm has no core edit notices.
     methods: ['transaction', 'blankPurgeCoreEditNotices', 'executeRaw'],
   }, async (engine, backend) => {
     await createSource(engine, backend, 'other');

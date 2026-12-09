@@ -5,7 +5,6 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: every row of the table names a parity file under test/engine-parity/ and a case that file defines, and
  *    every listed case carries the section reference in its body, so a reader of the stop finds why it stays stopped.
- *    Files another branch still edits (PENDING) are exempt until that branch lands.
  *  - Regression: a stopped case that is SQL-only by design had no written reason, so each owner scan had to read the case
  *    again to tell a by-design stop from a gap; a renamed or deleted case would leave a stale row.
  *  - Why existing coverage misses it: rust-tally.tsv pins only the stop counts per file, not why a case stops.
@@ -17,10 +16,6 @@ import { join } from 'node:path';
 
 const ROOT = join(import.meta.dir, '..');
 const REF = 'RUST_ENGINE.md#named-permanent-losses';
-/** Files another head still edits (batch 16, 1707738cb1 splits these cases and gives them these names); their checks and
- * references land with that head, so the rows are checked by hand until then. */
-const PENDING = new Set(['fact-purge-sites.test.ts']);
-
 function rows(): Array<{ file: string; name: string }> {
   // test-reads-source-ok[structural]: the loss table is the documented contract, so the test reads it as written.
   const doc = readFileSync(join(ROOT, 'internal/docs/designs/RUST_ENGINE.md'), 'utf8');
@@ -48,13 +43,12 @@ describe('Rust named permanent losses', () => {
   });
 
   test('every row names a parity case that exists', () => {
-    const missing = listed.filter(r => !PENDING.has(r.file) && caseBody(r.file, r.name) === null).map(r => `${r.file}: ${r.name}`);
+    const missing = listed.filter(r => caseBody(r.file, r.name) === null).map(r => `${r.file}: ${r.name}`);
     expect(missing).toEqual([]);
   });
 
   test('every listed case points back to its row', () => {
-    const unreferenced = listed.filter(r => !PENDING.has(r.file))
-      .filter(r => !(caseBody(r.file, r.name) ?? '').includes(REF)).map(r => `${r.file}: ${r.name}`);
+    const unreferenced = listed.filter(r => !(caseBody(r.file, r.name) ?? '').includes(REF)).map(r => `${r.file}: ${r.name}`);
     expect(unreferenced).toEqual([]);
   });
 });

@@ -781,7 +781,6 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   insertRetrievalEvents: 'readRetrievalEvent for those events',
   insertVolunteerEvents: 'readVolunteerUsage for those sources (a rerun logs the events again, and the log is telemetry the 90-day purge trims)',
   deleteVolunteerEventsOlderThan: 'readVolunteerUsage for the sources (no row older than the window is left)',
-  insertPinnedQuestion: 'readPinnedQuestion for that source and slug',
   writeSyncAdmissionStamp: 'readOpCheckpointRecords for that fingerprint',
   purgeStaleCheckpoints: nothingPurge,
   purgeStaleAppliedCaptures: nothingPurge,
