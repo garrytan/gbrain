@@ -10,15 +10,15 @@
 //! first-name evidence rather than collapsing it to the old title/alias-only lookup.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::Store;
 use crate::aliases::page_alias_rows;
 use crate::cli_reads::pg_text::{fm_text, is_pg_space, jsonb_text, pg_lower};
 use crate::error::Result;
 use crate::links::no_nul;
 use crate::pages::all_pages;
-use crate::Store;
 
 impl Store {
     pub fn read_meeting_page(&self, source_id: &str, meeting_id: &str) -> Result<Value> {

@@ -211,7 +211,11 @@ fn link_page_metadata_row(read: &dyn KvRead, p: PageRecord) -> Result<LinkPageMe
     let fm = &p.frontmatter;
     Ok(LinkPageMetadataRow {
         aliases: fm.get("aliases").cloned().unwrap_or(Value::Null),
-        page_aliases: if page_aliases.is_empty() { Value::Null } else { Value::Array(page_aliases) },
+        page_aliases: if page_aliases.is_empty() {
+            Value::Null
+        } else {
+            Value::Array(page_aliases)
+        },
         email: fm_text(fm, "email"),
         emails: fm_value(fm, "emails"),
         subtype: fm_text(fm, "subtype"),

@@ -181,8 +181,20 @@ fn extraction_pending_leaves_out_the_pages_the_callers_policy_hides() {
             .extend(extra.as_object().unwrap().clone());
         fm
     };
-    page(&store, "default", "people/open", "person", pending(json!({})));
-    page(&store, "default", "people/secret", "person", pending(json!({"visibility": "private"})));
+    page(
+        &store,
+        "default",
+        "people/open",
+        "person",
+        pending(json!({})),
+    );
+    page(
+        &store,
+        "default",
+        "people/secret",
+        "person",
+        pending(json!({"visibility": "private"})),
+    );
     let slugs = |policy: Option<PrivacyPolicy>| {
         store
             .list_extraction_pending_pages(&ExtractionPendingInput {
