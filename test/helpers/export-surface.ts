@@ -302,26 +302,29 @@ function facadeDeclarationMoveEquivalences(program: ts.Program, checker: ts.Type
 
 function facadePrivateMoveEquivalences(program: ts.Program, surface: Record<string, TypeSurfaceEntry[]>, prior: Record<string, TypeSurfaceEntry[]>): Set<string> {
   const out = new Set<string>();
-  for (const [subpath, engineFile, facadeFile, name, helpers] of [
-    ['.', 'src/core/postgres-engine.ts', 'src/core/postgres-engine/facade-members.ts', 'PostgresEngine', ['chunkRead', 'cliReads', 'decideRead', 'writeMiscRead', 'writeMiscReads']],
-    ['./pglite-engine', 'src/core/pglite-engine.ts', 'src/core/pglite-engine/facade-members.ts', 'PGLiteEngine', ['chunkRead', 'cliReads', 'writeMiscReads']],
+  for (const [subpath, engineFile, facadeFile, name, facadeName, helpers] of [
+    ['.', 'src/core/postgres-engine.ts', 'src/core/postgres-engine/facade-members.ts', 'PostgresEngine', 'PostgresFacadeMembers', ['chunkRead', 'cliReads', 'decideRead', 'writeMiscRead', 'writeMiscReads']],
+    ['./pglite-engine', 'src/core/pglite-engine.ts', 'src/core/pglite-engine/facade-members.ts', 'PGLiteEngine', 'PgliteFacadeMembers', ['chunkRead', 'cliReads', 'writeMiscReads']],
   ] as const) {
     const current = surface[subpath]?.find((entry) => entry.name === name)?.members ?? [];
     const old = prior[subpath]?.find((entry) => entry.name === name)?.members ?? [];
-    const engineText = program.getSourceFile(resolve(REPO, engineFile))?.text ?? '';
-    const facadeText = program.getSourceFile(resolve(REPO, facadeFile))?.text ?? '';
+    const engine = program.getSourceFile(resolve(REPO, engineFile));
+    const facade = program.getSourceFile(resolve(REPO, facadeFile));
     for (const helper of helpers) {
       const privateMember = `private ${helper}`;
       if (!old.includes(privateMember) || current.some((text) => memberName(text) === helper) ||
-        privateDeclaration(engineText, helper) || !privateDeclaration(facadeText, helper)) continue;
+        hasPrivateClassMemberDeclaration(engine, name, helper) || !hasPrivateClassMemberDeclaration(facade, facadeName, helper)) continue;
       out.add(`${subpath}\0${name}\0${helper}`);
     }
   }
   return out;
 }
 
-function privateDeclaration(text: string, name: string): boolean {
-  return new RegExp(`\\bprivate\\s+(?:(?:async|get)\\s+)?${name}\\b`).test(text);
+export function hasPrivateClassMemberDeclaration(source: ts.SourceFile | undefined, className: string, memberName: string): boolean {
+  if (!source) return false;
+  return source.statements.some((statement) => ts.isClassDeclaration(statement) && statement.name?.text === className &&
+    statement.members.some((member) => Boolean(ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Private) &&
+      ts.isIdentifier(member.name) && member.name.text === memberName));
 }
 
 /**

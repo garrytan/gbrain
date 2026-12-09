@@ -1,11 +1,11 @@
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import ts from 'typescript';
 import pkg from '../package.json';
-import { canonicalTypeText, equivalentMethodContracts, preserveEquivalentSpellings, stripImportQualifiers, typeSurface, type TypeSurfaceEntry } from './helpers/export-surface.ts';
+import { canonicalTypeText, equivalentMethodContracts, hasPrivateClassMemberDeclaration, preserveEquivalentSpellings, stripImportQualifiers, typeSurface, type TypeSurfaceEntry } from './helpers/export-surface.ts';
 
 function surface(member: string, catalog: string): Record<string, TypeSurfaceEntry[]> {
   return {
@@ -109,6 +109,31 @@ test('export spelling preservation only restores independently verified private 
     '.': [{ name: 'PostgresEngine', kind: 'class', members: ['private _added', 'private chunkRead'] }],
   });
 });
+
+test('private move verification rejects comment-only facade helpers', () => {
+  const source = ts.createSourceFile('facade.ts', `
+    class PostgresFacadeMembers {
+      // private chunkRead
+    }
+  `, ts.ScriptTarget.Latest, true);
+
+  expect(hasPrivateClassMemberDeclaration(source, 'PostgresFacadeMembers', 'chunkRead')).toBe(false);
+});
+
+test('export capture does not treat a comment as a moved private helper', () => {
+  const file = join(import.meta.dir, '..', 'src', 'core', 'postgres-engine', 'facade-members.ts');
+  const original = readFileSync(file, 'utf8');
+  const privateHelper = '    private get chunkRead() { return unscopedExecutor(refuseAborted(this.engineSql), \'chunk reads: master engine.executeRaw, unscoped\'); }';
+  expect(original).toContain(privateHelper);
+  try {
+    writeFileSync(file, original.replace(privateHelper, '    // private chunkRead'));
+    const prior = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'goldens', 'exports', 'types.json'), 'utf8')) as { golden: Record<string, TypeSurfaceEntry[]> };
+    const postgres = typeSurface({ preserveSpellingFrom: prior.golden })['.']?.find((entry) => entry.name === 'PostgresEngine');
+    expect(postgres?.members).not.toContain('private chunkRead');
+  } finally {
+    writeFileSync(file, original);
+  }
+}, 120_000);
 
 test('export normalization preserves punctuation inside literal types', () => {
   for (const [left, right] of [['"{b;a}"', '"{a;b}"'], ['"Array<string>"', '"string[]"'], ['"b | a"', '"a | b"']]) {
