@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import {
-  asDocumentSpoken,
   runFactsBackstop,
   runFactsPipeline,
   type FactsBackstopCtx,
@@ -62,21 +61,12 @@ function stubFacts(facts: Array<{ fact: string; kind: string; entity?: string | 
 const REPORT_BODY = 'Test run summary: 412 passed and 3 failed across the nightly suite for acme-example. '.repeat(3);
 
 describe('page-write facts backstop attribution (#10848)', () => {
-  test('asDocumentSpoken rewrites user to null and preserves assistant, other, and null/undefined', () => {
-    const row = (fact: string, attributed_to?: 'user' | 'assistant' | 'other' | null) =>
-      attributed_to === undefined ? { fact } : { fact, attributed_to };
-    expect(asDocumentSpoken(row('a', 'user'))).toEqual({ fact: 'a', attributed_to: null });
-    expect(asDocumentSpoken(row('b', 'assistant'))).toEqual({ fact: 'b', attributed_to: 'assistant' });
-    expect(asDocumentSpoken(row('c', 'other'))).toEqual({ fact: 'c', attributed_to: 'other' });
-    expect(asDocumentSpoken(row('d', null))).toEqual({ fact: 'd', attributed_to: null });
-    expect(asDocumentSpoken(row('e'))).toEqual({ fact: 'e' });
-  });
-
-  test('page write without ctx.speaker rewrites model-guessed user to null while preserving assistant and other', async () => {
+  test('page write without ctx.speaker rewrites model-guessed user to null while preserving assistant, other, and null', async () => {
     stubFacts([
       { fact: 'Acme-example nightly suite had 412 passed and 3 failed', kind: 'fact', attributed_to: 'user' },
       { fact: 'Assistant recommended rerunning the flaky storage check', kind: 'fact', attributed_to: 'assistant' },
       { fact: 'Alice Example reported a timeout in staging', kind: 'fact', attributed_to: 'other' },
+      { fact: 'Staging deploy window runs on Tuesdays', kind: 'fact', attributed_to: null },
     ]);
 
     const ctx: FactsBackstopCtx = {
@@ -92,7 +82,7 @@ describe('page-write facts backstop attribution (#10848)', () => {
       ctx,
     );
     expect(r.mode).toBe('inline');
-    expect(r.mode === 'inline' && r.inserted).toBe(3);
+    expect(r.mode === 'inline' && r.inserted).toBe(4);
 
     const rows = await engine.executeRaw<{ fact: string; attributed_to: string | null }>(
       'SELECT fact, attributed_to FROM facts ORDER BY id',
@@ -101,6 +91,7 @@ describe('page-write facts backstop attribution (#10848)', () => {
       { fact: 'Acme-example nightly suite had 412 passed and 3 failed', attributed_to: null },
       { fact: 'Assistant recommended rerunning the flaky storage check', attributed_to: 'assistant' },
       { fact: 'Alice Example reported a timeout in staging', attributed_to: 'other' },
+      { fact: 'Staging deploy window runs on Tuesdays', attributed_to: null },
     ]);
   });
 

@@ -94,7 +94,7 @@ export function asAgentSpoken<F extends { attributed_to?: FactAttribution | null
 }
 
 /** #10848: a page body has no captured-session speaker turns, so a model-guessed 'user' is not owner-spoken; keep 'assistant'/'other' and store null instead. */
-export function asDocumentSpoken<F extends { attributed_to?: FactAttribution | null }>(f: F): F {
+function asDocumentSpoken<F extends { attributed_to?: FactAttribution | null }>(f: F): F {
   return f.attributed_to === 'user' ? { ...f, attributed_to: null } : f;
 }
 

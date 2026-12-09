@@ -721,7 +721,7 @@ export async function copyMigrationPages(
         failures.push({
           source_id: ref.source_id,
           slug: ref.slug,
-          reason: `Slug collision after normalization to "${collision.targetSlug}": conflicts with ${others.map(s => `"${s}"`).join(', ')} in source "${sourceId}". Run \`gbrain repair slug-spelling --source ${sourceId}\` or rename colliding pages before migrating.`,
+          reason: `Slug collision after normalization to "${collision.targetSlug}": conflicts with ${others.map(s => `"${s}"`).join(', ')} in source "${sourceId}". Rename or merge colliding pages before migrating (run \`gbrain repair slug-spelling --source ${sourceId}\` to list colliding slugs).`,
         });
         progress.tick(1, ref.slug);
         continue;

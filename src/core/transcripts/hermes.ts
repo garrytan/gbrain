@@ -123,7 +123,8 @@ function extractAfterCompactionEndMarker(text: string): string {
 function normalizeHermesUserTurn(text: string, sessionSource: string | null): string | null {
   let out = text;
   if (HERMES_MERGED_PRIOR_CONTEXT_RE.test(out) && out.includes(HERMES_MERGED_SUMMARY_DELIMITER)) {
-    return null;
+    out = extractAfterCompactionEndMarker(out);
+    if (!out) return null;
   }
   if (HERMES_COMPACTION_PREFIX_RE.test(out)) {
     out = extractAfterCompactionEndMarker(out);

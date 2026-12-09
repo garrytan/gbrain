@@ -81,6 +81,14 @@ beforeAll(async () => {
     baseTs + 9,
   );
 
+  // 3b) Merged prior-context compaction carrier with a real user turn appended after the end marker -> keep only the trailing user turn
+  insMsg.run(
+    's-interactive',
+    'user',
+    '[PRIOR CONTEXT — for reference only; not a new message]\nEarlier user ask\n\n[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]\n\n[CONTEXT COMPACTION — REFERENCE ONLY] Summary body.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\nConfirm rollback window for staging.',
+    baseTs + 9.5,
+  );
+
   // 4) Force-user-leading merged compaction summary followed by a REAL user turn -> keep only the real user turn
   insMsg.run(
     's-interactive',
@@ -130,6 +138,7 @@ describe('hermes injected user-role rows (#10828)', () => {
     const userTexts = chat.messages.filter(m => m.role === 'user').map(m => m.text);
     expect(userTexts).toEqual([
       'Check the Acme staging deploys.',
+      'Confirm rollback window for staging.',
       'Please deploy build 42 to staging.',
       'Why did [ASYNC DELEGATION COMPLETE] and [CONTEXT COMPACTION] show up in my transcript?',
       'Roll out canary first',
