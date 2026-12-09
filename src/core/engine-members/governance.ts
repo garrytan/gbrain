@@ -14,6 +14,8 @@ export interface GovernanceMembers {
   // Shared-skill membership (engine-sql/shared-skill-members.ts): the rows join_brain, sync_brain_skills, leave_brain and the catalog read.
   /** The brain id, the catalog token secret and the serving epoch, or undefined without the brain or shared-skill state row. */
   readSharedSkillCatalogIdentity(): Promise<SharedSkillMembersSql.SharedSkillCatalogIdentity | undefined>;
+  /** The live shared-skill heads of live sources that match the query, in key order, at most `limit` rows. */
+  listSharedSkillCatalogHeads(query: SharedSkillMembersSql.SharedSkillHeadQuery): Promise<SharedSkillMembersSql.SharedSkillHeadRow[]>;
   /** A source incarnation's sealed skill pack (id, revision, manifest, manifest hash), or undefined. */
   readSharedSkillPackRow(sourceId: string, incarnation: string): Promise<SharedSkillMembersSql.SharedSkillPackRow | undefined>;
   /** A source incarnation's stored publication policy and epoch, or undefined; `lock` reads it `FOR SHARE`. */
@@ -24,6 +26,28 @@ export interface GovernanceMembers {
   writeSharedSkillRevision(write: SharedSkillMembersSql.SharedSkillRevisionWrite): Promise<void>;
   /** One stored shared-skill revision that is not deleted, or undefined. */
   readSharedSkillRevision(key: SharedSkillMembersSql.SharedSkillRevisionKey): Promise<StoredSkillRevision | undefined>;
+  /** The live sources in both id lists (null matches all), by id, at most 65 rows. */
+  listSharedSkillFollowSources(allowed: string[] | null, sourceIds: string[] | null): Promise<Array<{ id: string; incarnation: string }>>;
+  /** The persistent brain id locked `FOR UPDATE`, or undefined without the row. */
+  lockSharedSkillBrainId(): Promise<string | undefined>;
+  /** One shared-skill member locked `FOR UPDATE`, or undefined; by installation id it matches only under its own principal. */
+  readSharedSkillMember(by: SharedSkillMembersSql.SharedSkillMemberLookup): Promise<SharedSkillMembersSql.SharedSkillMemberRow | undefined>;
+  /** The number of shared-skill members, active or not. */
+  countSharedSkillMembers(): Promise<number>;
+  /** The members following source `sourceId`, by byte order of adapter, with their approved incarnation and acknowledged stage (shared-skills/migration-members.ts). */
+  listSharedMemberMigrationRows(sourceId: string): Promise<SharedSkillMembersSql.SharedMemberMigrationRow[]>;
+  /** Inserts a shared-skill member or re-activates the one with its installation id at the next epoch. */
+  enrollSharedSkillMember(spec: SharedSkillMembersSql.SharedSkillMemberEnroll): Promise<void>;
+  /** Sets an active member's narrowed follow policy and epoch, and resets its sequences and views. */
+  rebindSharedSkillMember(installationId: string, followPolicy: unknown, epoch: number): Promise<void>;
+  /** Marks a shared-skill member inactive. */
+  leaveSharedSkillMember(installationId: string): Promise<void>;
+  /** Issues a delivery batch for a member: prune, reuse or insert, retention trim and the seen mark, in order. */
+  issueSharedSkillDeliveryBatch(spec: SharedSkillMembersSql.SharedSkillBatchIssue): Promise<SharedSkillMembersSql.SharedSkillBatchIssued>;
+  /** A member's batch under this epoch issued within 24 hours, locked `FOR UPDATE`, or undefined. */
+  readSharedSkillDeliveryBatch(token: string, installationId: string, epoch: number): Promise<SharedSkillMembersSql.SharedSkillBatchRow | undefined>;
+  /** Records a batch's acknowledgment evidence and, with `advance`, the member's acknowledged sequence and view. */
+  acknowledgeSharedSkillDeliveryBatch(spec: SharedSkillMembersSql.SharedSkillBatchAcknowledge): Promise<void>;
 
   // Trust: the fact withdrawal ledger (engine-sql/trust-withdrawals.ts). Each runs the statement its caller ran through executeRaw.
   /** Whether a withdrawal in the source at `visibility` covers a claim for `subject`: its fingerprint is `factHash` or the v1 fingerprint of `claim`, and its subject is '*' or `subject`. */
@@ -38,6 +62,8 @@ export interface GovernanceMembers {
   listFactWithdrawalDates(sourceId: string, claims: readonly TrustWithdrawalsSql.WithdrawalClaimRow[], subject: string | null): Promise<TrustWithdrawalsSql.WithdrawalDateRow[]>;
   /** Rename or merge: moves the source's withdrawals of subject `oldSlug` to `newSlug`, keeping a withdrawal `newSlug` already has. */
   moveFactWithdrawalSubject(sourceId: string, oldSlug: string, newSlug: string): Promise<void>;
+  /** Whether any withdrawal of the source has subject `subject`. */
+  hasFactWithdrawalForSubject(sourceId: string, subject: string): Promise<boolean>;
   /** The source's withdrawal keys by visibility, fingerprint and subject, at most `limit`. */
   listFactWithdrawalKeys(sourceId: string, limit: number): Promise<TrustWithdrawalsSql.WithdrawalKeyRow[]>;
   /** The hot-memory cache watermark of the source: withdrawal count, newest withdrawal (UTC ISO) and the folder access rules digest. It changes on any forget or rulebook install. */
@@ -50,10 +76,20 @@ export interface GovernanceMembers {
   listPurgedTakeRows(sourceId: string, takes: readonly TrustWithdrawalsSql.TakeClaimRow[], subject: string | null): Promise<number[]>;
   /** The fact a withdrawal admits (id and source; world facts only when worldOnly unless it is on memberPage; the remote provenance floor when remoteFloor), locked for the withdrawal; null when none. */
   lockFactForWithdrawal(spec: TrustWithdrawalsSql.WithdrawalLockSpec): Promise<TrustWithdrawalsSql.WithdrawalLockRow | null>;
+  /** Queues the overnight review of withdrawn fact `factRef`; a queued review stays. */
+  queueWithdrawalReview(sourceId: string, factRef: string): Promise<void>;
+  /** The segmented pages among `slugs` in the source (id, slug). */
+  listSegmentedPagesBySlug(sourceId: string, slugs: readonly string[]): Promise<Array<{ id: number; slug: string }>>;
+  /** Gives the inline pages among `slugs` a new knowledge revision and clears their text projection revision and embedding signature. Returns them with the new revision. */
+  bumpWithdrawnPageRevisions(sourceId: string, slugs: readonly string[]): Promise<TrustWithdrawalsSql.WithdrawnPageRevision[]>;
   /** The pages with these ids and their knowledge revisions. */
   readPageRevisions(ids: readonly number[]): Promise<TrustWithdrawalsSql.WithdrawnPageRevision[]>;
   /** Appends `note` to fact `id`'s context, after ' | ' when the context has text. */
   appendFactForgetReason(id: number, sourceId: string, note: string): Promise<void>;
+  /** The withdrawal a save of this claim meets (the refusal's `fact_withdrawn`); entity, owned-page and source-wide withdrawals, the entity's first; null when none. Remote callers see only withdrawals they can see a backing row of, or that none backs. */
+  readFactWithdrawnRow(spec: TrustWithdrawalsSql.FactWithdrawnSpec): Promise<TrustWithdrawalsSql.FactWithdrawnRow | null>;
+  /** For a remote caller: whether the withdrawn rows backing this claim include one it can see (`visible`) and one it cannot (`hidden`). */
+  readFactWithdrawnBacking(spec: TrustWithdrawalsSql.FactWithdrawnSpec): Promise<{ visible: boolean; hidden: boolean }>;
 
   // Loop mutes (engine-sql/loop-mutes.ts): the loop_suppressions statements and the open-loop statements a mute, an
   // unmute and the Gmail thread verdict run. loops-store.ts lower-cases `value` and shapes the results.

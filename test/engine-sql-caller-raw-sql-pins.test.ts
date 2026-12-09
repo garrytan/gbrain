@@ -1,17 +1,4 @@
-/**
- * Byte-identical pins for the caller raw SQL that became typed engine members (Rust engine lane 11).
- *
- * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: each member sends Postgres exactly the statement text its caller ran through `executeRaw` before the
- *    move. Each expected text below is copied verbatim from the caller at 7470c703ed, or at the commit its `from`
- *    names, except where a pin's comment names an equivalent statement.
- *  - Regression: an edited statement changes what Postgres and PGLite answer while the parity cases may still pass on
- *    a small fixture.
- *  - Why existing coverage misses it: the sql-text goldens cover the W1 domains only (test/engine-sql-sql-text.test.ts),
- *    and these members live outside them.
- *  - Seam: the fake postgres.js driver (test/helpers/fake-postgres-sql.ts) records the text; no database runs.
- */
-import { describe, expect, test } from 'bun:test';
+
 import { makeEngineWithFake, runCase, withPinnedSqlEnvironment, type SqlCase } from './helpers/postgres-engine-sql-cases.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 import { edgeTrimSql } from '../src/core/edge-whitespace.ts';
@@ -19,6 +6,7 @@ import { budgetRowAppliesFilter } from '../src/core/page-size-policy.ts';
 import { chunkGenerationFilter, chunkGenerationProbe, requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from '../src/core/search/safe-chunks.ts';
 import { TIMELINE_SEPARATOR } from '../src/core/page-window/document.ts';
 import { quoteIdentifier } from '../src/core/search/embedding-column.ts';
+import { falseStampPageWhere } from '../src/core/embedding-invalidation.ts';
 import { retiredPageSql } from '../src/core/entities/resolve.ts';
 import { rankingLinkSql } from '../src/core/link-ranking-policy.ts';
 import { boundedBodyPrefixSql } from '../src/core/page-window/bounded-lead.ts';
@@ -28,8 +16,7 @@ import { clientGrantInsert, grantValidationContext, insertClientGrant } from '..
 import { CREDENTIAL_SQL, OAUTH_CODE_SQL, OAUTH_EXPIRE_ALL_SQL, OAUTH_REFRESH_SQL, OAUTH_TOKEN_SQL } from '../src/core/engine-sql/access-credentials.ts';
 import { CLIENT_GRANT_SQL } from '../src/core/engine-sql/client-grants.ts';
 import { PENDING_WRITE_HEALTH_SQL } from '../src/core/engine-sql/telemetry.ts';
-import { ABANDONED_TAKES_SQL, TOP_RESOLVED_TAKES_SQL } from '../src/core/engine-sql/takes-reads.ts';
-import { createHash } from 'node:crypto';
+import { ABANDONED_TAKES_SQL, TOP_RESOLVED_TAKES_SQL, TAKE_PREIMAGE_SQL } from '../src/core/engine-sql/takes-reads.ts';
 import { GUEST_SOURCES_HIDDEN_SQL } from '../src/core/guests/note.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 
@@ -52,6 +39,7 @@ import { quarantineFilterFragment } from '../src/core/quarantine.ts';
 import { MANAGED_MODE_SQL } from '../src/core/persistence/managed-mode.ts';
 import { FACT_PREIMAGE_SQL } from '../src/core/engine-sql/facts.ts';
 import { pageReadFilter } from '../src/core/search/read-policy-sql.ts';
+import { NEUTRAL_WEIGHT } from '../src/core/feedback/store.ts';
 import type { TrustTier } from '../src/core/trust/tier.ts';
 import { SAVED_FACT_COLLAPSE_COLUMNS } from '../src/core/search/saved-fact-collapse.ts';
 import { PINNED_QUESTION_MARKER } from '../src/core/questions/identity.ts';
@@ -76,6 +64,8 @@ import { HELD_CONCEPT_SQL } from '../src/core/engine-sql/concept-rebuild.ts';
 import { privatePagesFilterFragment } from '../src/core/search/private-visibility.ts';
 import { tokenGrantJsonSql } from '../src/core/guests/owner-credentials.ts';
 import { CLIENT_INSPECTION_COLUMNS } from '../src/core/harness/client-setup.ts';
+import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 
 /** findPrivateOnlySlugs' statement, as the caller built it at f9592f7a7e (private-visibility.ts:1162). */
 const privateOnlySlugsSql = (scopeClause: string, includeDeleted: boolean) => `SELECT p.slug FROM pages p
@@ -558,6 +548,11 @@ const PINS: Pin[] = [
         AND (compiled_truth ILIKE $3 OR title ILIKE $3) LIMIT 50`]; },
   },
   {
+    from: 'src/commands/sync/preflight.ts:195 the 0-change sync heartbeat',
+    case: { method: 'writeSourceSyncHeartbeat', variant: 'default', run: e => e.writeSourceSyncHeartbeat('default') },
+    texts: ['UPDATE sources SET last_sync_at = now() WHERE id = $1'],
+  },
+  {
     from: 'src/core/sync-upstream.ts:71 recordUpstreamObservation',
     case: { method: 'writeSourceUpstreamObservation', variant: 'default', run: e => e.writeSourceUpstreamObservation('default', { checkedAt: '2026-01-02T03:04:05.000Z', commit: 'c1', behind: 2 }) },
     texts: ['UPDATE sources SET upstream_checked_at = CASE WHEN upstream_commit = $3 AND upstream_checked_at > $2::timestamptz THEN upstream_checked_at ELSE $2::timestamptz END,\n  upstream_commit=$3,upstream_behind=$4 WHERE id=$1'],
@@ -573,6 +568,11 @@ const PINS: Pin[] = [
     from: 'src/core/sync-rename-identity.ts:365 redecideHeldRename',
     case: { method: 'readPageIdentity', variant: 'default', run: e => e.readPageIdentity(1) },
     texts: [`SELECT frontmatter->>'id' AS fm_id, title FROM pages WHERE id = $1 AND deleted_at IS NULL`],
+  },
+  {
+    from: 'src/core/belief/purge.ts:50 bumpPurgeEpoch',
+    case: { method: 'advanceSourcePurgeEpoch', variant: 'default', run: e => e.advanceSourcePurgeEpoch('default') },
+    texts: ['UPDATE sources SET purge_epoch = purge_epoch + 1 WHERE id = $1 RETURNING purge_epoch'],
   },
   {
     // Moved after 7470c703ed: the statement is copied verbatim from the caller at 51df179097.
@@ -680,6 +680,11 @@ const PINS: Pin[] = [
           ORDER BY probe_hits DESC, length(title), slug COLLATE "C"
           LIMIT $7`],
   })),
+  {
+    from: 'src/commands/sync/plain-directory.ts:36 plainDirectorySyncRoot',
+    case: { method: 'readPlainSyncSource', variant: 'default', run: e => e.readPlainSyncSource('default') },
+    texts: ['SELECT local_path,last_commit,config FROM sources WHERE id=$1 AND NOT archived'],
+  },
   {
     from: 'src/core/verbs/entity-card-identity.ts:141 readSiblingIdentity (the text sort keys gain COLLATE "C" so Postgres sorts by byte like PGLite and the store)',
     case: { method: 'readEntityAliasRows', variant: 'siblings', run: e => e.readEntityAliasRows('default', ['people/alice-example', 'people/alice-twin']) },
@@ -986,6 +991,13 @@ const PINS: Pin[] = [
       case: { method: 'readSoleSourceId', variant: 'default', run: e => e.readSoleSourceId() },
       texts: ['SELECT id FROM sources ORDER BY id LIMIT 2'],
     })),
+  {
+    // Not the caller's text: the caller's id tie-break had no COLLATE "C", so a Postgres server with a linguistic locale
+    // picked another first id than PGLite and the Rust engine when no `default` source exists.
+    from: 'src/commands/doctor/checks/origin-twins.ts:35 (at f579f07cfc), plus COLLATE "C" on the id tie-break',
+    case: { method: 'readFirstSourceId', variant: 'default', run: e => e.readFirstSourceId() },
+    texts: [`SELECT id FROM sources ORDER BY (id = 'default') DESC, id COLLATE "C" LIMIT 1`],
+  },
   ...(['src/core/persistence/deactivation.ts:298', 'src/core/persistence/pre-activation-release.ts:80']).map((from): Pin => ({
     from: `${from} (at f579f07cfc)`,
     case: { method: 'lockAllSourceRows', variant: 'update', run: e => e.lockAllSourceRows('update') },
@@ -2687,6 +2699,23 @@ const PINS: Pin[] = [
     case: { method: 'clearTieHeldGenerationRows', variant: 'default', run: e => e.clearTieHeldGenerationRows('default', 'consolidation', 'entity:a:cluster:') },
     texts: [`DELETE FROM derived_generations WHERE source_id=$1 AND kind=$2 AND state='held' AND held_reason='tie' AND left(owner_key, $3)=$4`],
   },
+  {
+    // The before-state column list is the shared TAKE_PREIMAGE_SQL, which the caller interpolated as well.
+    from: 'src/core/generations/adapters/take-rows.ts:36 takePreimages (at 46b54a156e)',
+    case: { method: 'readTakePreimages', variant: 'by-id', run: e => e.readTakePreimages({ pageId: 1, by: 'id', gone: [3], incoming: [{ row_num: 2, claim: 'c', kind: 'take', holder: 'h' }] }) },
+    texts: [`SELECT ${TAKE_PREIMAGE_SQL} AS preimage, k.id = ANY($2::bigint[]) AS gone FROM takes k
+      LEFT JOIN jsonb_to_recordset($3::text::jsonb) AS n(row_num integer, claim text, kind text, holder text) ON n.row_num = k.row_num
+     WHERE k.page_id = $1 AND (k.id = ANY($2::bigint[]) OR (n.row_num IS NOT NULL AND (k.claim, k.kind, k.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder)))
+     ORDER BY k.row_num`],
+  },
+  {
+    from: 'src/core/generations/adapters/take-rows.ts:51 projectTakeFenceGeneration (at 46b54a156e)',
+    case: { method: 'readTakePreimages', variant: 'by-row', run: e => e.readTakePreimages({ pageId: 1, by: 'row_num', gone: [3], incoming: [] }) },
+    texts: [`SELECT ${TAKE_PREIMAGE_SQL} AS preimage, k.row_num = ANY($2::integer[]) AS gone FROM takes k
+      LEFT JOIN jsonb_to_recordset($3::text::jsonb) AS n(row_num integer, claim text, kind text, holder text) ON n.row_num = k.row_num
+     WHERE k.page_id = $1 AND (k.row_num = ANY($2::integer[]) OR (n.row_num IS NOT NULL AND (k.claim, k.kind, k.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder)))
+     ORDER BY k.row_num`],
+  },
   // The unowned admin and serve routes (Rust engine lane admin-unowned-rust), each text copied from its caller at 1bc04e66a8.
   {
     from: 'src/commands/serve-http-api-keys.ts:131 the admin key list (at 1bc04e66a8)',
@@ -2939,6 +2968,164 @@ const PINS: Pin[] = [
     texts: ['SELECT id,embedding_input_hash FROM content_chunks WHERE page_id=$1'],
   },
   {
+    from: 'src/core/page-state/contextual-proof.ts:19 reconcileContextualEmbeddingInputs (the stale vectors cleared; at 85ad984039)',
+    case: { method: 'clearChunkEmbeddingsByIds', variant: 'default', run: e => e.clearChunkEmbeddingsByIds(7, { name: 'embedding', dimensions: 1536 }, [1, 2]) },
+    // The caller's interpolation (the quoted column) is rebuilt from its builder, so a drift fails.
+    texts: () => [`UPDATE content_chunks SET ${quoteIdentifier('embedding')}=NULL,
+    embedded_at=NULL,embedded_text_hash=NULL,embedding_input_hash=NULL,embedding_pending_since=now() WHERE page_id=$1 AND id=ANY($2::int[])`],
+  },
+  {
+    from: 'src/core/page-state/contextual-proof.ts:23 reconcileContextualEmbeddingInputs (the proof hashes recorded; at 85ad984039)',
+    case: { method: 'writeChunkInputHashes', variant: 'default', run: e => e.writeChunkInputHashes(7, [1], ['h']) },
+    texts: [`UPDATE content_chunks c SET embedding_input_hash=proof.hash
+    FROM unnest($2::int[],$3::text[]) AS proof(id,hash) WHERE c.page_id=$1 AND c.id=proof.id`],
+  },
+  {
+    from: 'src/core/embedding-migration.ts:542 readDimPinnedWidths (one table\'s declared vector width; at 85ad984039)',
+    case: { method: 'readEmbeddingColumnTypmod', variant: 'default', run: e => e.readEmbeddingColumnTypmod('facts') },
+    texts: [`SELECT a.atttypmod AS dim
+           FROM pg_attribute a
+           JOIN pg_class c ON c.oid = a.attrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relkind = 'r'
+            AND c.relname = $1 AND a.attname = 'embedding'
+            AND a.attnum > 0 AND NOT a.attisdropped`],
+  },
+  {
+    from: 'src/core/embedding-migration.ts:808 readMigrationStatus (the signature census; at 85ad984039)',
+    case: { method: 'readEmbeddingSignatureCensus', variant: 'default', run: e => e.readEmbeddingSignatureCensus() },
+    texts: [`SELECT embedding_signature AS signature, count(*)::int AS pages
+         FROM pages WHERE deleted_at IS NULL
+        GROUP BY embedding_signature ORDER BY count(*) DESC LIMIT 5`],
+  },
+  {
+    from: 'src/core/embedding-migration.ts:818 readMigrationStatus (facts pending; at 85ad984039)',
+    case: { method: 'countUnembeddedLiveFacts', variant: 'default', run: e => e.countUnembeddedLiveFacts(['audit']) },
+    texts: [`SELECT count(*)::int AS n FROM facts
+        WHERE embedding IS NULL AND expired_at IS NULL
+          AND NOT (source = ANY($1::text[]))`],
+  },
+  {
+    from: 'src/core/embedding-migration.ts:829 readMigrationStatus (the synopsis tier; at 85ad984039)',
+    case: { method: 'countSynopsisTierPages', variant: 'default', run: e => e.countSynopsisTierPages() },
+    texts: [`SELECT count(*)::int AS n FROM pages
+        WHERE deleted_at IS NULL AND contextual_retrieval_mode = 'per_chunk_synopsis'`],
+  },
+  {
+    from: 'src/core/embedding-migration.ts:845 readMigrationStatus (embed_skip chunks with no vector; at 85ad984039)',
+    case: { method: 'countEmbedSkipNullChunks', variant: 'default', run: e => e.countEmbedSkipNullChunks() },
+    texts: [`SELECT count(*)::int AS n FROM content_chunks cc
+         JOIN pages p ON p.id = cc.page_id
+        WHERE cc.embedding IS NULL
+          AND (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')`],
+  },
+  {
+    from: 'src/core/embedding-invalidation.ts:124 countFalseStampedChunks (#4305; at 85ad984039)',
+    case: { method: 'readFalseStampedChunkCounts', variant: 'default', run: e => e.readFalseStampedChunkCounts('embedding', 'openai:text-embedding-3-large:1536', 'openai:text-embedding-3-large') },
+    // The caller's interpolations (the quoted column and falseStampPageWhere) are rebuilt from their builders, so a drift fails.
+    texts: () => {
+      const colId = quoteIdentifier('embedding');
+      return [`WITH fs AS (
+       SELECT p.id FROM pages p
+        WHERE ${falseStampPageWhere(colId)}
+     )
+     SELECT count(DISTINCT fs.id)::int AS pages,
+            count(cc.id)::int AS chunks,
+            COALESCE(sum(length(cc.chunk_text)), 0)::bigint AS chars
+       FROM fs
+       JOIN content_chunks cc ON cc.page_id = fs.id
+      WHERE cc.${colId} IS NOT NULL`];
+    },
+  },
+  {
+    from: 'src/core/search/entity-anchor.ts:116 applyEntityAnchoring (the anchored page titles; at efeb078093)',
+    case: { method: 'readPageTitlesById', variant: 'default', run: e => e.readPageTitlesById([1, 2]) },
+    texts: ['SELECT id, title FROM pages WHERE id = ANY($1::int[])'],
+  },
+  {
+    from: 'src/core/search/safe-chunks.ts:192 provenanceDistrusted (the stored chunker version; at f9592f7a7e)',
+    case: { method: 'readPageChunkerVersion', variant: 'default', run: e => e.readPageChunkerVersion(7) },
+    texts: ['SELECT chunker_version FROM pages WHERE id = $1'],
+  },
+  {
+    from: 'src/core/import-file.ts:1896 importImageFile (the unchanged image\'s seal probe; at f9592f7a7e)',
+    case: { method: 'readImageSealProbe', variant: 'default', run: e => e.readImageSealProbe('default', 'images/a.png') },
+    // The fence test is written out in engine-sql; it is rebuilt here from the caller's builder, so a drift in either fails.
+    texts: () => [`SELECT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND c.embedding_image IS NOT NULL) AS has_visual
+         FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ${safeChunksFilter('p')}`],
+  },
+  {
+    from: 'src/core/search/entity-anchor.ts:43 prefixAnchoredPages (the newest pages under a slug prefix; at f9592f7a7e)',
+    case: { method: 'readPrefixAnchoredPages', variant: 'default', run: e => e.readPrefixAnchoredPages('default', 'projects/widget_') },
+    // The marker and the limit are written out in engine-sql; the caller's interpolations are rebuilt from their constants.
+    texts: () => [`SELECT id, slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} AND slug LIKE $2
+       AND type NOT IN ('question', 'synthesis') AND NOT (frontmatter ? '${PINNED_QUESTION_MARKER}')
+     ORDER BY COALESCE(effective_date, updated_at) DESC, id DESC LIMIT ${MAX_ANCHORED}`],
+  },
+  {
+    from: 'src/core/page-state/contextual-proof.ts:23 reconcileContextualEmbeddingInputs (the proof hashes recorded; at 85ad984039)',
+    case: { method: 'writeChunkInputHashes', variant: 'default', run: e => e.writeChunkInputHashes(7, [1], ['h']) },
+    texts: [`UPDATE content_chunks c SET embedding_input_hash=proof.hash
+    FROM unnest($2::int[],$3::text[]) AS proof(id,hash) WHERE c.page_id=$1 AND c.id=proof.id`],
+  },
+  {
+    from: 'src/core/embedding-migration.ts:542 readDimPinnedWidths (one table\'s declared vector width; at 85ad984039)',
+    case: { method: 'readEmbeddingColumnTypmod', variant: 'default', run: e => e.readEmbeddingColumnTypmod('facts') },
+    texts: [`SELECT a.atttypmod AS dim
+           FROM pg_attribute a
+           JOIN pg_class c ON c.oid = a.attrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relkind = 'r'
+            AND c.relname = $1 AND a.attname = 'embedding'
+            AND a.attnum > 0 AND NOT a.attisdropped`],
+  },
+  {
+    from: 'src/core/embedding-migration.ts:808 readMigrationStatus (the signature census; at 85ad984039)',
+    case: { method: 'readEmbeddingSignatureCensus', variant: 'default', run: e => e.readEmbeddingSignatureCensus() },
+    texts: [`SELECT embedding_signature AS signature, count(*)::int AS pages
+         FROM pages WHERE deleted_at IS NULL
+        GROUP BY embedding_signature ORDER BY count(*) DESC LIMIT 5`],
+  },
+  {
+    from: 'src/core/embedding-migration.ts:818 readMigrationStatus (facts pending; at 85ad984039)',
+    case: { method: 'countUnembeddedLiveFacts', variant: 'default', run: e => e.countUnembeddedLiveFacts(['audit']) },
+    texts: [`SELECT count(*)::int AS n FROM facts
+        WHERE embedding IS NULL AND expired_at IS NULL
+          AND NOT (source = ANY($1::text[]))`],
+  },
+  {
+    from: 'src/core/embedding-migration.ts:829 readMigrationStatus (the synopsis tier; at 85ad984039)',
+    case: { method: 'countSynopsisTierPages', variant: 'default', run: e => e.countSynopsisTierPages() },
+    texts: [`SELECT count(*)::int AS n FROM pages
+        WHERE deleted_at IS NULL AND contextual_retrieval_mode = 'per_chunk_synopsis'`],
+  },
+  {
+    from: 'src/core/embedding-migration.ts:845 readMigrationStatus (embed_skip chunks with no vector; at 85ad984039)',
+    case: { method: 'countEmbedSkipNullChunks', variant: 'default', run: e => e.countEmbedSkipNullChunks() },
+    texts: [`SELECT count(*)::int AS n FROM content_chunks cc
+         JOIN pages p ON p.id = cc.page_id
+        WHERE cc.embedding IS NULL
+          AND (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')`],
+  },
+  {
+    from: 'src/core/embedding-invalidation.ts:124 countFalseStampedChunks (#4305; at 85ad984039)',
+    case: { method: 'readFalseStampedChunkCounts', variant: 'default', run: e => e.readFalseStampedChunkCounts('embedding', 'openai:text-embedding-3-large:1536', 'openai:text-embedding-3-large') },
+    // The caller's interpolations (the quoted column and falseStampPageWhere) are rebuilt from their builders, so a drift fails.
+    texts: () => {
+      const colId = quoteIdentifier('embedding');
+      return [`WITH fs AS (
+       SELECT p.id FROM pages p
+        WHERE ${falseStampPageWhere(colId)}
+     )
+     SELECT count(DISTINCT fs.id)::int AS pages,
+            count(cc.id)::int AS chunks,
+            COALESCE(sum(length(cc.chunk_text)), 0)::bigint AS chars
+       FROM fs
+       JOIN content_chunks cc ON cc.page_id = fs.id
+      WHERE cc.${colId} IS NOT NULL`];
+    },
+  },
+  {
     from: 'src/core/search/entity-anchor.ts:116 applyEntityAnchoring (the anchored page titles; at efeb078093)',
     case: { method: 'readPageTitlesById', variant: 'default', run: e => e.readPageTitlesById([1, 2]) },
     texts: ['SELECT id, title FROM pages WHERE id = ANY($1::int[])'],
@@ -3018,6 +3205,15 @@ const PINS: Pin[] = [
       + "FROM oauth_clients c WHERE c.member_id = $1 AND (to_jsonb(c)->>'deleted_at') IS NULL) q ORDER BY kind COLLATE \"C\", name COLLATE \"C\", id COLLATE \"C\""],
   },
   {
+    from: 'src/core/shared-skills/migration-members.ts:13 inspectSharedMemberMigration (at b7b18e5ab3)',
+    case: { method: 'listSharedMemberMigrationRows', variant: 'default', run: e => e.listSharedMemberMigrationRows('s') },
+    texts: [`SELECT m.installation_id,m.adapter,m.epoch,m.active,m.follow_policy->'sources'->>$1 AS approved_incarnation,
+      m.desired_view,m.acknowledged_view,
+      (SELECT b.evidence->>'stage' FROM shared_skill_delivery_batches b WHERE b.installation_id=m.installation_id
+        AND b.epoch=m.epoch AND b.sequence=m.acknowledged_sequence AND b.acknowledged_at IS NOT NULL LIMIT 1) AS stage
+    FROM shared_skill_members m WHERE m.follow_policy->'sources' ? $1 ORDER BY m.adapter COLLATE "C",m.installation_id LIMIT 4096`],
+  },
+  {
     from: 'src/commands/reconcile-links.ts:120 runReconcileLinks (at b7b18e5ab3)',
     case: { method: 'listMarkdownPageSlugs', variant: 'default', run: e => e.listMarkdownPageSlugs('work') },
     texts: [`SELECT slug FROM pages WHERE page_kind = 'markdown' AND source_id = $1 ORDER BY slug COLLATE "C"`],
@@ -3026,6 +3222,72 @@ const PINS: Pin[] = [
     from: 'src/commands/serve-http-clients.ts:21 mountAdminClients (at b7b18e5ab3)',
     case: { method: 'listAdminClientRows', variant: 'default', run: e => e.listAdminClientRows() },
     texts: () => [`SELECT ${CLIENT_INSPECTION_COLUMNS} FROM oauth_clients ORDER BY created_at DESC, client_id COLLATE "C"`],
+  },
+  {
+    from: 'src/core/questions/store.ts:133 insertPin (at b7b18e5ab3)',
+    case: { method: 'insertPinnedQuestion', variant: 'default', run: e => e.insertPinnedQuestion({ sourceId: 'default', slug: 'q', question: 'q?', scopeSlugPrefix: null, scopeEntity: null, state: 'active', inactiveReason: null, publishMode: 'publish', createdBy: 't' }) },
+    texts: [`INSERT INTO pinned_questions (source_id, slug, question, scope_slug_prefix, scope_entity, state, inactive_reason, publish_mode, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     ON CONFLICT (source_id, slug) DO NOTHING RETURNING id, source_id, slug, question, scope_slug_prefix, scope_entity, state, inactive_reason, publish_mode, model,
+  cooldown_days, origin, created_by, revision, answer_revision, answer, answer_model, last_refresh_at, last_attempt_at,
+  last_error, watermark_generation, watermark_fact_id, watermark_at, lease_token, lease_owner, lease_expires_at,
+  refresh_attempts, spend_usd, created_at, archived_at`],
+  },
+  {
+    from: 'src/core/questions/store.ts:104 getPin (at b7b18e5ab3; without forUpdate)',
+    case: { method: 'readPinnedQuestion', variant: 'default', run: e => e.readPinnedQuestion('default', 'q') },
+    texts: [`SELECT id, source_id, slug, question, scope_slug_prefix, scope_entity, state, inactive_reason, publish_mode, model,
+  cooldown_days, origin, created_by, revision, answer_revision, answer, answer_model, last_refresh_at, last_attempt_at,
+  last_error, watermark_generation, watermark_fact_id, watermark_at, lease_token, lease_owner, lease_expires_at,
+  refresh_attempts, spend_usd, created_at, archived_at FROM pinned_questions WHERE source_id = $1 AND slug = $2`],
+  },
+  {
+    from: 'src/core/questions/store.ts:115 listPins (at b7b18e5ab3; the all composition)',
+    case: { method: 'listPinnedQuestions', variant: 'all', run: e => e.listPinnedQuestions({ includeArchived: true }) },
+    texts: [`SELECT id, source_id, slug, question, scope_slug_prefix, scope_entity, state, inactive_reason, publish_mode, model,
+  cooldown_days, origin, created_by, revision, answer_revision, answer, answer_model, last_refresh_at, last_attempt_at,
+  last_error, watermark_generation, watermark_fact_id, watermark_at, lease_token, lease_owner, lease_expires_at,
+  refresh_attempts, spend_usd, created_at, archived_at FROM pinned_questions  ORDER BY source_id COLLATE "C", created_at, id`],
+  },
+  {
+    from: 'src/core/questions/store.ts:115 listPins (at b7b18e5ab3; the unarchived composition)',
+    case: { method: 'listPinnedQuestions', variant: 'unarchived', run: e => e.listPinnedQuestions({ includeArchived: false }) },
+    texts: [`SELECT id, source_id, slug, question, scope_slug_prefix, scope_entity, state, inactive_reason, publish_mode, model,
+  cooldown_days, origin, created_by, revision, answer_revision, answer, answer_model, last_refresh_at, last_attempt_at,
+  last_error, watermark_generation, watermark_fact_id, watermark_at, lease_token, lease_owner, lease_expires_at,
+  refresh_attempts, spend_usd, created_at, archived_at FROM pinned_questions WHERE state <> 'archived' ORDER BY source_id COLLATE "C", created_at, id`],
+  },
+  {
+    from: 'src/core/questions/store.ts:115 listPins (at b7b18e5ab3; the states composition)',
+    case: { method: 'listPinnedQuestions', variant: 'states', run: e => e.listPinnedQuestions({ states: ['active'] }) },
+    texts: [`SELECT id, source_id, slug, question, scope_slug_prefix, scope_entity, state, inactive_reason, publish_mode, model,
+  cooldown_days, origin, created_by, revision, answer_revision, answer, answer_model, last_refresh_at, last_attempt_at,
+  last_error, watermark_generation, watermark_fact_id, watermark_at, lease_token, lease_owner, lease_expires_at,
+  refresh_attempts, spend_usd, created_at, archived_at FROM pinned_questions WHERE state = ANY($1::text[]) ORDER BY source_id COLLATE "C", created_at, id`],
+  },
+  {
+    from: 'src/core/questions/store.ts:115 listPins (at b7b18e5ab3; the sources composition)',
+    case: { method: 'listPinnedQuestions', variant: 'sources', run: e => e.listPinnedQuestions({ sourceIds: ['default'], includeArchived: true }) },
+    texts: [`SELECT id, source_id, slug, question, scope_slug_prefix, scope_entity, state, inactive_reason, publish_mode, model,
+  cooldown_days, origin, created_by, revision, answer_revision, answer, answer_model, last_refresh_at, last_attempt_at,
+  last_error, watermark_generation, watermark_fact_id, watermark_at, lease_token, lease_owner, lease_expires_at,
+  refresh_attempts, spend_usd, created_at, archived_at FROM pinned_questions WHERE source_id = ANY($1::text[]) ORDER BY source_id COLLATE "C", created_at, id`],
+  },
+  {
+    from: 'src/core/questions/store.ts:115 listPins (at b7b18e5ab3; the sources-unarchived composition)',
+    case: { method: 'listPinnedQuestions', variant: 'sources-unarchived', run: e => e.listPinnedQuestions({ sourceIds: ['default'] }) },
+    texts: [`SELECT id, source_id, slug, question, scope_slug_prefix, scope_entity, state, inactive_reason, publish_mode, model,
+  cooldown_days, origin, created_by, revision, answer_revision, answer, answer_model, last_refresh_at, last_attempt_at,
+  last_error, watermark_generation, watermark_fact_id, watermark_at, lease_token, lease_owner, lease_expires_at,
+  refresh_attempts, spend_usd, created_at, archived_at FROM pinned_questions WHERE source_id = ANY($1::text[]) AND state <> 'archived' ORDER BY source_id COLLATE "C", created_at, id`],
+  },
+  {
+    from: 'src/core/questions/store.ts:115 listPins (at b7b18e5ab3; the sources-states composition)',
+    case: { method: 'listPinnedQuestions', variant: 'sources-states', run: e => e.listPinnedQuestions({ sourceIds: ['default'], states: ['active'] }) },
+    texts: [`SELECT id, source_id, slug, question, scope_slug_prefix, scope_entity, state, inactive_reason, publish_mode, model,
+  cooldown_days, origin, created_by, revision, answer_revision, answer, answer_model, last_refresh_at, last_attempt_at,
+  last_error, watermark_generation, watermark_fact_id, watermark_at, lease_token, lease_owner, lease_expires_at,
+  refresh_attempts, spend_usd, created_at, archived_at FROM pinned_questions WHERE source_id = ANY($1::text[]) AND state = ANY($2::text[]) ORDER BY source_id COLLATE "C", created_at, id`],
   },
   {
     from: 'src/core/context/volunteer-events.ts:178 insertVolunteerEvents (at b7b18e5ab3; two rows)',
@@ -3061,6 +3323,74 @@ const PINS: Pin[] = [
          RETURNING 1
        )
        SELECT count(*)::text AS count FROM deleted`],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:153 censusGitGap (at b7b18e5ab3; the source row)',
+    case: { method: 'readGitGapSourceRow', variant: 'default', run: e => e.readGitGapSourceRow('work') },
+    texts: ['SELECT local_path, incarnation::text AS incarnation FROM sources WHERE id=$1'],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:167 censusGitGap (at b7b18e5ab3; the live page count)',
+    case: { method: 'countGitGapLivePages', variant: 'default', run: e => e.countGitGapLivePages('work') },
+    texts: ['SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL'],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:175 censusGitGap (at b7b18e5ab3; also :189 and :205)',
+    case: { method: 'markTransactionReadOnly', variant: 'default', run: e => e.markTransactionReadOnly() },
+    texts: ['SET TRANSACTION READ ONLY'],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:176 censusGitGap (at b7b18e5ab3; the --newest pages)',
+    case: { method: 'listGitGapNewestPages', variant: 'default', run: e => e.listGitGapNewestPages('work', 5) },
+    texts: [`SELECT id::text, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
+        FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT $2`],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:178 censusGitGap (at b7b18e5ab3; facts on the pages --newest leaves unread)',
+    case: { method: 'countGitGapUnreadFacts', variant: 'default', run: e => e.countGitGapUnreadFacts('work', ['1', '2']) },
+    texts: [`SELECT count(*)::int AS n FROM facts f
+        JOIN pages p ON p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL
+        WHERE f.source_id=$1 AND f.row_num IS NOT NULL AND NOT (p.id = ANY($2::bigint[]))`],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:190 censusGitGap (at b7b18e5ab3; the keyset batch)',
+    case: { method: 'readGitGapPageBatch', variant: 'after', run: e => e.readGitGapPageBatch('work', { after: '0' }) },
+    texts: () => [`SELECT id::text, slug, source_id, source_path, octet_length(source_path) AS source_path_bytes, source_uri, withheld_source_path, type, frontmatter,
+          database_only_reason, body_storage='segmented' AS segmented, knowledge_revision::text AS revision, NOT ${privacyPartSql('pages')} AS lineage_private
+        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND pages.id > $2::bigint ORDER BY pages.id LIMIT 256`],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:190 censusGitGap (at b7b18e5ab3; the --newest batch)',
+    case: { method: 'readGitGapPageBatch', variant: 'ids', run: e => e.readGitGapPageBatch('work', { ids: ['1', '2'] }) },
+    texts: () => [`SELECT id::text, slug, source_id, source_path, octet_length(source_path) AS source_path_bytes, source_uri, withheld_source_path, type, frontmatter,
+          database_only_reason, body_storage='segmented' AS segmented, knowledge_revision::text AS revision, NOT ${privacyPartSql('pages')} AS lineage_private
+        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND pages.id = ANY($2::bigint[]) ORDER BY pages.id LIMIT 256`],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:369 countRowsWithoutFile (at b7b18e5ab3; the facts)',
+    case: { method: 'countGitGapFactsOnPages', variant: 'default', run: e => e.countGitGapFactsOnPages('work', ['notes/a']) },
+    texts: ['SELECT count(*)::int AS n FROM facts WHERE source_id=$1 AND row_num IS NOT NULL AND source_markdown_slug = ANY($2::text[])'],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:371 countRowsWithoutFile (at b7b18e5ab3; the timeline rows)',
+    case: { method: 'countGitGapTimelineOnPages', variant: 'default', run: e => e.countGitGapTimelineOnPages([1, 2]) },
+    texts: ['SELECT count(*)::int AS n FROM timeline_entries WHERE page_id = ANY($1::int[])'],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:385-398 countSourceRows (at b7b18e5ab3; the five statements, in order)',
+    case: { method: 'readGitGapSourceRows', variant: 'default', run: e => e.readGitGapSourceRows('work', ['frontmatter'], 'sync-hold') },
+    texts: ['SELECT count(*)::int AS n FROM facts WHERE source_id=$1 AND row_num IS NULL AND expired_at IS NULL',
+      `SELECT count(*)::int AS n FROM facts f WHERE f.source_id=$1 AND f.row_num IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL)`,
+      `SELECT COALESCE(l.link_source, '(none)') COLLATE "C" AS link_source, count(*)::int AS n
+    FROM links l JOIN pages p ON p.id=l.from_page_id WHERE p.source_id=$1 AND p.deleted_at IS NULL AND (l.link_source IS NULL OR NOT (l.link_source = ANY($2::text[])))
+    GROUP BY 1 ORDER BY 1`,
+      `SELECT h.completed_keys->0->>'code' COLLATE "C" AS code, count(*)::int AS n FROM op_checkpoints h
+    JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
+    WHERE h.op=$1 AND s.id=$2 GROUP BY 1 ORDER BY 1`,
+      `SELECT e.kind COLLATE "C" AS kind, p->>'error_code' COLLATE "C" AS code, count(*)::int AS targets
+    FROM persistence_effects e CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(e.data->'parked')='array' THEN e.data->'parked' ELSE '[]'::jsonb END) p
+    WHERE e.source_id=$1 GROUP BY 1, 2 ORDER BY 1, 2`],
   },
   {
     from: 'src/core/persistence/sync-admission.ts:34 readSyncAdmission',
@@ -4150,6 +4480,14 @@ const PINS: Pin[] = [
     case: { method: 'listTakeHoldersAtRows', variant: 'default', run: e => e.listTakeHoldersAtRows(1, [2, 3]) },
     texts: ['SELECT DISTINCT holder FROM takes WHERE page_id=$1 AND row_num=ANY($2::integer[])'],
   },
+  // The frontmatter `where` check on finished search rows, copied verbatim from its caller (one key with one value, one
+  // whose string value also reads as a number).
+  {
+    from: 'src/core/search/frontmatter-where.ts:104 keepFrontmatterMatches (at 26a78ed132)',
+    case: { method: 'filterPageIdsByFrontmatter', variant: 'default', run: e => e.filterPageIdsByFrontmatter([1, 2], { status: ['active'], cycle: ['2024'] }) },
+    texts: ['SELECT p.id FROM pages p WHERE p.id = ANY($1::bigint[]) AND (p.frontmatter @> $2::text::jsonb OR p.frontmatter @> $3::text::jsonb)'
+      + ' AND (p.frontmatter @> $4::text::jsonb OR p.frontmatter @> $5::text::jsonb OR p.frontmatter @> $6::text::jsonb OR p.frontmatter @> $7::text::jsonb)'],
+  },
   // The chronicle-backfill page batch (engine-sql/chronicle-reads.ts), carried from 6f801f6d17's pins of 3ac6224f3b;
   // the builder at 68c48d9824 sends the same texts.
   {
@@ -4241,6 +4579,20 @@ const PINS: Pin[] = [
     from: 'src/core/search/evidence-date.ts:110 loadPageDateHeaders, at 4ca2fa285e',
     case: { method: 'readPageDateFieldsByIds', variant: 'default', run: e => e.readPageDateFieldsByIds([1, 2]) },
     texts: ['SELECT id, slug, frontmatter, import_filename FROM pages WHERE id = ANY($1::int[])'],
+  },
+  // The search feedback stage's weight read; NEUTRAL_WEIGHT (0.5) was interpolated into the text.
+  {
+    from: 'src/core/search/feedback-boost.ts:40 readPageFeedback, at 4ca2fa285e',
+    case: { method: 'readPageFeedbackWeights', variant: 'default', run: e => e.readPageFeedbackWeights([1, 2]) },
+    texts: [`SELECT p.id, p.content_hash,
+            CASE WHEN w.weight IS NULL THEN NULL
+                 WHEN p.content_hash IS DISTINCT FROM w.content_hash
+                   THEN ${NEUTRAL_WEIGHT} + (w.weight - ${NEUTRAL_WEIGHT}) / 2
+                 ELSE w.weight END AS weight
+       FROM pages p
+       LEFT JOIN retrieval_weights w
+         ON w.source_id = p.source_id AND w.element_kind = 'page' AND w.element_key = p.slug
+      WHERE p.id = ANY($1::int[])`],
   },
   {
     from: 'src/core/search/evidence-date.ts:165 factObservationDates (no read scope), at 4ca2fa285e',

@@ -29,10 +29,12 @@ export const refreshPageOrigin: StoreMember<[slug: string, opts: { sourceId: str
  * page changes nothing. `version` goes to the store as the text the SQL engines bind (`String(version)`); the store casts
  * it as `smallint`, so a fraction or a value outside -32768..32767 is rejected as PGLite rejects it.
  */
-export const setChunkerVersion: StoreMember<[slug: string, version: number, opts?: { sourceId?: string }], void> = async (brain, slug, version, opts) => {
-  const { sourceId } = takeOptions('setChunkerVersion', opts, ['sourceId']) as { sourceId?: string };
-  await storeCall({ member: 'setChunkerVersion', slug, sourceId }, () => brain.setChunkerVersion(slug, String(version), sourceId));
-};
+export const setChunkerVersion: StoreMember<[slug: string, version: number, opts?: { sourceId?: string }], void> =
+  async (brain, slug, version, opts) => {
+    const { sourceId } = takeOptions('setChunkerVersion', opts, ['sourceId']) as { sourceId?: string };
+    await storeCall({ member: 'setChunkerVersion', slug, sourceId }, () =>
+      brain.setChunkerVersion(slug, String(version), sourceId ?? null));
+  };
 
 /** The chunker version on the source record, or null before the first stamp and for an unknown source. */
 export const readSourceChunkerVersion: StoreMember<[sourceId: string], string | null> = (brain, sourceId) =>

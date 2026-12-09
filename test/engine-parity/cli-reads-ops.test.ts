@@ -485,6 +485,21 @@ describe('engine parity: read-command statements', () => {
     return sorted(rows.map(({ created_at: _at, ...r }) => r), r => r.slug);
   });
 
+  parityTest('listExtractionPendingPages applies the caller page policy before its limit', { methods: ['listExtractionPendingPages'] }, async (engine) => {
+    const pending = { [EXTRACTION_PROVENANCE_KEY]: PROVENANCE_AUTO_EXTRACTED, [EXTRACTION_STATUS_KEY]: STATUS_UNVERIFIED };
+    const sealedPage = (slug: string, frontmatter: Record<string, unknown>) =>
+      seedPage(engine, { slug, input: note(slug, 'body', { ...pending, ...frontmatter }, 'person'), chunks: [chunk(0, 'body')] });
+    // The private page sorts first by its newer id; applying the policy after LIMIT would return no public page.
+    await sealedPage('people/open-example', {});
+    await sealedPage('people/private-example', { visibility: 'private' });
+    const local = await engine.listExtractionPendingPages({ sourceId: 'default', limit: 10, offset: 0 });
+    const hidden = await withCallerAccess({ hidePrivate: true }, () =>
+      engine.listExtractionPendingPages({ sourceId: 'default', excludePrivate: true, limit: 1, offset: 0 }));
+    expect(local.map(r => r.slug)).toEqual(['people/private-example', 'people/open-example']);
+    expect(hidden.map(r => r.slug)).toEqual(['people/open-example']);
+    return { local: local.map(r => r.slug), hidden: hidden.map(r => r.slug) };
+  });
+
   parityTest('listUnattributedFacts lists active facts with no entity, newest id first; worldOnly keeps world facts', { methods: ['listUnattributedFacts'] }, async (engine) => {
     for (const [fact, visibility] of [['first loose fact', 'world'], ['second loose fact', 'private'], ['third loose fact', 'world']] as const) {
       await engine.insertFact({ fact, entity_slug: null, visibility, source: 'mcp:remember', embedding: null }, { source_id: 'default' });

@@ -18,9 +18,11 @@ import type * as BeliefPurgeSql from '../engine-sql/belief-purge.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as ReadSharedSourcesSql from '../engine-sql/read-shared-sources.ts';
+import type * as PinnedQuestionsSql from '../engine-sql/pinned-questions.ts';
 import type * as VolunteerEventsSql from '../engine-sql/volunteer-events.ts';
 import type * as ChronicleLedgerSql from '../engine-sql/chronicle-ledger.ts';
 import type * as RetrievalFeedbackSql from '../engine-sql/retrieval-feedback.ts';
+import type * as GitGapCensusSql from '../engine-sql/git-gap-census.ts';
 
 export interface LedgerMembers {
   // Belief ledger writes (engine-sql/belief-ledger.ts). Each runs the statement its caller in src/core/belief/ ran through executeRaw.
@@ -36,6 +38,10 @@ export interface LedgerMembers {
   hasBeliefBaseline(sourceId: string, slug: string, runId: string): Promise<boolean>;
   /** The source's slugs (pages, then page-less database-only fact subjects) lacking a baseline of run `runId`, after `after` and not in `skip`; the first `limit` in byte order. */
   listBeliefBaselinePending(sourceId: string, runId: string, after: string, skip: readonly string[], limit: number): Promise<string[]>;
+  /** The slugs the drift scan may check in the source's incarnation (pages, page-less fact subjects, open lifetimes), most recently touched first and in byte order within a tie. */
+  listBeliefDriftCandidates(sourceId: string, incarnation: string): Promise<string[]>;
+  /** The newest event of `slug` in the source's incarnation other than a coverage event or a backfill, or null. */
+  readNewestBeliefEvent(sourceId: string, incarnation: string, slug: string): Promise<BeliefLedgerSql.BeliefNewestEventRow | null>;
   /** How many distinct slugs of the source have a baseline event of run `runId`. */
   countBeliefBaselineSlugs(sourceId: string, runId: string): Promise<number>;
   /** The source's suppressions on any of `subjectKeys` or on a field whose text hashes to one of `fieldHashes`. No set order. */
@@ -52,6 +58,12 @@ export interface LedgerMembers {
   readOpenBeliefLifetimes(pairs: readonly { incarnation: string; slug: string }[]): Promise<BeliefLedgerSql.BeliefLifetimeRow[]>;
   /** Ends the page lifetime if it is still open. */
   endBeliefLifetime(lifetime: string): Promise<void>;
+  /** Opens the page lifetime `mint.lifetime` at its pair; when one is already open there, returns that one instead. */
+  mintBeliefLifetime(mint: BeliefLedgerSql.BeliefLifetimeMint): Promise<string>;
+  /** A rename keeps the page lifetime: it moves to `slug`, with `pageId` as its new hint. */
+  renameBeliefLifetime(lifetime: string, slug: string, pageId: number): Promise<void>;
+  /** The open lifetime of each of `pageIds` whose page still has the lifetime's slug. No set order. */
+  readMovedBeliefLifetimes(pageIds: readonly number[]): Promise<BeliefLedgerSql.BeliefMovedLifetimeRow[]>;
   /** The raw state of belief streams in one read (belief/state.ts shapes it): pages, write counters, facts, takes, owned links and transitions, their endpoints and the writer tier. Restores `plan_cache_mode` to `input.planModePrev` (null: no net change). */
   readBeliefStateRows(input: BeliefStateSql.BeliefStateRowsInput): Promise<BeliefStateSql.BeliefStateRows>;
   /** Fact rows by id in the state read's columns, for a guard event whose row is outside the batch's streams. No set order. */
@@ -219,6 +231,12 @@ export interface LedgerMembers {
   readAccessCredentials(by: AccessCredentialLookup): Promise<AccessCredentialRow[]>;
   /** The live credentials bound to `memberId` with their grant rows, by byte order of kind, name and id (guests/owner-credentials.ts). */
   listOwnerCredentialRows(memberId: string): Promise<OwnerCredentialRow[]>;
+  /** Inserts one pinned question (`ON CONFLICT (source_id, slug) DO NOTHING`); its row, or null when the slug has one (questions/store.ts). */
+  insertPinnedQuestion(row: PinnedQuestionsSql.PinnedQuestionInsert): Promise<PinnedQuestionsSql.PinnedQuestionRow | null>;
+  /** The row of the pinned question `(sourceId, slug)`, or null. */
+  readPinnedQuestion(sourceId: string, slug: string): Promise<PinnedQuestionsSql.PinnedQuestionRow | null>;
+  /** The pinned questions that pass the filter, by source id in byte order, then creation time, then id. */
+  listPinnedQuestions(filter: PinnedQuestionsSql.PinnedQuestionFilter): Promise<PinnedQuestionsSql.PinnedQuestionRow[]>;
   /** Logs the volunteered pages whose page still exists, in one statement (context/volunteer-events.ts). */
   insertVolunteerEvents(rows: readonly VolunteerEventsSql.VolunteerEventInsert[]): Promise<void>;
   /** The volunteered and later-retrieved counts per match arm and channel over the last `days` days, by byte of arm then channel. */
@@ -233,8 +251,28 @@ export interface LedgerMembers {
   insertRetrievalEvents(events: RetrievalFeedbackSql.RetrievalEventInsert[]): Promise<void>;
   /** One retrieval event with its pages by rank and its links by byte of source, edge key and target, or null. */
   readRetrievalEvent(id: string): Promise<RetrievalFeedbackSql.RetrievalEventRead | null>;
+  /** Each page row's content hash and learned page weight (halved toward neutral after an edit), null without one (search/feedback-boost.ts); in no set order. */
+  readPageFeedbackWeights(pageIds: readonly number[]): Promise<RetrievalFeedbackSql.PageFeedbackWeightRow[]>;
   /** Applies one batch of ratings (targets already distinct): each newly stored rating moves its element's weight. */
   applyRetrievalRatings(args: RetrievalFeedbackSql.RetrievalRatingBatch): Promise<RetrievalFeedbackSql.AppliedRatingRow[]>;
+  /** The Git-gap census reads (commands/sources-git-gap.ts; engine-sql/git-gap-census.ts). The source's checkout root and incarnation. */
+  readGitGapSourceRow(sourceId: string): Promise<GitGapCensusSql.GitGapSourceRow | null>;
+  /** The source's live pages. */
+  countGitGapLivePages(sourceId: string): Promise<number>;
+  /** Makes the open transaction read-only (`SET TRANSACTION READ ONLY`); the census reads run in one. */
+  markTransactionReadOnly(): Promise<void>;
+  /** The `limit` most recently updated live pages of the source, newest first. */
+  listGitGapNewestPages(sourceId: string, limit: number): Promise<Array<{ id: string; updated_at: string }>>;
+  /** The source's fenced facts on a live page that is not one of `pageIds`. */
+  countGitGapUnreadFacts(sourceId: string, pageIds: readonly string[]): Promise<number>;
+  /** One batch of the source's live pages by id, with the census key fields and the privacy part's verdict. */
+  readGitGapPageBatch(sourceId: string, batch: GitGapCensusSql.GitGapBatch): Promise<GitGapCensusSql.GitGapPageRow[]>;
+  /** The source's fenced facts on the pages at `slugs`. */
+  countGitGapFactsOnPages(sourceId: string, slugs: readonly string[]): Promise<number>;
+  /** The timeline rows of the pages `pageIds`. */
+  countGitGapTimelineOnPages(pageIds: readonly number[]): Promise<number>;
+  /** The census's source-wide rows with no Git home, hold codes and parked effect targets, each list by byte order. */
+  readGitGapSourceRows(sourceId: string, derivedLinkSources: readonly string[], holdOp: string): Promise<GitGapCensusSql.GitGapSourceRows>;
 
   /** Revoke every active access token with this exact name; the revoked ids (none on a store that keeps no credentials). */
   revokeAccessTokensNamed(name: string): Promise<string[]>;

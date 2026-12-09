@@ -29,13 +29,14 @@ import type { CorpusSampleOpts, DomainBankRow, DomainBankSampleOpts, PageReadPol
 import type { RestorableAtomRow } from '../../engine-sql/atom-restore-reads.ts';
 import type { MovedPageRow } from '../../engine-sql/moved-page-reads.ts';
 import type { StaleAtomRow } from '../../engine-sql/stale-atom-reads.ts';
-import type { PageDateFieldsByIdRow, PageDateFieldsRow, PageRefRow, RelationalPageRow } from '../../engine-sql/relational-reads.ts';
+import type { PageDateFieldsByIdRow, PageDateFieldsRow, PageRefRow, RelationalPageRow, SeedTitleOptions } from '../../engine-sql/relational-reads.ts';
 import { toGetPage } from '../store-codec.ts';
 import { overlayStoreSnapshots, storeNormalizer, type StoreSnapshot } from '../snapshot-overlay.ts';
 import { storeErrorCode } from '../store-errors.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { HYBRID_BAG_KEYS, WHOKNOWS_KEYS, storePagePolicy } from './private-provenance.ts';
 import type { MeetingPageRow } from '../../engine-sql/meeting-pages.ts';
+import type { AttendanceMatch, AttendanceMatchQuery } from '../../engine-sql/attendance-pages.ts';
 
 /** PGLite's single-batch primitives throw a plain `Error` past `DELETE_BATCH_SIZE`; the caller chunks. */
 function checkBatch(member: string, n: number): void {
@@ -372,9 +373,9 @@ export const readPageSynopses: StoreMember<[refs: readonly PageRefRow[], policy?
 };
 
 /** The relational recall arm's title seed (engine-sql/relational-reads.ts): at most two live, unretired typed pages. */
-export const readSeedTitleSlugs: StoreMember<[sourceId: string, types: readonly string[], title: string], string[]> = async (brain, sourceId, types, title) => {
+export const readSeedTitleSlugs: StoreMember<[sourceId: string, types: readonly string[], title: string, opts?: SeedTitleOptions], string[]> = async (brain, sourceId, types, title, opts) => {
   if (!types.length) return [];
-  return storeCall({ member: 'readSeedTitleSlugs' }, () => brain.readSeedTitleSlugs(sourceId, [...types], title));
+  return storeCall({ member: 'readSeedTitleSlugs' }, () => brain.readSeedTitleSlugs(sourceId, [...types], title, Boolean(opts?.attendanceOrigins)));
 };
 
 export const revertToVersion: StoreMember<[slug: string, versionId: number, opts?: { sourceId?: string }], void> = async (brain, slug, versionId, opts) => {
@@ -423,9 +424,9 @@ export const listLivePagesByFileName: StoreMember<[sourceId: string, excludeId: 
 export const readMeetingPage: StoreMember<[sourceId: string, meetingId: string], MeetingPageRow | null> = (brain, sourceId, meetingId) =>
   storeCall({ member: 'readMeetingPage', sourceId }, () => brain.readMeetingPage(sourceId, meetingId)) as Promise<MeetingPageRow | null>;
 
-/** At most two live person pages of the source an attendee name can mean (engine-sql/attendance-pages.ts; meeting_pages.rs). */
-export const listAttendanceMatches: StoreMember<[sourceId: string, slugs: readonly string[], name: string], string[]> = (brain, sourceId, slugs, name) =>
-  storeCall({ member: 'listAttendanceMatches', sourceId }, () => brain.listAttendanceMatches(sourceId, [...slugs], name)) as Promise<string[]>;
+/** The ranked live person pages of the source an attendee can mean (engine-sql/attendance-pages.ts; meeting_pages.rs). */
+export const listAttendanceMatches: StoreMember<[sourceId: string, query: AttendanceMatchQuery], AttendanceMatch[]> = (brain, sourceId, query) =>
+  storeCall({ member: 'listAttendanceMatches', sourceId }, () => brain.listAttendanceMatches(sourceId, query)) as Promise<AttendanceMatch[]>;
 
 export const listLivePagesSharingFrontmatterId: StoreMember<[sourceId: string, pageId: number], string[]> = (brain, sourceId, pageId) => {
   wholeNumber('listLivePagesSharingFrontmatterId', 'a page id', pageId);

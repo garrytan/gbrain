@@ -44,6 +44,7 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { FACTS_BACKSTOP_SOURCES } from '../facts/capture-sources.ts';
 import { opError } from '../ops/contract.ts';
+import { requireRawSql } from '../rust-engine/errors.ts';
 import { CONNECTOR_SOURCE_KINDS } from '../persistence/connector-identity.ts';
 import { withCoordinatedWrite, withTrustBackfill } from '../persistence/context.ts';
 import { derivedRowsFrom } from '../facts/derivation-inputs.ts';
@@ -119,10 +120,7 @@ const rank = (tier: TrustTier) => TRUST_TIER_RANK[tier];
 type Columns = { has(table: string, column: string): boolean; table(table: string): boolean };
 
 async function readColumns(engine: BrainEngine): Promise<Columns> {
-  const rows = await engine.executeRaw<{ table_name: string; column_name: string }>(
-    `SELECT table_name, column_name FROM information_schema.columns
-      WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
-    [['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests', 'derivation_inputs', 'page_projection_jobs']]);
+  const rows = await engine.listTrustColumns();
   const set = new Set(rows.map(r => `${r.table_name}.${r.column_name}`));
   const tables = new Set(rows.map(r => r.table_name));
   return { has: (table, column) => set.has(`${table}.${column}`), table: name => tables.has(name) };
@@ -351,15 +349,11 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
 }
 
 async function readCursor(engine: BrainEngine, op = CHECKPOINT_OP, key = CHECKPOINT_KEY): Promise<Partial<Record<TrustTable, number>>> {
-  const [row] = await engine.executeRaw<{ keys: unknown }>(
-    'SELECT completed_keys AS keys FROM op_checkpoints WHERE op = $1 AND fingerprint = $2', [op, key]);
-  const keys = typeof row?.keys === 'string' ? JSON.parse(row.keys) : row?.keys;
-  return Array.isArray(keys) && keys[0] && typeof keys[0] === 'object' ? keys[0] as Partial<Record<TrustTable, number>> : {};
+  const doc = await engine.readOpCheckpointDoc(op, key);
+  return doc && typeof doc === 'object' && !Array.isArray(doc) ? doc as Partial<Record<TrustTable, number>> : {};
 }
 async function saveCursor(engine: BrainEngine, cursor: Partial<Record<TrustTable, number>>, op = CHECKPOINT_OP, key = CHECKPOINT_KEY): Promise<void> {
-  await engine.executeRaw(`INSERT INTO op_checkpoints(op, fingerprint, completed_keys) VALUES ($1, $2, $3::text::jsonb)
-    ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()`,
-  [op, key, JSON.stringify([cursor])]);
+  await engine.writeOpCheckpointDoc(op, key, cursor);
 }
 
 /** A claim lift's cursor key: one per set of sources, so lifting another set never skips its rows. */
@@ -379,10 +373,15 @@ function summarize(mode: TrustBackfillReport['mode'], schema: TrustBackfillRepor
   };
 }
 
+/** The backfill's generated classifier statements require raw SQL. */
+function refuseWithoutRawSql(engine: Partial<Pick<BrainEngine, 'capabilities'>>, member: string): void {
+  requireRawSql(engine, member);
+}
+
 /** The read-only projection: counts by table x tier, in keyset batches inside one READ ONLY transaction. */
 async function dryRun(engine: BrainEngine, batch: number, opts: Pick<TrustBackfillOptions, 'sources' | 'assumeClaimed'> = {}): Promise<TrustBackfillReport> {
   return engine.transaction(async tx => {
-    await tx.executeRaw('SET TRANSACTION READ ONLY');
+    await tx.beginSnapshotRead({ readOnly: true });
     const cols = await readColumns(tx);
     const ceilings = cols.has('sources', 'config') ? await readLegacyCeilings(tx).catch(() => null) : null;
     const { forTable, signals, hasTrust } = classifier(cols, opts.assumeClaimed, ceilings);
@@ -418,8 +417,12 @@ async function dryRun(engine: BrainEngine, batch: number, opts: Pick<TrustBackfi
 
 export async function runTrustBackfill(engine: BrainEngine, opts: TrustBackfillOptions = {}): Promise<TrustBackfillReport> {
   const batch = opts.batchSize ?? DEFAULT_BATCH;
-  if (opts.dryRun) return dryRun(engine, batch, opts);
+  if (opts.dryRun) {
+    refuseWithoutRawSql(engine, 'runTrustBackfill');
+    return dryRun(engine, batch, opts);
+  }
   if (opts.sources && opts.sources.length === 0) return summarize('apply', 'trust_columns', [], new Set(), 'complete');
+  refuseWithoutRawSql(engine, 'runTrustBackfill');
   const log = opts.log ?? ((line: string) => process.stderr.write(`${line}\n`));
   const cols = await readColumns(engine);
   if (!cols.has('pages', 'trust_tier')) {
@@ -474,7 +477,7 @@ export async function runTrustBackfill(engine: BrainEngine, opts: TrustBackfillO
     }
     tables.push({ table, rows: 0, projected: zero(), updated });
   }
-  await engine.executeRaw('DELETE FROM op_checkpoints WHERE op = $1 AND fingerprint = $2', [op, key]);
+  await engine.deleteOpCheckpoint(op, key);
   if (scoped) return summarize('apply', 'trust_columns', tables, signals, 'complete');
   await engine.setConfig(TRUST_BACKFILL_COMPLETED_KEY, new Date().toISOString());
   const counts = await readTrustTierCounts(engine);
@@ -619,17 +622,19 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
   const cols = await readColumns(engine);
   const mode: TrustRelowerReport['mode'] = opts.dryRun ? 'dry_run' : 'apply';
   if (!cols.has('pages', 'trust_tier') || !cols.has('pages', 'write_origin') || !cols.has('sources', 'config')) return { mode, tables: [], rows: 0, sample: [], sources: [] };
-  const targets = await engine.executeRaw<{ id: string; claimed: boolean }>(
-    opts.sources
-      ? `SELECT s.id, ${claimedSourceSql('s')} AS claimed FROM sources s WHERE s.id = ANY($1::text[]) AND ${notConnectorSourceSql('s')} ORDER BY s.id`
-      : `SELECT s.id, true AS claimed FROM sources s WHERE ${claimedSourceSql('s')} ORDER BY s.id`,
-    opts.sources ? [[...opts.sources]] : []);
+  const targets = opts.sources ? await engine.listTrustClaimTargets('named', opts.sources) : await engine.listTrustClaimTargets('claimed');
   const claimed = targets.map(r => r.id);
   const ended = targets.filter(r => !r.claimed).map(r => r.id);
   if (claimed.length === 0) return { mode, tables: [], rows: 0, sample: [], sources: [] };
   const ceilings = await readLegacyCeilings(engine).catch(() => null);
   const { forTable, claimed: claimedExpr } = classifier(cols, ended, ceilings, true);
   const eligibleTables = BACKFILL_ORDER.filter(table => cols.table(table) && cols.has(table, 'write_origin'));
+  const liftedByTable = new Map<TrustTable, number>();
+  for (const table of eligibleTables) {
+    const lifted = await engine.countClaimLiftedRows(table);
+    liftedByTable.set(table, lifted);
+    if (lifted !== 0) refuseWithoutRawSql(engine, 'relowerClaimedRows');
+  }
   const candidatesSql = (table: TrustTable) => {
     const { from, rule, src } = forTable(table);
     return `SELECT x.id, ${src} AS source_id, ${table === 'pages' ? 'x.slug' : 'NULL::text'} AS slug, ${projectionSlugSql(cols, table)} AS proj_slug,
@@ -652,6 +657,7 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
     const nextFrontier: Array<{ table: TrustTable; id: number }> = [];
     const passDirectPages = new Map<number, number>();
     for (const table of eligibleTables) {
+      if (liftedByTable.get(table) === 0) continue;
       if (pass > 0 && table === 'facts' && !cols.has('facts', 'source_markdown_slug')) continue;
       if (pass > 0 && table === 'pages' && !hasChronicle) continue;
       let query: string;
@@ -742,6 +748,7 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
     for (let pass = 0; pass < MAX_RELOWER_PROPAGATION_PASSES; pass++) {
       const passLowered: Array<{ table: TrustTable; id: number }> = [];
       for (const table of eligibleTables) {
+        if (liftedByTable.get(table) === 0) continue;
         if (pass > 0 && table === 'facts' && !cols.has('facts', 'source_markdown_slug')) continue;
         if (pass > 0 && table === 'pages' && !hasChronicle) continue;
         const changed = await withTrustBackfill(tx, () => tx.executeRaw<{ id: number | string; source_id: string; slug: string | null; proj_slug: string | null; from_tier: string; to_tier: string }>(
@@ -774,9 +781,8 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
 
 /** Doctor: the stored backfill state (an interrupted run's cursor, and when a complete run finished). */
 export async function readTrustBackfillState(engine: BrainEngine): Promise<{ interrupted: boolean; completedAt: string | null }> {
-  const [row] = await engine.executeRaw<{ n: number | string }>(
-    'SELECT count(*) AS n FROM op_checkpoints WHERE op = $1 AND fingerprint = $2', [CHECKPOINT_OP, CHECKPOINT_KEY]);
-  return { interrupted: Number(row?.n ?? 0) > 0, completedAt: await engine.getConfig(TRUST_BACKFILL_COMPLETED_KEY) };
+  const { keys, corruptParent } = await engine.readOpCheckpointKeys(CHECKPOINT_OP, CHECKPOINT_KEY);
+  return { interrupted: keys.length > 0 || corruptParent, completedAt: await engine.getConfig(TRUST_BACKFILL_COMPLETED_KEY) };
 }
 
 export interface TrustTierTableCounts { table: TrustTable; rows: number; counts: TierCounts }
@@ -785,7 +791,9 @@ export interface TrustTierTableCounts { table: TrustTable; rows: number; counts:
 export async function readTrustTierCounts(engine: BrainEngine): Promise<TrustTierTableCounts[]> {
   const out: TrustTierTableCounts[] = [];
   for (const table of BACKFILL_ORDER) {
-    const rows = await engine.executeRaw<{ tier: string; n: number | string }>(`SELECT trust_tier AS tier, count(*) AS n FROM ${table} GROUP BY trust_tier`);
+    const rows: Array<{ tier: string | null; n: number | string }> = table === 'pages'
+      ? await engine.countPageTrustTiers()
+      : await engine.countRowTrustTiers(table);
     const counts = zero();
     for (const row of rows) counts[isTrustTier(row.tier) ? row.tier : 'unknown'] += Number(row.n);
     out.push({ table, rows: rows.reduce((n, r) => n + Number(r.n), 0), counts });

@@ -17,11 +17,11 @@ use crate::facts::{
     FactRecord, OwnerOnlySources, PrivacyPolicy, entity_rows, fact_fingerprint, page_hidden_with,
     page_rows, read_fact, real,
 };
+use crate::generations::needs_rederive::is_marked;
 use crate::kv::KvRead;
 use crate::link_queries::link_temporal::transitions_owned_by;
 use crate::link_queries::origin_links;
 use crate::links::{LinkRecord, no_nul, out_links};
-use crate::generations::needs_rederive::is_marked;
 use crate::page_body::purge_scan::page_is_segmented;
 use crate::pages::{PageRecord, read_page, read_page_by_id};
 use crate::sources::read_source;
@@ -245,7 +245,10 @@ impl Store {
             counts: None,
             facts,
             entity_pages: None,
-            takes: takes.iter().map(|k| take_row(read, k, &q.known_fp)).collect::<Result<Vec<_>>>()?,
+            takes: takes
+                .iter()
+                .map(|k| take_row(read, k, &q.known_fp))
+                .collect::<Result<Vec<_>>>()?,
             links: links.values().map(link_row).collect(),
             transitions: transitions
                 .iter()

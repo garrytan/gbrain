@@ -630,7 +630,7 @@ fn row_identity(row: &LinkBatchInput) -> Identity {
 }
 
 /// Exact parity with `isAttendanceOriginPage` in `src/core/attendance-extraction.ts`.
-fn is_attendance_origin_page(
+pub(crate) fn is_attendance_origin_page(
     page_type: &str,
     slug: &str,
     frontmatter: &serde_json::Map<String, Value>,
