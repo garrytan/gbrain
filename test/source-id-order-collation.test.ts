@@ -48,21 +48,6 @@ const EXEMPT: Record<string, string> = {
     'sorts atom ids, not source ids.',
 };
 
-/**
- * Real source-id sorts introduced below the Part 8 ownership boundary. This is an explicit route
- * list, not an exemption: the guard detects them and fails when a route becomes stale.
- */
-const ROUTED_LOWER_SOURCE_SORTS: Record<string, string> = {
-  'src/commands/diag.ts|ORDER BY id': '8c10a4f0a11; inherited by Parts 5–7.',
-  'src/commands/diag.ts|ORDER BY 1, 2': '8c10a4f0a11; column 1 is s.id and is inherited by Parts 5–7.',
-  'src/commands/serve-http-webhooks.ts|ORDER BY id': 'dd020489bbd; inherited by Part 5.',
-  'src/commands/status.ts|ORDER BY id': '14650b0a845; predates all Parts 5–7.',
-  'src/core/belief/purge-mirror.ts|ORDER BY id': '6ac512a7448; inherited by Parts 5–7.',
-  'src/core/engine-sql/attendance-backfill.ts|ORDER BY id ASC': '3752997fb98; inherited by Part 5 and owned by the attendance SQL work.',
-  'src/core/people/synthesize.ts|ORDER BY id': 'fc6e317c7d8; inherited by Parts 5–7.',
-  'src/core/published-works/works-ops.ts|ORDER BY id': 'a23587ceb25; inherited by Parts 5 and 7.',
-};
-
 const LITERAL = /`(?:[^`\\]|\\.)*`|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/gs;
 const READS_SOURCES = /\b(?:FROM|JOIN)\s+sources\b(?!_)/;
 const ORDER_BY = /ORDER BY\s+([\s\S]*?)(?=\bLIMIT\b|\bFOR\s+(?:UPDATE|SHARE)\b|\bOFFSET\b|\)|$|\$\{)/g;
@@ -116,23 +101,15 @@ describe('sources id sorts use byte order', () => {
     expect(good).toEqual([]);
   });
 
-  test('a lower-owned real source-id sort is detected and routed, not treated as a non-source exemption', () => {
-    const text = readFileSync(join(SRC, 'commands/status.ts'), 'utf-8');
-    expect(scanText('src/commands/status.ts', text).map((f) => f.key)).toEqual([
-      'src/commands/status.ts|ORDER BY id',
-    ]);
-  });
-
   test('every sources id sort in src/ is collated, locked or exempt, and no exemption is stale', () => {
     const findings = listTs(SRC).flatMap((abs) => {
       const rel = relative(REPO_ROOT, abs);
       // test-reads-source-ok[structural]: the locale bug only shows on a server collation no test database uses.
       return scanText(rel, readFileSync(abs, 'utf-8'));
     });
-    const offenders = findings.filter((f) => !(f.key in EXEMPT) && !(f.key in ROUTED_LOWER_SOURCE_SORTS)).map((f) => `${f.file}:${f.line} ORDER BY ${f.clause} (exemption key: ${f.key})`);
+    const offenders = findings.filter((f) => !(f.key in EXEMPT)).map((f) => `${f.file}:${f.line} ORDER BY ${f.clause} (exemption key: ${f.key})`);
     expect(offenders).toEqual([]);
     const used = new Set(findings.map((f) => f.key));
     expect(Object.keys(EXEMPT).filter((k) => !used.has(k))).toEqual([]);
-    expect(Object.keys(ROUTED_LOWER_SOURCE_SORTS).filter((k) => !used.has(k))).toEqual([]);
   });
 });
