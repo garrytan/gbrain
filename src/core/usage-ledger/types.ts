@@ -19,12 +19,20 @@ export type UsageErrorCode =
   | 'usage_contract_mismatch'
   | 'usage_schema_too_new';
 
+export const USAGE_ERROR_SUGGESTIONS: Readonly<Record<UsageErrorCode, string>> = {
+  usage_ledger_unavailable: 'Check permissions and integrity of ~/.gbrain/usage.sqlite and inspect gbrain usage status.',
+  usage_ledger_timeout: 'Retry the usage command after the active writer finishes.',
+  usage_contract_mismatch: 'Use contract v1 and valid options for the requested usage subcommand.',
+  usage_schema_too_new: 'Upgrade gbrain to a version that supports the usage.sqlite schema version.',
+};
+
 export interface UsageDegradedErrorEnvelope {
   ok: false;
   contract_version: typeof USAGE_CONTRACT_VERSION;
   degraded: true;
   code: UsageErrorCode;
   error: string;
+  suggestion?: string;
   retryable: boolean;
 }
 
@@ -46,6 +54,7 @@ export class UsageLedgerError extends Error {
       degraded: true,
       code: this.code,
       error: this.message,
+      suggestion: USAGE_ERROR_SUGGESTIONS[this.code],
       retryable: this.retryable,
     };
   }

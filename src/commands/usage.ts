@@ -239,14 +239,11 @@ async function readStdinText(deps?: UsageCommandDeps): Promise<string> {
 
 function toDegradedEnvelope(err: unknown): UsageDegradedErrorEnvelope {
   if (err instanceof UsageLedgerError) return err.toEnvelope();
-  return {
-    ok: false,
-    contract_version: USAGE_CONTRACT_VERSION,
-    degraded: true,
-    code: 'usage_ledger_unavailable',
-    error: err instanceof Error ? err.message : 'Usage ledger command failed.',
-    retryable: true,
-  };
+  return new UsageLedgerError(
+    'usage_ledger_unavailable',
+    err instanceof Error ? err.message : 'Usage ledger command failed.',
+    true,
+  ).toEnvelope();
 }
 
 function formatHumanSummary(payload: unknown): string {
