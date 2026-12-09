@@ -50,7 +50,7 @@ test(`Git-gap read-only snapshot excludes a post-snapshot writer (${backend})`, 
   const enteredP = new Promise<void>(r => { entered = r; });
   const releaseP = new Promise<void>(r => { release = r; });
   const tx = engine.transaction(async (read: any) => {
-    await read.markTransactionReadOnly();
+    await read.beginSnapshotRead({ readOnly: true });
     // This first query establishes the snapshot. The writer below may commit on another PostgreSQL connection,
     // but this transaction must continue to observe its already-established census.
     await expect(read.countGitGapLivePages('default', { includeRederiveHidden: true })).resolves.toEqual({ n: 1, hidden: 1 });

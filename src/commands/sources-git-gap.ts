@@ -177,7 +177,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
   let newest: string[] | null = null;
   if (opts.newest !== undefined) {
     const { rows, unread } = await engine.transaction(async tx => {
-      await tx.markTransactionReadOnly();
+      await tx.beginSnapshotRead({ readOnly: true });
       const rows = await tx.listGitGapNewestPages(sourceId, opts.newest!);
       return { rows, unread: await tx.countGitGapUnreadFacts(sourceId, rows.map(row => row.id)) };
     });
@@ -187,7 +187,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
   for (let cursor = '0', offset = 0; ;) {
     if (opts.deadlineAt !== undefined && Date.now() >= opts.deadlineAt) { census.complete = false; break; }
     const done = await engine.transaction(async tx => {
-      await tx.markTransactionReadOnly();
+      await tx.beginSnapshotRead({ readOnly: true });
       const batch = await tx.readGitGapPageBatch(sourceId, newest ? { ids: newest.slice(offset, offset + BATCH) } : { after: cursor }) as Key[];
       if (batch.length) {
         await censusBatch(tx, batch, census, { checkout, policy, incarnation: source!.incarnation, sample: opts.sample, collect: opts.collect, pending: opts.evidence ? pending : undefined });
@@ -200,7 +200,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
   }
   if (pending.length) await settleUnrecorded(engine, census, checkout!, pending, { sample: opts.sample, collect: opts.collect, read: census.complete });
   await engine.transaction(async tx => {
-    await tx.markTransactionReadOnly();
+    await tx.beginSnapshotRead({ readOnly: true });
     await countSourceRows(tx, census);
   });
   return census;

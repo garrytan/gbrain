@@ -38,7 +38,7 @@ export const GIT_GAP_CENSUS_SQL = {
   liveWithHidden: `SELECT count(*) FILTER (WHERE ${rederiveHiddenSql('pages', 'pages')})::int AS n,
     count(*) FILTER (WHERE NOT (${rederiveHiddenSql('pages', 'pages')}))::int AS hidden
     FROM pages WHERE source_id=$1 AND deleted_at IS NULL`,
-  readOnly: 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY',
+  readOnly: 'SET TRANSACTION READ ONLY',
   newest: `SELECT id::text, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
         FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} ORDER BY updated_at DESC, id DESC LIMIT $2`,
   unread: `SELECT count(*)::int AS n FROM facts f
