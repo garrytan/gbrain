@@ -15,6 +15,7 @@
  * caller refuses.
  */
 import type { BrainEngine } from '../../engine.ts';
+import { ACCESS_ID_RE } from '../../access/principals.ts';
 import type { ReplacementTargetRow, SupersessionReplacementRow } from '../../engine-sql/facts-trust.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
@@ -97,9 +98,13 @@ export const readReplacementTarget: Member<'readReplacementTarget'> = async (bra
 };
 
 export const readMemberPageWithdrawal: Member<'readMemberPageWithdrawal'> = async (brain, q) => {
-  const policy = storeMemberReadPolicy('readMemberPageWithdrawal', q);
+  // The SQL owner policy is FALSE without a valid member identity.
+  // Keep the own-page exception without reading unrelated backing pages.
+  const memberId = q.identity.find(p => p.startsWith('member:'))?.slice(7);
+  const denyOtherPages = q.owner && (!memberId || !ACCESS_ID_RE.test(memberId));
+  const policy = storeMemberReadPolicy('readMemberPageWithdrawal', denyOtherPages ? { ...q, owner: false } : q);
   return storeCall({ member: 'readMemberPageWithdrawal', sourceId: q.sourceId }, () =>
-    brain.readMemberPageWithdrawal({ sourceId: q.sourceId, visibility: q.visibility, fact: q.fact, entitySlug: q.entitySlug ?? null, page: q.page, owner: q.owner, policy }));
+    brain.readMemberPageWithdrawal({ sourceId: q.sourceId, visibility: q.visibility, fact: q.fact, entitySlug: q.entitySlug ?? null, page: q.page, owner: q.owner, policy, denyOtherPages }));
 };
 
 export const readClaimWithdrawal: Member<'readClaimWithdrawal'> = async (brain, q) => {

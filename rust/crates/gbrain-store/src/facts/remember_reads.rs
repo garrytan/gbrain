@@ -149,6 +149,9 @@ pub struct ReplacementTargetArgs {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MemberWithdrawalArgs {
+    /// The SQL owner policy is FALSE when the owner has no valid member identity.
+    #[serde(default)]
+    pub deny_other_pages: bool,
     pub source_id: String,
     pub visibility: String,
     pub fact: String,
@@ -558,6 +561,9 @@ impl Store {
         let readable = |f: &FactRecord| -> Result<bool> {
             if f.source_markdown_slug.as_deref() == Some(args.page.as_str()) {
                 return Ok(true);
+            }
+            if args.deny_other_pages {
+                return Ok(false);
             }
             if !args.owner && f.visibility != "world" {
                 return Ok(false);

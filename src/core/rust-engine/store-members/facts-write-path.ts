@@ -92,4 +92,7 @@ export const readPendingWriteReceipt: Member<'readPendingWriteReceipt'> = async 
 };
 
 /** See the module note: the writer gate already serializes writes against the source. */
-export const lockSourceShared: Member<'lockSourceShared'> = async () => undefined;
+export const lockSourceShared: Member<'lockSourceShared'> = async (brain, sourceId) => {
+  // Enter the native transaction view; its writer gate already holds the stronger lock.
+  await storeCall({ member: 'lockSourceShared', sourceId }, () => brain.readSourceMembership(sourceId));
+};
