@@ -164,7 +164,7 @@ describe('engine parity: fresh setup and embedding identity', () => {
       } else {
         const second = ctx.unconnectedEngine();
         // This fixture must start without schema even when the parent arm uses a prepared snapshot.
-        await withEnv({ GBRAIN_NO_SNAPSHOT: '1' }, () => second.engine.connect(second.config));
+        await withEnv({ GBRAIN_PGLITE_SNAPSHOT: undefined }, () => second.engine.connect(second.config));
         before = await isNewContentDatabase(second.engine);
         expect(await second.engine.listEmbeddingStores()).toEqual([]);
         await second.engine.initSchema();
