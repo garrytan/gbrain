@@ -40,6 +40,43 @@ const CONVERSATION_SLOT_SQL = `COALESCE(source, '') LIKE 'cli:extract-conversati
 const WINDOW_KEY_SQL = `(f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha')`;
 /** GBRA-574 B2: a row kept expired gives up its slot, so the replacement can hold the same slot key. */
 const UNSLOT_SQL = 'dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL';
+const CARRY_HEAD = sqlFragment`${trustedSql("SELECT f.fact, f.entity_slug, f.context, (")}`;
+const CARRY_RELINKED = sqlFragment`${trustedSql(" AND f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'\n  OR COALESCE(f.context, '') LIKE '%entity promoted from candidate %')\n  AND COALESCE(f.context, '') NOT LIKE '%owner relinked from speaker_owner%'\n  AND COALESCE(f.context, '') NOT LIKE '%owner entity moved%'\n        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried\n      FROM facts f\n      WHERE f.source_id = $1 AND f.source_markdown_slug = $2")}`;
+const CARRY_FACTS = sqlFragment`${trustedSql(" AND f.fact = ANY($3::text[])")}`;
+const CARRY_SOURCE = sqlFragment`${trustedSql("\n        AND f.source LIKE 'cli:extract-conversation-facts%'")}`;
+const CARRY_EXPIRED = sqlFragment`${trustedSql(" AND f.expired_at IS NOT NULL")}`;
+const CARRY_ORDER = sqlFragment`${trustedSql("\n      ORDER BY (CASE WHEN ")}`;
+const CARRY_END = sqlFragment`${trustedSql(" THEN 0 ELSE 1 END), f.id DESC")}`;
+const CARRY_TRUE = sqlFragment`${trustedSql("TRUE")}`;
+const CARRY_FALSE = sqlFragment`${trustedSql("FALSE")}`;
+const CARRY_EXPIRED_ONLY = sqlFragment`${trustedSql("f.expired_at IS NOT NULL")}`;
+const CARRY_ALL = sqlFragment`${trustedSql("f.expired_at IS NULL")}`;
+const CARRY_EMPTY = sqlFragment`${trustedSql("(f.expired_at IS NOT NULL OR FALSE)")}`;
+const CARRY_REPLACE = sqlFragment`${trustedSql("(f.expired_at IS NULL AND ((f.source_window IS NOT NULL AND (f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($3::text[]))))")}`;
+const CARRY_REPLACE_FACTS = sqlFragment`${trustedSql("(f.expired_at IS NULL AND ((f.source_window IS NOT NULL AND (f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($4::text[]))))")}`;
+const CARRY_LIVE = sqlFragment`${trustedSql("(f.expired_at IS NULL AND ((f.source_window IS NULL OR NOT ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($3::text[])))))")}`;
+const CARRY_LIVE_FACTS = sqlFragment`${trustedSql("(f.expired_at IS NULL AND ((f.source_window IS NULL OR NOT ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($4::text[])))))")}`;
+const CARRY_BOTH = sqlFragment`${trustedSql("(f.expired_at IS NULL AND ((f.source_window IS NOT NULL AND (f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($3::text[])) OR (f.source_window IS NULL OR NOT ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($4::text[])))))")}`;
+const CARRY_BOTH_FACTS = sqlFragment`${trustedSql("(f.expired_at IS NULL AND ((f.source_window IS NOT NULL AND (f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($4::text[])) OR (f.source_window IS NULL OR NOT ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])))))")}`;
+const carryEligible = (retiring: SqlFragment) => sqlFragment`(f.expired_at IS NOT NULL OR ${retiring})`;
+const carryStatement = (eligible: SqlFragment, facts: SqlFragment, expiry: SqlFragment, retiring: SqlFragment) =>
+  sqlFragment`${CARRY_HEAD}${eligible}${CARRY_RELINKED}${facts}${CARRY_SOURCE}${expiry}${CARRY_ORDER}${retiring}${CARRY_END}`;
+const CARRY_QUERIES = {
+  expired: carryStatement(CARRY_TRUE, sqlFragment``, CARRY_EXPIRED, CARRY_FALSE),
+  expiredFacts: carryStatement(CARRY_TRUE, CARRY_FACTS, CARRY_EXPIRED, CARRY_FALSE),
+  all: carryStatement(CARRY_TRUE, sqlFragment``, sqlFragment``, CARRY_ALL),
+  allFacts: carryStatement(CARRY_TRUE, CARRY_FACTS, sqlFragment``, CARRY_ALL),
+  none: carryStatement(CARRY_EXPIRED_ONLY, sqlFragment``, sqlFragment``, CARRY_FALSE),
+  noneFacts: carryStatement(CARRY_EXPIRED_ONLY, CARRY_FACTS, sqlFragment``, CARRY_FALSE),
+  empty: carryStatement(CARRY_EMPTY, sqlFragment``, sqlFragment``, CARRY_FALSE),
+  emptyFacts: carryStatement(CARRY_EMPTY, CARRY_FACTS, sqlFragment``, CARRY_FALSE),
+  replace: carryStatement(carryEligible(CARRY_REPLACE), sqlFragment``, sqlFragment``, CARRY_REPLACE),
+  replaceFacts: carryStatement(carryEligible(CARRY_REPLACE_FACTS), CARRY_FACTS, sqlFragment``, CARRY_REPLACE_FACTS),
+  live: carryStatement(carryEligible(CARRY_LIVE), sqlFragment``, sqlFragment``, CARRY_LIVE),
+  liveFacts: carryStatement(carryEligible(CARRY_LIVE_FACTS), CARRY_FACTS, sqlFragment``, CARRY_LIVE_FACTS),
+  both: carryStatement(carryEligible(CARRY_BOTH), sqlFragment``, sqlFragment``, CARRY_BOTH),
+  bothFacts: carryStatement(carryEligible(CARRY_BOTH_FACTS), CARRY_FACTS, sqlFragment``, CARRY_BOTH_FACTS),
+} as const;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // conversation publication (src/core/facts/conversation-publication.ts)
@@ -375,39 +412,30 @@ export interface ClearedRelinkedFactsQuery {
  */
 export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string,
   query?: ClearedRelinkedFactsQuery): Promise<ClearedRelinkedFactRow[]> {
-  const params: unknown[] = [sourceId, slug];
-  const factsFilter = query?.facts.length ? (params.push([...query.facts]), ` AND f.fact = ANY($${params.length}::text[])`) : '';
-  let expiryFilter = ' AND f.expired_at IS NOT NULL';
-  let retiringActiveSql = 'FALSE';
-  let carryEligibleSql = 'TRUE';
+  const facts = query?.facts.length ? [...query.facts] : undefined;
+  const params: unknown[] = facts ? [sourceId, slug, facts] : [sourceId, slug];
+  const variant = (name: keyof typeof CARRY_QUERIES) => {
+    const { text, params: rendered } = renderFragment(CARRY_QUERIES[facts ? `${name}Facts` as keyof typeof CARRY_QUERIES : name]);
+    if (rendered.length !== 0) throw new Error('carry SQL chunks must not add parameters');
+    return raw<ClearedRelinkedFactRow>(text, params);
+  };
   const scope = query?.activeScope;
-  if (scope) {
-    expiryFilter = '';
-    if (scope.kind === 'all') {
-      retiringActiveSql = 'f.expired_at IS NULL';
-    } else if (scope.kind === 'none') {
-      carryEligibleSql = 'f.expired_at IS NOT NULL';
-    } else {
-      const activeParts: string[] = [];
-      if (scope.replace.length > 0) {
-        params.push([...scope.replace]);
-        activeParts.push(`(f.source_window IS NOT NULL AND ${WINDOW_KEY_SQL} = ANY($${params.length}::text[]))`);
-      }
-      if (scope.live !== null) {
-        params.push([...scope.live]);
-        activeParts.push(`(f.source_window IS NULL OR NOT (${WINDOW_KEY_SQL} = ANY($${params.length}::text[])))`);
-      }
-      retiringActiveSql = activeParts.length > 0 ? `(f.expired_at IS NULL AND (${activeParts.join(' OR ')}))` : 'FALSE';
-      carryEligibleSql = `(f.expired_at IS NOT NULL OR ${retiringActiveSql})`;
-    }
+  if (!scope) return variant('expired');
+  if (scope.kind === 'all') return variant('all');
+  if (scope.kind === 'none') return variant('none');
+  if (scope.replace.length > 0 && scope.live !== null) {
+    params.push([...scope.replace], [...scope.live]);
+    return variant('both');
   }
-  return raw<ClearedRelinkedFactRow>(
-    `SELECT f.fact, f.entity_slug, f.context, (${carryEligibleSql} AND ${RELINKED_DERIVED_ROW}
-        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried
-      FROM facts f
-      WHERE f.source_id = $1 AND f.source_markdown_slug = $2${factsFilter}
-        AND f.source LIKE 'cli:extract-conversation-facts%'${expiryFilter}
-      ORDER BY (CASE WHEN ${retiringActiveSql} THEN 0 ELSE 1 END), f.id DESC`, params);
+  if (scope.replace.length > 0) {
+    params.push([...scope.replace]);
+    return variant('replace');
+  }
+  if (scope.live !== null) {
+    params.push([...scope.live]);
+    return variant('live');
+  }
+  return variant('empty');
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

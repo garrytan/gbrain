@@ -10,6 +10,20 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.828.0] - 2026-12-09
+
+**Remote Postgres hooks now survive idle pool reconnects without dropping context injection.**
+
+### Added
+- Standalone `gbrain relay` v1.1 additive companion intents in `~/.gbrain/relay/relay.sqlite` with zero owner-brain reads and zero brain database migrations. Supports video permission requests (`bobochang.youtube.video_permission.v1`) with a deterministic isolated policy evaluator, safety refusal floor for high/blocked/excessive-profanity/dangerous content, 10-minute undoable audit records, and parent custom `reply_message` propagation. Also adds sanitized detailed activity digest storage (`bobochang.activity.detailed_digest.v1` and `gbrain relay digest-list`), per-child redacted homework sync (`bobochang.homework.sync.v1` and `gbrain relay homework-push`), and photo-free karma/bedtime bonus sync (`bobochang.karma.sync.v1`).
+
+### Fixed
+- Hardened owner-only relay Unix IPC and SQLite settlement so `finalized_reconciler_record` requires an explicit matching `expected_reconciler_generation` instead of bypassing the reconciler generation fence.
+- Anchored the relay reconciler push-only mtime test relative to the file timestamp so its 24-hour message TTL never expires against wall clock time.
+
+- Added `GBRAIN_POOL_IDLE_TIMEOUT_S` (default 20 s, `0` disables idle closing) across all Postgres pools so operators on remote poolers can keep connections warm without breaking idle pool drain or scale-to-zero defaults (#11278).
+- Widened `user-prompt` and `session-start` hook and resolve-IPC budgets for non-loopback Postgres URLs so cold DNS, TLS, and pooler reconnects after idle pauses no longer degrade to `server_budget` while keeping local PGLite and loopback Postgres budgets unchanged (#11278).
+
 ## [0.60.827.0] - 2026-12-09
 
 **Omitted `native-locks` from Trunk Dynamic CI `job-keys` on smoke pull requests where `changes` already skips it.**

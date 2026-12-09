@@ -94,7 +94,7 @@ async function firstSessionFor(engine: BrainEngine, req: { trigger?: string; har
 export function makeContextPackIpcHandler(
   engine: BrainEngine,
   defaultSource: string,
-  opts: { firstSessionLane?: FirstSessionLane } = {},
+  opts: { firstSessionLane?: FirstSessionLane; deadlineMs?: number } = {},
 ): ContextPackHandler {
   return async (req, progress) => {
     const startedAt = Date.now();
@@ -236,27 +236,33 @@ export function makeContextPackIpcHandler(
     const first = wantsSections && req.sections!.includes('first_session') ? await firstSessionFor(engine, req, sessionSource, sessionId, opts.firstSessionLane) : null;
     const firstSections = first?.section ? fitSessionStartSections([first.section]).kept : [];
     if (progress && first) progress.assembled = { text: '', pointers: [], factsCount: 0, mode: 'pack', sections: firstSections, firstSession: first.state };
+    const deadlineAt = startedAt + (opts.deadlineMs ?? CONTEXT_PACK_SERVER_BUDGET_MS);
+    const checkpointLinks = sessionId
+      ? (await getCheckpointManifest(engine, sessionSource, null, sessionId)) ?? []
+      : undefined;
     const result = await assembleContextPack(engine, {
       sourceId: sessionSource,
       entities,
       sessionId: sessionId ?? undefined,
       since: state?.last_wake_at ?? undefined,
       maxEntities: PUSH_PACK_MAX_ENTITIES,
-      deadlineMs: CONTEXT_PACK_SERVER_BUDGET_MS,
+      deadlineAt,
       // #8377 (decision A): injected into a model's context, so hot and entity facts below the owner's tier are quoted.
       untrusted: true,
       // includePrivate NEVER set on the push path (D2=A).
       // Cathedral 5: banked checkpoint links ride the assembled pack so the
       // post-compaction SessionStart renders them (fail-open []; links that
       // missed this pack surface on the next boundary — at-least-once).
-      ...(sessionId
-        ? { checkpointLinks: (await getCheckpointManifest(engine, sessionSource, null, sessionId)) ?? [] }
-        : {}),
+      ...(checkpointLinks !== undefined ? { checkpointLinks } : {}),
     });
     if (first) {
       result.sections = firstSections;
       result.firstSession = first.state;
     }
+    // If the IPC backstop already fired before this pack was assembled, the caller never received it:
+    // skip trailing session-state writes so stale standingEntities cannot overwrite newer compact-bank
+    // writes and lastWakeAt never advances past undelivered changes.
+    if (progress?.timedOut) return result;
     // The transport's backstop returns this pack if the work below runs past it (core lands on it when it arrives).
     if (progress) progress.assembled = result;
     const core = typeof req.trigger === 'string' && req.trigger.startsWith('session-start') ? await coreForSession(engine, sessionSource) : null;
