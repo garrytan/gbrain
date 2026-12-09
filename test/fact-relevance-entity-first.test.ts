@@ -18,8 +18,13 @@ import {
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { valueHash } from '../src/core/chronicle/ontology.ts';
 
-function spyEngine(engine: PGLiteEngine): { proxy: PGLiteEngine; queries: Array<{ sql: string; params: unknown[] }> } {
+function spyEngine(engine: PGLiteEngine): {
+  proxy: PGLiteEngine;
+  queries: Array<{ sql: string; params: unknown[] }>;
+  members: Array<{ name: 'listSlotRows' | 'listCallOffCueFacts'; args: unknown[] }>;
+} {
   const queries: Array<{ sql: string; params: unknown[] }> = [];
+  const members: Array<{ name: 'listSlotRows' | 'listCallOffCueFacts'; args: unknown[] }> = [];
   const proxy = new Proxy(engine, {
     get(target, prop) {
       if (prop === 'executeRaw') {
@@ -28,11 +33,17 @@ function spyEngine(engine: PGLiteEngine): { proxy: PGLiteEngine; queries: Array<
           return target.executeRaw(sql, params);
         };
       }
+      if (prop === 'listSlotRows' || prop === 'listCallOffCueFacts') {
+        return (...args: unknown[]) => {
+          members.push({ name: prop, args });
+          return Reflect.get(target, prop, target).apply(target, args);
+        };
+      }
       const value = Reflect.get(target, prop, target);
       return typeof value === 'function' ? value.bind(target) : value;
     },
   }) as PGLiteEngine;
-  return { proxy, queries };
+  return { proxy, queries, members };
 }
 
 /** Collect every node type and relation/CTE name in an EXPLAIN (FORMAT JSON) plan tree. */
@@ -117,7 +128,7 @@ describe('#11283: entity-first materialization ahead of privacy anti-joins', () 
     }
   });
 
-  test('readSlotRows (exact and includeScoped) materializes slot candidates before privacy anti-joins', async () => {
+  test('readSlotRows delegates exact and scoped reads to the typed member', async () => {
     await engine.executeRaw(`
       INSERT INTO pages (source_id, slug, type, title, compiled_truth)
       SELECT 'default', 'people/person-' || g, 'person', 'Person ' || g, 'Bio'
@@ -139,35 +150,21 @@ describe('#11283: entity-first materialization ahead of privacy anti-joins', () 
 
     // Exact slot match (includeScoped: false)
     {
-      const { proxy, queries } = spyEngine(engine);
+      const { proxy, queries, members } = spyEngine(engine);
       const rows = await readSlotRows(proxy, scope, [
         { source_id: 'default', entity_slug: 'people/person-1', dimension: 'lead' },
       ]);
       expect(rows.length).toBe(10);
       expect(rows.every(r => r.dimension === 'lead')).toBe(true);
-      expect(queries).toHaveLength(1);
-      const { sql, params } = queries[0]!;
-      const matIdx = sql.indexOf('AS MATERIALIZED');
-      const policyIdx = sql.search(/NOT EXISTS \(SELECT 1 FROM pages/);
-      expect(matIdx).toBeGreaterThanOrEqual(0);
-      expect(sql.search(/f\.entity_slug\s*=\s*ANY/)).toBeGreaterThan(matIdx);
-      expect(sql.search(/f\.dimension\s*=\s*ANY/)).toBeGreaterThan(matIdx);
-      expect(policyIdx).toBeGreaterThan(sql.search(/unnest\(/));
-
-      const [planRow] = await engine.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>(
-        `EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`,
-        params,
-      );
-      const nodes = collectPlanNodes(planRow!['QUERY PLAN'][0]!.Plan);
-      expect(nodes.some(n => n['Node Type'] === 'CTE Scan' && n['CTE Name'] === 'cand')).toBe(true);
-      for (const aj of nodes.filter(n => n['Join Type'] === 'Anti')) {
-        expect(Number(aj['Actual Rows'])).toBeLessThanOrEqual(10);
-      }
+      expect(queries).toHaveLength(0);
+      expect(members).toEqual([{ name: 'listSlotRows', args: [scope, [
+        { source_id: 'default', entity_slug: 'people/person-1', dimension: 'lead' },
+      ], undefined] }]);
     }
 
     // Scoped slot match (includeScoped: true returns both 'lead' and 'lead:infra')
     {
-      const { proxy, queries } = spyEngine(engine);
+      const { proxy, queries, members } = spyEngine(engine);
       const rows = await readSlotRows(
         proxy,
         scope,
@@ -176,27 +173,14 @@ describe('#11283: entity-first materialization ahead of privacy anti-joins', () 
       );
       expect(rows.length).toBe(20);
       expect(new Set(rows.map(r => r.dimension))).toEqual(new Set(['lead', 'lead:infra']));
-      expect(queries).toHaveLength(1);
-      const { sql, params } = queries[0]!;
-      const matIdx = sql.indexOf('AS MATERIALIZED');
-      const policyIdx = sql.search(/NOT EXISTS \(SELECT 1 FROM pages/);
-      expect(matIdx).toBeGreaterThanOrEqual(0);
-      expect(sql.search(/f\.entity_slug\s*=\s*ANY/)).toBeGreaterThan(matIdx);
-      expect(policyIdx).toBeGreaterThan(sql.search(/unnest\(/));
-
-      const [planRow] = await engine.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>(
-        `EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`,
-        params,
-      );
-      const nodes = collectPlanNodes(planRow!['QUERY PLAN'][0]!.Plan);
-      expect(nodes.some(n => n['Node Type'] === 'CTE Scan' && n['CTE Name'] === 'cand')).toBe(true);
-      for (const aj of nodes.filter(n => n['Join Type'] === 'Anti')) {
-        expect(Number(aj['Actual Rows'])).toBeLessThanOrEqual(20);
-      }
+      expect(queries).toHaveLength(0);
+      expect(members).toEqual([{ name: 'listSlotRows', args: [scope, [
+        { source_id: 'default', entity_slug: 'people/person-1', dimension: 'lead' },
+      ], { includeScoped: true }] }]);
     }
   });
 
-  test('laterRetractions materializes entity candidates before privacy anti-joins', async () => {
+  test('laterRetractions delegates candidate reads to the typed cue member', async () => {
     await engine.executeRaw(`
       INSERT INTO facts (source_id, entity_slug, fact, kind, source, valid_from, visibility)
       VALUES
@@ -206,17 +190,15 @@ describe('#11283: entity-first materialization ahead of privacy anti-joins', () 
     const [seed] = await engine.executeRaw<FactCandidate>(
       "SELECT id, fact, kind, entity_slug, source_id, source, valid_from, valid_until, created_at, claim_metric, claim_period, source_markdown_slug, visibility, attributed_to, dimension, value, value_hash FROM facts WHERE fact LIKE '%scheduled%'",
     );
-    const { proxy, queries } = spyEngine(engine);
+    const { proxy, queries, members } = spyEngine(engine);
     const scope: FactPoolScope = { sourceIds: ['default'], worldOnly: true, excludePrivate: true };
     const retractions = await laterRetractions(proxy, scope, [{ ...seed!, id: Number(seed!.id), entity: true }]);
     expect(retractions.get(Number(seed!.id))?.length).toBe(1);
-    expect(queries).toHaveLength(1);
-    const sql = queries[0]!.sql;
-    const matIdx = sql.indexOf('AS MATERIALIZED');
-    const policyIdx = sql.search(/NOT EXISTS \(SELECT 1 FROM pages/);
-    expect(matIdx).toBeGreaterThanOrEqual(0);
-    expect(sql.search(/f\.entity_slug\s*=\s*ANY/)).toBeGreaterThan(matIdx);
-    expect(policyIdx).toBeGreaterThan(sql.search(/unnest\(/));
+    expect(queries).toHaveLength(0);
+    expect(members).toHaveLength(1);
+    expect(members[0]!.name).toBe('listCallOffCueFacts');
+    expect(members[0]!.args[0]).toEqual(scope);
+    expect(members[0]!.args[1]).toEqual([{ source_id: 'default', entity_slug: 'people/alice-example' }]);
   });
 
   test('preserves exact privacy, reader, visibility, and multi-source pair isolation semantics', async () => {
