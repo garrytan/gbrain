@@ -516,13 +516,8 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
   const stamped = (result: RecallVerbResult, stamp: RecallVerbResult['degraded'] | null): RecallVerbResult => (stamp ? { ...result, degraded: stamp } : result);
   if (process.env.GBRAIN_ENFORCED_MEMBER !== undefined) { // GST-2476 G2: read as the enforced member's stdio server would answer
     const { enforcedRead } = await import('../cli/enforced-member.ts');
-    const result = await enforcedRead(engine, 'recall', 'recall', params, {
-      sourceId: ctx.sourceId,
-      ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
-      config: ctx.config,
-      retrieval: (m: unknown) => { if (m && typeof m === 'object') retrieval = m as Record<string, unknown>; },
-    }) as RecallVerbResult;
-    return stamped(result, degradedStampFor('recall', result, { retrieval }, []));
+    const result = await enforcedRead(engine, 'recall', 'recall', params, { sourceId: ctx.sourceId, ...(localFederated ? { localFederatedSourceIds: localFederated } : {}), config: ctx.config }) as RecallVerbResult;
+    return stamped(result, degradedStampFor('recall', result, null, []));
   }
   if (!oneShot || !isThinClient(ctx.config)) {
     const result = await op.handler(ctx, params) as RecallVerbResult;
