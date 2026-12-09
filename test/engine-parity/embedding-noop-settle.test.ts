@@ -32,7 +32,7 @@ async function admit(engine: BrainEngine, backend: ParityBackend): Promise<{ req
 
 parityTest('the no-op embedding settle finds a queued effect whose page already carries current vectors and settles it once', {
   methods: ['probeNoopEmbeddingSettle', 'lockNoopEmbeddingWindow', 'readNoopEmbeddingCandidates', 'settleNoopEmbeddingRows', 'putPage', 'sealChunks',
-    'setPageEmbeddingSignature', 'getPage', 'insertWriteRequestGroup', 'insertPublicationEffects'],
+    'setPageEmbeddingSignature', 'getPage', 'insertWriteRequestGroup'],
   timeout: 60000,
 }, async (engine, backend) => {
   await engine.putPage('notes/settle', { type: 'note', title: 'Settle', compiled_truth: 'settle body', timeline: '' });
@@ -41,8 +41,10 @@ parityTest('the no-op embedding settle finds a queued effect whose page already 
   const page = (await engine.getPage('notes/settle'))!;
   const empty = await engine.probeNoopEmbeddingSettle('0');
   const { request, incarnation } = await admit(engine, backend);
-  await engine.insertPublicationEffects({ requestId: request, revision: page.knowledge_revision!, sourceId: 'default', sourceIncarnation: incarnation, worktreeId: null,
-    effects: [{ kind: 'embedding', data: { page_id: page.id } }] });
+  const publication = { requestId: request, revision: page.knowledge_revision!, sourceId: 'default', sourceIncarnation: incarnation, worktreeId: null,
+    effects: [{ kind: 'embedding', data: { page_id: page.id } }] };
+  if (backend === 'rust') await (engine as unknown as RustEngine).openStore('probeNoopEmbeddingSettle').brain.insertPublicationEffects(publication);
+  else await engine.insertPublicationEffects(publication);
   const due = await engine.probeNoopEmbeddingSettle('0');
   const candidates = async (spec: { signature?: string; expectedModel?: string | null } = {}) => {
     const { newest, rows } = await engine.lockNoopEmbeddingWindow({ from: '0', limit: 50 });
