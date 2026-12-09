@@ -47,7 +47,7 @@ async function expectRefusal(run: () => Promise<unknown>, member: string): Promi
   });
 }
 
-describe.skipIf(requested)('Rule409 reachable SQL behavior smoke', () => {
+if (!requested) describe('Rule409 reachable SQL behavior smoke', () => {
   beforeAll(async () => {
     pglite = new PGLiteEngine();
     await pglite.connect({});

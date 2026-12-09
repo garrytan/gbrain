@@ -67,7 +67,7 @@ function expectRawSqlMember(error: Refusal, member: string): void {
   expect(error.detail).toBe(`member=${member} capability=raw_sql outcome=none written=nothing`);
 }
 
-describe.skipIf(productRequested)('Part 5 legacy SQL behavior smoke', () => {
+if (!productRequested) describe('Part 5 legacy SQL behavior smoke', () => {
   let engine: PGLiteEngine;
 
   beforeAll(async () => {
