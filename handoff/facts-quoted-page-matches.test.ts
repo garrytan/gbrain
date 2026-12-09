@@ -2,7 +2,7 @@
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { factsFromQuotedPages } from '../../src/core/search/transcript-quote.ts';
-import { parityArms } from './harness.ts';
+import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -50,4 +50,32 @@ parityTest('listFactQuotedPageMatches preserves slug, derivation and backstop pr
   expect(await engine.listFactQuotedPageMatches({ ids: [], pageTypes: ['chat'], backstop: BACKSTOP })).toEqual([]);
   expect(await factsFromQuotedPages(engine, [held, derived, backstop, deleted])).toEqual(new Set([held, derived, backstop, deleted]));
   return answer;
+});
+
+
+parityTest('listFactQuotedPageMatches deduplicates routes, retains version-only changes and respects source-qualified slugs', {
+  methods: ['listFactQuotedPageMatches', 'recordDerivationEdges', 'insertFacts', 'putPage', 'getPage', 'createVersion'], timeout: 60_000,
+}, async (engine, backend) => {
+  rowNum = 0;
+  await createSource(engine, backend, 'other');
+  await engine.putPage('chats/same', page('note'));
+  await engine.putPage('chats/same', page('chat'), { sourceId: 'other' });
+  await engine.putPage('chats/version', page('chat'));
+  await engine.putPage('notes/fixture', page('note'));
+  const versionPage = Number((await engine.getPage('chats/version'))!.id);
+  const otherPage = Number((await engine.getPage('chats/same', { sourceId: 'other' }))!.id);
+  const fact = await insertFact(engine, { source_markdown_slug: 'chats/version', source: 'mcp:put_page', source_session: 'put_page:chats/version' });
+  const isolated = await insertFact(engine, { source_markdown_slug: 'chats/same' });
+  await engine.recordDerivationEdges({ table: 'facts', id: String(fact) }, 'default', [
+    { table: 'pages', id: String(versionPage) }, { table: 'pages', id: String(otherPage) },
+  ]);
+  // Only the version timestamp advances: the stored page's updated_at stays before the fact.
+  await engine.createVersion('chats/version');
+  const matches = await engine.listFactQuotedPageMatches({ ids: [isolated, fact, fact, 2147483647], pageTypes: ['chat'], backstop: BACKSTOP });
+  expect(matches.map(r => [r.id === fact, r.page_id, r.source_id, r.slug, r.changed])).toEqual([
+    [true, otherPage, 'other', 'chats/same', false],
+    [true, versionPage, 'default', 'chats/version', true],
+  ]);
+  expect(await engine.listFactQuotedPageMatches({ ids: [fact], pageTypes: [], backstop: BACKSTOP })).toEqual([]);
+  return matches.map(({ source_id, slug, changed }) => ({ source_id, slug, changed }));
 });

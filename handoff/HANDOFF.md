@@ -1,3 +1,5 @@
+> Superseded checkpoint: read [CONTINUATION-2026-12-09.md](CONTINUATION-2026-12-09.md) first. Product now 94dcc3ef4b; final verify and census green. Receipt lifecycle decision pending.
+
 # C1a rotation checkpoint
 
 ## Heads and status
