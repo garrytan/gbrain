@@ -13,7 +13,7 @@
  * 4. Seam: a recording fake owner engine on a real owner socket; the MCP check spies on a PGLite engine's members.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -28,6 +28,9 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { withVerifiedLocalRegistration, type LocalRegistration, type LocalWriterEngine } from '../src/core/persistence/identity.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
+import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
+import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+import { openRustEngine } from '../src/core/rust-engine.ts';
 
 let dir: string;
 let server: OwnerEngineServer;
@@ -179,6 +182,57 @@ describe('a client of the owner, for a local caller', () => {
     expect(await withRemoteCaller(false, () => client.putPage!('local/scoped', {}))).toEqual({ slug: 'local/scoped' });
     expect(ran).toEqual(['putPage:local/page', 'putPage:local/scoped']);
   });
+});
+
+describe('a real Rust owner and client', () => {
+  // Value: protects=the actual Rust owner election, store members, socket codec and remote-call gate carry each of the
+  // six Part 6 reads end to end; fails_when=a route only works against a recording fake or a native member is absent;
+  // why_new=the unit socket test intentionally uses a fake to observe non-delivery; seam=none beyond the public addon
+  // and engine APIs; no_claim=the SQL/Rust result parity (the three-arm Part 6 proofs cover that separately)
+  test('a remote client transports every permitted Part 6 read through a live owner store', async () => {
+    const target = detectAddonTarget();
+    const addonPath = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${target ?? 'unsupported'}.node`);
+    expect(existsSync(addonPath)).toBe(true);
+    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: addonPath } });
+    const databasePath = mkdtempSync(join(tmpdir(), 'gbrain-owner-live-part6-'));
+    const owner = openRustEngine({ addon, databasePath });
+    const client = openRustEngine({ addon, databasePath });
+    try {
+      await owner.connect({ engine: 'pglite', database_path: databasePath } as never);
+      await client.connect({ engine: 'pglite', database_path: databasePath } as never);
+      expect(owner.ownerRole).toBe('owner');
+      expect(client.ownerRole).toBe('client');
+
+      const page = await owner.putPage('ipc/live', {
+        type: 'note', title: 'Owner transport', compiled_truth: 'body', timeline: '',
+        effective_date: new Date('2026-12-09T12:00:00.000Z'), frontmatter: { status: 'live' },
+      });
+      await owner.logChatUsage({ model: 'ipc', provider: 'test', phase: null, input_tokens: 1, output_tokens: 2,
+        cache_read_tokens: 3, cache_write_tokens: 4, cost_usd: 0.5, created_at: '2026-12-09T12:00:00.000Z' });
+
+      const direct = await Promise.all([
+        owner.readChatUsage(30), owner.probePageTypes([['note']], { sourceId: 'default', excludePrivate: true }),
+        owner.readLongPageSizes([page.id], { sourceId: 'default', excludePrivate: true }, { includeTimeline: true }),
+        owner.listPageStatusByRef([{ source_id: 'default', slug: page.slug }], { excludePrivate: true }),
+        owner.readPageReferenceDate('default', page.slug), owner.readVolunteerUsage(['default'], 30),
+      ]);
+      const remote = await withRemoteCaller(true, () => Promise.all([
+        client.readChatUsage(30), client.probePageTypes([['note']], { sourceId: 'default', excludePrivate: true }),
+        client.readLongPageSizes([page.id], { sourceId: 'default', excludePrivate: true }, { includeTimeline: true }),
+        client.listPageStatusByRef([{ source_id: 'default', slug: page.slug }], { excludePrivate: true }),
+        client.readPageReferenceDate('default', page.slug), client.readVolunteerUsage(['default'], 30),
+      ]));
+      expect(remote).toEqual(direct);
+      expect(remote[0].rows).toHaveLength(1);
+      expect(remote[1]).toMatchObject({ present: [true] });
+      expect(remote[3]).toEqual([{ source_id: 'default', slug: 'ipc/live', status: 'live' }]);
+      expect(remote[4]).toBe('2026-12-09T12:00:00.000000Z');
+    } finally {
+      await client.disconnect().catch(() => undefined);
+      await owner.disconnect().catch(() => undefined);
+      rmSync(databasePath, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe('the MCP dispatch marks its handler remote or local', () => {
