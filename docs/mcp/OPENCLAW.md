@@ -226,10 +226,18 @@ keyword), or explicit `ownerSessionPatterns`. Configure under
   denies on groups, channels, relays, webhooks, non-owner senders, and
   non-owner spawn lineage always override patterns)
 - `strictOwnerScope`: defaults to `false` so legacy pre-key callers omitting
-  `sessionKey` and 3-segment local owner-agent sessions continue working; set
-  `true` to restrict owner-brain access strictly to `main`,
-  `agent:<ownerAgentId>:main`, verified owner-private/attested sessions, and
-  subagents with verified owner parent lineage
+  `sessionKey`, owner crons (`agent:<ownerAgentId>:cron:*`), and 3-segment
+  local owner-agent sessions continue working; set `true` to restrict
+  owner-brain access strictly to `main`, `agent:<ownerAgentId>:main`,
+  verified owner-private/attested sessions, and subagents with verified owner
+  parent lineage (or an exact non-wildcard subagent key in
+  `ownerSessionPatterns` — wildcard globs like `agent:main:subagent:*` or
+  `agent:main:*` never bypass `strict_subagent_missing_lineage`). Under
+  `strictOwnerScope: true`, owner crons require host attestation or an explicit
+  cron-scoped entry in `ownerSessionPatterns` (such as `agent:main:cron:*`
+  for all owner crons or `agent:main:cron:owner-*` to allow trusted crons
+  while excluding untrusted ones; catch-all globs like `agent:main:*` do not
+  admit crons or local named sessions)
 
 The factory also accepts zero arguments from current hosts. Its `assemble`
 keeps the current prompt separate from fenced stored transcript history; an

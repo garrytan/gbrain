@@ -304,6 +304,229 @@ describe('P0 fail-closed session/room scope classifier', () => {
     expect(matchSessionGlob('agent:main:*', 'AGENT:MAIN:TOPIC-1')).toBe(true);
     expect(matchSessionGlob('agent:main:main', 'agent:main:other')).toBe(false);
   });
+
+  test('wildcard ownerSessionPatterns cannot bypass strictOwnerScope missing-lineage gate for subagents (GST-5998)', async () => {
+    const orphanSubagent = 'agent:main:subagent:orphan-1';
+    const pinnedSubagent = 'agent:main:subagent:pinned-worker-1';
+    const ownerMain = 'agent:main:main';
+
+    // Any wildcard glob in ownerSessionPatterns MUST fail closed under strictOwnerScope when lineage is absent
+    for (const patterns of [
+      ['agent:main:subagent:*'],
+      ['agent:main:main', 'agent:main:subagent:*'],
+      ['agent:main:*'],
+      ['*'],
+      ['agent:main:subagent:orphan-*'],
+    ]) {
+      const decision = classifySessionOwnerScope({
+        sessionKey: orphanSubagent,
+        policy: { ownerAgentIds: ['main'], ownerSessionPatterns: patterns, strictOwnerScope: true },
+      });
+      expect(decision).toMatchObject({
+        ownerBrainAllowed: false,
+        sessionClass: 'subagent',
+        reason: 'strict_subagent_missing_lineage',
+      });
+    }
+
+    // Valid owner parent lineage passes under strictOwnerScope even when subagents match a wildcard allowlist
+    const strictWithWildcard = {
+      ownerAgentIds: ['main'],
+      ownerSessionPatterns: [ownerMain, 'agent:main:subagent:*'],
+      strictOwnerScope: true,
+    };
+    for (const lineage of [
+      { parentSessionKey: ownerMain },
+      { spawnedBy: ownerMain },
+      { requesterSessionKey: ownerMain },
+    ]) {
+      expect(
+        classifySessionOwnerScope({
+          sessionKey: orphanSubagent,
+          ...lineage,
+          policy: strictWithWildcard,
+        }),
+      ).toMatchObject({ ownerBrainAllowed: true, sessionClass: 'subagent', reason: 'session_key_subagent' });
+    }
+
+    // Nested subagent with only another subagent parent stays denied; adding verified owner root allows it; tainted root denies it
+    const nestedChild2 = 'agent:main:subagent:child-2';
+    const parentSubagent1 = 'agent:main:subagent:parent-1';
+    const groupOrigin = 'agent:main:telegram:group:-100123456';
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: nestedChild2,
+        spawnedBy: parentSubagent1,
+        policy: strictWithWildcard,
+      }),
+    ).toMatchObject({ ownerBrainAllowed: false, sessionClass: 'subagent', reason: 'nested_subagent_unverified_origin' });
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: nestedChild2,
+        spawnedBy: parentSubagent1,
+        requesterSessionKey: ownerMain,
+        policy: strictWithWildcard,
+      }),
+    ).toMatchObject({ ownerBrainAllowed: true, sessionClass: 'subagent', reason: 'session_key_subagent' });
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: nestedChild2,
+        spawnedBy: parentSubagent1,
+        requesterSessionKey: groupOrigin,
+        policy: strictWithWildcard,
+      }),
+    ).toMatchObject({ ownerBrainAllowed: false, reason: 'non_owner_spawn_lineage' });
+
+    // Exact non-wildcard session key pins that specific subagent only
+    const pinnedPolicy = {
+      ownerAgentIds: ['main'],
+      ownerSessionPatterns: [pinnedSubagent, 'agent:main:subagent:*'],
+      strictOwnerScope: true,
+    };
+    expect(classifySessionOwnerScope({ sessionKey: pinnedSubagent, policy: pinnedPolicy })).toMatchObject({
+      ownerBrainAllowed: true,
+      sessionClass: 'subagent',
+      reason: 'session_key_subagent',
+    });
+    expect(classifySessionOwnerScope({ sessionKey: orphanSubagent, policy: pinnedPolicy })).toMatchObject({
+      ownerBrainAllowed: false,
+      sessionClass: 'subagent',
+      reason: 'strict_subagent_missing_lineage',
+    });
+
+    // Host attestation (senderIsOwner: true) still allows subagent under strictOwnerScope
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: orphanSubagent,
+        senderIsOwner: true,
+        policy: strictWithWildcard,
+      }),
+    ).toMatchObject({ ownerBrainAllowed: true, sessionClass: 'subagent', reason: 'session_key_subagent' });
+
+    // Non-strict mode preserves backwards compatibility for subagents
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: orphanSubagent,
+        policy: { ownerAgentIds: ['main'], ownerSessionPatterns: ['agent:main:subagent:*'] },
+      }),
+    ).toMatchObject({ ownerBrainAllowed: true, sessionClass: 'subagent', reason: 'session_key_subagent' });
+
+    // End-to-end ContextEngine.assemble() + compact() deny orphan subagent under strictOwnerScope + wildcard pattern
+    const ws = makePrivateOwnerWorkspace();
+    try {
+      const engine = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        sessionScopePolicy: strictWithWildcard,
+      });
+      const orphanRes = await engine.assemble({
+        sessionId: 'sub-orphan',
+        sessionKey: orphanSubagent,
+        messages: [],
+        prompt: 'Check tasks',
+      });
+      expect(orphanRes.systemPromptAddition).toBeUndefined();
+      const orphanCompact = await engine.compact({
+        sessionId: 'sub-orphan',
+        sessionKey: orphanSubagent,
+        sessionFile: join(ws, 'missing.jsonl'),
+      });
+      expect(orphanCompact.result?.gbrain_checkpoint).toEqual({ status: 'skipped', reason: 'non_owner_session' });
+
+      const attestedRes = await engine.assemble({
+        sessionId: 'sub-valid',
+        sessionKey: orphanSubagent,
+        messages: [],
+        prompt: 'Check tasks',
+        runtimeContext: { requesterSessionKey: ownerMain },
+      });
+      expect(attestedRes.systemPromptAddition).toContain('OWNER_PRIVATE_TASK_CANARY');
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  test('cron sessions preserve default compatibility while strictOwnerScope scopes trusted crons cleanly (GST-5998)', () => {
+    const trustedCron = 'agent:main:cron:owner-daily';
+    const untrustedCron = 'agent:main:cron:external-poll';
+
+    // Default (strictOwnerScope: false): owner agent crons remain allowed
+    expect(classifySessionOwnerScope({ sessionKey: trustedCron })).toMatchObject({
+      ownerBrainAllowed: true,
+      sessionClass: 'cron',
+      reason: 'session_key_cron',
+    });
+
+    // strictOwnerScope: true without patterns denies crons fail-closed
+    expect(classifySessionOwnerScope({ sessionKey: trustedCron, policy: { strictOwnerScope: true } })).toMatchObject({
+      ownerBrainAllowed: false,
+      sessionClass: 'cron',
+      reason: 'strict_owner_scope',
+    });
+
+    // Broad catch-all wildcard (agent:main:*) does NOT bypass strictOwnerScope for crons or local named sessions
+    const catchAllStrict = { ownerAgentIds: ['main'], ownerSessionPatterns: ['agent:main:*'], strictOwnerScope: true };
+    expect(classifySessionOwnerScope({ sessionKey: untrustedCron, policy: catchAllStrict })).toMatchObject({
+      ownerBrainAllowed: false,
+      sessionClass: 'cron',
+      reason: 'strict_owner_scope',
+    });
+    const freshLocal = 'agent:main:fresh-local';
+    expect(classifySessionOwnerScope({ sessionKey: freshLocal, policy: catchAllStrict })).toMatchObject({
+      ownerBrainAllowed: false,
+      sessionClass: 'unknown',
+      reason: 'strict_owner_scope',
+    });
+
+    // Explicit cron namespace allowlist (agent:main:cron:*) opts owner crons in under strictOwnerScope
+    const allOwnerCronsStrict = {
+      ownerAgentIds: ['main'],
+      ownerSessionPatterns: ['agent:main:main', 'agent:main:cron:*'],
+      strictOwnerScope: true,
+    };
+    expect(classifySessionOwnerScope({ sessionKey: trustedCron, policy: allOwnerCronsStrict })).toMatchObject({
+      ownerBrainAllowed: true,
+      sessionClass: 'cron',
+      reason: 'session_key_cron',
+    });
+    // Hard denies still override even explicit agent:main:cron:*
+    expect(classifySessionOwnerScope({ sessionKey: trustedCron, trigger: 'event', policy: allOwnerCronsStrict }).ownerBrainAllowed).toBe(false);
+    expect(classifySessionOwnerScope({ sessionKey: trustedCron, senderIsOwner: false, policy: allOwnerCronsStrict }).ownerBrainAllowed).toBe(false);
+    expect(classifySessionOwnerScope({ sessionKey: trustedCron, memoryAudience: { kind: 'conversation' }, policy: allOwnerCronsStrict }).ownerBrainAllowed).toBe(false);
+
+    // Scoped cron prefix allowlist admits trusted crons (and their subagents) while excluding untrusted crons (and theirs)
+    const scopedCronStrict = {
+      ownerAgentIds: ['main'],
+      ownerSessionPatterns: ['agent:main:main', 'agent:main:cron:owner-*', 'agent:main:subagent:*'],
+      strictOwnerScope: true,
+    };
+    expect(classifySessionOwnerScope({ sessionKey: trustedCron, policy: scopedCronStrict })).toMatchObject({
+      ownerBrainAllowed: true,
+      sessionClass: 'cron',
+      reason: 'session_key_cron',
+    });
+    expect(classifySessionOwnerScope({ sessionKey: untrustedCron, policy: scopedCronStrict })).toMatchObject({
+      ownerBrainAllowed: false,
+      sessionClass: 'cron',
+      reason: 'session_not_in_owner_patterns',
+    });
+    const fromTrustedCron = 'agent:main:subagent:from-trusted-cron';
+    const fromUntrustedCron = 'agent:main:subagent:from-untrusted-cron';
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: fromTrustedCron,
+        spawnedBy: trustedCron,
+        policy: scopedCronStrict,
+      }),
+    ).toMatchObject({ ownerBrainAllowed: true, sessionClass: 'subagent', reason: 'session_key_subagent' });
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: fromUntrustedCron,
+        spawnedBy: untrustedCron,
+        policy: scopedCronStrict,
+      }),
+    ).toMatchObject({ ownerBrainAllowed: false, reason: 'non_owner_spawn_lineage' });
+  });
 });
 
 describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(), and plugin hooks', () => {

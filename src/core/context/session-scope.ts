@@ -319,6 +319,23 @@ export function matchSessionGlob(pattern: string, value: string): boolean {
   return pi === p.length;
 }
 
+function isWildcardPattern(pattern: string): boolean {
+  return pattern.includes('*');
+}
+
+function patternExplicitlyScopesCron(pattern: string): boolean {
+  if (!isWildcardPattern(pattern)) return true;
+  const parts = pattern.trim().toLowerCase().split(':');
+  return (
+    parts[0] === 'agent' &&
+    Boolean(parts[1]) &&
+    !parts[1]!.includes('*') &&
+    parts[2] === 'cron' &&
+    parts.length >= 4 &&
+    Boolean(parts[3])
+  );
+}
+
 function classifyInternal(input: SessionScopeInput, depth: number): SessionScopeDecision {
   const rawKey = typeof input.sessionKey === 'string' ? input.sessionKey.trim() : '';
   const explicitAgentId = typeof input.agentId === 'string' && input.agentId.trim() ? input.agentId.trim().toLowerCase() : null;
@@ -470,6 +487,14 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
   const ownerPatterns = normalizeStringList(policy?.ownerSessionPatterns);
   const matchedOwnerPattern =
     ownerPatterns.length > 0 && rawKey.length > 0 && ownerPatterns.some((p) => matchSessionGlob(p, rawKey));
+  const matchedExactOwnerPattern =
+    ownerPatterns.length > 0 &&
+    rawKey.length > 0 &&
+    ownerPatterns.some((p) => !isWildcardPattern(p) && matchSessionGlob(p, rawKey));
+  const matchedCronOwnerPattern =
+    ownerPatterns.length > 0 &&
+    rawKey.length > 0 &&
+    ownerPatterns.some((p) => patternExplicitlyScopesCron(p) && matchSessionGlob(p, rawKey));
   if (ownerPatterns.length > 0 && !matchedOwnerPattern) {
     return { ownerBrainAllowed: false, sessionClass: keyClass, agentId: effectiveAgentId, reason: 'session_not_in_owner_patterns' };
   }
@@ -482,6 +507,9 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
   // match on a shared key like agent:main:main under dmScope: main).
   const hasHostOwnerAttestation = input.senderIsOwner === true;
   const hasExplicitOwnerAttestation = hasHostOwnerAttestation || matchedOwnerPattern;
+  // Strict per-session attestation excludes wildcard globs so patterns like
+  // "agent:main:subagent:*" or "agent:main:*" cannot bypass strictOwnerScope.
+  const hasPerSessionOwnerAttestation = hasHostOwnerAttestation || matchedExactOwnerPattern;
   const hasChannelChatContext = Boolean(
     input.channelContext &&
     typeof input.channelContext === 'object' &&
@@ -515,14 +543,14 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
   }
 
   if (keyClass === 'subagent') {
-    if (policy?.strictOwnerScope && !hasVerifiedNonSubagentAncestor && !hasExplicitOwnerAttestation) {
+    if (policy?.strictOwnerScope && !hasVerifiedNonSubagentAncestor && !hasPerSessionOwnerAttestation) {
       return { ownerBrainAllowed: false, sessionClass: 'subagent', agentId: effectiveAgentId, reason: 'strict_subagent_missing_lineage' };
     }
     return { ownerBrainAllowed: true, sessionClass: 'subagent', agentId: effectiveAgentId, reason: 'session_key_subagent' };
   }
 
   if (keyClass === 'cron') {
-    if (policy?.strictOwnerScope && !hasExplicitOwnerAttestation) {
+    if (policy?.strictOwnerScope && !hasHostOwnerAttestation && !matchedCronOwnerPattern) {
       return { ownerBrainAllowed: false, sessionClass: 'cron', agentId: effectiveAgentId, reason: 'strict_owner_scope' };
     }
     return { ownerBrainAllowed: true, sessionClass: 'cron', agentId: effectiveAgentId, reason: 'session_key_cron' };
@@ -542,7 +570,7 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
   const isOwnerLocalNamedSession =
     parts[0] === 'agent' && parts.length === 3 && Boolean(parts[1]) && Boolean(parts[2]);
   if (isOwnerLocalNamedSession) {
-    if (policy?.strictOwnerScope && !hasExplicitOwnerAttestation) {
+    if (policy?.strictOwnerScope && !hasPerSessionOwnerAttestation) {
       return { ownerBrainAllowed: false, sessionClass: 'unknown', agentId: effectiveAgentId, reason: 'strict_owner_scope' };
     }
     return { ownerBrainAllowed: true, sessionClass: 'unknown', agentId: effectiveAgentId, reason: 'local_owner_agent_session' };

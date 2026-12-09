@@ -236,7 +236,10 @@ export function latestLedgerMatch<T extends { harness: string; path: string; upd
 
 /** An OpenClaw path setting: a leading ~ is OpenClaw's home, a relative path is from the current directory. */
 export function openclawPath(p: string): string {
-  return resolve(p === '~' ? openclawHome() : p.startsWith('~/') ? join(openclawHome(), p.slice(2)) : p);
+  if (p === '~') return resolve(openclawHome());
+  if (p.startsWith('~/')) return resolve(join(openclawHome(), p.slice(2)));
+  if (p.startsWith('~\\')) return resolve(join(openclawHome(), ...p.slice(2).split(/[\\/]+/)));
+  return resolve(p);
 }
 
 /** OpenClaw's state directory: OPENCLAW_STATE_DIR, else <OpenClaw home>/.openclaw (or .openclaw-<profile>), canonicalized through symlinks. */

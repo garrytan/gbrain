@@ -3,11 +3,11 @@
  * which is OPENCLAW_HOME when it is set, the same as the default agent's.
  */
 import { afterAll, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { withEnv } from './helpers/with-env.ts';
-import { openclawSkillRoots } from '../src/core/setup/openclaw-skill-plugin.ts';
+import { openclawExtraDirs, openclawSkillRoots } from '../src/core/setup/openclaw-skill-plugin.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'gbrain-oc-agent-skills-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -20,5 +20,108 @@ test("a roster agent's ~/ workspace resolves under OPENCLAW_HOME", async () => {
   await withEnv({ HOME: home, OPENCLAW_HOME: openclawHome, OPENCLAW_STATE_DIR: undefined, OPENCLAW_CONFIG_PATH: undefined, OPENCLAW_PROFILE: undefined }, async () => {
     const roster = [{ id: 'writer', workspace: '~/ws' }, { id: 'other', workspace: '~/elsewhere' }];
     expect(openclawSkillRoots('writer', null, { roster }).roots).toEqual([{ dir: join(openclawHome, 'ws', 'skills'), source: 'openclaw-workspace' }]);
+  });
+});
+
+test('openclawExtraDirs parses skills.load.extraDirs safely: tilde, relative, dedupe (last-listed wins), boundary safety, and missing/malformed/unreadable config (GST-5897)', async () => {
+  const home = join(root, 'extra-home');
+  const openclawHome = join(root, 'extra-oc-home');
+  const state = join(root, 'extra-state');
+  const lowDir = join(openclawHome, '.gskills', 'low');
+  const highDir = join(root, 'rel-high');
+  const winTildeDir = join(openclawHome, '.gskills', 'win-local');
+  const aliasLink = join(root, 'low-alias');
+  const regularFile = join(root, 'not-a-dir.txt');
+  const wsSkills = join(state, 'workspace', 'skills');
+  const managedSkills = join(state, 'skills');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(lowDir, { recursive: true });
+  mkdirSync(highDir, { recursive: true });
+  mkdirSync(winTildeDir, { recursive: true });
+  mkdirSync(wsSkills, { recursive: true });
+  mkdirSync(managedSkills, { recursive: true });
+  symlinkSync(lowDir, aliasLink);
+  writeFileSync(regularFile, 'plain file');
+
+  const baseEnv = {
+    HOME: home,
+    OPENCLAW_HOME: openclawHome,
+    OPENCLAW_STATE_DIR: state,
+    OPENCLAW_CONFIG_PATH: undefined,
+    OPENCLAW_PROFILE: undefined,
+  };
+
+  // Missing openclaw.json -> []
+  await withEnv(baseEnv, async () => {
+    expect(openclawExtraDirs()).toEqual([]);
+  });
+
+  // Malformed JSON5, non-object JSON, and non-array extraDirs -> [] without throwing
+  for (const raw of ['{ invalid json', '[]', '"str"', 'null', JSON.stringify({ skills: { load: { extraDirs: 'not-an-array' } } })]) {
+    writeFileSync(join(state, 'openclaw.json'), raw);
+    await withEnv(baseEnv, async () => {
+      expect(openclawExtraDirs()).toEqual([]);
+    });
+  }
+
+  // Unreadable openclaw.json path (EISDIR) -> [] without throwing
+  const dirConfig = join(root, 'config-is-a-dir');
+  mkdirSync(dirConfig, { recursive: true });
+  await withEnv({ ...baseEnv, OPENCLAW_CONFIG_PATH: dirConfig }, async () => {
+    expect(openclawExtraDirs()).toEqual([]);
+  });
+
+  // Valid JSON5 with tilde (POSIX & Windows), relative path, duplicates (including symlink alias),
+  // non-string/blank/control-char/~otheruser/filesystem-root entries, and overlap with workspace/managed
+  const relHigh = relative(process.cwd(), highDir);
+  writeFileSync(
+    join(state, 'openclaw.json'),
+    `{
+      // JSON5 comment
+      skills: {
+        load: {
+          extraDirs: [
+            "~/.gskills/low",
+            ${JSON.stringify(relHigh)},
+            "~/.gskills/win-local",
+            ${JSON.stringify('~\\.gskills\\win-local')},
+            ${JSON.stringify(aliasLink)},
+            ${JSON.stringify(wsSkills)},
+            ${JSON.stringify(regularFile)},
+            "~/does-not-exist",
+            "~otheruser/skills",
+            ${JSON.stringify('/tmp/bad\u0000path')},
+            "/",
+            "   ",
+            42,
+            null,
+          ],
+        },
+      },
+    }`,
+  );
+
+  await withEnv(baseEnv, async () => {
+    const extras = openclawExtraDirs();
+    // Deduplicated preserving last-listed-wins config order (lowest first -> aliasLink moved after relHigh & win-local)
+    expect(extras).toEqual([
+      highDir,
+      winTildeDir,
+      aliasLink,
+      wsSkills,
+      regularFile,
+      join(openclawHome, 'does-not-exist'),
+    ]);
+
+    // openclawSkillRoots reverses extraDirs so last-listed (lowDir via aliasLink) beats winTildeDir beats highDir,
+    // drops missing dirs and regular files, and keeps workspace/managed ahead of extraDirs without duplicates.
+    const { roots } = openclawSkillRoots('main', null, { roster: [] });
+    expect(roots).toEqual([
+      { dir: realpathSync(wsSkills), source: 'openclaw-workspace' },
+      { dir: realpathSync(managedSkills), source: 'openclaw-managed' },
+      { dir: realpathSync(lowDir), source: 'openclaw-extra' },
+      { dir: realpathSync(winTildeDir), source: 'openclaw-extra' },
+      { dir: realpathSync(highDir), source: 'openclaw-extra' },
+    ]);
   });
 });

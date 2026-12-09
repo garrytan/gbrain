@@ -185,7 +185,8 @@ function openclawConfig(): Cfg {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {}; // silent-read-ok: no openclaw.json means OpenClaw runs on its defaults (no extra dirs, listing on, reads unrestricted)
     throw err;
   }
-  return (parseJson5ish(text) as Cfg | undefined) ?? {};
+  const parsed = parseJson5ish(text);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Cfg) : {};
 }
 
 function agentConfig(cfg: Cfg, agentId: string): Cfg {
@@ -253,10 +254,37 @@ export function openclawAgentWorkspace(agentId: string, roster: RosterEntry[], c
   return join(openclawStateDir(), `workspace-${agentId.toLowerCase()}`);
 }
 
-/** skills.load.extraDirs from openclaw.json, as OpenClaw resolves them (~ expanded), in config order. */
+/**
+ * skills.load.extraDirs from openclaw.json, resolved via openclawPath (~ expanded),
+ * deduplicated in config order (lowest precedence first; last listed wins).
+ * Ignores missing, malformed, or unreadable openclaw.json and rejects control characters,
+ * ~otheruser paths, and filesystem root entries.
+ */
 export function openclawExtraDirs(): string[] {
-  const dirs = openclawConfig().skills?.load?.extraDirs;
-  return Array.isArray(dirs) ? dirs.filter((d): d is string => typeof d === 'string' && d.trim() !== '').map((d) => openclawPath(d.trim())) : [];
+  let dirs: unknown;
+  try {
+    dirs = openclawConfig().skills?.load?.extraDirs;
+  } catch {
+    // silent-read-ok: an unreadable openclaw.json defines no skills.load.extraDirs
+    return [];
+  }
+  if (!Array.isArray(dirs)) return [];
+  const out: string[] = [];
+  const indexByKey = new Map<string, number>();
+  for (const raw of dirs) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) continue;
+    if (trimmed.startsWith('~') && trimmed !== '~' && !trimmed.startsWith('~/') && !trimmed.startsWith('~\\')) continue;
+    const resolved = openclawPath(trimmed);
+    const key = canonicalizePath(resolved);
+    if (dirname(resolved) === resolved || dirname(key) === key) continue;
+    const prior = indexByKey.get(key);
+    if (prior !== undefined) out[prior] = '';
+    indexByKey.set(key, out.length);
+    out.push(resolved);
+  }
+  return out.filter(Boolean);
 }
 
 /**
