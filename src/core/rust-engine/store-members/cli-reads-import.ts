@@ -2,7 +2,7 @@
  * The source reads of the CLI import path (BrainEngine listSourceRecords, readSourceIncarnation, hasCompanyBrainReceipt, readGuestSourceRow),
  * served by gbrain-store `cli_reads::import`. What the store does not keep: rust/docs/store/cli-reads-import.md.
  */
-import type { GuestSourceLookupRow, SourceIncarnationRow, SourceRecordRow } from '../../engine.ts';
+import type { GuestSourceLookupRow, LinkPageMetadataRow, SourceIncarnationRow, SourceRecordRow } from '../../engine.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
@@ -16,6 +16,14 @@ export const readSourceIncarnation: StoreMember<[sourceId: string], SourceIncarn
 
 export const hasCompanyBrainReceipt: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
   storeCall({ member: 'hasCompanyBrainReceipt', sourceId }, () => brain.hasCompanyBrainReceipt(sourceId));
+
+/** Live page metadata for the link resolver, including aliases and attendance fields. */
+export const listLinkPageMetadata: StoreMember<[sourceId?: string], LinkPageMetadataRow[]> = (brain, sourceId) =>
+  storeCall({ member: 'listLinkPageMetadata' }, () => brain.listLinkPageMetadata(sourceId ?? null));
+
+/** One source's live link metadata for the named slugs, in byte order. */
+export const listLinkPageMetadataForSlugs: StoreMember<[sourceId: string, slugs: readonly string[]], LinkPageMetadataRow[]> = (brain, sourceId, slugs) =>
+  storeCall({ member: 'listLinkPageMetadataForSlugs', sourceId }, () => brain.readLinkPageMetadataForSlugs(sourceId, [...slugs]));
 
 /**
  * The store keeps no guest_sources table, so it answers "not a guest" for every source. A source whose config says
