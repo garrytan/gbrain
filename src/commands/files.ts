@@ -7,6 +7,8 @@ import { hashStorageFile, uploadUnchangedFile, type StorageBackend, type Storage
 import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
+import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
+import { isMissingSchemaObject } from '../core/utils.ts';
 
 /** Size threshold: files >= 100 MB use TUS resumable upload */
 const SIZE_THRESHOLD = 100 * 1024 * 1024;
@@ -505,7 +507,11 @@ async function verifyFiles(engine: BrainEngine) {
       let localPath: string | null = null;
       try {
         localPath = await engine.readSourceLocalPathForVerify(sid);
-      } catch { /* sources table unavailable — fall back to sync.repo_path */ }
+      } catch (error) {
+        rethrowCapabilityRefusal(error);
+        if (!isMissingSchemaObject(error, 'table', 'sources')) throw error;
+        // Pre-migration sources table unavailable — fall back to sync.repo_path.
+      }
       sourceLocalPathCache.set(sid, localPath);
     }
     return sourceLocalPathCache.get(sid) ?? (repoPath ? String(repoPath) : null);
