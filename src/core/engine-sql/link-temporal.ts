@@ -21,6 +21,7 @@ import {
   type AssertionRow, type ExistingRow, type RelationshipEvidence, type RelationshipKey, type TransitionRow,
 } from '../link-relationships.ts';
 import type { SqlExecutor } from './executor.ts';
+import { writeLinkRelationshipState } from './link-temporal-producers6a.ts';
 
 type Exec = Pick<SqlExecutor, 'executeRaw'>;
 
