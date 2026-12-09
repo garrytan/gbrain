@@ -1,35 +1,136 @@
 ---
 name: brain-pdf
-version: 0.2.0
-description: |
-  Render an existing GBrain page to a publication-quality PDF using gstack's
-  `make-pdf` binary. Fetches the authoritative page from GBrain, strips private
-  sections via `gbrain publish --markdown`, sanitizes unmapped emoji without
-  dropping CJK or math symbols, keeps private temp files cleaned up, and leaves
-  the brain page as source of truth. Not for exporting a full brain archive zip
-  (use brain-export), importing a PDF into GBrain (use pdf-ingest), sharing web
-  HTML (use publish), or converting arbitrary local Markdown files (use
-  render-pdf).
+version: 0.1.0
+description: Generate a publication-quality PDF from any brain page via the gstack make-pdf binary. Strips private sections the way gbrain publish does, sanitizes emoji, applies running headers and page numbers. Brain page is always the source of truth; PDF is a rendering.
 triggers:
   - "make pdf from brain"
   - "brain pdf"
   - "convert brain page to pdf"
-  - "render brain page as pdf"
-  - "export brain page to pdf"
-  - "turn this gbrain page into a pdf"
-tools:
-  - exec
-  - read
-mutating: false
-writes_pages: false
-proactive: on-request
+  - "publish this page as pdf"
+  - "export brain page"
 ---
 
-# brain-pdf — Render a GBrain Page to Publication-Quality PDF
+# brain-pdf — Render a Brain Page to Publication-Quality PDF
+
+> **Convention:** see [conventions/quality.md](../conventions/quality.md) for
+> output rules. The PDF is a rendering — never the primary artifact. If a
+> PDF exists, the source brain page exists behind it.
+
+## The rule
+
+The brain page is ALWAYS the source of truth. The PDF is a rendering of
+it, never a standalone artifact. If a PDF exists somewhere, the brain
+page must exist behind it.
+
+## What this does
+
+Renders a brain page (markdown with frontmatter) into a
+publication-quality PDF using the gstack `make-pdf` binary. Output is
+suitable for:
+
+- Sharing a personalized book mirror as a file
+- Delivering a strategic-reading playbook as a clean read
+- Producing a briefing or report with running headers and page numbers
+- Archiving a long-form essay in a portable format
+
+## Prerequisite: gstack make-pdf
+
+This skill depends on the gstack `make-pdf` binary at:
+
+```
+$HOME/.claude/skills/gstack/make-pdf/dist/pdf
+```
+
+The user must have gstack co-installed. If absent, the skill cannot run.
+A future v0.26+ may bundle a fallback PDF renderer; for v0.25.1 gstack
+is a soft prereq.
+
+Verify it exists before invoking:
+
+```bash
+P="$HOME/.claude/skills/gstack/make-pdf/dist/pdf"
+[ -x "$P" ] || { echo "make-pdf not installed; install gstack" >&2; exit 1; }
+```
+
+## Workflow
+
+```
+1. RESOLVE  → Confirm the brain page exists (gbrain get <slug>).
+2. STRIP    → `gbrain publish --markdown` removes what `gbrain publish`
+              removes: frontmatter, the Timeline, fact and takes blocks,
+              comments, citations and brain links.
+3. RENDER   → Invoke make-pdf with sane defaults (no --cover, no --toc).
+4. DELIVER  → Hand the PDF to the requester via the agent's preferred
+              channel (do not use raw `MEDIA:` tags on Telegram —
+              they fail silently).
+```
+
+## Invocation
+
+```bash
+SLUG="path/to/page"
+P="$HOME/.claude/skills/gstack/make-pdf/dist/pdf"
+
+# 1. Confirm the page exists.
+gbrain get "$SLUG" > /dev/null || { echo "Page $SLUG not found" >&2; exit 1; }
+
+# 2. Get the raw markdown. Two paths: read from the brain repo (if user
+#    syncs locally) OR ask gbrain for the body via the API.
+#    Work files go in a private directory (mktemp -d makes it 0700), never a
+#    fixed /tmp path another user could read or create first.
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/brain-pdf-XXXXXX") || exit 1
+BRAIN_DIR=$(gbrain config get sync.repo_path 2>/dev/null || echo)
+if [ -n "$BRAIN_DIR" ] && [ -f "$BRAIN_DIR/$SLUG.md" ]; then
+  RAW="$BRAIN_DIR/$SLUG.md"
+else
+  RAW="$WORK/page.md"
+  gbrain get "$SLUG" > "$WORK/get.md" || exit 1   # prints the page as markdown with frontmatter
+  # A guest page opens with an attribution warning line before its frontmatter; drop it so the strip finds the frontmatter.
+  awk 'NR==1 && /^\[outside guest /{next} {print}' "$WORK/get.md" > "$RAW"
+fi
+
+# 3. Strip private sections exactly as gbrain publish does. A page whose
+#    frontmatter never closes is refused; stop and report it.
+CLEAN="$WORK/clean.md"
+gbrain publish "$RAW" --markdown --out "$CLEAN" || exit 1
+[ -n "$(tr -d '[:space:]' < "$CLEAN")" ] || { echo "brain-pdf: nothing to render for $SLUG after removing private sections" >&2; exit 1; }
+
+# 4. Render. NO --cover, NO --toc by default — they look corporate
+#    and waste space. Add them only if explicitly requested.
+#    Report success only when make-pdf succeeded and wrote the file.
+OUT="$WORK/$(basename "$SLUG").pdf"
+CONTAINER=1 "$P" generate "$CLEAN" "$OUT" || { echo "brain-pdf: make-pdf failed for $SLUG; no PDF was written" >&2; exit 1; }
+[ -s "$OUT" ] || { echo "brain-pdf: make-pdf wrote no PDF for $SLUG" >&2; exit 1; }
+
+echo "Rendered: $OUT"
+```
+
+`CONTAINER=1` is mandatory in containerized environments — it tells
+Playwright to skip Chromium sandboxing. Harmless on bare-metal.
+
+## Common patterns
+
+```bash
+# Default — clean PDF, no cover, no TOC
+brain-pdf <slug>
+
+# Draft watermark for in-progress work
+CONTAINER=1 "$P" generate --watermark DRAFT "$CLEAN" "$OUT"
+
+# Optional cover + TOC if the user explicitly asks
+CONTAINER=1 "$P" generate --cover --toc "$CLEAN" "$OUT"
+
+# Custom title + author override (otherwise pulled from frontmatter)
+CONTAINER=1 "$P" generate --title "Custom Title" --author "Custom Author" "$CLEAN" "$OUT"
+```
+
+## Hardening notes
+
+The calibrated routing prefix above is preserved from `v0.60.781.0`. The hardened operational workflow below incorporates all eval-loop safety gates and verified commands from `#11257`.
 
 The brain page stays the source of truth; the PDF is a clean, stripped rendering of that page.
 
-## Dedup (sharp boundaries)
+### Dedup (sharp boundaries)
 
 | Request | Route |
 |---|---|
@@ -39,14 +140,14 @@ The brain page stays the source of truth; the PDF is a clean, stripped rendering
 | Ingest an external PDF file into GBrain notes | `pdf-ingest` |
 | Publish a brain page as a password-protected HTML page | GBrain `publish` |
 
-## What it needs
+### What it needs
 
 - **GBrain CLI** (`gbrain get`, `gbrain publish --markdown`) with access to the target page.
 - **`make-pdf` binary (required):** resolved from `MAKE_PDF_BIN`, `GSKILLS_MAKE_PDF`, `PATH`, XDG data dir, or harness skill directories. Also requires its headless Chromium runtime (if `make-pdf` exits `4` reporting a missing browser, run `"$P" setup` once). If `make-pdf` is absent, stop and tell the user to install gstack or set `MAKE_PDF_BIN` / `GSKILLS_MAKE_PDF`.
 - **Bash** (3.2+ on macOS or 4+ on Linux; on Windows use WSL or Git Bash) and **Python 3**.
 - **Fonts:** `fonts-liberation` + `fonts-noto-cjk` (Debian/Ubuntu: `apt install fonts-liberation fonts-noto-cjk`; macOS: `brew install --cask font-liberation font-noto-sans-cjk`; minimum body 10pt, default 11pt, chrome 9pt).
 
-## Workflow
+### Workflow
 
 1. Validate `SLUG` strictly (`^[a-z0-9][a-z0-9/_-]*$`, no `..`, no leading `/`) and read the **authoritative** page directly from GBrain (`gbrain get "$SLUG"`) so stale local checkouts never render older or unredacted revisions.
 2. Strip structured private sections **first** via `gbrain publish --markdown` (never hand-strip). Note that `gbrain publish --markdown` removes structured blocks (frontmatter, Timeline, facts/takes, comments, private links) but does not inspect arbitrary body prose — have the user confirm body prose is safe for the target recipient before sharing externally. Let `make-pdf` extract the running header title from the rendered HTML `<h1>` (avoiding naive Markdown `#` regexes that misfire on code comments or raw links); only pass `--title` / `--author` when explicitly supplied by the user (rejecting values starting with `-`).
@@ -54,7 +155,7 @@ The brain page stays the source of truth; the PDF is a clean, stripped rendering
 4. Keep Chromium sandboxing enabled on desktops; pass `CONTAINER=1` **only** when running as root or inside a container.
 5. Delete raw/intermediate temporary files via an `EXIT` trap while keeping the rendered PDF in `$OUT`.
 
-## Invocation
+### Invocation
 
 ```bash
 #!/usr/bin/env bash
@@ -107,7 +208,7 @@ fi
 echo "Rendered: $OUT"
 ```
 
-### Optional flags (only when the user asks)
+#### Optional flags (only when the user asks)
 
 Pass validated non-flag-prefixed values inside `ARGS`:
 - `--watermark DRAFT` for in-progress work
