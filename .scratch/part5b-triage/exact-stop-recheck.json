@@ -1,0 +1,466 @@
+{
+  "part5_sha": "51fe4d369b51d9c2c51132bb19cc2054925260bb",
+  "total": 590,
+  "named_stops": 73,
+  "remaining_gaps": 517,
+  "carried": 0,
+  "pins": {
+    "readPageViewDigest": [
+      "test/legacy-page-view-digest.test.ts:69"
+    ],
+    "writePageViewDigest": [
+      "test/legacy-page-view-digest.test.ts:70"
+    ],
+    "findSecretEntryByMac": [
+      "test/legacy-part5-refusal-secrets.test.ts:145"
+    ],
+    "secretEntryExists": [
+      "test/legacy-part5-refusal-secrets.test.ts:146"
+    ],
+    "insertSecretOccurrence": [
+      "test/legacy-part5-refusal-secrets.test.ts:147"
+    ],
+    "readSecretEntry": [
+      "test/legacy-part5-refusal-secrets.test.ts:148"
+    ],
+    "listSecretOccurrences": [
+      "test/legacy-part5-refusal-secrets.test.ts:149"
+    ],
+    "listSecretEntrySummaries": [
+      "test/legacy-part5-refusal-secrets.test.ts:150"
+    ],
+    "listAllowedSecretMacs": [
+      "test/legacy-part5-refusal-secrets.test.ts:151"
+    ],
+    "insertBackupSecretEntry": [
+      "test/legacy-part5-refusal-secrets.test.ts:152"
+    ],
+    "deleteUnreferencedSecretEntry": [
+      "test/legacy-part5-refusal-secrets.test.ts:153"
+    ],
+    "readRestorePageHit": [
+      "test/legacy-part5-refusal-secrets.test.ts:154"
+    ],
+    "markSecretEntryAllowed": [
+      "test/legacy-part5-refusal-secrets.test.ts:155"
+    ],
+    "insertSecretEntry": [
+      "test/legacy-part5-refusal-secrets.test.ts:156"
+    ],
+    "readBackupEntryHold": [
+      "test/legacy-part5-refusal-secrets.test.ts:157"
+    ],
+    "insertBackupSecretOccurrence": [
+      "test/legacy-part5-refusal-secrets.test.ts:158"
+    ],
+    "listSecretHoldingPages": [
+      "test/legacy-part5-refusal-secrets.test.ts:159"
+    ],
+    "readPageRedactionRow": [
+      "test/legacy-part5-refusal-secrets.test.ts:160"
+    ],
+    "listTimelineDedupRows": [
+      "test/legacy-part5-refusal-secrets.test.ts:161"
+    ],
+    "readRawDataValue": [
+      "test/legacy-part5-refusal-secrets.test.ts:162"
+    ],
+    "listChunkTextsForRedaction": [
+      "test/legacy-part5-refusal-secrets.test.ts:163"
+    ],
+    "deleteChunksByIds": [
+      "test/legacy-part5-refusal-secrets.test.ts:164"
+    ],
+    "setRedactedPageFields": [
+      "test/legacy-part5-refusal-secrets.test.ts:165"
+    ],
+    "setRedactedRowText": [
+      "test/legacy-part5-refusal-secrets.test.ts:166"
+    ],
+    "listVersionBodiesForRedaction": [
+      "test/legacy-part5-refusal-secrets.test.ts:167"
+    ],
+    "setRetainedVersionBody": [
+      "test/legacy-part5-refusal-secrets.test.ts:168"
+    ],
+    "countPageVersionRows": [
+      "test/legacy-part5-refusal-secrets.test.ts:169"
+    ],
+    "listUnreviewedSyncTombstones": [
+      "test/part5-refusal-other.test.ts:129"
+    ],
+    "readSynopsisTierSources": [
+      "test/part5-refusal-other.test.ts:135"
+    ],
+    "closedLoopWithActiveFact": [
+      "test/part5-refusal-other.test.ts:141"
+    ],
+    "listWalkChunkRows": [
+      "test/part5-refusal-other.test.ts:147"
+    ],
+    "listSymbolChunkIds": [
+      "test/part5-refusal-other.test.ts:153"
+    ],
+    "listOpenTwinRows": [
+      "test/part5-refusal-other.test.ts:159"
+    ],
+    "listLivePagesByFileName": [
+      "test/part5-refusal-other.test.ts:167"
+    ],
+    "listLivePagesSharingFrontmatterId": [
+      "test/part5-refusal-other.test.ts:168",
+      "test/part5-refusal-other.test.ts:256"
+    ],
+    "listConceptInputRows": [
+      "test/part5-refusal-other.test.ts:177"
+    ],
+    "listAtomLineageRows": [
+      "test/part5-refusal-other.test.ts:178"
+    ],
+    "listUnembeddedChunkPages": [
+      "test/part5-refusal-other.test.ts:179"
+    ],
+    "probeUntypedPathPrefix": [
+      "test/part5-refusal-other.test.ts:218"
+    ],
+    "listConceptLineageRows": [
+      "test/part5-refusal-other.test.ts:219"
+    ],
+    "listLabelledPages": [
+      "test/part5-refusal-other.test.ts:220"
+    ],
+    "listClearDependents": [
+      "test/part5-refusal-other.test.ts:221",
+      "test/part5-refusal-other.test.ts:258"
+    ],
+    "listContextualRetrievalModes": [
+      "test/part5-refusal-other.test.ts:222",
+      "test/part5-refusal-other.test.ts:259"
+    ],
+    "listLiveLabelRows": [
+      "test/part5-refusal-other.test.ts:257",
+      "test/part5-refusal-other.test.ts:282"
+    ],
+    "countLivePagesAtPathPrefix": [
+      "test/part5-refusal-other.test.ts:278"
+    ],
+    "hasSegmentedHistory": [
+      "test/part5-refusal-other.test.ts:279"
+    ],
+    "listLivePagesBySourcePaths": [
+      "test/part5-refusal-other.test.ts:280"
+    ],
+    "readLivePagesByIds": [
+      "test/part5-refusal-other.test.ts:281"
+    ],
+    "restoreConsolidationTie": [
+      "test/part5-refusal-other.test.ts:283"
+    ],
+    "setSourceContextualMode": [
+      "test/part5-refusal-other.test.ts:284"
+    ],
+    "listOpenFactsWindow": [
+      "test/part5-refusal-other.test.ts:315"
+    ],
+    "tightenDatabaseFactVisibility": [
+      "test/part5-refusal-other.test.ts:316"
+    ],
+    "chronicleStore": [
+      "test/part5-refusal-other.test.ts:317"
+    ],
+    "listActiveSourceIds": [
+      "test/part5-refusal-other.test.ts:318"
+    ],
+    "countConversationPipelinePages": [
+      "test/part5-refusal-other.test.ts:334"
+    ],
+    "countLegacyUnknownBySource": [
+      "test/part5-refusal-other.test.ts:335"
+    ],
+    "readPurgeSourceLocalPath": [
+      "test/part5-refusal-other.test.ts:336"
+    ],
+    "listGitEffectsCarryingReason": [
+      "test/part5-refusal-other.test.ts:337"
+    ],
+    "claimCoalescedGitEffects": [
+      "test/part5-rule409-reachable-guards.test.ts:86"
+    ],
+    "hasRearmableTargets": [
+      "test/part5-rule409-reachable-guards.test.ts:87"
+    ],
+    "listWriterVersions": [
+      "test/part5-rule409-reachable-guards.test.ts:88"
+    ],
+    "recentWriterVersions": [
+      "test/part5-rule409-reachable-guards.test.ts:89",
+      "test/part5-rule409-reachable-guards.test.ts:90"
+    ],
+    "readHeldConceptRows": [
+      "test/part5-rule409-reachable-guards.test.ts:91"
+    ],
+    "countWaitingJobs": [
+      "test/part5-rule409-reachable-guards.test.ts:92"
+    ],
+    "listRestorableAtoms": [
+      "test/part5-refusal-other.test.ts:196; loop:206"
+    ],
+    "countKeptAtomRetirements": [
+      "test/part5-refusal-other.test.ts:197; loop:206"
+    ],
+    "listSymbolLanguages": [
+      "test/part5-refusal-other.test.ts:198; loop:206"
+    ],
+    "listSupportedChunkIds": [
+      "test/part5-refusal-other.test.ts:199; loop:206"
+    ],
+    "listStaleAtoms": [
+      "test/part5-refusal-other.test.ts:200; loop:206"
+    ],
+    "listChronicleEventVisibilityRows": [
+      "test/part5-refusal-other.test.ts:201; loop:206"
+    ],
+    "listAliasOnlyPrivatePages": [
+      "test/part5-refusal-other.test.ts:202; loop:206"
+    ],
+    "listNamedVisibilityRows": [
+      "test/part5-refusal-other.test.ts:203; loop:206"
+    ],
+    "countOpenFactReasons": [
+      "test/part5-refusal-other.test.ts:204; loop:206"
+    ]
+  },
+  "gates": {
+    "readHeldConceptRows": [
+      "src/core/persistence/concept-rebuild.ts:308"
+    ],
+    "restoreConsolidationTie": [
+      "src/core/repair/consolidate-ties.ts:81"
+    ],
+    "listSymbolLanguages": [
+      "src/core/code-intel/recursive-walk.ts:141"
+    ],
+    "closedLoopWithActiveFact": [
+      "src/core/persistence/loop-fact-retirement.ts:199"
+    ],
+    "listLivePagesSharingFrontmatterId": [
+      "src/core/persistence/moved-pages.ts:350"
+    ],
+    "listSecretEntrySummaries": [
+      "src/core/secret-store/store.ts:174"
+    ],
+    "listUnreviewedSyncTombstones": [
+      "src/core/persistence/sync-delete-tombstones.ts:49"
+    ],
+    "deleteChunksByIds": [
+      "src/core/repair/secret-spans.ts:175"
+    ],
+    "tightenDatabaseFactVisibility": [
+      "src/core/repair/visibility.ts:257"
+    ],
+    "listLiveLabelRows": [
+      "src/core/repair/private-labels.ts:200"
+    ],
+    "secretEntryExists": [
+      "src/core/secret-store/store.ts:85"
+    ],
+    "listOpenFactsWindow": [
+      "src/core/repair/open-facts.ts:113"
+    ],
+    "insertBackupSecretEntry": [
+      "src/core/secret-store/store.ts:253"
+    ],
+    "setSourceContextualMode": [
+      "src/commands/sources.ts:918"
+    ],
+    "countConversationPipelinePages": [
+      "src/core/engine-sql/doctor-facts-trust.ts:33"
+    ],
+    "listOpenTwinRows": [
+      "src/core/access/open-twins.ts:26"
+    ],
+    "readSecretEntry": [
+      "src/core/secret-store/store.ts:117"
+    ],
+    "countLivePagesAtPathPrefix": [
+      "src/core/schema-pack/lint-rules.ts:321"
+    ],
+    "findSecretEntryByMac": [
+      "src/core/secret-store/store.ts:61",
+      "src/core/secret-store/store.ts:86"
+    ],
+    "listLivePagesBySourcePaths": [
+      "src/core/persistence/moved-pages.ts:337",
+      "src/core/persistence/moved-pages.ts:404"
+    ],
+    "listLabelledPages": [
+      "src/core/repair/private-labels.ts:119"
+    ],
+    "listTimelineDedupRows": [
+      "src/core/repair/secret-spans.ts:159"
+    ],
+    "listChronicleEventVisibilityRows": [
+      "src/core/repair/visibility.ts:164"
+    ],
+    "setRedactedPageFields": [
+      "src/core/repair/secret-spans.ts:180"
+    ],
+    "listSupportedChunkIds": [
+      "src/core/code-intel/recursive-walk.ts:164"
+    ],
+    "readPageViewDigest": [
+      "src/core/page-window/segmented.ts:325"
+    ],
+    "insertBackupSecretOccurrence": [
+      "src/core/secret-store/store.ts:255",
+      "src/core/secret-store/store.ts:298"
+    ],
+    "listConceptLineageRows": [
+      "src/core/repair/visibility.ts:92"
+    ],
+    "listAliasOnlyPrivatePages": [
+      "src/core/repair/visibility.ts:184"
+    ],
+    "listWriterVersions": [
+      "src/core/persistence/administration.ts:329",
+      "src/core/persistence/writer-versions.ts:54"
+    ],
+    "recentWriterVersions": [
+      "src/commands/doctor/checks/writer-version.ts:16",
+      "src/core/persistence/writer-versions.ts:79",
+      "src/core/repair/extractor-facts.ts:278"
+    ],
+    "readRawDataValue": [
+      "src/core/repair/secret-spans.ts:165"
+    ],
+    "listVersionBodiesForRedaction": [
+      "src/core/repair/secret-spans.ts:192"
+    ],
+    "listUnembeddedChunkPages": [
+      "src/core/repair/private-labels.ts:383"
+    ],
+    "listGitEffectsCarryingReason": [
+      "src/core/engine-sql/facts-purge.ts:403"
+    ],
+    "setRedactedRowText": [
+      "src/core/repair/secret-spans.ts:186"
+    ],
+    "listLivePagesByFileName": [
+      "src/core/persistence/moved-pages.ts:343"
+    ],
+    "countWaitingJobs": [
+      "src/core/readiness.ts:613",
+      "src/core/readiness.ts:733"
+    ],
+    "deleteUnreferencedSecretEntry": [
+      "src/core/secret-store/store.ts:341"
+    ],
+    "countPageVersionRows": [
+      "src/core/repair/secret-spans.ts:202"
+    ],
+    "listAllowedSecretMacs": [
+      "src/core/secret-store/store.ts:197"
+    ],
+    "listAtomLineageRows": [
+      "src/core/repair/visibility.ts:152"
+    ],
+    "claimCoalescedGitEffects": [
+      "src/core/persistence/effect-journal.ts:263"
+    ],
+    "readRestorePageHit": [
+      "src/core/secret-store/restore.ts:29"
+    ],
+    "listRestorableAtoms": [
+      "src/core/repair/atoms-restore.ts:67"
+    ],
+    "countLegacyUnknownBySource": [
+      "src/core/engine-sql/doctor-facts-trust.ts:95"
+    ],
+    "hasSegmentedHistory": [
+      "src/core/persistence/moved-pages.ts:259"
+    ],
+    "hasRearmableTargets": [
+      "src/core/persistence/effect-journal.ts:233",
+      "src/core/persistence/effects.ts:817"
+    ],
+    "readSynopsisTierSources": [
+      "src/core/synopsis-sweep.ts:53"
+    ],
+    "probeUntypedPathPrefix": [
+      "src/core/schema-pack/sync.ts:81"
+    ],
+    "writePageViewDigest": [
+      "src/core/page-window/segmented.ts:335"
+    ],
+    "countKeptAtomRetirements": [
+      "src/core/repair/atoms-restore.ts:84"
+    ],
+    "insertSecretOccurrence": [
+      "src/core/secret-store/store.ts:110"
+    ],
+    "readPageRedactionRow": [
+      "src/core/repair/secret-spans.ts:154"
+    ],
+    "listWalkChunkRows": [
+      "src/core/search/two-pass.ts:214"
+    ],
+    "chronicleStore": [
+      "src/core/chronicle/execute.ts:88"
+    ],
+    "listConceptInputRows": [
+      "src/core/repair/visibility.ts:135"
+    ],
+    "readPurgeSourceLocalPath": [
+      "src/core/engine-sql/facts-purge.ts:392"
+    ],
+    "listChunkTextsForRedaction": [
+      "src/core/repair/secret-spans.ts:170"
+    ],
+    "listActiveSourceIds": [
+      "src/core/facts/claim-conflicts.ts:127"
+    ],
+    "listNamedVisibilityRows": [
+      "src/core/repair/visibility.ts:198"
+    ],
+    "insertSecretEntry": [
+      "src/core/secret-store/store.ts:44",
+      "src/core/secret-store/store.ts:62",
+      "src/core/secret-store/store.ts:87"
+    ],
+    "listClearDependents": [
+      "src/core/repair/private-labels.ts:329"
+    ],
+    "listSymbolChunkIds": [
+      "src/core/search/two-pass.ts:90"
+    ],
+    "markSecretEntryAllowed": [
+      "src/core/secret-store/restore.ts:51"
+    ],
+    "listSecretOccurrences": [
+      "src/core/secret-store/store.ts:144"
+    ],
+    "readBackupEntryHold": [
+      "src/core/secret-store/store.ts:254",
+      "src/core/secret-store/store.ts:293"
+    ],
+    "listSecretHoldingPages": [
+      "src/core/secret-store/store.ts:309",
+      "src/core/secret-store/store.ts:314"
+    ],
+    "setRetainedVersionBody": [
+      "src/core/repair/secret-spans.ts:197"
+    ],
+    "readLivePagesByIds": [
+      "src/core/repair/moved-pages.ts:195"
+    ],
+    "listStaleAtoms": [
+      "src/core/repair/stale-atoms.ts:81"
+    ],
+    "countOpenFactReasons": [
+      "src/core/repair/open-facts.ts:129"
+    ],
+    "listContextualRetrievalModes": [
+      "src/core/repair/private-labels.ts:371"
+    ]
+  }
+}
