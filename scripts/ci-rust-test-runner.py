@@ -17,19 +17,24 @@ from xml.sax.saxutils import quoteattr
 def source_locations(binary, names, root):
     """Match demangled test symbols, then resolve their addresses using DWARF."""
     symbols = subprocess.check_output(
-        ["nm", "--defined-only", "--demangle", binary], text=True
+        ["nm", "-S", "--defined-only", "--demangle", binary], text=True
     )
     by_name = {}
     for line in symbols.splitlines():
-        fields = line.split(" ", 2)
-        if len(fields) != 3 or fields[1] not in ("t", "T"):
+        fields = line.split(None, 3)
+        if len(fields) != 4 or fields[2] not in ("t", "T"):
             continue
-        address, _, symbol = fields
+        address, size, _, symbol = fields
         # Rust v0 demangling can append a crate hash. Legacy symbols do not.
         symbol = re.sub(r"::h[0-9a-f]{16}$", "", symbol)
-        name = symbol.partition("::")[2]
+        name = re.sub(r"::\{closure#\d+\}$", "", symbol.partition("::")[2])
         if name in names:
-            by_name.setdefault(name, []).append(address)
+            # Macro wrappers start in the macro crate. Sample their body line
+            # tables too, including closures, to find the caller source.
+            by_name.setdefault(name, []).extend(
+                hex(int(address, 16) + offset)
+                for offset in range(0, int(size, 16), 16)
+            )
     pairs = [(name, address) for name, addresses in by_name.items() for address in addresses]
     if not pairs:
         return {}

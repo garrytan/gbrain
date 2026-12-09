@@ -76,7 +76,7 @@ test.skipIf(!hasRustc)('a real Rust binary produces passing, failing and skipped
   try {
     mkdirSync(join(dir, 'rust'));
     const source = join(dir, 'rust/probe.rs'), binary = join(dir, 'probe');
-    writeFileSync(source, '#[test] fn passes() {}\n#[test] #[ignore] fn skips() {}\n#[test] #[should_panic] fn expected_panic() { panic!("expected"); }\n#[test] fn fails() { panic!("expected probe failure"); }\n');
+    writeFileSync(source, '#[test] fn passes() {}\n#[test] #[ignore] fn skips() {}\nmacro_rules! generated { ($name:ident) => { #[test] fn $name() { (|| assert_eq!(2+2,4))(); } }; }\ngenerated!(macro_test);\n#[test] #[should_panic] fn expected_panic() { panic!("expected"); }\n#[test] fn fails() { panic!("expected probe failure"); }\n');
     const build = spawnSync('rustc', ['--test', '-C', 'debuginfo=line-tables-only', '--crate-name', 'probe', source, '-o', binary], { encoding: 'utf8' });
     expect(build.status, build.stderr).toBe(0);
     const run = spawnSync('python3', [join(root, 'scripts/ci-rust-test-runner.py'), binary, '--format=pretty', '--color=never'], {
@@ -88,7 +88,7 @@ test.skipIf(!hasRustc)('a real Rust binary produces passing, failing and skipped
       sha: 'probe-sha', run_id: 42, run_attempt: 1, workflow: 'Rust engine', event: 'workflow_dispatch',
     });
     expect(manifest.complete, JSON.stringify(manifest.problems)).toBe(true);
-    expect(manifest.files).toEqual([{ file: 'rust/probe.rs', lane: 'rust-cargo', arm: 'rust', executed: 3, failed: 1, skipped: 1 }]);
+    expect(manifest.files).toEqual([{ file: 'rust/probe.rs', lane: 'rust-cargo', arm: 'rust', executed: 4, failed: 1, skipped: 1 }]);
     expect(manifest.failures).toHaveLength(1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
