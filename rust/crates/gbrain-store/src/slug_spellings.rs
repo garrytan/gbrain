@@ -65,9 +65,12 @@ impl Store {
         let found: BTreeSet<String> = pages
             .into_iter()
             .map(|page| page.slug)
-            .filter(|slug| slug.as_str() > after && match keys {
-                Some(keys) => keys.contains(&stored_spelling_key(slug)),
-                None => spelling_key(slug) == key,
+            .filter(|slug| {
+                slug.as_str() > after
+                    && match keys {
+                        Some(keys) => keys.contains(&stored_spelling_key(slug)),
+                        None => spelling_key(slug) == key,
+                    }
             })
             .collect();
         Ok(found.into_iter().take(STORED_SPELLINGS_PAGE).collect())
