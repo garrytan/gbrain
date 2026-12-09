@@ -294,6 +294,8 @@ export const insertTakeNudge: StoreMember<[n: TakeNudgeInput], number> = async (
 };
 
 export const listTakeNudges: StoreMember<[f: TakeNudgeFilter], TakeNudgeRow[]> = async (brain, f) => {
+  // SQL source_id = NULL cannot match a row, even in a populated store.
+  if (f.sourceId === null) return [];
   ints('listTakeNudges', [f.takeId, f.proposalId].filter((v): v is number => v !== null && v !== undefined));
   const rows = await storeCall({ member: 'listTakeNudges' }, () => brain.listTakeNudges({
     sourceId: f.sourceId, takeId: f.takeId ?? null, proposalId: f.proposalId ?? null, nudgePattern: f.nudgePattern ?? null, waveVersion: f.waveVersion ?? null,
