@@ -125,7 +125,8 @@ export async function listPageStatusByRef(exec: Exec, refs: ReadonlyArray<{ sour
   const quarantine = scope.includeQuarantined ? sqlFragment`` : sqlFragment` AND ${trustedSql(quarantineFilterFragment('p'))}`;
   return rows<{ source_id: string; slug: string; status: unknown }>(exec, sqlFragment`SELECT p.source_id, p.slug, p.frontmatter->'status' AS status
        FROM pages p JOIN unnest(${refs.map(r => r.source_id)}::text[], ${refs.map(r => r.slug)}::text[]) AS u(s, g) ON p.source_id = u.s AND p.slug = u.g
-      WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND p.frontmatter ? 'status'${priv}${quarantine}`);
+      WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND p.frontmatter ? 'status'${priv}${quarantine}
+      ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C"`);
 }
 
 /**
