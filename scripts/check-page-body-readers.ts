@@ -54,6 +54,7 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from '
 import { join, relative } from 'node:path';
 import ts from 'typescript';
 import { isSqlText } from './check-engine-sql-ratchet.ts';
+import { entryObject, requiredNumber, requiredString, resolveManifest, rowLines, writeOwnedBaseline, writerFailure } from './lib/scoped-owned-write.ts';
 
 const ROOT = process.env.GBRAIN_GUARD_ROOT ?? join(import.meta.dir, '..');
 const BASELINE_REL = 'scripts/page-body-readers-baseline.tsv';
@@ -177,7 +178,12 @@ function parseBaseline(text: string): Row[] {
 }
 
 if (import.meta.main) {
-  const prune = process.argv.includes('--prune');
+  let manifestFile: string | null;
+  try {
+    manifestFile = resolveManifest(ROOT, process.argv);
+  } catch (error) {
+    writerFailure(error);
+  }
   const baselinePath = join(ROOT, BASELINE_REL);
   if (!existsSync(baselinePath)) {
     console.error(`FAIL: ${BASELINE_REL}:1 baseline file missing`);
@@ -189,6 +195,54 @@ if (import.meta.main) {
   const baselineText = readFileSync(baselinePath, 'utf8');
   const rows = parseBaseline(baselineText);
   const hits = new Map(scanTree(ROOT).map((h) => [`${h.path}\t${h.unit}\t${h.kind}`, h]));
+  if (manifestFile) {
+    try {
+      writeOwnedBaseline(ROOT, manifestFile, 'check-page-body-readers', BASELINE_REL, (text, entries) => {
+        const lines = rowLines(text);
+        const replacements = new Map<number, string | null>();
+        const inserts: string[] = [];
+        const keys = new Set<string>();
+        for (let index = 0; index < entries.length; index++) {
+          const entry = entryObject(entries[index], index);
+          const operation = requiredString(entry, index, 'operation');
+          const key = requiredString(entry, index, 'key');
+          const sourceMove = requiredString(entry, index, 'sourceMove');
+          const occurrence = requiredNumber(entry, index, 'occurrence');
+          const duplicate = entry.duplicate === true;
+          requiredString(entry, index, 'reason');
+          if (!sourceMove || occurrence < 1 || !['delete', 'insert'].includes(operation)) throw new Error(`owned writer refused: entries[${index}] has an invalid page operation`);
+          if (keys.has(`${operation}\t${key}\t${occurrence}`)) throw new Error(`owned writer refused: duplicate page operation for ${key}`);
+          keys.add(`${operation}\t${key}\t${occurrence}`);
+          if (operation === 'delete') {
+            const oldRow = requiredString(entry, index, 'oldRow');
+            const positions = lines.map((line, lineIndex) => line === oldRow ? lineIndex : -1).filter((lineIndex) => lineIndex >= 0);
+            if (positions.length < occurrence) throw new Error(`owned writer refused: stale page oldRow for ${key}`);
+            const lineIndex = positions[occurrence - 1];
+            if (replacements.has(lineIndex) || oldRow.split('\t').slice(0, 3).join('\t') !== key) throw new Error(`owned writer refused: page oldRow does not bind ${key}`);
+            const matchingKeys = lines.filter((line) => line.split('\t').slice(0, 3).join('\t') === key).length;
+            if (hits.has(key) && (!duplicate || matchingKeys < 2)) throw new Error(`owned writer refused: delete would remove a live unique reader ${key}`);
+            replacements.set(lineIndex, null);
+          } else {
+            const newRow = requiredString(entry, index, 'newRow');
+            const fields = newRow.split('\t');
+            if (fields.length !== 5 || !ACTIONS.has(fields[3]) || fields.slice(0, 3).join('\t') !== key || !hits.has(key) || lines.includes(newRow)) throw new Error(`owned writer refused: page insert is not an absent current reader ${key}`);
+            inserts.push(newRow);
+          }
+        }
+        const result = lines.map((line, index) => replacements.has(index) ? replacements.get(index)! : line).filter((line): line is string => line !== null);
+        for (const newRow of inserts.sort()) {
+          const insertAt = result.findIndex((line) => line && !line.startsWith('#') && line.localeCompare(newRow) > 0);
+          if (insertAt < 0) result.splice(result.at(-1) === '' ? -1 : result.length, 0, newRow);
+          else result.splice(insertAt, 0, newRow);
+        }
+        return result.join('\n');
+      });
+      process.exit(0);
+    } catch (error) {
+      writerFailure(error);
+    }
+  }
+  const prune = process.argv.includes('--prune');
   const violations: string[] = [];
   const stale = new Set<number>();
   const listed = new Set<string>();

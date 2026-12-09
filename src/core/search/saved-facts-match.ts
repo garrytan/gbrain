@@ -10,6 +10,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { trustRankSql, type TrustTier } from '../trust/tier.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';
 import { hasCJK } from '../cjk.ts';
@@ -56,14 +57,11 @@ function namedWords(heads: string[], terms: string[], words: Set<number>, stems:
   return new Set([...words].filter(i => heads.some(h => h.startsWith(terms[i - 1]!) || stems.get(h)?.has(i))));
 }
 
-/** Which query terms each name head matches after stemming with the brain's full-text language, as the keyword scan matches words; empty on a read error. */
-async function headStems(engine: OperationContext['engine'], lang: string, heads: string[], terms: string[]): Promise<Map<string, Set<number>>> {
+/** Which query terms each name head matches after stemming with the brain's full-text language; a capability refusal is not an empty answer. */
+async function headStems(engine: OperationContext['engine'], heads: string[], terms: string[]): Promise<Map<string, Set<number>>> {
   if (heads.length === 0) return new Map();
-  const rows = await engine.executeRaw<{ h: string; i: unknown[] }>(
-    `SELECT h, ARRAY(SELECT t.i FROM unnest($2::text[]) WITH ORDINALITY AS t(term, i)
-       WHERE to_tsvector('${lang}'::regconfig, h) @@ plainto_tsquery('${lang}'::regconfig, t.term)) AS i
-     FROM unnest($1::text[]) AS h`, [heads, terms]).catch(() => []);
-  return new Map(rows.map(r => [r.h, new Set(r.i.map(Number))]));
+  const rows = await engine.matchHeadStems(heads, terms).catch((err: unknown) => { rethrowCapabilityRefusal(err); return []; });
+  return new Map(rows.map(r => [r.h, new Set(r.i)]));
 }
 
 /**
@@ -181,7 +179,7 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     if (supersede) {
       const cues = found.filter(n => n.cue);
       const heads = new Map(admitted.map(r => [r, nameHeads(r.fact.fact)]));
-      const stems = cues.length ? await headStems(ctx.engine, lang, [...new Set([...heads.values()].flat())], terms) : new Map<string, Set<number>>();
+      const stems = cues.length ? await headStems(ctx.engine, [...new Set([...heads.values()].flat())], terms) : new Map<string, Set<number>>();
       for (const older of admitted) {
         const names = namedWords(heads.get(older)!, terms, older.words, stems);
         // Posts saved in one flush share a time; the later id is the later post.
@@ -219,6 +217,7 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     });
     return { facts, correctedBy };
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     const code = (err as { code?: unknown } | null)?.code;
     console.warn(`[search] Saved-facts match failed (SQLSTATE ${typeof code === 'string' ? code : 'unknown'}); this reply carries no saved facts, which does not mean none match.`);
     return none;

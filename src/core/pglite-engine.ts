@@ -207,6 +207,9 @@ import type { ProjectionScanCursor } from './page-state/projection-window.ts';
 import type { TrustTable } from './trust/schema.ts';
 import * as trustProposalsImpl from './engine-sql/trust-proposals.ts';
 import * as cliReadsOpsImpl from './engine-sql/cli-reads-ops.ts';
+import * as cliReadsRankingImpl from './engine-sql/cli-reads-ranking.ts';
+import { classifyPgliteInitError, stringifyPgliteInitError } from './pglite-engine/init-errors.ts';
+export { classifyPgliteInitError, stringifyPgliteInitError } from './pglite-engine/init-errors.ts';
 import * as exportReadsImpl from './engine-sql/export-reads.ts';
 import * as segmentedWritesImpl from './engine-sql/segmented-writes.ts';
 import * as factsDoctorImpl from './engine-sql/facts-doctor.ts';
@@ -641,50 +644,6 @@ export function computeSnapshotSchemaHash(
  */
 export type PgliteInitFailure = 'bunfs' | 'wasm-abort' | 'corrupt' | 'unknown';
 
-// #2674: non-Error rejections (Emscripten aborts can throw plain objects)
-// used to stringify as "[object Object]" — prefer .message when present.
-// WAL-repair wave: Emscripten's FS layer also throws message-LESS objects
-// (e.g. `ErrnoError { name: 'ErrnoError', errno: 20 }` when the data dir is a
-// symlink NODEFS refuses to mount) — surface name+errno / JSON instead of the
-// useless "[object Object]".
-export function stringifyPgliteInitError(err: unknown): string {
-  const message = (err as { message?: unknown })?.message;
-  if (message != null) return String(message);
-  if (typeof err === 'object' && err !== null) {
-    const name = (err as { name?: unknown }).name;
-    const errno = (err as { errno?: unknown }).errno;
-    if (typeof name === 'string' && errno != null) return `${name} (errno ${errno})`;
-    try {
-      const json = JSON.stringify(err);
-      if (json && json !== '{}') return typeof name === 'string' ? `${name}: ${json}` : json;
-    } catch { /* circular — fall through */ }
-    if (typeof name === 'string') return name;
-  }
-  return String(err);
-}
-
-export function classifyPgliteInitError(message: string): PgliteInitFailure {
-  if (/\$\$bunfs|ENOENT[\s\S]*pglite\.data/i.test(message)) return 'bunfs';
-  // #2348: a corrupted PGLite data dir (two OS processes opened it concurrently
-  // and trashed the catalog/extension state) surfaces as a 58P01 internal error
-  // loading the pgvector library, or the vector type / a core relation gone
-  // missing. Distinct, actionable cause — must beat the generic wasm-runtime
-  // match below so the user is pointed at recovery, not the macOS WASM bug.
-  if (/58P01|internal_load_library|type "?vector"? does not exist|relation "?content_chunks"? does not exist/i.test(message)) {
-    return 'corrupt';
-  }
-  // Broadened (v0.42.x WAL-repair wave): the REAL production message is
-  // `Aborted(). Build with -sASSERTIONS for more info.` — no "runtime" in it,
-  // so the legacy arms alone let the primary crash fall through to 'unknown'.
-  // Deliberately over-matches (RuntimeError/unreachable are generic WASM
-  // traps); the repair path downstream is bounded by layout validation, the
-  // reaped-lock gate, and restore-on-failure.
-  if (/aborted\s*\(\)|RuntimeError|unreachable|abort.*runtime|macos.*26\.3|wasm.*runtime/i.test(message)) {
-    return 'wasm-abort';
-  }
-  return 'unknown';
-}
-
 /**
  * What the auto-repair path did (or why it didn't run) for a `wasm-abort`
  * failure — folded into the user-facing error so the message never lies about
@@ -736,6 +695,9 @@ function repairContextLine(ctx: PgliteInitRepairContext): string {
       return '  Auto-repair was not attempted.';
   }
 }
+
+
+
 
 export function buildPgliteInitErrorMessage(
   verdict: PgliteInitFailure,
@@ -1695,9 +1657,9 @@ export class PGLiteEngine implements BrainEngine {
   readBriefEditPage(sourceId: string, slug: string, maxBytes: number, opts: briefReadsImpl.BriefEditReadOpts) { return briefReadsImpl.readBriefEditPage(this.rawRead, sourceId, slug, maxBytes, opts); }
   readBriefTimelineEntry(pageId: number, since: string, opts: briefReadsImpl.BriefEditReadOpts) { return briefReadsImpl.readBriefTimelineEntry(this.rawRead, pageId, since, opts); }
   readBriefPageVersions(pageId: number, since: string, maxBytes: number, limit: number) { return briefReadsImpl.readBriefPageVersions(this.rawRead, pageId, since, maxBytes, limit); }
-  listExactIdentityCandidates(opts: ExactIdentityStatementOpts) { return cliReadsOpsImpl.listExactIdentityCandidates(this.rawRead, opts); }
-  rankEntities(opts: RankEntitiesStatementOpts, timeoutMs: number) { return cliReadsOpsImpl.rankEntities(this.rawRead, opts, timeoutMs); }
-  readRankCoverage(opts: RankCoverageStatementOpts, timeoutMs: number) { return cliReadsOpsImpl.readRankCoverage(this.rawRead, opts, timeoutMs); }
+  listExactIdentityCandidates(opts: ExactIdentityStatementOpts) { return cliReadsRankingImpl.listExactIdentityCandidates(this.rawRead, opts); }
+  rankEntities(opts: RankEntitiesStatementOpts, timeoutMs: number) { return cliReadsRankingImpl.rankEntities(this.rawRead, opts, timeoutMs); }
+  readRankCoverage(opts: RankCoverageStatementOpts, timeoutMs: number) { return cliReadsRankingImpl.readRankCoverage(this.rawRead, opts, timeoutMs); }
   readExactSnippetChunks(keys: readonly cliReadsOpsImpl.ExactSnippetKey[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.readExactSnippetChunks(this.rawRead, keys, opts); }
   listExactRescanChunks(pageIds: readonly number[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.listExactRescanChunks(this.rawRead, pageIds, opts); }
   listHeldFenceCells(keys: readonly cliReadsOpsImpl.HeldFenceCellKey[]) { return cliReadsOpsImpl.listHeldFenceCells(this.rawRead, keys); }

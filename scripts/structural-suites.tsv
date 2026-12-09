@@ -302,6 +302,7 @@ test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
 test/page-embedding-budget-statements.test.ts	the ledger grant statement writes out page-spend.ts\'s reservation text	1	readFileSync
 test/page-purge-text-sweep-parity.test.ts	(file-level)	3	readFileSync
 test/paid-lanes-switch-5903.test.ts	#5903 e2e-status accepts a skipped tier2 only under GBRAIN_PAID_LANES=0	9	readFileSync
+test/part7-marker-query.test.ts	(file-level)	2	readFileSync
 test/part7-meta-guard.test.ts	part7 metadata and chronicle representation	5	exec-scan
 test/persistence-git-subdir-origin.test.ts	(file-level)	6	readFileSync
 test/persistence-request-indexes.test.ts	(file-level)	4	readFileSync
@@ -436,6 +437,7 @@ test/scripts/rust-engine-addon-shards-workflow.test.ts	Rust engine addon job: on
 test/scripts/rust-engine-addon-shards-workflow.test.ts	Rust engine addon job: the macOS pool is two parallel cells	7	readFileSync
 test/scripts/rust-engine-addon-shards-workflow.test.ts	scripts/rust-engine-pool-split.ts	3	readFileSync
 test/scripts/scale-trend.test.ts	(file-level)	6	readFileSync
+test/scripts/scoped-owned-writers.test.ts	scoped owning writers	9	readFileSync
 test/scripts/serial-files.test.ts	scripts/serial-files.tsv (serial lane manifest)	5	readFileSync
 test/scripts/silent-read-catches.test.ts	what counts	10	readFileSync
 test/scripts/sql-move-check.test.ts	sql-move-check: the real engine-sql copies	3	readFileSync

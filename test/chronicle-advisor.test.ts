@@ -5,6 +5,7 @@ import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:tes
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { collectChronicle } from '../src/core/advisor/collect-chronicle.ts';
 import type { AdvisorContext } from '../src/core/advisor/types.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 
 let engine: PGLiteEngine;
 const ctx = (): AdvisorContext => ({ engine, remote: false } as unknown as AdvisorContext);
@@ -65,5 +66,18 @@ describe('collectChronicle', () => {
     } finally {
       await engine.unsetConfig('chronicle.default_on_acknowledged');
     }
+  });
+
+  test.each([
+    ['direct', () => Object.assign(new Error('missing capability'), { code: 'engine_capability_missing' })],
+    ['envelope', () => Object.assign(new Error('refused'), { envelope: { code: 'engine_capability_missing' } })],
+  ])('rethrows a %s capability refusal from the coverage read', async (_shape, refusal) => {
+    const refusing = new Proxy(engine as BrainEngine, {
+      get(target, key, receiver) {
+        if (key === 'executeRaw') return async () => { throw refusal(); };
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    await expect(collectChronicle.collect({ ...ctx(), engine: refusing })).rejects.toMatchObject({ message: expect.stringMatching(/missing capability|refused/) });
   });
 });

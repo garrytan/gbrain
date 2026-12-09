@@ -16,7 +16,7 @@ import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { callerAccessAllowedSql, privatePagesFilterForCaller, readHonorAliases, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import type { Action } from '../agent-output.ts';
-import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 const daysAgo = (now: Date, days: number) => new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
 
@@ -189,7 +189,7 @@ export const collectChronicle: AdvisorCollector = {
     } catch (error) {
       // timeline_entries.event_page_id may be absent pre-migration; ignore. A typed capability refusal (an engine that
       // does not serve the read) is not that, so it surfaces instead of dropping the finding quietly.
-      rethrowCapabilityMissing(error);
+      rethrowCapabilityRefusal(error);
     }
 
     // 3. #5876: automatic extraction (on by default). Brain state only; no provider calls.

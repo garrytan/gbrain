@@ -13,8 +13,6 @@
  */
 import { holdAppliesToPageSql } from '../write-gate-binding.ts';
 import { buildExactBatchStatement, type ExactBatchRow, type ExactScanOpts } from '../search/exact-scan.ts';
-import { exactIdentityStatement, type ExactIdentityRow, type ExactIdentityStatementOpts } from './exact-identity.ts';
-import { rankCoverageStatement, rankEntitiesStatement, type RankCoverageStatementOpts, type RankEntitiesStatementOpts, type RankEntityRow } from './graph-rank.ts';
 import { chunkVisibleFilter, safeChunksFilter } from '../search/safe-chunks.ts';
 import { unverifiedExtractionFragment } from '../extraction-review.ts';
 import { buildVisibilityClause } from '../search/sql-ranking.ts';
@@ -69,27 +67,7 @@ export async function nextLivePageAfter(raw: EngineRawRead, afterPageId: number)
   return next ?? null;
 }
 
-/** whois: the title, slug-basename, alias and email candidates (engine-sql/exact-identity.ts). */
-export async function listExactIdentityCandidates(raw: EngineRawRead, opts: ExactIdentityStatementOpts): Promise<ExactIdentityRow[]> {
-  const { text, params } = exactIdentityStatement(opts);
-  return raw<ExactIdentityRow>(text, params);
-}
-
-/** rank_entities: the ranked rows (engine-sql/graph-rank.ts) under a `timeoutMs` statement deadline. */
-export async function rankEntities(raw: EngineRawRead, opts: RankEntitiesStatementOpts, timeoutMs: number): Promise<RankEntityRow[]> {
-  const { text, params } = rankEntitiesStatement(opts);
-  return raw<RankEntityRow>(text, params, { timeoutMs });
-}
-
-/** One source's remote rank coverage: a readable page still owes link extraction, or (with mention types) a mention pass. */
-export interface RankCoverageRow { link_behind: boolean; mention_due: boolean }
-
-/** rank_entities' remote coverage for one source (engine-sql/graph-rank.ts `rankCoverageStatement`) under a `timeoutMs` statement deadline. */
-export async function readRankCoverage(raw: EngineRawRead, opts: RankCoverageStatementOpts, timeoutMs: number): Promise<RankCoverageRow> {
-  const { text, params } = rankCoverageStatement(opts);
-  const [row] = await raw<RankCoverageRow>(text, params, { timeoutMs });
-  return { link_behind: row?.link_behind === true, mention_due: row?.mention_due === true };
-}
+export type { RankCoverageRow } from './cli-reads-ranking.ts';
 
 /** One exact-scan snippet to place in its stored chunk: the page, the chunk index and the snippet text. */
 export interface ExactSnippetKey { pageId: number; chunkIndex: number; snippet: string }

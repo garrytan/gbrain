@@ -13,7 +13,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { privateFactFilterForCaller, remoteReadFloorSql } from '../../search/private-visibility.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, storeFtsConfig, type StoreMember } from './common.ts';
 import { storePageTextPolicy, storePrivacyPolicy } from './private-provenance.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -52,4 +52,12 @@ export const lockAgentWritebackSetting: Member<'lockAgentWritebackSetting'> = as
 
 export const expireFactsOfGonePages: Member<'expireFactsOfGonePages'> = async (brain, sourceIds, slugs) => {
   await storeCall({ member: 'expireFactsOfGonePages' }, () => brain.expireFactsOfGonePages({ sourceIds, slugs }));
+};
+
+export const matchHeadStems: Member<'matchHeadStems'> = async (brain, heads, terms) => {
+  const member = 'matchHeadStems';
+  const ftsConfig = storeFtsConfig(member, 'FTS language');
+  if (heads.length === 0) return [];
+  const rows: Array<{ h: string; i: Array<number | string> }> = await storeCall({ member }, () => brain.matchHeadStems([...heads], [...terms], ftsConfig));
+  return rows.map(row => ({ h: row.h, i: row.i.map(Number) }));
 };

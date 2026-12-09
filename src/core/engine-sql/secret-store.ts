@@ -9,6 +9,7 @@
  * write. A value is never a parameter: only ciphertext, nonce, tag and MAC are.
  */
 import type { BrainEngine } from '../engine.ts';
+import { HOLDING_PAGES_SQL } from '../secret-store/holding-pages-sql.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -181,13 +182,6 @@ export async function deleteUnreferencedSecretEntry(exec: Raw, id: string): Prom
   return (await exec.executeRaw('DELETE FROM secret_store s WHERE s.id=$1 AND NOT EXISTS (SELECT 1 FROM secret_store_occurrence o WHERE o.entry_id=s.id) RETURNING 1', [id])).length > 0;
 }
 
-const HOLDING_PAGES_SQL = `SELECT p.id, p.slug, p.body_storage = 'segmented' AS segmented, ((p.title || ' ' || coalesce(p.compiled_truth, '') || ' ' || coalesce(p.timeline, '') || ' ' || p.frontmatter::text) ~ ('<REDACTED:[a-z0-9_]{1,64}:' || $3 || '>')
-    OR EXISTS (SELECT 1 FROM raw_data hr WHERE hr.page_id = p.id AND (hr.data::text) ~ ('<REDACTED:[a-z0-9_]{1,64}:' || $3 || '>'))
-    OR EXISTS (SELECT 1 FROM timeline_entries ht WHERE (ht.page_id = p.id OR ht.event_page_id = p.id) AND (ht.summary || ' ' || ht.detail || ' ' || ht.source) ~ ('<REDACTED:[a-z0-9_]{1,64}:' || $3 || '>'))
-    OR EXISTS (SELECT 1 FROM takes hk WHERE hk.page_id = p.id AND (coalesce(hk.claim, '') || ' ' || coalesce(hk.source, '') || ' ' || coalesce(hk.resolved_source, '')) ~ ('<REDACTED:[a-z0-9_]{1,64}:' || $3 || '>'))
-    OR EXISTS (SELECT 1 FROM links hl WHERE hl.from_page_id = p.id AND (hl.context) ~ ('<REDACTED:[a-z0-9_]{1,64}:' || $3 || '>'))
-    OR EXISTS (SELECT 1 FROM facts hf WHERE hf.source_id = p.source_id AND (hf.source_markdown_slug = p.slug OR (hf.source_markdown_slug IS NULL AND hf.entity_slug = p.slug))
-      AND (coalesce(hf.fact, '') || ' ' || coalesce(hf.context, '') || ' ' || coalesce(hf.value::text, '')) ~ ('<REDACTED:[a-z0-9_]{1,64}:' || $3 || '>'))) AS holds FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) FOR SHARE OF p`;
 
 /**
  * The pages of the source at these slugs (a tombstone included), each with whether its inline stores hold entry `id`'s

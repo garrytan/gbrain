@@ -48,7 +48,7 @@ describe('part7 metadata and chronicle representation', () => {
           AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)
           AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[]))${suffix}
         ORDER BY p.id LIMIT 500`;
-      expect(CHRONICLE_BACKFILL_BATCH_SQL[key]).toBe(expected);
+      expect<string>(CHRONICLE_BACKFILL_BATCH_SQL[key]).toBe(expected);
       const calls: unknown[] = [];
       await readChronicleBackfillBatch({ executeRaw: async (text, params) => { calls.push({ text, params }); return []; } },
         { types: ['meeting'], slugPatterns: ['meetings/%'], extractorVersion: 2, afterId: 19, ...scope } as never);

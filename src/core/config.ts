@@ -1,7 +1,9 @@
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, renameSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import { homedir } from 'os';
-import type { EngineConfig, EmbeddingColumnConfig } from './types.ts';
+import type { EmbeddingColumnConfig } from './types.ts';
+import { toEngineConfig } from './config-engine.ts';
+export { toEngineConfig } from './config-engine.ts';
 import { applyDbPlaneReadSideMerge, type DbPlaneEngineReader } from './config-db-merge.ts';
 import { loadConfigSnapshot } from './config-snapshot.ts';
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
@@ -1991,16 +1993,6 @@ export function ensureGitignore(): void {
   }
 }
 
-export function toEngineConfig(config: GBrainConfig): EngineConfig {
-  return {
-    engine: config.engine,
-    database_url: config.database_url,
-    database_path: config.database_path,
-    keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms,
-    // A configured Rust brain's store is never quietly replaced by an empty one (EngineConfig.guard_store).
-    ...(config.engine === 'rust' ? { guard_store: true } : {}),
-  };
-}
 
 export function configDir(): string {
   // Allow override for tests, Docker, and multi-tenant deployments.

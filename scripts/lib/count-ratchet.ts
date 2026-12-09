@@ -17,6 +17,7 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { entryObject, requiredNumber, requiredString, resolveManifest, rowLines, writeOwnedBaseline, writerFailure } from './scoped-owned-write.ts';
 
 export interface CountRatchet {
   /** Guard name used in output, e.g. `check-engine-raw-sql-ratchet`. */
@@ -31,6 +32,8 @@ export interface CountRatchet {
   /** What to do instead of adding a new site. */
   riseFix: string;
   scan(root: string): Map<string, number>;
+  /** Explicitly opt this owning guard into reviewed finite baseline writes. */
+  allowScopedWrite?: boolean;
 }
 
 export function tsFiles(dir: string): string[] {
@@ -79,6 +82,57 @@ const RAISE_HINT = '\n      If the site must stay until its area is converted: r
 
 export function runCountRatchet(guard: CountRatchet, root: string, argv: string[]): never {
   const actual = guard.scan(root);
+  let manifestFile: string | null;
+  try {
+    manifestFile = resolveManifest(root, argv);
+  } catch (error) {
+    writerFailure(error);
+  }
+  if (manifestFile) {
+    try {
+      if (!guard.allowScopedWrite) throw new Error(`owned writer refused: ${guard.name} does not opt into scoped writes`);
+      writeOwnedBaseline(root, manifestFile, guard.name, guard.baselineRel, (baselineText, entries) => {
+        const lines = rowLines(baselineText);
+        const seen = new Set<string>();
+        const replacements = new Map<number, string | null>();
+        for (let index = 0; index < entries.length; index++) {
+          const entry = entryObject(entries[index], index);
+          const key = requiredString(entry, index, 'key');
+          const oldRow = requiredString(entry, index, 'oldRow');
+          const occurrence = requiredNumber(entry, index, 'occurrence');
+          const before = requiredNumber(entry, index, 'before');
+          const target = requiredNumber(entry, index, 'target');
+          const observedActual = requiredNumber(entry, index, 'observedActual');
+          const ownedDelta = requiredNumber(entry, index, 'ownedDelta');
+          const heldCount = requiredNumber(entry, index, 'heldCount');
+          const duplicate = entry.duplicate === true;
+          const operation = requiredString(entry, index, 'operation');
+          requiredString(entry, index, 'reason');
+          if (occurrence < 1 || !['replace', 'delete'].includes(operation)) throw new Error(`owned writer refused: entries[${index}] has an invalid occurrence or operation`);
+          if (seen.has(`${key}\t${occurrence}`)) throw new Error(`owned writer refused: duplicate operation for ${key}`);
+          seen.add(`${key}\t${occurrence}`);
+          if ((!duplicate && (before <= target || before - target !== ownedDelta || target - observedActual !== heldCount)) || (duplicate && (operation !== 'delete' || target !== 0 || heldCount !== observedActual))) throw new Error(`owned writer refused: entries[${index}] must preserve the separately held count`);
+          if ((actual.get(key) ?? 0) !== observedActual) throw new Error(`owned writer refused: scanner count for ${key} is not the bound observed actual ${observedActual}`);
+          const positions = lines.map((line, lineIndex) => line === oldRow ? lineIndex : -1).filter((lineIndex) => lineIndex >= 0);
+          if (positions.length < occurrence) throw new Error(`owned writer refused: stale oldRow for ${key}`);
+          const lineIndex = positions[occurrence - 1];
+          if (replacements.has(lineIndex)) throw new Error(`owned writer refused: duplicate operation for baseline row ${lineIndex + 1}`);
+          const columns = oldRow.split('\t');
+          if (columns.length < 3 || `${columns[0]}\t${columns[1]}` !== key || Number(columns[2]) !== before) throw new Error(`owned writer refused: oldRow does not bind ${key} at ${before}`);
+          if (operation === 'delete') {
+            if (target !== 0) throw new Error(`owned writer refused: delete requires a zero target for ${key}`);
+            replacements.set(lineIndex, null);
+          } else {
+            replacements.set(lineIndex, [...columns.slice(0, 2), String(target), ...columns.slice(3)].join('\t'));
+          }
+        }
+        return lines.map((line, index) => replacements.has(index) ? replacements.get(index)! : line).filter((line): line is string => line !== null).join('\n');
+      });
+      process.exit(0);
+    } catch (error) {
+      writerFailure(error);
+    }
+  }
   if (argv.includes('--print')) {
     const keys = [...actual.keys()].sort();
     for (const key of keys) console.log(key + '\t' + actual.get(key));

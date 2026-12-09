@@ -292,5 +292,6 @@ if (import.meta.main) {
     why: 'a catch that turns a failed read into an empty answer (or a Rust capability refusal into a quiet default) reads as "nothing found" or "healthy"; these sites only fall, and the Rust engine copies every one that stays.',
     riseFix: riseFix(SILENT_READ_RULES),
     scan: () => scan.counts,
+    allowScopedWrite: true,
   }, ROOT, process.argv);
 }

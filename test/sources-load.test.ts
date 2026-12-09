@@ -6,6 +6,7 @@
  */
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import {
   loadAllSources,
@@ -15,6 +16,7 @@ import {
   isSourceFederated,
   sourceLocalPathSkipWarning,
 } from '../src/core/sources-load.ts';
+import { adoptedSkillPackSourceIds } from '../src/core/shared-skills/adopted-packs.ts';
 
 let engine: PGLiteEngine;
 
@@ -101,6 +103,80 @@ describe('fetchSource', () => {
   test('returns null for unknown id', async () => {
     const row = await fetchSource(engine, 'does-not-exist');
     expect(row).toBeNull();
+  });
+
+  test.each([100, 1000])('materializes all %i records before selecting the exact id', async (count) => {
+    const rows = Array.from({ length: count }, (_, i) => ({
+      id: i === count - 1 ? 'target' : `source-${String(i).padStart(4, '0')}`,
+      name: `source-${i}`,
+      local_path: null,
+      last_commit: null,
+      last_sync_at: null,
+      config: { federated: i % 2 === 0 },
+      created_at: new Date('2026-01-01T00:00:00Z'),
+      archived: i % 7 === 0,
+    }));
+    let calls = 0;
+    const typed = {
+      listSourceRecords: async () => { calls++; return rows; },
+    } as unknown as typeof engine;
+    await expect(fetchSource(typed, 'target')).resolves.toMatchObject({ id: 'target' });
+    expect(calls).toBe(1);
+  });
+
+  test.each([100, 1000])('reads all %i persisted PGLite records before selecting the exact id', async (count) => {
+    for (let i = 0; i < count; i++) await insertSource(`persisted-${String(i).padStart(4, '0')}`);
+    let calls = 0, materialized = 0;
+    const typed = new Proxy(engine, {
+      get(target, key, receiver) {
+        const value = Reflect.get(target, key, receiver);
+        if (key !== 'listSourceRecords' || typeof value !== 'function') return value;
+        return async (...args: unknown[]) => {
+          const rows = await value.apply(target, args);
+          calls++;
+          materialized += rows.length;
+          return rows;
+        };
+      },
+    });
+    await expect(fetchSource(typed, `persisted-${String(count - 1).padStart(4, '0')}`)).resolves.toMatchObject({ id: `persisted-${String(count - 1).padStart(4, '0')}` });
+    expect({ calls, materialized }).toEqual({ calls: 1, materialized: count + 1 });
+  }, 30_000);
+});
+
+describe('typed source callers', () => {
+  test('adopted packs use the typed member and retain its ids', async () => {
+    let calls = 0;
+    const engine = {
+      listAdoptedSkillPackSourceIds: async () => { calls++; return ['team-skills']; },
+      executeRaw: async () => { throw new Error('raw SQL must not run'); },
+    } as unknown as BrainEngine;
+    await expect(adoptedSkillPackSourceIds(engine)).resolves.toEqual(new Set(['team-skills']));
+    expect(calls).toBe(1);
+  });
+
+  test.each([
+    ['direct', () => Object.assign(new Error('missing capability'), { code: 'engine_capability_missing' })],
+    ['envelope that resembles the legacy incarnation fallback', () => Object.assign(new Error('column "incarnation" does not exist'), {
+      code: '42703', envelope: { code: 'engine_capability_missing' },
+    })],
+  ])('adopted packs rethrow a %s capability refusal instead of applying a schema fallback', async (_shape, refusal) => {
+    const error = refusal();
+    const engine = {
+      listAdoptedSkillPackSourceIds: async () => { throw error; },
+    } as unknown as BrainEngine;
+    await expect(adoptedSkillPackSourceIds(engine)).rejects.toBe(error);
+  });
+
+  test('loadAllSources retains archive and federation filters over typed records', async () => {
+    const engine = {
+      listSourceRecords: async () => [
+        { id: 'default', config: { federated: true }, archived: false },
+        { id: 'archived', config: { federated: true }, archived: true },
+        { id: 'isolated', config: { federated: false }, archived: false },
+      ],
+    } as unknown as BrainEngine;
+    await expect(loadAllSources(engine, { federatedOnly: true })).resolves.toMatchObject([{ id: 'default' }]);
   });
 });
 

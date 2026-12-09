@@ -91,6 +91,23 @@ beforeAll(async () => {
 afterAll(async () => { await engine.disconnect(); });
 
 describe('search saved facts: stem-aware whole-word matching', () => {
+  test('the correction path invokes typed head stems and keeps numeric term indexes', async () => {
+    const calls: Array<{ heads: readonly string[]; terms: readonly string[] }> = [];
+    const typed = new Proxy(engine, {
+      get(target, key, receiver) {
+        const value = Reflect.get(target, key, receiver);
+        if (key !== 'matchHeadStems' || typeof value !== 'function') return value;
+        return async (heads: readonly string[], terms: readonly string[]) => {
+          calls.push({ heads, terms });
+          return value.call(target, heads, terms);
+        };
+      },
+    });
+    const ctx = { engine: typed, remote: false, sourceId: 'default', emitResponseMeta: () => {} } as unknown as OperationContext;
+    await expect(matchingSavedFacts(ctx, {}, 'Orbix renewal seats')).resolves.toMatchObject({ facts: expect.any(Array) });
+    expect(calls).toEqual([expect.objectContaining({ heads: expect.arrayContaining(['orbix']), terms: ['orbix', 'renewal', 'seats'] })]);
+  });
+
   test('the post comes back for every wording through its word forms; partial matches do not', async () => {
     await engine.setConfig(SAVED_FACTS_SUPERSEDE_KEY, 'false');
     for (const q of WORDINGS) {
@@ -517,6 +534,18 @@ describe('saved facts: a failed match read', () => {
     const out = await matchingSavedFacts(ctx, {}, 'Orbix renewal seats');
     expect(out.facts).toEqual([]);
     expect(warn.mock.calls.map(a => String(a[0]))).toEqual([expect.stringContaining('Saved-facts match failed (SQLSTATE 57014)')]);
+  });
+
+  test.each([
+    ['direct', () => Object.assign(new Error('missing capability'), { code: 'engine_capability_missing' })],
+    ['envelope', () => Object.assign(new Error('refused'), { envelope: { code: 'engine_capability_missing' } })],
+  ])('rethrows a %s capability refusal from the outer saved-facts match catch', async (_shape, refusal) => {
+    const stub = {
+      getConfig: async () => null,
+      executeRaw: async () => { throw refusal(); },
+    };
+    const ctx = { engine: stub, remote: true, sourceId: 'default', emitResponseMeta: () => {} } as unknown as OperationContext;
+    await expect(matchingSavedFacts(ctx, {}, 'Orbix renewal seats')).rejects.toMatchObject({ message: expect.stringMatching(/missing capability|refused/) });
   });
 });
 

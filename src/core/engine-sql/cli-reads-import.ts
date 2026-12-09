@@ -10,6 +10,7 @@ import type {
 } from '../engine.ts';
 import { GUEST_SOURCES_HIDDEN_SQL, guestSourceSql } from '../guests/note.ts';
 import { activationSuppressedSql, contestedRefSql } from '../eligibility/sql.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { precedenceSql } from '../eligibility/precedence.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
@@ -39,6 +40,7 @@ export async function listSourceRecords(exec: RawQuery, attempt: <T>(run: (exec:
        ORDER BY (id = 'default') DESC, id COLLATE "C"`,
     );
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     if (!isUndefinedColumnError(err)) throw err;
   }
   try {
@@ -48,6 +50,7 @@ export async function listSourceRecords(exec: RawQuery, attempt: <T>(run: (exec:
        ORDER BY (id = 'default') DESC, id COLLATE "C"`,
     );
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     if (!isUndefinedColumnError(err)) throw err;
   }
   return read(

@@ -28,12 +28,21 @@
 
 set -uo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${GBRAIN_GUARD_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 cd "$ROOT" || exit 1
 
 TSV="scripts/module-size-limits.tsv"
 SLACK="${GBRAIN_MODULE_SIZE_SLACK:-50}"
 NEWFILE_CAP="${GBRAIN_MODULE_SIZE_NEWFILE_CAP:-1500}"
+
+if [ "${1:-}" = "--write-owned-manifest" ]; then
+  if [ "$#" -ne 2 ]; then
+    echo "owned writer refused: --write-owned-manifest accepts exactly one manifest" >&2
+    exit 1
+  fi
+  exec bun "$SCRIPT_DIR/write-module-size-owned.ts" "$2"
+fi
 
 if [ ! -f "$TSV" ]; then
   echo "FAIL: $TSV not found under $ROOT" >&2

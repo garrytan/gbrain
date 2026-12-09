@@ -12,6 +12,7 @@
 import { expect, test } from 'bun:test';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { withReadDeadline } from '../src/core/read-deadline.ts';
+import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import { makeFakeSql, type FakeSql, type RecordedStatement } from './helpers/fake-postgres-sql.ts';
 
 const ROW = { id: 'default', name: 'default', local_path: null, last_commit: null, last_sync_at: null, config: {}, created_at: '2026-01-01T00:00:00Z' };
@@ -65,3 +66,15 @@ test('a failure that is not a missing column propagates under a read deadline', 
   const error = await inDeadline(() => engine.listSourceRecords()).then(() => null, (e: unknown) => e);
   expect(error).toBe(boom);
 });
+
+for (const [shape, refusal] of [
+  ['direct', () => capabilityMissing('raw_sql', 'listSourceRecords')],
+  ['envelope', () => Object.assign(new Error('refused'), { code: '42703', envelope: { code: 'engine_capability_missing' } })],
+] as const) {
+  test(`a ${shape} capability refusal that resembles a missing column does not retry`, async () => {
+    const error = refusal();
+    const { engine, fake } = engineWithShapes([], error);
+    await expect(inDeadline(() => engine.listSourceRecords())).rejects.toBe(error);
+    expect(fake.statements().filter(stmt => /FROM sources/i.test(stmt.text))).toHaveLength(1);
+  });
+}

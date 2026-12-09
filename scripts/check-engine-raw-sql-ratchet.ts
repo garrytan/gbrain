@@ -136,5 +136,6 @@ if (import.meta.main) {
     why: 'raw SQL outside the engines falls, and a raise needs a written reason; it moves behind typed engine methods (D6, docs/designs/RUST_ENGINE.md "Track 2 rules").',
     riseFix: 'call a typed engine method instead (add one: SQL in src/core/engine-sql/<domain>.ts, both engines delegate; CONTRIBUTING.md "Storage method"); a moved file carries its row with it in the same PR',
     scan: scanTree,
+    allowScopedWrite: true,
   }, ROOT, process.argv);
 }
