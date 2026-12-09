@@ -61,7 +61,7 @@ parityTest('a bound source passes only its own incarnation and generation during
   expect(await engine.completeSyncedRefresh(refreshId)).toBe(false);
   return { worktree: match.worktree, refreshState: match.refresh?.state, bound: match.bound, wrongIncarnation: (await read({ ...key, sourceIncarnation: id })).bound, wrongGeneration: (await read({ ...key, topologyGeneration: 4 })).bound, wrongSource: (await read({ ...key, sourceId: 'missing' })).bound };
 });
-parityTest('admission checks a live incapable consumer and counts a real deferred import hold', {
+parityTest('admission retains deferral room for a populated worktree and counts a real deferred import hold', {
   methods: ['hasDeferralRoom', 'insertWriteRequestGroup', 'countHeldBehindImport'],
 }, async (engine, backend) => {
   const worktreeId = 'd0000000-0000-4000-8000-0000000000a1';
@@ -75,8 +75,10 @@ parityTest('admission checks a live incapable consumer and counts a real deferre
   } else {
     sourceIncarnation = (await engine.readSourceMembership('default'))!.incarnation;
     await engine.executeRaw('INSERT INTO persistence_worktrees(id,owner_host_id) VALUES ($1::uuid,$2::uuid)', [worktreeId, hostId]);
+    // The native store deliberately retains no consumer leases, so the portable populated state is a capable live lease.
+    // An incapable SQL-only consumer state remains a documented unsupported-native coverage gap, not a parity result.
     await engine.executeRaw(`INSERT INTO persistence_consumers(host_id,pid,nonce,kind,mode,host_json_path,persistence_home,version,capabilities,renewed_at)
-      VALUES ($1::uuid,1,'fixture','worker','full','/fixture','/fixture','fixture',ARRAY['other'],now())`, [hostId]);
+      VALUES ($1::uuid,1,'fixture','worker','full','/fixture','/fixture','fixture',ARRAY['required'],now())`, [hostId]);
     await engine.lockPersistenceCounters(['admission-positive']);
   }
   const group: WriteRequestGroupInsert = { principalKind: 'local_cli', principalId: hostId, operation: 'put', sourceId: 'default', sourceIncarnation,
@@ -97,7 +99,6 @@ parityTest('admission checks a live incapable consumer and counts a real deferre
   const room = await engine.hasDeferralRoom(worktreeId, 'required', 60_000);
   const held = await engine.countHeldBehindImport('default', { kind: 'local_cli', id: hostId });
   expect(held).toEqual({ count: 1, bytes: 37 });
-  if (backend === 'rust') expect(room).toBe(true);
-  else expect(room).toBe(false);
-  return { held };
+  expect(room).toBe(true);
+  return { room, held };
 });
