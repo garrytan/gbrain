@@ -74,6 +74,9 @@ describe('engine parity: the chronicle executor', () => {
     await (await engine.chronicleStore()).setNextAttempt([w.sourceId, w.pageId, w.contentHash, CHRONICLE_EXTRACTOR_VERSION], new Date(Date.now() - 1000).toISOString());
     await failExhaustedCampaignRows(engine);
     const after = (await engine.readChronicleRow(key))!;
+    const retired = await meeting(engine, 'meetings/retirement-excluded-example');
+    await engine.putPage(retired.slug, { type: 'meeting', title: 'Retired launch review', compiled_truth: BODY,
+      frontmatter: { date: today, canonical: 'false' } } as never);
     const reopened = await meeting(engine, 'meetings/retirement-reopened-example');
     const reopenedKey = { ...reopened, extractorVersion: CHRONICLE_EXTRACTOR_VERSION };
     const write = (contentHash: string, state: string, reason: string | null) => engine.upsertChronicleRow({ ...reopenedKey, contentHash,
@@ -88,10 +91,11 @@ describe('engine parity: the chronicle executor', () => {
     const out = { queued, before: { state: row.state, trigger: row.trigger, campaign: row.campaign_id != null, attempts: row.attempts },
       claimedAttempts: claim?.attempts ?? null, again, whileLeased: leased.state,
       after: { state: after.state, reason: after.reason, next: after.next_attempt_at }, reopenedByUpsert, queuedAfterRetirement,
-      discovered: discovered.map(page => page.slug).includes('meetings/retirement-reopened-example') };
+      discovered: discovered.map(page => page.slug).includes('meetings/retirement-reopened-example'),
+      retiredExcluded: !discovered.map(page => page.slug).includes('meetings/retirement-excluded-example') };
     expect(out).toEqual({ queued: true, before: { state: 'pending', trigger: 'backfill', campaign: true, attempts: 0 },
       claimedAttempts: 1, again: null, whileLeased: 'pending', after: { state: 'failed', reason: 'campaign_exhausted', next: null },
-      reopenedByUpsert: true, queuedAfterRetirement: true, discovered: true });
+      reopenedByUpsert: true, queuedAfterRetirement: true, discovered: true, retiredExcluded: true });
     return out;
   });
 
