@@ -41,6 +41,12 @@ beforeAll(async () => {
     kind: 'pglite', capabilities: new Set<string>(),
     getPage: async (slug: unknown) => { ran.push(`getPage:${String(slug)}`); return { slug }; },
     putPage: async (slug: unknown) => { ran.push(`putPage:${String(slug)}`); return { slug }; },
+    readChatUsage: async () => { ran.push('readChatUsage'); return { rows: [], logged_since: null }; },
+    probePageTypes: async () => { ran.push('probePageTypes'); return { present: [], available: null }; },
+    readLongPageSizes: async () => { ran.push('readLongPageSizes'); return []; },
+    listPageStatusByRef: async () => { ran.push('listPageStatusByRef'); return []; },
+    readPageReferenceDate: async () => { ran.push('readPageReferenceDate'); return null; },
+    readVolunteerUsage: async () => { ran.push('readVolunteerUsage'); return []; },
     executeRaw: async () => { ran.push('executeRaw'); return []; },
     importFromContent: async () => { ran.push('importFromContent'); return {}; },
   } as unknown as BrainEngine;
@@ -71,6 +77,32 @@ describe('a client of the owner, for a remote caller', () => {
     for (const write of ['putPage', 'deletePage', 'executeRaw', 'executeRawDirect', 'setConfig', 'acquireCycleLock', 'resolveTake', 'applyTransactionSettings']) {
       expect(OWNER_IPC_REMOTE_READS.has(write)).toBe(false);
     }
+  });
+
+  // Value: protects=Part 6's remote-safe typed reads cross the owner socket, while diagnostics remain local-only;
+  // fails_when=the owner-client route forgets a newly served read or broadens diagnostic access; why_new=the Part 6
+  // methods were added after the original owner IPC list; seam=a recording owner on the real socket; no_claim=page
+  // policy enforcement inside each read
+  test('Part 6 remote reads cross the owner socket, while a diagnostic read is refused before it reaches the owner', async () => {
+    ran.length = 0;
+    const members = ['readChatUsage', 'probePageTypes', 'readLongPageSizes', 'listPageStatusByRef', 'readPageReferenceDate', 'readVolunteerUsage'] as const;
+    for (const member of members) {
+      expect(OWNER_IPC_REMOTE_READS.has(member)).toBe(true);
+      expect(OWNER_IPC_ROUTES[member as keyof typeof OWNER_IPC_ROUTES]).toBe('forward');
+    }
+    await withRemoteCaller(true, async () => {
+      await client.readChatUsage!(1);
+      await client.probePageTypes!([['note']], {});
+      await client.readLongPageSizes!([], {}, { includeTimeline: false });
+      await client.listPageStatusByRef!([], { excludePrivate: true });
+      await client.readPageReferenceDate!('default', 'notes/a');
+      await client.readVolunteerUsage!(['default'], 1);
+    });
+    expect(ran).toEqual(members);
+    ran.length = 0;
+    expect(OWNER_IPC_REMOTE_READS.has('readDoctorSources')).toBe(false);
+    expect(await refusal(withRemoteCaller(true, () => client.readDoctorSources!('all_ids')))).toMatchObject({ code: 'engine_capability_missing' });
+    expect(ran).toEqual([]);
   });
 
   test('a write is refused with engine_capability_missing and the owner never runs it', async () => {
