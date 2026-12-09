@@ -7,6 +7,7 @@ test/engine-parity/access-setup.test.ts	7	0
 test/engine-parity/access-sort-order.test.ts	6	0
 test/engine-parity/admin-counts.test.ts	3	0
 test/engine-parity/alias-fanout-reads.test.ts	7	0
+test/engine-parity/alias-trust.test.ts	6	0
 test/engine-parity/attendance-pages.test.ts	1	0
 test/engine-parity/attest-rights.test.ts	1	0
 test/engine-parity/attested-actor-link.test.ts	1	0
@@ -44,8 +45,10 @@ test/engine-parity/config-ingest.test.ts	10	0
 test/engine-parity/connect-gate.test.ts	7	0
 test/engine-parity/connector-sync-stamp.test.ts	2	0
 test/engine-parity/content-setup.test.ts	1	0
+test/engine-parity/count-pages-untrusted.test.ts	3	0
 test/engine-parity/credential-grant-writes.test.ts	6	0
 test/engine-parity/cycle-locks.test.ts	11	0
+test/engine-parity/cycle-reads.test.ts	3	0
 test/engine-parity/cycle-source-window.test.ts	1	0
 test/engine-parity/database-only-page-checks.test.ts	1	0
 test/engine-parity/decide-proposals.test.ts	8	0
@@ -69,6 +72,7 @@ test/engine-parity/doctor-sync.test.ts	2	0
 test/engine-parity/dream-config-members.test.ts	5	0
 test/engine-parity/dream-cycle-sites.test.ts	10	0
 test/engine-parity/duplicate-import.test.ts	4	0
+test/engine-parity/edge-proposals-cli.test.ts	3	0
 test/engine-parity/effect-scans.test.ts	3	0
 test/engine-parity/embed-stale-facts.test.ts	6	0
 test/engine-parity/embedding-catalog.test.ts	8	1
@@ -87,6 +91,8 @@ test/engine-parity/eval-harness-reads.test.ts	35	0
 test/engine-parity/extract-bookkeeping.test.ts	2	0
 test/engine-parity/extract-takes.test.ts	2	0
 test/engine-parity/extraction.test.ts	7	0
+test/engine-parity/fact-fingerprint-ambiguous.test.ts	5	0
+test/engine-parity/fact-fingerprint-corpus.test.ts	2	0
 test/engine-parity/fact-future-order.test.ts	1	0
 test/engine-parity/fact-insert-guard.test.ts	2	0
 test/engine-parity/fact-keys-private-title.test.ts	3	0
@@ -108,12 +114,18 @@ test/engine-parity/facts-doctor.test.ts	17	0
 test/engine-parity/facts-purge.test.ts	30	0
 test/engine-parity/facts-relink-carry-options.test.ts	1	0
 test/engine-parity/facts-trust-owner.test.ts	8	0
+test/engine-parity/facts-trust.test.ts	13	0
 test/engine-parity/facts-unique-violation.test.ts	3	0
 test/engine-parity/facts.test.ts	34	0
 test/engine-parity/family-tail-sites.test.ts	4	0
+test/engine-parity/fence-overlay.test.ts	2	0
 test/engine-parity/field-usage.test.ts	3	0
+test/engine-parity/forget-commit.test.ts	3	0
+test/engine-parity/forget-reach-reads.test.ts	6	0
+test/engine-parity/forget-rebuild.test.ts	1	0
 test/engine-parity/generation-output-parity.test.ts	15	0
 test/engine-parity/generation-page-rows-order.test.ts	1	0
+test/engine-parity/generation-write-parity.test.ts	4	0
 test/engine-parity/git-durability-credential.test.ts	1	0
 test/engine-parity/git-holds.test.ts	7	0
 test/engine-parity/graduation-catalog.test.ts	1	2
@@ -146,6 +158,11 @@ test/engine-parity/journal-purge-terminal.test.ts	2	0
 test/engine-parity/journal-upkeep-steps.test.ts	5	0
 test/engine-parity/keyword-visibility.test.ts	7	0
 test/engine-parity/known-names.test.ts	0	1
+test/engine-parity/labelled-access-allowed.test.ts	2	0
+test/engine-parity/labelled-only-floor-stops.test.ts	2	0
+test/engine-parity/labelled-only-floors.test.ts	8	0
+test/engine-parity/labelled-only-for.test.ts	1	0
+test/engine-parity/labelled-only-reads.test.ts	11	0
 test/engine-parity/large-page.test.ts	3	0
 test/engine-parity/ledger-reads.test.ts	2	0
 test/engine-parity/legacy-slug-spellings-doctor.test.ts	2	0
@@ -165,6 +182,8 @@ test/engine-parity/managed-refresh-on-rust.test.ts	5	0
 test/engine-parity/managed-restore-federation.test.ts	0	1
 test/engine-parity/managed-sync-pass-on-rust.test.ts	0	9
 test/engine-parity/memory-mutation-reads.test.ts	6	0
+test/engine-parity/memory-proposal-reads.test.ts	3	0
+test/engine-parity/mention-coverage.test.ts	9	0
 test/engine-parity/migrate-engine-source.test.ts	0	2
 test/engine-parity/mirror-read-only-flag.test.ts	1	0
 test/engine-parity/needs-rederive-pages.test.ts	0	1
@@ -177,6 +196,7 @@ test/engine-parity/ontology-repair-sites.test.ts	4	0
 test/engine-parity/op-checkpoint.test.ts	2	0
 test/engine-parity/open-loops.test.ts	7	0
 test/engine-parity/open-pages.test.ts	5	0
+test/engine-parity/orphan-lifetimes.test.ts	1	0
 test/engine-parity/owner-lineage-plain-fact-forms.test.ts	1	0
 test/engine-parity/owner-only-marks.test.ts	1	1
 test/engine-parity/owner-only-reads.test.ts	4	0
@@ -187,6 +207,7 @@ test/engine-parity/page-extraction-state.test.ts	4	0
 test/engine-parity/page-fence-writes.test.ts	7	0
 test/engine-parity/page-id-draws.test.ts	1	0
 test/engine-parity/page-lock-anchors.test.ts	1	0
+test/engine-parity/page-purge-holds.test.ts	4	0
 test/engine-parity/page-purge-journal.test.ts	7	0
 test/engine-parity/page-purge-reads.test.ts	12	0
 test/engine-parity/page-purge-scrubs.test.ts	4	0
@@ -199,11 +220,13 @@ test/engine-parity/page-twin.test.ts	6	0
 test/engine-parity/page-vector-flip.test.ts	1	0
 test/engine-parity/page-vector-overflow.test.ts	2	0
 test/engine-parity/page-visibility.test.ts	8	0
+test/engine-parity/page-withdrawal-overlay.test.ts	5	1
 test/engine-parity/page-write-readers.test.ts	1	0
 test/engine-parity/pages.test.ts	46	2
 test/engine-parity/persistence-binding-reads.test.ts	3	0
 test/engine-parity/persistence.test.ts	72	0
 test/engine-parity/person-duplicates.test.ts	5	0
+test/engine-parity/privacy-hold-reply.test.ts	1	0
 test/engine-parity/private-page-reads.test.ts	3	0
 test/engine-parity/projection-reseal.test.ts	2	0
 test/engine-parity/purge-dry-run.test.ts	1	1
@@ -220,6 +243,7 @@ test/engine-parity/reads-privacy.test.ts	79	0
 test/engine-parity/recall-members.test.ts	5	0
 test/engine-parity/referrer-reads.test.ts	5	0
 test/engine-parity/relational-reads.test.ts	5	0
+test/engine-parity/remember-supersede.test.ts	2	1
 test/engine-parity/repair-busy.test.ts	1	0
 test/engine-parity/repair-facts-previews.test.ts	5	0
 test/engine-parity/repair-fence-kinds.test.ts	5	1
@@ -246,6 +270,7 @@ test/engine-parity/search.test.ts	23	0
 test/engine-parity/segment-regions.test.ts	1	0
 test/engine-parity/segmented-body.test.ts	21	1
 test/engine-parity/segmented-embedding.test.ts	2	0
+test/engine-parity/segmented-fence-staging.test.ts	1	0
 test/engine-parity/segmented-ledger-reads.test.ts	0	5
 test/engine-parity/segmented-mirror-effects.test.ts	1	1
 test/engine-parity/segmented-purge-writes.test.ts	7	0
@@ -285,7 +310,10 @@ test/engine-parity/take-vector-search.test.ts	3	0
 test/engine-parity/take-wave-surface.test.ts	1	0
 test/engine-parity/takes-prepare.test.ts	5	0
 test/engine-parity/takes.test.ts	24	2
+test/engine-parity/telemetry.test.ts	10	0
 test/engine-parity/think-gather-takes.test.ts	1	0
+test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts	4	0
+test/engine-parity/timeline-held-rows.test.ts	2	0
 test/engine-parity/timeline-reads.test.ts	4	0
 test/engine-parity/timeline.test.ts	16	0
 test/engine-parity/title-fuzzy-like-bound.test.ts	1	0
@@ -295,6 +323,7 @@ test/engine-parity/transaction-settings.test.ts	14	0
 test/engine-parity/traversal-cache.test.ts	4	0
 test/engine-parity/trust-fence.test.ts	4	3
 test/engine-parity/trust-floor-refusal.test.ts	1	0
+test/engine-parity/trust-proposals.test.ts	5	0
 test/engine-parity/trust-raise-refusal.test.ts	1	0
 test/engine-parity/trust-tier-reads.test.ts	0	1
 test/engine-parity/unrestricted-caller-reads.test.ts	2	0
@@ -309,6 +338,7 @@ test/engine-parity/volunteer-events.test.ts	6	0
 test/engine-parity/wanted-links.test.ts	5	0
 test/engine-parity/whoami-embedding-fix.test.ts	1	0
 test/engine-parity/withdrawal-discovery-reads.test.ts	5	0
+test/engine-parity/withdrawal-forget.test.ts	2	0
 test/engine-parity/write-attribution.test.ts	11	0
 test/engine-parity/write-guards.test.ts	10	0
 test/engine-parity/write-outcome-order.test.ts	1	0

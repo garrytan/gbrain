@@ -24,7 +24,6 @@ import type { OperationContext } from './ops/contract.ts';
 import { opError } from './ops/contract.ts';
 import { federatedSearchScope } from './ops/context.ts';
 import { hostFix } from './ops/op-fix.ts';
-import { isEngineCapabilityRefusal } from './engine-capability-refusal.ts';
 import { resolveExcludePrivatePages } from './search/private-visibility.ts';
 
 const UNSCOPED_READ_OPS: ReadonlySet<string> = new Set(['search', 'query', 'recall', 'list_pages', 'known_names']);
@@ -38,21 +37,13 @@ function namesSources(params: Record<string, unknown>): boolean {
 export async function assertUnscopedReadReachesPages(op: string, params: Record<string, unknown>, ctx: OperationContext): Promise<void> {
   if (ctx.remote === false || !UNSCOPED_READ_OPS.has(op) || namesSources(params)) return;
   if (ctx.explicitReadBinding || (ctx.auth !== undefined && (ctx.auth.allowedSources !== undefined || ctx.auth.hasSourceGrant !== false))) return;
-  let refuse = false;
-  try {
-    const scope = federatedSearchScope(ctx);
-    const readable = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
-    if (!readable) return;
-    refuse = await ctx.engine.readSourcesNotReadable(readable, {
-      facts: op === 'recall' || op === 'query',
-      excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
-    });
-  } catch (e) {
-    // A probe that fails never fails the read; an engine that refuses it is reported rather than answering the empty
-    // read as a clean miss.
-    if (isEngineCapabilityRefusal(e)) throw e;
-    return;
-  }
+  const scope = federatedSearchScope(ctx);
+  const readable = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
+  if (!readable) return;
+  const refuse = await ctx.engine.readSourcesNotReadable(readable, {
+    facts: op === 'recall' || op === 'query',
+    excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
+  });
   if (!refuse) return;
   throw opError('sources_not_readable',
     `This connection reads only the default source and federated sources, none of them holds a page every reader of its source can read (pages kept to named readers, or private, do not count), and other sources hold pages, so this ${op} came back empty.`,
