@@ -1,3 +1,7 @@
+> FINAL READY whole5b-C1a: pushed2f71971724 contains master72d115ef23. See [FINAL-C1A.md](FINAL-C1A.md) for exact gaps, source accounting, final gates and caller-frame evidence. Later entries below are historical.
+
+> FINAL C1a DECISION: clean master merge09585b17ba stays local. Postgres doctor JSON caller-frame differs from accepted head; human text/order unchanged. Final census not run. See [FINAL-C1A.md](FINAL-C1A.md).
+
 > READY checkpoint: 54140e72882ba6624f8a7b4d22e28eac28975cef. Full census2743pass0fail; verify111pass0fail1selfskip; no-undo0/32. Read [RECEIPT-PLACEMENT.md](RECEIPT-PLACEMENT.md) for four-way per-file trials and owner follow-ups.
 
 > Current: product a75ffbe0e4, BLOCKED on augmentation-aware census reader decision. Read [RECEIPT-PLACEMENT.md](RECEIPT-PLACEMENT.md). Integrated verify green; doctor output checks 11/11.
