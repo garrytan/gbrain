@@ -36,6 +36,9 @@ export const OWNS_FENCE_ROWS = `EXISTS (SELECT 1 FROM facts f
 
 /** The one-row subject relation the withdrawal statements read, so `ownedMemorySubjectSql` has a column to test. */
 const subjectOf = (subject: string) => sqlFragment`(SELECT ${subject}::text AS subject) q`;
+const PLAN_FACT_PURGE_IDS_SQL = `SELECT id FROM facts WHERE source_id=$1 AND visibility=$2
+    AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4 OR COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+    WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false)) AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) ORDER BY id`;
 
 export interface PurgeTargetRow {
   id: number; source_id: string; visibility: 'private' | 'world'; fact: string; entity_slug: string | null;
@@ -61,8 +64,7 @@ export async function loadPurgeTarget(raw: EngineRawRead, id: number, sourceId: 
 
 /** planFactPurge: the ids a purge of the fingerprint removes, in id order; `subject` '*' is every subject, an unbacked name key always matches. */
 export async function planFactPurgeIds(raw: EngineRawRead, sourceId: string, visibility: string, factHash: string, subject: string): Promise<Array<{ id: number }>> {
-  return raw<{ id: number }>(`SELECT id FROM facts WHERE source_id=$1 AND visibility=$2
-    AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4 OR ${unbackedEntitySql('facts')}) AND NOT ${outcomeMarkerSql('facts')} ORDER BY id`,
+  return raw<{ id: number }>(PLAN_FACT_PURGE_IDS_SQL,
   [sourceId, visibility, factHash, subject]);
 }
 

@@ -13,7 +13,6 @@
  */
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { stagingNeedsTextSql } from '../page-body/schema.ts';
-import { holdResidueOfDeletedPageSql } from '../write-gate-binding.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 
 /** Stores keyed by the purged page's source and slug. */
@@ -61,6 +60,11 @@ const REQUEST_TEXT_MATCH = `strpos(lower(COALESCE(intent::text,'')),n)>0 OR strp
   OR strpos(lower(COALESCE(error_detail::text,'')),n)>0 OR strpos(lower(COALESCE(error_message::text,'')),n)>0`;
 const EFFECT_TEXT_MATCH = `strpos(lower(COALESCE(e.data::text,'')),n)>0 OR strpos(lower(COALESCE(e.outcome::text,'')),n)>0
   OR strpos(lower(COALESCE(e.recovery::text,'')),n)>0`;
+const HOLD_RESIDUE_OF_DELETED_PAGE_SQL = `(((d.pid::bigint IS NOT NULL AND h.page_id = d.pid::bigint) OR (h.page_id IS NULL AND h.page_candidates IS NULL AND (h.slug = d.slug OR EXISTS (WITH RECURSIVE reach(s) AS (SELECT h.slug UNION SELECT n.t FROM reach x JOIN LATERAL (
+      SELECT a.canonical_slug AS t FROM slug_aliases a WHERE a.source_id = h.source_id AND a.alias_slug = x.s
+      UNION SELECT r.new_slug FROM slug_rename_history r WHERE r.source_id = h.source_id AND r.old_slug = x.s) n ON true) SELECT 1 FROM reach WHERE reach.s = d.slug)) AND NOT EXISTS (WITH RECURSIVE reach(s) AS (SELECT h.slug UNION SELECT n.t FROM reach x JOIN LATERAL (
+      SELECT a.canonical_slug AS t FROM slug_aliases a WHERE a.source_id = h.source_id AND a.alias_slug = x.s
+      UNION SELECT r.new_slug FROM slug_rename_history r WHERE r.source_id = h.source_id AND r.old_slug = x.s) n ON true) SELECT 1 FROM reach JOIN pages q ON q.source_id = h.source_id AND q.slug = reach.s WHERE q.id IS DISTINCT FROM d.pid::bigint))) OR (h.page_id IS NULL AND d.pid::bigint = ANY(COALESCE(h.page_candidates, '{}'::bigint[]))))`;
 
 /** A link-shaped key (`from|to`) names the slug at either end. */
 const edgeNames = (key: keyof typeof EDGE_KEYS, slug: string) =>
@@ -97,7 +101,7 @@ function slugKeySelect(store: PurgeSlugKeyStore, src: string, slug: string, page
     // The purged page's holds: those bound to its id (whatever it was called), the unbound ones at its slug and any candidate-marked
     // hold still naming it; a hold bound to another page that reused the name is not left behind (write-gate-binding.ts).
     case 'write_gate_holds': return sqlFragment`WITH d(pid, slug) AS (SELECT ${pageId}::bigint, ${slug}::text)
-      SELECT 1 FROM write_gate_holds h, d WHERE h.source_id=${src} AND ${trustedSql(holdResidueOfDeletedPageSql('h', 'd.pid', 'd.slug'))}`;
+      SELECT 1 FROM write_gate_holds h, d WHERE h.source_id=${src} AND ${trustedSql(HOLD_RESIDUE_OF_DELETED_PAGE_SQL)}`;
   }
 }
 
