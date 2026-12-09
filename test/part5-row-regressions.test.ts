@@ -1,6 +1,7 @@
 /** Regression coverage for direct-row contracts and inherited row scans fixed in Part 5. */
 import { afterEach, expect, test } from 'bun:test';
 import { PGlite } from '@electric-sql/pglite';
+import { pgliteExecutor } from '../src/core/engine-sql/dialect-pglite.ts';
 import { rewriteBeliefEventFields } from '../src/core/engine-sql/belief-purge-ledger.ts';
 import { clearTieHeldGenerationRows } from '../src/core/engine-sql/derived-generations.ts';
 import { listPageTimelineReceipts } from '../src/core/engine-sql/page-purge-sweep.ts';
@@ -14,6 +15,7 @@ const open = async (): Promise<PGlite> => {
   databases.push(db);
   return db;
 };
+const executor = (db: PGlite) => pgliteExecutor(db);
 const raw = (db: PGlite) => ({ executeRaw: async <T>(sql: string, params?: unknown[]): Promise<T[]> => (await db.query<T>(sql, params)).rows });
 const journal = (db: PGlite) => ({ ...raw(db), lockPersistenceCounters: async () => [] });
 afterEach(async () => { await Promise.all(databases.splice(0).map(db => db.close())); });
@@ -26,7 +28,7 @@ test('belief rewrites leave a different source event unchanged', async () => {
   ); INSERT INTO belief_events VALUES
     (1,'source-a','fact:a','{"fact":"A"}','hash-a',NULL,NULL),
     (2,'source-b','fact:b','{"fact":"B"}','hash-b',NULL,NULL)`);
-  await rewriteBeliefEventFields(raw(db), { sourceId: 'source-a', id: 2, value: '{"fact":"rewritten"}', valueHash: 'new-hash', redactedFields: ['fact'] });
+  await rewriteBeliefEventFields(executor(db), { sourceId: 'source-a', id: 2, value: '{"fact":"rewritten"}', valueHash: 'new-hash', redactedFields: ['fact'] });
   expect((await db.query(`SELECT value, value_hash, redacted_fields FROM belief_events WHERE id=2`)).rows).toEqual([
     { value: { fact: 'B' }, value_hash: 'hash-b', redacted_fields: null },
   ]);
@@ -40,8 +42,8 @@ test('receipt cursors remain numeric at the 9/10 boundary', async () => {
   ); INSERT INTO persistence_requests VALUES
     ('00000000-0000-4000-8000-000000000009','local','fixture',9,'default','notes/row','add_timeline_entry','{"entry":{"summary":"nine"}}'),
     ('00000000-0000-4000-8000-000000000010','local','fixture',10,'default','notes/row','add_timeline_entry','{"entry":{"summary":"ten"}}')`);
-  const first = await listPageTimelineReceipts(raw(db), 'default', ['notes/row'], 1, '0', false);
-  const next = await listPageTimelineReceipts(raw(db), 'default', ['notes/row'], 1, first[0]!.sequence, false);
+  const first = await listPageTimelineReceipts(executor(db), 'default', ['notes/row'], 1, '0', false);
+  const next = await listPageTimelineReceipts(executor(db), 'default', ['notes/row'], 1, first[0]!.sequence, false);
   expect(first.map(row => row.sequence)).toEqual(['9']);
   expect(next.map(row => row.sequence)).toEqual(['10']);
 });
@@ -78,7 +80,7 @@ test('retrieval ratings use the first duplicate target and retain other targets'
       updates int, updated_at timestamptz, PRIMARY KEY(source_id,element_kind,element_key));
     INSERT INTO pages VALUES ('default','notes/a'),('default','notes/b');
     INSERT INTO retrieval_events VALUES ('event','client','query')`);
-  const rows = await applyRetrievalRatings(raw(db), { eventId: 'event', clientId: 'client', signal: 'explicit', alpha: 0.5,
+  const rows = await applyRetrievalRatings(executor(db), { eventId: 'event', clientId: 'client', signal: 'explicit', alpha: 0.5,
     targets: [
       { kind: 'page', source_id: 'default', key: 'notes/a', rating: 5, content_hash: 'a' },
       { kind: 'page', source_id: 'default', key: 'notes/a', rating: 1, content_hash: 'ignored' },
