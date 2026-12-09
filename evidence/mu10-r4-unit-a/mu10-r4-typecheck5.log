@@ -1,0 +1,4 @@
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+test/mu10-r4-claims.test.ts(98,142): error TS1005: ',' expected.
+test/mu10-r4-claims.test.ts(177,115): error TS1136: Property assignment expected.
+test/mu10-r4-claims.test.ts(199,121): error TS1005: ',' expected.

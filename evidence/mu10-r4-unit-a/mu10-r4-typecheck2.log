@@ -1,0 +1,11 @@
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+src/core/rust-engine/served/remote-claim.ts(97,36): error TS2345: Argument of type 'OauthClientRow' is not assignable to parameter of type 'Record<string, unknown>'.
+  Index signature for type 'string' is missing in type 'OauthClientRow'.
+test/mu10-r4-claims.test.ts(51,27): error TS2339: Property 'request' does not exist on type 'object'.
+test/mu10-r4-claims.test.ts(95,85): error TS2352: Conversion of type '{ engine: BrainEngine; auth: AuthInfo; remote: true; sourceId: string; config: {}; writeWaitMs: number; logger: { info(): void; warn(): void; error(): void; }; }' to type 'OperationContext' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Property 'dryRun' is missing in type '{ engine: BrainEngine; auth: AuthInfo; remote: true; sourceId: string; config: {}; writeWaitMs: number; logger: { info(): void; warn(): void; error(): void; }; }' but required in type 'OperationContext'.
+test/mu10-r4-claims.test.ts(108,55): error TS2339: Property 'logs' does not exist on type 'void | { access?: unknown; logs?: [string, string][] | undefined; }'.
+  Property 'logs' does not exist on type 'void'.
+test/mu10-r4-claims.test.ts(108,70): error TS7031: Binding element 'level' implicitly has an 'any' type.
+test/mu10-r4-claims.test.ts(174,77): error TS2352: Conversion of type '{ engine: BrainEngine; auth: AuthInfo; remote: true; sourceId: string; config: {}; logger: { info(): void; warn(): void; error(): void; }; }' to type 'OperationContext' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Property 'dryRun' is missing in type '{ engine: BrainEngine; auth: AuthInfo; remote: true; sourceId: string; config: {}; logger: { info(): void; warn(): void; error(): void; }; }' but required in type 'OperationContext'.

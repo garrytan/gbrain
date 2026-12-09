@@ -1,0 +1,202 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+[mu10-r4 pglite] FAIL 57 | }
+58 | 
+59 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+60 |   let error: unknown;
+61 |   try { await fn(); } catch (e) { error = e; }
+62 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:62:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:159:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:148:11)
+
+[mu10-r4 postgres] FAIL 57 | }
+58 | 
+59 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+60 |   let error: unknown;
+61 |   try { await fn(); } catch (e) { error = e; }
+62 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:62:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:159:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:148:11)
+
+[mu10-r4 rust] FAIL 57 | }
+58 | 
+59 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+60 |   let error: unknown;
+61 |   try { await fn(); } catch (e) { error = e; }
+62 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:62:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:159:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:148:11)
+
+57 | }
+58 | 
+59 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+60 |   let error: unknown;
+61 |   try { await fn(); } catch (e) { error = e; }
+62 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:62:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:159:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:148:11)
+57 | }
+58 | 
+59 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+60 |   let error: unknown;
+61 |   try { await fn(); } catch (e) { error = e; }
+62 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:62:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:159:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:148:11)
+57 | }
+58 | 
+59 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+60 |   let error: unknown;
+61 |   try { await fn(); } catch (e) { error = e; }
+62 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:62:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:159:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:148:11)
+(fail) R1 token: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [288.75ms]
+[mu10-r4 pglite] FAIL 57 | }
+58 | 
+59 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+60 |   let error: unknown;
+61 |   try { await fn(); } catch (e) { error = e; }
+62 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:62:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:159:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:148:11)
+
+[mu10-r4 postgres] FAIL 57 | }
+58 | 
+59 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+60 |   let error: unknown;
+61 |   try { await fn(); } catch (e) { error = e; }
+62 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:62:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:159:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:148:11)
+
+[mu10-r4 rust] FAIL 57 | }
+58 | 
+59 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+60 |   let error: unknown;
+61 |   try { await fn(); } catch (e) { error = e; }
+62 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:62:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:159:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:148:11)
+
+57 | }
+58 | 
+59 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+60 |   let error: unknown;
+61 |   try { await fn(); } catch (e) { error = e; }
+62 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at toMatchObject (unknown:1:1)
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:62:17)
+      at /code/garrytan/gbrain/test/mu10-r4-claims.test.ts:159:13
+      at onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at /code/garrytan/gbrain/test/mu10-r4-claims.test.ts:148:11
+57 | }
+58 | 
+59 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+60 |   let error: unknown;
+61 |   try { await fn(); } catch (e) { error = e; }
+62 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:62:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:159:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:148:11)
+57 | }
+58 | 
+59 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+60 |   let error: unknown;
+61 |   try { await fn(); } catch (e) { error = e; }
+62 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:62:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:159:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:148:11)
+(fail) R1 client: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [193.17ms]
+[rust arm] : 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 18 filtered out
+ 2 fail
+ 6 expect() calls
+Ran 2 tests across 1 file. [4.96s]

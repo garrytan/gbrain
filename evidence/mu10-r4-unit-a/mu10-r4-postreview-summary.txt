@@ -1,0 +1,26 @@
+=== green-local
+green-local exit=0 20pass 0fail
+=== green-env
+green-env exit=0 20pass 0fail
+=== green-config
+green-config exit=0 20pass 0fail
+=== revert-R9-local
+revert-R9-local exit=1 0pass 2fail
+=== revert-R9-env
+revert-R9-env exit=1 0pass 2fail
+=== revert-R9-config
+revert-R9-config exit=1 0pass 2fail
+=== revert-R10-local
+revert-R10-local exit=0 2pass 0fail
+=== revert-R10-env
+revert-R10-env exit=0 2pass 0fail
+=== revert-R10-config
+revert-R10-config exit=0 2pass 0fail
+=== serial-local
+serial-local exit=1 8pass 1fail
+=== serial-env
+serial-env exit=1 8pass 1fail
+=== serial-config
+serial-config exit=1 8pass 1fail
+5
+POST-DONE

@@ -1,0 +1,11 @@
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+test/mu10-r4-claims.test.ts(98,115): error TS1005: ',' expected.
+test/mu10-r4-claims.test.ts(98,117): error TS1472: 'catch' or 'finally' expected.
+test/mu10-r4-claims.test.ts(98,155): error TS1005: ';' expected.
+test/mu10-r4-claims.test.ts(98,156): error TS1005: ';' expected.
+test/mu10-r4-claims.test.ts(100,9): error TS1005: 'try' expected.
+test/mu10-r4-claims.test.ts(103,5): error TS1128: Declaration or statement expected.
+test/mu10-r4-claims.test.ts(103,6): error TS1128: Declaration or statement expected.
+test/mu10-r4-claims.test.ts(104,3): error TS1128: Declaration or statement expected.
+test/mu10-r4-claims.test.ts(104,4): error TS1128: Declaration or statement expected.
+test/mu10-r4-claims.test.ts(203,1): error TS1128: Declaration or statement expected.

@@ -1,0 +1,52 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-served-nonowner-claims.serial.test.ts:
+(pass) remote writes a served client claims for a member credential > the owner runs multi-user and the client is a served client [0.26ms]
+(pass) remote writes a served client claims for a member credential > the honest claim of a member credential writes inside its grant; a frame with no record writes a page every member may read [252.81ms]
+(pass) remote writes a served client claims for a member credential > a member credential claimed with the owner's record, a wider identity or relaxed privacy is refused and writes nothing [8.79ms]
+(pass) remote writes a served client claims for a member credential > owner restricted reads cannot widen a claim but can narrow the stored grant [18.65ms]
+(pass) remote writes a served client claims for a member credential > a replaced member claim never promotes: it answers member_mismatch and the honest claim still works [18.48ms]
+(pass) remote writes a served client claims for a member credential > a forged member claim is refused everywhere and writes nothing [5.22ms]
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+OperationError {
+  message: "The call claimed a member other than the one its credential is bound to, so nothing ran.",
+  code: "permission_denied",
+  suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+  docs: undefined,
+  detail: "member=list_write_requests via=served reason=member_mismatch ran=false written=nothing",
+  protocolVersion: undefined,
+  writeRequest: undefined,
+  writeError: undefined,
+  requestId: undefined,
+  reason: "member_mismatch",
+  why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+  fix: undefined,
+  retryable: false,
+  notices: undefined,
+  fence: undefined,
+  fenceIssues: undefined,
+  withdrawn: undefined,
+  writableSourceIds: undefined,
+  syncRefusal: undefined,
+  contractVersion: 1,
+  canonical: undefined,
+  receiptFields: undefined,
+  name: "OperationError",
+  originalLine: 79,
+  originalColumn: 31,
+  line: 204,
+  column: 17,
+  sourceURL: "/code/garrytan/gbrain/src/core/ops/contract.ts",
+  canonicalCode: [Getter],
+  toJSON: [Function: toJSON],
+  toString: [Function: toString],
+}
+      at /code/garrytan/gbrain/src/core/ops/contract.ts:79
+(fail) remote writes a served client claims for a member credential > a stale or forged caller snapshot never widens a served claim [8.33ms]
+(pass) remote writes a served client claims for a member credential > a claim of another OAuth client id is refused, and request_tools never sets another client's surface [9.65ms]
+(pass) remote writes a served client claims for a member credential > a claim for a deleted OAuth client or a revoked token is refused, nothing written [4.20ms]
+
+ 8 pass
+ 1 fail
+ 34 expect() calls
+Ran 9 tests across 1 file. [941.00ms]
