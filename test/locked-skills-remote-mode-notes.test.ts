@@ -110,8 +110,9 @@ describe('locked skills remote / thin-client degradation notes (GST-6068 / Decis
       expect(skillBuf.toString('utf8')).not.toContain('Remote / Thin-Client Mode');
       const hardText = readFileSync(join(SKILLS_DIR, slug, 'hardening.md'), 'utf8');
       expect(hardText).toContain('## Remote / Thin-Client Mode');
-      expect(hardText).toContain('gbrain whoami --json');
+      expect(hardText).toContain('whoami --json');
       expect(hardText).toContain('requires_local_engine');
+      expect(hardText).toContain('gbrain://capabilities');
     }
   });
 
@@ -153,13 +154,31 @@ describe('locked skills remote / thin-client degradation notes (GST-6068 / Decis
     }
   });
 
-  test('briefing uses $GBRAIN_HOME recall-cursors path past byte 4,096', () => {
+  test('briefing uses $GBRAIN_HOME recall-cursors path past byte 4,096 and documents host-switch caveat', () => {
     const body = trimmedBody(readFileSync(join(SKILLS_DIR, 'briefing', 'SKILL.md'), 'utf8'));
     const hardeningIdx = body.indexOf('## Hardening notes');
     expect(hardeningIdx).toBeGreaterThan(-1);
     const tail = body.slice(hardeningIdx);
     expect(tail).not.toContain('~/.gbrain/recall-cursors/');
     expect(tail).toContain('${GBRAIN_HOME:-$HOME}/.gbrain/recall-cursors/');
+    expect(tail).toContain('<root>/.gbrain/recall-cursors/');
+    expect(tail).toContain('explicit lookback window');
+  });
+
+  test('round-1 security and transport accuracy invariants hold across annotated skills', () => {
+    const coldSkill = readFileSync(join(SKILLS_DIR, 'cold-start', 'SKILL.md'), 'utf8');
+    expect(coldSkill).toContain('independently confirms the destination brain has a declared personal audience');
+    const convSkill = readFileSync(join(SKILLS_DIR, 'conversation-archive', 'SKILL.md'), 'utf8');
+    expect(convSkill).toContain('gbrain delete <slug> --purge');
+    expect(convSkill).toContain('drops `--content-origin tool_output`');
+    const webhookHard = readFileSync(join(SKILLS_DIR, 'webhook-transforms', 'hardening.md'), 'utf8');
+    expect(webhookHard).toContain('Do **not** deploy `RUNNER.md` unmodified against a thin-client launcher');
+    const prepHard = readFileSync(join(SKILLS_DIR, 'daily-task-prep', 'hardening.md'), 'utf8');
+    expect(prepHard).toContain('open_loops({ group_by: "none", limit: 20 })');
+    const companyHard = readFileSync(join(SKILLS_DIR, 'company-brainify', 'hardening.md'), 'utf8');
+    expect(companyHard).toContain('Never pass `--who` or `--semantic` to `gbrain takes search`');
+    const perpSkill = readFileSync(join(SKILLS_DIR, 'perplexity-research', 'SKILL.md'), 'utf8');
+    expect(perpSkill).toContain('hosted `gbrain.io` MCP connection');
   });
 
   test('all 3 synced skill trees match on every annotated skill file present in each lane', () => {
