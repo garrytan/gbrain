@@ -674,6 +674,9 @@ console.log(JSON.stringify({
 
     const fakeEngine = {
       kind: 'postgres',
+      async readSegmentedPageHead() {
+        return undefined;
+      },
       async readManifest() {
         return [
           { pageId: 42, bodyGeneration: 3, region: 'truth', seq: 0, byteOffset: 0, byteLen: seg1.byteLength, sha256: sha1, kind: 'text', heading: null, anchor: null },
@@ -732,6 +735,44 @@ console.log(JSON.stringify({
     } as never);
     expect(snap?.page.compiled_truth).toBe('First part of core truth.\nSecond part of core truth.');
     expect(snap?.page.timeline).toBe('2026-12-08: milestone');
+  });
+
+  it('Part6 typed slim reads preserve Postgres member SQL, parameters, rows, misses and errors', async () => {
+    const { PostgresEngine } = await import('../src/core/postgres-engine.ts');
+    const cases = [
+      { method: 'readGuestMarks' as const, args: [[42, 7, 42]] as const, rows: [
+        { page_id: 42, sender_label: 'First', group_slug: 'team', audience_member: 'reader', saved_at: '2026-12-08', writer_kind: 'oauth_client', writer_id: 'broker', promoted: true },
+        { page_id: 7, sender_label: 'Second', group_slug: 'team', audience_member: 'reader', saved_at: new Date('2026-12-08T00:00:00Z'), writer_kind: 'oauth_client', writer_id: 'broker', promoted: false },
+      ] },
+      { method: 'readSyncDispatchRow' as const, args: ['source-a'] as const, rows: [
+        { id: 'source-a', archived: false, config: { role: 'primary' }, incarnation: '123', local_path: '/workspace', claimed: true, company_receipt: true, modes: [true] },
+      ] },
+      { method: 'readSegmentedPageHead' as const, args: [42] as const, rows: [
+        { id: '42', source_id: 'source-a', slug: 'core-profile', body_storage: 'segmented', body_generation: '3', body_bytes: '9007199254740993', body_lines: '12', truth_bytes: '9007199254740992', body_flags: { truth: true }, segmenter_version: 1, revision: '8' },
+      ] },
+    ];
+    for (const c of cases) {
+      for (const mode of ['rows', 'miss', 'error'] as const) {
+        const rows = mode === 'miss' ? [] : c.rows;
+        const failure = new Error(`typed-slim-${c.method}`);
+        const traces: Array<Array<{ sql: string; params: unknown[] | undefined }>> = [];
+        for (const engine of [new PostgresEngine(), new SlimPostgresContextEngine()]) {
+          const trace: Array<{ sql: string; params: unknown[] | undefined }> = [];
+          traces.push(trace);
+          engine.executeRaw = async <R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]> => {
+            trace.push({ sql, params });
+            if (mode === 'error') throw failure;
+            return rows as R[];
+          };
+          const invoke = () => (engine[c.method] as (...args: unknown[]) => Promise<unknown>).apply(engine, [...c.args]);
+          if (mode === 'error') await expect(invoke()).rejects.toBe(failure);
+          else expect(await invoke()).toEqual(c.method === 'readGuestMarks' ? rows : rows[0]);
+          expect(trace.length).toBe(1);
+        }
+        expect(traces[1]).toEqual(traces[0]);
+        expect(traces[0]![0]!.sql.length).toBeGreaterThan(0);
+      }
+    }
   });
 
   it('writeDirectoryAtomic verifies plugin ownership by content, cleans stale temp files, and refuses unrelated JS packages', () => {

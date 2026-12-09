@@ -27,7 +27,8 @@ import {
 } from '../../src/core/engine-sql/cli-reads-ops.ts';
 import { readPersistenceBrainIdText } from '../../src/core/engine-sql/doctor-persistence.ts';
 import { throwIfAborted, type ExecResult, type QueryOpts, type Row, type SqlExecutor } from '../../src/core/engine-sql/executor.ts';
-import { readSegmentedVersionBodyBytes as readSegmentedVersionBodyBytesSql } from '../../src/core/engine-sql/export-reads.ts';
+import { readSegmentedPageHead as readSegmentedPageHeadSql, readSegmentedVersionBodyBytes as readSegmentedVersionBodyBytesSql } from '../../src/core/engine-sql/export-reads.ts';
+import { readGuestMarks as readGuestMarksSql } from '../../src/core/engine-sql/guest-notes.ts';
 import { renderFragment, type SqlFragment } from '../../src/core/engine-sql/fragment.ts';
 import {
   readManifest as readManifestSql,
@@ -48,6 +49,7 @@ import {
   listSourceRoutingRows,
   readSourceRow,
 } from '../../src/core/engine-sql/sources.ts';
+import { readSyncDispatchRow as readSyncDispatchRowSql } from '../../src/core/engine-sql/sync-dispatch.ts';
 import type { BodyRegion, ManifestRow } from '../../src/core/page-body/types.ts';
 import {
   readPageSnapshotsBatch as readPageSnapshotsBatchSql,
@@ -463,6 +465,14 @@ export class SlimPostgresContextEngine {
     return readReflexPagesSql(this.executeRaw.bind(this), scope, match);
   }
 
+  async readGuestMarks(pageIds: readonly number[]) {
+    return readGuestMarksSql(this.executeRaw.bind(this), pageIds);
+  }
+
+  async readSyncDispatchRow(sourceId: string) {
+    return readSyncDispatchRowSql(this, sourceId);
+  }
+
   async readPageTrustRows(lookup: PageTrustLookup) {
     return readPageTrustRowsSql(this.legacyExec('slim openclaw readPageTrustRows'), lookup);
   }
@@ -514,6 +524,10 @@ export class SlimPostgresContextEngine {
 
   async readSegmentTexts(sourceId: string, sha256s: readonly Uint8Array[]): Promise<Map<string, Uint8Array>> {
     return readSegmentTextsSql(this.legacyExec('slim openclaw readSegmentTexts'), sourceId, sha256s);
+  }
+
+  async readSegmentedPageHead(pageId: number) {
+    return readSegmentedPageHeadSql(this, pageId);
   }
 
   async readSegmentedVersionBodyBytes(pageId: number, generation: number): Promise<number | null> {
