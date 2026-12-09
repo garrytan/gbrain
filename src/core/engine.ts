@@ -465,6 +465,7 @@ import type { StaleTakeOpts, StaleTakeRow, TakeEmbeddingInput } from './takes-ro
 import type { BodyFlipInput, BodyFlipResult, BodyRegion, BodyStagingInput, BodyStagingState, ManifestRow, ManifestRowInput, SegmentChunkInput,
   SegmentedPageMeta, SegmentSweepOptions, SegmentSweepResult, SegmentTextInput } from './page-body/types.ts';
 import type { SegmentDerivationInput, SegmentDerivationKind, SegmentDerivationRow } from './page-body/derivations.ts';
+import type { SegmentRegionHit, SegmentRegionRow } from './engine-sql/segmented-regions.ts';
 import type { ListReadMembers } from './engine-members/list-reads.ts';
 import type { Part5FacadeMembers } from './engine-members/part5-facade-members.ts';
 import type { ReadStatementMembers } from './engine-members/read-statements.ts';
@@ -2867,6 +2868,8 @@ export interface BrainEngine extends Part5FacadeMembers, ListReadMembers, ReadSt
   stageSegmentTexts(sourceId: string, texts: readonly SegmentTextInput[], opts?: { stagingId?: string }): Promise<{ inserted: number }>;
   /** Segment texts by sha256 for one source, keyed by lowercase hex; missing shas are absent. */
   readSegmentTexts(sourceId: string, sha256s: readonly Uint8Array[]): Promise<Map<string, Uint8Array>>;
+  /** Stored offsets of the live segmented occurrences for served search hits. */
+  readSegmentRegions(hits: readonly SegmentRegionHit[]): Promise<SegmentRegionRow[]>;
   /** Insert manifest rows (staged rows carry `stagingId`), in bounded statements. */
   stageManifestRows(rows: readonly ManifestRowInput[]): Promise<void>;
   /** Manifest metadata (never text) of generation `generation` (default: the page's live body_generation), or of a staging, in seq order; `lastN` returns the tail rows of `region` (or the page). */
