@@ -9,6 +9,7 @@ import { extractLinksFromFile } from '../src/commands/extract.ts';
 import { isRetiredPageFrontmatter, retiredPageSql } from '../src/core/entities/resolve.ts';
 import { extractTimelineFromMeetings } from '../src/core/extract-timeline-from-meetings.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { buildGazetteer } from '../src/core/by-mention.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
@@ -824,19 +825,16 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
       [pR.id, pR.content_hash, CHRONICLE_EXTRACTOR_VERSION],
     );
 
-    const savedEnv: Record<string, string | undefined> = {};
-    const keys = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENROUTER_API_KEY', 'XAI_API_KEY', 'GROQ_API_KEY', 'DEEPSEEK_API_KEY', 'MISTRAL_API_KEY', 'TOGETHER_API_KEY', 'FIREWORKS_API_KEY', 'GBRAIN_CHAT_MODEL'];
-    for (const k of keys) { savedEnv[k] = process.env[k]; delete process.env[k]; }
-    try {
+    await withEnv({
+      ANTHROPIC_API_KEY: undefined, OPENAI_API_KEY: undefined, GEMINI_API_KEY: undefined,
+      GOOGLE_API_KEY: undefined, OPENROUTER_API_KEY: undefined, XAI_API_KEY: undefined,
+      GROQ_API_KEY: undefined, DEEPSEEK_API_KEY: undefined, MISTRAL_API_KEY: undefined,
+      TOGETHER_API_KEY: undefined, FIREWORKS_API_KEY: undefined, GBRAIN_CHAT_MODEL: undefined,
+    }, async () => {
       const res = await runPhaseChronicle(engine, { dryRun: false });
       expect(res.status).toBe('ok');
       expect((res.details as any).events_retired).toBeGreaterThanOrEqual(1);
-    } finally {
-      for (const k of keys) {
-        if (savedEnv[k] === undefined) delete process.env[k];
-        else process.env[k] = savedEnv[k];
-      }
-    }
+    });
     const [evtAfter] = await engine.executeRaw<{ deleted_at: string | null }>(
       "SELECT deleted_at::text AS deleted_at FROM pages WHERE source_id = 'src-nochat' AND slug = 'life/2026/06/nochat-evt'",
     );
