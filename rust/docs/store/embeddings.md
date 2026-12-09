@@ -18,7 +18,8 @@ Tag `B` (`keys::EMBEDDING_STATE`); ids are u64 BE, chunk indexes u32 BE.
 - `B 'c' <page id> <chunk index>` holds a chunk vector.
 - `B 't' <take id>` holds a take vector.
 - `B 'g'` holds the vector generation (u64 BE). Every vector write or delete raises it by one in the same
-  transaction.
+  transaction, and so does a statement that writes no vector but changes the chunk id at a place that holds
+  one (`keyed_index::KeyedWriter::flush`), since the vector search caches each vector's chunk id.
 - `B 's' <page id>` holds the page's embedding signature (`pages.embedding_signature`), UTF-8.
 - `B 'k' <take id>` holds the take's `claim_rev` at the time its vector was written (u64 BE).
 - `B 'b' <page id>` holds the page's embedding ledger row (`page_embedding_budget`), JSON. It goes with the

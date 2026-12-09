@@ -299,6 +299,8 @@ const advisor: Operation = {
     // Over MCP there is no agent workspace on the server side: remote=true makes
     // runAdvisor drop workspace-dependent collectors (A1). The op never writes
     // history or nag state — it is strictly read-only.
+    const scope = sourceScopeOpts(ctx);
+    const allowedSources = scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : undefined);
     const report = await runAdvisor({
       engine: ctx.engine,
       config: ctx.config,
@@ -307,6 +309,7 @@ const advisor: Operation = {
       skillsDir: null,
       now: new Date(),
       remote: ctx.remote !== false,
+      ...(allowedSources ? { allowedSources } : {}),
     });
     return report;
   },

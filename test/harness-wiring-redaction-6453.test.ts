@@ -62,9 +62,9 @@ const POSTGRES = { engine: 'postgres', database_url: 'postgres://gbrain:pw@127.0
 const PGLITE = { engine: 'pglite', database_path: '/nonexistent/brain.pglite' };
 
 function register(b: Box, url: string, extra: Record<string, unknown> = {}): void {
-  writeFileSync(join(b.env.HOME!, '.claude.json'), JSON.stringify({ mcpServers: { gbrain: { type: 'http', url, ...extra } } }));
-  // A complete wiring also carries the brain-first block, or harness_wiring warns on it.
   mkdirSync(b.env.CLAUDE_CONFIG_DIR!, { recursive: true });
+  writeFileSync(join(b.env.CLAUDE_CONFIG_DIR!, '.claude.json'), JSON.stringify({ mcpServers: { gbrain: { type: 'http', url, ...extra } } }));
+  // A complete wiring also carries the brain-first block, or harness_wiring warns on it.
   writeFileSync(join(b.env.CLAUDE_CONFIG_DIR!, 'CLAUDE.md'), renderBrainFirstSnippet('claude-code', { kind: 'mcp', server: 'gbrain' }));
 }
 

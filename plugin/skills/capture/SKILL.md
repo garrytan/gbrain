@@ -52,6 +52,7 @@ location.
 ```bash
 gbrain capture "the thought I want to remember"
 gbrain capture --file ./notes/today.md
+gbrain capture --file ./docs/report.docx # auto-converts .docx/.xlsx/.pptx/.csv/.tsv/.svg offline
 echo "from a pipe" | gbrain capture --stdin
 gbrain capture "..." --slug daily/2026-05-21
 gbrain capture "..." --type idea --source voice-whisper
@@ -65,6 +66,7 @@ gbrain capture "..." --json           # structured output for agents
 - **Type:** `note` (override with `--type idea` etc.).
 - **Frontmatter stamps:** `captured_via: capture-cli`, `captured_at: <ISO>`.
 - **Title:** first non-empty line of the body, capped at 80 chars (truncation appends `…`).
+- **Document conversion:** `--file` automatically converts `.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, and `.svg` offline (up to 32 MiB input; 5 MiB SVG cap; CSV/TSV capped at 10,000 rows and 100 columns; active SVG scripts stripped) with ZIP/XML bomb guards and a stderr warning on truncation; for bulk directory conversion use `gbrain import <dir> --convert-documents`.
 
 ## Output Format
 

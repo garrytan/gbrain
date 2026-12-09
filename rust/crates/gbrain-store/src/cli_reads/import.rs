@@ -116,6 +116,10 @@ pub struct RowTrustRow {
     pub write_origin: Option<Value>,
     pub flagged: bool,
     pub contested: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fenced: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_markdown_slug: Option<String>,
     /// A fact's class of source, or `approved` when it came from an allowed-claims page
     /// (`cli_reads/precedence.rs`); none on a take or timeline row.
     pub precedence: Option<String>,
@@ -130,6 +134,14 @@ pub struct LinkPageMetadataRow {
     pub page_type: String,
     pub title: String,
     pub aliases: Value,
+    pub page_aliases: Value,
+    pub email: Value,
+    pub emails: Value,
+    pub subtype: Value,
+    pub legacy_type: Value,
+    pub category: Value,
+    pub source_type: Value,
+    pub tags: Value,
     pub knowledge_revision: String,
 }
 
@@ -187,15 +199,24 @@ fn trust_row(read: &dyn KvRead, page: &PageRecord, by_id: bool) -> Result<PageTr
     })
 }
 
-fn link_page_metadata_row(p: PageRecord) -> LinkPageMetadataRow {
-    LinkPageMetadataRow {
+fn link_page_metadata_row(read: &dyn KvRead, p: PageRecord) -> Result<LinkPageMetadataRow> {
+    Ok(LinkPageMetadataRow {
+        page_aliases: serde_json::to_value(crate::aliases::page_alias_rows(read, &p.source_id, &p.slug)?.into_iter().map(|(a, _)| a).collect::<BTreeSet<_>>()).unwrap(),
+        email: p.frontmatter.get("email").cloned().unwrap_or(Value::Null),
+        emails: p.frontmatter.get("emails").cloned().unwrap_or(Value::Null),
+        subtype: p.frontmatter.get("subtype").cloned().unwrap_or(Value::Null),
+        legacy_type: p.frontmatter.get("legacy_type").cloned().unwrap_or(Value::Null),
+        category: p.frontmatter.get("category").cloned().unwrap_or(Value::Null),
+        source_type: p.frontmatter.get("source_type").cloned().unwrap_or(Value::Null),
+        tags: p.frontmatter.get("tags").cloned().unwrap_or(Value::Null),
+
         aliases: p.frontmatter.get("aliases").cloned().unwrap_or(Value::Null),
         slug: p.slug,
         source_id: p.source_id,
         page_type: p.page_type,
         title: p.title,
         knowledge_revision: p.knowledge_revision,
-    }
+    })
 }
 
 fn live(page: &PageRecord) -> bool {
@@ -387,7 +408,10 @@ impl Store {
                         crate::trust::proposals::contested_ref(&*read, table, row_id)?
                     }
                 };
+                let fact = if table == "facts" { read_fact(&*read, id)? } else { None };
                 Ok(RowTrustRow {
+                    fenced: fact.as_ref().map(|f| f.row_num.is_some()),
+                    source_markdown_slug: fact.and_then(|f| f.source_markdown_slug),
                     id,
                     trust_tier: tier.as_str().to_owned(),
                     write_origin: trust.write_origin.as_ref().map(jsonb_value),
@@ -415,7 +439,7 @@ impl Store {
             .filter(|p| live(p) && source_id.is_none_or(|s| p.source_id == s))
             .collect();
         pages.sort_by(|a, b| (&a.source_id, &a.slug).cmp(&(&b.source_id, &b.slug)));
-        Ok(pages.into_iter().map(link_page_metadata_row).collect())
+        pages.into_iter().map(|p| link_page_metadata_row(&*read, p)).collect()
     }
 
     /// The live pages of `source_id` whose slug is in `slugs`, by slug (byte order); a slug given
@@ -433,7 +457,7 @@ impl Store {
             if let Some(page) = read_page(&*read, source_id, slug)?
                 && live(&page)
             {
-                rows.push(link_page_metadata_row(page));
+                rows.push(link_page_metadata_row(&*read, page)?);
             }
         }
         Ok(rows)

@@ -2,6 +2,7 @@ import { PENDING_IMPORT, pendingImportRefusal } from './pending-import.ts';
 import { deferredWaiting } from './refresh-barrier.ts';
 import { withSupersedes } from './import-deferral.ts';
 import { withAdoptedLocalEdit } from './local-edit-adoption.ts';
+import { FAST_IMPORT_OPERATION, prepareFastImportHeadMutation, withFastImportedHead } from './fast-import-head.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -38,6 +39,7 @@ import { heldFileDiagnostic, storedCheckoutRefusal } from './verb-errors.ts';
 import { isMissingPageMessage } from './page-identity.ts';
 import { registerPersistenceConsumerConfig } from '../embedding-disabled.ts';
 import { sharedFileAudienceReason } from './publication-failure.ts';
+import { storedEditRefusal } from './page-edit.ts';
 
 interface Service { consumer: PersistenceConsumerLike; heartbeat?: ConsumerHeartbeat; stopping: boolean; unregisterStop?: () => void; unregisterReopen?: () => void; }
 const services = new WeakMap<BrainEngine, Service>();
@@ -86,8 +88,8 @@ export function registerMutationPreparer(operation: string, prepare: PrepareMuta
  * phase clock, which carries the preparation's cancellation to every preparer's `enterClaimStep` boundaries.
  */
 export async function preparePersistedMutation(e: BrainEngine, row: WriteRequest, cfg: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) {
-  // GST-1601: a write prepared again after its page's local edit was adopted names the adoption on its receipt.
-  return withAdoptedLocalEdit(row, await prepareByOperation(e, row, cfg, signal, clock));
+  // GST-1601 / GST-5715: a write prepared again after local-edit adoption or inline fast-import names it on its receipt.
+  return await withFastImportedHead(e, row, withAdoptedLocalEdit(row, await prepareByOperation(e, row, cfg, signal, clock)));
 }
 async function prepareByOperation(e: BrainEngine, row: WriteRequest, cfg: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) {
   assertMutationProtocol(row);
@@ -114,6 +116,7 @@ async function prepareByOperation(e: BrainEngine, row: WriteRequest, cfg: GBrain
   if (row.operation === 'submit_job' && String(row.intent?.kind).startsWith('managed_sync_')) return (await import('./sync-prepare.ts')).prepareManagedSyncMutation(e, row, cfg, clock);
   if (row.operation === 'submit_job' && String(row.intent?.kind).startsWith('managed_maintenance_')) return (await import('./prepared-maintenance.ts')).prepareMaintenanceMutation(e, row, cfg, clock);
   if (row.operation === 'put_page' && row.intent?.kind === 'managed_file_import') return (await import('./import-prepare.ts')).prepareManagedImportMutation(e, row, cfg);
+  if (row.operation === FAST_IMPORT_OPERATION) return prepareFastImportHeadMutation(e, row, cfg, signal, clock);
   if (row.operation === 'put_page' && row.intent?.kind === 'managed_file_repair') return (await import('./file-repair.ts')).prepareManagedFileRepairMutation(e, row, cfg);
   if (row.operation === 'remember') return (await import('./memory-mutations.ts')).prepareMemoryMutation(e, row, cfg, signal, clock);
   if (row.operation === 'forget' || row.operation === 'forget_fact') return (await import('./forget-prepare.ts')).prepareForgetMutation(e, row, cfg, signal);
@@ -450,14 +453,20 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   }
   // #6693: a write refused while its page's file awaited import says so, with the wait (remember) or the sync to run first.
   if (isTerminal(row) && reason === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === PENDING_IMPORT) {
-    const pending = pendingImportRefusal(row, row.authority?.remote === true);
+    const replayable = row.operation === 'remember' && typeof (row.intent as { entity_slug?: unknown } | null)?.entity_slug === 'string';
+    const pending = pendingImportRefusal(row, row.authority?.remote === true, undefined, undefined, { replayable });
     Object.assign(error, { suggestion: pending.suggestion, fix: pending.fix, reason: pending.reason, detail: pending.detail, docs: pending.docs ?? error.docs });
+  }
+  if (isTerminal(row) && reason === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === 'uncommitted_local_edit') {
+    Object.assign(error, { reason: 'uncommitted_local_edit', detail: 'file_database_drift', retryable: false, docs: 'docs/guides/write-refusals.md#uncommitted_local_edit' });
   }
   // A shared-file audience refusal (shared-skills/publication.ts) answers with the closed reason it was stored with.
   const audience = isTerminal(row) && reason === 'local_conflict' ? sharedFileAudienceReason(row.error_detail) : undefined;
   if (audience) error.reason = audience;
   const checkout = isTerminal(row) ? storedCheckoutRefusal((row.error_detail as { origin?: unknown } | null | undefined)?.origin, row.source_id, row.slug || null) : undefined;
   if (checkout) Object.assign(error, { suggestion: checkout.suggestion, fix: checkout.fix, detail: checkout.detail, docs: checkout.docs });
+  const editRef = isTerminal(row) ? storedEditRefusal(row.error_detail) : undefined;
+  if (editRef) Object.assign(error, { ...(editRef.detail ? { detail: editRef.detail } : {}), ...(editRef.suggestion ? { suggestion: editRef.suggestion } : {}), docs: editRef.docs });
   // GST-2462 (D2): a page whose file left git can still be narrowed: name the page rule, not only the ghost-page repair (which deletes it).
   if (isTerminal(row) && reason === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === 'canonical_file_missing') error.suggestion = `${error.suggestion} The page's file is gone, so a visibility edit cannot publish; to narrow who reads it without restoring the file, add a page rule on the brain host: gbrain access rule add --slug ${row.slug} --readers <member> --source ${row.source_id} (it previews; --yes applies, and removing the rule undoes it). See docs/guides/write-refusals.md#canonical_file_missing.`;
   // #6317 (B1b): a waiter-only process names the owner that publishes for it, so the caller is told who holds the write instead of polling blind.

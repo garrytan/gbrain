@@ -14,4 +14,4 @@
  * `export type` line below closes that gap.
  */
 export { parseModelJSON } from '../eval-shared/json-repair.ts';
-export type { ParsedScore, ParsedModelResult } from '../eval-shared/json-repair.ts';
+export type { ParsedScore, ParsedModelResult, ParseModelJSONOptions } from '../eval-shared/json-repair.ts';

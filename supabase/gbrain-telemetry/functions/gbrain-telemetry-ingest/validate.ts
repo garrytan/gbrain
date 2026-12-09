@@ -137,6 +137,52 @@ const DAY_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 
 export type Row = Record<string, unknown>;
 
+export type BoundedReadResult =
+  | { ok: true; text: string }
+  | { ok: false; reason: "payload_too_large" | "invalid_utf8" };
+
+// Stream-read the request body with a hard byte cap so chunked bodies without
+// content-length cannot allocate unbounded memory before being rejected (413).
+export async function readBoundedText(req: Request, maxBytes = MAX_BYTES): Promise<BoundedReadResult> {
+  const cl = req.headers.get("content-length");
+  if (cl !== null) {
+    const declared = Number(cl);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return { ok: false, reason: "payload_too_large" };
+    }
+  }
+  if (!req.body) return { ok: true, text: "" };
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, reason: "payload_too_large" };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return { ok: true, text: new TextDecoder("utf-8", { fatal: true }).decode(merged) };
+  } catch {
+    return { ok: false, reason: "invalid_utf8" };
+  }
+}
+
 function pick(key: string, v: unknown): string | null {
   return typeof v === "string" && ENUMS[key].includes(v) ? v : null;
 }

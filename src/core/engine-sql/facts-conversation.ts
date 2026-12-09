@@ -11,6 +11,7 @@ import type { SourceWindow } from '../page-body/derivations.ts';
 import type { FactAttribution } from '../engine.ts';
 import type { FactVisibility } from '../facts/visibility.ts';
 import { AUDIT_ROW_SOURCES, NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE } from '../facts/audit-sources.ts';
+import { cronExcludedPageSql } from '../facts/conversation-noise-policy.ts';
 import { OWNER_MOVE_NOTE, OWNER_RELINK_NOTE } from '../facts/conversation-owner-guard.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { folderRestrictedSql } from '../search/private-visibility.ts';
@@ -94,13 +95,21 @@ export async function readPrincipalCounters(raw: EngineRawRead, key: string): Pr
   return counter ?? null;
 }
 
+export interface ConversationPagesToExtractOptions {
+  excludeCron?: boolean;
+  allowedCronJobs?: readonly string[];
+}
+
 /** Live pages of the given types in a source that a run would extract: all of them with `force`, else those with no active outcome row. */
-export async function countConversationPagesToExtract(raw: EngineRawRead, sourceId: string, pageTypes: string[], force: boolean): Promise<number> {
+export async function countConversationPagesToExtract(raw: EngineRawRead, sourceId: string, pageTypes: string[], force: boolean,
+  opts: ConversationPagesToExtractOptions = {}): Promise<number> {
+  const allowedCronJobs = opts.allowedCronJobs ? [...opts.allowedCronJobs] : [];
   const [row] = await raw<{ n: number | string }>(`SELECT count(*)::int AS n FROM pages p
     WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])
+      AND ${cronExcludedPageSql('p', '$6', '$7')}
       AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug
         AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))`,
-  [sourceId, pageTypes, force, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE]);
+  [sourceId, pageTypes, force, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, opts.excludeCron === true, allowedCronJobs]);
   return Number(row?.n ?? 0);
 }
 
@@ -358,17 +367,56 @@ export async function lockPageById(raw: EngineRawRead, pageId: number): Promise<
 
 export interface ClearedRelinkedFactRow { fact: string; entity_slug: string; context: string; carried: boolean }
 
+/** The active extractor rows a publication is retiring and may therefore carry forward. */
+export type ClearedRelinkedFactsScope =
+  | { kind: 'none' }
+  | { kind: 'all' }
+  | { kind: 'windows'; replace: readonly string[]; live: readonly string[] | null };
+
+export interface ClearedRelinkedFactsQuery {
+  facts: readonly string[];
+  activeScope?: ClearedRelinkedFactsScope;
+}
+
 /**
  * The page's expired conversation facts, newest first (#10443: expired rows are kept as history, so the caller takes each claim's
  * newest prior row). `carried` marks a row a relink had linked to a still-live entity page, whose entity a replacement inherits.
  */
-export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string): Promise<ClearedRelinkedFactRow[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT f.fact, f.entity_slug, f.context, (${trustedSql(RELINKED_DERIVED_ROW)}
+export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string,
+  query?: ClearedRelinkedFactsQuery): Promise<ClearedRelinkedFactRow[]> {
+  const params: unknown[] = [sourceId, slug];
+  const factsFilter = query?.facts.length ? (params.push([...query.facts]), ` AND f.fact = ANY($${params.length}::text[])`) : '';
+  let expiryFilter = ' AND f.expired_at IS NOT NULL';
+  let retiringActiveSql = 'FALSE';
+  let carryEligibleSql = 'TRUE';
+  const scope = query?.activeScope;
+  if (scope) {
+    expiryFilter = '';
+    if (scope.kind === 'all') {
+      retiringActiveSql = 'f.expired_at IS NULL';
+    } else if (scope.kind === 'none') {
+      carryEligibleSql = 'f.expired_at IS NOT NULL';
+    } else {
+      const activeParts: string[] = [];
+      if (scope.replace.length > 0) {
+        params.push([...scope.replace]);
+        activeParts.push(`(f.source_window IS NOT NULL AND ${WINDOW_KEY_SQL} = ANY($${params.length}::text[]))`);
+      }
+      if (scope.live !== null) {
+        params.push([...scope.live]);
+        activeParts.push(`(f.source_window IS NULL OR NOT (${WINDOW_KEY_SQL} = ANY($${params.length}::text[])))`);
+      }
+      retiringActiveSql = activeParts.length > 0 ? `(f.expired_at IS NULL AND (${activeParts.join(' OR ')}))` : 'FALSE';
+      carryEligibleSql = `(f.expired_at IS NOT NULL OR ${retiringActiveSql})`;
+    }
+  }
+  return raw<ClearedRelinkedFactRow>(
+    `SELECT f.fact, f.entity_slug, f.context, (${carryEligibleSql} AND ${RELINKED_DERIVED_ROW}
         AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried
       FROM facts f
-      WHERE f.source_id = ${sourceId} AND f.source_markdown_slug = ${slug} AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NOT NULL
-      ORDER BY f.id DESC`);
-  return raw<ClearedRelinkedFactRow>(text, params);
+      WHERE f.source_id = $1 AND f.source_markdown_slug = $2${factsFilter}
+        AND f.source LIKE 'cli:extract-conversation-facts%'${expiryFilter}
+      ORDER BY (CASE WHEN ${retiringActiveSql} THEN 0 ELSE 1 END), f.id DESC`, params);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -28,6 +28,7 @@ import { reserveWithCancellation } from './cancellation.ts';
 import { READ_WRITE_BEGIN } from './read-write-transactions.ts';
 import type { CheckoutGauge } from '../pool-gauge.ts';
 import { ReadDeadlineError } from '../read-deadline.ts';
+import { holdSearchConnection } from '../search/connection-budget.ts';
 
 type Sql = ReturnType<typeof postgres>;
 export type RunStatement = <T>(conn: Sql, sql: string, params: unknown[] | undefined, opts: { signal?: AbortSignal; prepare?: boolean }) => Promise<T[]>;
@@ -90,67 +91,93 @@ export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unk
  * answering never keeps the read, or the connection, past the budget.
  */
 // engine-sql-ok: transaction control around a caller's read (BEGIN READ ONLY / SET LOCAL statement_timeout / COMMIT), no storage-domain SQL
-export async function runDeadlineRead<T>(conn: Sql, deadlineAt: number, run: (tx: Sql) => Promise<T>, gauge: CheckoutGauge, settleMs: number, signal?: AbortSignal): Promise<T> {
-  if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
-  if (Date.now() >= deadlineAt) throw new ReadDeadlineError();
-  gauge.acquire('reserved');
-  const expiry = new AbortController();
-  const timer = setTimeout(() => expiry.abort(), deadlineAt - Date.now());
-  let reserved: postgres.ReservedSql;
-  try {
-    reserved = await reserveWithCancellation(reserve => conn.reserve(reserve), signal ? AbortSignal.any([expiry.signal, signal]) : expiry.signal);
-  } catch (error) {
-    gauge.release('reserved');
-    if (signal?.aborted) throw error;
-    throw expiry.signal.aborted ? new ReadDeadlineError() : error;
-  } finally { clearTimeout(timer); }
-  if (Date.now() >= deadlineAt) {
-    reserved.release();
-    gauge.release('reserved');
-    throw new ReadDeadlineError();
-  }
-  gauge.checkedOut();
-  const ms = Math.max(1, Math.ceil(deadlineAt - Date.now()));
-  const opened = reserved.unsafe(`BEGIN READ ONLY; SET LOCAL statement_timeout = ${ms}`).simple().execute().then(() => undefined, (error: unknown) => error);
-  let discarded = false;
-  let onAbort: (() => void) | undefined;
-  try {
-    const read = (async () => {
-      const result = await run(reserved as unknown as Sql);
-      const failed = await opened;
-      if (failed) throw failed;
-      return result;
-    })();
-    if (!signal) return await read;
-    read.catch(() => {});
-    return await Promise.race([read, new Promise<never>((_, reject) => {
-      onAbort = () => {
-        discarded = true;
-        reserved.discard();
+export function runDeadlineRead<T>(conn: Sql, deadlineAt: number | undefined, run: (tx: Sql) => Promise<T>, gauge: CheckoutGauge, settleMs: number, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) return Promise.reject(new DOMException('aborted', 'AbortError'));
+  if (deadlineAt !== undefined && Date.now() >= deadlineAt) return Promise.reject(new ReadDeadlineError());
+  return new Promise<T>((resolve, reject) => {
+    let settledCaller = false;
+    const answer = (value: T) => { if (!settledCaller) { settledCaller = true; resolve(value); } };
+    const fail = (err: unknown) => { if (!settledCaller) { settledCaller = true; reject(err); } };
+    const expiry = deadlineAt !== undefined ? new AbortController() : undefined;
+    const timer = expiry && deadlineAt !== undefined ? setTimeout(() => expiry.abort(), deadlineAt - Date.now()) : undefined;
+    const waitSignal = expiry && signal ? AbortSignal.any([expiry.signal, signal]) : expiry?.signal ?? signal;
+    void holdSearchConnection(async () => {
+      let reserved: postgres.ReservedSql;
+      gauge.acquire('reserved');
+      try {
+        reserved = waitSignal ? await reserveWithCancellation(reserve => conn.reserve(reserve), waitSignal) : await conn.reserve();
+      } catch (error) {
         gauge.release('reserved');
-        reject(new DOMException('aborted', 'AbortError'));
-      };
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
-    })]);
-  } finally {
-    if (onAbort) signal?.removeEventListener('abort', onAbort);
-    if (!discarded) settleCommit(reserved, gauge, deadlineAt, settleMs);
-  }
+        if (signal?.aborted) throw error;
+        throw expiry?.signal.aborted ? new ReadDeadlineError() : error;
+      } finally { if (timer) clearTimeout(timer); }
+      if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+        reserved.release();
+        gauge.release('reserved');
+        throw new ReadDeadlineError();
+      }
+      gauge.checkedOut();
+      const openSql = deadlineAt !== undefined ? `BEGIN READ ONLY; SET LOCAL statement_timeout = ${Math.max(1, Math.ceil(deadlineAt - Date.now()))}` : 'BEGIN READ ONLY';
+      const opened = reserved.unsafe(openSql).simple().execute().then(() => undefined, (error: unknown) => error);
+      let discarded = false;
+      let cancelDone: Promise<void> | undefined;
+      let onAbort: (() => void) | undefined;
+      try {
+        const read = (async () => {
+          const result = await run(reserved as unknown as Sql);
+          const failed = await opened;
+          if (failed) throw failed;
+          return result;
+        })();
+        let value: T;
+        if (signal) {
+          read.catch(() => {});
+          value = await Promise.race([read, new Promise<never>((_, rej) => {
+            onAbort = () => {
+              discarded = true;
+              const cancelAndDiscard = (reserved as { cancelAndDiscard?: (o?: { timeout?: number }) => Promise<void> }).cancelAndDiscard;
+              cancelDone = typeof cancelAndDiscard === 'function'
+                ? cancelAndDiscard({ timeout: settleMs }).catch(() => {}).finally(() => gauge.release('reserved'))
+                : (reserved.discard(), gauge.release('reserved'), Promise.resolve());
+              rej(new DOMException('aborted', 'AbortError'));
+            };
+            if (signal.aborted) onAbort();
+            else signal.addEventListener('abort', onAbort, { once: true });
+          })]);
+        } else {
+          value = await read;
+        }
+        answer(value);
+      } catch (err) {
+        fail(err);
+      } finally {
+        if (onAbort) signal?.removeEventListener('abort', onAbort);
+        if (discarded) await cancelDone;
+        else await settleCommit(reserved, gauge, deadlineAt, settleMs);
+      }
+    }, waitSignal).catch((error) => {
+      if (timer) clearTimeout(timer);
+      if (signal?.aborted) fail(error);
+      else fail(expiry?.signal.aborted ? new ReadDeadlineError() : error);
+    });
+  });
 }
 
-/** Sends the read's trailing COMMIT; a COMMIT still unsettled at the deadline (and `settleMs` after it was sent) has its connection discarded. */
-function settleCommit(reserved: postgres.ReservedSql, gauge: CheckoutGauge, deadlineAt: number, settleMs: number): void {
-  let settled = false;
-  const settle = () => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(stuck);
-    reserved.release();
-    gauge.release('reserved');
-  };
-  const stuck = setTimeout(() => { reserved.discard(); settle(); }, Math.max(deadlineAt - Date.now(), settleMs));
-  stuck.unref?.();
-  void reserved.unsafe('COMMIT').execute().then(settle, settle);
+/** Sends the read's trailing COMMIT; resolves once the connection and gauge slot are returned (or discarded on timeout). */
+function settleCommit(reserved: postgres.ReservedSql, gauge: CheckoutGauge, deadlineAt: number | undefined, settleMs: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(stuck);
+      reserved.release();
+      gauge.release('reserved');
+      resolve();
+    };
+    const stuck = setTimeout(() => { reserved.discard(); settle(); }, deadlineAt !== undefined ? Math.max(deadlineAt - Date.now(), settleMs) : settleMs);
+    stuck.unref?.();
+    void reserved.unsafe('COMMIT').execute().then(settle, settle);
+  });
 }
 

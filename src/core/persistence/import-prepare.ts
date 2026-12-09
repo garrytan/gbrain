@@ -42,6 +42,7 @@ import { bindOrigin } from './origin-guard.ts';
 import { segmentedOutcome } from './searchable.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { assertPlainDirectoryFileInStep, recordPlainDirectoryAgreement } from './plain-directory-drift.ts';
+import { isSourceDbOnlySlug } from './source-storage.ts';
 import { READERS_FIX_EFFECT } from './readers-request.ts';
 
 export type ImportPack = { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string> }> };
@@ -121,7 +122,7 @@ export function reservedSkillPathRefusal(path: string): OperationError | null {
     `${path} is a reserved skill path, so import skipped it. Publish skills with put_skill (CLI: gbrain put-skill) and the catalog expected_revision; skill text imported as knowledge is never published as instructions.`);
 }
 
-export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack): { slug: string; content: string } {
+export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack): { slug: string; content: string; frontmatter_recovery?: { quoted: boolean; comment_value: boolean } } {
   managedImportPathChecks(sourcePath);
   if (isImageFilePath(sourcePath)) return { slug: sourcePath.replaceAll('\\', '/').toLowerCase(), content: bytes.toString('base64') };
   let content = bytes.toString('utf8').replace(/^\uFEFF/, '');
@@ -137,7 +138,12 @@ export function managedImportContent(sourcePath: string, bytes: Buffer, activePa
   const slug = parsed.slug || expected;
   if (!slug) throw opError('invalid_params', 'The filename produces no usable slug; add a slug in frontmatter.',
     `Rename ${sourcePath} to a name with letters or digits, or add a slug: line to its frontmatter, then import again.`);
-  return { slug, content };
+  const recovery = screen.status === 'importable' && screen.parsed
+    ? { quoted: !!screen.parsed.errors?.some(e => e.code === 'YAML_PARSE' && e.recoverable),
+        comment_value: !!screen.parsed.warnings?.some(w => w.code === 'FRONTMATTER_COMMENT_VALUE') }
+    : null;
+  const frontmatter_recovery = recovery && (recovery.quoted || recovery.comment_value) ? recovery : undefined;
+  return { slug, content, ...(frontmatter_recovery ? { frontmatter_recovery } : {}) };
 }
 
 /**
@@ -260,6 +266,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const prepare = async (value: NonNullable<typeof prepared>) => { prepared = value; return value.result; };
   const code = isCodeFilePath(p.sourcePath);
   const image = isImageFilePath(p.sourcePath);
+  const dbOnly = !code && !image && isSourceDbOnlySlug(root, row.slug, 'not_db_only');
   const imageBytes = image ? Buffer.from(content, 'base64') : undefined;
   const externalOriginUri = realpathOrResolve(p.inputPath) !== realpathOrResolve(path)
     && (!snapshot?.page.source_uri || snapshot.page.source_uri.startsWith('file:'))
@@ -269,7 +276,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     ? await importImageFile(engine, p.inputPath, p.sourcePath, tagImportOriginUri({ ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare }, externalOriginUri))
     : code
     ? await importCodeFile(engine, p.sourcePath, content, tagImportOriginUri({ ...source, noEmbed: true, prepare }, externalOriginUri))
-    : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
+    : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
       coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
       ...(externalOriginUri ? { source_uri: externalOriginUri } : {}),
       segmentedOwner: { kind: 'import', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: snapshot?.revision ?? null } });
@@ -290,10 +297,11 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     ...(snapshot ? withoutBody(snapshot.page) : { id: 0, slug: row.slug, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage,
   } as Page, tags));
   const project = code || image ? undefined : await prepareCanonicalProjections(engine, ready.parsedPage!, row.slug, row.source_id, snapshot, 'file');
-  const mutation: PreparedMutation = { observedRevision: ready.observedRevision, noop: ready.noop && p.targetHash === sha256(rendered),
+  const dbOnlyNoop = dbOnly && ready.noop;
+  const mutation: PreparedMutation = { observedRevision: ready.observedRevision, noop: dbOnlyNoop || (ready.noop && p.targetHash === sha256(rendered)),
     trust: await ownerImportTrust(engine, row, ready.parsedPage?.frontmatter, p.sourcePath), deferEmbedding: image || p.noEmbed, validate: async tx => { await checkPaths(tx); await ready.validate(tx); },
     ...(ready.afterCommit ? { afterCommit: ready.afterCommit } : {}),
-    file: { root, path, content: rendered, expectedBeforeHash: p.targetHash },
+    ...(dbOnlyNoop ? { databaseOnlyReason: 'db_only' as const } : { file: { root, path, content: dbOnly ? content : rendered, expectedBeforeHash: p.targetHash } }),
     apply: async tx => {
       const applied = await ready.apply(tx);
       await bindOrigin(tx, { sourceId: row.source_id, slug: row.slug, sourcePath: p.sourcePath });

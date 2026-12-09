@@ -30,8 +30,9 @@ export const deleteConversationOutcomeRows: Member<'deleteConversationOutcomeRow
 export const readReextractOutcomeRow: Member<'readReextractOutcomeRow'> = (brain, sourceId, slug) =>
   storeCall({ member: 'readReextractOutcomeRow' }, () => brain.readReextractOutcomeRow({ sourceId, slug }));
 
-export const listClearedRelinkedFacts: Member<'listClearedRelinkedFacts'> = (brain, sourceId, slug) =>
-  storeCall({ member: 'listClearedRelinkedFacts' }, () => brain.listClearedRelinkedFacts({ sourceId, slug }));
+export const listClearedRelinkedFacts: Member<'listClearedRelinkedFacts'> = (brain, sourceId, slug, query) =>
+  storeCall({ member: 'listClearedRelinkedFacts' }, () => brain.listClearedRelinkedFacts({ sourceId, slug,
+    facts: query ? [...query.facts] : [], activeScope: query?.activeScope ?? null }));
 
 /** PGLite reads `valid_from` as a `Date`; the store answers its ISO text. */
 export const listHeldFactSlots: Member<'listHeldFactSlots'> = (brain, sourceId, slug) =>
@@ -81,8 +82,9 @@ export const readStoredConversationEntry: Member<'readStoredConversationEntry'> 
 export const readPrincipalCounters: Member<'readPrincipalCounters'> = (brain, key) =>
   storeCall({ member: 'readPrincipalCounters' }, () => brain.readPrincipalCounters({ key }));
 
-export const countConversationPagesToExtract: Member<'countConversationPagesToExtract'> = (brain, sourceId, pageTypes, force) =>
-  storeCall({ member: 'countConversationPagesToExtract' }, () => brain.countConversationPagesToExtract({ sourceId, pageTypes, force }));
+export const countConversationPagesToExtract: Member<'countConversationPagesToExtract'> = (brain, sourceId, pageTypes, force, opts) =>
+  storeCall({ member: 'countConversationPagesToExtract' }, () => brain.countConversationPagesToExtract({ sourceId, pageTypes, force,
+    excludeCron: opts?.excludeCron === true, allowedCronJobs: opts?.allowedCronJobs ? [...opts.allowedCronJobs] : [] }));
 
 export const listMergedEntityAliases: Member<'listMergedEntityAliases'> = (brain, sourceId, slugs) =>
   storeCall({ member: 'listMergedEntityAliases' }, () => brain.listMergedEntityAliases({ sourceId, slugs }));

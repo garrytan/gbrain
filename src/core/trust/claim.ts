@@ -33,7 +33,7 @@ import { normalizeSourceConfig, parseSourceConfig } from '../sources-load.ts';
 import { runTrustBackfill, type TierCounts } from './backfill.ts';
 import {
   claimedSourceSql, isClaimedConfig, isConnectorConfig, legacyRowSql, notConnectorSourceSql, readLegacyCeilings,
-  TRUST_CLAIM_COMMAND, TRUST_CLAIM_LIFTED_AT_KEY, TRUST_CLAIMED_AT_KEY,
+  TRUST_CLAIM_COMMAND, TRUST_CLAIM_LIFTED_AT_KEY, TRUST_CLAIMED_AT_KEY, unclassifiedUnknownOriginSql,
 } from './claim-state.ts';
 import { OWNER_TIER_FLOOR, TRUST_TIERS, isTrustTier } from './tier.ts';
 
@@ -203,10 +203,10 @@ export async function hasUnclaimedLegacySources(engine: Pick<BrainEngine, 'execu
   const ceilings = await readLegacyCeilings(engine);
   const rows = await engine.executeRaw<{ id: string }>(
     `SELECT s.id FROM unnest($1::text[]) AS s(id) WHERE
-       EXISTS (SELECT 1 FROM pages p WHERE p.source_id = s.id AND p.trust_tier = 'unknown' AND p.deleted_at IS NULL AND ${legacyRowSql('pages', 'p', ceilings)})
-       OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = s.id AND f.trust_tier = 'unknown' AND ${legacyRowSql('facts', 'f', ceilings)})
-       OR EXISTS (SELECT 1 FROM takes t JOIN pages p ON p.id = t.page_id WHERE p.source_id = s.id AND t.trust_tier = 'unknown' AND ${legacyRowSql('takes', 't', ceilings)})
-       OR EXISTS (SELECT 1 FROM timeline_entries te JOIN pages p ON p.id = te.page_id WHERE p.source_id = s.id AND te.trust_tier = 'unknown' AND ${legacyRowSql('timeline_entries', 'te', ceilings)})
+       EXISTS (SELECT 1 FROM pages p WHERE p.source_id = s.id AND p.trust_tier = 'unknown' AND ${unclassifiedUnknownOriginSql('p')} AND p.deleted_at IS NULL AND ${legacyRowSql('pages', 'p', ceilings)})
+       OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = s.id AND f.trust_tier = 'unknown' AND ${unclassifiedUnknownOriginSql('f')} AND ${legacyRowSql('facts', 'f', ceilings)})
+       OR EXISTS (SELECT 1 FROM takes t JOIN pages p ON p.id = t.page_id WHERE p.source_id = s.id AND t.trust_tier = 'unknown' AND ${unclassifiedUnknownOriginSql('t')} AND ${legacyRowSql('takes', 't', ceilings)})
+       OR EXISTS (SELECT 1 FROM timeline_entries te JOIN pages p ON p.id = te.page_id WHERE p.source_id = s.id AND te.trust_tier = 'unknown' AND ${unclassifiedUnknownOriginSql('te')} AND ${legacyRowSql('timeline_entries', 'te', ceilings)})
      LIMIT 1`, [candidates]);
   return rows.length > 0;
 }

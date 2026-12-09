@@ -210,7 +210,9 @@ export function createDegradedEngine(opts: DegradedEngineOptions): BrainEngine {
       if (live) {
         return (live as unknown as Record<string, (...a: unknown[]) => unknown>)[name](...args);
       }
-      return attemptReconnect();
+      const attempt = attemptReconnect();
+      attempt.catch(() => {});
+      return attempt;
     };
   }
   // Shutdown must never trigger a reconnect: no-op while dead.

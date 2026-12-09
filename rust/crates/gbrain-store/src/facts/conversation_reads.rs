@@ -56,7 +56,9 @@
 //! - `countEmbeddedFactsAmong(sourceId, ids)`: how many of the distinct `ids` are rows of the
 //!   source with an embedding.
 
-use super::conversation::{ConversationPageArgs, derived_row, relinked, speaker_unknown};
+use super::conversation::{
+    ConversationPageArgs, RelinkActiveScope, derived_row, relinked, speaker_unknown, window_key,
+};
 use super::purge::unbacked;
 use super::purge_ledger::purge_hash_under;
 use super::{
@@ -125,6 +127,94 @@ pub struct PagesToExtractArgs {
     pub source_id: String,
     pub page_types: Vec<String>,
     pub force: bool,
+    pub exclude_cron: bool,
+    pub allowed_cron_jobs: Vec<String>,
+}
+
+fn normalize_cron_job(value: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut hyphen = false;
+    for c in value.trim().chars() {
+        let c = c.to_ascii_lowercase();
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-') {
+            if c == '-' && (out.is_empty() || hyphen) {
+                continue;
+            }
+            out.push(c);
+            hyphen = c == '-';
+        } else if !out.is_empty() && !hyphen {
+            out.push('-');
+            hyphen = true;
+        }
+    }
+    if hyphen {
+        out.pop();
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn cron_slug_label(slug: &str) -> Option<&str> {
+    let mut parts = slug.split('/');
+    if parts.next()? != "conversations" || parts.next()? != "openclaw" {
+        return None;
+    }
+    let date = parts.next()?;
+    let rest = parts.next()?;
+    if parts.next().is_some()
+        || date.len() != 10
+        || date.as_bytes()[4] != b'-'
+        || date.as_bytes()[7] != b'-'
+        || !date
+            .as_bytes()
+            .iter()
+            .enumerate()
+            .all(|(i, c)| matches!(i, 4 | 7) || c.is_ascii_digit())
+    {
+        return None;
+    }
+    let label = rest.strip_prefix("cron-")?;
+    let label = match label.rsplit_once("-p") {
+        Some((base, page)) if !page.is_empty() && page.bytes().all(|c| c.is_ascii_digit()) => base,
+        _ => label,
+    };
+    let (label, hex) = label.rsplit_once('-')?;
+    (hex.len() == 8 && hex.bytes().all(|c| c.is_ascii_hexdigit()) && !label.is_empty())
+        .then_some(label)
+}
+
+fn cron_page_excluded(
+    slug: &str,
+    frontmatter: &serde_json::Map<String, Value>,
+    a: &PagesToExtractArgs,
+) -> bool {
+    if !a.exclude_cron {
+        return false;
+    }
+    let Some(archive) = frontmatter
+        .get("transcript_archive")
+        .and_then(Value::as_object)
+    else {
+        return false;
+    };
+    if archive.get("harness").and_then(Value::as_str) != Some("openclaw") {
+        return false;
+    }
+    let cron_job = archive.get("cron_job").filter(|value| !value.is_null());
+    let slug_label = cron_slug_label(slug);
+    if cron_job.is_none() && slug_label.is_none() {
+        return false;
+    }
+    let allowed = cron_job
+        .and_then(|value| match value {
+            Value::String(s) => Some(s.clone()),
+            other => Some(other.to_string()),
+        })
+        .and_then(|job| normalize_cron_job(&job))
+        .or_else(|| slug_label.and_then(normalize_cron_job));
+    match allowed {
+        Some(job) => !a.allowed_cron_jobs.iter().any(|allowed| allowed == &job),
+        None => true,
+    }
 }
 
 /// A source and a list of slugs.
@@ -198,6 +288,8 @@ struct PageHead {
     page_type: String,
     #[serde(default)]
     deleted_at_us: Option<i64>,
+    #[serde(default)]
+    frontmatter: serde_json::Map<String, Value>,
 }
 
 /// The pages of a source, decoded as [`PageHead`].
@@ -376,7 +468,7 @@ impl Store {
         }))
     }
 
-    /// `countConversationPagesToExtract(sourceId, pageTypes, force)`.
+    /// `countConversationPagesToExtract(sourceId, pageTypes, force, { excludeCron, allowedCronJobs })`.
     pub fn count_conversation_pages_to_extract(&self, a: &PagesToExtractArgs) -> Result<i64> {
         if a.source_id.contains('\0') {
             return Ok(0);
@@ -384,7 +476,10 @@ impl Store {
         let read = self.read()?;
         let mut n = 0;
         for page in source_pages(&*read, &a.source_id)? {
-            if page.deleted_at_us.is_some() || !a.page_types.contains(&page.page_type) {
+            if page.deleted_at_us.is_some()
+                || !a.page_types.contains(&page.page_type)
+                || cron_page_excluded(&page.slug, &page.frontmatter, a)
+            {
                 continue;
             }
             let done = !a.force
@@ -670,24 +765,52 @@ impl Store {
             .collect())
     }
 
-    /// `listClearedRelinkedFacts(sourceId, slug)`.
+    /// `listClearedRelinkedFacts({ sourceId, slug, facts, activeScope })`.
     pub fn list_cleared_relinked_facts(&self, a: &ConversationPageArgs) -> Result<Vec<Value>> {
         a.check("listClearedRelinkedFacts")?;
         let read = self.read()?;
         let mut out = Vec::new();
-        for f in page_rows(&*read, &a.source_id, &a.slug)?.into_iter().rev() {
-            if !(f.conversation_slot() && f.expired_at_us.is_some()) {
+        let wanted: BTreeSet<&str> = a.facts.iter().map(String::as_str).collect();
+        let mut rows = page_rows(&*read, &a.source_id, &a.slug)?;
+        rows.sort_by(|a, b| b.id.cmp(&a.id));
+        for f in rows {
+            if !f.conversation_slot() || (!wanted.is_empty() && !wanted.contains(f.fact.as_str())) {
+                continue;
+            }
+            let retiring_active = f.expired_at_us.is_none()
+                && match a.active_scope.as_ref() {
+                    Some(RelinkActiveScope::All) => true,
+                    Some(RelinkActiveScope::Windows { replace, live }) => {
+                        let replace_hit = f.source_window.is_some()
+                            && window_key(&f).is_some_and(|key| replace.iter().any(|v| v == &key));
+                        let live_miss = live.as_ref().is_some_and(|keys| {
+                            f.source_window.is_none()
+                                || window_key(&f).is_some_and(|key| !keys.iter().any(|v| v == &key))
+                        });
+                        replace_hit || live_miss
+                    }
+                    _ => false,
+                };
+            let eligible = f.expired_at_us.is_some()
+                || matches!(a.active_scope.as_ref(), Some(RelinkActiveScope::All))
+                || retiring_active;
+            if !eligible {
                 continue;
             }
             // `carried`: a relink had linked the row to an entity page that is still live.
             let entity = f.entity_slug.as_deref().unwrap_or_default();
             let carried = relinked(&f) && live_page(&*read, &a.source_id, entity)?;
-            out.push(json!({
-                "fact": f.fact, "entity_slug": f.entity_slug, "context": f.context,
-                "carried": carried,
-            }));
+            out.push((
+                retiring_active,
+                f.id,
+                json!({
+                    "fact": f.fact, "entity_slug": f.entity_slug, "context": f.context,
+                    "carried": carried,
+                }),
+            ));
         }
-        Ok(out)
+        out.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        Ok(out.into_iter().map(|(_, _, row)| row).collect())
     }
 
     /// `countEmbeddedFactsAmong(sourceId, ids)`.

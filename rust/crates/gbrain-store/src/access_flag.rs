@@ -408,13 +408,25 @@ mod tests {
         //   build leaves (no keyed entries) before the brain opens again;
         // - `facts/owner_only_once_tests.rs`, a whole file under `#[cfg(test)]` whose counting record
         //   file passes `begin_write` on to the store it wraps (the store still wraps that handle);
+        // - `page_body/purge_sweep/tests/upgrade.rs`, a whole file under `#[cfg(test)]` whose by-hand measurement
+        //   writes a large format-20 brain into a closed record file and runs the format upgrade on it, before any
+        //   store opens it (3 calls);
         // - `seed/v0_60_766_tests.rs`, a whole file under `#[cfg(test)]` that writes an older
         //   addon's records into an empty record file before any store opens it;
-        // - `seed/format_tests.rs`, a whole file under `#[cfg(test)]` that writes a store's format record in a
-        //   closed record file, as the previous build left it, before any store opens it, and whose
-        //   `CrashAfterFirstCommit` wraps a record store to stop after its first commit (4 calls and definitions);
+        // - `seed/format_tests.rs`, a whole file under `#[cfg(test)]` that writes or deletes a store's format record
+        //   in a closed record file, as the previous build or a damaged file left it, before any store opens it,
+        //   and whose `CrashAfterFirstCommit` wraps a record store to stop after its first commit (6 calls and
+        //   definitions);
+        // - `seed/kept_class_tests.rs`, a whole file under `#[cfg(test)]` that builds damaged record files through redb
+        //   itself before any store opens them, and whose `CommitsBeforeTheWrite` wraps a record store to commit on it
+        //   just before the open's write (once, or a put and then a delete) and passes every call on, also the
+        //   exclusive write, whose `store_at_format` writes an older or a newer build's format record into a closed store, and
+        //   whose `foreign_file` writes a redb file with a table a record file never has, as a restore could put in place
+        //   (11 calls and definitions);
         // - `test_support.rs`'s `FaultyKv`, which wraps a record store in tests to make a write
-        //   transaction fail like a disk and passes every call on (4 calls and definitions).
+        //   transaction fail like a disk and passes every call on, and its `CountingKv`, which wraps a record
+        //   store in tests to count the reads of one record family and passes every call on (8 calls and
+        //   definitions).
         let allowed: &[(&str, usize)] = &[
             ("access_flag.rs", 1),
             ("facts/owner_only_once_tests.rs", 2),
@@ -428,11 +440,13 @@ mod tests {
             ("occ_kv.rs", 4),
             ("owner_only_marks.rs", 2),
             ("page_body/purge_record.rs", 1),
+            ("page_body/purge_sweep/tests/upgrade.rs", 3),
             ("redb_kv.rs", 7),
             ("seed.rs", 1),
-            ("seed/format_tests.rs", 5),
+            ("seed/format_tests.rs", 6),
+            ("seed/kept_class_tests.rs", 11),
             ("seed/v0_60_766_tests.rs", 1),
-            ("test_support.rs", 4),
+            ("test_support.rs", 8),
             ("transactions.rs", 1),
         ];
         let opens = |c: &str| {

@@ -1,0 +1,315 @@
+/**
+ * Deterministic, non-LLM OpenClaw / GHome Triage V1 adapter for `gbrain relay listen`.
+ *
+ * Security invariants:
+ *   - Strictly deterministic with zero LLM calls, zero OpenClaw session turns,
+ *     and zero coupling to the owner database or context engine.
+ *   - Every parent-triaged `bobochang.*.v1` intent is mapped deterministically
+ *     to a GHome Triage `binary_decision` card tagged `untrusted_external: true`
+ *     and `inert_plain_text: true`, with server-minted `queue_id: "bobochang:<op_id>"`.
+ *   - `bobochang.ask_dad.note.v1` is scrubbed to inert plain text (<=280 chars)
+ *     and NEVER concatenated into any prompt or shell string.
+ *   - Card writes use mode-0700 directories and atomic mode-0600 temp+rename.
+ *   - Any optional binary trigger uses `execFileSync` from `src/core/spawn.ts`
+ *     with an explicit argv array (never `shell: true`).
+ */
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, renameSync, writeSync } from 'node:fs';
+import { join } from 'node:path';
+import { execFileSync } from '../../core/spawn.ts';
+import { sanitizePlainText } from '../sanitize.ts';
+import type { RelayIntentName, RelayUpstreamWorkItem } from '../types.ts';
+import { readGHomeResolvedFile } from './ghome-reconciler.ts';
+import type {
+  HarnessHealth,
+  RelayTriageCard,
+  ResolvedReadResult,
+  TriageSubmitResult,
+  UpstreamHarnessAdapter,
+} from './types.ts';
+
+const HEX_OP_ID_RE = /^[0-9a-f]{32}$/;
+
+function strField(obj: Record<string, unknown> | null, key: string, maxLen: number): string {
+  const raw = obj?.[key];
+  return typeof raw === 'string' ? sanitizePlainText(raw, maxLen) : '';
+}
+
+function numField(obj: Record<string, unknown> | null, key: string): number {
+  const raw = obj?.[key];
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
+}
+
+function strArrayField(obj: Record<string, unknown> | null, key: string, maxItems: number, maxItemLen: number): string[] {
+  const raw = obj?.[key];
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw.slice(0, maxItems)) {
+    if (typeof item === 'string') {
+      const clean = sanitizePlainText(item, maxItemLen);
+      if (clean) out.push(clean);
+    }
+  }
+  return out;
+}
+
+/**
+ * Deterministically build a GHome Triage `binary_decision` card from a leased
+ * relay work item. Never invokes an LLM and never includes `channel.description`.
+ */
+export function buildTriageCardFromWork(work: RelayUpstreamWorkItem): RelayTriageCard {
+  const intent = work.intent as RelayIntentName;
+  const payload = work.payload;
+  let title = 'Child request';
+  let summary = '';
+  let metadata: Record<string, string | number | boolean | null> = {
+    child_id: sanitizePlainText(work.child_id, 64),
+    intent,
+  };
+
+  switch (intent) {
+    case 'bobochang.youtube.channel_request.v1': {
+      const channelId = strField(payload, 'channel_id', 24);
+      const sampleVideoId = strField(payload, 'sample_video_id', 11) || null;
+      const reason = strField(payload, 'reason', 300);
+      const channelTitle = sanitizePlainText(work.channel_title || 'Title unavailable', 80) || 'Title unavailable';
+      title = sanitizePlainText(`Channel request: ${channelTitle}`, 100);
+      summary = sanitizePlainText(`Channel ${channelId}. Reason: ${reason}`, 400);
+      metadata = {
+        ...metadata,
+        channel_id: channelId,
+        channel_title: channelTitle,
+        sample_video_id: sampleVideoId,
+      };
+      break;
+    }
+    case 'bobochang.chore.checkin.v1': {
+      const ruleId = strField(payload, 'rule_id', 64);
+      const localDate = strField(payload, 'local_date', 10);
+      const evidenceKind = strField(payload, 'evidence_kind', 32) || 'unspecified';
+      title = sanitizePlainText(`Chore check-in: ${ruleId}`, 100);
+      summary = sanitizePlainText(`Completed on ${localDate} (${evidenceKind})`, 300);
+      metadata = {
+        ...metadata,
+        rule_id: ruleId,
+        local_date: localDate,
+        evidence_kind: evidenceKind,
+      };
+      break;
+    }
+    case 'bobochang.reward.redeem.v1': {
+      const rewardId = strField(payload, 'reward_id', 64);
+      const redemptionId = strField(payload, 'redemption_id', 128);
+      const costStars = numField(payload, 'cost_stars');
+      title = sanitizePlainText(`Reward redeem: ${rewardId}`, 100);
+      summary = sanitizePlainText(`Cost: ${costStars} stars (redemption ${redemptionId})`, 300);
+      metadata = {
+        ...metadata,
+        reward_id: rewardId,
+        redemption_id: redemptionId,
+        cost_stars: costStars,
+      };
+      break;
+    }
+    case 'bobochang.watch_digest.submit.v1': {
+      const dateIso = strField(payload, 'date_iso', 10);
+      const totalMinutes = numField(payload, 'total_minutes');
+      const topics = strArrayField(payload, 'topic_slugs', 20, 32);
+      const flags = strArrayField(payload, 'safety_flag_codes', 20, 32);
+      const nonMfkCount = Array.isArray(payload?.non_mfk_video_ids) ? payload.non_mfk_video_ids.length : 0;
+      title = sanitizePlainText(`Watch digest (${dateIso})`, 100);
+      summary = sanitizePlainText(
+        `${totalMinutes} min; topics: ${topics.join(', ') || 'none'}; flags: ${flags.join(', ') || 'none'}; non-MFK videos: ${nonMfkCount}`,
+        400,
+      );
+      metadata = {
+        ...metadata,
+        date_iso: dateIso,
+        total_minutes: totalMinutes,
+        non_mfk_video_count: nonMfkCount,
+        safety_flag_count: flags.length,
+      };
+      break;
+    }
+    case 'bobochang.crisis.alert.v1': {
+      const flagCode = strField(payload, 'flag_code', 32);
+      const occurredAt = strField(payload, 'occurred_at', 64);
+      title = sanitizePlainText(`Urgent safety alert: ${flagCode}`, 100);
+      summary = sanitizePlainText(`Safety flag ${flagCode} triggered at ${occurredAt}`, 300);
+      metadata = {
+        ...metadata,
+        flag_code: flagCode,
+        occurred_at: occurredAt,
+        urgent: true,
+      };
+      break;
+    }
+    case 'bobochang.ask_dad.note.v1': {
+      const noteId = strField(payload, 'note_id', 128);
+      const inertText = strField(payload, 'text', 280);
+      title = 'Child note (plain text)';
+      summary = inertText;
+      metadata = {
+        ...metadata,
+        note_id: noteId,
+        inert_text_length: [...inertText].length,
+      };
+      break;
+    }
+    case 'bobochang.youtube.steering_action.v1': {
+      const action = strField(payload, 'action', 32);
+      const targetId = strField(payload, 'target_id', 64);
+      const reasonCode = strField(payload, 'reason_code', 32) || null;
+      title = sanitizePlainText(`YouTube steering: ${action}`, 100);
+      summary = sanitizePlainText(`Target ${targetId}${reasonCode ? ` (${reasonCode})` : ''}`, 300);
+      metadata = {
+        ...metadata,
+        action,
+        target_id: targetId,
+        reason_code: reasonCode,
+      };
+      break;
+    }
+    default: {
+      title = sanitizePlainText(`Relay request: ${intent}`, 100);
+      summary = 'Structured relay workflow request';
+      break;
+    }
+  }
+
+  return {
+    queue_id: work.queue_id,
+    op_id: work.op_id,
+    message_id: work.message_id,
+    child_id: work.child_id,
+    device_id: work.device_id,
+    intent,
+    card_kind: 'binary_decision',
+    untrusted_external: true,
+    inert_plain_text: true,
+    title,
+    summary,
+    metadata,
+    created_at: work.created_at,
+    expires_at: work.expires_at,
+  };
+}
+
+function ensurePrivateDir(dirPath: string): void {
+  if (!existsSync(dirPath)) {
+    mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+  }
+  const st = lstatSync(dirPath);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`Refusing unsafe relay triage directory: ${dirPath}`);
+  }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (uid !== null && st.uid !== uid) {
+    throw new Error(`Relay triage directory owner mismatch: ${dirPath}`);
+  }
+  if ((st.mode & 0o077) !== 0) {
+    throw new Error(`Relay triage directory must be mode 0700: ${dirPath}`);
+  }
+}
+
+function writeAtomicPrivateJson(destPath: string, payload: unknown): void {
+  const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}`;
+  const data = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  const fd = openSync(tmpPath, 'wx', 0o600);
+  try {
+    writeSync(fd, data);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(tmpPath, destPath);
+}
+
+export interface OpenClawAdapterOptions {
+  ghomeDir: string;
+  resolvedPath?: string;
+  triageInboxDir?: string;
+  /** Optional trusted local CLI binary invoked via execFileSync with argv (never shell). */
+  openclawBin?: string;
+  /** Extra fixed argv flags passed before the card file path when invoking openclawBin. */
+  submitArgs?: string[];
+  /** Override uid check in tests when needed (default: true). */
+  checkUid?: boolean;
+}
+
+export class OpenClawAdapter implements UpstreamHarnessAdapter {
+  readonly id = 'openclaw';
+  readonly version = '1.0.0';
+
+  private readonly ghomeDir: string;
+  private readonly resolvedPath: string;
+  private readonly triageInboxDir: string;
+  private readonly openclawBin?: string;
+  private readonly submitArgs: string[];
+  private readonly checkUid: boolean;
+
+  constructor(opts: OpenClawAdapterOptions) {
+    this.ghomeDir = opts.ghomeDir;
+    this.resolvedPath = opts.resolvedPath ?? join(opts.ghomeDir, 'resolved.json');
+    this.triageInboxDir = opts.triageInboxDir ?? join(opts.ghomeDir, 'triage-inbox');
+    this.openclawBin = opts.openclawBin;
+    this.submitArgs = opts.submitArgs ?? ['triage', 'enqueue', '--file'];
+    this.checkUid = opts.checkUid ?? true;
+  }
+
+  async probeHealth(): Promise<HarnessHealth> {
+    try {
+      ensurePrivateDir(this.ghomeDir);
+      ensurePrivateDir(this.triageInboxDir);
+      return { status: 'online' };
+    } catch {
+      // silent-read-ok: explicit offline health state returned to caller
+      return { status: 'offline', detail: 'triage_dir_unavailable' };
+    }
+  }
+
+  async submitTriageCard(card: RelayTriageCard): Promise<TriageSubmitResult> {
+    if (!HEX_OP_ID_RE.test(card.op_id)) {
+      return { accepted: false, detail: 'invalid_op_id' };
+    }
+    ensurePrivateDir(this.ghomeDir);
+    ensurePrivateDir(this.triageInboxDir);
+
+    const cardPath = join(this.triageInboxDir, `${card.op_id}.json`);
+    if (!existsSync(cardPath)) {
+      writeAtomicPrivateJson(cardPath, card);
+    }
+
+    if (this.openclawBin) {
+      execFileSync(this.openclawBin, [...this.submitArgs, cardPath], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 10_000,
+      });
+    }
+
+    return { accepted: true, external_id: card.queue_id };
+  }
+
+  async notifyCrisisAlert(card: RelayTriageCard): Promise<TriageSubmitResult> {
+    if (!HEX_OP_ID_RE.test(card.op_id)) {
+      return { accepted: false, detail: 'invalid_op_id' };
+    }
+    ensurePrivateDir(this.ghomeDir);
+    ensurePrivateDir(this.triageInboxDir);
+
+    const crisisPath = join(this.triageInboxDir, `crisis-${card.op_id}.json`);
+    if (!existsSync(crisisPath)) {
+      writeAtomicPrivateJson(crisisPath, {
+        ...card,
+        priority: 'urgent_crisis',
+      });
+    }
+    return this.submitTriageCard(card);
+  }
+
+  async readResolvedEntries(): Promise<ResolvedReadResult> {
+    return readGHomeResolvedFile(this.resolvedPath, { checkUid: this.checkUid });
+  }
+
+  async close(): Promise<void> {
+    // Stateless filesystem/argv adapter: nothing to tear down.
+  }
+}

@@ -1,5 +1,15 @@
 # Contributing to GBrain
 
+Thank you for helping improve GBrain. **Responsiveness is open; the code supply
+chain is closed.** Bug reports, minimal reproductions, failing test cases, and
+production issue reports are the highest-leverage contributions—we triage and
+reply quickly. External pull requests are warmly welcomed as reference
+implementations, repros, and design proposals; accepted code fixes are
+re-implemented and verified internally with full contributor attribution. See
+[Welcome PRs](#welcome-prs) and
+[How an outside pull request is handled](#how-an-outside-pull-request-is-handled)
+for how contributions work.
+
 ## Setup
 
 ```bash
@@ -242,10 +252,11 @@ Vacuous-assertion shapes to avoid (they recur):
 - asserting a substring that would also appear in the broken output —
   assert parsed structure instead.
 
-For a whole range of merged changes or open PRs, the contributor audit runs
-the same check per change without the helper's whole-file revert: it reverses
-only that change's product hunks at the audited head, so later fixes stay in
-place. Try it on the offline fixture first:
+For a range of merged changes or internal branch commits, the contributor audit
+runs the same check per change without the helper's whole-file revert: it
+reverses only that change's product hunks at the audited head, so later fixes
+stay in place (never pass `--prs` with untrusted external PR heads; external
+diffs are read as text only). Try it on the offline fixture first:
 
 ```bash
 bun scripts/contributor-audit-fixture.ts /tmp/audit-demo   # prints the audit command for the fixture range
@@ -761,9 +772,10 @@ section in [`docs/eval-bench.md`](./docs/eval-bench.md).
 Releases go through the `/ship` skill, never hand-rolled. The full release +
 contributor process (CHANGELOG voice, version-locations sync, PR conventions,
 community-PR-wave workflow) lives in [`docs/RELEASING.md`](docs/RELEASING.md).
-Community PRs are batched into release waves rather than merged one-by-one;
-contributor attribution stays attached via `Co-Authored-By:` trailers and every
-accepted contribution is credited in `CHANGELOG.md`.
+Accepted community fixes are re-implemented and verified internally through our
+full test, evaluation, security, and signed-release pipeline rather than merged
+directly from external branches; contributor attribution stays attached via
+`Contributed by @handle`, `Co-Authored-By:` trailers, and `CHANGELOG.md` credit.
 
 ### gstack repo config (`.gstack/`)
 
@@ -815,140 +827,150 @@ gstack reads both from master, so a branch's edits take effect after it merges.
 
 ### How an outside pull request is handled
 
-Thanks for sending one. Before you start, check [Welcome PRs](#welcome-prs):
-it lists the areas where a small pull request can land within about two days,
-and the areas where we need an issue first. Here is what happens after you
-open it, so nothing comes as a surprise.
+Thanks for contributing to GBrain. Before you start, check
+[Welcome PRs](#welcome-prs) to see what kinds of reports and proposals help
+most. Here is how our stewardship model works, so nothing comes as a surprise.
 
-**Within 48 hours you get a decision.** Every outside pull request gets one of
-three answers from us: we're taking it, we need one specific thing from you
-first, or a short note on why we're closing it and what would change our
-answer.
+**Responsiveness is open; the code supply chain is closed.** Issues, minimal
+reproductions, failing test cases, and production bug reports are the
+highest-leverage ways to improve GBrain, and we triage and reply quickly
+(typically within 48 hours). External pull requests are warmly welcomed as
+high-signal **reference implementations, repros, and design proposals**—not
+guaranteed direct merges.
 
-**What happens to a pull request we take depends on its kind:**
+**Why we work this way.** External branches do not run through our full
+verification, evaluation, soak-testing, security, and signed-release pipeline,
+and directly merging unvetted external code increases regression and
+supply-chain risk. Re-implementing accepted fixes inside our verified pipeline
+lets us respond rapidly to real user problems while keeping every release
+independently tested, evaluated, and attested.
 
-- **Documentation people read** (README, guides, docs pages; not Markdown that
-  agents load, such as SKILL.md, AGENTS.md or prompts) can be merged as it is,
-  after we check every link, command and install step in it.
-- **Small fixes in an open area** (about 40 lines or fewer, not counting tests,
-  plainly correct: an error message, a typo, a targeted bug fix with a failing
-  test) are taken even when the gain is small. We add the `small-fix` label and
-  bring the fix into our daily batch of small fixes, either as you wrote it
-  after a line-by-line read or rewritten on current master. The target is to
-  land it within 48 hours of the label going on.
-- **Everything else**, including larger code and anything that touches CI,
-  install scripts, dependencies, network calls, auth or Markdown that agents
-  load, we read as a detailed bug report. When we take it, we rebuild it on
-  current master with a test. These have no fixed date.
+**What happens to an outside pull request:**
 
-**How you're credited.** Every pull request lands on master as one squashed
-commit. When your change lands through one of ours, that commit says
-`Contributed by @handle` and carries a `Co-Authored-By:` trailer with your
-name, and our pull request lists yours on a `Supersedes #N` line, which closes
-yours with a link to the one that landed it. Every accepted contribution is
-credited in `CHANGELOG.md`. So apart from documentation, "closed, not merged"
-is the normal outcome and doesn't mean your work was turned down. When we don't
-take a pull request, we close it with a short note saying why and what would
-change our answer.
+- **Code, tests, scripts, workflows, dependencies, and agent-loaded Markdown**
+  (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, prompts): we read your diff as a
+  high-signal reference implementation, repro, or design spec. When we accept
+  the fix, we re-implement and verify it from scratch on current `master`
+  through our full test, evaluation, security, and signed-release pipeline,
+  credit you in full, and close your PR cleanly with a link to the verified
+  fix. We do not cherry-pick or directly merge external code branches, and we
+  do not promise a fixed external-PR merge SLA.
+- **Rare direct-merge exceptions:** direct external merges are limited to
+  narrowly scoped, mechanically verified typo or human-readable documentation
+  fixes (README, guides, and `docs/` pages—never Markdown that agents load) or
+  changes from explicitly trusted maintainers, after full internal review and
+  CI.
 
-**Small-fix checklist.** A pull request that meets all of these is the fastest
-to land:
+**How you are credited.** Every pull request lands on `master` as one squashed
+commit. When your report or reference implementation drives a fix, the verified
+commit includes `Contributed by @handle` and a `Co-Authored-By:` trailer with
+your name, our PR lists yours on a `Supersedes #N` line (which closes your PR
+with a thank-you comment linking the verified fix), and every accepted
+contribution is credited in `CHANGELOG.md`. For external code PRs, **"closed,
+not merged" is the normal happy outcome**—it means your fix landed through the
+verified pipeline, not that your work was turned down. When we do not take a
+change, we close the PR with a short note explaining why and what would change
+our answer.
 
-1. It's in one of the [open areas](#open-areas-small-pull-requests-land-within-about-48-hours).
-2. It changes about 40 lines or fewer, not counting tests. Split a bigger
-   change, or open an issue first.
-3. It has a test that fails on current master and passes with your fix. For an
-   error message or a docs change, show the output before and after instead.
-4. It says what goes wrong for someone using gbrain without it, in a sentence
-   or two.
-5. It names the version you saw the problem on (`gbrain version`).
-6. It adds no dependency and changes no default, setting or database schema.
+**What makes a bug report or reference PR easy to act on:**
 
-A larger change is much easier to take when it shows the same proof: a way to
-reproduce the problem on current master or a failing test, what goes wrong for
-someone using gbrain because of it, and the version you saw it on.
+1. **User impact:** what goes wrong for someone using GBrain, in one or two
+   sentences.
+2. **Minimal repro or failing test:** steps to reproduce on current `master`,
+   or a test that fails before the fix and passes after. For CLI wording or
+   documentation fixes, show before-and-after output instead.
+3. **Version and environment:** the version where you saw the problem
+   (`gbrain version`), OS, Bun version, and database engine (PGLite or
+   Postgres).
+4. **Privacy placeholders:** never include real personal contact details,
+   credentials, private emails, or proprietary company or fund names in repros,
+   tests, fixtures, or docs—use generic placeholders such as `alice-example`,
+   `acme-example`, or `fund-a`.
 
-A limit of 3 open pull requests applies only to someone whose recent pull
+A limit of 3 open pull requests applies only to accounts whose recent pull
 requests have mostly been closed without being taken. It never applies to
-anyone who has had a pull request taken (merged or rebuilt) in the last 90 days.
+anyone who has had a contribution accepted in the last 90 days.
 
-Replies on behalf of the project come from the Capy app (`capy-ai[bot]`) or
-a maintainer; a comment from any other account that calls itself triage does
-not speak for gbrain. Every outside issue gets a first reply from us within 48
-hours. A bug report we could not reproduce gets one follow-up question after
-60 days, and is closed two weeks after that if nobody answers.
+Official project replies come from repository maintainers or automated GitHub
+Apps installed on `garrytan/gbrain` (such as `github-actions[bot]` for workflow
+comments); a comment from any unrelated third-party account claiming to triage
+issues or pull requests does not speak for GBrain. Every outside issue gets a prompt
+first reply (typically within 48 hours). A bug report we cannot reproduce gets
+a follow-up question after 60 days, and is closed two weeks later if nobody
+answers.
 
-The same three things make a bug report easy to act on. To see what the
-community has reported, without the issues our own agents and CI file, use the
+To browse what the community has reported without automated CI issues, use the
 [community issues](https://github.com/garrytan/gbrain/issues?q=is%3Aissue%20is%3Aopen%20-label%3Aagent-filed)
-search: it lists open issues without the `agent-filed` label, which our CI
-scripts add to every issue they open and which we have added to the open
-issues our own agents filed. Issues labelled
+search (it hides issues carrying the `agent-filed` label added by automated
+checks). Issues labelled
 [`community-open`](https://github.com/garrytan/gbrain/issues?q=is%3Aissue%20is%3Aopen%20label%3Acommunity-open)
-are ones where a small outside pull request is welcome.
+highlight areas where a repro, failing test, or reference implementation is
+especially helpful.
 
-The **Fix-wave gate** check runs on every PR into master. It fails every PR
-whose head branch is not in `garrytan/gbrain` itself, and posts the comment
-above when the PR opens. A red gate on an outside PR is expected and is not a
-judgment of the work; a maintainer clears it when merging a documentation
-change. Maintainers' own branches (`capy/*`, `garrytan/*`) pass.
+The **Fix-wave gate** check runs on every PR into `master`. It fails every PR
+whose head branch is not in `garrytan/gbrain` itself and posts a welcome
+comment explaining this process when the PR opens. A red gate on an outside PR
+is expected by design and is not a negative judgment of the work. Branches
+pushed directly to `garrytan/gbrain` by maintainers pass.
 
 `maintainer-override` label: a human on the maintainer allowlist in
-`scripts/fix-wave-gate.ts` (it starts as `garrytan`) may apply it to pass the
-gate for one PR a maintainer has decided may land from its fork (for example an
-outside documentation change, or a PR a maintainer opened from a fork); record
-the reason in a PR comment.
-Bots never count, and the label only counts when the most recent
-`labeled` event was made by an allowlisted human. Every override is written to
-the check's run log and step summary with who applied it and when. Process and
-settings: [docs/RELEASING.md](docs/RELEASING.md#fix-wave-gate).
+`scripts/fix-wave-gate.ts` may apply it to pass the gate only for an approved
+direct-merge exception (a narrowly scoped, mechanically verified typo or
+human-readable documentation fix, or a PR opened from a trusted maintainer's
+fork); record the reason in a PR comment. Bots never count, and the label only
+counts when the most recent `labeled` event was made by an allowlisted human.
+Every override is written to the check's run log and step summary with who
+applied it and when. Process and settings:
+[docs/RELEASING.md](docs/RELEASING.md#fix-wave-gate).
 
 ## Welcome PRs
 
-We use three labels so you can tell at a glance where a pull request stands:
+Issues with a minimal reproduction, failing test case, or production failure
+report are always the fastest way to help. External pull requests are warmly
+welcomed as reference implementations, repros, and design proposals—see
+[How an outside pull request is handled](#how-an-outside-pull-request-is-handled)
+for how accepted fixes are rebuilt, verified, and credited.
+
+We use two labels to make scoping clear at a glance:
 
 | Label | Means |
 |---|---|
-| `community-open` | The issue or pull request is in an open area: a small outside pull request is welcome. |
-| `small-fix` | We've taken this outside pull request into the daily small-fix batch; the target is to land it within 48 hours of the label going on. |
-| `internal-core` | It touches a maintainer-only area: we read the code as a report, and the change starts from an issue. |
+| `community-open` | A repro, failing test, documentation fix, or reference implementation is especially welcome here. |
+| `internal-core` | Touches security, storage engines, migrations, or build/release infrastructure: start with an issue and repro before writing code. |
 
-### Open areas: small pull requests land within about 48 hours
+### High-leverage contribution areas
 
-- **Documentation and guides**: README, `docs/`, examples and install steps.
-  Markdown that agents load (`skills/`, AGENTS.md, CLAUDE.md, prompts) is
-  welcome as a suggestion, but we rebuild it ourselves.
-- **CLI ergonomics and error messages**: clearer output and `--help` text, and
-  errors that say what went wrong and what to run next.
-- **Targeted bug fixes with a failing test**, anywhere outside the
-  maintainer-only areas below.
-- **New importers, exporters, collectors and enrichment adapters**: new ways to
-  bring data in or send it out, kept to their own files.
-- **Docker and deployment recipes**: Compose files and self-hosting guides,
-  for example for self-hosted Postgres.
-- **Localization, CJK and Unicode fixes**: text that is split, matched, sorted
-  or shown wrongly in a language or script.
+- **Bug reports with minimal repros and failing tests**: concrete failure cases
+  on current `master` anywhere in GBrain.
+- **Documentation and guides**: README, `docs/`, examples, and install steps.
+  Narrowly scoped, mechanically verified typo and human-readable doc fixes are
+  eligible for direct merge after full review and CI; Markdown that agents load
+  (`skills/`, `AGENTS.md`, `CLAUDE.md`, prompts) is welcomed as a suggestion
+  and always rebuilt internally.
+- **CLI ergonomics and error messages**: clearer output, `--help` text, and
+  actionable errors with before-and-after examples.
+- **Importers, exporters, collectors, and enrichment adapters**: reference
+  implementations and proposals for new ways to bring data in or send it out.
+- **Docker and deployment recipes**: Compose files and self-hosting guides, for
+  example for self-hosted Postgres.
+- **Localization, CJK, and Unicode edge cases**: concrete inputs where text is
+  split, matched, sorted, or rendered incorrectly.
 
-The 48-hour target is for small fixes (see the
-[checklist](#how-an-outside-pull-request-is-handled)). Larger additions in
-these areas, such as a new importer or adapter, are just as welcome; we rebuild
-them with a test and credit you, with no fixed date.
+### Issue first: core and security-sensitive areas
 
-### Issue first: maintainer-only areas
+Changes in these areas affect security, stored data, or how GBrain is built and
+released. Open an issue with the problem, a repro, or a short design proposal
+before writing code; if we accept it, we implement and verify it on current
+`master` and credit you in full.
 
-Code in these areas changes security, stored data or how gbrain is built and
-released, so we don't take outside code for it directly. Open an issue with the
-problem, a repro or a short proposal before writing code. If we take it, we
-build it on current master and credit you.
-
-- **The Rust engine and storage engines**: `rust/`, `src/core/rust-engine/`
+- **The Rust engine and storage engines**: `rust/`, `src/core/rust-engine/`,
   and new database engine implementations.
-- **Auth, access, privacy and trust boundaries**: OAuth and tokens, access
+- **Auth, access, privacy, and trust boundaries**: OAuth and tokens, access
   rules and `readable_by`, remote MCP callers, and anything that changes who
   can read or write what.
 - **Schema migrations** and anything that rewrites stored data on upgrade.
-- **CI, release and install**: `.github/`, `.gstack/`, release and install
-  scripts, dependencies and lockfiles.
-- **Large or cross-cutting changes**: new architecture, a change across many
-  modules, or a pull request of more than a few hundred lines. Performance
-  work also starts with an issue and a benchmark.
+- **CI, release, and install**: `.github/`, `.gstack/`, release and install
+  scripts, dependencies, and lockfiles.
+- **Large or cross-cutting changes**: new architecture, multi-module refactors,
+  or changes spanning hundreds of lines. Performance proposals should also
+  start with an issue and a reproducible benchmark.

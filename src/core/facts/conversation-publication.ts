@@ -78,7 +78,7 @@ import { AUDIT_ROW_SOURCES, CONVERSATION_EXTRACTOR_VERSION, CONVERSATION_FACTS_S
 import { ALLOWED_TYPES, pageTypesForAllowed, type AllowedType } from './conversation-types.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { conversationDerivation } from '../persistence/derived-facts.ts';
-import { inheritRelinkedEntities } from './conversation-relink-carry.ts';
+import { inheritRelinkedEntities, type RelinkCarryActiveScope } from './conversation-relink-carry.ts';
 import { ownerOf, sourceIdentity } from './conversation-owner-guard.ts';
 import { recordOwnerEntityChoice } from '../identity/owner-entity-record.ts';
 import { recordReextractMemo } from './conversation-memo.ts';
@@ -332,11 +332,12 @@ export async function assertConversationAdmissionHeadroom(engine: BrainEngine, a
  * fact pages, BATCH_CAPS.factPages per request.
  */
 async function plannedAdmissions(engine: BrainEngine, sourceId: string,
-  opts: { slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[] }): Promise<number> {
+  opts: { slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; excludeCron?: boolean; allowedCronJobs?: readonly string[] }): Promise<number> {
   const requests = (pages: number) => Math.max(1, Math.ceil(pages / batchCaps.factPages));
   if (opts.slugs) return requests(opts.slugs.length);
   if (opts.slug) return 1;
-  const backlog = await engine.countConversationPagesToExtract(sourceId, pageTypesForAllowed(opts.types ?? ALLOWED_TYPES), opts.force === true);
+  const backlog = await engine.countConversationPagesToExtract(sourceId, pageTypesForAllowed(opts.types ?? ALLOWED_TYPES), opts.force === true,
+    { excludeCron: opts.excludeCron === true, allowedCronJobs: opts.allowedCronJobs });
   return requests(opts.limit ? Math.min(opts.limit, backlog) : backlog);
 }
 
@@ -496,6 +497,31 @@ async function stampSourceWindows(tx: BrainEngine, ids: readonly number[], windo
  */
 export async function publishConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[],
   opts: { scope: ConversationScope; requestId?: string; segments?: ConversationSegmentsPublication }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number }> {
+  // GST-5200: resolve carried free relinks/promotes ONCE under the page lock BEFORE write-gate and capture dedup,
+  // scoped strictly to rows being retired so an append never copies an active relink from another window and the
+  // exact entity resolved here is what gets inserted (no second contradictory pass inside insertConversationFacts).
+  const segments = opts.segments;
+  const activeScope: RelinkCarryActiveScope = segments
+    ? (() => {
+        const moveSources = new Set(segments.moves.map(m => m.from));
+        const replaceSet = new Set(segments.replace);
+        const displaced = segments.moves.map(m => sourceWindowKey(m.to)).filter(k => !moveSources.has(k));
+        const movedToReplaced = segments.moves.filter(m => replaceSet.has(sourceWindowKey(m.to))).map(m => m.from);
+        const replace = [...new Set([...displaced, ...segments.replace.filter(k => !moveSources.has(k)), ...movedToReplaced])];
+        let live: string[] | null = null;
+        if (segments.live) {
+          const liveSet = new Set(segments.live);
+          const keptMoveSources = segments.moves
+            .filter(m => liveSet.has(sourceWindowKey(m.to)) && !replaceSet.has(sourceWindowKey(m.to)))
+            .map(m => m.from);
+          live = [...new Set([...segments.live.filter(k => !moveSources.has(k)), ...keptMoveSources])];
+        }
+        return { kind: 'windows', replace, live };
+      })()
+    : opts.scope === 'full'
+      ? { kind: 'all' }
+      : { kind: 'none' };
+  rows = await inheritRelinkedEntities(tx, sourceId, slug, rows, { activeScope });
   const derivation = await conversationDerivation(tx, sourceId, slug);
   const cfg = await derivedGateConfig(tx);
   const gated = rows.map((row, index) => ({ row, index, decision: OUTCOME_SOURCES.has(row.source) ? null : decideFactWrite(row,
@@ -503,7 +529,6 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   for (const { decision } of gated) if (decision && decision.action !== 'insert') await applyGateDecision(tx, decision, { table: 'facts', sourceId }, async () => null);
   const kept = gated.filter(({ decision }) => decision?.action !== 'hold' && decision?.action !== 'reject');
   const active = await tx.countActiveConversationFacts(sourceId, slug);
-  const segments = opts.segments;
   const retire = !segments && (!active || (opts.scope === 'full' && kept.length === rows.length && kept.some(({ row }) => !OUTCOME_SOURCES.has(row.source))));
   // A segmented page's windowed publication clears or keeps its own rows window by window, so the page's own rows never count as duplicates.
   const scope = { engine: tx, sourceId, lane: CONVERSATION_FACTS_SOURCE_PREFIX, sessionId: null, anchor: null, ...(retire || segments ? { replacingPage: slug } : {}) };
@@ -519,7 +544,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     else duplicates++;
   }
   const { deleted, ids, purged } = await withWriteTrust(tx, derivation.trust, async () => {
-    if (retire) return replaceConversationFacts(tx, sourceId, slug, published.map(({ row }) => row));
+    if (retire) return replaceConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true });
     let retiredWindows = 0;
     if (segments) {
       retiredWindows += await moveSourceWindows(tx, sourceId, slug, segments.moves);
@@ -527,11 +552,12 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
       if (segments.live) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.live, keep: true, unanchored: true });
     }
     const outcomes = published.some(({ row }) => OUTCOME_SOURCES.has(row.source)) ? await tx.deleteConversationOutcomeRows(sourceId, slug) : [];
-    return { deleted: retiredWindows + outcomes.length, ...await insertConversationFacts(tx, sourceId, slug, published.map(({ row }) => row)) };
+    return { deleted: retiredWindows + outcomes.length, ...await insertConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true }) };
   });
   const stored = published.filter((_, i) => !purged.has(i));
-  // #10443: a claim this run narrows to private (stored, or skipped as a duplicate) narrows the page's expired copies of
-  // it too, matched by claim fingerprint, so history never shows it wider.
+  // #10443 + GST-5464: a claim this run narrows to private (stored, or skipped as a duplicate) narrows ALL copies
+  // of it on this page (both expired history and any active world copy retained by a window/mixed-noise publication),
+  // matched by claim fingerprint, so an unrelated heartbeat window can never leave a private claim publicly visible.
   const narrowed = kept.flatMap(({ row }) => row.visibility === 'private' && !OUTCOME_SOURCES.has(row.source) ? [row.fact] : []);
   if (narrowed.length) await tx.narrowConversationExpiredCopies(sourceId, slug, narrowed);
   if (segments) await stampSourceWindows(tx, ids, stored.map(({ index }) => segments.windows[index] ?? null));
@@ -551,9 +577,9 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
  * the prior batch may be retired.
  */
 export async function replaceConversationFacts(tx: BrainEngine, sourceId: string, slug: string,
-  rows: UnnumberedFact[]): Promise<{ deleted: number; inserted: number; ids: number[]; purged: Set<number> }> {
+  rows: UnnumberedFact[], opts?: { skipRelinkCarry?: boolean }): Promise<{ deleted: number; inserted: number; ids: number[]; purged: Set<number> }> {
   const deleted = await clearConversationFacts(tx, sourceId, slug);
-  return { deleted, ...await insertConversationFacts(tx, sourceId, slug, rows) };
+  return { deleted, ...await insertConversationFacts(tx, sourceId, slug, rows, opts) };
 }
 
 /**
@@ -563,9 +589,9 @@ export async function replaceConversationFacts(tx: BrainEngine, sourceId: string
  * would otherwise refuse the whole statement.
  * #7778: never the page outcome row, which no tombstone applies to (the guard exempts it too).
  */
-async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[]): Promise<{ inserted: number; ids: number[]; purged: Set<number> }> {
+async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[], opts?: { skipRelinkCarry?: boolean }): Promise<{ inserted: number; ids: number[]; purged: Set<number> }> {
   if (!rows.length) return { inserted: 0, ids: [], purged: new Set() };
-  rows = await inheritRelinkedEntities(tx, sourceId, slug, rows);
+  if (!opts?.skipRelinkCarry) rows = await inheritRelinkedEntities(tx, sourceId, slug, rows);
   const matches = await tx.listPurgeTombstoneMatches(sourceId, { facts: rows.map(row => ensureWellFormed(row.fact)), visibilities: rows.map(row => row.visibility ?? 'private'),
     entitySlugs: rows.map(row => row.entity_slug ? ensureWellFormed(row.entity_slug) : null), sources: rows.map(row => row.source ?? null) });
   const purged = new Set(matches.map(match => Number(match.ord) - 1));
@@ -773,7 +799,7 @@ const log = (line: string) => process.stderr.write(`[extract-conversation-facts]
  * nothing, so a source whose owner is on another host is not reported failed.
  */
 export async function managedConversationPublisher(engine: BrainEngine, sourceId: string,
-  opts: { dryRun?: boolean; slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; deadlineAtMs?: number; noEmbed?: boolean }): Promise<ManagedConversationPublisher | null> {
+  opts: { dryRun?: boolean; slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; deadlineAtMs?: number; noEmbed?: boolean; excludeCron?: boolean; allowedCronJobs?: readonly string[] }): Promise<ManagedConversationPublisher | null> {
   if (!await maintenanceCallerPreflight(engine, sourceId) || opts.dryRun) return null;
   const config = loadConfig() ?? { engine: engine.kind };
   const prepare = async (): Promise<ManagedPublisherRun> => {

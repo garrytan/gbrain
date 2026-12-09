@@ -166,6 +166,8 @@ export class OperationError extends Error {
       ...(this.fenceIssues?.length ? { fence_issues: this.fenceIssues } : {}),
       ...(this.withdrawn ? { withdrawn: this.withdrawn } : {}),
       ...(this.writableSourceIds ? { writable_source_ids: this.writableSourceIds } : {}),
+      ...(this.retryable !== undefined ? { retryable: this.retryable } : {}),
+      ...(provesNotAdmitted(this) ? { not_admitted: true } : {}),
       ...(this.contractVersion !== undefined ? { contract_version: this.contractVersion } : {}),
     };
   }
@@ -903,13 +905,16 @@ export interface Operation {
    */
   idempotent?: boolean;
   /**
-   * GST-4935: whether this mutating op can delete, purge, expire, remove,
-   * cancel, revoke, clear, or overwrite/replace existing data or state in
-   * place. Drives MCP `annotations.destructiveHint` on mutating tools
-   * (`readOnlyHint: false`). Non-mutating ops are always `false` (and omit
-   * `destructiveHint` on the wire per MCP ToolAnnotations, matching
-   * `idempotentHint`). Stamped centrally by finalizeOperation from
-   * OP_DESTRUCTIVE (ops/destructive.ts) unless declared inline.
+   * Whether this mutating op performs a genuinely destructive, irreversible,
+   * unversioned-overwrite, removal, cancellation, revocation, spend-reversal,
+   * undo/revert, page-deleting sync/job, cache-wipe, migration, or
+   * policy-override action (GST-4935, refined in GST-5199). Routine versioned,
+   * git-backed, or additive memory writes are `false`. Drives MCP
+   * `annotations.destructiveHint` on mutating tools (`readOnlyHint: false`).
+   * Non-mutating ops are always `false` (and omit `destructiveHint` on the
+   * wire per MCP ToolAnnotations, matching `idempotentHint`). Stamped
+   * centrally by finalizeOperation from OP_DESTRUCTIVE (ops/destructive.ts)
+   * unless declared inline.
    */
   destructive?: boolean;
   /**

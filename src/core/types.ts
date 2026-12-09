@@ -973,6 +973,9 @@ export interface SearchResult {
    */
   effective_date?: string | null;
   effective_date_source?: string | null;
+  /** 1-based read-projection line range of verified delivered evidence (omitted on unexpanded/fallback/unverified/redacted rows). */
+  line_start?: number;
+  line_end?: number;
   /** RFC 5322 Message-ID projected from allowlisted email frontmatter. */
   message_id?: string;
   /** Gmail thread id projected from allowlisted email frontmatter. */
@@ -1047,6 +1050,8 @@ export interface SearchResult {
   blend_norm_rrf?: number;
   /** Per-row ranking breakdown, set by the `search`/`query` ops only when the caller passes `explain: true`. */
   score_details?: import('./search/explain-formatter.ts').ScoreDetails;
+  /** Query content terms absent from this returned row, set only when the caller passes `explain: true`. */
+  missing_terms?: string[];
   /**
    * v0.46.15 — RAW query↔chunk cosine similarity from cosineReScore's
    * hydration (the active embedding column's space). Absent on keyword-only
@@ -1387,13 +1392,12 @@ export interface SearchOpts extends PageReadPolicy {
    */
   sourceIds?: string[];
   /**
-   * fix/title-retrieval-arm (D2, Reviewer F1): opt-in AND→OR keyword-recall fallback. When true, `searchKeyword`
-   * retries ONCE with OR-of-terms after the strict websearch AND query returns zero rows (strict rows win when
-   * non-empty); unset = strict-AND only. hybridSearch opts in for its keyword arm; precision consumers
-   * (countMentions, link-extraction resolution, eval paths) MUST NOT: OR-matches inflate mention counts and relax
-   * link resolution ("John Smith" matching every John and every Smith). `searchTitles` ignores this flag.
+   * fix/title-retrieval-arm (D2): opt-in AND→OR keyword-recall fallback after strict-AND returns zero rows.
+   * hybridSearch opts in via search.keywordOrFallback; precision consumers MUST NOT. `searchTitles` ignores this flag.
    */
   orFallback?: boolean;
+  /** #11266: opt-in identifier probe and slug-handle lookup in searchKeyword; defaults to `orFallback` when unset. */
+  recallProbes?: boolean;
   /** GST-2762: with orFallback, run only the OR retry, on the first page, and tag its rows `keyword_relaxed` and `keyword_fill`; the keyless any-word fill's own call, which already holds the strict rows. */
   orFill?: boolean;
   /** #6495: hybrid's keyword arm opts in to the Postgres keyword timeout negative cache (postgres-engine/keyword-timeout-cache.ts); PGLite ignores it. */
@@ -2261,8 +2265,8 @@ export interface HybridSearchMeta {
    * and every reranker fail-open path. Surfaced for `gbrain search --explain`.
    */
   relational_rerank_pin?: import('./search/relational-rerank-pin.ts').RelationalRerankPinDecision;
-  /** Multi-hop planner outcome for a 2-3 relation question (status, anchor, per-hop counts, cap). */
-  relational_plan?: import('./search/relational-recall.ts').RelationalPlanMeta;
+  /** Multi-hop planner outcome for a 2-3 relation question (status, anchor, per-hop counts, cap) and caller-parsed inline query operators (sb2-09 PR 2). */
+  relational_plan?: import('./search/relational-recall.ts').RelationalPlanMeta; operators?: import('./search/query-operators.ts').QueryOperatorsMeta;
   /**
    * Ranker wave (Phase E2, Cat 13) — keyword-arm confidence decision:
    * `margin_ratio` (scale-free `top / (top + second)` over the keyword arm's

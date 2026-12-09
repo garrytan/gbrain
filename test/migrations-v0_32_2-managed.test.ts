@@ -33,11 +33,12 @@ import { __testing } from '../src/commands/migrations/v0_32_2.ts';
 import type { OrchestratorOpts } from '../src/commands/migrations/types.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { parseFactsFence, renderFactsTable, replaceOrInsertFactsFence } from '../src/core/facts-fence.ts';
+import { FACTS_FENCE_BEGIN, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../src/core/facts-fence.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { maintenancePreflight, submitFactFenceAdoption } from '../src/core/persistence/prepared-maintenance.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
+import { createSegmentedPage } from './helpers/segmented-page.ts';
 import { LEGACY_DB_ONLY_SLUG, LEGACY_FILE_SLUG, seedLegacyManagedContent, type LegacySeed } from './helpers/managed-legacy-fixture.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -270,5 +271,270 @@ for (const backend of testBackends()) {
       expect(await indexed()).toEqual([1, 3]);
       expect(await __testing.phaseCVerify(engine, OPTS)).toMatchObject({ status: 'complete', detail: 'pages_checked=1' });
     }, { databaseUrl });
+  }, 120_000);
+
+  // #10995: cli:-origin live fenced rows, cli:-only fenced pages, and all_expired control on managed brains.
+  test(`${backend}: verify compares mixed ordinary and cli:-origin live fenced rows like-for-like (#10995)`, async () => {
+    const slug = 'people/cli-mixed-example';
+    const makeRow = (rowNum: number, claim: string, source: string): ParsedFact => ({
+      rowNum, claim, kind: 'fact', confidence: 1, visibility: 'private',
+      notability: 'medium', validFrom: '2026-01-01', source, active: true,
+    });
+    const body = replaceOrInsertFactsFence('# Mixed Example\n', renderFactsTable([
+      makeRow(1, 'Founded Acme example', 'manual'),
+      makeRow(2, 'Prefers written updates', 'cli:extract-conversation-facts'),
+    ]));
+    await managedBrain(async ({ engine }) => {
+      expect(await __testing.phaseCVerify(engine, OPTS)).toMatchObject({ status: 'complete', detail: 'pages_checked=1' });
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await engine.putPage(slug, { type: 'person', title: 'Mixed Example', compiled_truth: body, frontmatter: {} });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', $1, 'Founded Acme example', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, $1),
+               ('default', $1, 'Prefers written updates', 'fact', 'private', 'medium', now(), 'cli:extract-conversation-facts', 1.0, 2, $1)`, [slug]);
+    } });
+  }, 120_000);
+
+  test(`${backend}: verify rejects cli: miner collision on claim/visibility and unbalanced cli:-only fence (#10995)`, async () => {
+    const slug = 'people/cli-collision-example';
+    const makeRow = (rowNum: number, claim: string, visibility: 'private' | 'world', source: string): ParsedFact => ({
+      rowNum, claim, kind: 'fact', confidence: 1, visibility,
+      notability: 'medium', validFrom: '2026-01-01', source, active: true,
+    });
+    const body = replaceOrInsertFactsFence('# Collision Example\n', renderFactsTable([
+      makeRow(1, 'Founded Acme example', 'private', 'manual'),
+      makeRow(2, 'Lives in Berlin', 'world', 'cli:extract-conversation-facts'),
+    ]));
+    await managedBrain(async ({ engine }) => {
+      const drift = await __testing.phaseCVerify(engine, OPTS);
+      expect(drift.status).toBe('failed');
+      expect(drift.detail).toContain('not indexed: 2');
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await engine.putPage(slug, { type: 'person', title: 'Collision Example', compiled_truth: body, frontmatter: {} });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', $1, 'Founded Acme example', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, $1),
+               ('default', $1, 'Unrelated chat fact', 'fact', 'world', 'medium', now(), 'cli:extract-conversation-facts', 1.0, 2, $1)`, [slug]);
+    } });
+
+    const brokenSlug = 'people/cli-unbalanced-example';
+    await managedBrain(async ({ engine }) => {
+      const broken = await __testing.phaseCVerify(engine, OPTS);
+      expect(broken.status).toBe('failed');
+      expect(broken.detail).toContain(brokenSlug);
+      expect(broken.detail).toContain('FACTS_FENCE_UNBALANCED');
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await createSegmentedPage(engine, {
+        slug: brokenSlug,
+        truth: `# Broken Fence\n\n## Facts\n\n${FACTS_FENCE_BEGIN}\n| # | claim |\n`,
+      });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', $1, 'Prefers tea', 'fact', 'private', 'medium', now(), 'cli:extract-conversation-facts', 1.0, 1, $1)`, [brokenSlug]);
+    } });
+  }, 120_000);
+
+  test(`${backend}: verify checks cli:-only fenced pages and preserves all_expired with a live cli: row (#10995, #6685)`, async () => {
+    const slug = 'people/cli-only-example';
+    const makeRow = (rowNum: number, claim: string, source: string): ParsedFact => ({
+      rowNum, claim, kind: 'fact', confidence: 1, visibility: 'private',
+      notability: 'medium', validFrom: '2026-01-01', source, active: true,
+    });
+    const body = replaceOrInsertFactsFence('# CLI Only Example\n', renderFactsTable([
+      makeRow(1, 'Uses metric units', 'cli:extract-conversation-facts'),
+      makeRow(2, 'Works in UTC', 'cli:remember'),
+    ]));
+    await managedBrain(async ({ engine }) => {
+      const drift = await __testing.phaseCVerify(engine, OPTS);
+      expect(drift.status).toBe('failed');
+      expect(drift.detail).toContain('not indexed: 2');
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await engine.putPage(slug, { type: 'person', title: 'CLI Only Example', compiled_truth: body, frontmatter: {} });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', $1, 'Uses metric units', 'fact', 'private', 'medium', now(), 'cli:extract-conversation-facts', 1.0, 1, $1)`, [slug]);
+    } });
+
+    await managedBrain(async ({ engine }) => {
+      expect(await __testing.phaseCVerify(engine, OPTS)).toMatchObject({ status: 'complete', detail: 'pages_checked=1 skipped_expired_no_page=1' });
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await engine.putPage(slug, { type: 'person', title: 'CLI Only Example', compiled_truth: body, frontmatter: {} });
+      await engine.putPage('cursor-sessions/chat-example', { type: 'conversation', title: 'Chat Example', compiled_truth: '# Chat\n\nhello\n', frontmatter: {} });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug, expired_at)
+        VALUES ('default', $1, 'Uses metric units', 'fact', 'private', 'medium', now(), 'cli:extract-conversation-facts', 1.0, 1, $1, NULL),
+               ('default', $1, 'Works in UTC', 'fact', 'private', 'medium', now(), 'cli:remember', 1.0, 2, $1, NULL),
+               ('default', NULL, 'Chat note', 'fact', 'private', 'medium', now(), 'cli:extract-conversation-facts:seg', 1.0, 1, 'cursor-sessions/chat-example', NULL),
+               ('default', 'projects/gone-example', 'Old claim', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, 'projects/gone-example', now()),
+               ('default', 'projects/gone-example', 'Chat row', 'fact', 'private', 'medium', now(), 'cli:extract-conversation-facts:seg', 1.0, 2, 'projects/gone-example', NULL)`, [slug]);
+    } });
+  }, 120_000);
+
+  // #10996: segmented canonical pages verify identically to inline pages through bounded reads.
+  test(`${backend}: segmented canonical pages produce inline-equivalent verify results across truth, multi-segment, and timeline fences (#10996)`, async () => {
+    const makeRow = (rowNum: number, claim: string, source = 'manual'): ParsedFact => ({
+      rowNum, claim, kind: 'fact', confidence: 1, visibility: 'private',
+      notability: 'medium', validFrom: '2026-01-01', source, active: true,
+    });
+    const padding = Array.from({ length: 1200 }, (_, i) => `Line ${i}: synthetic context note for segmented storage parity.`).join('\n');
+    const truthFence = replaceOrInsertFactsFence(`# Segmented Truth Example\n\n${padding}\n`, renderFactsTable([
+      makeRow(1, 'Founded Acme example', 'manual'),
+      makeRow(2, 'Founded Acme example', 'manual'),
+      makeRow(3, 'Prefers concise docs', 'cli:extract-conversation-facts'),
+    ]));
+    const timelineFence = renderFactsTable([makeRow(1, 'Launched beta in Q1', 'manual')]);
+
+    await managedBrain(async ({ engine }) => {
+      expect(await __testing.phaseCVerify(engine, OPTS)).toMatchObject({ status: 'complete', detail: 'pages_checked=3' });
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await engine.putPage('people/inline-parity-example', { type: 'person', title: 'Inline Parity Example', compiled_truth: truthFence, frontmatter: {} });
+      await createSegmentedPage(engine, { slug: 'people/segmented-parity-example', truth: truthFence });
+      await createSegmentedPage(engine, { slug: 'people/segmented-timeline-example', truth: '# Timeline Only Example\n\nSummary.\n', timeline: `## Facts\n\n${timelineFence}\n` });
+      for (const slug of ['people/inline-parity-example', 'people/segmented-parity-example']) {
+        await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+          VALUES ('default', $1, 'Founded Acme example', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, $1),
+                 ('default', $1, 'Prefers concise docs', 'fact', 'private', 'medium', now(), 'cli:extract-conversation-facts', 1.0, 3, $1)`, [slug]);
+      }
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', 'people/segmented-timeline-example', 'Launched beta in Q1', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, 'people/segmented-timeline-example')`);
+    } });
+  }, 120_000);
+
+  test(`${backend}: segmented page with fences in both body and timeline detects unindexed timeline rows and repeated markers (#10996)`, async () => {
+    const makeRow = (rowNum: number, claim: string): ParsedFact => ({
+      rowNum, claim, kind: 'fact', confidence: 1, visibility: 'private',
+      notability: 'medium', validFrom: '2026-01-01', source: 'manual', active: true,
+    });
+    const bodyFence = replaceOrInsertFactsFence('# Dual Section Example\n', renderFactsTable([makeRow(1, 'Body claim')]));
+    const timelineFence = `## Facts\n\n${renderFactsTable([makeRow(2, 'Timeline claim')])}\n`;
+
+    await managedBrain(async ({ engine }) => {
+      const dualMissing = await __testing.phaseCVerify(engine, OPTS);
+      expect(dualMissing.status).toBe('failed');
+      expect(dualMissing.detail).toContain('people/seg-dual-example');
+      expect(dualMissing.detail).toContain('not indexed: 2');
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await createSegmentedPage(engine, { slug: 'people/seg-dual-example', truth: bodyFence, timeline: timelineFence });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', 'people/seg-dual-example', 'Body claim', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, 'people/seg-dual-example')`);
+    } });
+
+    await managedBrain(async ({ engine }) => {
+      const repeated = await __testing.phaseCVerify(engine, OPTS);
+      expect(repeated.status).toBe('failed');
+      expect(repeated.detail).toContain('people/seg-repeated-example');
+      expect(repeated.detail).toContain('FACTS_FENCE_REPEATED');
+    }, { databaseUrl, setup: async ({ engine }) => {
+      const twoFences = `# Repeated Example\n\n${renderFactsTable([makeRow(1, 'First claim')])}\n\n${renderFactsTable([makeRow(2, 'Second claim')])}\n`;
+      await createSegmentedPage(engine, { slug: 'people/seg-repeated-example', truth: twoFences });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', 'people/seg-repeated-example', 'First claim', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, 'people/seg-repeated-example')`);
+    } });
+  }, 120_000);
+
+  test(`${backend}: segmented page drift still fails for missing and extra indexed rows (#10996)`, async () => {
+    const makeRow = (rowNum: number, claim: string): ParsedFact => ({
+      rowNum, claim, kind: 'fact', confidence: 1, visibility: 'private',
+      notability: 'medium', validFrom: '2026-01-01', source: 'manual', active: true,
+    });
+    const truth = replaceOrInsertFactsFence('# Segmented Drift Example\n', renderFactsTable([
+      makeRow(1, 'Claim one'),
+      makeRow(2, 'Claim two'),
+    ]));
+
+    await managedBrain(async ({ engine }) => {
+      const missing = await __testing.phaseCVerify(engine, OPTS);
+      expect(missing.status).toBe('failed');
+      expect(missing.detail).toContain('people/seg-missing-example');
+      expect(missing.detail).toContain('not indexed: 2');
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await createSegmentedPage(engine, { slug: 'people/seg-missing-example', truth });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', 'people/seg-missing-example', 'Claim one', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, 'people/seg-missing-example')`);
+    } });
+
+    await managedBrain(async ({ engine }) => {
+      const extra = await __testing.phaseCVerify(engine, OPTS);
+      expect(extra.status).toBe('failed');
+      expect(extra.detail).toContain('people/seg-extra-example');
+      expect(extra.detail).toContain('not in fence: 3');
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await createSegmentedPage(engine, { slug: 'people/seg-extra-example', truth });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', 'people/seg-extra-example', 'Claim one', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, 'people/seg-extra-example'),
+               ('default', 'people/seg-extra-example', 'Claim two', 'fact', 'private', 'medium', now(), 'manual', 1.0, 2, 'people/seg-extra-example'),
+               ('default', 'people/seg-extra-example', 'Extra claim', 'fact', 'private', 'medium', now(), 'manual', 1.0, 3, 'people/seg-extra-example')`);
+    } });
+  }, 120_000);
+
+  test(`${backend}: interrupted, incomplete, or concurrently-mutated segmented reads fail verify instead of passing (#10996)`, async () => {
+    const makeRow = (rowNum: number, claim: string): ParsedFact => ({
+      rowNum, claim, kind: 'fact', confidence: 1, visibility: 'private',
+      notability: 'medium', validFrom: '2026-01-01', source: 'manual', active: true,
+    });
+    const truth = replaceOrInsertFactsFence('# Segmented Fault Example\n', renderFactsTable([makeRow(1, 'Claim one')]));
+
+    // Case 1: missing segment text (interrupted / incomplete read).
+    await managedBrain(async ({ engine }) => {
+      const origRead = engine.readSegmentTexts.bind(engine);
+      engine.readSegmentTexts = async () => new Map();
+      try {
+        const r = await __testing.phaseCVerify(engine, OPTS);
+        expect(r.status).toBe('failed');
+      } finally {
+        engine.readSegmentTexts = origRead;
+      }
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await createSegmentedPage(engine, { slug: 'people/seg-missing-text-example', truth });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', 'people/seg-missing-text-example', 'Claim one', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, 'people/seg-missing-text-example')`);
+    } });
+
+    // Case 2: manifest does not tile body_bytes (corrupted / incomplete body).
+    await managedBrain(async ({ engine }) => {
+      const r = await __testing.phaseCVerify(engine, OPTS);
+      expect(r.status).toBe('failed');
+    }, { databaseUrl, setup: async ({ engine }) => {
+      const { id } = await createSegmentedPage(engine, { slug: 'people/seg-untiled-example', truth });
+      await engine.executeRaw('UPDATE pages SET body_bytes = body_bytes + 64 WHERE id = $1', [id]);
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', 'people/seg-untiled-example', 'Claim one', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, 'people/seg-untiled-example')`);
+    } });
+
+    // Case 3: real concurrent publication mid-read refuses via confirmBodyPin (timeline region is read last).
+    await managedBrain(async ({ ctx, engine }) => {
+      const before = await engine.readPageSnapshot('private/seg-race-example', { sourceId: 'default' });
+      const origRead = engine.readSegmentTexts.bind(engine);
+      let bumped = false;
+      engine.readSegmentTexts = async (sourceId, shas) => {
+        const result = await origRead(sourceId, shas);
+        if (!bumped) {
+          bumped = true;
+          const receipt = await submitPageMutation(ctx, {
+            operation: 'put_page',
+            params: {
+              slug: 'private/seg-race-example',
+              request_id: randomUUID(),
+              expected_revision: before!.page.knowledge_revision,
+              content: `---\ntype: person\ntitle: Segmented Race Example\n---\n\n${truth}\nUpdated concurrently.\n`,
+            },
+          }) as { state: string };
+          expect(receipt.state).toBe('committed');
+        }
+        return result;
+      };
+      try {
+        const r = await __testing.phaseCVerify(engine, OPTS);
+        expect(r.status).toBe('failed');
+        expect(r.detail).toContain('changed after this read was authorized');
+      } finally {
+        engine.readSegmentTexts = origRead;
+      }
+    }, { databaseUrl, setup: async ({ engine, root }) => {
+      writeFileSync(join(root, 'gbrain.yml'), 'storage:\n  db_only:\n    - private/\n');
+      await createSegmentedPage(engine, {
+        slug: 'private/seg-race-example',
+        truth: '# Segmented Race Example\n\nSummary.\n',
+        timeline: truth,
+        meta: { type: 'person', title: 'Segmented Race Example' },
+      });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', 'private/seg-race-example', 'Claim one', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, 'private/seg-race-example')`);
+    } });
   }, 120_000);
 }

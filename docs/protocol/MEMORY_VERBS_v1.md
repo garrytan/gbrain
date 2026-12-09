@@ -966,17 +966,25 @@ gbrain put notes/example --request-id 7f3c0e9a-0000-4000-8000-000000000001 --wai
 <a id="partial-page-edits-edit_page"></a>
 #### Partial page edits: edit_page (additive)
 
-`edit_page {slug, expected_revision, edits: [{old_text, new_text}], request_id?}`
+`edit_page {slug, expected_revision, edits?: [{old_text, new_text, expect_matches?}], section?: {heading, mode, content, occurrence?, create_if_missing?}, request_id?}`
 changes part of an existing page without resending it; agents should prefer it
-over `put_page` for small changes. Read `get_page` with `include_content:true`
-and pass its `revision`. Each edit replaces `old_text` (non-empty) with
-`new_text`; 1 to 50 edits apply in order, each against the text the previous
-edit produced, and all publish together or none do. Each `old_text` must match
-exactly once in the content `get_page` returned to you. Protected takes and
-facts sections never match and are preserved in place (use the `takes_*`
-operations or `remember`/`forget`); remote callers match against their
-sanitized view, so private facts and non-world takes are never matched,
-echoed or diffed. The write goes through the same receipts, revision check,
+over `put_page` for small changes. Pass either `edits` or `section` (mutually
+exclusive) with `expected_revision` from `get_page`. Each `edits[]` item
+replaces `old_text` (non-empty) with `new_text`; 1 to 50 edits apply in order,
+each against the text the previous edit produced, and all publish together or
+none do. By default each `old_text` must match exactly once; setting
+`expect_matches` (1 to 100, callable on starter via the reviewed nested-param
+allowance) replaces that exact non-overlapping count atomically and stops
+scanning at `expect_matches + 1`. Passing `section` edits one Markdown ATX
+heading section (`mode`: `replace`, `append`, or `prepend`) using the same
+heading scanner as `get_page section:` (case-insensitive, code-fence aware,
+stopping at `<!-- timeline -->`). Duplicate headings require explicit 1-based
+`occurrence`; `create_if_missing: true` appends a new `## <heading>` at the end
+of `compiled_truth` before `<!-- timeline -->`. Protected takes and facts
+sections never match in `edits`, and a `section` target containing a takes or
+facts fence refuses with `protected_fence_in_section`; remote callers match
+against their sanitized view, so private facts and non-world takes are never
+matched, echoed or diffed. The write goes through the same receipts, revision check,
 fences, write-through and grants as `put_page`, with revision-bound editing
 semantics: removing a materialized timeline bullet removes its timeline row.
 
@@ -992,6 +1000,7 @@ Refusals name the edit and never include protected text:
 | `edit_no_match` | `edit_index=<i> match_count=0` | Copy `old_text` exactly from the current content, remembering earlier edits in the call. |
 | `edit_ambiguous_match` | `edit_index=<i> match_count=<n>` | Quote more surrounding text. |
 | `edit_protected_span` | `edit_index=<i>` | The text touches a takes or facts section; use the scoped operations. |
+| `protected_fence_in_section` | `heading=<json>` | The target section contains a protected takes or facts fence; use `edits` outside the fence or `remember`/`forget`/`takes_*`. |
 | `edit_invalid` | `edit_index=<i>` when one edit is malformed | Pass 1 to 50 `{old_text, new_text}` objects with non-empty `old_text`. |
 | `revision_conflict` | `current_revision=<uuid>` | Read the page again, rebuild the edits, resend. |
 | `revision_required` | — | The page exists and the call named no `expected_revision` (`put_page`; additive since #5385, formerly reported as `revision_conflict`). Read the page, then resend with its revision, or `force: true` for an intentional overwrite. |
@@ -1317,10 +1326,12 @@ real tokens.
 
 Conformance is a LIVE test that WRITES: it seeds a marker-suffixed synthetic
 entity page (`people/conformance-<marker>`, when the target exposes
-`put_page`) and writes/expires facts through `remember`/`forget`. Point it at
-write-capable credentials and a brain you're comfortable leaving those
-synthetic artifacts in — they're marker-named for easy cleanup, not
-auto-deleted. The fixture set ships as data
+`put_page`) and writes/expires facts through `remember`/`forget`. At the end
+of the run it forgets its remaining world fact and soft-deletes the synthetic
+page using the revision tracked from its own writes (when cleanup is skipped,
+pending, or fails, it prints a `Cleanup:` note with `gbrain delete`
+guidance). Point it at write-capable credentials and a brain you're
+comfortable running live writes against. The fixture set ships as data
 (`test/fixtures/memory-verbs/cases.json`) and seeds BrainBench's
 protocol-compliance arm. gbrain's CI certifies its own stdio + HTTP
 transports; external certification is best-effort tooling until a second

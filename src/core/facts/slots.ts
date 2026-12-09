@@ -176,16 +176,323 @@ export const CHANGE_CUE = new RegExp(`(?:${CHANGE_CUE_PARTS.join('|')})`, 'iu');
 export interface SlotRow {
   id: number; source_id: string; entity_slug: string; dimension: string; value_hash: string;
   valid_from: Date | string | null; source_markdown_slug: string | null; fact: string;
+  value?: string | null;
+  attributed_to?: string | null;
+  kind?: string | null;
+}
+
+export interface UnslottedTransitionRow {
+  id: number; source_id: string; entity_slug: string;
+  valid_from: Date | string | null; source_markdown_slug: string | null; fact: string;
+  attributed_to?: string | null;
+  kind?: string | null;
+  /** Base slot dimensions this transition may close (restricts cross-entity mentions). */
+  allowed_dimensions?: readonly string[] | null;
+  /** Explicit target-entity surface phrases for subject/object ownership checks. */
+  entity_phrases?: readonly string[] | null;
+  /** True when the row came from another entity_slug via cross-entity mention recovery. */
+  cross_entity?: boolean;
+}
+
+const SPECULATIVE_OR_NEGATED_TRANSITION_RE = /\b(?:might|may\s+(?:be|have|not|soon|also|still|eventually|already|move|relocate|join|leave|switch|change|start|work|lead|run|head|take|become|step|get|end|drop|raise|cut|increase|decrease|upgrade|downgrade|transfer|assign|hire|appoint|promote)|could|possibly|probably|perhaps|maybe|rumou?r(?:ed|s)?|unconfirmed|allegedly|supposedly|gossip|speculat(?:ed|es|ing|ion)|wonder(?:ed|s|ing)|guess(?:ed|es|ing)|think(?:s|ing)?|thought|believ(?:e|es|ed|ing)|assum(?:e|es|ed|ing)|planning\s+to|plans\s+to|thinking\s+about|considering|hopes?\s+to|wants?\s+to|intends?\s+to|unlikely|not\s+true|(?:never|(?:has|have|had|is|are|was|were|will|would|does|do|did)(?:n['’]t|\s+not)|cannot|can['’]t)\s+(?:actually\s+|yet\s+|ever\s+|really\s+)?(?:been\s+)?(?:moved?|relocat(?:ed?|ing)|joined?|joining|worked?|working|started?|starting|bec[ao]me|becoming|switched?|switching|led|leading|t(?:ook|aken|aking)\s+over|r[au]n|running|headed|heading|promoted?|hired|appointed|named|changed?|updated?|upgraded?|downgraded?|migrated?|transferred?|reassigned?|replaced?|entered|shifted|transitioned)|called\s+off|cancell?ed|fell\s+through|retracted|asked\s+(?:whether|if))\b|\?\s*$/iu;
+
+const DEPARTURE_BEFORE_VALUE_RE = /\b(?:left|quit|resigned\s+from|departed(?:\s+from)?|stepped\s+down\s+from|moved\s+from|relocated\s+from|switched\s+from|migrated\s+from|replaced|instead\s+of|rather\s+than|no\s+longer\s+(?:at|in|with|using|leading|running|the)|formerly\s+(?:at|in|with|the)|used\s+to\s+(?:work\s+at|live\s+in|be\s+(?:at|in|the)))\s*$/iu;
+
+const UNSLOTTED_EMPLOYER_JOINED_RE = new RegExp(
+  String.raw`\bjoined\s+(?:the\s+)?(?!(?:us|me|them|him|her|in|up|forces|together|book|club|gym|chat|call|meeting|session|dinner|lunch|trip|walk|hike|group|class|choir|band|league|team|department|division|squad|project|committee|board|council|panel)\b)(?-i:\p{Lu})[\p{L}\p{N}&.'’-]+(?![\p{L}\p{N}&.'’-])`,
+  'giu',
+);
+const UNSLOTTED_EMPLOYER_NON_ORG_JOIN_RE = /\bjoined\s+(?:the\s+)?(?:[\p{L}\p{N}&.'’-]+\s+){0,4}(?:team|department|division|squad|group|project|club|committee|board|council|panel|class|gym|league|meeting|call|trip|effort|initiative|band|choir|crew|unit|pod|guild|cohort|session|workshop|program|programme)\b/iu;
+const UNSLOTTED_LOCATION_NON_PLACE_RE = /\bmoved\s+to\s+(?:the\s+)?(?:[\p{L}\p{N}&.'’-]+\s+){0,4}(?:team|department|division|squad|group|org|organization|project|role|position|title|plan|tier|package|subscription|vendor|provider|company|firm|startup|sprint|api|v\d+(?:\.\d+)*|version|release|phase|stage|step|milestone|quarter|q[1-4])\b/iu;
+
+const UNSLOTTED_TRANSITION_CUES: Readonly<Record<string, RegExp>> = {
+  employer: new RegExp(
+    String.raw`\b(?:started\s+(?:(?:a|an|the|his|her|their)\s+(?:new\s+)?)?(?:job|position|role)\s+(?:at|with)\s+|took\s+(?:a|the)\s+(?:new\s+)?job\s+(?:at|with)\s+|hired\s+(?:by|at)\s+(?-i:\p{Lu})|(?:is|was)\s+now\s+(?:employed\s+(?:by|at)|working\s+(?:at|for))\s+|now\s+works?\s+(?:at|for)\s+|switched\s+(?:employers?|companies|jobs)\s+to\s+|left\s+(?-i:\p{Lu})[^.!?\n]{0,40}\b(?:to\s+join|for)\s+(?-i:\p{Lu}))`,
+    'iu',
+  ),
+  location: new RegExp(
+    String.raw`\b(?:(?:moved|relocated)\s+(?:(?:his|her|their|its)\s+(?:home|family|residence|office|headquarters|hq|base)\s+)?(?:from\s+(?-i:\p{Lu})[^.!?\n]{0,30}\s+)?to\s+(?!the\s+(?:window|corner|back|front|side|top|bottom|left|right|next|other|kitchen|bedroom|hallway|garage)\b)(?-i:\p{Lu})|(?:is|was)\s+now\s+(?:based|living|located|headquartered)\s+in\s+(?-i:\p{Lu})|now\s+(?:lives|resides)\s+in\s+(?-i:\p{Lu}))`,
+    'iu',
+  ),
+  role: new RegExp(
+    String.raw`\b(?:promoted\s+to\s+|(?:was|were|been)\s+(?:named|appointed)\s+(?:as\s+)?(?:the\s+|a\s+|an\s+)?(?!lead\s+(?:on|of|for)\b)(?-i:\p{Lu})|became\s+(?:the\s+|a\s+|an\s+)?(?:new\s+)?(?!lead\s+(?:on|of|for)\b)(?:chief|ceo|cto|cfo|coo|vp|svp|evp|director|head|principal|staff|senior|manager|architect|partner|president|founder|chair|engineer|analyst|designer|officer)\b|(?:took\s+(?:on|over)|stepped\s+into)\s+(?:the|a|an|his|her|their)\s+(?:[\p{L}\p{N}&/'-]+\s+){0,4}(?:role|position|title)\b|now\s+works?\s+as\s+|changed\s+(?:his|her|their\s+)?(?:role|title|position)s?\s+to\s+)`,
+    'iu',
+  ),
+  lead: new RegExp(
+    String.raw`\b(?:took\s+over\s+(?:as\s+)?(?:the\s+)?(?:[\p{L}\p{N}&/'-]+\s+){0,3}(?:lead|leader|head|operations|ops|engineering|product|security|finance|accounting|design|marketing|sales|infra(?:structure)?|support|logistics|hr|comms)\b|became\s+(?:the\s+)?(?:new\s+)?(?:[\p{L}\p{N}&/'-]+\s+){0,2}(?:lead|leader|head)\s+(?:of|on|for|at)\b|(?:was|were|been)\s+(?:named|appointed)\s+(?:as\s+)?(?:the\s+)?(?:new\s+)?(?:[\p{L}\p{N}&/'-]+\s+){0,2}(?:lead|leader|head)\s+(?:of|on|for|at)\b|now\s+(?:leads|heads|runs|oversees)\s+)`,
+    'iu',
+  ),
+  vendor: new RegExp(
+    String.raw`\b(?:switched\s+(?:its|their|our|the)\s+(?:[\p{L}\p{N}&/'-]+\s+){0,2}(?:vendor|supplier|provider|contractor)\s+to\s+|moved\s+(?:its|their|our|the)\s+contracts?\s+(?:over\s+)?to\s+|replaced\s+(?:its|their|our|the)\s+(?:[\p{L}\p{N}&/'-]+\s+){0,2}(?:vendor|supplier|provider|contractor)\s+with\s+|migrated\s+(?:its|their|our|the)\s+(?:[\p{L}\p{N}&/'-]+\s+){0,2}(?:vendor|supplier|provider)\s+to\s+|now\s+(?:uses|buys\s+from|contracts\s+with)\s+(?-i:\p{Lu}))`,
+    'iu',
+  ),
+  manager: /\b(?:now\s+reports?\s+to\s+|switched\s+(?:his|her|their\s+)?managers?\s+to\s+|reassigned\s+to\s+report\s+to\s+|new\s+manager\s+is\s+)/iu,
+  team: /\b(?:(?:switched|transferred|moved|reassigned)\s+to\s+(?:the\s+)?[\p{L}\p{N}&/'-]+(?:\s+[\p{L}\p{N}&/'-]+){0,3}\s+(?:team|department|division|squad)\b|joined\s+(?:the\s+)?[\p{L}\p{N}&/'-]+(?:\s+[\p{L}\p{N}&/'-]+){0,3}\s+(?:team|department|division|squad)\b)/iu,
+  plan: /\b(?:(?:upgraded|downgraded|switched|moved|migrated)\s+(?:its|their|our|his|her\s+)?(?:subscription\s+|plan\s+|tier\s+)?to\s+(?:the\s+)?[\p{L}\p{N}_-]+(?:\s+[\p{L}\p{N}_-]+){0,2}\s+(?:plan|tier|package|subscription)\b|(?:upgraded|downgraded|switched)\s+to\s+(?:free|starter|basic|pro|team|business|enterprise)\b)/iu,
+  status: /\b(?:(?:entered|moved\s+to|shifted\s+to|transitioned\s+to|changed\s+status\s+to|updated\s+status\s+to)\s+(?:seed|series\s+[a-z]|active|paused|closed|archived|beta|ga|launched|deprecated|retired|on\s+hold)\b)/iu,
+  compensation: /\b(?:(?:salary|pay|compensation|wage|stipend)\s+(?:was\s+)?(?:raised|increased|cut|reduced|lowered|updated|changed|adjusted)\s+to\s+)/iu,
+  budget: /\b(?:(?:budget|spending\s+limit|spend\s+cap|spending\s+cap)\s+(?:was\s+)?(?:raised|increased|cut|reduced|lowered|updated|changed|adjusted)\s+to\s+)/iu,
+  valuation: /\b(?:(?:valuation|market\s+cap)\s+(?:reached|rose\s+to|dropped\s+to|increased\s+to|updated\s+to|changed\s+to)\s+)/iu,
+};
+
+const KNOWN_SCOPED_SUBFUNCTIONS: Readonly<Record<string, readonly string[]>> = {
+  lead: [
+    'operations', 'operational', 'ops', 'engineering', 'eng', 'product', 'prod', 'security', 'infosec', 'sec',
+    'finance', 'accounting', 'fin', 'marketing', 'mktg', 'infrastructure', 'infra', 'support', 'customer support',
+    'communications', 'comms', 'hr', 'people ops', 'human resources', 'logistics', 'shipping', 'freight', 'design', 'ux',
+    'sales', 'legal', 'data', 'growth', 'research', 'analytics', 'billing', 'payroll', 'compliance', 'recruiting',
+  ],
+  vendor: [
+    'cloud', 'cloud hosting', 'hosting', 'payroll', 'logistics', 'shipping', 'freight', 'billing', 'security', 'infosec',
+    'analytics', 'infra', 'infrastructure', 'support', 'hr', 'marketing', 'finance', 'accounting', 'design', 'legal',
+  ],
+};
+
+const PHRASE_BOUNDARY_END_RE = /[\p{L}\p{N}_-]$/u;
+const PHRASE_BOUNDARY_START_RE = /^[\p{L}\p{N}_-]/u;
+const PHRASE_SEP_CHAR_RE = /[\s_-]/;
+
+/**
+ * Linear, ReDoS-free case-insensitive word-sequence matcher (word boundaries over Unicode letters/digits/`_`/`-`,
+ * words separated by one or more whitespace, `_`, or `-` characters). Returns exact [start, end) spans in `text`.
+ */
+export function findPhraseMatches(text: string, rawWords: readonly string[]): Array<{ start: number; end: number }> {
+  const words = rawWords.map(w => w.toLowerCase()).filter(Boolean);
+  if (!words.length) return [];
+  const lower = text.toLowerCase();
+  let origIdx: number[] | null = null;
+  if (lower.length !== text.length) {
+    origIdx = [];
+    for (let i = 0; i < text.length; ) {
+      const cp = text.codePointAt(i)!;
+      const step = cp > 0xffff ? 2 : 1;
+      const piece = text.slice(i, i + step).toLowerCase();
+      for (let j = 0; j < piece.length; j++) origIdx.push(i);
+      i += step;
+    }
+    origIdx.push(text.length);
+  }
+  const toOrig = (p: number) => (origIdx ? (origIdx[p] ?? text.length) : p);
+  const out: Array<{ start: number; end: number }> = [];
+  const first = words[0]!;
+  let from = 0;
+  while (from <= lower.length - first.length) {
+    const start = lower.indexOf(first, from);
+    if (start < 0) break;
+    from = start + 1;
+    if (start > 0 && PHRASE_BOUNDARY_END_RE.test(lower.slice(Math.max(0, start - 2), start))) continue;
+    let cur = start + first.length;
+    let matched = true;
+    for (let wi = 1; wi < words.length; wi++) {
+      const sepStart = cur;
+      while (cur < lower.length && PHRASE_SEP_CHAR_RE.test(lower[cur]!)) cur++;
+      if (cur === sepStart) { matched = false; break; }
+      const w = words[wi]!;
+      if (!lower.startsWith(w, cur)) { matched = false; break; }
+      cur += w.length;
+    }
+    if (!matched) continue;
+    if (cur < lower.length && PHRASE_BOUNDARY_START_RE.test(lower.slice(cur, cur + 2))) continue;
+    out.push({ start: toOrig(start), end: toOrig(cur) });
+    from = cur;
+  }
+  return out;
+}
+
+function factHasScopeForm(fact: string, form: string): boolean {
+  const parts = form.replace(/_/g, ' ').trim().split(/\s+/).filter(Boolean);
+  return findPhraseMatches(fact, parts).length > 0;
+}
+
+function unslottedMatchesScope(fact: string, base: string, scope: string): boolean {
+  if (scope) {
+    if (factHasScopeForm(fact, scope)) return true;
+    for (const [alias, canon] of Object.entries(SLOT_SCOPE_ALIASES)) {
+      if (canon === scope && factHasScopeForm(fact, alias)) return true;
+    }
+    return false;
+  }
+  const subfunctions = KNOWN_SCOPED_SUBFUNCTIONS[base];
+  if (!subfunctions) return true;
+  return !subfunctions.some(fn => factHasScopeForm(fact, fn));
+}
+
+function restatesStintValue(fact: string, stint: readonly SlotRow[]): boolean {
+  for (const row of stint) {
+    const val = row.value?.trim();
+    if (!val) continue;
+    const words = val.split(/[\s_-]+/).filter(Boolean);
+    for (const m of findPhraseMatches(fact, words)) {
+      const prefix = fact.slice(Math.max(0, m.start - 40), m.start);
+      if (!DEPARTURE_BEFORE_VALUE_RE.test(prefix)) return true;
+    }
+  }
+  return false;
+}
+
+const THIRD_PARTY_SUBJECT_RE = /(?:['’]s|\b(?:his|her|their|my|our|its))\s+(?:husband|wife|spouse|partner|fianc[eé]e?|boyfriend|girlfriend|sister|brother|sibling|mother|father|mom|dad|parent|son|daughter|child|kid|cousin|aunt|uncle|niece|nephew|grandmother|grandfather|friend|roommate|colleague|coworker|boss|manager|assistant|client|customer|neighbor|neighbour|mentor|advisor|teammate)\b/iu;
+const REPORTING_INTRO_RE = /^.*\b(?:that|saying|stating|reporting|noting|mentioning|confirming)\s+/iu;
+const TIME_WORD_PAT = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)';
+const LEADING_ADVERBIAL_RE = new RegExp(
+  String.raw`^(?:(?:in|on|as\s+of|since|by|from|after|before|during|around|earlier\s+in|late|early|mid)\s+(?:the\s+)?(?:${TIME_WORD_PAT}(?:\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s+\d{4})?|\d{4}(?:-\d{2}(?:-\d{2})?)?|q[1-4](?:\s+\d{4})?|spring|summer|fall|autumn|winter)(?:\s+\d{4})?,?\s+|(?:last|this|next)\s+(?:week|month|year|quarter|spring|summer|fall|autumn|winter|${TIME_WORD_PAT}),?\s+|(?:in|on|as\s+of|since|by|from|after|before|during|around|earlier|last|this)\s+[^,;]{1,30},\s*|(?:recently|earlier|yesterday|today|apparently|reportedly|also|now|then|actually|meanwhile|however|later|eventually),?\s+)+`,
+  'iu',
+);
+const PRONOUN_OR_GENERIC_SUBJECT_RE = /^(?:he|she|they|it|i|we|user|the\s+user|the\s+company|the\s+org|the\s+organization|the\s+team|the\s+project|the\s+office|the\s+hq|the\s+headquarters|headquarters|hq|the\s+salary|salary|pay|compensation|the\s+budget|budget|spending\s+limit|spend\s+cap|the\s+valuation|valuation|market\s+cap|the\s+plan|plan|status|the\s+role|role|title|his|her|their|its|our)$/iu;
+const COORD_CONJ_RE = /\b(?:and|but|while|whereas)\b/giu;
+const LEAD_PASSIVE_OR_ORG_SUBJECT_RE = /^(?:(?:is|are|was|were|been)\s+(?:now\s+)?(?:led|headed)\s+by|(?:appointed|named)\s+)/iu;
+const LEAD_EXPLICIT_OBJECT_RE = /(?:\b(?:leads|heads|runs|oversees)\s+|\b(?:lead|leader|head)\s+(?:of|on|for|at)\s+)(?:the\s+)?(?-i:\p{Lu})[\p{L}\p{N}&.'’-]+/iu;
+
+const ORG_SUFFIX_RE = /^(?:inc|llc|corp|corporation|ltd|labs|group|co|company|technologies|systems|solutions|holdings|partners|ventures|studios)$/i;
+const ORG_STEM_GENERIC_RE = /^(?:the|new|first|general|global|united|national|american|pacific|atlantic|north|south|east|west|central|capital|digital|cloud|data|open)$/i;
+
+function deriveEntitySurfacePhrases(slug: string, explicit: readonly string[] | null | undefined, base: string): { phrases: string[]; exactOrgStems: string[] } {
+  const phrases: string[] = [];
+  const exactOrgStems: string[] = [];
+  const seen = new Set<string>();
+  const add = (p: string) => {
+    const clean = p.trim();
+    if (!clean) return;
+    const k = clean.toLowerCase();
+    if (seen.has(k)) return;
+    seen.add(k);
+    phrases.push(clean);
+  };
+  for (const p of explicit ?? []) add(p);
+  const tail = slug.includes('/') ? slug.slice(slug.lastIndexOf('/') + 1) : slug;
+  const full = tail.replace(/[-_]+/g, ' ').trim();
+  add(full);
+  const words = full.split(/\s+/).filter(Boolean);
+  const isPersonLike = slug.startsWith('people/') || (!slug.includes('/') && words.length >= 2 && (base === 'employer' || base === 'location' || base === 'role' || base === 'team' || base === 'manager' || base === 'compensation'));
+  if (isPersonLike && words[0] && words[0].length >= 3) add(words[0]);
+  if (!slug.startsWith('people/') && words.length >= 2 && ORG_SUFFIX_RE.test(words[words.length - 1]!)) {
+    const stem = words.slice(0, -1).join(' ');
+    if (stem.length >= 3 && !ORG_STEM_GENERIC_RE.test(stem)) exactOrgStems.push(stem.toLowerCase());
+  }
+  return { phrases, exactOrgStems };
+}
+
+function textHasAnyEntityPhrase(text: string, phrases: readonly string[]): boolean {
+  for (const p of phrases) {
+    const words = p.split(/[\s_-]+/).filter(Boolean);
+    if (words.length && findPhraseMatches(text, words).length > 0) return true;
+  }
+  return false;
+}
+
+function findUnslottedCueMatch(fact: string, base: string): RegExpExecArray | null {
+  const cue = UNSLOTTED_TRANSITION_CUES[base];
+  if (!cue) return null;
+  const direct = cue.exec(fact);
+  if (direct) {
+    if (base === 'location') {
+      const { afterClause } = extractClauseParts(fact, direct.index);
+      if (UNSLOTTED_LOCATION_NON_PLACE_RE.test(afterClause)) return null;
+    }
+    return direct;
+  }
+  if (base === 'employer') {
+    UNSLOTTED_EMPLOYER_JOINED_RE.lastIndex = 0;
+    let joined: RegExpExecArray | null;
+    while ((joined = UNSLOTTED_EMPLOYER_JOINED_RE.exec(fact)) !== null) {
+      const { afterClause } = extractClauseParts(fact, joined.index);
+      if (!UNSLOTTED_EMPLOYER_NON_ORG_JOIN_RE.test(afterClause)) return joined;
+    }
+  }
+  return null;
+}
+
+function extractClauseParts(fact: string, matchStart: number): { subjectPart: string; afterClause: string } {
+  let sentStart = 0;
+  for (let i = matchStart - 1; i >= 0; i--) {
+    const ch = fact[i]!;
+    if (ch === '.' || ch === ';' || ch === '!' || ch === '?' || ch === '\n') { sentStart = i + 1; break; }
+  }
+  const sentLeft = fact.slice(sentStart, matchStart);
+  let beforeRaw = sentLeft;
+  COORD_CONJ_RE.lastIndex = 0;
+  let lastCoord: { start: number; end: number } | null = null;
+  let cm: RegExpExecArray | null;
+  while ((cm = COORD_CONJ_RE.exec(sentLeft)) !== null) lastCoord = { start: cm.index, end: cm.index + cm[0].length };
+  if (lastCoord) {
+    const afterCoord = sentLeft.slice(lastCoord.end).replace(LEADING_ADVERBIAL_RE, '').trim();
+    beforeRaw = afterCoord ? sentLeft.slice(lastCoord.end) : sentLeft.slice(0, lastCoord.start);
+  }
+  const subjectPart = beforeRaw.replace(REPORTING_INTRO_RE, '').replace(LEADING_ADVERBIAL_RE, '').trim();
+  let sentEnd = fact.length;
+  for (let i = matchStart; i < fact.length; i++) {
+    const ch = fact[i]!;
+    if (ch === '.' || ch === ';' || ch === '!' || ch === '?' || ch === '\n') { sentEnd = i; break; }
+  }
+  const afterSent = fact.slice(matchStart, sentEnd);
+  COORD_CONJ_RE.lastIndex = 0;
+  const nextCoord = COORD_CONJ_RE.exec(afterSent);
+  const afterClause = nextCoord ? afterSent.slice(0, nextCoord.index) : afterSent;
+  return { subjectPart, afterClause };
+}
+
+function subjectMatchesEntity(subjectPart: string, phrases: readonly string[], requireExplicitMatch: boolean, exactOrgStems: readonly string[] = []): boolean {
+  if (!subjectPart) return !requireExplicitMatch;
+  if (THIRD_PARTY_SUBJECT_RE.test(subjectPart)) return false;
+  const comma = subjectPart.indexOf(',');
+  if (comma > 0) {
+    const leadBeforeComma = subjectPart.slice(0, comma).trim();
+    if (/^\p{Lu}/u.test(leadBeforeComma) && !textHasAnyEntityPhrase(leadBeforeComma, phrases) && !exactOrgStems.includes(leadBeforeComma.toLowerCase())) return false;
+  }
+  // Strip trailing attribute noun on own-entity possessive (e.g. "Acme's headquarters" -> "Acme")
+  const ownerHead = subjectPart.replace(/['’]s\s+[\p{L}\p{N}\s-]+$/u, '').trim();
+  if (textHasAnyEntityPhrase(ownerHead, phrases) || exactOrgStems.includes(ownerHead.toLowerCase())) return true;
+  if (requireExplicitMatch) return false;
+  if (PRONOUN_OR_GENERIC_SUBJECT_RE.test(subjectPart)) return true;
+  // If the subject starts with a capitalized name that is not our entity, treat it as a third-party subject.
+  if (/^\p{Lu}/u.test(ownerHead)) return false;
+  return true;
+}
+
+function unslottedTransitionMatchesSlot(u: UnslottedTransitionRow, stint: readonly SlotRow[]): boolean {
+  if (u.attributed_to === 'assistant') return false;
+  if (u.kind != null && u.kind !== 'fact' && u.kind !== 'event') return false;
+  if (!u.fact || SPECULATIVE_OR_NEGATED_TRANSITION_RE.test(u.fact)) return false;
+  const dim = stint[0]!.dimension;
+  const base = slotBaseDimension(dim);
+  if (u.allowed_dimensions && !u.allowed_dimensions.includes(base)) return false;
+  const cueMatch = findUnslottedCueMatch(u.fact, base);
+  if (!cueMatch) return false;
+  const { phrases, exactOrgStems } = deriveEntitySurfacePhrases(stint[0]!.entity_slug, u.entity_phrases, base);
+  const { subjectPart, afterClause } = extractClauseParts(u.fact, cueMatch.index);
+  if (base === 'lead') {
+    const targetInAfter = textHasAnyEntityPhrase(afterClause, phrases);
+    const targetAsSubject = LEAD_PASSIVE_OR_ORG_SUBJECT_RE.test(afterClause) && subjectMatchesEntity(subjectPart, phrases, true, exactOrgStems);
+    if (u.cross_entity && !targetInAfter && !targetAsSubject) return false;
+    if (!u.cross_entity && !targetInAfter && !targetAsSubject && LEAD_EXPLICIT_OBJECT_RE.test(afterClause)) return false;
+  } else if (base === 'vendor') {
+    if (!subjectMatchesEntity(subjectPart, phrases, Boolean(u.cross_entity), exactOrgStems)) return false;
+  } else {
+    if (u.cross_entity) return false;
+    if (!subjectMatchesEntity(subjectPart, phrases, false, exactOrgStems)) return false;
+  }
+  if (SCOPED_SLOT_BASES.has(base)) {
+    const colon = dim.indexOf(':');
+    const scope = colon >= 0 ? dim.slice(colon + 1) : '';
+    if (!unslottedMatchesScope(`${subjectPart} ${afterClause}`, base, scope)) return false;
+  }
+  if (restatesStintValue(u.fact, stint)) return false;
+  return true;
 }
 
 /**
  * Derived ends by fact id. Rows of one (source, entity, dimension) are walked in valid_from order; consecutive rows of
  * one value are one stint (a restatement continues it). A stint ends where the next distinct value starts when that
  * value's first row is on a page one of the stint's rows came from, or its fact matches CHANGE_CUE, and only when it
- * starts later than the stint. A row with no event date (#10288) has no place in the walk and is skipped. Callers pass
- * only rows the reader may see.
+ * starts later than the stint. When `unslottedTransitions` are provided (active, readable, unslotted conversation facts
+ * on the same entity), an earlier non-assistant, non-speculative transition that unambiguously updates the same
+ * dimension (and scope, without restating the stint's value) also closes the stint so an older slotted value never
+ * spans across an unslotted update. A row with no event date (#10288) has no place in the walk and is skipped. Callers
+ * pass only rows the reader may see.
  */
-export function deriveSlotEnds(rows: readonly SlotRow[]): Map<number, Date> {
+export function deriveSlotEnds(
+  rows: readonly SlotRow[],
+  unslottedTransitions?: readonly UnslottedTransitionRow[],
+): Map<number, Date> {
   const ends = new Map<number, Date>();
   const groups = new Map<string, SlotRow[]>();
   for (const r of rows) {
@@ -195,22 +502,73 @@ export function deriveSlotEnds(rows: readonly SlotRow[]): Map<number, Date> {
     if (group) group.push(r);
     else groups.set(key, [r]);
   }
-  const time = (r: SlotRow) => new Date(r.valid_from!).getTime();
+  const time = (r: { valid_from: Date | string | null }) => new Date(r.valid_from!).getTime();
+  const unslottedByEntity = new Map<string, UnslottedTransitionRow[]>();
+  if (unslottedTransitions?.length) {
+    for (const u of unslottedTransitions) {
+      if (u.valid_from == null || u.attributed_to === 'assistant') continue;
+      if (u.kind != null && u.kind !== 'fact' && u.kind !== 'event') continue;
+      const eKey = [u.source_id, u.entity_slug].join('\u0000');
+      const list = unslottedByEntity.get(eKey);
+      if (list) list.push(u);
+      else unslottedByEntity.set(eKey, [u]);
+    }
+    for (const list of unslottedByEntity.values()) {
+      list.sort((a, b) => time(a) - time(b) || Number(a.id) - Number(b.id));
+    }
+  }
   for (const group of groups.values()) {
     group.sort((a, b) => time(a) - time(b) || a.value_hash.localeCompare(b.value_hash) || Number(a.id) - Number(b.id));
+    const entityKey = [group[0]!.source_id, group[0]!.entity_slug].join('\u0000');
+    const entityUnslotted = unslottedByEntity.get(entityKey);
     const stints: SlotRow[][] = [];
     for (const r of group) {
       const last = stints.at(-1);
-      if (last && last[0]!.value_hash === r.value_hash) last.push(r);
-      else stints.push([r]);
+      if (last && last[0]!.value_hash === r.value_hash) {
+        const lastMs = time(last[last.length - 1]!);
+        const rMs = time(r);
+        const splitByUnslotted = Boolean(entityUnslotted?.some(u => {
+          const uMs = time(u);
+          return uMs > lastMs && uMs < rMs && unslottedTransitionMatchesSlot(u, last);
+        }));
+        if (splitByUnslotted) stints.push([r]);
+        else last.push(r);
+      } else stints.push([r]);
     }
-    for (let i = 0; i + 1 < stints.length; i++) {
+    for (let i = 0; i < stints.length; i++) {
       const stint = stints[i]!;
-      const next = stints[i + 1]![0]!;
-      if (time(next) <= time(stint[0]!)) continue;
-      const samePage = next.source_markdown_slug != null && stint.some(r => r.source_markdown_slug === next.source_markdown_slug);
-      if (!samePage && !CHANGE_CUE.test(next.fact)) continue;
-      for (const r of stint) ends.set(Number(r.id), new Date(next.valid_from!));
+      const stintLast = time(stint[stint.length - 1]!);
+      const stintHasNonAssistant = stint.some(r => r.attributed_to !== 'assistant');
+      let endTime: Date | null = null;
+      for (let j = i + 1; j < stints.length; j++) {
+        const cand = stints[j]!;
+        const eligible = stintHasNonAssistant ? cand.filter(r => r.attributed_to !== 'assistant') : cand;
+        if (!eligible.length) continue;
+        if (cand[0]!.value_hash === stint[0]!.value_hash) break;
+        const next = eligible[0]!;
+        if (time(next) > stintLast) {
+          const samePage = next.source_markdown_slug != null && stint.some(r => r.source_markdown_slug === next.source_markdown_slug);
+          if (samePage || CHANGE_CUE.test(next.fact)) {
+            endTime = new Date(next.valid_from!);
+          }
+        }
+        break;
+      }
+      if (entityUnslotted?.length) {
+        const endMs = endTime?.getTime() ?? Number.POSITIVE_INFINITY;
+        for (const u of entityUnslotted) {
+          const uMs = time(u);
+          if (uMs <= stintLast) continue;
+          if (uMs >= endMs) break;
+          if (unslottedTransitionMatchesSlot(u, stint)) {
+            endTime = new Date(u.valid_from!);
+            break;
+          }
+        }
+      }
+      if (endTime) {
+        for (const r of stint) ends.set(Number(r.id), endTime);
+      }
     }
   }
   return ends;

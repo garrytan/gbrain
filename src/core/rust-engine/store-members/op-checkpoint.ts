@@ -6,6 +6,7 @@
  */
 import { MARKDOWN_CHUNKER_VERSION } from '../../chunkers/recursive.ts';
 import type { SyncImportPageQuery, SyncImportPageRow, SyncImportPageWindow } from '../../engine-sql/sync-pass-pages.ts';
+import type { RepairBusyQuery, RepairBusyRows } from '../../engine-sql/repair-busy.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import type { OpCheckpointRecord } from '../../engine-sql/write-misc.ts';
 
@@ -87,6 +88,11 @@ export const readOpCheckpointRecord: StoreMember<[op: string, fingerprint: strin
   (brain, op, fingerprint, opts) => storeCall({ member: 'readOpCheckpointRecord' }, () =>
     brain.readOpCheckpointRecord(op, fingerprint, opts?.freshWithinDays ?? null));
 
+/** The open requests, unfinished cursors and held paths that a repair must not race. */
+export const readRepairBusyRows: StoreMember<[sourceId: string, incarnation: string, opts?: RepairBusyQuery], RepairBusyRows> =
+  (brain, sourceId, incarnation, opts) => storeCall({ member: 'readRepairBusyRows', sourceId }, () =>
+    brain.readRepairBusyRows(sourceId, incarnation, [...new Set(opts?.excludeIds ?? [])], opts?.ignoreNonSyncQueued === true));
+
 /** The parent's records replaced and stamped now; `null` deletes the parent and its paths. */
 export const writeOpCheckpointRecord: StoreMember<[op: string, fingerprint: string, completedKeys: readonly unknown[] | null], void> =
   async (brain, op, fingerprint, completedKeys) => {
@@ -115,4 +121,3 @@ export const purgeStaleAppliedCaptures: StoreMember<[ttlDays: number], number> =
 export const addSoakCounterEvent: StoreMember<[op: string, day: string, kind: string, n: number], void> = async (brain, op, day, kind, n) => {
   await storeCall({ member: 'addSoakCounterEvent' }, () => brain.addSoakCounterEvent(op, day, kind, n));
 };
-

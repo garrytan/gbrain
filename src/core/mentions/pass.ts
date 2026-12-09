@@ -112,6 +112,8 @@ export interface MentionPassOpts {
   sourceId?: string;
   /** Epoch ms; the pass stops between batches after it. Absent = run to completion. */
   deadline?: number;
+  /** Maximum pages to reconcile in this pass (absent = unbounded). */
+  maxPages?: number;
   signal?: AbortSignal;
   /** Test seam: runs after a batch is scanned and before it is published. */
   beforePublish?: (pageIds: number[]) => Promise<void>;
@@ -192,9 +194,16 @@ async function sourcesInScope(engine: BrainEngine, sourceId?: string): Promise<s
   return rows.map(r => r.id);
 }
 
-function policyFingerprint(types: string[], crossSource: boolean, policy: MentionPolicy): string {
+/**
+ * Stable mention policy fingerprint. Omits `allow` when empty so brains without
+ * `mentions.allow` keep their pre-upgrade hash and avoid an unbatched full-corpus
+ * rescan on upgrade (GST-5451).
+ */
+export function policyFingerprint(types: string[], crossSource: boolean, policy: MentionPolicy): string {
+  const allow = [...(policy.allow ?? [])].map(n => n.toLowerCase()).sort();
   return createHash('sha256').update(JSON.stringify({
     types, crossSource, ignore: [...policy.ignore].map(n => n.toLowerCase()).sort(),
+    ...(allow.length ? { allow } : {}),
     aliasDeny: [...policy.aliasDeny].map(n => n.toLowerCase()).sort(), multiword: policy.multiwordAliases, siblings: policy.siblingMerge,
   })).digest('hex').slice(0, 16);
 }
@@ -229,14 +238,18 @@ async function aliasWrite<T>(engine: BrainEngine, managed: boolean, sourceId: st
  * write). A page that is not a linkable entity, or linking that is off,
  * leaves no derived rows. Frontmatter rows are untouched.
  */
-export async function writeDerivedAliases(tx: Pick<BrainEngine, 'replaceDerivedAliases' | 'executeRaw' | 'getConfig'>, sourceId: string,
+export async function writeDerivedAliases(
+  tx: Pick<BrainEngine, 'replaceDerivedAliases' | 'executeRaw' | 'getConfig'> & Partial<Pick<BrainEngine, 'lockPageKeys'>>,
+  sourceId: string,
   page: { slug: string; title: string | null; type: string | null; compiled_truth: string | null; timeline?: string | null; frontmatter?: Record<string, unknown> | null },
-  opts: { pack?: PackTypes | null; policy?: MentionPolicy | null } = {}): Promise<number> {
+  opts: { pack?: PackTypes | null; policy?: MentionPolicy | null } = {},
+): Promise<number> {
   // A config read that fails (null policy) leaves the rows for the next sweep rather than failing the caller's write.
   const policy = opts.policy !== undefined ? opts.policy : await readMentionPolicy(tx).catch(() => null);
   if (!policy) return 0;
   const types = policy.enabled ? linkableTypesFor(opts.pack !== undefined ? opts.pack : await loadSourcePack(tx, sourceId), policy) : [];
   const aliases = types.includes(page.type ?? '') ? deriveEntityAliases(page, aliasOptsOf(policy)).aliases : [];
+  if (typeof tx.lockPageKeys === 'function') await tx.lockPageKeys([{ sourceId, slug: page.slug }]);
   await tx.replaceDerivedAliases(page.slug, sourceId, aliases);
   return aliases.length;
 }
@@ -390,6 +403,7 @@ async function refreshAliases(engine: BrainEngine, managed: boolean, sourceId: s
       return want.size !== got.size || [...want].some(k => !got.has(k));
     });
     await aliasWrite(engine, managed, sourceId, async tx => {
+      if (rewrite.length) await tx.lockPageKeys(rewrite.map(p => ({ sourceId, slug: p.slug })));
       const current = new Map((await tx.readMentionPageRevisions(pages.map(p => p.id), { forShare: false })).map(r => [Number(r.id), r.revision]));
       const fresh = pages.filter(p => current.get(Number(p.id)) === p.revision);
       const freshRewrite = rewrite.filter(p => current.get(Number(p.id)) === p.revision);
@@ -535,7 +549,9 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
   for (;;) {
     opts.signal?.throwIfAborted();
     if (Date.now() > deadline) return;
-    const pages = await engine.listMentionDuePages(sourceId, MENTION_EXTRACTOR_VERSION, after, RECONCILE_BATCH);
+    const remainingBudget = opts.maxPages === undefined ? RECONCILE_BATCH : Math.max(0, opts.maxPages - (result.pages + result.skipped + (result.failed ?? 0)));
+    if (remainingBudget <= 0) return;
+    const pages = await engine.listMentionDuePages(sourceId, MENTION_EXTRACTOR_VERSION, after, Math.min(RECONCILE_BATCH, remainingBudget));
     if (!pages.length) return;
     after = pages[pages.length - 1]!.id;
     const found = new Map<number, Mention[]>();
@@ -621,6 +637,15 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
       result.removed += await disableSource(engine, managed, sourceId);
     }
     result.state = 'disabled';
+    return result;
+  }
+  if (opts.maxPages !== undefined && opts.maxPages <= 0) {
+    let due = 0;
+    for (const sourceId of sources) {
+      due += await countIndexDuePages(engine, sourceId, linkableTypesFor(await loadSourcePack(engine, sourceId), policy));
+    }
+    result.remaining = due;
+    result.state = due > 0 ? 'pending' : 'complete';
     return result;
   }
   const allowCrossSource = await isCrossSourceLinksEnabled(engine);

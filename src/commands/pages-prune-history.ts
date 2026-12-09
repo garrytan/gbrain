@@ -17,11 +17,12 @@ import { opError } from '../core/ops/contract.ts';
 import { shellQuote } from '../core/agent-output.ts';
 import { OLDER_THAN_RE } from '../cli/strict-args.ts';
 import { applyHistoryPrune, planHistoryPrune, type HistoryPrunePlan, type HistoryPruneSelection } from '../core/page-state/history-prune.ts';
+import { assertBulkPurgeSafe } from '../core/persistence/bulk-purge-breaker.ts';
 
 const USAGE = 'gbrain pages prune-history <slug> | --prefix <p> | --type <t> | --all [--source <id>] (--keep N | --older-than <72h|30d> | --version <id>...) [--json] [--yes --expect <plan_hash>]';
 const PAGES_SHOWN = 20;
 
-export interface HistoryPruneArgs extends HistoryPruneSelection { json: boolean; yes: boolean; dryRun?: boolean; expect?: string; olderThan?: string }
+export interface HistoryPruneArgs extends HistoryPruneSelection { json: boolean; yes: boolean; dryRun?: boolean; expect?: string; olderThan?: string; allowBulkPurge?: boolean }
 
 export function parseHistoryPruneArgs(args: readonly string[]): HistoryPruneArgs {
   const out: HistoryPruneArgs = { json: false, yes: false };
@@ -36,6 +37,7 @@ export function parseHistoryPruneArgs(args: readonly string[]): HistoryPruneArgs
     if (a === '--json') out.json = true;
     else if (a === '--yes') out.yes = true;
     else if (a === '--dry-run') out.dryRun = true;
+    else if (a === '--allow-bulk-purge') out.allowBulkPurge = true;
     else if (a === '--all') out.all = true;
     else if (a === '--expect') out.expect = value(i++, a);
     else if (a === '--source') out.sourceId = value(i++, a);
@@ -116,6 +118,13 @@ async function prune(engine: BrainEngine, args: string[]): Promise<void> {
       { why: 'An approval covers exactly the versions the user saw.',
         fix: { argv: previewArgv(parsed), consent: [], actor: 'agent', requires_exclusive: false, why: 'Shows the current plan and its plan_hash; changes nothing.' } });
   }
+  assertBulkPurgeSafe({
+    storeName: 'page versions',
+    deleteCount: plan.totals.versions,
+    totalCount: plan.store_versions,
+    command: 'gbrain pages prune-history',
+    allowBulkPurge: parsed.allowBulkPurge,
+  });
   const pruned = await applyHistoryPrune(engine, plan);
   print({ dry_run: false, plan_hash: plan.plan_hash, pruned, totals: plan.totals },
     (pruned.versions ? `Pruned ${pruned.versions} saved version(s) from ${pruned.pages} page(s). The live pages did not change.` : 'Nothing to prune: no saved version matches.')

@@ -137,7 +137,7 @@ import type { LinkTargetPage, LinksRearm, OwnedLink, WriterReadPolicy } from './
 import type { ManagedSyncOrphanRows, ManagedSyncRetireMode, ManagedSyncRetireTarget, SourceManagedSyncFailure } from './engine-sql/managed-sync-orphans.ts';
 import type { OriginIndexState, OriginTwinCount, PageRef, TornPages } from './engine-sql/repair-page-reads.ts';
 import type { PageRevisionWriter, RevisionWriterRequest } from './engine-sql/sync-run-reads.ts';
-import type { RepairBusyRows } from './engine-sql/repair-busy.ts';
+import type { RepairBusyQuery, RepairBusyRows } from './engine-sql/repair-busy.ts';
 import type { SourceDeleteImpact, SourceDeleteResult, SourceSyncStampOptions, SourceIncarnationListRow as SourcesIncarnationRow, SyncCheckpointAdvance } from './engine-sql/sources.ts';
 import type { IgnoredLabelPageRow } from './engine-sql/entity-reads.ts';
 import type { SyncAdmissionEffectsInput } from './engine-sql/sync-admission.ts';
@@ -1495,8 +1495,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
    */
   upsertWantedMarker(marker: WantedMarkerInput): Promise<WantedMarker | null>;
 
-  /** Names the queued job that drains a wanted marker, only while the marker is still at `generation`. notifier/store.ts attachMarkerJob. */
-  attachWantedMarkerJob(sourceId: string, intent: MarkerIntent, generation: number, jobId: number): Promise<void>;
+  /** Names or clears the queued job that drains a wanted marker, only while it remains at `generation`. notifier/store.ts attachMarkerJob. */
+  attachWantedMarkerJob(sourceId: string, intent: MarkerIntent, generation: number, jobId: number | null): Promise<void>;
 
   /** The wanted markers of `sourceIds` (every marker when null), oldest first_due_at first, at most 1000. notifier/store.ts readMarkers. */
   readWantedMarkers(sourceIds: string[] | null): Promise<WantedMarker[]>;
@@ -1949,7 +1949,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   /** Adds paths to a Git source's retry request, once each in byte order, stamped `requestedAt` (engine-sql/git-holds.ts). */
   requestGitHoldRetry(sourceId: string, incarnation: string, paths: readonly string[], requestedAt: string): Promise<void>;
   /** A repair's busy-set rows: the source's open requests, its unfinished sync cursors and held paths (engine-sql/repair-busy.ts). */
-  readRepairBusyRows(sourceId: string, incarnation: string): Promise<RepairBusyRows>;
+  readRepairBusyRows(sourceId: string, incarnation: string, opts?: RepairBusyQuery): Promise<RepairBusyRows>;
   /** The checkpoints stamped more than `ttlDays` days ago and not exempt deleted with their paths; how many (op-checkpoint.ts purgeStaleCheckpoints). */
   purgeStaleCheckpoints(ttlDays: number): Promise<number>;
   /** The request, OAuth client, legacy token and local writer rows that name write attributions (ops/attribution.ts). */

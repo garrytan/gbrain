@@ -19,6 +19,8 @@ import { requirePostgresTestDatabase, testBackends } from './helpers/test-backen
 import { newSource, page, putPage } from './helpers/pinned-questions-fixture.ts';
 
 const SLUG = 'people/alice-example';
+const REMOTE = 'Alice Example prefers remote work.';
+const OFFICE = 'Alice Example prefers office work.';
 const OSLO = 'Alice Example lives in Oslo.';
 const BERGEN = 'Alice Example lives in Bergen.';
 const MRR = 'Alice Example reports monthly recurring revenue.';
@@ -52,19 +54,45 @@ for (const backend of testBackends()) describe(`[${backend}] consolidate keeps r
   };
 
   test('a value restated without change keeps no end date, and its first-stated date stays on an active row', async () => {
-    expect(await unmanaged([[OSLO, '2025-03-01'], [OSLO, '2025-06-01'], [OSLO, '2025-09-01']])).toEqual([
-      { fact: OSLO, vf: '2025-03-01', vu: null, consolidated: true },
-      { fact: OSLO, vf: '2025-06-01', vu: null, consolidated: true },
-      { fact: OSLO, vf: '2025-09-01', vu: null, consolidated: true },
+    expect(await unmanaged([[REMOTE, '2025-03-01'], [REMOTE, '2025-06-01'], [REMOTE, '2025-09-01']])).toEqual([
+      { fact: REMOTE, vf: '2025-03-01', vu: null, consolidated: true },
+      { fact: REMOTE, vf: '2025-06-01', vu: null, consolidated: true },
+      { fact: REMOTE, vf: '2025-09-01', vu: null, consolidated: true },
     ]);
   }, 300_000);
 
   test('restated copies all end when the value changes, at the date it changed', async () => {
-    expect(await unmanaged([[OSLO, '2025-03-01'], [OSLO, '2025-06-01'], [BERGEN, '2025-09-01']])).toEqual([
-      { fact: OSLO, vf: '2025-03-01', vu: '2025-09-01', consolidated: true },
-      { fact: OSLO, vf: '2025-06-01', vu: '2025-09-01', consolidated: true },
-      { fact: BERGEN, vf: '2025-09-01', vu: null, consolidated: true },
+    expect(await unmanaged([[REMOTE, '2025-03-01'], [REMOTE, '2025-06-01'], [OFFICE, '2025-09-01']])).toEqual([
+      { fact: REMOTE, vf: '2025-03-01', vu: '2025-09-01', consolidated: true },
+      { fact: REMOTE, vf: '2025-06-01', vu: '2025-09-01', consolidated: true },
+      { fact: OFFICE, vf: '2025-09-01', vu: null, consolidated: true },
     ]);
+  }, 300_000);
+
+  test('sb2-02: differing mid-sentence proper nouns (Oslo vs Bergen) stay separate under default facts.dedup_veto=on and cluster when off', async () => {
+    const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+    try {
+      const sourceId = await newSource(engine);
+      await putPage(engine, sourceId, SLUG, page('person', 'Alice Example', 'Alice Example is a designer.'));
+      await seedFacts(engine, sourceId, [[OSLO, '2025-03-01'], [OSLO, '2025-06-01'], [BERGEN, '2025-09-01']]);
+      await runPhaseConsolidate(engine, { sourceId });
+      expect(await chain(engine, sourceId)).toEqual([
+        { fact: OSLO, vf: '2025-03-01', vu: null, consolidated: true },
+        { fact: OSLO, vf: '2025-06-01', vu: null, consolidated: true },
+        { fact: BERGEN, vf: '2025-09-01', vu: null, consolidated: false },
+      ]);
+
+      const sourceOff = await newSource(engine);
+      await engine.setConfig('facts.dedup_veto', 'off');
+      await putPage(engine, sourceOff, SLUG, page('person', 'Alice Example', 'Alice Example is a designer.'));
+      await seedFacts(engine, sourceOff, [[OSLO, '2025-03-01'], [OSLO, '2025-06-01'], [BERGEN, '2025-09-01']]);
+      await runPhaseConsolidate(engine, { sourceId: sourceOff });
+      expect(await chain(engine, sourceOff)).toEqual([
+        { fact: OSLO, vf: '2025-03-01', vu: '2025-09-01', consolidated: true },
+        { fact: OSLO, vf: '2025-06-01', vu: '2025-09-01', consolidated: true },
+        { fact: BERGEN, vf: '2025-09-01', vu: null, consolidated: true },
+      ]);
+    } finally { await close(); }
   }, 300_000);
 
   test('a typed value that changed under the same claim text is not a restatement: the older value ends', async () => {
@@ -93,14 +121,14 @@ for (const backend of testBackends()) describe(`[${backend}] consolidate keeps r
     await submitPageMutation(ctx, { operation: 'put_page', params: { slug: SLUG, request_id: randomUUID(), content: page('person', 'Alice Example', 'Alice Example is a designer.') } });
     await settleManagedGitEffects(engine);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-    try { await seedFacts(engine, 'default', [[OSLO, '2025-03-01'], [OSLO, '2025-06-01'], [BERGEN, '2025-09-01'], [BERGEN, '2025-12-01']]); }
+    try { await seedFacts(engine, 'default', [[REMOTE, '2025-03-01'], [REMOTE, '2025-06-01'], [OFFICE, '2025-09-01'], [OFFICE, '2025-12-01']]); }
     finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'); }
     await runPhaseConsolidate(engine, { sourceId: 'default' });
     expect(await chain(engine, 'default')).toEqual([
-      { fact: OSLO, vf: '2025-03-01', vu: '2025-09-01', consolidated: true },
-      { fact: OSLO, vf: '2025-06-01', vu: '2025-09-01', consolidated: true },
-      { fact: BERGEN, vf: '2025-09-01', vu: null, consolidated: true },
-      { fact: BERGEN, vf: '2025-12-01', vu: null, consolidated: true },
+      { fact: REMOTE, vf: '2025-03-01', vu: '2025-09-01', consolidated: true },
+      { fact: REMOTE, vf: '2025-06-01', vu: '2025-09-01', consolidated: true },
+      { fact: OFFICE, vf: '2025-09-01', vu: null, consolidated: true },
+      { fact: OFFICE, vf: '2025-12-01', vu: null, consolidated: true },
     ]);
   }, { databaseUrl }), 300_000);
 });

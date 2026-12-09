@@ -418,6 +418,229 @@ impl<'a> Journal<'a> {
     }
 }
 
+#[derive(Default)]
+struct SlugMax {
+    max_removal_active: Option<u64>,
+    max_removal_committed: Option<u64>,
+    max_any_active: Option<u64>,
+    max_any_committed: Option<u64>,
+    max_checkpoint_committed: Option<u64>,
+    max_failed_caller_put: Option<u64>,
+    max_sync_page_committed: Option<u64>,
+}
+
+#[derive(Default)]
+struct DigestMax {
+    max_seq: Option<u64>,
+    max_committed_seq: Option<u64>,
+}
+
+fn bump(slot: &mut Option<u64>, seq: u64) {
+    *slot = Some(slot.map_or(seq, |cur| cur.max(seq)));
+}
+
+fn gt(slot: Option<u64>, seq: u64) -> bool {
+    slot.is_some_and(|m| m > seq)
+}
+
+/// #11104: O(N) precomputed supersession index for `read_terminal_failure_groups`, mirroring the
+/// set-based SQL aggregate (`supersessionAggregateCtes`) so hot slugs with thousands of receipts
+/// resolve in O(1) per failed row instead of scanning all page receipts per failure.
+struct SupersessionIndex<'a> {
+    slug_max: HashMap<(&'a str, &'a str), SlugMax>,
+    digest_max: HashMap<(&'a str, &'a str, &'a str), DigestMax>,
+    connector_resolved: HashSet<&'a str>,
+}
+
+impl<'a> SupersessionIndex<'a> {
+    fn new(requests: &'a [Request], candidates: &[&'a Request], rules: &TerminalRules) -> Self {
+        let mut needed_slugs: HashSet<(&'a str, &'a str)> = HashSet::new();
+        let mut connector_slugs: HashSet<(&'a str, &'a str)> = HashSet::new();
+        for r in candidates {
+            if recovery_held(r)
+                || r.error_code.as_deref() == Some(rules.sync_pass_superseded.as_str())
+            {
+                continue;
+            }
+            let page_key = (r.source_id.as_str(), r.slug.as_str());
+            needed_slugs.insert(page_key);
+            if r.operation == "submit_job"
+                && intent_kind(r)
+                    .as_deref()
+                    .is_some_and(|k| rules.connector_kinds.iter().any(|known| known == k))
+            {
+                connector_slugs.insert(page_key);
+            }
+        }
+        let mut slug_max: HashMap<(&'a str, &'a str), SlugMax> = HashMap::new();
+        let mut digest_max: HashMap<(&'a str, &'a str, &'a str), DigestMax> = HashMap::new();
+        let mut by_request: HashMap<(&'a str, &'a str, String), &'a Request> = HashMap::new();
+        let need_connector = !connector_slugs.is_empty();
+        for c in requests {
+            let page_key = (c.source_id.as_str(), c.slug.as_str());
+            if need_connector && connector_slugs.contains(&page_key) {
+                by_request.insert(
+                    (
+                        c.principal_kind.as_str(),
+                        c.principal_id.as_str(),
+                        c.request_id.to_lowercase(),
+                    ),
+                    c,
+                );
+            }
+            if !needed_slugs.contains(&page_key) {
+                continue;
+            }
+            let committed = c.state == "committed";
+            let pending = matches!(c.state.as_str(), "queued" | "running" | "recovering");
+            let failed = c.state == "failed";
+            if !(committed || pending || failed) {
+                continue;
+            }
+            let dm = digest_max
+                .entry((c.source_id.as_str(), c.slug.as_str(), c.digest.as_str()))
+                .or_default();
+            bump(&mut dm.max_seq, c.sequence);
+            if committed {
+                bump(&mut dm.max_committed_seq, c.sequence);
+            }
+            let sm = slug_max.entry(page_key).or_default();
+            let active = committed || pending;
+            if active {
+                bump(&mut sm.max_any_active, c.sequence);
+                if rules.page_removal_operations.contains(&c.operation) {
+                    bump(&mut sm.max_removal_active, c.sequence);
+                }
+            }
+            if committed {
+                bump(&mut sm.max_any_committed, c.sequence);
+                if rules.page_removal_operations.contains(&c.operation) {
+                    bump(&mut sm.max_removal_committed, c.sequence);
+                }
+                if c.operation == "submit_job"
+                    && intent_kind(c)
+                        .as_deref()
+                        .unwrap_or("managed_sync_checkpoint")
+                        == "managed_sync_checkpoint"
+                {
+                    bump(&mut sm.max_checkpoint_committed, c.sequence);
+                }
+                if SYNC_PAGE_CONTENT_WRITES.contains(&c.operation.as_str())
+                    || (c.operation == "submit_job"
+                        && c.extra.get("worktree_id").and_then(Value::as_str).is_some()
+                        && (c.slug != "__managed_sync_checkpoint__"
+                            || intent_kind(c)
+                                .as_deref()
+                                .is_some_and(|k| SYNC_PAGE_WRITE_KINDS.contains(&k))))
+                {
+                    bump(&mut sm.max_sync_page_committed, c.sequence);
+                }
+            } else if failed
+                && c.operation == "put_page"
+                && c.intent
+                    .as_object()
+                    .is_some_and(|o| !o.contains_key("kind"))
+            {
+                bump(&mut sm.max_failed_caller_put, c.sequence);
+            }
+        }
+        let mut connector_resolved: HashSet<&'a str> = HashSet::new();
+        if need_connector {
+            for cc in requests {
+                let page_key = (cc.source_id.as_str(), cc.slug.as_str());
+                if !connector_slugs.contains(&page_key)
+                    || cc.operation != "submit_job"
+                    || cc.state != "committed"
+                    || !cc
+                        .intent
+                        .as_object()
+                        .is_some_and(|o| o.contains_key("retryOf"))
+                {
+                    continue;
+                }
+                let kind = intent_kind(cc);
+                if !kind
+                    .as_deref()
+                    .is_some_and(|k| rules.connector_kinds.iter().any(|known| known == k))
+                {
+                    continue;
+                }
+                let mut sequence = cc.sequence;
+                let mut intent = &cc.intent;
+                for _ in 0..rules.connector_lineage_max_depth {
+                    let Some(next) = json_text(intent.get("retryOf"))
+                        .filter(|text| is_uuid_text(text))
+                        .map(|text| text.to_lowercase())
+                        .and_then(|id| {
+                            by_request.get(&(
+                                cc.principal_kind.as_str(),
+                                cc.principal_id.as_str(),
+                                id,
+                            ))
+                        })
+                        .copied()
+                        .filter(|p| {
+                            p.sequence < sequence
+                                && p.source_id == cc.source_id
+                                && p.source_incarnation == cc.source_incarnation
+                                && p.operation == cc.operation
+                                && p.slug == cc.slug
+                                && intent_kind(p) == kind
+                        })
+                    else {
+                        break;
+                    };
+                    connector_resolved.insert(next.id.as_str());
+                    sequence = next.sequence;
+                    intent = &next.intent;
+                }
+            }
+        }
+        Self {
+            slug_max,
+            digest_max,
+            connector_resolved,
+        }
+    }
+
+    fn resolve(&self, r: &Request, r_kind: Option<&str>, rules: &TerminalRules) -> (bool, bool) {
+        let sm = self.slug_max.get(&(r.source_id.as_str(), r.slug.as_str()));
+        let dm = self
+            .digest_max
+            .get(&(r.source_id.as_str(), r.slug.as_str(), r.digest.as_str()));
+        let seq = r.sequence;
+        let is_put = r.operation == "put_page";
+        let is_checkpoint = r.slug == "__managed_sync_checkpoint__"
+            && r.operation == "submit_job"
+            && r_kind.unwrap_or("managed_sync_checkpoint") == "managed_sync_checkpoint";
+        let is_sync_page = r.operation == "submit_job"
+            && r_kind.is_some_and(|k| SYNC_PAGE_WRITE_KINDS.contains(&k));
+        let is_connector = r.operation == "submit_job"
+            && r_kind.is_some_and(|k| rules.connector_kinds.iter().any(|known| known == k));
+        let checkpoint_settled =
+            is_checkpoint && sm.is_some_and(|m| gt(m.max_checkpoint_committed, seq));
+        let sync_page_settled =
+            is_sync_page && sm.is_some_and(|m| gt(m.max_sync_page_committed, seq));
+        let connector_settled = is_connector && self.connector_resolved.contains(r.id.as_str());
+        let resolved = dm.is_some_and(|d| gt(d.max_seq, seq))
+            || sm.is_some_and(|m| {
+                gt(m.max_removal_active, seq)
+                    || (is_put && (gt(m.max_any_active, seq) || gt(m.max_failed_caller_put, seq)))
+            })
+            || checkpoint_settled
+            || sync_page_settled
+            || connector_settled;
+        let settled = dm.is_some_and(|d| gt(d.max_committed_seq, seq))
+            || sm.is_some_and(|m| {
+                gt(m.max_removal_committed, seq) || (is_put && gt(m.max_any_committed, seq))
+            })
+            || checkpoint_settled
+            || sync_page_settled
+            || connector_settled;
+        (resolved, settled)
+    }
+}
+
 /// `~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'`.
 fn is_uuid_text(text: &str) -> bool {
     let groups: Vec<&str> = text.split('-').collect();
@@ -557,31 +780,33 @@ impl Store {
             .map(|s| s.id)
             .collect();
         let requests = all_requests(&*read)?;
-        let journal = Journal::new(&requests);
+        let span_cutoff = now - q.span_days.saturating_mul(DAY_US);
+        let candidates: Vec<&Request> = requests
+            .iter()
+            .filter(|r| {
+                let included = recovery_row(r) || (terminal_state(r) && ended_at(r) > span_cutoff);
+                included
+                    && live.contains(&r.source_id)
+                    && q.source_ids
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&r.source_id))
+            })
+            .collect();
+        let index = SupersessionIndex::new(&requests, &candidates, &q.rules);
         let mut groups: BTreeMap<String, BTreeMap<Key, Totals>> = BTreeMap::new();
         let mut sources: BTreeMap<String, Totals> = BTreeMap::new();
-        for r in &requests {
+        for r in candidates {
             let ended = ended_at(r);
-            let included = recovery_row(r)
-                || (terminal_state(r) && ended > now - q.span_days.saturating_mul(DAY_US));
-            if !included
-                || !live.contains(&r.source_id)
-                || q.source_ids
-                    .as_ref()
-                    .is_some_and(|ids| !ids.contains(&r.source_id))
-            {
-                continue;
-            }
             let c = columns(r, &q.rules);
-            let superseding = if c.has_recovery {
-                Vec::new()
-            } else {
-                journal.superseding(r, &q.rules)
-            };
             let pass_superseded = !c.has_recovery
                 && r.error_code.as_deref() == Some(q.rules.sync_pass_superseded.as_str());
-            let resolved = !superseding.is_empty() || pass_superseded;
-            let settled = superseding.iter().any(|c| c.state == "committed") || pass_superseded;
+            let (resolved, settled) = if c.has_recovery {
+                (false, false)
+            } else if pass_superseded {
+                (true, true)
+            } else {
+                index.resolve(r, c.intent_kind.as_deref(), &q.rules)
+            };
             let receipt = Receipt {
                 r,
                 in_window: c.has_recovery || ended > now - q.window_days.saturating_mul(DAY_US),

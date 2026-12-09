@@ -756,7 +756,7 @@ export interface FactsStatementMembers {
   /** A principal's journal counters (outstanding requests, reserved receipt bytes, lifetime ids), null when it has no row. */
   readPrincipalCounters(key: string): Promise<FactsConversationSql.PersistenceCounterRow | null>;
   /** Live pages of the given types in a source that a run would extract: all of them with `force`, else those with no active outcome row. */
-  countConversationPagesToExtract(sourceId: string, pageTypes: string[], force: boolean): Promise<number>;
+  countConversationPagesToExtract(sourceId: string, pageTypes: string[], force: boolean, opts?: FactsConversationSql.ConversationPagesToExtractOptions): Promise<number>;
   /** Entity slugs that became aliases of a live page (and no longer name a live page of their own): alias to canonical. */
   listMergedEntityAliases(sourceId: string, slugs: string[]): Promise<FactsConversationSql.MergedAliasRow[]>;
   /** Re-anchors a page's extractor facts from each `from` window key to its `to` window (ids unchanged) in one statement, so a chain of moves among windows of the same text applies at once. */
@@ -803,8 +803,8 @@ export interface FactsStatementMembers {
   listEntityHintPages(sourceId: string, slugs: string[]): Promise<FactsConversationSql.EntityHintPageRow[]>;
   /** Locks one page row until the transaction ends. */
   lockPageById(pageId: number): Promise<void>;
-  /** The page's expired conversation facts, newest first; `carried` marks one a relink had linked to a still-live entity page (#10443: the caller takes each claim's newest row). */
-  listClearedRelinkedFacts(sourceId: string, slug: string): Promise<FactsConversationSql.ClearedRelinkedFactRow[]>;
+  /** Eligible expired or retiring conversation facts of the named claims, newest first; `carried` marks one a relink had linked to a still-live entity page. */
+  listClearedRelinkedFacts(sourceId: string, slug: string, query?: FactsConversationSql.ClearedRelinkedFactsQuery): Promise<FactsConversationSql.ClearedRelinkedFactRow[]>;
   /** How many of the facts `ids` carry an embedding. */
   countEmbeddedFactsAmong(sourceId: string, ids: number[]): Promise<number>;
   // Facts statements, write path and recall pool reads (engine-sql/facts-trust.ts, facts-recall.ts)

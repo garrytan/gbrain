@@ -20,6 +20,7 @@ import { join, resolve } from 'node:path';
 import { routeCommand } from '../src/cli/command-route.ts';
 import { inventoryHash } from '../src/core/skills/check.ts';
 import { listCandidates } from '../src/core/skills/candidates.ts';
+import { dormancyRecorder } from '@gskills/core/dormancy';
 import { noteSurfaced, readSurfaced } from '../src/core/skills/surfaced.ts';
 import { versionsRoot } from '../src/core/skills/versions.ts';
 import { readSaves } from '../src/commands/skill-save-log.ts';
@@ -325,5 +326,47 @@ describe('review follow-ups', () => {
     expect(byPath['scripts/list.sh'].diff).toContain('mode scripts/list.sh: execute bits 0 -> 111');
     expect(byPath['scripts/notes.txt'].executable).toBeUndefined();
     expect(cli(env, ['skills', 'diff', 'pack-list', '--skills-dir', userSkills], root).out).toContain('execute bits 0 -> 111');
+  });
+
+  test('candidates reads skill-activated.json dormancy sidecar alongside skill-surfaced.json (Decision E1)', async () => {
+    const { env, userSkills, home } = sandbox();
+    const deployDir = skill(userSkills, 'deploy-prod');
+    const dormantDir = skill(userSkills, 'dormant-old');
+    const startDate = new Date('2026-01-01T12:00:00Z');
+    const nowDate = new Date('2026-03-01T12:00:00Z');
+    utimesSync(join(deployDir, 'SKILL.md'), startDate, startDate);
+    utimesSync(join(dormantDir, 'SKILL.md'), startDate, startDate);
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ skills: { resolver: { enabled: true, harnesses: ['claude-code'], per_harness: { 'claude-code': { dirs: [userSkills] } } } } }));
+    // Harness surfacing history spans >30 days via skill-surfaced.json; deploy-prod was last surfaced 60d ago
+    await noteSurfaced(home, ['other-skill', 'deploy-prod'], 'claude-code', startDate);
+    await noteSurfaced(home, ['other-skill'], 'claude-code', nowDate);
+    // deploy-prod was NOT surfaced recently, but WAS activated via skill-activated.json yesterday
+    await dormancyRecorder.noteActivated(home, 'deploy-prod', 'openclaw', new Date('2026-02-28T12:00:00Z'));
+
+    const res = listCandidates(userSkills, env, nowDate, 'claude-code');
+    const retireNames = res.candidates.filter(c => c.kind === 'retire').map(c => c.skill);
+    expect(retireNames).toContain('dormant-old');
+    expect(retireNames).not.toContain('deploy-prod');
+    // readSurfaced still preserves last_surfaced independently of skill-activated.json
+    const surfaced = readSurfaced(home);
+    expect(surfaced?.skills['deploy-prod']?.last).toBe('2026-01-01');
+
+    // Invalid calendar date (e.g. 2026-99-99 -> NaN) must fail closed instead of treating recently edited/surfaced skills as dormant
+    writeFileSync(join(home, 'skill-activated.json'), JSON.stringify({
+      skill_activated: 1,
+      since: '2026-01-01',
+      harnesses: { 'claude-code': { since: '2026-01-01', last: '2026-03-01', observable: true } },
+      skills: { 'deploy-prod': { last: '2026-99-99', days: 1 } },
+    }));
+    const badDate = listCandidates(userSkills, env, nowDate, 'claude-code');
+    expect(badDate.candidates).toEqual([]);
+    expect(badDate.kinds.find(k => k.kind === 'retire')).toMatchObject({ status: 'unavailable', reason: 'activation_record_unreadable' });
+
+    // Corrupt/unreadable skill-activated.json must fail closed (withhold retire offers instead of treating active skills as dormant)
+    writeFileSync(join(home, 'skill-activated.json'), '{broken-json');
+    const corrupt = listCandidates(userSkills, env, nowDate, 'claude-code');
+    expect(corrupt.candidates).toEqual([]);
+    expect(corrupt.kinds.find(k => k.kind === 'retire')).toMatchObject({ status: 'unavailable', reason: 'activation_record_unreadable' });
   });
 });

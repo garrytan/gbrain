@@ -42,7 +42,7 @@ const incarnation = async (engine: BrainEngine) => (await engine.executeRaw<{ i:
 const holdOf = async (engine: BrainEngine): Promise<GitHoldRecord | undefined> => (await engine.executeRaw<{ r: GitHoldRecord }>(
   "SELECT completed_keys->0 AS r FROM op_checkpoints WHERE op='sync-hold' AND completed_keys->0->>'path'=$1", [PATH]))[0]?.r;
 const oldRecoveryVersion = (engine: BrainEngine) => engine.executeRaw("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,meta,recovery_version}',$2::text::jsonb) "
-  + "WHERE op='sync-hold' AND completed_keys->0->>'path'=$1", [PATH, JSON.stringify(RECOVERY_VERSION - 1)]);
+  + "WHERE op='sync-hold' AND completed_keys->0->>'path'=$1", [PATH, JSON.stringify(RECOVERY_VERSION - 1)]); // pregate-literal: RECOVERY_VERSION=1 arithmetic decrement (- 1), not a hardcoded version
 const snapshot = (engine: BrainEngine) => engine.readPageSnapshot(SLUG, { sourceId: 'default', includeDeleted: true });
 /** The checkout as Git and the disk see it. */
 const checkout = (root: string) => ({ head: git(root, 'rev-parse', 'HEAD'), status: git(root, 'status', '--porcelain', '--untracked-files=all'),

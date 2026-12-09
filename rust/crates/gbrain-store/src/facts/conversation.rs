@@ -80,6 +80,20 @@ pub(crate) fn speaker_unknown(row: &FactRecord) -> bool {
 pub struct ConversationPageArgs {
     pub source_id: String,
     pub slug: String,
+    pub facts: Vec<String>,
+    pub active_scope: Option<RelinkActiveScope>,
+}
+
+/// The active rows a conversation publication is retiring and may carry forward.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RelinkActiveScope {
+    None,
+    All,
+    Windows {
+        replace: Vec<String>,
+        live: Option<Vec<String>>,
+    },
 }
 
 impl ConversationPageArgs {
@@ -290,6 +304,8 @@ impl Store {
         let page = ConversationPageArgs {
             source_id: a.source_id.clone(),
             slug: a.slug.clone(),
+            facts: Vec::new(),
+            active_scope: None,
         };
         self.count_conversation_page_rows(&page, |r| {
             r.conversation_slot()
@@ -308,6 +324,8 @@ impl Store {
         let page = ConversationPageArgs {
             source_id: a.source_id.clone(),
             slug: a.slug.clone(),
+            facts: Vec::new(),
+            active_scope: None,
         };
         self.count_conversation_page_rows(&page, |r| {
             derived_row(r)
@@ -584,6 +602,8 @@ mod tests {
         ConversationPageArgs {
             source_id: "default".into(),
             slug: PAGE.into(),
+            facts: Vec::new(),
+            active_scope: None,
         }
     }
 
