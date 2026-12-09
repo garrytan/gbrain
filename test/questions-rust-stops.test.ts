@@ -21,7 +21,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { addSpend, getPin, releaseLease, updatePinState } from '../src/core/questions/store.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { pinQuestion } from '../src/core/questions/service.ts';
+import { pinQuestion, refreshQuestion } from '../src/core/questions/service.ts';
 import { refreshPin } from '../src/core/questions/refresh.ts';
 import { parseQuestionId } from '../src/core/questions/identity.ts';
 import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
@@ -108,7 +108,7 @@ describe('a refresh surfaces an engine refusal instead of reporting a failed ref
   }, 120_000);
   afterAll(async () => { await engine?.disconnect(); }, 60_000);
 
-  test('a refused evidence read rejects refreshPin with engine_capability_missing, and the model is never called', async () => {
+  test('the public refresh caller surfaces a refused evidence read before model spend', async () => {
     const s = await seedBrain(engine);
     const r = await pinQuestion(localCtx(engine, s.sourceId), { question: QUESTION, scope: { entity: ENTITY }, defer: true });
     const { slug } = parseQuestionId(r.receipt.id, s.sourceId)!;
@@ -117,13 +117,22 @@ describe('a refresh surfaces an engine refusal instead of reporting a failed ref
     const original = engine.listQuestionCandidatePages.bind(engine);
     engine.listQuestionCandidatePages = async () => { throw refused; };
     try {
-      const outcome = await refreshPin(engine, s.sourceId, slug, { trigger: 'manual', full: true, chat: chat.fn, leaseOwner: 't' })
+      const outcome = await refreshQuestion(localCtx(engine, s.sourceId), { id: `${s.sourceId}:${slug}`, full: true }, { chat: chat.fn })
         .then(o => o.status, (e: { code?: string }) => e.code);
       expect(outcome).toBe('engine_capability_missing');
       expect(chat.calls).toEqual([]);
     } finally {
       engine.listQuestionCandidatePages = original;
     }
+  });
+
+  test('the public refresh caller spends once and publishes on ordinary SQL evidence reads', async () => {
+    const s = await seedBrain(engine);
+    const r = await pinQuestion(localCtx(engine, s.sourceId), { question: QUESTION, scope: { entity: ENTITY }, defer: true });
+    const chat = stubChat();
+    const refreshed = await refreshQuestion(localCtx(engine, s.sourceId), { id: r.receipt.id, full: true }, { chat: chat.fn });
+    expect(refreshed.refresh).toMatchObject({ status: 'published' });
+    expect(chat.calls).toHaveLength(1);
   });
 });
 
