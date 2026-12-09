@@ -15,3 +15,9 @@ parityTest('saved-fact matching omits expired or unmatched facts',{methods:['mat
  const {id}=await engine.insertFact({fact:'Fixture alpha claim',source:'fixture',entity_slug:'notes/entity'},{source_id:'default'});await engine.expireFactAtDate(id,'2025-01-01');
  expect(await engine.matchSavedFacts(query)).toEqual([]);expect(await engine.matchSavedFacts({...query,terms:['unrelated'],pats:[null]})).toEqual([]);return [];
 });
+parityTest('saved-fact matching preserves a nullable valid_from as its nullable at field',{methods:['matchSavedFacts']},async engine=>{
+ await engine.insertFact({fact:'Fixture alpha undated',source:'fixture',entity_slug:'notes/entity'},{source_id:'default'});
+ const [row]=await engine.matchSavedFacts(query);
+ expect(row!.at).toBeNull();
+ return {fact:row!.fact,at:row!.at};
+});

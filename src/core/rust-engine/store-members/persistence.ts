@@ -123,7 +123,8 @@ export const cancelWriteRow: StoreMember<[cancel: WriteCancellation], WriteCance
 };
 
 import type { ClaimExpiry, ClaimHeadSpec } from '../../engine-sql/persistence-claims.ts';
-export const expireStaleWriteClaims: StoreMember<[expiry: ClaimExpiry, opts?: { signal?: AbortSignal; direct?: boolean }], void> = async (brain, expiry) => {
+export const expireStaleWriteClaims: StoreMember<[expiry: ClaimExpiry, opts?: { signal?: AbortSignal; direct?: boolean }], void> = async (brain, expiry, opts) => {
+  opts?.signal?.throwIfAborted();
   await storeCall({ member: 'expireStaleWriteClaims' }, () => brain.expireStaleWriteClaims(expiry));
 };
 

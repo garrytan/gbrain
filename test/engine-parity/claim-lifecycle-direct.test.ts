@@ -48,6 +48,13 @@ parityTest('host consumer reads preserve empty state', {
   expect(await engine.listHostConsumerRows(host)).toEqual([]);
   return [];
 });
+parityTest('stale claim expiry aborts before it can write', {
+  methods: ['expireStaleWriteClaims'],
+}, async engine => {
+  const controller = new AbortController(); controller.abort(new Error('fixture aborted'));
+  await expect(engine.expireStaleWriteClaims({ hostId: host, charge: false, deadOwners: [] }, { signal: controller.signal })).rejects.toThrow('aborted');
+  return true;
+});
 parityTest('heartbeat writes abort before writes independently of consumer reads', {
   methods: ['stampWorktreeHeartbeats'],
 }, async (engine, backend) => {

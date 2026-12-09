@@ -143,7 +143,7 @@ export function topologyRow<R extends object>(row: unknown): R | null {
 
 export function uuidText(value: string): string {
   const bare = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
-  if (!/^[0-9a-f]{4}(?:-?[0-9a-f]{4}){7}$/i.test(bare)) throw new Error(`invalid input syntax for type uuid: "${value}"`);
+  if (!/^[0-9a-f]{4}(?:-?[0-9a-f]{4}){7}$/i.test(bare)) throw Object.assign(new Error(`invalid input syntax for type uuid: "${value}"`), { code: '22P02' });
   const hex = bare.replace(/-/g, '').toLowerCase();
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
