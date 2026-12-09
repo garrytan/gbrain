@@ -23,6 +23,7 @@ import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility
 import { admitted, collectFactCandidates, FACTS_ARM_COSINE_MIN, factRecency, laterRetractions, queryTerms, scoreFactCandidates, type FactCandidate as PoolCandidate, type FactPoolScope } from './fact-relevance.ts';
 import { readSlotHistory, slotWindows } from './slot-history.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
+import { truncateUtf8 } from '../text-safe.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { enforceTokenBudget, resultTokens } from './token-budget.ts';
 import { configFlagOn, factDateHeader, factObservationDates } from './evidence-date.ts';
@@ -228,7 +229,7 @@ async function observedDates(engine: BrainEngine, facts: FactCandidate[], readSc
 function factRow(f: FactCandidate, score: number, pageSlug: string | undefined, fromQuotedPage: boolean, observed: Map<number, string> | null): SearchResult {
   const from = day(f.valid_from);
   const until = day(f.valid_until);
-  const args: Record<string, string> = f.entity_slug ? { entity: f.entity_slug } : { grep: f.fact.slice(0, 60) };
+  const args: Record<string, string> = f.entity_slug ? { entity: f.entity_slug } : { grep: truncateUtf8(f.fact, 60) };
   if (f.source_id !== 'default') args.source_id = f.source_id;
   return {
     result_type: 'fact', fact_id: String(f.id), ...(pageSlug ? { page_slug: pageSlug } : {}), follow_up: { op: 'recall', args },
