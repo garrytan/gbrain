@@ -20,6 +20,11 @@ import type { ScopedReadRunner } from './cjk-search.ts';
  */
 export interface KeywordPagesDialect { statementTimeout?: string; statementSettings?: Readonly<Record<string, string>>; preferIndex?: boolean }
 
+function parseTimeoutMs(raw: string): number {
+  const m = /^(\d+)\s*(ms|s)?$/i.exec(raw.trim());
+  return m ? Number(m[1]) * (m[2]?.toLowerCase() === 's' ? 1000 : 1) : Infinity;
+}
+
 /** Distinct pages matching the strict keyword query, at most KEYWORD_COUNT_CAP + 1. */
 export async function countKeywordPages(
   scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, dialect: KeywordPagesDialect & { timeoutMs?: number },
@@ -28,9 +33,9 @@ export async function countKeywordPages(
   if (!statement) return 0;
   // A caller's bound (the wait left for a count) only shortens the configured keyword statement timeout, never lengthens it.
   const timeout = dialect.statementTimeout && dialect.timeoutMs
-    ? `${Math.max(1, Math.min(Math.floor(dialect.timeoutMs), parseInt(dialect.statementTimeout, 10) || Infinity))}ms` : dialect.statementTimeout;
+    ? `${Math.max(1, Math.min(Math.floor(dialect.timeoutMs), parseTimeoutMs(dialect.statementTimeout)))}ms` : dialect.statementTimeout;
   const settings = timeout
-    ? { statement_timeout: timeout, ...dialect.statementSettings, ...(dialect.preferIndex && statement.chunkDriven ? { enable_seqscan: 'off' } : {}) }
+    ? { statement_timeout: timeout, ...dialect.statementSettings, ...(dialect.preferIndex && (statement.chunkDriven || statement.preferIndex) ? { enable_seqscan: 'off' } : {}) }
     : undefined;
   const rows = await scoped(async exec => (await exec.unsafe<{ n: number }>(statement.sql, statement.params)).rows, settings);
   return Number(rows[0]?.n ?? 0);
@@ -50,10 +55,10 @@ export async function searchHandlePages(
   return readPages(scoped, buildKeywordHandlePagesStatement(query, handles, opts, limit), dialect);
 }
 
-async function readPages(scoped: ScopedReadRunner, statement: { sql: string; params: unknown[]; chunkDriven?: boolean } | null, dialect: KeywordPagesDialect): Promise<SearchResult[]> {
+async function readPages(scoped: ScopedReadRunner, statement: { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean } | null, dialect: KeywordPagesDialect): Promise<SearchResult[]> {
   if (!statement) return [];
   const settings = dialect.statementTimeout
-    ? { statement_timeout: dialect.statementTimeout, ...dialect.statementSettings, ...(dialect.preferIndex && statement.chunkDriven ? { enable_seqscan: 'off' } : {}) }
+    ? { statement_timeout: dialect.statementTimeout, ...dialect.statementSettings, ...(dialect.preferIndex && (statement.chunkDriven || statement.preferIndex) ? { enable_seqscan: 'off' } : {}) }
     : undefined;
   const rows = await scoped(async exec => (await exec.unsafe(statement.sql, statement.params)).rows, settings);
   return rows.map(rowToSearchResult);

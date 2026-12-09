@@ -81,7 +81,7 @@ export const READER_ALIASES: Readonly<Record<string, string>> = { repos: 'source
 export const OWN_EQUALS_PARSERS: ReadonlySet<string> = new Set([
   'append', 'auth local-writer', 'creds set', 'creds status', 'eval longmemeval', 'git', 'google attachments', 'migrate embeddings', 'repair', 'retrieval-upgrade', 'schema add-type', 'skillpack remove',
   'sources connect', 'sources inspect', 'sources reconcile', 'sources reset-upstream', 'sources writer',
-  'takes add', 'takes remove', 'takes resolve', 'takes supersede', 'takes update',
+  'takes add', 'takes remove', 'takes resolve', 'takes supersede', 'takes update', 'usage',
 ]);
 
 /**
@@ -102,6 +102,14 @@ export const COMMAND_SWITCHES: Readonly<Record<string, readonly string[]>> = {
 /** Value flags of a command with no curated help that every path reads as `--flag <value>` (migrate-engine.ts parseArgs, migrate-graduation.ts flagValue and routesToGraduation); their `=` form splits. */
 export const COMMAND_VALUES: Readonly<Record<string, readonly string[]>> = {
   migrate: ['--to', '--url'],
+  relay: [
+    '--host', '--port', '--db-path', '--socket', '--secret-path', '--allowed-host', '--harness',
+    '--tls-cert', '--tls-key', '--release-sha', '--ghome-dir', '--resolved-path', '--triage-inbox-dir',
+    '--openclaw-bin', '--poll-ms', '--reconcile-ms', '--device', '--child', '--role', '--ttl-days',
+    '--token-id', '--age-band', '--channels', '--blocked-channels', '--blocked-keywords', '--daily-limit',
+    '--key-path', '--out', '--version', '--ttl-hours', '--min-duration', '--file', '--queue-id',
+    '--op-id', '--action', '--decision', '--resolved-at', '--undoable-until', '--parent-note',
+  ],
 };
 
 /**

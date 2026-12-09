@@ -43,6 +43,7 @@ import { noPricingSteps } from '../core/budget/no-pricing.ts';
 import { CapFlagError, mergeCapFlag, parseCapFlag, type CapFlag } from '../core/budget/cap-flag.ts';
 import { ERROR_CATALOGUE } from '../core/error-catalogue.ts';
 import { hybridSearch } from '../core/search/hybrid.ts';
+import { LITERAL_QUERY_OPERATORS } from '../core/search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../core/search/internal-breadth.ts';
 import { pageAdmitsLabelledOnlySql, pageReadsToReadersOfSql } from '../core/search/private-visibility.ts';
 import { projectionEligibleSql } from '../core/eligibility/sql.ts';
@@ -393,6 +394,7 @@ async function retrieveEvidence(
   try {
     const hits = await hybridSearch(engine, title || slug, {
       ...INTERNAL_BREADTH_SEARCH_OPTS,
+      ...LITERAL_QUERY_OPERATORS,
       limit: HYBRID_SEARCH_LIMIT,
       sourceId,
       requireSafeChunks: true,

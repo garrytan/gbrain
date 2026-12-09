@@ -68,7 +68,7 @@ import { scrubPurgedNameStores } from './purge-name-stores.ts';
 import { scrubPurgedSlugStores } from './purge-slug-stores.ts';
 import { scrubCapturedPages } from './capture-scrub.ts';
 import { dropPurgedCandidates, holdOwnedByDeletedPageSql, noteKeptHoldsCte } from '../write-gate-binding.ts';
-import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamSlugs, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers,
+import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamRows, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers,
   sourceHasBeliefEvents, type LedgerPurgeReport } from '../belief/purge.ts';
 
 /** #9743: the most unreferenced segment text one claim-sweep statement lowers and scans (one text is at most 1 MiB). */
@@ -184,6 +184,8 @@ export interface PreparedPagePurge {
    * events append under their keys) and those of the links the delete cascades away (their `link.retracted`).
    */
   derivedSlugs: string[];
+  /** Cross-source belief streams whose derived rows need a permanent `derived.hidden` cutoff in their owning source. */
+  crossDerivedKeys?: Array<{ sourceId: string; slug: string }>;
 }
 
 /**
@@ -207,11 +209,28 @@ export async function preparePagePurge(engine: BrainEngine, row: WriteRequest, s
   const sweep = await sweepForPurge(engine, row, needles, clock);
   const retention = row.intent?.retention === true;
   const ledger = await sourceHasBeliefEvents(engine, row.source_id);
-  const derived = ledger && !retention ? [...(await derivedStreamSlugs(engine, row.source_id, (await derivedRowsFrom(engine, [{ table: 'pages', id: snapshot.page.id },
-    ...factRows.map(f => ({ table: 'facts', id: f.id })), ...takeRows.map(t => ({ table: 'takes', id: t.id }))])).rows)).values()] : [];
+  const derivedLocated = !retention ? await derivedStreamRows(engine, (await derivedRowsFrom(engine, [{ table: 'pages', id: snapshot.page.id },
+    ...factRows.map(f => ({ table: 'facts', id: f.id })), ...takeRows.map(t => ({ table: 'takes', id: t.id }))])).rows) : [];
+  const ledgerBySource = new Map<string, boolean>([[row.source_id, ledger]]);
+  const hasLedger = async (src: string) => {
+    if (!ledgerBySource.has(src)) ledgerBySource.set(src, await sourceHasBeliefEvents(engine, src));
+    return ledgerBySource.get(src)!;
+  };
+  const derived: string[] = [];
+  const crossSeen = new Set<string>();
+  const crossDerivedKeys: Array<{ sourceId: string; slug: string }> = [];
+  for (const d of derivedLocated) {
+    if (!(await hasLedger(d.sourceId))) continue;
+    if (d.sourceId === row.source_id) derived.push(d.slug);
+    else if (!crossSeen.has(`${d.sourceId}\u0000${d.slug}`)) {
+      crossSeen.add(`${d.sourceId}\u0000${d.slug}`);
+      crossDerivedKeys.push({ sourceId: d.sourceId, slug: d.slug });
+    }
+  }
+  crossDerivedKeys.sort((a, b) => a.sourceId.localeCompare(b.sourceId) || a.slug.localeCompare(b.slug));
   const linked = ledger ? await linkStreamSlugs(engine, row.source_id, snapshot.page.id) : [];
   const derivedSlugs = [...new Set([...derived, ...linked])].filter(s => s !== snapshot.page.slug).sort();
-  return { needles, sweep, slugIndex: slugIndex?.state ?? 'missing', retention, derivedSlugs };
+  return { needles, sweep, slugIndex: slugIndex?.state ?? 'missing', retention, derivedSlugs, ...(crossDerivedKeys.length ? { crossDerivedKeys } : {}) };
 }
 
 /** The in-transaction journal lookups a statement timeout ends as `purge_lookup_timeout` (also the purge's fault-point seams). */
@@ -475,8 +494,8 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const derivedFrom = await derivedRowsFrom(tx, [{ table: 'pages', id: page.id }, ...factIds.map(id => ({ table: 'facts', id })), ...takeIds.map(id => ({ table: 'takes', id }))]);
   const purgedHere = new Set([...factIds.map(id => `facts:${id}`), ...takeIds.map(id => `takes:${id}`)]);
   const derivedRows = derivedFrom.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
-  const targets = ledgerPresent ? await lookup('ledger_redaction', () => derivedBeliefTargets(tx, sourceId, derivedRows)) : [];
-  const heldTargets = targets.filter(t => { try { assertHeldPageKeys(tx, [{ sourceId, slug: t.slug }]); return true; } catch { return false; } });
+  const targets = !retention && derivedRows.length ? await lookup('ledger_redaction', () => derivedBeliefTargets(tx, sourceId, derivedRows, { allSources: true })) : [];
+  const heldTargets = targets.filter(t => { try { assertHeldPageKeys(tx, [{ sourceId: t.draft.sourceId, slug: t.slug }]); return true; } catch { return false; } });
   const walk = derivedFrom.truncated || heldTargets.length < targets.length ? 'truncated' as const : 'complete' as const;
   if (!retention) noteBelief({ kind: 'purged', table: 'pages', ids: [page.id], request: row.id, ...(walk === 'truncated' ? { derivedWalk: walk } : {}) });
   const derived = await hideDerivedRows(tx, derivedRows, { sourceId, requestId: row.id, reason: 'page purge' });
@@ -496,15 +515,16 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   Object.assign(removed, { content_chunks: cascade?.chunks ?? 0, page_versions: cascade?.versions ?? 0, takes: cascade?.takes ?? 0, timeline_entries: cascade?.timeline ?? 0, pages: 1 });
   const versions = await tx.executeRaw<{ source_path: string | null }>('SELECT DISTINCT source_path FROM page_versions WHERE page_id=$1 AND source_path IS NOT NULL LIMIT 64', [page.id]);
   const paths = [...new Set([page.source_path, ...versions.map(v => v.source_path)].filter((p): p is string => !!p))].slice(0, 64);
+  const { shas, removed: deleted } = await deletePurgedPage(tx, { sourceId, slug, pageId: page.id, claims: segmentClaims, origin: prepared.keepOrigin ? null : { source_path: page.source_path } });
+  Object.assign(removed, deleted);
   const ledger: LedgerPurgeReport | null = ledgerPresent ? await lookup('ledger_redaction', async () => ({
     purged_events: await redactPurgedKeys(tx, { sourceId, claimFps: inventory.fps, lifetimes }),
     redacted_fields: await redactCarryingFields(tx, { sourceId, request: row.id, claims: inventory.claims }),
     live_carriers: await registerLiveCarriers(tx, { sourceId, request: row.id, claims: inventory.claims }),
     derived_hidden: await appendDerivedHidden(tx, { sourceId, request: row.id, publicationId: row.id, op: 'delete_page', targets: heldTargets, truncated: walk === 'truncated' }),
-    derived_walk: walk })) : null;
+    derived_walk: walk })) : heldTargets.length ? (await lookup('ledger_redaction', () =>
+      appendDerivedHidden(tx, { sourceId, request: row.id, publicationId: row.id, op: 'delete_page', targets: heldTargets, truncated: walk === 'truncated' })), null) : null;
   if (ledger) removed.belief_events = ledger.purged_events + ledger.redacted_fields.length;
-  const { shas, removed: deleted } = await deletePurgedPage(tx, { sourceId, slug, pageId: page.id, claims: segmentClaims, origin: prepared.keepOrigin ? null : { source_path: page.source_path } });
-  Object.assign(removed, deleted);
   if (!retention) appendPurgeIntent({ request: row.id, request_id: row.request_id, source_id: sourceId, source_incarnation: row.source_incarnation,
     scope: 'page', slug, purge_epoch: epoch, content_hashes: [...hashes], facts: mirrorFacts, takes: mirrorTakes, lifetimes });
   const key = `${sourceId}:${row.request_id}`;
