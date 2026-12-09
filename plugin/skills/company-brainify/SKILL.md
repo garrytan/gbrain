@@ -478,7 +478,10 @@ EXPECTED_RUN_ENV="$(realpath "$APPROVED_RUN_ENV")"
 [ "$CALLED_RUN_ENV" = "$EXPECTED_RUN_ENV" ] || { echo "BRAINIFY_RUN_ENV mismatch ($CALLED_RUN_ENV != $EXPECTED_RUN_ENV) — ABORT"; exit 1; }
 source "$BRAINIFY_RUN_ENV"
 [ "$(realpath "$BRAINIFY_RUN_ENV")" = "$EXPECTED_RUN_ENV" ] || { echo "sourced BRAINIFY_RUN_ENV mismatch ($BRAINIFY_RUN_ENV != $EXPECTED_RUN_ENV) — ABORT"; exit 1; }
-[ "$TEAM_REPO_URL" = "$APPROVED_TEAM_REPO_URL" ] || { echo "TEAM_REPO_URL exact mismatch ($TEAM_REPO_URL != $APPROVED_TEAM_REPO_URL) — ABORT"; exit 1; }
+[ "$TEAM_REPO_URL" = "$APPROVED_TEAM_REPO_URL" ] || { echo "TEAM_REPO_URL exact mismatch — ABORT"; exit 1; }
+if printf '%s' "$APPROVED_TEAM_REPO_URL" | grep -qE '^https?://[^/]*@'; then
+  echo "APPROVED_TEAM_REPO_URL must not contain embedded HTTP credentials — ABORT"; exit 1
+fi
 if [ -n "$PERSONAL_ORIGIN" ] && [ "$(norm_url "$APPROVED_TEAM_REPO_URL")" = "$(norm_url "$PERSONAL_ORIGIN")" ]; then
   echo "TEAM_REPO_URL matches personal brain origin — ABORT"; exit 1
 fi
@@ -531,7 +534,7 @@ R="$(git config --get "branch.$DEFAULT_BRANCH.remote" || printf 'origin')"
 PURLS="$(git remote get-url --push --all "$R")"
 [ "$(printf '%s\n' "$PURLS" | sed '/^$/d' | wc -l | tr -d ' ')" = "1" ] || { echo "expected 1 effective push URL — ABORT"; exit 1; }
 PURL="$(printf '%s\n' "$PURLS" | sed -n '1p')"
-[ "$PURL" = "$APPROVED_TEAM_REPO_URL" ] || { echo "effective push URL ($PURL) != approved — ABORT"; exit 1; }
+[ "$PURL" = "$APPROVED_TEAM_REPO_URL" ] || { echo "effective push URL differs from approved URL — ABORT"; exit 1; }
 [ -z "$PERSONAL_ORIGIN" ] || [ "$(norm_url "$PURL")" != "$(norm_url "$PERSONAL_ORIGIN")" ] || { echo "effective push URL matches personal origin — ABORT"; exit 1; }
 PREFS="$(git ls-remote "$PURL")" || { echo "ls-remote failed — ABORT"; exit 1; }
 [ -z "$PREFS" ] || { echo "effective push destination not empty — ABORT"; exit 1; }

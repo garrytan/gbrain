@@ -276,8 +276,11 @@ def parse_event(lines):
     uid = (re.search(r"^UID[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
     status = (re.search(r"^STATUS[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip().upper()
     dt = re.search(r"^DTSTART[^:]*:(\d{8})", blk, re.M)
-    rec_m = re.search(r"^RECURRENCE-ID([^:]*):(\d{8})", blk, re.M)
-    rec_date = rec_m.group(2) if rec_m else None
+    rec_m = re.search(r"^RECURRENCE-ID([^:]*):(\d{8}[^\r\n]*)", blk, re.M)
+    rec_val = rec_m.group(2).strip() if rec_m else None
+    rec_date = rec_val[:8] if rec_val else None
+    rec_tz = (re.search(r"(?:^|;)TZID=([^;]+)", rec_m.group(1), re.I) if rec_m else None)
+    rec_id = f"{rec_tz.group(1)}:{rec_val}" if (rec_val and rec_tz) else rec_val
     rec_future = bool(rec_m and re.search(r"(?:^|;)RANGE=THISANDFUTURE(?:$|;)", rec_m.group(1), re.I))
     if not dt and status != "CANCELLED": return
     seq_m = re.search(r"^SEQUENCE[^:]*:(\d+)", blk, re.M)
@@ -286,12 +289,12 @@ def parse_event(lines):
     title = (re.search(r"^SUMMARY[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
     attendees = re.findall(r"^ATTENDEE[^\n]*?:mailto:([^\s;\r\n]+)", blk, re.I | re.M)
     ev = {
-        "uid": uid, "status": status, "rec_date": rec_date, "rec_future": rec_future,
+        "uid": uid, "status": status, "rec_date": rec_date, "rec_id": rec_id, "rec_future": rec_future,
         "seq": int(seq_m.group(1)) if seq_m else 0, "dt": dt.group(1) if dt else None,
         "rrule": rrule.group(1) if rrule else None, "exd": exd, "title": title, "attendees": attendees,
     }
-    if uid and ev["rec_date"]:
-        key = (uid, ev["rec_date"])
+    if uid and ev["rec_id"]:
+        key = (uid, ev["rec_id"])
         override_dates_by_uid.setdefault(uid, set()).add(ev["rec_date"])
         if key not in overrides or ev["seq"] >= overrides[key]["seq"]:
             overrides[key] = ev

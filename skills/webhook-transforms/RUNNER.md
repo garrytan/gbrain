@@ -138,14 +138,24 @@ function withLockGuard(lockPath, fn, maxWaitMs = 2000) {
       guard = openExclusiveLock(guardPath, guardOwner);
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
+      let reclaimed = false;
       try {
         const st = fs.statSync(guardPath);
         if (Date.now() - st.mtimeMs > LOCK_GUARD_STALE_MS) {
-          try { fs.unlinkSync(guardPath); } catch {}
-          continue;
+          const tomb = `${guardPath}.stale.${crypto.randomUUID()}`;
+          try {
+            fs.renameSync(guardPath, tomb);
+            try { fs.unlinkSync(tomb); } catch {}
+            reclaimed = true;
+          } catch (re) {
+            if (re?.code === "ENOENT") reclaimed = true;
+          }
         }
-      } catch {}
+      } catch (se) {
+        if (se?.code === "ENOENT") reclaimed = true;
+      }
       if (Date.now() >= deadline) return { busy: true, value: null };
+      if (reclaimed) continue;
       sleepMs(5);
     }
   }
@@ -438,10 +448,9 @@ function finishPageAndSync(doc, prev, pendingPath) {
     appendLedger(doc.source, prev);
   }
 
-  // 3. Sync BEFORE marking complete (treat repo-less default brain's sync_not_applicable as already indexed)
-  const syncArgs = process.env.GBRAIN_AUTOPILOT_LIVE === "1"
-    ? ["sync", "trigger", "--source", syncSource]
-    : (syncSource ? ["sync", "--source", syncSource, "--no-pull"] : ["sync", "--no-pull"]);
+  // 3. Sync synchronously BEFORE marking complete (never treat fire-and-forget sync trigger as synced;
+  //    treat repo-less default brain's sync_not_applicable as already indexed)
+  const syncArgs = syncSource ? ["sync", "--source", syncSource, "--no-pull"] : ["sync", "--no-pull"];
   try {
     execFileSync("gbrain", syncArgs, { env, encoding: "utf8", timeout: SYNC_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
   } catch (err) {
@@ -454,19 +463,26 @@ function finishPageAndSync(doc, prev, pendingPath) {
 }
 
 function loadValidatedReplay(replayPath, source, eventId, requireMarkdown) {
-  if (typeof replayPath !== "string" || !replayPath || !fs.existsSync(replayPath)) return null;
+  if (typeof replayPath !== "string" || !replayPath) return { state: "missing" };
+  let raw;
+  try {
+    raw = fs.readFileSync(replayPath, "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") return { state: "missing" };
+    return { state: "transient_error", code: err?.code || "read_error" };
+  }
   let meta;
   try {
-    meta = JSON.parse(fs.readFileSync(replayPath, "utf8"));
+    meta = JSON.parse(raw);
   } catch {
-    return null;
+    return { state: "invalid" };
   }
-  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return null;
-  if (meta.source !== source || meta.eventId !== eventId) return null;
-  if (typeof meta.slug !== "string" || !meta.slug) return null;
-  if (!Array.isArray(meta.contacts)) return null;
-  if (requireMarkdown && (typeof meta.markdown !== "string" || !meta.markdown)) return null;
-  return meta;
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return { state: "invalid" };
+  if (meta.source !== source || meta.eventId !== eventId) return { state: "invalid" };
+  if (typeof meta.slug !== "string" || !meta.slug) return { state: "invalid" };
+  if (!Array.isArray(meta.contacts)) return { state: "invalid" };
+  if (requireMarkdown && (typeof meta.markdown !== "string" || !meta.markdown)) return { state: "invalid" };
+  return { state: "ok", meta };
 }
 
 // Explicit operator replay transition after inspecting dead-letter/<source>/ and dead-letter/replay-*.json
@@ -486,11 +502,15 @@ export function requeueDeadLetter(source, eventId) {
       const nextAttempt = (Number(prev.timeline_attempt) || 0) + 1;
       // Require an intact archived replay to resume locally; if missing/corrupt, mark
       // awaiting_redelivery so a verified signed provider redelivery can resume without re-putting.
-      const meta = loadValidatedReplay(prev.replay_path, source, eventId, false);
-      if (!meta) {
+      const loaded = loadValidatedReplay(prev.replay_path, source, eventId, false);
+      if (loaded.state === "transient_error") {
+        return { status: "retry_pending", error_code: "replay_read_error", stage: "page_written", eventId };
+      }
+      if (loaded.state !== "ok") {
         appendLedger(source, { ...prev, status: "awaiting_redelivery", resume_stage: "page_written", dead_letter_stage: null, replay_path: null, timeline_pending: null, timeline_attempt: nextAttempt, request_id: null });
         return { status: "replay_missing_needs_redelivery", stage: "page_written", eventId };
       }
+      const meta = loaded.meta;
       const restored = {
         ...meta,
         source,
@@ -513,11 +533,15 @@ export function requeueDeadLetter(source, eventId) {
     if (prev.dead_letter_stage === "write_pending" || prev.dead_letter_stage === "reput_pending") {
       // Provider already received 202 and will not redeliver: restore the archived markdown
       // so reconcilePending() re-puts the page and completes timeline-add + sync.
-      const meta = loadValidatedReplay(prev.replay_path, source, eventId, true);
-      if (!meta) {
+      const loaded = loadValidatedReplay(prev.replay_path, source, eventId, true);
+      if (loaded.state === "transient_error") {
+        return { status: "retry_pending", error_code: "replay_read_error", stage: "write_pending", eventId };
+      }
+      if (loaded.state !== "ok") {
         appendLedger(source, { ...prev, status: "awaiting_redelivery", resume_stage: "write_pending", dead_letter_stage: null, replay_path: null, timeline_pending: null, request_id: null });
         return { status: "replay_missing_needs_redelivery", stage: "write_pending", eventId };
       }
+      const meta = loaded.meta;
       const restored = {
         ...meta,
         source,

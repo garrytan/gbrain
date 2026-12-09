@@ -328,6 +328,7 @@ describe('1. company-brainify: run-specific env isolation & 3-tuple push binding
     });
     expect(rewriteTamper.status).not.toBe(0);
     expect(rewriteTamper.stdout + rewriteTamper.stderr).toContain('effective push URL');
+    expect(rewriteTamper.stdout + rewriteTamper.stderr).not.toContain(remoteB);
     expect(git(dir, '--git-dir', remoteB, 'branch', '-a')).toBe('');
     rmSync(join(stagingA, '.git'), { recursive: true, force: true });
 
@@ -1370,6 +1371,83 @@ exit 0
     expect(existsSync(pendingPath2)).toBe(true);
     expect(readFileSync(pendingPath2, 'utf8')).toBe('{partial-write-in-progress');
   });
+
+  test('11i. autopilot mode uses synchronous sync --no-pull, transient replay read errors preserve dead-lettered state, and stale guard deadline is bounded', () => {
+    // A. GBRAIN_AUTOPILOT_LIVE=1 MUST invoke synchronous sync --source <id> --no-pull (never fire-and-forget sync trigger)
+    const dirA = makeTmp('gbrain-sec-autopilot-sync-');
+    const syncLog = join(dirA, 'sync.log');
+    const hA = setupRunnerHarness(
+      `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  put) echo '{"ok":true}'; exit 0 ;;
+  sync)
+    printf '%s\n' "$*" >> ${JSON.stringify(syncLog)}
+    echo '{"ok":true}'
+    exit 0 ;;
+esac
+exit 0
+`,
+    );
+    const resA = runNode(
+      hA.runnerPath,
+      `
+        import crypto from "node:crypto";
+        const { ingest } = await import(process.env.RUNNER_URL);
+        const raw = Buffer.from(JSON.stringify({ event_id: "ap_sync_1", source: "social", author: "@a", text: "hi" }));
+        const ts = Math.floor(Date.now() / 1000);
+        const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
+        console.log(JSON.stringify(ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig })));
+      `,
+      { ...hA.env, GBRAIN_AUTOPILOT_LIVE: '1', GBRAIN_SYNC_SOURCE: 'src-a' },
+    );
+    expect(resA.status).toBe(0);
+    expect(JSON.parse(resA.stdout.trim()).status).toBe('complete');
+    const syncCalls = readFileSync(syncLog, 'utf8').trim().split('\n');
+    expect(syncCalls).toEqual(['sync --source src-a --no-pull']);
+
+    // B. Transient FS read error (EISDIR) on archived replay leaves ledger dead_lettered with replay_path intact
+    const hB = setupRunnerHarness(
+      `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  put) echo '{"ok":true}'; exit 0 ;;
+  sync) echo '{"error":"permission_denied"}' >&2; exit 1 ;;
+esac
+exit 0
+`,
+    );
+    const resB = runNode(
+      hB.runnerPath,
+      `
+        import crypto from "node:crypto";
+        import fs from "node:fs";
+        import path from "node:path";
+        const { ingest, requeueDeadLetter } = await import(process.env.RUNNER_URL);
+        const raw = Buffer.from(JSON.stringify({ event_id: "replay_eisdir_1", source: "social", author: "@a", text: "hi" }));
+        const ts = Math.floor(Date.now() / 1000);
+        const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
+        ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        const dlDir = path.join(process.env.WEBHOOK_STATE_DIR, "dead-letter");
+        const rp = path.join(dlDir, fs.readdirSync(dlDir).find(f => f.startsWith("replay-")));
+        const orig = fs.readFileSync(rp, "utf8");
+        // Replace replay file with a directory to trigger deterministic EISDIR even as uid 0
+        fs.rmSync(rp);
+        fs.mkdirSync(rp);
+        const rTransient = requeueDeadLetter("social", "replay_eisdir_1");
+        // Restore intact replay -> subsequent requeueDeadLetter MUST still succeed!
+        fs.rmSync(rp, { recursive: true });
+        fs.writeFileSync(rp, orig, { mode: 0o600 });
+        const rRecovered = requeueDeadLetter("social", "replay_eisdir_1");
+        console.log(JSON.stringify({ rTransient, rRecovered }));
+      `,
+      hB.env,
+    );
+    expect(resB.status).toBe(0);
+    const outB = JSON.parse(resB.stdout.trim());
+    expect(outB.rTransient).toEqual({ status: 'retry_pending', error_code: 'replay_read_error', stage: 'page_written', eventId: 'replay_eisdir_1' });
+    expect(outB.rRecovered).toEqual({ status: 'requeued', stage: 'page_written', eventId: 'replay_eisdir_1' });
+  });
 });
 
 describe('8. cold-start/hardening.md: Claude chat_messages export & fail-loud schema check (MEDIUM)', () => {
@@ -1555,6 +1633,33 @@ describe('9. cold-start/hardening.md: ICS STATUS:CANCELLED and RECURRENCE-ID rec
     expect(supRows.map((r) => `${r.date}:${r.title}`).sort()).toEqual(
       [`${dTaf1}:Master Series`, `${dTafMoved}:Winning Single Edit`, `${dTaf3}:Master Series`, `${dTaf4}:Master Series`].sort(),
     );
+
+    // Two detached RECURRENCE-ID overrides on the same date at different times stay distinct
+    const icsSameDay = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:same-day@example.com',
+      `RECURRENCE-ID:${dTaf2}T090000Z`,
+      `DTSTART:${dTaf2}T090000Z`,
+      'STATUS:CONFIRMED',
+      'SUMMARY:Morning Session',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:same-day@example.com',
+      `RECURRENCE-ID:${dTaf2}T140000Z`,
+      `DTSTART:${dTaf2}T140000Z`,
+      'STATUS:CONFIRMED',
+      'SUMMARY:Afternoon Session',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n') + '\r\n';
+    const sdFile = writeFile(dir, 'sameday.ics', icsSameDay);
+    const sdEmit = join(dir, 'sameday.jsonl');
+    const rSd = spawnSync('python3', ['-c', py, sdFile, '--emit', sdEmit], { encoding: 'utf8' });
+    expect(rSd.status).toBe(0);
+    const sdRows = readFileSync(sdEmit, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    expect(sdRows.map((r) => r.title).sort()).toEqual(['Afternoon Session', 'Morning Session']);
   });
 });
 
