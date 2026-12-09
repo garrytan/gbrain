@@ -657,3 +657,11 @@ Object.assign(OWNER_IPC_CONFIRMING_READS, {
   acquirePeoplePromotionLease: 'readPeoplePromotionReceipt; do not retry a lease before its holder expires',
   releasePeoplePromotionLease: 'readPeoplePromotionReceipt; a lease release is conditional on its holder',
 });
+
+// These C1a reads remain local-only over owner IPC; adding service does not grant remote authority.
+for (const member of ['findPagesByTitles', 'probeTargetRows', 'hasGuestSource', 'readExactSnippetChunks', 'listExactRescanChunks', 'resolveFrozenHits']) {
+  (OWNER_IPC_LOCAL_ONLY_READS as Set<string>).add(member);
+}
+Object.assign(OWNER_IPC_CONFIRMING_READS, {
+  bumpPageRetrievals: 'getPage for each affected page; retrieval counts are additive, so do not repeat an uncertain increment',
+});
