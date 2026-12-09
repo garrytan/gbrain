@@ -93,19 +93,12 @@ async function runInitBranches(args: string[]) {
     return initRemoteMcp({ args, jsonOutput, isForce, isNonInteractive });
   }
 
-  // Re-run guard (A8): if thin-client config is already present, refuse to
-  // create a local engine without --force. Catches the scripted-setup-loop
-  // friction (running setup-gbrain repeatedly on a thin-client machine).
+  // Re-run & host-only guard (A8 + GST-6066): refuse non---mcp-only init on thin clients (incl. --migrate-only & launcher-root --force).
   const existing = loadConfigFileOnly();
-  if (isThinClient(existing) && !isForce && !isMigrateOnly) {
-    const url = existing!.remote_mcp!.mcp_url;
-    const msg = `Thin-client config already present at ${configPath()} (remote_mcp.mcp_url=${url}).\n` +
-      `Re-init would create a local engine and conflict with the remote MCP setup.\n` +
-      `Use --force to overwrite, or \`gbrain init --mcp-only --force\` to refresh thin-client config.`;
-    if (jsonOutput) process.exit(initJsonError({ status: 'error', reason: 'thin_client_config_present', mcp_url: url, message: msg }, 'config_error', msg,
-      'Pass --force to overwrite, or run `gbrain init --mcp-only --force` to refresh the thin-client config.'));
-    console.error(msg);
-    process.exit(1);
+  const isLauncherRoot = existsSync(gbrainPath('harness-connection.json'));
+  if (isThinClient(existing) && (isLauncherRoot || isMigrateOnly || !isForce)) {
+    const { refuseThinClientInit } = await import('./thin-client-routing.ts');
+    await refuseThinClientInit(existing!.remote_mcp!.mcp_url, { configFile: configPath(), isLauncherRoot, isMigrateOnly, jsonOutput });
   }
 
   // Schema-only path: apply initSchema against the already-configured engine
