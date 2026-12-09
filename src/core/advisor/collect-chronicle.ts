@@ -153,24 +153,43 @@ export const collectChronicle: AdvisorCollector = {
     try {
       const { recentDays } = await chronicleSettings(ctx.engine);
       const now = ctx.now ?? new Date();
-      const rows = await ctx.engine.listChronicleCoverageGapRows();
-      const byType = new Map<string, number>();
-      for (const r of rows) {
-        const dated = chroniclePageDate({ effectiveDate: r.effective_date, effectiveDateSource: r.effective_date_source, frontmatter: { date: r.fm_date, start: r.fm_start } });
-        if (dated && dated.getTime() < now.getTime() - recentDays * 86_400_000) continue;
-        byType.set(r.type, (byType.get(r.type) ?? 0) + 1);
-      }
-      const gap = [...byType.values()].reduce((a, b) => a + b, 0);
-      if (gap > 0) {
-        findings.push({
-          id: 'chronicle_coverage_gap',
-          severity: 'info',
-          title: `${gap} recent meeting, conversation or calendar page(s) aren't in the timeline yet (${[...byType].map(([t, n]) => `${n} ${t}`).join(', ')})`,
-          detail: 'Preview them, then sweep them into events if the user agrees to one paid chat call per page.',
-          fix: { command_argv: chronicleBackfillArgv({ since: daysAgo(ctx.now ?? new Date(), 30), dryRun: true }) },
-          collector: 'chronicle',
-          ask_user: true,
+      // #11294: the read is scoped to the caller's sources and privacy (a remote caller without a
+      // resolved grant reads nothing), and its rows name their source so the finding is per-source.
+      if (remoteAuthorized) {
+        const rows = await ctx.engine.listChronicleCoverageGapRows({
+          ...(scopedSources ? { sourceIds: [...scopedSources] } : {}), excludePrivate,
         });
+        const bySource = new Map<string, Map<string, number>>();
+        for (const r of rows) {
+          const dated = chroniclePageDate({ effectiveDate: r.effective_date, effectiveDateSource: r.effective_date_source, frontmatter: { date: r.fm_date, start: r.fm_start } });
+          if (dated && dated.getTime() < now.getTime() - recentDays * 86_400_000) continue;
+          let byType = bySource.get(r.source_id);
+          if (!byType) { byType = new Map<string, number>(); bySource.set(r.source_id, byType); }
+          byType.set(r.type, (byType.get(r.type) ?? 0) + 1);
+        }
+        if (bySource.size > 0) {
+          // Remote callers always emit explicit `--source <id>` (including default) so ambient host CLI
+          // scope cannot redirect the fix without enumerating ungranted sources; local multi-source
+          // brains do the same.
+          const hasNamedSources = !isRemote && (await ctx.engine.listActiveSourceConfigs()).some((s) => s.id !== 'default');
+          const sourceIds = [...bySource.keys()].sort((a, b) => (a === 'default' ? -1 : b === 'default' ? 1 : a.localeCompare(b)));
+          const since = daysAgo(now, 30);
+          for (const sourceId of sourceIds) {
+            const byType = bySource.get(sourceId)!;
+            const gap = [...byType.values()].reduce((a, b) => a + b, 0);
+            const isDefault = sourceId === 'default';
+            const explicitSource = isRemote || !isDefault || hasNamedSources;
+            findings.push({
+              id: isDefault ? 'chronicle_coverage_gap' : `chronicle_coverage_gap:${sourceId}`,
+              severity: 'info',
+              title: `${gap} recent meeting, conversation or calendar page(s) aren't in the timeline yet (${[...byType].map(([t, n]) => `${n} ${t}`).join(', ')})${explicitSource ? ` in source ${sourceId}` : ''}`,
+              detail: 'Preview them, then sweep them into events if the user agrees to one paid chat call per page.',
+              fix: { command_argv: chronicleBackfillArgv({ ...(explicitSource ? { sourceId } : {}), since, dryRun: true }) },
+              collector: 'chronicle',
+              ask_user: true,
+            });
+          }
+        }
       }
     } catch (error) {
       // timeline_entries.event_page_id may be absent pre-migration; ignore. A typed capability refusal (an engine that

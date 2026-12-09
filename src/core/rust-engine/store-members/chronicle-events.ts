@@ -73,9 +73,9 @@ export const listOrphanedChronicleOwners: Member<'listOrphanedChronicleOwners'> 
   storeCall({ member: 'listOrphanedChronicleOwners', sourceId }, () => brain.listOrphanedChronicleOwners({ sourceId, kind, limit }));
 
 /** The chronicle advisor's coverage-gap rows; the store answers `effective_date` as ISO text, read here as a Date. */
-export const listChronicleCoverageGapRows: Member<'listChronicleCoverageGapRows'> = async (brain) => {
-  const rows = await storeCall({ member: 'listChronicleCoverageGapRows' }, () => brain.listChronicleCoverageGapRows()) as Array<{
-    type: string; effective_date: string | null; effective_date_source: string | null; fm_date: string | null; fm_start: string | null }>;
+export const listChronicleCoverageGapRows: Member<'listChronicleCoverageGapRows'> = async (brain, spec) => {
+  const rows = await storeCall({ member: 'listChronicleCoverageGapRows' }, () => brain.listChronicleCoverageGapRows(spec ?? undefined)) as Array<{
+    source_id: string; type: string; effective_date: string | null; effective_date_source: string | null; fm_date: string | null; fm_start: string | null }>;
   return rows.map(r => ({ ...r, effective_date: r.effective_date == null ? null : new Date(r.effective_date) }));
 };
 

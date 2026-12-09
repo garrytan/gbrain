@@ -156,13 +156,20 @@ impl Brain {
         })
     }
 
-    /// `listChronicleCoverageGapRows()`: resolves `[{ type, effective_date, effective_date_source, fm_date, fm_start }]`.
+    /// `listChronicleCoverageGapRows(spec)`: resolves `[{ source_id, type, effective_date, effective_date_source, fm_date, fm_start }]`.
     #[napi]
     pub fn list_chronicle_coverage_gap_rows<'env>(
         &self,
         env: &'env Env,
+        spec: Option<Value>,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.list_chronicle_coverage_gap_rows())
+        self.run(env, move |s| {
+            let spec = match spec {
+                None | Some(Value::Null) => Default::default(),
+                Some(v) => required(v, "listChronicleCoverageGapRows spec")?,
+            };
+            s.list_chronicle_coverage_gap_rows(&spec)
+        })
     }
 
     /// `listChronicleEventSlotRows(spec)`: resolves `[{ slug, when, where, kind }]`.

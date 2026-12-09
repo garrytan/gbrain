@@ -127,6 +127,22 @@ fn held_items(read: &dyn KvRead, id: u64) -> Result<Vec<(String, ItemRecord)>> {
     }
 }
 
+/// `listChronicleCoverageGapRows(spec)`: the chronicle advisor's coverage-gap read. The live
+/// `meeting`, `conversation` and `calendar-event` pages of every source (or of `spec.source_ids`
+/// when it names any) updated in the last 30 days (by the store clock, as the SQL reads `now()`)
+/// that own no timeline row with an event page and that no purge marked (`needs_rederive`) and no
+/// quarantined page hides, each as `{ source_id, type, effective_date, effective_date_source,
+/// fm_date, fm_start }` (`effective_date` as ISO text, the frontmatter fields as `->>` text), in
+/// source then type order (the SQL's ORDER BY).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverageGapSpec {
+    /// Restrict the read to these sources; `None` reads every source.
+    pub source_ids: Option<Vec<String>>,
+    /// Hide private pages, as `privatePagesFilterForCaller` does on the SQL engines.
+    pub exclude_private: bool,
+}
+
 impl Store {
     /// `readChronicleDepthRow(sourceId, slug)`: `{ id, live }` of the page at `slug`, deleted or
     /// not, or null.
@@ -302,13 +318,15 @@ impl Store {
         Ok(rows)
     }
 
-    /// `listChronicleCoverageGapRows()`: the chronicle advisor's coverage-gap read. The live
-    /// `meeting`, `conversation` and `calendar-event` pages of every source updated in the last 30
-    /// days (by the store clock, as the SQL reads `now()`) that own no timeline row with an event
-    /// page, each as `{ type, effective_date, effective_date_source, fm_date, fm_start }`
-    /// (`effective_date` as ISO text, the frontmatter fields as `->>` text), in page record order
-    /// (the SQL sets no order).
-    pub fn list_chronicle_coverage_gap_rows(&self) -> Result<Vec<Value>> {
+
+    /// `listChronicleCoverageGapRows(spec)`: the chronicle advisor's coverage-gap read. The live
+    /// `meeting`, `conversation` and `calendar-event` pages of every source (or of `spec.source_ids`
+    /// when it names any) updated in the last 30 days (by the store clock, as the SQL reads `now()`)
+    /// that own no timeline row with an event page and that no purge marked (`needs_rederive`) and no
+    /// quarantined page hides, each as `{ source_id, type, effective_date, effective_date_source,
+    /// fm_date, fm_start }` (`effective_date` as ISO text, the frontmatter fields as `->>` text), in
+    /// source then type order (the SQL's ORDER BY).
+    pub fn list_chronicle_coverage_gap_rows(&self, spec: &CoverageGapSpec) -> Result<Vec<Value>> {
         const WINDOW_US: i64 = 30 * 86_400 * 1_000_000;
         let read = self.read()?;
         let cutoff = self.env.now_micros() - WINDOW_US;
@@ -336,8 +354,31 @@ impl Store {
             ) || page.deleted_at_us.is_some()
                 || page.updated_at_us <= cutoff
                 || projected.contains(&page.id)
+                // `rederiveHiddenSql('pages', 'p')`: a page a purge marked shows no gap until it is derived again.
+                || crate::generations::needs_rederive::is_marked(&*read, "pages", page.id)?
+                // `quarantineFilterFragment('p')`: a quarantined page's events stay unlisted.
+                || page.frontmatter.contains_key("quarantine")
             {
                 continue;
+            }
+            if let Some(source_ids) = &spec.source_ids {
+                if !source_ids.is_empty() && !source_ids.contains(&page.source_id) {
+                    continue;
+                }
+            }
+            // The SQL's `NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)`.
+            if crate::sources::read_source(&*read, &page.source_id)?.is_some_and(|source| source.archived) {
+                continue;
+            }
+            if spec.exclude_private {
+                // `privatePagesFilterForCaller('p')`: the no-caller rendering of the page privacy rule.
+                let policy = crate::facts::PrivacyPolicy {
+                    entity_privacy: false,
+                    ..crate::facts::PrivacyPolicy::default()
+                };
+                if crate::facts::privacy::page_hidden(&*read, &page, &policy)? {
+                    continue;
+                }
             }
             let field = |key: &str| {
                 page.frontmatter
@@ -345,6 +386,7 @@ impl Store {
                     .and_then(crate::cli_reads::entities::arrow_text)
             };
             rows.push(json!({
+                "source_id": page.source_id,
                 "type": page.page_type,
                 "effective_date": page.effective_date_us.map(crate::env::iso),
                 "effective_date_source": page.effective_date_source,
@@ -352,6 +394,11 @@ impl Store {
                 "fm_start": field("start"),
             }));
         }
+        rows.sort_by(|a, b| {
+            let ka = (a["source_id"].as_str().unwrap_or(""), a["type"].as_str().unwrap_or(""));
+            let kb = (b["source_id"].as_str().unwrap_or(""), b["type"].as_str().unwrap_or(""));
+            ka.cmp(&kb)
+        });
         Ok(rows)
     }
 }

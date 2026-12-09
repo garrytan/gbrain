@@ -12,6 +12,10 @@
  * chronicle ledger (`chronicle_page_state`), so the two ledger reads answer empty there.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
+import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { GenerationRowKey } from './derived-generations.ts';
 
 /** The depth page row of a slug (a live one first): its id and whether it is live. */
@@ -29,7 +33,10 @@ export type PageContentHashQuery =
   | { sourceId: string; match: 'live_slugs'; slugs: readonly string[] };
 
 /** One recent chronicle-shaped page with no event projection yet: its type, stored date and frontmatter date fields. */
-export interface ChronicleCoverageGapRow { type: string; effective_date: Date | null; effective_date_source: string | null; fm_date: string | null; fm_start: string | null }
+export interface ChronicleCoverageGapRow { source_id: string; type: string; effective_date: Date | null; effective_date_source: string | null; fm_date: string | null; fm_start: string | null }
+
+/** The coverage-gap read's caller scope: the sources it may count (`null` reads every source) and the private-page filter. */
+export interface ChronicleCoverageGapQuery { sourceIds?: readonly string[] | null; excludePrivate: boolean }
 
 /** The `frontmatter.event` slot fields of one page, as text. */
 export interface ChronicleEventSlotRow { slug: string; when: string | null; where: string | null; kind: string | null }
@@ -150,13 +157,18 @@ export async function listChronicleEventSlotRows(raw: EngineRawRead, sourceId: s
   return raw<ChronicleEventSlotRow>(EVENT_SLOTS_SQL, [sourceId, [...slugs]]);
 }
 
-const COVERAGE_GAP_SQL = `SELECT p.type, p.effective_date, p.effective_date_source, p.frontmatter->>'date' AS fm_date, p.frontmatter->>'start' AS fm_start
+const COVERAGE_GAP_SQL = sqlFragment`SELECT p.source_id, p.type, p.effective_date, p.effective_date_source, p.frontmatter->>'date' AS fm_date, p.frontmatter->>'start' AS fm_start
            FROM pages p
           WHERE p.type IN ('meeting','conversation','calendar-event') AND p.deleted_at IS NULL
+            AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND ${trustedSql(quarantineFilterFragment('p'))}
             AND p.updated_at > now() - interval '30 days'
             AND NOT EXISTS (
               SELECT 1 FROM timeline_entries te
               WHERE te.page_id = p.id AND te.event_page_id IS NOT NULL
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM sources s
+              WHERE s.id = p.source_id AND s.archived = true
             )`;
 
 /**
@@ -165,7 +177,10 @@ const COVERAGE_GAP_SQL = `SELECT p.type, p.effective_date, p.effective_date_sour
  * event page projects yet, with the date fields the caller filters on. In no set order. `effective_date` comes back as a
  * Date (or null) on every engine.
  */
-export async function listChronicleCoverageGapRows(raw: EngineRawRead): Promise<ChronicleCoverageGapRow[]> {
-  const rows = await raw<Omit<ChronicleCoverageGapRow, 'effective_date'> & { effective_date: Date | string | null }>(COVERAGE_GAP_SQL);
+export async function listChronicleCoverageGapRows(raw: EngineRawRead, spec: ChronicleCoverageGapQuery = { excludePrivate: false }): Promise<ChronicleCoverageGapRow[]> {
+  const sourceFilter = spec.sourceIds?.length ? sqlFragment` AND p.source_id = ANY(${[...spec.sourceIds]}::text[])` : sqlFragment``;
+  const privacyFilter = spec.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('p'))}` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`${COVERAGE_GAP_SQL}${sourceFilter}${privacyFilter} ORDER BY p.source_id, p.type`);
+  const rows = await raw<Omit<ChronicleCoverageGapRow, 'effective_date'> & { effective_date: Date | string | null }>(text, params);
   return rows.map(r => ({ ...r, effective_date: r.effective_date == null ? null : new Date(r.effective_date) }));
 }

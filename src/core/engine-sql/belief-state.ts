@@ -96,7 +96,7 @@ ${rows}) q) END`;
     (SELECT COALESCE(json_agg(q), '[]'::json) FROM (
 SELECT p.id, p.slug, p.deleted_at IS NOT NULL AS deleted, p.knowledge_revision::text AS revision,
       p.content_hash, p.trust_tier, (${trustedSql(privatePagesFilterFragment('p'))}) AS visible, s.incarnation::text AS incarnation,
-      (p.body_storage = 'segmented' OR octet_length(COALESCE(p.compiled_truth,'')) + octet_length(COALESCE(p.timeline,'')) > ${trustedSql(PAGE_INLINE_MAX_BYTES)}::int) AS large,
+      (p.body_storage = 'segmented' OR octet_length(COALESCE(p.compiled_truth,'')) + octet_length(COALESCE(p.timeline,'')) > ${PAGE_INLINE_MAX_BYTES}::int) AS large,
       EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = p.id::text) AS needs_rederive
     FROM pages p JOIN sources s ON s.id = p.source_id
     WHERE ${inBatch}) q) AS pages,
