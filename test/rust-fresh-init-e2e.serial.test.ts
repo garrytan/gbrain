@@ -175,16 +175,14 @@ async function initArgs(arm: Arm): Promise<{ args: string[]; target?: string }> 
 
 /**
  * Output with what no two brains share replaced: the shared CLI scrubbers, the store, the engine name, timings and
- * per-run ids. Scores keep six decimal places: the engines compute the same cosine in float32 or float64, so digits
- * past the sixth differ between PGLite and PostgreSQL as well. The store path leaves the init receipt, which names it
+ * per-run ids. Scores remain unchanged here; scoresWithinTolerance compares named score fields only. The store path leaves the init receipt, which names it
  * on the file engines only.
  */
 function normalised(text: string, home: string, target: string): string {
   return withoutTimedNotices(scrubCliText(text.split(target).join('<store>'), home, { durations: true }))
     .replace(/"engine":\s*"(pglite|postgres|rust)"/g, '"engine":"<engine>"')
     .replace(/"path":"<store>",/g, '')
-    .replace(/"(elapsed_ms|duration_ms|took_ms|latency_ms|duration_s)":\s*\d+(\.\d+)?/g, '"$1":"<time>"')
-;
+    .replace(/"(elapsed_ms|duration_ms|took_ms|latency_ms|duration_s)":\s*\d+(\.\d+)?/g, '"$1":"<time>"');
 }
 
 /**
@@ -291,6 +289,8 @@ async function mcpSteps(home: string, target: string, record: (name: string, r: 
             counts: { total: 4, committed: 4, pending: 0, failed: 0 } });
           expect(batch.pages.map((page: { slug: string; state: string }) => [page.slug, page.state]))
             .toEqual(MCP_IMPORT_PAGES.map(page => [page.slug, 'committed']));
+          // Committed content can precede its embedding on Postgres and Rust.
+          for (const page of batch.pages as Array<{ request_id: string }>) await settled(client, page.request_id);
         }
         if (step.name.startsWith('import readback')) {
           expect(res.isError).not.toBe(true);
@@ -342,8 +342,10 @@ function withoutField(text: string, field: string): string {
  * Each step where `arm` differs from the reference, in step order: exit code, then the first differing line. The
  * PostgreSQL arm's search and query steps are compared without POSTGRES_UNCOMPARED_FIELD.
  */
+// Master test/engine-parity/search.test.ts:34-35 rounds retrieval scores to 1e-4.
+// Keep this proof stricter: the agreed 1e-5 absolute bound applies only to named score components.
 function scoresWithinTolerance(reference: string, actual: string): boolean {
-  const score = /((?:"(?:[A-Za-z_]*score|distance)"\s*:\s*))(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+  const score = /((?:"(?:score|base_score|fused_score|cosine|backlink_boost|recency_boost)"\s*:\s*))(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
   const a: number[] = [];
   const b: number[] = [];
   const left = reference.replace(score, (_, key, value) => { a.push(Number(value)); return `${key}<score>`; });
@@ -377,6 +379,13 @@ const ARMS: Array<{ arm: Arm; skip: boolean }> = [
 
 describe('a brain from a plain gbrain init answers the first-day commands the same on every engine', () => {
   const results: Partial<Record<Arm, ArmResult>> = {};
+
+  test('score comparison tolerates cosine noise but keeps other fields exact', () => {
+    expect(scoresWithinTolerance('{"score":0.5,"cosine":0.34641012432485097}', '{"score":0.500001,"cosine":0.34641016562015325}')).toBe(true);
+    expect(scoresWithinTolerance('{"count":7}', '{"count":7.000001}')).toBe(false);
+    expect(scoresWithinTolerance('{"score":0.5}', '{"score":0.50002}')).toBe(false);
+    expect(scoresWithinTolerance('{"distance":0.5}', '{"distance":0.500001}')).toBe(false);
+  });
 
   for (const { arm, skip } of ARMS) {
     test.skipIf(skip)(`${arm}: init, import, search, query, get, links, remember and recall over the CLI and MCP`, async () => {
