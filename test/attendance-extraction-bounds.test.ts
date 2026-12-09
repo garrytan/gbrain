@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { attendanceEvidenceRanges, extractPageLinks, hasAttendanceEvidence, makeResolver } from '../src/core/link-extraction.ts';
 import { extractLinksFromFile } from '../src/commands/extract.ts';
+import type { AttendanceLookup } from '../src/core/engine-sql/attendance-pages.ts';
 
 const person = 'people/alice-example';
 const meeting = 'meetings/planning';
@@ -30,7 +31,12 @@ test('commented attendance cannot borrow visible evidence and masking preserves 
 
 test('strict attendance names with a non-source colon remain eligible for exact title resolution', async () => {
   const calls: unknown[][] = [];
-  const engine = { async executeRaw(_sql: string, args: unknown[]) { calls.push(args); return [{ slug: person }]; } };
+  const engine = {
+    async listAttendanceMatches(sourceId: string, q: AttendanceLookup) {
+      calls.push([sourceId, q.slugs, q.lookupName, q.email, q.firstPrefix, q.foldedName]);
+      return [{ slug: person }];
+    },
+  };
   const live = makeResolver(engine as never, { mode: 'batch', sourceId: 'example' });
   expect(await live.resolveAttendance!('Example Person: host', 'people')).toBe(person);
   expect(calls[0]?.[2]).toBe('Example Person: host');
@@ -142,9 +148,9 @@ test('strict attendance resolution caches repeated lookups separately within a b
   const calls: unknown[][] = [];
   const engine = {
     async getPage() { return { slug: person }; },
-    async executeRaw(_sql: string, args: unknown[]) {
-      calls.push(args);
-      return args[2] === person ? [{ slug: person }] : [];
+    async listAttendanceMatches(sourceId: string, q: AttendanceLookup) {
+      calls.push([sourceId, q.slugs, q.lookupName, q.email, q.firstPrefix, q.foldedName]);
+      return q.lookupName === person ? [{ slug: person }] : [];
     },
   };
   const live = makeResolver(engine as never, { mode: 'live', sourceId: 'example' });

@@ -28,6 +28,7 @@ import { entityTypePredicateSql, type EntityTypeFilter } from '../schema-pack/en
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import type { EngineRawRead } from './cli-reads-ops.ts';
 
 export interface ExactIdentityProbes {
   /** Keys for lower(title), already lowercased. */
@@ -126,4 +127,10 @@ export function exactIdentityStatement(opts: ExactIdentityStatementOpts): { text
        AND ${entityTypePredicateSql('p', opts.types)}${remote}
      ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C"
      LIMIT ${opts.limit}::int`);
+}
+
+/** The candidate rows of `exactIdentityStatement(opts)`, by (source_id, slug) in C order (`listExactIdentityCandidates`). */
+export async function listExactIdentityCandidates(raw: EngineRawRead, opts: ExactIdentityStatementOpts): Promise<ExactIdentityRow[]> {
+  const { text, params } = exactIdentityStatement(opts);
+  return raw<ExactIdentityRow>(text, params);
 }

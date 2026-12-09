@@ -111,6 +111,7 @@ fn identity_and_rank_refuse_exclude_private_without_a_page_policy() {
         types: EntityTypeFilter::default(),
         remote: remote.clone(),
         emails_only: false,
+        include_marked: false,
         limit: 10,
     };
     assert!(store.list_exact_identity_candidates(&identity).is_err());
@@ -206,6 +207,7 @@ fn identity_finds_a_live_page_by_its_alias_rows_in_the_named_sources_and_refuses
             },
             remote: None,
             emails_only: false,
+            include_marked: false,
             limit: 10,
         })
     };
@@ -470,6 +472,7 @@ fn identity_finds_a_page_by_its_phone_digits_and_emails_only_skips_titles_and_ph
                 },
                 remote: None,
                 emails_only,
+                include_marked: false,
                 limit: 10,
             })
             .unwrap()
@@ -512,6 +515,7 @@ fn identity_finds_a_page_by_its_phone_digits_and_emails_only_skips_titles_and_ph
             },
             remote: None,
             emails_only: false,
+            include_marked: false,
             limit: 10,
         })
         .unwrap();

@@ -1,6 +1,7 @@
 import type {HeldRowsQuery,GuardedTakeRowsQuery,GuardedTakeRow} from '../../engine-sql/trust-fence.ts';
 import {refuseMember} from './common.ts';
 import type {FenceFactRow} from '../../engine-sql/trust-fence.ts';
+import type {FenceRowKey,FenceRowTrust} from '../../engine-sql/cli-reads-ops.ts';
 import {storeCall,type StoreMember} from './common.ts';
 export const listFenceFactRows: StoreMember<[target: { sourceId: string; slug: string; incoming: string }], FenceFactRow[]> = async (brain, target) => {
   const rows = await storeCall({ member: 'listFenceFactRows', slug: target.slug, sourceId: target.sourceId },
@@ -31,4 +32,13 @@ export const listGuardedTakeRows: StoreMember<[q: GuardedTakeRowsQuery], Guarded
     pending: q.pending === true,
   })) as GuardedTakeRow[];
   return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), row_num: Number(r.row_num), trust_tier: r.trust_tier, change: r.change }));
+};
+
+/** #5575 37-1/37-2/A5: the newest live fact at each fence row key (engine-sql/cli-reads-ops.ts listFenceRowTrust); a row number that is not an integer is refused. */
+export const listFenceRowTrust: StoreMember<[keys: readonly FenceRowKey[]], FenceRowTrust[]> = async (brain, keys) => {
+  const member = 'listFenceRowTrust';
+  if (!keys.every(k => Number.isSafeInteger(k.row_num))) refuseMember(member, 'a row number that is not an integer');
+  if (!keys.length) return [];
+  const rows = await storeCall({ member }, () => brain.listFenceRowTrust(keys.map(k => ({ source_id: k.source_id, slug: k.slug, row_num: k.row_num })))) as FenceRowTrust[];
+  return rows.map(r => ({ source_id: r.source_id, slug: r.slug, row_num: Number(r.row_num), trust_tier: r.trust_tier, flagged: r.flagged === true, contested: r.contested ?? null }));
 };

@@ -34,7 +34,8 @@
  */
 import { computeEffectiveDate, formatBrainDay } from '../effective-date.ts';
 import type { PageReadScope } from '../types.ts';
-import { pageReadFilter } from './read-policy-sql.ts';
+import { readPolicyOf } from './read-policy-sql.ts';
+import type { BrainEngine } from '../engine.ts';
 
 export const EVIDENCE_DATE_HEADER_KEY = 'search.evidence_date_header';
 /** GBRA-205: with the date header on, a page block's header line also carries its title (default off). */
@@ -100,15 +101,14 @@ export function factDateHeader(
  * `brain.timezone`. Ids missing from the result render `unknown`.
  */
 export async function loadPageDateHeaders(
-  engine: { executeRaw<T>(sql: string, params?: unknown[]): Promise<T[]>; getConfig(key: string): Promise<string | null> },
+  engine: Pick<BrainEngine, 'readPageDateFieldsByIds' | 'getConfig'>,
   pageIds: number[],
 ): Promise<Map<number, string>> {
   const out = new Map<number, string>();
   const ids = [...new Set(pageIds.filter(id => Number.isInteger(id) && id > 0))];
   if (ids.length === 0) return out;
   const timeZone = (await engine.getConfig('brain.timezone').catch(() => null))?.trim() || null;
-  const rows = await engine.executeRaw<{ id: number; slug: string; frontmatter: unknown; import_filename: string | null }>(
-    'SELECT id, slug, frontmatter, import_filename FROM pages WHERE id = ANY($1::int[])', [ids]);
+  const rows = await engine.readPageDateFieldsByIds(ids);
   for (const r of rows) {
     const fm = typeof r.frontmatter === 'string' ? JSON.parse(r.frontmatter) : r.frontmatter;
     const observed = pageObservationDate({ slug: String(r.slug), frontmatter: fm && typeof fm === 'object' ? fm as Record<string, unknown> : null, filename: r.import_filename, timeZone });
@@ -122,7 +122,7 @@ export async function loadPageDateHeaders(
  * the caller's page read policy for the observation dates; a failed read renders `unknown` and calls `onUnavailable`.
  */
 export async function withFactDateHeaders<T extends { id: number; valid_from: string | null; valid_until: string | null; created_at?: string | null; entity_slug?: string | null; source_id?: string }>(
-  engine: { getConfig(key: string): Promise<string | null>; executeRaw<R>(sql: string, params?: unknown[]): Promise<R[]> },
+  engine: Pick<BrainEngine, 'getConfig' | 'executeRaw' | 'readAdmittedPageDateFields'>,
   facts: T[],
   scope: PageReadScope | undefined,
   onUnavailable: () => void,
@@ -143,7 +143,7 @@ export async function withFactDateHeaders<T extends { id: number; valid_from: st
  * Throws on a database error; the caller marks the response degraded.
  */
 export async function factObservationDates(
-  engine: { executeRaw<R>(sql: string, params?: unknown[]): Promise<R[]> },
+  engine: Pick<BrainEngine, 'executeRaw' | 'readAdmittedPageDateFields'>,
   facts: Array<{ id: number; entity_slug?: string | null; source_id?: string; source_markdown_slug?: string | null }>,
   timeZone: string | null,
   scope: PageReadScope | undefined,
@@ -160,11 +160,7 @@ export async function factObservationDates(
   ];
   const wanted = rows.filter(r => r.slug && r.slug !== r.entity_slug);
   if (!wanted.length) return out;
-  const params: unknown[] = [wanted.map(r => r.source_id), wanted.map(r => r.slug!)];
-  const policy = pageReadFilter('p', scope, params, true);
-  const pages = await engine.executeRaw<{ source_id: string; slug: string; frontmatter: unknown; import_filename: string | null }>(
-    `SELECT p.source_id, p.slug, p.frontmatter, p.import_filename FROM pages p
-     JOIN unnest($1::text[], $2::text[]) AS w(source_id, slug) ON p.source_id = w.source_id AND p.slug = w.slug WHERE ${policy}`, params);
+  const pages = await engine.readAdmittedPageDateFields(wanted.map(r => ({ source_id: r.source_id, slug: r.slug! })), readPolicyOf(scope) ?? {});
   const byKey = new Map(pages.map(p => {
     const fm = typeof p.frontmatter === 'string' ? JSON.parse(p.frontmatter) : p.frontmatter;
     const day = formatBrainDay(pageObservationDate({ slug: p.slug, frontmatter: fm && typeof fm === 'object' ? fm as Record<string, unknown> : null, filename: p.import_filename, timeZone }), timeZone);

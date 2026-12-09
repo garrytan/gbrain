@@ -66,6 +66,8 @@ export interface FactsStatementMembers {
   listFactsForRelevance(q: FactsTrustSql.FactRelevanceQuery): Promise<FactsTrustSql.FactRelevanceRow[]>;
   /** Each page of one of `pageTypes` a fact of `ids` was taken from, with whether the page changed after the fact was saved (search/transcript-quote.ts). */
   listFactQuotedPageMatches(opts: Parameters<typeof FactsTrustSql.listFactQuotedPageMatches>[1]): Promise<FactsTrustSql.FactQuotedPageMatch[]>;
+  /** Of `ids`, the facts whose stored tier ranks at or above `floor`, ascending: a remote reader's facts below it are quoted (search/transcript-quote.ts). */
+  listOwnerTierFacts(opts: Parameters<typeof FactsTrustSql.listOwnerTierFacts>[1]): Promise<number[]>;
   deletePurgedPageTrustProposals(sourceId: string, pageId: number, factIds: number[], takeIds: number[]): Promise<number>;
   /** The page's first 1000 facts by id (outcome markers included; the caller drops them): the journal sweep's claims. Reads facts. */
   listPurgeClaimFacts(sourceId: string, slug: string): Promise<PagePurgeSql.PurgeClaimFactRow[]>;

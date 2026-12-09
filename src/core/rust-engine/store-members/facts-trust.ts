@@ -49,5 +49,12 @@ export const listFactQuotedPageMatches: Member<'listFactQuotedPageMatches'> = as
   return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), source_id: r.source_id, slug: r.slug, type: r.type, changed: r.changed === true }));
 };
 
+/** The stored tier of each fact (facts.rs `tier`): an id with no fact row is not among them; the floor must name a tier. */
+export const listOwnerTierFacts: Member<'listOwnerTierFacts'> = async (brain, q) => {
+  if (!q.ids.length) return [];
+  const ids: number[] = await storeCall({ member: 'listOwnerTierFacts' }, () => brain.listOwnerTierFacts({ ids: [...new Set(q.ids.map(Number))], floor: q.floor }));
+  return ids.map(Number);
+};
+
 const SAVED_MATCH_CUE=String.raw`\m(correction|${RETRACTION})\M`;
 export const matchSavedFacts:Member<'matchSavedFacts'>=async(brain,q)=>{const member='matchSavedFacts';if(getFtsLanguage()!=='english')refuseMember(member,'a non-English FTS configuration');if(q.cue!==SAVED_MATCH_CUE)refuseMember(member,'an unsupported correction cue');if(q.worldOnly)refuseMember(member,'world-only policy not yet ported in this slice');const excludePrivate=storePrivacyPolicy(member,q.excludePrivate,()=>privateFactFilterForReader('facts'),{callerReaders:true});await refuseUnmodelledLineage(brain,member,excludePrivate);const rows=await storeCall({member},()=>brain.matchSavedFacts({sources:q.sources,terms:q.terms,pats:q.pats,supersede:q.supersede,excludePrivate,worldOnly:false,minTrust:q.minTrust||null,ftsConfig:'english'})) as Array<Record<string,unknown>>;return rows.map(row=>withDates(row,['at','created_at']) as unknown as Awaited<ReturnType<BrainEngine['matchSavedFacts']>>[number]);};

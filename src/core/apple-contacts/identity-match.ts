@@ -26,7 +26,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
-import { exactIdentityStatement, type ExactIdentityRow } from '../engine-sql/exact-identity.ts';
+import type { ExactIdentityRow } from '../engine-sql/exact-identity.ts';
 import { identityEmailKey } from '../ops/whois.ts';
 import { canonicalPhone, phoneProbeDigits } from '../phone-key.ts';
 import { linkEntityIdentity, listEntityIdentities, unlinkEntityIdentity } from '../entity-identity.ts';
@@ -84,12 +84,11 @@ export async function exactPersonMatches(engine: BrainEngine, sourceId: string, 
   const sourceIds = (await engine.executeRaw<{ id: string }>(
     `SELECT id FROM sources WHERE archived IS NOT TRUE AND id <> $1 AND COALESCE(config->>'kind','') NOT IN (${CONNECTOR_KINDS_SQL}) ORDER BY id`, [sourceId])).map(r => r.id);
   if (!sourceIds.length) return { pages: [], truncated: false, titles: new Map(), matched: new Map(), keys: new Map() };
-  const { text, params } = exactIdentityStatement({
+  const rows = await engine.listExactIdentityCandidates({
     probes: { titleKeys: [], titleRaw: '', basenames: [], aliasKeys: [], emails: [...new Set([...emails.map(e => e.trim()), ...emailKeys])],
       phones: [...new Set(phoneKeys.flatMap(p => phoneProbeDigits(p, countryCode)))] },
     sourceIds, types: { types: ['person'], per_source: [] }, includeMarked: true, limit: CANDIDATE_CAP + 1,
   });
-  const rows = await engine.executeRaw<ExactIdentityRow>(text, params);
   const matched = new Map<string, MatchedKey[]>();
   const keys = new Map<string, string[]>();
   for (const row of rows.slice(0, CANDIDATE_CAP)) {

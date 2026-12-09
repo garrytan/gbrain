@@ -138,6 +138,9 @@ import * as effectScansImpl from '../engine-sql/persistence-effect-scans.ts';
 import * as effectWorkerImpl from '../engine-sql/persistence-effect-worker.ts';
 import * as noopSettleImpl from '../engine-sql/persistence-embedding-noop-settle.ts';
 import * as cliReadsOpsImpl from '../engine-sql/cli-reads-ops.ts';
+import * as exactIdentityImpl from '../engine-sql/exact-identity.ts';
+import * as relationalReadsImpl from '../engine-sql/relational-reads.ts';
+import * as attendancePagesImpl from '../engine-sql/attendance-pages.ts';
 import * as retrievalCoverageImpl from '../engine-sql/retrieval-coverage.ts';
 import * as dreamCycleImpl from '../engine-sql/dream-cycle.ts';
 import * as factsCycleImpl from '../engine-sql/facts-cycle.ts';
@@ -333,6 +336,14 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     async planFactPurgeTakes(spec: takesReads.PurgeTakesSpec) { return takesReads.planFactPurgeTakes(this, spec); }
     requestGitHoldRetry(sourceId: string, incarnation: string, paths: readonly string[], requestedAt: string) { return gitHoldsImpl.requestGitHoldRetry(this, sourceId, incarnation, paths, requestedAt); }
     scanExactBatch(opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number) { return cliReadsOpsImpl.scanExactBatch(this.executeRaw.bind(this), opts, afterPageId, batchPages, timeoutMs); }
+    listFenceRowTrust(keys: readonly cliReadsOpsImpl.FenceRowKey[]) { return cliReadsOpsImpl.listFenceRowTrust(this.executeRaw.bind(this), keys); }
+    listExactIdentityCandidates(opts: exactIdentityImpl.ExactIdentityStatementOpts) { return exactIdentityImpl.listExactIdentityCandidates(this.executeRaw.bind(this), opts); }
+    readAdmittedPageRefs(refs: readonly relationalReadsImpl.PageRefRow[], policy: PageReadPolicy) { return relationalReadsImpl.readAdmittedPageRefs(this.executeRaw.bind(this), refs, policy); }
+    readAdmittedPageDateFields(refs: readonly relationalReadsImpl.PageRefRow[], policy: PageReadPolicy) { return relationalReadsImpl.readAdmittedPageDateFields(this.executeRaw.bind(this), refs, policy); }
+    readPageDateFieldsByIds(ids: readonly number[]) { return relationalReadsImpl.readPageDateFieldsByIds(this.executeRaw.bind(this), ids); }
+    readPageSynopses(refs: readonly relationalReadsImpl.PageRefRow[], policy?: PageReadPolicy) { return relationalReadsImpl.readPageSynopses(this.executeRaw.bind(this), refs, policy); }
+    readSeedTitleSlugs(sourceId: string, types: readonly string[], title: string) { return relationalReadsImpl.readSeedTitleSlugs(this.executeRaw.bind(this), sourceId, types, title); }
+    listAttendanceMatches(sourceId: string, lookup: attendancePagesImpl.AttendanceLookup) { return attendancePagesImpl.listAttendanceMatches(this.executeRaw.bind(this), sourceId, lookup); }
     readExactSnippetChunks(keys: readonly cliReadsOpsImpl.ExactSnippetKey[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.readExactSnippetChunks(this.executeRaw.bind(this), keys, opts); }
     listExactRescanChunks(pageIds: readonly number[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.listExactRescanChunks(this.executeRaw.bind(this), pageIds, opts); }
     countPendingProjectionPages(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope, relevance: import('../search/retrieval-coverage.ts').CoverageRelevance) { return retrievalCoverageImpl.countPendingProjectionPages(this.executeRaw.bind(this), scope, relevance); }
@@ -435,6 +446,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     private get rawTransaction(): factsTrustImpl.EngineRawTransaction { return fn => this.transaction(tx => fn((sql, params) => tx.executeRaw(sql, params))); }
     listFactsForRelevance(q: factsTrustImpl.FactRelevanceQuery) { return factsTrustImpl.listFactsForRelevance(this.executeRaw.bind(this), this.rawTransaction, q); }
     listFactQuotedPageMatches(q: Parameters<typeof factsTrustImpl.listFactQuotedPageMatches>[1]) { return factsTrustImpl.listFactQuotedPageMatches(this.executeRaw.bind(this), q); }
+    listOwnerTierFacts(q: Parameters<typeof factsTrustImpl.listOwnerTierFacts>[1]) { return factsTrustImpl.listOwnerTierFacts(this.executeRaw.bind(this), q); }
     countSourcePages(sourceId: string, opts?: { includeDeleted?: boolean }) { return sourcesImpl.countSourcePages(unscopedExecutor(this.engineSql, 'sources: source commands counted pages unscoped through executeRaw'), sourceId, opts); }
     archiveSource(sourceId: string, ttlHours: number) { return sourceArchiveImpl.archiveSource(this.autocommitSql, sourceId, ttlHours); }
     listArchivedSourceRows() { return sourceArchiveImpl.listArchivedSourceRows(unscopedExecutor(this.engineSql, 'source archive: the archive list read ran through executeRaw unscoped')); }

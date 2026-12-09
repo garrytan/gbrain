@@ -15,7 +15,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/doctor.ts", "67f42bbd75f32827e8812b6a5e9768c8ae552185da7869dfb19432dfffd0d030"],
 
-  ["members/facts.ts", "bb36963206bbcf61d547e1e79024e0b3b9411c00d502031657c65629ad79c62d"],
+  ["members/facts.ts", "9099ee534d137ad197e5cf5cc113a82c9209eeb84aa079793defb2b2498937ee"],
 
   ["members/foundation.ts", "3b8c72ac04e39c36671c91760c580fbd13f41449a0227b244b2e6968c4fb8d41"],
 
@@ -23,7 +23,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/ledgers.ts", "6fea86e118b721ad3b8d2e8c1800accb305fb3b33cdc0322f2d65177edf55fad"],
 
-  ["members/pages.ts", "1e4f914741815910632c2b0e0530d351c3089e7c44c2f1bb0c9cb761a37c343c"],
+  ["members/pages.ts", "f3dcc704585d733fd00f09c34c7077e86ce643ff74640e5d8be1028ecd4c9592"],
 
   ["members/persistence.ts", "31d843007ff4622f4b46aba599a9bed02f8fccef46c2b7cd63d72d594f10df9b"],
 
@@ -71,7 +71,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/cli-reads-import.ts", "f57565f4b0e9edc32ff7c2fba7720884924b9c1a1e7211d9d0a97cf87bcf869e"],
 
-  ["store-members/cli-reads-ops.ts", "37e2c32752671e4a54768838c96ba4f5408d3acc0262e7eba27626a705128f16"],
+  ["store-members/cli-reads-ops.ts", "d0d153bb87bda3087d8d2a6f099d384d5afc2efd41ddbcd9bf82171e124cbfaf"],
 
   ["store-members/cli-reads-search-pages.ts", "eb7732fae6ea3ca7d2549fa40db4d6f2658f03a798e1d4030c3c2393e9659037"],
 
@@ -125,7 +125,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-remember.ts", "e33cba43bcf2e32ff256685abbf098feb218d3076fc73e882ecace18ba09be40"],
 
-  ["store-members/facts-trust.ts", "add85fd9940c0e132acc6d3cd06863153b72f5718c05d7cee68d005cbd39a08e"],
+  ["store-members/facts-trust.ts", "ce5586e61abe1fe4ed15cdd83d3a39495ffe8cccfa22868dbf2a7fbc6e19220c"],
 
   ["store-members/facts-write-path.ts", "79efefab882db0999e4b5fd0825aa92f4a9d15ddba650e3c2999e5ae7356d064"],
 
@@ -155,7 +155,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "eece86f6a955632980c2eb32f5ad074c2f2bb698101134ce9a320c80d4734c59"],
 
-  ["store-members/index.ts", "34b0f1e0a0ff1ac890df71ba4840edc80089bf35c149007dd821f4532d7c1d9a"],
+  ["store-members/index.ts", "cda60f2e884f2bb670f00c784d5105e7490a3e740f90ae5a6dc2e10f314dff90"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 
@@ -249,6 +249,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/raw-files.ts", "05d7dbee44cffed92cf8bfe5ef4b7be2cd3ef71cb5bafdcf99e104e98809361b"],
 
+  ["store-members/relational-reads.ts", "42dad281e1e6870318a75cb333ef330345e2e0e3f61735383859da22cb3b231c"],
+
   ["store-members/relations.ts", "995bf1262d7d1a0bf7186477a01f6b6f491ba1b1e91cab8eea1bd3cee9bbafa6"],
 
   ["store-members/repair-plan-scans.ts", "eaa14c43ea1fd3523e9e4ad464ed5e41cd1de2390df54513ea3cdf8c3378480b"],
@@ -299,7 +301,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/transactions.ts", "2f17e2997d44fbd15f9797cbbae136981ed9c243ca53270f32c1dbafb201acc3"],
 
-  ["store-members/trust-fence.ts", "1d98db71fd437a258868a4a6e85a3a3c5a2f5a7aa1b84e62af8dcdcb5be6e86e"],
+  ["store-members/trust-fence.ts", "6dc999b89e76586f6c05b80a38fac4fbd0e3374f42247da4ce103eee47771a85"],
 
   ["store-members/trust-withdrawals.ts", "2e7e140c63b5d2a5dae917ce38f4ba220290ceeeff4bbd19c0155e0c7b79a9c4"],
 

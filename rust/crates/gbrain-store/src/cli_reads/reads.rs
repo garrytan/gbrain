@@ -346,6 +346,8 @@ pub struct ExactIdentityInput {
     pub remote: Option<RemoteCaller>,
     /// Probe only the email, basename and alias arms: no title arm, no phone arm.
     pub emails_only: bool,
+    /// Keep pages marked for rederive (`needs_rederive`): the contact identity linker reads them so links are not dropped.
+    pub include_marked: bool,
     pub limit: i64,
 }
 
@@ -707,7 +709,7 @@ impl Store {
                 });
             if !hit
                 || page.deleted_at_us.is_some()
-                || page_marked(&*read, page.id)?
+                || (!input.include_marked && page_marked(&*read, page.id)?)
                 || sources.archived(&page.source_id)? != Some(false)
                 || !input.types.admits(&page)
                 || (input.remote.is_some() && has_key(&page, "quarantine"))

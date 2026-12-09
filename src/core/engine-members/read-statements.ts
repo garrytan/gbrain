@@ -17,6 +17,10 @@ import type { FactWithdrawalClaim, FactWithdrawalClaimSpec } from '../engine.ts'
 import type { CallerPageAccessRow, PagePolicyPart } from '../engine-sql/page-visibility.ts';
 import type { PrivateOnlySlugScope } from '../engine-sql/page-visibility.ts';
 import type { ExactRescanChunkRow, ExactSnippetChunkRow, ExactSnippetKey, WantedPageRow } from '../engine-sql/cli-reads-ops.ts';
+import type { ExactIdentityRow, ExactIdentityStatementOpts } from '../engine-sql/exact-identity.ts';
+import type { PageReadPolicy } from '../types.ts';
+import type { AttendanceLookup, AttendanceMatchRow } from '../engine-sql/attendance-pages.ts';
+import type { PageDateFieldsByIdRow, PageDateFieldsRow, PageRefRow, RelationalPageRow } from '../engine-sql/relational-reads.ts';
 import type { CoverageRelevance, ProjectionRebuildProgress, ScopedCount } from '../search/retrieval-coverage.ts';
 import type { ProjectionReadinessRow, ProjectionReadinessScope } from '../search/projection-readiness.ts';
 import type { ExactScanOpts, ExactBatchRow } from '../search/exact-scan.ts';
@@ -28,7 +32,7 @@ import type { StoredSpellingScope } from '../engine-sql/slug-spellings.ts';
 
 import type { AmendmentNotAppliedRow, AmendmentsNotAppliedSpec, BeliefHistoryRowQuery, CorePageRow, CorePageRowSpec, CursorEditionRow, PageIdRef, PageVersionEditionRow, TrustScanRow, TrustScanRowSpec, TrustScanTable, UnscannedTrustSpec, ValidTimeIdentityRow, ValidTimeIdentitySpec, ValidTimePickSpec } from '../engine-sql/trust-tier-reads.ts';
 import type { ReflexPageMatch, ReflexPageRow, ReflexScope } from '../engine-sql/reflex-reads.ts';
-import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFenceCellRow } from '../engine-sql/cli-reads-ops.ts';
+import type { FenceOverlayIncomingRow, FenceOverlayRow, FenceRowKey, FenceRowTrust, HeldFenceCellKey, HeldFenceCellRow } from '../engine-sql/cli-reads-ops.ts';
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
@@ -124,6 +128,22 @@ export interface ReadStatementMembers {
   nextLivePageAfter(afterPageId: number): Promise<{ id: number; slug: string; source_id: string } | null>;
   /** GST-2891: the fence cells among `keys` held from the current world-only fact reader (eligibility/fence-overlay.ts heldRowSql), one row per distinct held cell. */
   listHeldFenceCells(keys: readonly HeldFenceCellKey[]): Promise<HeldFenceCellRow[]>;
+  /** The newest live fact at each fence row key: its tier, activation flag and pending supersede ref (eligibility/stamp.ts). */
+  listFenceRowTrust(keys: readonly FenceRowKey[]): Promise<FenceRowTrust[]>;
+  /** GBRA-156: the exact identity candidates of whois, the owner identity and contact linking (engine-sql/exact-identity.ts), by (source_id, slug) in C order. */
+  listExactIdentityCandidates(opts: ExactIdentityStatementOpts): Promise<ExactIdentityRow[]>;
+  /** relational-reads.ts `readAdmittedPageRefs`: the refs naming a live page `policy` admits, in no set order. */
+  readAdmittedPageRefs(refs: readonly PageRefRow[], policy: PageReadPolicy): Promise<PageRefRow[]>;
+  /** relational-reads.ts `readAdmittedPageDateFields`: the date inputs of the admitted refs' pages, in no set order. */
+  readAdmittedPageDateFields(refs: readonly PageRefRow[], policy: PageReadPolicy): Promise<PageDateFieldsRow[]>;
+  /** relational-reads.ts `readPageDateFieldsByIds`: the date inputs of each id's page row, in no set order. */
+  readPageDateFieldsByIds(ids: readonly number[]): Promise<PageDateFieldsByIdRow[]>;
+  /** relational-reads.ts `readPageSynopses`: title, type and bounded body prefix of each visible admitted ref. */
+  readPageSynopses(refs: readonly PageRefRow[], policy?: PageReadPolicy): Promise<RelationalPageRow[]>;
+  /** relational-reads.ts `readSeedTitleSlugs`: at most two slugs of live typed pages titled `title`. */
+  readSeedTitleSlugs(sourceId: string, types: readonly string[], title: string): Promise<string[]>;
+  /** attendance-pages.ts `listAttendanceMatches`: at most four live person pages of `sourceId` an attendee entry can name. */
+  listAttendanceMatches(sourceId: string, lookup: AttendanceLookup): Promise<AttendanceMatchRow[]>;
   /** #5575 ENG-1: the fence overlay's read of one page's incoming world fence rows (eligibility/fence-overlay.ts loadFenceChunkOverlay), one row per incoming row in order; `hideHeld` adds heldRowSql for the caller in context. */
   readFenceOverlayRows(page: { sourceId: string; slug: string }, incoming: readonly FenceOverlayIncomingRow[], opts: { hideHeld: boolean }): Promise<FenceOverlayRow[]>;
   /** The retrieval reflex's alias live recheck: the live pages in the scope at `slugs`, as (slug, source_id), in no set order. */

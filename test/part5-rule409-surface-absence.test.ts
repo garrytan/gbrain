@@ -5,8 +5,8 @@ import { interfaceMethods } from './engine-parity/coverage.ts';
 const historicalNames = fixture.names;
 
 test('Rule409 historical surface fixture is complete, unique, and sorted', () => {
-  expect(historicalNames).toHaveLength(371);
-  expect(new Set(historicalNames).size).toBe(371);
+  expect(historicalNames).toHaveLength(362);
+  expect(new Set(historicalNames).size).toBe(362);
   expect(historicalNames).toEqual([...historicalNames].sort());
 });
 

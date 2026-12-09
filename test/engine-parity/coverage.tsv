@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 845/1085
+# covered: 854/1094
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -102,6 +102,11 @@
 # fact_relevance_direct: 1/1
 # people_promotion_receipts: 6/6
 # fact_quoted_page_matches: 1/1
+# fact_owner_tier: 1/1
+# fence_row_trust: 1/1
+# exact_identity_candidates: 1/1
+# relational_page_reads: 5/5
+# attendance_matches: 1/1
 # purge_trust_proposals_direct: 1/1
 # access_member_insert_direct: 1/1
 # rename_alias_direct: 1/1
@@ -489,7 +494,7 @@ readRetainedSources	retained_sources_direct	yes	3	no	yes	yes	serves
 listAccessGroupMemberships	access_group_diagnostics_direct	yes	2	no	yes	yes	serves
 listAccessMemberStatuses	access_group_diagnostics_direct	yes	2	no	yes	yes	serves
 listArchivedSourceRows	source_archive_direct	yes	2	no	yes	yes	serves
-archiveSource	source_archive_direct	yes	2	no	yes	yes	serves
+archiveSource	source_archive_direct	yes	7	no	yes	yes	serves
 countSourcePages	source_page_count_direct	yes	2	no	yes	yes	serves
 listFactsForRelevance	fact_relevance_direct	yes	2	no	yes	yes	serves
 readPeoplePromotionReceipt	people_promotion_receipts	yes	2	no	yes	yes	serves
@@ -498,7 +503,16 @@ insertPeoplePromotionReceipt	people_promotion_receipts	yes	2	no	yes	yes	serves
 patchPeoplePromotionReceipt	people_promotion_receipts	yes	2	no	yes	yes	serves
 acquirePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
 releasePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
-listFactQuotedPageMatches	fact_quoted_page_matches	yes	2	no	yes	yes	serves
+listFactQuotedPageMatches	fact_quoted_page_matches	yes	3	no	yes	yes	serves
+listOwnerTierFacts	fact_owner_tier	yes	1	no	yes	yes	serves
+listFenceRowTrust	fence_row_trust	yes	2	no	yes	yes	serves
+listExactIdentityCandidates	exact_identity_candidates	yes	1	no	yes	yes	serves
+readAdmittedPageRefs	relational_page_reads	yes	1	no	yes	yes	serves
+readAdmittedPageDateFields	relational_page_reads	yes	1	no	yes	yes	serves
+readPageDateFieldsByIds	relational_page_reads	yes	1	no	yes	yes	serves
+readPageSynopses	relational_page_reads	yes	1	no	yes	yes	serves
+readSeedTitleSlugs	relational_page_reads	yes	1	no	yes	yes	serves
+listAttendanceMatches	attendance_matches	yes	1	no	yes	yes	serves
 deletePurgedPageTrustProposals	purge_trust_proposals_direct	yes	2	no	yes	yes	serves
 insertAccessMember	access_member_insert_direct	yes	2	no	yes	yes	serves
 recordRenameAlias	rename_alias_direct	yes	2	no	yes	yes	serves
@@ -583,7 +597,7 @@ lockGenerationKey	fence_holds_direct	yes	2	no	yes	yes	serves
 readFactPreimages	fact_preimages_direct	yes	2	no	yes	yes	serves
 restoreFactPreimage	fact_preimages_direct	yes	1	no	yes	yes	serves
 listFactIdsBySourcePrefix	fact_preimages_direct	yes	1	no	yes	yes	serves
-expireFactRows	fact_preimages_direct	yes	2	no	yes	yes	serves
+expireFactRows	fact_preimages_direct	yes	4	no	yes	yes	serves
 expireFactSuperseded	fact_expiry_direct	yes	1	no	yes	yes	serves
 expireFactAtDate	fact_expiry_direct	yes	4	no	yes	yes	serves
 insertWithdrawalEffects	remirror_effects_direct	yes	2	no	yes	yes	serves
@@ -897,21 +911,21 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	3	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	34	no	yes	yes	serves
+transaction	lifecycle	yes	37	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	78	yes	yes	yes	serves
+getPage	pages	yes	83	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	290	yes	yes	yes	serves
+putPage	pages	yes	297	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	74	yes	yes	yes	serves
+softDeletePage	pages	yes	80	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	10	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
@@ -967,7 +981,7 @@ generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
 upsertChunks	chunks	yes	27	yes	yes	yes	serves
-sealChunks	chunks	yes	28	no	yes	yes	serves
+sealChunks	chunks	yes	32	no	yes	yes	serves
 getChunks	chunks	yes	28	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
@@ -1092,7 +1106,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	42	yes	yes	yes	serves
-insertFacts	facts	yes	25	no	yes	yes	serves
+insertFacts	facts	yes	28	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	9	no	yes	yes	serves
 listFactsByEntity	facts	yes	16	yes	yes	yes	serves
@@ -1135,7 +1149,7 @@ rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	1	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
 resolveAliases	sync_aliases	yes	12	no	yes	yes	serves
-setPageAliases	sync_aliases	yes	12	no	yes	yes	serves
+setPageAliases	sync_aliases	yes	14	no	yes	yes	serves
 replaceDerivedAliases	sync_aliases	yes	6	no	yes	yes	refuses:pages
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	2	no	yes	yes	serves
@@ -1157,7 +1171,7 @@ readPersistenceBrainId	import_guards	yes	1	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	2	no	yes	yes	serves
 insertLocalWriterRow	import_guards	yes	2	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	7	no	yes	yes	serves
-applyTransactionSettings	import_guards	yes	9	no	yes	yes	serves
+applyTransactionSettings	import_guards	yes	12	no	yes	yes	serves
 readLedgerSource	import_guards	yes	6	no	yes	yes	serves
 isFolderRestricted	import_guards	yes	1	no	yes	yes	refuses:access_control
 beginSnapshotRead	import_guards	no	0	no	-	-	-

@@ -2,14 +2,15 @@
 //! seed pages the caller's read policy admits, and the title and bounded body prefix of each page the
 //! walk reached, and the title seed that names a typed page.
 //!
-//! Members: readAdmittedPageRefs, readPageSynopses, readSeedTitleSlugs.
+//! Members: readAdmittedPageRefs, readAdmittedPageDateFields, readPageDateFieldsByIds, readPageSynopses,
+//! readSeedTitleSlugs.
 //!
 //! Keys: this module adds none. It reads page and source records through `pages.rs` and
 //! `sources.rs`, and judges each page by the parent's read scope (`passes_read_scope`).
 
 use super::{PageReadScope, PageRef, passes_read_scope, sources_by_id};
 use crate::Store;
-use crate::cli_reads::pg_text::pg_lower;
+use crate::cli_reads::pg_text::{fm_text, pg_lower};
 use crate::cli_reads::reads::retired;
 use crate::error::Result;
 use crate::facts::OwnerOnlyCache;
@@ -28,6 +29,27 @@ fn served(page: &PageRecord) -> bool {
     match page.text_projection_revision.as_deref() {
         Some(rev) => rev == page.knowledge_revision || rev == ACTIVATION_SERVED_REVISION,
         None => false,
+    }
+}
+
+const MEETING_KINDS: [&str; 3] = ["meeting", "transcript", "call"];
+const MEETING_PREFIXES: [&str; 5] = ["meetings/", "meeting/", "transcripts/", "transcript/", "calls/"];
+
+/// The attendance clause `readSeedTitleSlugs` adds when `types` names `meeting`: a `source` page whose
+/// lowered `subtype` or `legacy_type` is a meeting kind or whose lowered slug starts with a meeting
+/// prefix, or a `note` page whose lowered `legacy_type` is a meeting kind.
+fn meeting_like(page: &PageRecord) -> bool {
+    let kind = |key: &str| {
+        let text = pg_lower(&fm_text(&page.frontmatter, key).unwrap_or_default());
+        MEETING_KINDS.contains(&text.as_str())
+    };
+    match page.page_type.as_str() {
+        "source" => {
+            let slug = pg_lower(&page.slug);
+            kind("subtype") || kind("legacy_type") || MEETING_PREFIXES.iter().any(|p| slug.starts_with(p))
+        }
+        "note" => kind("legacy_type"),
+        _ => false,
     }
 }
 
@@ -176,8 +198,9 @@ impl Store {
     }
 
     /// `readSeedTitleSlugs(sourceId, types, title)`: at most two slugs of live pages of `source_id`
-    /// whose type is one of `types`, whose lowered title equals the lowered `title`, and which are
-    /// not retired (`retiredPageSql`). The SQL statement sets no order; this answers in page-key
+    /// whose type is one of `types` (or, when `types` names `meeting`, a page the attendance clause
+    /// counts as a meeting: `meeting_like`), whose lowered title equals the lowered `title`, and which
+    /// are not retired (`retiredPageSql`). The SQL statement sets no order; this answers in page-key
     /// order.
     pub fn read_seed_title_slugs(
         &self,
@@ -190,11 +213,12 @@ impl Store {
         }
         let read = self.read()?;
         let wanted = pg_lower(title);
+        let meeting = types.iter().any(|t| t == "meeting");
         let mut slugs = Vec::new();
         for p in all_pages(&*read)? {
             if p.source_id == source_id
                 && p.deleted_at_us.is_none()
-                && types.contains(&p.page_type)
+                && (types.contains(&p.page_type) || (meeting && meeting_like(&p)))
                 && pg_lower(&p.title) == wanted
                 && !retired(&p.frontmatter)
                 && !page_marked(&*read, p.id)?
