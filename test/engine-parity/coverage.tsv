@@ -6,12 +6,12 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2009/2629
+# covered: 2011/2629
 # facts_second: 12/32
 # repair_followup: 14/28
 # repair_foundations: 13/54
 # lifecycle: 21/22
-# pages: 104/156
+# pages: 105/156
 # search: 7/8
 # search_reads: 11/11
 # link_reads: 15/15
@@ -76,7 +76,7 @@
 # code_edges: 9/10
 # eval_capture: 5/5
 # salience_enrich: 6/6
-# trust: 23/32
+# trust: 24/32
 # open_loops: 5/5
 # loop_mutes: 8/8
 # source_archive: 0/2
@@ -268,7 +268,7 @@ getPage	pages	yes	240	yes	yes	yes	serves
 readPageSnapshot	pages	yes	116	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	10	no	yes	yes	serves
 lockPageKeys	pages	yes	11	no	yes	yes	serves
-putPage	pages	yes	1105	yes	yes	yes	serves
+putPage	pages	yes	1106	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	56	yes	yes	yes	serves
@@ -326,7 +326,7 @@ readPageIdentity	pages	no	0	no	-	-	-
 markSourceSynced	pages	yes	16	no	yes	yes	serves
 advanceSyncCheckpoint	pages	no	0	no	-	-	-
 countSourcePages	pages	no	0	no	-	-	-
-readSourcesNotReadable	pages	no	0	no	-	-	-
+readSourcesNotReadable	pages	yes	1	no	yes	yes	serves
 insertSource	pages	yes	9	no	yes	yes	serves
 deleteSourceRecord	pages	yes	3	no	yes	yes	serves
 readPageSizeRows	pages	yes	3	no	yes	yes	serves
@@ -780,7 +780,7 @@ listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	yes	1	no	yes	yes	serves
 listEvalCandidateQueries	contradictions	yes	1	no	yes	yes	serves
 readLastContradictionsPromptVersion	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	109	yes	yes	yes	serves
+insertFact	facts	yes	110	yes	yes	yes	serves
 insertFacts	facts	yes	188	no	yes	yes	serves
 deleteFactsForPage	facts	yes	7	no	yes	yes	serves
 expireFact	facts	yes	54	no	yes	yes	serves
@@ -2047,12 +2047,12 @@ findAnomalies	salience_enrich	yes	8	yes	yes	yes	serves
 countZeroWeightWithTakes	salience_enrich	yes	1	no	yes	yes	serves
 listGlobalPurgeWithdrawals	trust	yes	1	no	yes	yes	serves
 hasCoveringFactWithdrawal	trust	yes	4	no	yes	yes	serves
-insertFactWithdrawal	trust	yes	36	no	yes	yes	serves
+insertFactWithdrawal	trust	yes	37	no	yes	yes	serves
 isFactWithdrawn	trust	yes	3	no	yes	yes	serves
 isFactPurged	trust	yes	5	no	yes	yes	serves
 listFactWithdrawalDates	trust	yes	1	no	yes	yes	serves
 moveFactWithdrawalSubject	trust	no	0	no	-	-	-
-hasFactWithdrawalForSubject	trust	no	0	no	-	-	-
+hasFactWithdrawalForSubject	trust	yes	1	no	yes	yes	serves
 listFactWithdrawalKeys	trust	yes	1	no	yes	yes	serves
 readSourcePurgeFlags	trust	yes	7	no	yes	yes	serves
 listPurgedTakeRows	trust	yes	4	no	yes	yes	serves
