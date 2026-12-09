@@ -4,6 +4,9 @@ import type { ParsedQueryOperators } from '../search/query-operators.ts';
 import type { OperationContext } from './contract.ts';
 import { visibleOpHits } from './search-citation.ts';
 import { withoutHiddenCitationHits } from '../search/evidence.ts';
+import { countEvidenceTokens } from '../search/evidence-delivery.ts';
+import { resultTokens } from '../search/token-budget.ts';
+import type { DeliveryMeta } from '../search/evidence-delivery.ts';
 
 export async function visibleRecallKeywordRows(ctx: OperationContext, queryText: string, rows: SearchResult[],
   opts: SearchOpts, operators?: ParsedQueryOperators): Promise<SearchResult[]> {
@@ -35,4 +38,35 @@ export async function visibleRecallPageRows(ctx: OperationContext, query: string
   opts: SearchOpts, operators?: ParsedQueryOperators): Promise<SearchResult[]> {
   if (ctx.remote === false) return rows;
   return searched ? visibleOpHits(ctx, { query }, rows, opts, null, operators) : visibleRecallKeywordRows(ctx, query, rows, opts, operators);
+}
+
+/**
+ * A result row's cost in recall's packing. A delivered block costs what delivery counted (its text and title in
+ * delivery's tokenizer), so recall never re-cuts a set delivery already fit using a different estimator.
+ */
+
+export function recallResultCost(delivery: DeliveryMeta | undefined): (r: SearchResult) => number {
+  if (!delivery) return resultTokens;
+  return r => r.delivered ? r.delivered.tokens + countEvidenceTokens(r.title ?? '', delivery.tokenizer) : resultTokens(r);
+}
+
+/**
+ * The final hidden-citation safety filter can drop a delivered row or redact its text after
+ * deliverEvidence already computed the delivery aggregates. When it changed any row's text or the
+ * membership, recount the aggregates from the rows actually delivered; when nothing changed, the
+ * metadata stays exactly as computed (a full-visibility reader keeps master's bytes).
+ */
+export function recountDeliveryAfterSafetyFilter(delivery: DeliveryMeta | undefined, before: SearchResult[], after: SearchResult[]): DeliveryMeta | undefined {
+  if (!delivery) return undefined;
+  const changed = before.length !== after.length
+    || before.some((r, i) => r !== after[i]
+      && (r.page_id !== after[i].page_id || r.chunk_id !== after[i].chunk_id || r.chunk_text !== after[i].chunk_text));
+  if (!changed) return delivery;
+  const tokensDelivered = after.reduce((n, r) => n + countEvidenceTokens(r.chunk_text ?? '', delivery.tokenizer), 0);
+  return {
+    ...delivery,
+    tokens_delivered: tokensDelivered,
+    budget_used: tokensDelivered + after.reduce((n, r) => n + countEvidenceTokens(r.title ?? '', delivery.tokenizer), 0),
+    blocks: after.length,
+  };
 }

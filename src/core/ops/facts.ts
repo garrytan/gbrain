@@ -38,7 +38,8 @@ import { filterExcludedRows, matchesNegativeFilter, type ParsedQueryOperators } 
 import { emitQueryOperatorNotices, parseAndValidateQueryOperators, safeOperatorsMeta } from '../search/operator-errors.ts';
 import { dedupResults } from '../search/dedup.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
-import { packToBudget, estimateTokens, resultTokens } from '../search/token-budget.ts';
+import { packToBudget, estimateTokens } from '../search/token-budget.ts';
+import { recallResultCost, recountDeliveryAfterSafetyFilter } from './recall-citation.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { isAvailable } from '../ai/gateway.ts';
 // #4209: the named entity-hints cap — surfaced in the extract_facts param
@@ -244,37 +245,6 @@ function recallClaimColumns(row: { id: number; quoted?: string; claim_metric?: s
   const claim = claimColumns(row);
   if (!row.quoted) return claim;
   return Object.fromEntries(Object.entries(claim).map(([key, value]) => [key, typeof value === 'string' ? fenceTranscriptText(value, `fact ${row.id}`) : value]));
-}
-
-/**
- * A result row's cost in recall's packing. A delivered block costs what delivery counted (its text and title in
- * delivery's tokenizer), so recall never re-cuts a set delivery already fit using a different estimator.
- */
-
-function recallResultCost(delivery: DeliveryMeta | undefined): (r: SearchResult) => number {
-  if (!delivery) return resultTokens;
-  return r => r.delivered ? r.delivered.tokens + countEvidenceTokens(r.title ?? '', delivery.tokenizer) : resultTokens(r);
-}
-
-/**
- * The final hidden-citation safety filter can drop a delivered row or redact its text after
- * deliverEvidence already computed the delivery aggregates. When it changed any row's text or the
- * membership, recount the aggregates from the rows actually delivered; when nothing changed, the
- * metadata stays exactly as computed (a full-visibility reader keeps master's bytes).
- */
-export function recountDeliveryAfterSafetyFilter(delivery: DeliveryMeta | undefined, before: SearchResult[], after: SearchResult[]): DeliveryMeta | undefined {
-  if (!delivery) return undefined;
-  const changed = before.length !== after.length
-    || before.some((r, i) => r !== after[i]
-      && (r.page_id !== after[i].page_id || r.chunk_id !== after[i].chunk_id || r.chunk_text !== after[i].chunk_text));
-  if (!changed) return delivery;
-  const tokensDelivered = after.reduce((n, r) => n + countEvidenceTokens(r.chunk_text ?? '', delivery.tokenizer), 0);
-  return {
-    ...delivery,
-    tokens_delivered: tokensDelivered,
-    budget_used: tokensDelivered + after.reduce((n, r) => n + countEvidenceTokens(r.title ?? '', delivery.tokenizer), 0),
-    blocks: after.length,
-  };
 }
 
 /**
