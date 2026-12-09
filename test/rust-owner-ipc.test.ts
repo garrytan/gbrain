@@ -1167,7 +1167,7 @@ describe('a Rust owner whose engine does not report persistence_journal', () => 
         ['executeRaw', e => e.executeRaw('SELECT 1')],
         // transaction is served in process now; a client refuses it with the owner-socket refusal (tested elsewhere).
         // A member the Rust store does not serve: this remains an immediate local refusal.
-        ['readPlainSyncSource', e => e.readPlainSyncSource('default')],
+        ['listKnownNames', e => e.listKnownNames({} as never)],
       ];
       for (const [member, call] of calls) {
         expect(member in STORE_MEMBERS).toBe(false);
