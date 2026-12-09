@@ -1033,6 +1033,7 @@ jobs:
           # A seeded store refuses a suppressFlagged read by name instead of answering it unfiltered.
           lane seeded-suppress-flagged "env $req bash scripts/run-with-receipt.sh rust-store seeded-suppress-flagged -- $t test/rust-engine-seeded-suppress-flagged.test.ts"
           lane store "env $arm $t test/rust-engine-store.test.ts test/rust-engine-shell.test.ts test/rust-engine-differential.test.ts test/rust-engine-store-snapshot.test.ts"
+          lane a2-owner-recovery "env $arm $t test/rust-owner-ipc-a2-recovery.test.ts"
           # Parity files. A new Bun process cost about 2.4 s of CPU before its first test (measured: the same 20 small
           # files alone, then in one process, 3 at a time on 3 CPUs), and 548 of the 549 files ran under 30 s on the
           # macOS runner (run 47392403858), so one process per file spent most of the pool starting Bun.
