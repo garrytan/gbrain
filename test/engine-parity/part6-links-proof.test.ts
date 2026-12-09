@@ -5,13 +5,21 @@
  * changed relationship, scoped page, or twin state. No raw SQL fixture bypasses
  * the SQL oracle or the Rust store adapter.
  */
-import { describe, expect } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
 import type { BrainEngine, LinkBatchInput } from '../../src/core/engine.ts';
 import type { RelationshipStateRow } from '../../src/core/link-relationships.ts';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
+import { openRustEngine } from '../../src/core/rust-engine.ts';
+import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { parityArms } from './harness.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
+import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
+import { seedInto } from '../helpers/shadow-seed-fixture.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { loadRustArmAddon, rustArmRequested } from './rust-arm.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -151,4 +159,79 @@ describe('Part 6a links capability proof', () => {
         transitionsMoved: moved.transitionsMoved, deduplicated: moved.deduplicated, survivorKeys: survivorKeys.length };
     },
   );
+});
+
+/** The store lacks the global owner-only mark's derived-page metadata, so it must refuse instead of leaking a probe, size or status. */
+for (const backend of testBackends()) describe(`Part 6a lineage closure [${backend}]`, () => {
+  type Seed = { dir: string; primary: BrainEngine; rust?: BrainEngine; close: () => Promise<void>; id: number };
+  const seeds = new Map<string, Seed>();
+  const slug = 'links/derived-diagnostic';
+  const reads: Array<[string, (engine: BrainEngine, id: number) => Promise<unknown>, unknown]> = [
+    ['probePageTypes', engine => engine.probePageTypes([['note']], { sourceId: 'default', excludePrivate: true }), { present: [false], available: [] }],
+    ['readLongPageSizes', (engine, id) => engine.readLongPageSizes([id], { sourceId: 'default', excludePrivate: true }, { includeTimeline: false }), []],
+    ['listPageStatusByRef', engine => engine.listPageStatusByRef([{ source_id: 'default', slug }], { excludePrivate: true }), []],
+  ];
+
+  beforeAll(async () => {
+    for (const mark of ['unguarded', 'row_security']) {
+      const dir = mkdtempSync('/var/tmp/part6-lineage-');
+      let primary: BrainEngine;
+      let close: () => Promise<void>;
+      if (backend === 'postgres') {
+        const opened = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+        primary = opened.engine;
+        close = opened.close;
+      } else {
+        const pglite = new PGLiteEngine();
+        await pglite.connect({});
+        await pglite.initSchema();
+        primary = pglite;
+        close = () => pglite.disconnect();
+      }
+      const page = await primary.putPage(slug, note('Derived diagnostic', { compiled_truth: 'derived diagnostic body', frontmatter: { status: 'secret' } }));
+      await installChunks(primary, slug, [chunk(0, 'derived diagnostic body')]);
+      await withEngineScope(primary, async () => {
+        expect(await reads[0]![1](primary, page.id)).toEqual({ present: [true], available: null });
+        expect(await reads[1]![1](primary, page.id)).toEqual([{ id: page.id, chars: 23, bytes: 23 }]);
+        expect(await reads[2]![1](primary, page.id)).toEqual([{ source_id: 'default', slug, status: 'secret' }]);
+      });
+      // The global closure hides a row only when it has derived lineage. The seed deliberately omits this metadata, so
+      // the Rust adapter must inspect the copied global mark and refuse before its otherwise-unaware native readers run.
+      await primary.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+        VALUES ('pages', $1, 'pages', '99999', 'default')`, [String(page.id)]);
+      await primary.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) VALUES ('*', $1)`, [mark]);
+      await primary.executeRaw('SELECT gbrain_owner_only_hold()');
+      let rust: BrainEngine | undefined;
+      if (rustArmRequested()) {
+        const addon = await loadRustArmAddon();
+        const { storePath } = await seedInto(primary, addon, dir, backend);
+        rust = openRustEngine({ addon, databasePath: storePath });
+        await rust.connect({ engine: 'pglite', database_path: storePath } as never);
+      }
+      seeds.set(mark, { dir, primary, rust, close, id: page.id });
+    }
+  }, 180_000);
+
+  afterAll(async () => {
+    for (const seed of seeds.values()) {
+      await seed.rust?.disconnect();
+      await seed.close();
+      rmSync(seed.dir, { recursive: true, force: true });
+    }
+  });
+
+  for (const mark of ['unguarded', 'row_security']) {
+    for (const [member, read, hidden] of reads) test(`${member} hides the marked SQL row and Rust refuses (${mark})`, async () => {
+      const seed = seeds.get(mark)!;
+      await withEngineScope(seed.primary, async () => {
+        expect(await read(seed.primary, seed.id)).toEqual(hidden);
+        if (seed.rust) {
+          const error = await read(seed.rust, seed.id).then(() => null, (caught: unknown) => caught);
+          expect(error).toMatchObject({ code: 'engine_capability_missing' });
+          expect(namedRefusalOf(error)).toBe('owner_only_closed');
+          expect((error as { detail: string }).detail).toContain(`member=${member} (`);
+        }
+      });
+    });
+  }
 });
