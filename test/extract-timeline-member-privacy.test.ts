@@ -20,12 +20,15 @@ import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { unquoteAnyTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import { importFromContent } from '../src/core/import-file.ts';
-import { restoreSourceBlocks } from '../src/core/timeline-source-blocks.ts';
+import { restoreSourceBlocks, sourceBlocks } from '../src/core/timeline-source-blocks.ts';
 import { withoutHiddenSourceBullets } from '../src/core/ops/timeline-quote.ts';
 import { parseMarkdown } from '../src/core/markdown.ts';
 import { remoteTargetHidden } from '../src/core/persistence/page-visibility.ts';
 import { randomUUID } from 'node:crypto';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 
 const HIDDEN = 'meetings/mw-c11-private';
 const ENTITY = 'people/cedar-example';
@@ -311,3 +314,159 @@ for (const arm of arms) test(`${arm}: source filtering preserves public, missing
     expect(await engine.getTimeline(ENTITY, { sourceId: 'default' })).toHaveLength(8);
   } finally { await live?.close(); await close(); }
 }, 180_000);
+
+for (const arm of arms) test(`${arm}: hidden citations never enter edit diffs, receipts or matching`, async () => {
+  const { engine, close } = await open(arm);
+  let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
+  const secret = 'zqneonhiddenbullet';
+  const detail = 'zqneonhiddendetail';
+  try {
+    await memberKey(engine);
+    await engine.putPage(HIDDEN, { type: 'note', title: 'Hidden', compiled_truth: 'Private.', frontmatter: { readable_by: [FIXTURE_OWNER] } });
+    const bullet = `- **2025-06-18** | ${HIDDEN} — ${secret}\n  ${detail}`;
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: `Public prose.\n${bullet}`, timeline: '', frontmatter: {} });
+    live = await startServeHttp(engine, { surface: 'full' });
+    const requestId = randomUUID();
+    const edited = await rawCall(live.base, 'edit_page', { slug: ENTITY, expected_revision: (await engine.readPageSnapshot(ENTITY, { sourceId: 'default' }))!.revision, edits: [{ old_text: 'Public prose.', new_text: 'Changed public prose.' }], request_id: requestId });
+    expect({ ok: edited.ok, code: edited.code, message: edited.message }).toEqual({ ok: true, code: '', message: '' });
+    const receipt = await rawCall(live.base, 'get_write_request', { request_id: requestId });
+    expect(receipt.ok).toBe(true);
+    for (const reply of [edited, receipt]) for (const hidden of [HIDDEN, secret, detail]) expect(reply.text).not.toContain(hidden);
+    for (const old_text of [secret, 'zqneonmissingbullet']) {
+      const answer = await rawCall(live.base, 'edit_page', { slug: ENTITY, expected_revision: (await engine.readPageSnapshot(ENTITY, { sourceId: 'default' }))!.revision, edits: [{ old_text, new_text: 'Replaced.' }] });
+      expect(answer.ok).toBe(false);
+      expect(answer.text).toContain('edit_no_match');
+    }
+    const stored = (await engine.getPage(ENTITY))!;
+    expect(stored.compiled_truth).toContain(bullet);
+    expect(stored.compiled_truth).toContain('Changed public prose.');
+  } finally { await live?.close(); await close(); }
+}, 180_000);
+
+for (const arm of arms) test(`${arm}: hidden citation restoration leaves the caller intent and empty guard intact`, async () => {
+  const { engine, close } = await open(arm);
+  let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
+  const secret = 'zqneonintentsecret';
+  try {
+    await memberKey(engine);
+    await engine.putPage(HIDDEN, { type: 'note', title: 'Hidden', compiled_truth: 'Private.', frontmatter: { readable_by: [FIXTURE_OWNER] } });
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: `Public prose.\n- **2025-06-18** | ${HIDDEN} — ${secret}`, timeline: '', frontmatter: {} });
+    live = await startServeHttp(engine, { surface: 'full' });
+    const content = '---\ntype: person\ntitle: Cedar Example\n---\nChanged prose.';
+    const requestId = randomUUID();
+    const saved = await rawCall(live.base, 'put_page', { slug: ENTITY, content, expected_revision: (await engine.readPageSnapshot(ENTITY, { sourceId: 'default' }))!.revision, request_id: requestId });
+    expect({ ok: saved.ok, code: saved.code, message: saved.message }).toEqual({ ok: true, code: '', message: '' });
+    const [row] = await engine.readWriteRequestsByRequestId(requestId);
+    expect(row?.intent?.content).toBe(content);
+    expect(JSON.stringify(row?.intent ?? {})).not.toContain(secret);
+    const empty = await rawCall(live.base, 'put_page', { slug: ENTITY, content: '', expected_revision: (await engine.readPageSnapshot(ENTITY, { sourceId: 'default' }))!.revision });
+    expect(empty.ok).toBe(false);
+    expect(empty.text).toContain('invalid_params');
+    expect((await engine.getPage(ENTITY))!.compiled_truth).toContain('Changed prose.');
+  } finally { await live?.close(); await close(); }
+}, 180_000);
+
+/**
+ * Carbon MUST 5 / neon NOTE 6: every read surface that answers a member's request through a public parent — the
+ * window family (lines/grep/#line), version bodies, as_of editions, indexed chunks and keyword
+ * search — filters the citation bullets of a source that member cannot read, exactly as get_page's body does.
+ */
+const RS_SECRET = 'zqreadsurfacehiddenbullet';
+const RS_DETAIL = 'zqreadsurfacehiddendetail';
+const RS_CONTROL = 'zqreadsurfacepubliccontrol';
+const RS_PARENT = 'people/rs-parent';
+for (const arm of arms) test(`${arm}: hidden citations stay out of every member read surface`, async () => {
+  const { engine, close } = await open(arm);
+  let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
+  try {
+    await memberKey(engine);
+    await engine.putPage(HIDDEN, { type: 'meeting', title: TITLE, compiled_truth: TEXT, timeline: '',
+      frontmatter: { visibility: 'private', readable_by: [FIXTURE_OWNER] } });
+    const bullet = `- **2025-06-18** | ${HIDDEN} — ${RS_SECRET}\n  ${RS_DETAIL}`;
+    live = await startServeHttp(engine, { surface: 'full' });
+    const created = await rawCall(live.base, 'put_page', { slug: RS_PARENT, content: `---\ntitle: Read surface parent\nvalid_from: 2025-01-01\n---\n${RS_CONTROL}\n${bullet}` });
+    expect(created.ok).toBe(true);
+    const surfaces: Array<[string, Record<string, unknown>]> = [
+      ['get_page', { slug: RS_PARENT, lines: { from: 1, count: 80 } }],
+      ['get_page', { slug: RS_PARENT, grep: RS_CONTROL }],
+      ['get_page', { slug: `${RS_PARENT}#line=2` }],
+      ['get_versions', { slug: RS_PARENT, include_body: true }],
+      ['get_page', { slug: RS_PARENT, as_of: new Date().toISOString().slice(0, 10) }],
+      ['get_chunks', { slug: RS_PARENT }],
+      ['search', { query: RS_SECRET, match: 'keyword' }],
+      ['search', { query: RS_DETAIL, match: 'keyword' }],
+    ];
+    const answers: Record<string, { ok: boolean; text: string; code: string }> = {};
+    for (const [name, args] of surfaces) {
+      const answer = await rawCall(live.base, name, args);
+      answers[`${name}:${Object.keys(args).find(k => k !== 'slug') ?? ''}`] = answer;
+      expect(answer.text).not.toContain(RS_SECRET);
+      expect(answer.text).not.toContain(RS_DETAIL);
+    }
+    expect(answers['get_page:lines']?.text).toContain(RS_CONTROL);
+    const keyword = await rawCall(live.base, 'search', { query: RS_CONTROL, match: 'keyword' });
+    expect(keyword.text).toContain(RS_PARENT.replace('people/', ''));
+    if (arm !== 'rust') {
+      // The Rust engine's typed gaps (mu10 NOTE 8): the served wire refuses the window read (readInlinePageRegions),
+      // as_of identities (listValidTimeIdentities) and version tiers (listVersionTrustTiers) for a remote caller, and
+      // known_as_of needs executeRaw, which the Rust engine does not support yet. A refusal still never carries text.
+      expect(answers['get_page:lines']?.ok).toBe(true);
+      expect(answers['get_page:grep']?.ok ?? answers['get_page:grep']?.code === 'engine_capability_missing').toBe(true);
+      expect(answers['get_versions:include_body']?.ok ?? answers['get_versions:include_body']?.code === 'engine_capability_missing').toBe(true);
+      expect(answers['get_page:as_of']?.ok ?? answers['get_page:as_of']?.code === 'engine_capability_missing').toBe(true);
+      expect(answers['get_chunks:']?.ok).toBe(true);
+    }
+  } finally { await live?.close(); await close(); }
+}, 180_000);
+
+/**
+ * Carbon MUST 6: a stale caller snapshot never resolves to its credential's replacement member. After a rebind
+ * alice -> bob, the alice snapshot neither reads alice's receipts nor mutates bob's restricted pages, on any engine.
+ */
+const SA_ALICE = 'alice-example';
+const SA_BOB = 'bob-example';
+for (const arm of arms) test(`${arm}: a rebound credential's stale snapshot writes and reads as nobody`, async () => {
+  const { engine, close } = await open(arm);
+  let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
+  try {
+    await addMember(engine, SA_ALICE, {});
+    const minted = await mintLegacyToken(engine, { name: `sa-stale-${arm}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['default'] });
+    const authOf = (member: string) => ({ token: '', clientId: `sa-stale-${arm}`, scopes: ['read', 'write'], principal: { kind: 'legacy_token' as const, id: minted.id }, member: { id: member, groups: [] }, sourceId: 'default', allowedSources: ['default'] });
+    await bindCredential(engine, { kind: 'token', id: minted.id }, { member: SA_ALICE });
+    const dispatch = async (name: string, params: Record<string, unknown>, auth: unknown) => {
+      const out = await dispatchToolCall(engine, name, params, { remote: true, transport: 'http', sourceId: 'default', takesHoldersAllowList: ['world'], auth } as never);
+      return { isError: out.isError === true, text: out.content.map(c => c.text).join('\n') };
+    };
+    const write = await dispatch('put_page', { slug: 'notes/sa-alice', content: '---\ntitle: Alice note\nreadable_by: [alice-example]\n---\nAlice only body.' }, authOf(SA_ALICE));
+    expect(write.isError).toBe(false);
+    const requestId = (JSON.parse(write.text).request_id ?? JSON.parse(write.text).write_request?.request_id) as string;
+    await addMember(engine, SA_BOB, {});
+    await engine.putPage('notes/sa-bob', { type: 'note', title: 'Bob note', compiled_truth: 'Bob only body.', timeline: '', frontmatter: { readable_by: [SA_BOB] } });
+    await bindCredential(engine, { kind: 'token', id: minted.id }, { member: SA_BOB });
+    const stale = authOf(SA_ALICE);
+    const receipt = await dispatch('get_write_request', { request_id: requestId }, stale);
+    expect(receipt.isError).toBe(true);
+    const list = await dispatch('list_write_requests', {}, stale);
+    expect(list.text).not.toContain('Alice only body.');
+    for (const [name, params] of [
+      ['add_tag', { slug: 'notes/sa-bob', tag: 'sa-stale-tag' }],
+      ['edit_page', { slug: 'notes/sa-bob', edits: [{ old_text: 'Bob only body.', new_text: 'Changed by stale writer.' }] }],
+      ['delete_page', { slug: 'notes/sa-bob' }],
+    ] as const) {
+      const out = await dispatch(name, params as unknown as Record<string, unknown>, stale);
+      expect(out.isError).toBe(true);
+    }
+    const honest = await dispatch('put_page', { slug: 'notes/sa-bob-honest', content: '---\ntitle: Bob writes\nreadable_by: [bob-example]\n---\nBob honest body.' }, authOf(SA_BOB));
+    expect(honest.isError).toBe(false);
+  } finally { await live?.close(); await close(); }
+}, 180_000);
+
+/**
+ * Carbon NOTE 7: the read and save paths must agree with link extraction on the Chinese dated citation form too.
+ */
+test('sourceBlocks reads the Chinese dated citation form', () => {
+  const blocks = sourceBlocks(`Public prose.\n- 2026年6月18日 | ${HIDDEN} — zqcnhiddenbullet\n  zqcnhiddendetail`);
+  expect(blocks.map(block => block.source)).toEqual(['', HIDDEN]);
+  expect(blocks[1]!.text).toContain('zqcnhiddenbullet');
+  expect(blocks[1]!.text).toContain('zqcnhiddendetail');
+});

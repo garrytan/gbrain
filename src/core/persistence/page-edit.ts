@@ -12,6 +12,7 @@
  * protected segment is refused, so canonical bytes outside the edited spans
  * are preserved byte for byte.
  */
+import { sourceBlocks } from '../timeline-source-blocks.ts';
 import type { Page } from '../types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
@@ -302,7 +303,7 @@ async function assertSegmentedWithinVisible(engine: BrainEngine, page: { pageId:
   if (await hiddenBefore(engine, await openSegmentedBody(engine, page), within.byte_end, 'stored')) throw hiddenWithinError();
 }
 
-function bodySegments(body: string, remote: boolean, segmented: boolean, omitRows?: ReadonlySet<number>): Segment[] {
+function bodySegments(body: string, remote: boolean, segmented: boolean, omitRows?: ReadonlySet<number>, hiddenSources?: ReadonlySet<string>): Segment[] {
   if (remote && sanitizeText(body) !== body) {
     throw editError('edit_invalid', 'This page contains bytes the remote view cannot reproduce.',
       'Edit it from the brain host with put_page or the local CLI.');
@@ -326,7 +327,14 @@ function bodySegments(body: string, remote: boolean, segmented: boolean, omitRow
   }
   if (open) throw unrepairedFence();
   if (cursor < body.length) segments.push(text(body.slice(cursor)));
-  return segments;
+  return hiddenSources?.size ? segments.flatMap(segment => {
+    if (!segment.editable) return [segment];
+    const blocks = sourceBlocks(segment.canonical);
+    return blocks.map((block, index) => {
+      const canonical = block.text + (index < blocks.length - 1 ? '\n' : '');
+      return hiddenSources.has(block.source) ? { canonical, view: '', editable: false } : text(canonical);
+    });
+  }) : segments;
 }
 
 function text(value: string): Segment { return { canonical: value, view: value, editable: true }; }
@@ -340,14 +348,14 @@ function unrepairedFence(): OperationError {
  * `content`; adjacent editable pieces coalesce so a match may span the
  * frontmatter, body and timeline sentinel like any ordinary text.
  */
-function pageSegments(page: Page, tags: string[], remote: boolean, omitRows?: ReadonlySet<number>): Segment[] {
+function pageSegments(page: Page, tags: string[], remote: boolean, omitRows?: ReadonlySet<number>, hiddenSources?: ReadonlySet<string>): Segment[] {
   const head = serializePageToMarkdown({ ...page, compiled_truth: '', timeline: '' }, tags).slice(0, -1);
   const segmented = isSegmentedPage(page);
-  const timeline = bodySegments(page.timeline ?? '', remote, segmented, omitRows);
+  const timeline = bodySegments(page.timeline ?? '', remote, segmented, omitRows, hiddenSources);
   const sentinel = '\n\n<!-- timeline -->\n\n';
   // A remote view whose whole timeline is protected has no sentinel either.
   const sentinelSegment = timeline.some(segment => segment.view.length > 0) ? text(sentinel) : { canonical: sentinel, view: '', editable: false };
-  const pieces = [text(head), ...bodySegments(page.compiled_truth ?? '', remote, segmented, omitRows),
+  const pieces = [text(head), ...bodySegments(page.compiled_truth ?? '', remote, segmented, omitRows, hiddenSources),
     ...(page.timeline ? [sentinelSegment, ...timeline] : needsEmptyTimelineSentinel(page.compiled_truth ?? '') ? [text('\n\n<!-- timeline -->')] : []), text('\n')];
   return pieces.reduce<Segment[]>((out, piece) => {
     const last = out[out.length - 1];
@@ -386,12 +394,12 @@ function scanCeilingError(scannedBytes: number, maxScanBytes: number): Operation
  * view before and after (the only text a diff or receipt may show). `omitRows` are the fence rows held from a
  * world-only caller (GST-2891), left out of its view as get_page leaves them out.
  */
-export function applyPageEdits(page: Page, tags: string[], remote: boolean, edits: PageEdit[], within?: EditWithin, omitRows?: ReadonlySet<number>, limits?: EditWorkLimits): { content: string; before: string; after: string } {
+export function applyPageEdits(page: Page, tags: string[], remote: boolean, edits: PageEdit[], within?: EditWithin, omitRows?: ReadonlySet<number>, limits?: EditWorkLimits, hiddenSources?: ReadonlySet<string>): { content: string; before: string; after: string } {
   // #6188 (D19): edit_page never rewrites a fence; a stored fence that does not compile refuses typed, location only.
   const [defect] = scanCanonicalFences(page).defects;
   if (defect) throw targetFenceRefusal(defect, page.slug, page.source_id);
   const maxGrowthBytes = limits?.maxGrowthBytes ?? EDIT_PAGE_MAX_GROWTH_BYTES;
-  let segments = pageSegments(page, tags, remote, omitRows);
+  let segments = pageSegments(page, tags, remote, omitRows, hiddenSources);
   const before = join(segments, 'view');
   // `within` is in stored-body bytes of the page as read: canonical positions map back through the edits applied so far.
   const head = serializePageToMarkdown({ ...page, compiled_truth: '', timeline: '' }, tags).slice(0, -1).length;
@@ -639,12 +647,13 @@ export function applyPageSectionEdit(
   section: PageSectionEdit,
   omitRows?: ReadonlySet<number>,
   limits?: EditWorkLimits,
+  hiddenSources?: ReadonlySet<string>,
 ): { content: string; before: string; after: string } {
   const [defect] = scanCanonicalFences(page).defects;
   if (defect) throw targetFenceRefusal(defect, page.slug, page.source_id);
   const maxGrowthBytes = limits?.maxGrowthBytes ?? EDIT_PAGE_MAX_GROWTH_BYTES;
   const maxScanBytes = limits?.maxScanBytes ?? EDIT_PAGE_MAX_SCAN_BYTES;
-  const beforeSegments = pageSegments(page, tags, remote, omitRows);
+  const beforeSegments = pageSegments(page, tags, remote, omitRows, hiddenSources);
   const before = join(beforeSegments, 'view');
 
   const truth = page.compiled_truth ?? '';
@@ -657,7 +666,7 @@ export function applyPageSectionEdit(
   });
 
   // Compute canonical protected byte ranges inside compiled_truth (takes/facts fences).
-  const truthSegs = bodySegments(truth, false, false);
+  const truthSegs = bodySegments(truth, false, false, undefined, hiddenSources);
   const protectedRanges: Array<{ start: number; end: number }> = [];
   let bytePos = 0;
   for (const seg of truthSegs) {
@@ -669,7 +678,7 @@ export function applyPageSectionEdit(
   const rep = resolveSectionReplacement(page.slug, scan, section, protectedRanges, maxGrowthBytes);
   const newTruthBuf = Buffer.concat([truthBuf.subarray(0, rep.start), rep.bytes, truthBuf.subarray(rep.end)]);
   const newTruth = newTruthBuf.toString('utf8');
-  const afterSegments = pageSegments({ ...page, compiled_truth: newTruth }, tags, remote, omitRows);
+  const afterSegments = pageSegments({ ...page, compiled_truth: newTruth }, tags, remote, omitRows, hiddenSources);
   return { content: join(afterSegments, 'canonical'), before, after: join(afterSegments, 'view') };
 }
 

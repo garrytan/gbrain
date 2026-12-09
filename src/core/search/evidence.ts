@@ -31,6 +31,9 @@
  */
 
 import type { SearchResult } from '../types.ts';
+import type { OperationContext } from '../ops/contract.ts';
+import { filterSourceBlocks } from '../timeline-source-blocks.ts';
+import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 
 export type Evidence =
   | 'alias_hit'
@@ -143,3 +146,23 @@ export function stampEvidence(results: SearchResult[], opts: EvidenceOpts = {}):
     r.create_safety = createSafetyFor(opts.keywordMode ? classifyEvidence(r, { ...opts, keywordMode: false }) : e);
   }
 }
+
+export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown>, rows: SearchResult[]): Promise<SearchResult[]> {
+  if (ctx.remote === false || rows.length === 0) return rows;
+  const refs = new Map((await ctx.engine.listPageRefsByIds([...new Set(rows.map(r => Number(r.page_id)))]))
+    .map(r => [Number(r.id), String(r.source_id)] as const));
+  const query = String(p.query ?? '').toLowerCase();
+  const tokens = query.split(/\s+/).map(t => t.trim()).filter(t => t.length > 2);
+  const kept: SearchResult[] = [];
+  for (const row of rows) {
+    const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
+    if (!text) { kept.push(row); continue; }
+    const visible = await filterSourceBlocks(ctx.engine, refs.get(Number(row.page_id)) ?? 'default', text,
+      at => remoteTargetHidden(ctx.engine, true, refs.get(Number(row.page_id)) ?? 'default', at));
+    if (visible === text) { kept.push(row); continue; }
+    const haystack = visible.toLowerCase();
+    if (haystack.includes(query) || tokens.some(t => haystack.includes(t)) || row.title.toLowerCase().includes(query)) kept.push({ ...row, chunk_text: visible });
+  }
+  return kept;
+}
+

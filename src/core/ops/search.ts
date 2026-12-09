@@ -28,7 +28,7 @@ import {
 } from '../search/crag.ts';
 import { expandQuery } from '../search/expansion.ts';
 import { dedupResults } from '../search/dedup.ts';
-import { markKeywordHits } from '../search/evidence.ts';
+import { markKeywordHits, withoutHiddenCitationHits } from '../search/evidence.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { DegradedStageEntry, HybridSearchMeta, SearchResult } from '../types.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
@@ -234,8 +234,8 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
     const pageTrust = loadPageTrust(ctx.engine, results.filter(r => typeof r.fact_row?.id !== 'number'));
     pageTrust.catch(() => {});
     const own = loadOperatorMeetings(ctx.engine, results); // GST-4961: read alongside too; it never rejects (a failed read answers the empty set)
-    const ev = delivered ?? await timings.part('response', 'evidence', () => withEvidence(ctx, p, results, plan, scope, meta));
-    const rows = await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(results, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote)));
+    const hits = await withoutHiddenCitationHits(ctx, p, results), ev = delivered ?? await timings.part('response', 'evidence', () => withEvidence(ctx, p, hits, plan, scope, meta));
+    const rows = await withoutHiddenCitationHits(ctx, p, await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(hits, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote))));
     const responseMeta = await timings.part('response', 'meta', async () => buildMeta(rows, await own));
     return searchOutput(ctx, p, rows, responseMeta, snippetCap, timings, ev.evidence, await own);
   });

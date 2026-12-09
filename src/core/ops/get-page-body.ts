@@ -722,7 +722,7 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
   else {
     const whole: PageDocument = markdown
       ? { bytes: Buffer.from(serializePageToMarkdown(input.visibleBody, tags), 'utf8'), timelineByte: -1 }
-      : await readPageDocument(ctx.engine, page, { hideHeld: worldOnlyFacts(ctx.remote) });
+      : await readPageDocument(ctx.engine, input.visibleBody, { hideHeld: worldOnlyFacts(ctx.remote) });
     size = {
       total_bytes: whole.bytes.length, total_lines: totalLines(whole.bytes),
       ...(whole.timelineByte >= 0 ? { timeline_byte_start: whole.timelineByte } : {}),
