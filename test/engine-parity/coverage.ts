@@ -46,6 +46,11 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  access_control: ['hasOAuthBoundSourceColumn', 'listDanglingOAuthClients', 'listMalformedReaderPages', 'listPageAccessKeys', 'listRecentReaderNarrowings', 'listUnknownReaders'],
+  telemetry: ['deleteVolunteerEventsOlderThan', 'insertVolunteerEvents', 'logChatUsage', 'readVolunteerUsage'],
+  salience: ['countZeroWeightWithTakes'],
+  sources: ['countDefaultSourceFiles', 'listAdoptedSkillPackSourceIds', 'listCheckoutRoots', 'listGuestSourceRows', 'listPendingRoster', 'listStaleSyncSourceIds', 'listTrustClaimTargets', 'lockAllSourceRows', 'readSoleSourceId', 'readSourceChunkerVersion', 'setSourceChunkerVersion', 'writeSourceUpstreamObservation'],
+  keyword_search: ['backfillSearchVectors', 'ensureFactsKeywordIndex', 'replaceSearchVectorTriggerFunction'],
   mention_pass: ['storeSegmentDerivationsIfLive'],
   belief_purge: ['hasBeliefEvents', 'bumpSourcePurgeEpoch'],
   connect_gate: ['listManagedRootBindings', 'hasPersistenceTable'],
@@ -86,7 +91,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'moveChunkIndexes', 'getChunkReuseRows'],
   extraction: ['countStalePagesForExtraction', 'listStalePagesForExtraction', 'markPagesExtractedBatch', 'markPagesAttendanceBlocked',
     'countStaleFrontmatterKeyPages', 'listStaleFrontmatterKeyPages', 'stripStaleFrontmatterKeys'],
-  links: ['addLink', 'addLinksBatch', 'replaceDerivedLinks', 'replaceDerivedLinksBatch', 'removeLink', 'removeLinksByPagesAndSource',
+  links: ['edgeValidityCounts', 'linkRelationshipKeysForPages', 'listAttendedOriginSlugs', 'listPageStatusByRef', 'moveTwinRelationships', 'probePageTypes', 'readLongPageSizes', 'readPageReferenceDate', 'removeManualLinkTransitions', 'staleLinkRelationshipKeys', 'addLink', 'addLinksBatch', 'replaceDerivedLinks', 'replaceDerivedLinksBatch', 'removeLink', 'removeLinksByPagesAndSource',
     'getLinks', 'getBacklinks', 'listLinkSources', 'findByTitleFuzzy', 'traverseGraph', 'traversePaths', 'traversePathsDetailed',
     'relationalFanout', 'relationalChainHop', 'getBacklinkCounts', 'getAdjacencyBoosts', 'getContentFlagsByPageIds',
     'getUnverifiedExtractionPageIds', 'getPageTimestamps', 'getEffectiveDates', 'getSalienceScores', 'findOrphanPages'],
@@ -96,7 +101,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'countSegmentedTimelinePages', 'countTimelineCommentMarkupRows', 'deleteTimelineRows', 'listStoredTimelineRowsOrdered', 'listTimelineOrphanPages', 'readMaxTimelineEntryId', 'sampleEffectiveDateSources', 'sampleEffectiveDates', 'storedTimelineRowsByPageIds'],
   ontology: ['mergeOntologyFact', 'getOntology', 'discoverOntologyDimensions', 'findOntologyConflicts'],
   raw_files: ['putRawData', 'getRawData', 'upsertFile', 'getFile', 'listFilesForPage', 'listFiles'],
-  takes: ['findTakeId', 'addTakesBatch', 'updateTakeEmbeddings', 'listTakes', 'searchTakes', 'searchTakesVector', 'getTakeEmbeddings',
+  takes: ['countOffGridTakeWeights', 'listHeldFenceTakeRows', 'listTakeRowsForPage', 'readTakeRowTrust', 'findTakeId', 'addTakesBatch', 'updateTakeEmbeddings', 'listTakes', 'searchTakes', 'searchTakesVector', 'getTakeEmbeddings',
     'countStaleTakes', 'listStaleTakes', 'updateTake', 'supersedeTake', 'resolveTake', 'getScorecard', 'getCalibrationCurve',
     'addSynthesisEvidence', 'listActiveTakesForPages', 'matchTakeRows', 'deleteTakeRows'],
   dream: ['getDreamVerdict', 'putDreamVerdict', 'sweepDreamVerdicts'],
@@ -120,7 +125,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   import_guards: ['setWriteContext', 'beginSnapshotRead', 'ownsSchemaTables', 'readManagedModeRows', 'getSourceStrictness', 'readPersistenceBrainId', 'readLocalWriterRow', 'insertLocalWriterRow',
     'readTransactionSettings', 'applyTransactionSettings', 'readLedgerSource', 'isFolderRestricted'],
   cycle_locks: ['releasePageEmbeddingLease', 'renewPageEmbeddingLease', 'takePageEmbeddingLease', 'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'readCycleLocks', 'deleteCycleLock', 'deleteCycleLockIfStale'],
-  raw_sql: ['runMigration', 'executeRaw', 'executeRawDirect', 'keywordBoundedRead'],
+  raw_sql: ['listCatalogForeignKeys', 'runMigration', 'executeRaw', 'executeRawDirect', 'keywordBoundedRead'],
   code_edges: ['addCodeEdges', 'deleteCodeEdgesForChunks', 'getCallersOf', 'getCalleesOf', 'getEdgesByChunk',
     // group D (code traversal cache)
     'getCodeTraversalCache', 'putCodeTraversalCache', 'clearCodeTraversalCache'],

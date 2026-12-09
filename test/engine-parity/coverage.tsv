@@ -6,7 +6,12 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 341/586
+# covered: 382/627
+# access_control: 6/6
+# telemetry: 4/4
+# salience: 1/1
+# sources: 12/12
+# keyword_search: 3/3
 # mention_pass: 0/1
 # belief_purge: 0/2
 # connect_gate: 0/2
@@ -36,12 +41,12 @@
 # search_reads: 11/11
 # chunks: 22/32
 # extraction: 7/7
-# links: 23/23
+# links: 33/33
 # tags: 5/5
 # timeline: 19/19
 # ontology: 4/4
 # raw_files: 5/6
-# takes: 17/18
+# takes: 21/22
 # dream: 3/3
 # contradictions: 5/7
 # facts: 14/14
@@ -54,7 +59,7 @@
 # withdrawal_fence: 0/1
 # import_guards: 9/12
 # cycle_locks: 6/9
-# raw_sql: 4/4
+# raw_sql: 5/5
 # code_edges: 8/8
 # eval_capture: 5/5
 # large_page: 2/2
@@ -75,6 +80,32 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listMalformedReaderPages	access_control	yes	1	no	yes	yes	serves
+listUnknownReaders	access_control	yes	1	no	yes	yes	serves
+listRecentReaderNarrowings	access_control	yes	1	no	yes	yes	serves
+listPageAccessKeys	access_control	yes	1	no	yes	yes	serves
+hasOAuthBoundSourceColumn	access_control	yes	1	no	yes	yes	serves
+listDanglingOAuthClients	access_control	yes	1	no	yes	yes	serves
+insertVolunteerEvents	telemetry	yes	1	no	yes	yes	serves
+readVolunteerUsage	telemetry	yes	2	no	yes	yes	serves
+deleteVolunteerEventsOlderThan	telemetry	yes	1	no	yes	yes	serves
+logChatUsage	telemetry	yes	1	no	yes	yes	serves
+countZeroWeightWithTakes	salience	yes	1	no	yes	yes	serves
+listGuestSourceRows	sources	yes	1	no	yes	yes	serves
+listCheckoutRoots	sources	yes	2	no	yes	yes	serves
+listPendingRoster	sources	yes	2	no	yes	yes	serves
+countDefaultSourceFiles	sources	yes	1	no	yes	yes	serves
+listAdoptedSkillPackSourceIds	sources	yes	1	no	yes	yes	serves
+listTrustClaimTargets	sources	yes	1	no	yes	yes	serves
+listStaleSyncSourceIds	sources	yes	1	no	yes	yes	serves
+readSoleSourceId	sources	yes	1	no	yes	yes	serves
+lockAllSourceRows	sources	yes	1	no	yes	yes	serves
+readSourceChunkerVersion	sources	yes	1	no	yes	yes	serves
+setSourceChunkerVersion	sources	yes	1	no	yes	yes	serves
+writeSourceUpstreamObservation	sources	yes	1	no	yes	yes	serves
+replaceSearchVectorTriggerFunction	keyword_search	yes	1	no	yes	yes	serves
+backfillSearchVectors	keyword_search	yes	1	no	yes	yes	serves
+ensureFactsKeywordIndex	keyword_search	yes	1	no	yes	yes	serves
 storeSegmentDerivationsIfLive	mention_pass	no	0	no	-	-	-
 bumpSourcePurgeEpoch	belief_purge	no	0	no	-	-	-
 hasBeliefEvents	belief_purge	no	0	no	-	-	-
@@ -365,6 +396,16 @@ getPageTimestamps	links	yes	1	no	yes	yes	serves
 getEffectiveDates	links	yes	6	no	yes	yes	serves
 getSalienceScores	links	yes	9	yes	yes	yes	serves
 findOrphanPages	links	yes	1	yes	yes	yes	serves
+moveTwinRelationships	links	yes	1	no	yes	yes	serves
+probePageTypes	links	yes	1	no	yes	yes	serves
+readLongPageSizes	links	yes	1	no	yes	yes	serves
+listAttendedOriginSlugs	links	yes	1	no	yes	yes	serves
+linkRelationshipKeysForPages	links	yes	2	no	yes	yes	serves
+staleLinkRelationshipKeys	links	yes	1	no	yes	yes	serves
+removeManualLinkTransitions	links	yes	1	no	yes	yes	serves
+edgeValidityCounts	links	yes	1	no	yes	yes	serves
+listPageStatusByRef	links	yes	2	no	yes	yes	serves
+readPageReferenceDate	links	yes	1	no	yes	yes	serves
 addTag	tags	yes	10	yes	yes	yes	serves
 removeTag	tags	yes	1	no	yes	yes	serves
 pruneFrontmatterTags	tags	yes	1	no	yes	yes	serves
@@ -416,6 +457,10 @@ addSynthesisEvidence	takes	yes	2	no	yes	yes	serves
 listActiveTakesForPages	takes	yes	2	no	yes	yes	serves
 matchTakeRows	takes	yes	1	no	yes	yes	refuses:takes
 deleteTakeRows	takes	yes	1	no	yes	yes	refuses:takes
+countOffGridTakeWeights	takes	yes	2	no	yes	yes	serves
+listTakeRowsForPage	takes	yes	1	no	yes	yes	serves
+listHeldFenceTakeRows	takes	yes	1	no	yes	yes	serves
+readTakeRowTrust	takes	yes	1	no	yes	yes	serves
 findTakeId	takes	no	0	no	-	-	-
 getDreamVerdict	dream	yes	1	yes	yes	yes	serves
 putDreamVerdict	dream	yes	1	yes	yes	yes	serves
@@ -511,6 +556,7 @@ runMigration	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 executeRaw	raw_sql	yes	7	yes	yes	yes	refuses:raw_sql
 executeRawDirect	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 keywordBoundedRead	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
+listCatalogForeignKeys	raw_sql	yes	1	no	yes	yes	serves
 addCodeEdges	code_edges	yes	3	yes	yes	yes	serves
 deleteCodeEdgesForChunks	code_edges	yes	1	no	yes	yes	serves
 getCallersOf	code_edges	yes	3	no	yes	yes	serves
