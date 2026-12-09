@@ -3681,15 +3681,11 @@ listCatalogForeignKeys() { return graduationCatalog.listCatalogForeignKeys(this)
 async countZeroWeightWithTakes() { return takesReads.countZeroWeightWithTakes(this); }
 readDoctorSources<V extends doctorSourcesImpl.DoctorSourceVariant>(variant: V, scope?: doctorSourcesImpl.DoctorSourceScope) { return doctorSourcesImpl.readDoctorSources(this.rawRead, variant, scope); }
 recordHeldGenerationRow(key: generationsImpl.GenerationRowKey, row: generationsImpl.HeldGenerationRow) { return this.transaction(tx => generationsImpl.recordHeldGenerationRow(tx.executeRaw.bind(tx), key, row)); }
-
 renameSource(sourceId: string, name: string) { return sourcesImpl.renameSource(this.engineSql, sourceId, name); }
 advanceSourceCommit(sourceId: string, commit: string, newestContentAt?: string | null) { return sourcesImpl.advanceSourceCommit(this.engineSql, sourceId, commit, newestContentAt); }
-
 writeLinkRelationshipState(write: RelationshipStateWrite) { return this.transaction(tx => linkTemporalImpl.writeLinkRelationshipState({ executeRaw: tx.executeRaw.bind(tx) }, write)); }
-
 writeManualLinkTransitions(rel: linkTemporalImpl.ManualLinkRelationship, rows: ReadonlyArray<{ kind: 'start' | 'end'; occurred_on: string }>) { return linkTemporalImpl.writeManualLinkTransitions(unscopedExecutor(this.engineSql, 'link temporal: inherited executor'), rel, rows); }
 }
-
 import { PgliteChatUsageFacadeMembers } from './pglite-engine/chat-usage-facade-members.ts';
 export interface PGLiteEngine extends Pick<PgliteChatUsageFacadeMembers, keyof PgliteChatUsageFacadeMembers> {}
 Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PgliteChatUsageFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));
