@@ -29,6 +29,13 @@ describe('writeSurfaceChangeAudit fail-open contract', () => {
     await expect(writeSurfaceChangeAudit(throwing, AUDIT)).resolves.toBe(false);
   });
 
+  test('a typed capability refusal propagates instead of reporting a successful best-effort fallback', async () => {
+    const refusing = {
+      logMcpRequest: async () => { throw Object.assign(new Error('missing request log'), { code: 'engine_capability_missing' }); },
+    } as unknown as BrainEngine;
+    await expect(writeSurfaceChangeAudit(refusing, AUDIT)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+  });
+
   test('a working engine resolves true and binds the params object raw (jsonb discipline)', async () => {
     let captured: McpRequestLogRow | null = null;
     const capturing = {

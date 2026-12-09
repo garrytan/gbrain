@@ -6,6 +6,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
 import { isAvailable } from '../ai/gateway.ts';
+import { nullUnlessCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import {
   PAID_PHASES, UPKEEP_BACKOFF_FAILURES, autopilotOwnsUpkeep, readEmbedDailyCapUsd, readEmbedSpentToday, readUpkeepRecord, upkeepEnabled,
   type UpkeepFailure, type UpkeepRecord,
@@ -47,13 +48,14 @@ async function pendingPurgeCount(engine: BrainEngine): Promise<number | null> {
   try {
     const [{ selectPurgeCandidates }, { readPurgeRetentionHours }] = await Promise.all([import('../persistence/purge-deleted.ts'), import('../sync-reconcile.ts')]);
     return (await selectPurgeCandidates(engine, await readPurgeRetentionHours(engine), { automatic: true })).count;
-  } catch {
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
     return null;
   }
 }
 
 async function brainAgeMs(engine: BrainEngine, now: number): Promise<number | null> {
-  const oldestAt = await engine.readOldestPageCreatedAt().catch(() => null);
+  const oldestAt = await engine.readOldestPageCreatedAt().catch(nullUnlessCapabilityRefusal);
   const oldest = oldestAt ? new Date(oldestAt).getTime() : NaN;
   return Number.isFinite(oldest) ? now - oldest : null;
 }

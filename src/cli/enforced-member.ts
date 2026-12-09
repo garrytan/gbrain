@@ -469,7 +469,7 @@ export async function checkEnforcedWrite(engine: BrainEngine, command: string, o
   if (ea.hiddenSources.has(source)) return refuseEnforced(command, 'target_not_readable', { engine });
   if (opName === 'remember') {
     await checkEnforcedRemember(engine, command, ea, source, params);
-    await hiddenSlugsNamed(engine, command, []); // as for every write below: a refusal of the output guard's read comes before the fact is saved
+    await assertOutputGuardReadable(engine, command); // as for every write below: a refusal of the output guard's read comes before the fact is saved
     return;
   }
   if (opName === 'get_write_request') {
@@ -479,7 +479,7 @@ export async function checkEnforcedWrite(engine: BrainEngine, command: string, o
   for (const slug of writeTargets(opName, params)) {
     if (await memberPageView(engine, ea, source, slug) === 'hidden') return refuseEnforced(command, 'target_not_readable', { engine });
   }
-  await hiddenSlugsNamed(engine, command, []); // the output guard's read, asked of nothing, so a refusal of it comes before any write
+  await assertOutputGuardReadable(engine, command); // the output guard's read, asked of nothing, so a refusal of it comes before any write
   const slug = String(params.slug ?? '');
   if (opName === 'put_page') {
     const content = typeof params.content === 'string' ? params.content : '';
@@ -570,6 +570,14 @@ export async function namesHiddenPage(engine: BrainEngine, command: string, resu
   if (!strings.size) return false;
   const hidden = await hiddenSlugsNamed(engine, command, [...strings]);
   return hidden === null || hidden.length > 0;
+}
+
+/**
+ * A member write must not proceed when the output guard cannot build its access record. Treating unavailable access as
+ * allowed could write a page the member cannot read.
+ */
+async function assertOutputGuardReadable(engine: BrainEngine, command: string): Promise<void> {
+  if (await hiddenSlugsNamed(engine, command, []) === null) await refuseEnforced(command, 'target_not_readable', { engine });
 }
 
 /**
