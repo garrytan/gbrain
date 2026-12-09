@@ -1,10 +1,4 @@
-import { cjkMatchTerms } from '../../cjk.ts';
-import { splitCJKQueryTerms } from '../../cjk.ts';
-import { CJK_CANDIDATE_CAP } from '../../engine-sql/cjk-search.ts';
-import { PGLITE_CJK_CAPPED_CHUNKS } from '../../engine-sql/cjk-search.ts';
-import type { CjkKeywordMeta } from '../../engine-sql/cjk-search.ts';
 import { requiresSafeChunks } from '../../search/safe-chunks.ts';
-import type { StoreBrain } from '../store.ts';
 import { dateMicros } from './search-filters.ts';
 import { whereFields } from './search-filters.ts';
 /**
@@ -86,6 +80,7 @@ type Member = 'searchKeyword' | 'searchKeywordChunks' | 'countKeywordPages' | 's
 /** Checks every option `member` gets, refusing one it cannot answer exactly, and returns the store options. */
 function keywordOptions(member: Member, query: string, opts: (SearchOpts & { timeoutMs?: number }) | undefined): Record<string, unknown> {
   if (typeof query !== 'string') refuseMember(member, 'a query that is not a string');
+  if (hasCJK(query)) refuseMember(member, 'a CJK query (follow-up keyword-cjk)');
   // Pages are found through the keyword index, whose postings the store builds with the English stemmer.
   if (getFtsLanguage() !== 'english') refuseMember(member, `the keyword index holds English postings; FTS language ${getFtsLanguage()}`);
   const o = (opts ?? {}) as Record<string, unknown>;
@@ -209,8 +204,6 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
   options.limit = limit;
   options.innerLimit = Math.min((offset + limit) * 3, cap * 3);
   options.offset = offset;
-  // PGLite's CJK branch returns before the strict statement and its retries.
-  if (hasCJK(query)) return searchCjk(brain, 'searchKeyword', query, opts, options, true);
   const rankQuery = opts?.rankQuery ? String(opts.rankQuery) : undefined;
   const call = (match: string, rank: string): Promise<Row[]> =>
     storeCall({ member: 'searchKeyword' }, () => brain.searchKeywordArm(match, rank, options));
@@ -291,41 +284,3 @@ export const searchTitles: StoreMember<[query: string, opts?: SearchOpts], Searc
   const named = idents ? relaxedRows.filter(r => holdsIdentifiers(r.title, idents)) : [];
   return [...named, ...relaxedRows.filter(r => !named.includes(r)).map(r => ({ ...r, keyword_relaxed: true as const }))];
 };
-
-
-
-/** The CJK match terms with their operator (`likeClauses`: LIKE for a term without case, else ILIKE). */
-function cjkTerms(query: string): { text: string; ilike: boolean }[] {
-  return cjkMatchTerms(query).map(text => ({ text, ilike: text.toLowerCase() !== text.toUpperCase() }));
-}
-
-
-/**
- * engine-sql/cjk-search.ts `searchKeywordCJK` as PGLite runs it, over the raw query: strict AND, the OR fallback when
- * `orFallback` applies and the strict rows fall short, and with `cjkKeyword` the bounded arm (bounded by work: the
- * store compares its chunk count with `pgliteCappedChunks`) and its `onMeta` report. `dedup` is searchKeyword.
- */
-async function searchCjk(
-  brain: StoreBrain, member: Member, query: string, opts: SearchOpts | undefined,
-  options: Record<string, unknown>, dedup: boolean,
-): Promise<SearchResult[]> {
-  const terms = cjkTerms(query);
-  if (query.length === 0 || terms.length === 0) return [];
-  const started = performance.now();
-  const bounded = opts?.cjkKeyword;
-  const run = {
-    terms, dedup, orFallback: opts?.orFallback === true && splitCJKQueryTerms(query).length > 1,
-    ...(bounded ? {
-      bounded: {
-        cap: bounded.candidateCap ?? CJK_CANDIDATE_CAP, cappedChunks: bounded.pgliteCappedChunks ?? PGLITE_CJK_CAPPED_CHUNKS,
-      },
-    } : {}),
-  };
-  const out: { rows: Row[]; capped: boolean; capHit: boolean } = await storeCall({ member }, () => brain.searchKeywordCjk(query, options, run));
-  if (bounded) {
-    const meta: Omit<CjkKeywordMeta, 'arm_ms'> = !out.capped ? { incomplete: false, capped: false }
-      : out.capHit ? { incomplete: true, reason: 'candidate_budget', capped: true } : { incomplete: false, capped: true };
-    bounded.onMeta?.({ ...meta, arm_ms: Math.round(performance.now() - started) });
-  }
-  return out.rows.map(rowToSearchResult);
-}
