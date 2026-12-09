@@ -69,11 +69,13 @@ const engineStub = {
   readRowTrustRows: async () => [],
   resolveCaseSensitiveAliases: async () => [],
   findPagesByTitles: async () => [],
+  countBrainLivePages: async () => 0,
   executeRaw: async (sql: string) => {
     rawCalls.push(String(sql));
-    // countLivePages treats an EMPTY rowset as UNESTABLISHED (null → degraded
-    // verdict, never persisted) — a healthy stub must answer the pages count
-    // with a real number or the refresher pins below would never see a cache.
+    // The maturity aggregate needs a row, even when the brain is empty.
+    if (sql.includes('AS pages,') && sql.includes('AS facts,')) {
+      return [{ pages: 0, facts: 0, since: null }];
+    }
     if (/\bfrom\s+pages\b/i.test(String(sql))) return [{ n: 0 }];
     return [];
   },
