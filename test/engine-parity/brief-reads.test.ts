@@ -81,9 +81,12 @@ const alice: BriefCounterparty = { slug: 'people/alice-example', source_id: SRC,
 
 describe('engine parity: proactive brief reads', () => {
   parityTest('upcomingMeetings and meetingCounterparties read fresh google meetings and the one page an email names', {
-    methods: ['putPage', 'setPageAliases'],
+    methods: ['putPage', 'setPageAliases', 'advanceSourceCommit', 'readSourceLastCommit'],
   }, async (engine, backend) => {
     await seedCalendar(engine, backend);
+    expect(await engine.readSourceLastCommit('g1')).toBe('brief-fixture-fresh');
+    expect(await engine.readSourceLastCommit('g2')).toBeNull();
+    expect(await engine.readSourceLastCommit('missing')).toBeNull();
     const meetings = await upcomingMeetings(engine, clock());
     const counterparties = await meetingCounterparties(engine, SRC, meetings);
     const answer = {
@@ -94,6 +97,9 @@ describe('engine parity: proactive brief reads', () => {
       meetings: [{ slug: 'meetings/soon', source_id: 'g1', attendees: ['alice@example.com', 'bram@example.com', 'hidden@example.com'] }],
       counterparties: ['people/alice-example:Alice Example'],
     });
+    await engine.advanceSourceCommit('g2', 'brief-fixture-stale');
+    expect(await engine.readSourceLastCommit('g1')).toBe('brief-fixture-fresh');
+    expect(await engine.readSourceLastCommit('g2')).toBe('brief-fixture-stale');
     return answer;
   });
 

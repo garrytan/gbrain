@@ -185,7 +185,7 @@ describe('engine parity: A2 remaining reader contracts', () => {
     });
 
   parityTest('listRelationshipNoteRows reads only state relations and live scoped targets under privacy',
-    { methods: ['listRelationshipNoteRows'] }, async (engine, backend) => {
+    { methods: ['listRelationshipNoteRows', 'writeLinkRelationshipState'] }, async (engine, backend) => {
       await createSource(engine, backend, 'other');
       const from = await put(engine, A);
       const targets = await Promise.all([B, SECRET, GONE, 'notes/event'].map(s => put(engine, s,
@@ -200,7 +200,7 @@ describe('engine parity: A2 remaining reader contracts', () => {
           last_end: null, undated_present: 0, undated_past: 0, disputed: false, recorded_at: '2026-01-01T00:00:00Z',
           retired_at: null, evidence_hash: 'a'.repeat(64) });
       }
-      await engine.writeLinkRelationshipState({ upserts, removals: [], changed: upserts.length });
+      expect(await engine.writeLinkRelationshipState({ upserts, removals: [], changed: upserts.length })).toBe(8);
       await engine.softDeletePage(GONE);
       const subjects = [{ slug: A, source_id: 'default' }];
       const rows = (await engine.listRelationshipNoteRows(subjects, { excludePrivate: false })).sort((a, b) => a.to_slug.localeCompare(b.to_slug));

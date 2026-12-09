@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 1282/2253
+# covered: 1288/2253
 # part5_prerequisite_dream_config_direct: 4/4
 # part5_prerequisite_wake_forget_direct: 5/5
 # part5_prerequisite_access_credentials_direct: 9/9
@@ -180,11 +180,11 @@
 # part6_doctor: 81/185
 # part6_doctor_tally: 0/3
 # part6_embed_stale: 0/8
-# part6_engine_surface: 142/337
+# part6_engine_surface: 147/337
 # part6_facts_statement: 6/131
 # part6_fence_projection: 0/2
 # part6_governance: 11/30
-# part6_jobs: 63/135
+# part6_jobs: 64/135
 # part6_ledger: 27/47
 # part6_list_read: 32/33
 # part6_mention_pass: 0/39
@@ -277,7 +277,7 @@ readOauthAccessTokenRows	part5_prerequisite_access_credentials_direct	yes	4	no	y
 readActiveAccessTokenByHash	part5_prerequisite_access_credentials_direct	yes	1	no	yes	yes	serves
 deleteExpiredOauthCredentials	part5_prerequisite_access_credentials_direct	yes	1	no	yes	yes	serves
 readOauthCodeChallenge	part5_prerequisite_access_credentials_direct	yes	2	no	yes	yes	serves
-insertAccessToken	part5_prerequisite_access_credentials_direct	yes	12	no	yes	yes	serves
+insertAccessToken	part5_prerequisite_access_credentials_direct	yes	13	no	yes	yes	serves
 upsertDerivedOriginPark	part5_prerequisite_retention_purge_direct	yes	3	no	yes	yes	serves
 recordOwedPurgeRows	part5_prerequisite_retention_purge_direct	yes	2	no	yes	yes	serves
 listOwedPurgeRecords	part5_prerequisite_retention_purge_direct	yes	1	no	yes	yes	serves
@@ -931,10 +931,10 @@ lockAllSourceRows	part6_engine_surface	no	0	no	-	-	-
 isSourceClaimed	part6_engine_surface	no	0	no	-	-	-
 readSourceChunkerVersion	part6_engine_surface	no	0	no	-	-	-
 setSourceChunkerVersion	part6_engine_surface	no	0	no	-	-	-
-advanceSourceCommit	part6_engine_surface	no	0	no	-	-	-
+advanceSourceCommit	part6_engine_surface	yes	1	no	yes	yes	serves
 writeSourceUpstreamObservation	part6_engine_surface	no	0	no	-	-	-
 readPageIdentity	part6_engine_surface	no	0	no	-	-	-
-readSourceLastCommit	part6_engine_surface	no	0	no	-	-	-
+readSourceLastCommit	part6_engine_surface	yes	1	no	yes	yes	serves
 readReasonPurgeTombstones	part6_engine_surface	no	0	no	-	-	-
 listQuarantinedSlugs	part6_engine_surface	no	0	no	-	-	-
 readRenameIdentityRows	part6_engine_surface	yes	1	no	yes	yes	serves
@@ -1084,11 +1084,11 @@ countInboundLinks	part6_engine_surface	yes	5	no	yes	yes	serves
 readEntityInboundEdges	part6_engine_surface	yes	2	no	yes	yes	serves
 listLinkEndpointPages	part6_engine_surface	yes	1	no	yes	yes	serves
 listPagesTitledIn	part6_engine_surface	yes	6	no	yes	yes	serves
-writeLinkRelationshipState	part6_engine_surface	no	0	no	-	-	-
+writeLinkRelationshipState	part6_engine_surface	yes	1	no	yes	yes	serves
 linkRelationshipKeysForPages	part6_engine_surface	no	0	no	-	-	-
 staleLinkRelationshipKeys	part6_engine_surface	no	0	no	-	-	-
-linkRelationshipKeysForOrigin	part6_engine_surface	no	0	no	-	-	-
-applyLinkTemporalRows	part6_engine_surface	no	0	no	-	-	-
+linkRelationshipKeysForOrigin	part6_engine_surface	yes	1	no	yes	yes	serves
+applyLinkTemporalRows	part6_engine_surface	yes	1	no	yes	yes	serves
 writeManualLinkTransitions	part6_engine_surface	yes	2	no	yes	yes	serves
 removeManualLinkTransitions	part6_engine_surface	no	0	no	-	-	-
 listRelationshipNoteRows	part6_engine_surface	yes	1	no	yes	yes	serves
@@ -1502,7 +1502,7 @@ readClientBudgetUsd	part6_jobs	yes	1	no	yes	yes	serves
 updateOauthClientBudget	part6_jobs	yes	1	no	yes	yes	serves
 readAgentClientSpend	part6_jobs	yes	2	no	yes	yes	serves
 listAdminClientRows	part6_jobs	no	0	no	-	-	-
-findActiveAccessTokens	part6_jobs	no	0	no	-	-	-
+findActiveAccessTokens	part6_jobs	yes	1	no	yes	yes	serves
 setAccessTokenMinTrust	part6_jobs	no	0	no	-	-	-
 insertLeasePressure	part6_jobs	yes	2	no	yes	yes	serves
 countLeasePressure	part6_jobs	yes	2	no	yes	yes	serves
@@ -2095,7 +2095,7 @@ getPage	pages	yes	119	yes	yes	yes	serves
 readPageSnapshot	pages	yes	54	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	3	no	yes	yes	serves
 lockPageKeys	pages	yes	2	no	yes	yes	serves
-putPage	pages	yes	498	yes	yes	yes	serves
+putPage	pages	yes	499	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	29	yes	yes	yes	serves
@@ -2195,7 +2195,7 @@ countStaleFrontmatterKeyPages	extraction	yes	2	no	yes	yes	serves
 listStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
 stripStaleFrontmatterKeys	extraction	yes	1	no	yes	yes	serves
 addLink	links	yes	86	yes	yes	yes	serves
-addLinksBatch	links	yes	19	yes	yes	yes	serves
+addLinksBatch	links	yes	20	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	6	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	1	no	yes	yes	serves
 removeLink	links	yes	2	no	yes	yes	serves

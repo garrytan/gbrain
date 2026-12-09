@@ -127,4 +127,23 @@ describe('engine parity: valid-time reads for a member caller', () => {
       } finally { setPackRelationSemantics(new Map()); restorePack(); }
     },
   );
+
+  parityTest(
+    'link temporal members return the owned key and inserted transition for a live typed relationship',
+    { methods: ['putPage', 'addLinksBatch', 'linkRelationshipKeysForOrigin', 'applyLinkTemporalRows'] },
+    async (engine: BrainEngine) => {
+      const from = await engine.putPage('vt/temporal-origin', note({}));
+      const to = await engine.putPage('vt/temporal-target', note({}));
+      const key = { from_page_id: Number(from.id), to_page_id: Number(to.id), link_type: 'works_at' };
+      await engine.addLinksBatch([{ from_slug: from.slug, to_slug: to.slug, link_type: 'works_at', link_source: 'markdown',
+        context: 'typed temporal relationship', origin_slug: from.slug, origin_field: 'body', from_source_id: 'default',
+        to_source_id: 'default', origin_source_id: 'default' }]);
+      expect(await engine.linkRelationshipKeysForOrigin(Number(from.id))).toEqual([key]);
+      const applied = await engine.applyLinkTemporalRows({ pageId: Number(from.id), sourceId: 'default', tenseRows: [],
+        transitions: [{ from_slug: from.slug, to_slug: to.slug, link_type: 'works_at', kind: 'start', occurred_on: '2026-03-01',
+          date_precision: 'day', producer: 'timeline', line_hash: 'temporal-fixture-start' }], explicitTargets: [] });
+      expect(applied).toEqual({ inserted: [key], liveTargets: [], keysAfter: [key] });
+      return applied;
+    },
+  );
 });

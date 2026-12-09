@@ -774,6 +774,14 @@ export const DOMAIN_OF: Record<string, string> = {
   "writeNotifierCoverage": "out-of-scope:notifier (member=writeNotifierCoverage; parity=test/engine-parity/notifier-freshness.test.ts:46; test/engine-parity/notifier-freshness.test.ts:96; test/engine-parity/notifier-freshness.test.ts:132)",
   "writeNotifierState": "out-of-scope:notifier (member=writeNotifierState; parity=test/engine-parity/notifier-freshness.test.ts:46; test/engine-parity/notifier-freshness.test.ts:96)",
 
+  // Six manifest Part 6 members verified on all three engines.
+  "advanceSourceCommit": "out-of-scope:part6-typed-member (member=advanceSourceCommit; parity=test/engine-parity/brief-reads.test.ts)",
+  "applyLinkTemporalRows": "out-of-scope:part6-typed-member (member=applyLinkTemporalRows; parity=test/engine-parity/valid-time-member-reads.test.ts)",
+  "findActiveAccessTokens": "out-of-scope:part6-typed-member (member=findActiveAccessTokens; parity=test/engine-parity/credential-grant-writes.test.ts)",
+  "linkRelationshipKeysForOrigin": "out-of-scope:part6-typed-member (member=linkRelationshipKeysForOrigin; parity=test/engine-parity/valid-time-member-reads.test.ts)",
+  "readSourceLastCommit": "out-of-scope:part6-typed-member (member=readSourceLastCommit; parity=test/engine-parity/brief-reads.test.ts)",
+  "writeLinkRelationshipState": "out-of-scope:part6-typed-member (member=writeLinkRelationshipState; parity=test/engine-parity/other-read-a2-contracts.test.ts)",
+
 };
 
 /** Every own member of PostgresEngine.prototype (methods + accessors), sorted. */

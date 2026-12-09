@@ -19,7 +19,7 @@
  *    so the remote cases go through dispatchToolCall.
  *  - Seam: none. Real engines, the MCP dispatcher, the token mint.
  */
-import { describe } from 'bun:test';
+import { describe, expect } from 'bun:test';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -123,4 +123,19 @@ describe('credential grant reads of a remote write', () => {
     if (refusal && (refusal as { code?: unknown }).code === 'engine_capability_missing') throw refusal;
     return { refused: refusal !== null, code: refusal?.code ?? null, live: (await engine.findActiveAccessTokens('scope-reader')).length };
   });
+
+  parityTest('findActiveAccessTokens returns active name and id matches while excluding revoked and missing tokens',
+    { methods: ['insertAccessToken', 'findActiveAccessTokens'] }, async engine => {
+      const insert = (name: string, token_hash: string, revoked_at: Date | null = null) => engine.insertAccessToken({
+        name, token_hash, scopes: ['read'], permissions: {}, source_grant: 'default', source_id: null,
+        federated_read: null, allowed_operations: null, takes_holders: null, revoked_at,
+      });
+      const alpha = await insert('active-fixture', 'active-fixture-hash');
+      await insert('active-fixture', 'revoked-fixture-hash', new Date('2026-01-01T00:00:00Z'));
+      expect(await engine.findActiveAccessTokens('active-fixture')).toEqual([{ id: alpha.id, name: 'active-fixture', min_trust: null }]);
+      expect(await engine.findActiveAccessTokens(alpha.id)).toEqual([{ id: alpha.id, name: 'active-fixture', min_trust: null }]);
+      expect(await engine.findActiveAccessTokens('missing-fixture')).toEqual([]);
+      return { byName: (await engine.findActiveAccessTokens('active-fixture')).map(row => row.name),
+        missing: await engine.findActiveAccessTokens('missing-fixture') };
+    });
 });
