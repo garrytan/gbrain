@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+garrytan/gbrain/test/rust-served-nonowner-claims.serial.test.ts:
+(pass) remote writes a served client claims for a member credential > the owner runs multi-user and the client is a served client [0.05ms]
+(pass) remote writes a served client claims for a member credential > the honest claim of a member credential writes inside its grant; a frame with no record writes a page every member may read [246.82ms]
+(pass) remote writes a served client claims for a member credential > a member credential claimed with the owner's record, a wider identity or relaxed privacy is refused and writes nothing [7.88ms]
+(pass) remote writes a served client claims for a member credential > owner restricted reads cannot widen a claim but can narrow the stored grant [15.41ms]
+(pass) remote writes a served client claims for a member credential > a replaced member claim warns exactly once and answers as the bound member [36.04ms]
+(pass) remote writes a served client claims for a member credential > a forged member receives only the bound member view and leaves a claim audit [41.71ms]
+(pass) remote writes a served client claims for a member credential > a claim of another OAuth client id is refused, and request_tools never sets another client's surface [9.61ms]
+(pass) remote writes a served client claims for a member credential > a claim for a deleted OAuth client or a revoked token is refused, nothing written [4.33ms]
+
+garrytan/gbrain/test/engine-parity/stale-credential-binding.test.ts:
+  Setting up brain schema (v355)...
+(pass) a disabled credential snapshot is still requester-scoped before an open read runs [210.80ms]
+(pass) a rebound credential snapshot cannot read as its former member [138.18ms]
+(pass) a rebound credential snapshot cannot validate readers as its replacement member [138.93ms]
+(pass) a rebind between dispatch identity and reader admission cannot name its replacement [127.86ms]
+(pass) a rebound labelled-only replacement cannot broaden a stale writer snapshot [122.13ms]
+[rust arm] test/engine-parity/stale-credential-binding.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 13 pass
+ 0 fail
+ 82 expect() calls
+Ran 13 tests across 2 files. [3.69s]

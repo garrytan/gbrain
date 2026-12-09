@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+garrytan/gbrain/test/known-as-of-hidden-citation.test.ts:
+  Setting up brain schema (v355)...
+(pass) recorded-time reads keep hidden citations out of member bodies and diffs (pglite) [2479.33ms]
+  Setting up brain schema (v355)...
+  v142: takes.embedding resized to vector(1024); existing take vectors cleared
+  350 migration(s) applied
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+(pass) recorded-time reads keep hidden citations out of member bodies and diffs (postgres) [2264.79ms]
+
+ 2 pass
+ 0 fail
+ 16 expect() calls
+Ran 2 tests across 1 file. [5.32s]

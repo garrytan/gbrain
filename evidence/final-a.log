@@ -1,0 +1,105 @@
+bun test v1.4.5 (a7733435c)
+
+garrytan/gbrain/test/extract-timeline-member-privacy.test.ts:
+  Setting up brain schema (v355)...
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=edit_page args_sha256=8615fc614cf2095e
+[gbrain-serve] dispatch op=get_write_request args_sha256=6b590259c1181673
+[gbrain-serve] dispatch op=edit_page args_sha256=0cb84385f460730f
+[gbrain-serve] dispatch op=edit_page args_sha256=44008aee711c7db1
+(pass) pglite: hidden citations never enter edit diffs, receipts or matching [928.92ms]
+  Setting up brain schema (v355)...
+  v142: takes.embedding resized to vector(1024); existing take vectors cleared
+  350 migration(s) applied
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=edit_page args_sha256=8854aeb5383cda89
+[gbrain-serve] dispatch op=get_write_request args_sha256=122fa82819858066
+[gbrain-serve] dispatch op=edit_page args_sha256=c59718c08586d7ce
+[gbrain-serve] dispatch op=edit_page args_sha256=f681ad32eb1fad50
+(pass) postgres: hidden citations never enter edit diffs, receipts or matching [2187.70ms]
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=edit_page args_sha256=2e5e7ca3fb67f9d1
+[gbrain-serve] dispatch op=get_write_request args_sha256=102ecc66624387a6
+[gbrain-serve] dispatch op=edit_page args_sha256=dba139300c43394e
+[gbrain-serve] dispatch op=edit_page args_sha256=4df032d36b1a98a9
+(pass) rust: hidden citations never enter edit diffs, receipts or matching [171.80ms]
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=put_page args_sha256=633bb806b3bc06b5
+[gbrain-serve] dispatch op=put_page args_sha256=9952f3378cc295a9
+[persistence] phase=preparation reason=invalid_params message="Refusing to overwrite existing non-empty page 'people/cedar-example' with empty content. Use capture --file PATH --slug SLUG for file input; set allow_empty:true to intentionally clear it." request_id=003dc7f9-8f1d-4ce3-9ecf-7840212aab28 operation=put_page source=default slug=people/cedar-example principal=legacy_token elapsed_ms=41; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) pglite: hidden citation restoration leaves the caller intent and empty guard intact [428.98ms]
+  Setting up brain schema (v355)...
+  v142: takes.embedding resized to vector(1024); existing take vectors cleared
+[access-read-log] write failed; reads are unaffected (best-effort): No database connection: instance connection pool was torn down (socket reaped or mid-process disconnect). Fix: Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.
+  350 migration(s) applied
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=put_page args_sha256=00c4390311d6d70b
+[gbrain-serve] dispatch op=put_page args_sha256=31dc7e9d283bafb3
+[persistence] phase=preparation reason=invalid_params message="Refusing to overwrite existing non-empty page 'people/cedar-example' with empty content. Use capture --file PATH --slug SLUG for file input; set allow_empty:true to intentionally clear it." request_id=84af4dd0-c66c-4824-9eb0-a724133847d8 operation=put_page source=default slug=people/cedar-example principal=legacy_token elapsed_ms=21; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) postgres: hidden citation restoration leaves the caller intent and empty guard intact [2216.80ms]
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=put_page args_sha256=1669dae365aa7356
+[gbrain-serve] dispatch op=put_page args_sha256=daa5123db5aa0063
+[persistence] phase=preparation reason=invalid_params message="Refusing to overwrite existing non-empty page 'people/cedar-example' with empty content. Use capture --file PATH --slug SLUG for file input; set allow_empty:true to intentionally clear it." request_id=2c404b4f-7a54-46d0-9a42-0a8f39cf6a6d operation=put_page source=default slug=people/cedar-example principal=legacy_token elapsed_ms=15; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) rust: hidden citation restoration leaves the caller intent and empty guard intact [150.12ms]
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=put_page args_sha256=69b1e5f03e18020e
+[gbrain-serve] dispatch op=get_page args_sha256=d4fa0ba52198b667
+[gbrain-serve] dispatch op=get_page args_sha256=fd0208a80eace6b7
+[gbrain-serve] dispatch op=get_page args_sha256=0adc40c1e2b228a1
+[gbrain-serve] dispatch op=get_versions args_sha256=22f6c01219192dea
+[gbrain-serve] dispatch op=get_page args_sha256=b9efee196f78db57
+[gbrain-serve] dispatch op=get_chunks args_sha256=77bf71d755d483d2
+[gbrain-serve] dispatch op=search args_sha256=3882294c26414a64
+[gbrain-serve] dispatch op=search args_sha256=a055fb8ae6737baa
+[gbrain-serve] dispatch op=search args_sha256=bc289ff97549756e
+(pass) pglite: hidden citations stay out of every member read surface [764.36ms]
+  Setting up brain schema (v355)...
+  v142: takes.embedding resized to vector(1024); existing take vectors cleared
+  350 migration(s) applied
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=put_page args_sha256=69b1e5f03e18020e
+[gbrain-serve] dispatch op=get_page args_sha256=d4fa0ba52198b667
+[gbrain-serve] dispatch op=get_page args_sha256=fd0208a80eace6b7
+[gbrain-serve] dispatch op=get_page args_sha256=0adc40c1e2b228a1
+[gbrain-serve] dispatch op=get_versions args_sha256=22f6c01219192dea
+[gbrain-serve] dispatch op=get_page args_sha256=b9efee196f78db57
+[gbrain-serve] dispatch op=get_chunks args_sha256=77bf71d755d483d2
+[gbrain-serve] dispatch op=search args_sha256=3882294c26414a64
+[gbrain-serve] dispatch op=search args_sha256=a055fb8ae6737baa
+[gbrain-serve] dispatch op=search args_sha256=bc289ff97549756e
+(pass) postgres: hidden citations stay out of every member read surface [2227.04ms]
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=put_page args_sha256=69b1e5f03e18020e
+[gbrain-serve] dispatch op=get_page args_sha256=d4fa0ba52198b667
+[gbrain-serve] dispatch op=get_page args_sha256=fd0208a80eace6b7
+[gbrain-serve] dispatch op=get_page args_sha256=0adc40c1e2b228a1
+[gbrain-serve] dispatch op=get_versions args_sha256=22f6c01219192dea
+[gbrain-serve] dispatch op=get_page args_sha256=b9efee196f78db57
+[gbrain-serve] dispatch op=get_chunks args_sha256=77bf71d755d483d2
+[gbrain-serve] dispatch op=search args_sha256=3882294c26414a64
+[gbrain-serve] dispatch op=search args_sha256=a055fb8ae6737baa
+[gbrain-serve] dispatch op=search args_sha256=bc289ff97549756e
+(pass) rust: hidden citations stay out of every member read surface [190.65ms]
+(pass) pglite: a rebound credential's stale snapshot writes and reads as nobody [373.96ms]
+  Setting up brain schema (v355)...
+  v142: takes.embedding resized to vector(1024); existing take vectors cleared
+  350 migration(s) applied
+(pass) postgres: a rebound credential's stale snapshot writes and reads as nobody [2208.37ms]
+(pass) rust: a rebound credential's stale snapshot writes and reads as nobody [133.06ms]
+(pass) sourceBlocks reads the Chinese dated citation form [0.11ms]
+
+ 13 pass
+ 33 filtered out
+ 0 fail
+ 151 expect() calls
+Ran 13 tests across 1 file. [14.53s]

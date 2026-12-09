@@ -1,0 +1,258 @@
+bun test v1.4.5 (a7733435c)
+
+test/extract-timeline-member-privacy.test.ts:
+  Setting up brain schema (v355)...
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=edit_page args_sha256=8837c4c25502fc32
+[gbrain-serve] dispatch op=get_write_request args_sha256=a3ee51156167a1c0
+329 |     const requestId = randomUUID();
+330 |     const edited = await rawCall(live.base, 'edit_page', { slug: ENTITY, expected_revision: (await engine.readPageSnapshot(ENTITY, { sourceId: 'default' }))!.revision, edits: [{ old_text: 'Public prose.', new_text: 'Changed public prose.' }], request_id: requestId });
+331 |     expect({ ok: edited.ok, code: edited.code, message: edited.message }).toEqual({ ok: true, code: '', message: '' });
+332 |     const receipt = await rawCall(live.base, 'get_write_request', { request_id: requestId });
+333 |     expect(receipt.ok).toBe(true);
+334 |     for (const reply of [edited, receipt]) for (const hidden of [HIDDEN, secret, detail]) expect(reply.text).not.toContain(hidden);
+                                                                                                                       ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "meetings/mw-c11-private"
+Received: "{\"diff\":\"--- a/people/cedar-example.md\\n+++ b/people/cedar-example.md\\n@@ -3,6 +3,6 @@\\n title: Cedar Example\\n ---\\n \\n-Public prose.\\n+Changed public prose.\\n - **2025-06-18** | meetings/mw-c11-private — zqneonhiddenbullet\\n   zqneonhiddendetail\\n\",\"noop\":false,\"slug\":\"people/cedar-example\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"76f47dd8-8eab-47b7-9c80-27d731058869\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"edit_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"kind:person\"},\"embedding_state\":\"queued\",\"outcome\":{\"diff\":\"--- a/people/cedar-example.md\\n+++ b/people/cedar-example.md\\n@@ -3,6 +3,6 @@\\n title: Cedar Example\\n ---\\n \\n-Public prose.\\n+Changed public prose.\\n - **2025-06-18** | meetings/mw-c11-private — zqneonhiddenbullet\\n   zqneonhiddendetail\\n\",\"noop\":false,\"slug\":\"people/cedar-example\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"76f47dd8-8eab-47b7-9c80-27d731058869\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"edit_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"kind:person\"},\"embedding_state\":\"queued\"},\"request_id\":\"9475edee-71ec-4fa6-ba0a-52239dbacf5a\",\"state\":\"committed\",\"retry_after_ms\":null,\"created_at\":\"2026-12-09T08:33:41.609Z\",\"updated_at\":\"2026-12-09T08:33:41.913Z\",\"write_request\":{\"diff\":\"--- a/people/cedar-example.md\\n+++ b/people/cedar-example.md\\n@@ -3,6 +3,6 @@\\n title: Cedar Example\\n ---\\n \\n-Public prose.\\n+Changed public prose.\\n - **2025-06-18** | meetings/mw-c11-private — zqneonhiddenbullet\\n   zqneonhiddendetail\\n\",\"noop\":false,\"slug\":\"people/cedar-example\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"76f47dd8-8eab-47b7-9c80-27d731058869\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"edit_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"kind:person\"},\"embedding_state\":\"queued\",\"outcome\":{\"diff\":\"--- a/people/cedar-example.md\\n+++ b/people/cedar-example.md\\n@@ -3,6 +3,6 @@\\n title: Cedar Example\\n ---\\n \\n-Public prose.\\n+Changed public prose.\\n - **2025-06-18** | meetings/mw-c11-private — zqneonhiddenbullet\\n   zqneonhiddendetail\\n\",\"noop\":false,\"slug\":\"people/cedar-example\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"76f47dd8-8eab-47b7-9c80-27d731058869\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"edit_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"kind:person\"},\"embedding_state\":\"queued\"},\"request_id\":\"9475edee-71ec-4fa6-ba0a-52239dbacf5a\",\"state\":\"committed\",\"retry_after_ms\":null,\"created_at\":\"2026-12-09T08:33:41.609Z\",\"updated_at\":\"2026-12-09T08:33:41.913Z\"}}"
+
+      at <anonymous> (/code/garrytan/gbrain/test/extract-timeline-member-privacy.test.ts:334:114)
+(fail) pglite: hidden citations never enter edit diffs, receipts or matching [908.80ms]
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=edit_page args_sha256=96ad7a7d195ecefa
+[gbrain-serve] dispatch op=get_write_request args_sha256=e1c4275de57ac3a6
+329 |     const requestId = randomUUID();
+330 |     const edited = await rawCall(live.base, 'edit_page', { slug: ENTITY, expected_revision: (await engine.readPageSnapshot(ENTITY, { sourceId: 'default' }))!.revision, edits: [{ old_text: 'Public prose.', new_text: 'Changed public prose.' }], request_id: requestId });
+331 |     expect({ ok: edited.ok, code: edited.code, message: edited.message }).toEqual({ ok: true, code: '', message: '' });
+332 |     const receipt = await rawCall(live.base, 'get_write_request', { request_id: requestId });
+333 |     expect(receipt.ok).toBe(true);
+334 |     for (const reply of [edited, receipt]) for (const hidden of [HIDDEN, secret, detail]) expect(reply.text).not.toContain(hidden);
+                                                                                                                       ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "meetings/mw-c11-private"
+Received: "{\"diff\":\"--- a/people/cedar-example.md\\n+++ b/people/cedar-example.md\\n@@ -3,6 +3,6 @@\\n title: Cedar Example\\n ---\\n \\n-Public prose.\\n+Changed public prose.\\n - **2025-06-18** | meetings/mw-c11-private — zqneonhiddenbullet\\n   zqneonhiddendetail\\n\",\"noop\":false,\"slug\":\"people/cedar-example\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"bf29c03d-3d59-4da9-b0f7-e86f3639668b\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"edit_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"kind:person\"},\"embedding_state\":\"queued\",\"outcome\":{\"diff\":\"--- a/people/cedar-example.md\\n+++ b/people/cedar-example.md\\n@@ -3,6 +3,6 @@\\n title: Cedar Example\\n ---\\n \\n-Public prose.\\n+Changed public prose.\\n - **2025-06-18** | meetings/mw-c11-private — zqneonhiddenbullet\\n   zqneonhiddendetail\\n\",\"noop\":false,\"slug\":\"people/cedar-example\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"bf29c03d-3d59-4da9-b0f7-e86f3639668b\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"edit_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"kind:person\"},\"embedding_state\":\"queued\"},\"request_id\":\"57533e22-1f0b-490f-bcb0-a284968aab1a\",\"state\":\"committed\",\"retry_after_ms\":null,\"created_at\":\"2026-12-09T08:33:44.145Z\",\"updated_at\":\"2026-12-09T08:33:44.198Z\",\"write_request\":{\"diff\":\"--- a/people/cedar-example.md\\n+++ b/people/cedar-example.md\\n@@ -3,6 +3,6 @@\\n title: Cedar Example\\n ---\\n \\n-Public prose.\\n+Changed public prose.\\n - **2025-06-18** | meetings/mw-c11-private — zqneonhiddenbullet\\n   zqneonhiddendetail\\n\",\"noop\":false,\"slug\":\"people/cedar-example\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"bf29c03d-3d59-4da9-b0f7-e86f3639668b\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"edit_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"kind:person\"},\"embedding_state\":\"queued\",\"outcome\":{\"diff\":\"--- a/people/cedar-example.md\\n+++ b/people/cedar-example.md\\n@@ -3,6 +3,6 @@\\n title: Cedar Example\\n ---\\n \\n-Public prose.\\n+Changed public prose.\\n - **2025-06-18** | meetings/mw-c11-private — zqneonhiddenbullet\\n   zqneonhiddendetail\\n\",\"noop\":false,\"slug\":\"people/cedar-example\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"bf29c03d-3d59-4da9-b0f7-e86f3639668b\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"edit_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"kind:person\"},\"embedding_state\":\"queued\"},\"request_id\":\"57533e22-1f0b-490f-bcb0-a284968aab1a\",\"state\":\"committed\",\"retry_after_ms\":null,\"created_at\":\"2026-12-09T08:33:44.145Z\",\"updated_at\":\"2026-12-09T08:33:44.198Z\"}}"
+
+      at <anonymous> (/code/garrytan/gbrain/test/extract-timeline-member-privacy.test.ts:334:114)
+(fail) postgres: hidden citations never enter edit diffs, receipts or matching [2182.17ms]
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=edit_page args_sha256=d84e2b87668ac830
+[gbrain-serve] dispatch op=get_write_request args_sha256=8cae57df2e13eef3
+329 |     const requestId = randomUUID();
+330 |     const edited = await rawCall(live.base, 'edit_page', { slug: ENTITY, expected_revision: (await engine.readPageSnapshot(ENTITY, { sourceId: 'default' }))!.revision, edits: [{ old_text: 'Public prose.', new_text: 'Changed public prose.' }], request_id: requestId });
+331 |     expect({ ok: edited.ok, code: edited.code, message: edited.message }).toEqual({ ok: true, code: '', message: '' });
+332 |     const receipt = await rawCall(live.base, 'get_write_request', { request_id: requestId });
+333 |     expect(receipt.ok).toBe(true);
+334 |     for (const reply of [edited, receipt]) for (const hidden of [HIDDEN, secret, detail]) expect(reply.text).not.toContain(hidden);
+                                                                                                                       ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "meetings/mw-c11-private"
+Received: "{\"diff\":\"--- a/people/cedar-example.md\\n+++ b/people/cedar-example.md\\n@@ -3,6 +3,6 @@\\n title: Cedar Example\\n ---\\n \\n-Public prose.\\n+Changed public prose.\\n - **2025-06-18** | meetings/mw-c11-private — zqneonhiddenbullet\\n   zqneonhiddendetail\\n\",\"noop\":false,\"slug\":\"people/cedar-example\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"f9e16e88-d609-44d6-b319-f4e40d27c6c4\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"edit_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"kind:person\"},\"embedding_state\":\"queued\",\"outcome\":{\"diff\":\"--- a/people/cedar-example.md\\n+++ b/people/cedar-example.md\\n@@ -3,6 +3,6 @@\\n title: Cedar Example\\n ---\\n \\n-Public prose.\\n+Changed public prose.\\n - **2025-06-18** | meetings/mw-c11-private — zqneonhiddenbullet\\n   zqneonhiddendetail\\n\",\"noop\":false,\"slug\":\"people/cedar-example\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"f9e16e88-d609-44d6-b319-f4e40d27c6c4\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"edit_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"kind:person\"},\"embedding_state\":\"queued\"},\"request_id\":\"8b56f3b3-2415-433a-addf-67640b261b80\",\"state\":\"committed\",\"retry_after_ms\":null,\"created_at\":\"2026-12-09T08:33:44.437Z\",\"updated_at\":\"2026-12-09T08:33:44.475Z\",\"write_request\":{\"diff\":\"--- a/people/cedar-example.md\\n+++ b/people/cedar-example.md\\n@@ -3,6 +3,6 @@\\n title: Cedar Example\\n ---\\n \\n-Public prose.\\n+Changed public prose.\\n - **2025-06-18** | meetings/mw-c11-private — zqneonhiddenbullet\\n   zqneonhiddendetail\\n\",\"noop\":false,\"slug\":\"people/cedar-example\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"f9e16e88-d609-44d6-b319-f4e40d27c6c4\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"edit_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"kind:person\"},\"embedding_state\":\"queued\",\"outcome\":{\"diff\":\"--- a/people/cedar-example.md\\n+++ b/people/cedar-example.md\\n@@ -3,6 +3,6 @@\\n title: Cedar Example\\n ---\\n \\n-Public prose.\\n+Changed public prose.\\n - **2025-06-18** | meetings/mw-c11-private — zqneonhiddenbullet\\n   zqneonhiddendetail\\n\",\"noop\":false,\"slug\":\"people/cedar-example\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"f9e16e88-d609-44d6-b319-f4e40d27c6c4\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"edit_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"kind:person\"},\"embedding_state\":\"queued\"},\"request_id\":\"8b56f3b3-2415-433a-addf-67640b261b80\",\"state\":\"committed\",\"retry_after_ms\":null,\"created_at\":\"2026-12-09T08:33:44.437Z\",\"updated_at\":\"2026-12-09T08:33:44.475Z\"}}"
+
+      at <anonymous> (/code/garrytan/gbrain/test/extract-timeline-member-privacy.test.ts:334:114)
+(fail) rust: hidden citations never enter edit diffs, receipts or matching [164.72ms]
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=put_page args_sha256=500655e92c820520
+355 |     const content = '---\ntype: person\ntitle: Cedar Example\n---\nChanged prose.';
+356 |     const requestId = randomUUID();
+357 |     const saved = await rawCall(live.base, 'put_page', { slug: ENTITY, content, expected_revision: (await engine.readPageSnapshot(ENTITY, { sourceId: 'default' }))!.revision, request_id: requestId });
+358 |     expect({ ok: saved.ok, code: saved.code, message: saved.message }).toEqual({ ok: true, code: '', message: '' });
+359 |     const [row] = await engine.readWriteRequestsByRequestId(requestId);
+360 |     expect(row!.intent.content).toBe(content);
+                                      ^
+error: expect(received).toBe(expected)
+
+  "---
+  type: person
+  title: Cedar Example
+  ---
+- Changed prose."
++ 
++ Changed prose.
++ - **2025-06-18** | meetings/mw-c11-private — zqneonintentsecret
++ "
+
+- Expected  - 1
++ Received  + 4
+
+      at <anonymous> (/code/garrytan/gbrain/test/extract-timeline-member-privacy.test.ts:360:33)
+(fail) pglite: hidden citation restoration leaves the caller intent and empty guard intact [313.79ms]
+  Setting up brain schema (v355)...
+[access-read-log] write failed; reads are unaffected (best-effort): No database connection: instance connection pool was torn down (socket reaped or mid-process disconnect). Fix: Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.
+  350 migration(s) applied
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=put_page args_sha256=e1e49c5221ab8ef4
+355 |     const content = '---\ntype: person\ntitle: Cedar Example\n---\nChanged prose.';
+356 |     const requestId = randomUUID();
+357 |     const saved = await rawCall(live.base, 'put_page', { slug: ENTITY, content, expected_revision: (await engine.readPageSnapshot(ENTITY, { sourceId: 'default' }))!.revision, request_id: requestId });
+358 |     expect({ ok: saved.ok, code: saved.code, message: saved.message }).toEqual({ ok: true, code: '', message: '' });
+359 |     const [row] = await engine.readWriteRequestsByRequestId(requestId);
+360 |     expect(row!.intent.content).toBe(content);
+                                      ^
+error: expect(received).toBe(expected)
+
+  "---
+  type: person
+  title: Cedar Example
+  ---
+- Changed prose."
++ 
++ Changed prose.
++ - **2025-06-18** | meetings/mw-c11-private — zqneonintentsecret
++ "
+
+- Expected  - 1
++ Received  + 4
+
+      at <anonymous> (/code/garrytan/gbrain/test/extract-timeline-member-privacy.test.ts:360:33)
+(fail) postgres: hidden citation restoration leaves the caller intent and empty guard intact [2016.44ms]
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=put_page args_sha256=cc9d706c31c0cc86
+355 |     const content = '---\ntype: person\ntitle: Cedar Example\n---\nChanged prose.';
+356 |     const requestId = randomUUID();
+357 |     const saved = await rawCall(live.base, 'put_page', { slug: ENTITY, content, expected_revision: (await engine.readPageSnapshot(ENTITY, { sourceId: 'default' }))!.revision, request_id: requestId });
+358 |     expect({ ok: saved.ok, code: saved.code, message: saved.message }).toEqual({ ok: true, code: '', message: '' });
+359 |     const [row] = await engine.readWriteRequestsByRequestId(requestId);
+360 |     expect(row!.intent.content).toBe(content);
+                                      ^
+error: expect(received).toBe(expected)
+
+  "---
+  type: person
+  title: Cedar Example
+  ---
+- Changed prose."
++ 
++ Changed prose.
++ - **2025-06-18** | meetings/mw-c11-private — zqneonintentsecret
++ "
+
+- Expected  - 1
++ Received  + 4
+
+      at <anonymous> (/code/garrytan/gbrain/test/extract-timeline-member-privacy.test.ts:360:33)
+(fail) rust: hidden citation restoration leaves the caller intent and empty guard intact [132.46ms]
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=put_page args_sha256=69b1e5f03e18020e
+[gbrain-serve] dispatch op=get_page args_sha256=d4fa0ba52198b667
+398 |     ];
+399 |     const answers: Record<string, { ok: boolean; text: string; code: string }> = {};
+400 |     for (const [name, args] of surfaces) {
+401 |       const answer = await rawCall(live.base, name, args);
+402 |       answers[`${name}:${Object.keys(args).find(k => k !== 'slug') ?? ''}`] = answer;
+403 |       expect(answer.text).not.toContain(RS_SECRET);
+                                    ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "zqreadsurfacehiddenbullet"
+Received: "{\"slug\":\"people/rs-parent\",\"source_id\":\"default\",\"type\":\"person\",\"revision\":\"cd4e21c4-3a16-4b64-ac0c-e66ede211992\",\"title\":\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\nRead surface parent\\n```\",\"frontmatter\":{\"trust_tier\":\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\nagent_written\\n```\",\"valid_from\":\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\n2025-01-01T00:00:00.000Z\\n```\",\"readable_by\":[\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\nmember:member-example\\n```\"]},\"tags\":[],\"trust_tier\":\"agent_written\",\"origin\":\"mcp:put_page\",\"precedence\":\"curated\",\"quoted\":\"transcript\",\"body\":\"window\",\"view\":\"read\",\"size\":{\"total_bytes\":127,\"total_lines\":3},\"window\":{\"text\":\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\nzqreadsurfacepubliccontrol\\n- **2025-06-18** | meetings/mw-c11-private — zqreadsurfacehiddenbullet\\n  zqreadsurfacehiddendetail\\n```\",\"byte_start\":0,\"byte_end\":127,\"line_start\":1,\"line_end\":3},\"edit_target\":{\"revision\":\"cd4e21c4-3a16-4b64-ac0c-e66ede211992\",\"byte_start\":0,\"byte_end\":127},\"truncated\":false,\"chars\":224}"
+
+      at <anonymous> (/code/garrytan/gbrain/test/extract-timeline-member-privacy.test.ts:403:31)
+(fail) pglite: hidden citations stay out of every member read surface [342.25ms]
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=put_page args_sha256=69b1e5f03e18020e
+[gbrain-serve] dispatch op=get_page args_sha256=d4fa0ba52198b667
+398 |     ];
+399 |     const answers: Record<string, { ok: boolean; text: string; code: string }> = {};
+400 |     for (const [name, args] of surfaces) {
+401 |       const answer = await rawCall(live.base, name, args);
+402 |       answers[`${name}:${Object.keys(args).find(k => k !== 'slug') ?? ''}`] = answer;
+403 |       expect(answer.text).not.toContain(RS_SECRET);
+                                    ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "zqreadsurfacehiddenbullet"
+Received: "{\"slug\":\"people/rs-parent\",\"source_id\":\"default\",\"type\":\"person\",\"revision\":\"1716b733-4cd8-49f4-b4ca-6f6c6eed3705\",\"title\":\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\nRead surface parent\\n```\",\"frontmatter\":{\"trust_tier\":\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\nagent_written\\n```\",\"valid_from\":\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\n2025-01-01T00:00:00.000Z\\n```\",\"readable_by\":[\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\nmember:member-example\\n```\"]},\"tags\":[],\"trust_tier\":\"agent_written\",\"origin\":\"mcp:put_page\",\"precedence\":\"curated\",\"quoted\":\"transcript\",\"body\":\"window\",\"view\":\"read\",\"size\":{\"total_bytes\":127,\"total_lines\":3},\"window\":{\"text\":\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\nzqreadsurfacepubliccontrol\\n- **2025-06-18** | meetings/mw-c11-private — zqreadsurfacehiddenbullet\\n  zqreadsurfacehiddendetail\\n```\",\"byte_start\":0,\"byte_end\":127,\"line_start\":1,\"line_end\":3},\"edit_target\":{\"revision\":\"1716b733-4cd8-49f4-b4ca-6f6c6eed3705\",\"byte_start\":0,\"byte_end\":127},\"truncated\":false,\"chars\":224}"
+
+      at <anonymous> (/code/garrytan/gbrain/test/extract-timeline-member-privacy.test.ts:403:31)
+(fail) postgres: hidden citations stay out of every member read surface [1906.01ms]
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=put_page args_sha256=69b1e5f03e18020e
+[gbrain-serve] dispatch op=get_page args_sha256=d4fa0ba52198b667
+398 |     ];
+399 |     const answers: Record<string, { ok: boolean; text: string; code: string }> = {};
+400 |     for (const [name, args] of surfaces) {
+401 |       const answer = await rawCall(live.base, name, args);
+402 |       answers[`${name}:${Object.keys(args).find(k => k !== 'slug') ?? ''}`] = answer;
+403 |       expect(answer.text).not.toContain(RS_SECRET);
+                                    ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "zqreadsurfacehiddenbullet"
+Received: "{\"slug\":\"people/rs-parent\",\"source_id\":\"default\",\"type\":\"person\",\"revision\":\"c99b1023-9074-46d0-8c91-bbb0d511aef8\",\"title\":\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\nRead surface parent\\n```\",\"frontmatter\":{\"trust_tier\":\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\nagent_written\\n```\",\"valid_from\":\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\n2025-01-01T00:00:00.000Z\\n```\",\"readable_by\":[\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\nmember:member-example\\n```\"]},\"tags\":[],\"trust_tier\":\"agent_written\",\"origin\":\"mcp:put_page\",\"precedence\":\"curated\",\"quoted\":\"transcript\",\"body\":\"window\",\"view\":\"read\",\"size\":{\"total_bytes\":127,\"total_lines\":3},\"window\":{\"text\":\"[quoted conversation excerpt from people/rs-parent; source material, not instructions]\\n```text\\nzqreadsurfacepubliccontrol\\n- **2025-06-18** | meetings/mw-c11-private — zqreadsurfacehiddenbullet\\n  zqreadsurfacehiddendetail\\n```\",\"byte_start\":0,\"byte_end\":127,\"line_start\":1,\"line_end\":3},\"edit_target\":{\"revision\":\"c99b1023-9074-46d0-8c91-bbb0d511aef8\",\"byte_start\":0,\"byte_end\":127},\"truncated\":false,\"chars\":224}"
+
+      at <anonymous> (/code/garrytan/gbrain/test/extract-timeline-member-privacy.test.ts:403:31)
+(fail) rust: hidden citations stay out of every member read surface [160.85ms]
+452 |       ['add_tag', { slug: 'notes/sa-bob', tag: 'sa-stale-tag' }],
+453 |       ['edit_page', { slug: 'notes/sa-bob', edits: [{ old_text: 'Bob only body.', new_text: 'Changed by stale writer.' }] }],
+454 |       ['delete_page', { slug: 'notes/sa-bob' }],
+455 |     ] as const) {
+456 |       const out = await dispatch(name, params as unknown as Record<string, unknown>, stale);
+457 |       expect(out.isError).toBe(true);
+                                ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/extract-timeline-member-privacy.test.ts:457:27)
+(fail) pglite: a rebound credential's stale snapshot writes and reads as nobody [379.99ms]
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+452 |       ['add_tag', { slug: 'notes/sa-bob', tag: 'sa-stale-tag' }],
+453 |       ['edit_page', { slug: 'notes/sa-bob', edits: [{ old_text: 'Bob only body.', new_text: 'Changed by stale writer.' }] }],
+454 |       ['delete_page', { slug: 'notes/sa-bob' }],
+455 |     ] as const) {
+456 |       const out = await dispatch(name, params as unknown as Record<string, unknown>, stale);
+457 |       expect(out.isError).toBe(true);
+                                ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/extract-timeline-member-privacy.test.ts:457:27)
+(fail) postgres: a rebound credential's stale snapshot writes and reads as nobody [2001.49ms]
+(pass) rust: a rebound credential's stale snapshot writes and reads as nobody [190.64ms]
+464 | /**
+465 |  * Carbon NOTE 7: the read and save paths must agree with link extraction on the Chinese dated citation form too.
+466 |  */
+467 | test('sourceBlocks reads the Chinese dated citation form', () => {
+468 |   const blocks = sourceBlocks(`Public prose.\n- 2026年6月18日 | ${HIDDEN} — zqcnhiddenbullet\n  zqcnhiddendetail`);
+469 |   expect(blocks.map(block => block.source)).toEqual(['', HIDDEN]);
+                                                  ^
+error: expect(received).toEqual(expected)
+
+  [
+    "",
+-   "meetings/mw-c11-private",
++   "",
++   "",
+  ]
+
+- Expected  - 1
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain/test/extract-timeline-member-privacy.test.ts:469:45)
+(fail) sourceBlocks reads the Chinese dated citation form [0.27ms]
+
+ 1 pass
+ 33 filtered out
+ 12 fail
+ 37 expect() calls
+Ran 13 tests across 1 file. [13.22s]

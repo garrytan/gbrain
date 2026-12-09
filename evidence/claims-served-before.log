@@ -1,0 +1,69 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-served-nonowner-claims.serial.test.ts:
+(pass) remote writes a served client claims for a member credential > the owner runs multi-user and the client is a served client [0.25ms]
+(pass) remote writes a served client claims for a member credential > the honest claim of a member credential writes inside its grant; a frame with no record writes a page every member may read [237.08ms]
+(pass) remote writes a served client claims for a member credential > a member credential claimed with the owner's record, a wider identity or relaxed privacy is refused and writes nothing [10.05ms]
+148 | 
+149 |   test('owner restricted reads cannot widen a claim but can narrow the stored grant', async () => {
+150 |     const auth = { token: '', clientId: 'alice-client', scopes: ['read', 'write'], principal: { kind: 'oauth_client', id: 'alice-client' }, member: { id: OWNER, groups: [] } };
+151 |     await owner.setConfig('access.owner_reads_restricted', 'false');
+152 |     const ordinary = await remoteCallerAccess(owner as unknown as BrainEngine, auth as never, undefined, 'http', null, undefined, true);
+153 |     expect(await send('list_write_requests', {}, auth, { ...ordinary, ownerReadsRestricted: true })).toBe('permission_denied:access_mismatch');
+                                                                                                           ^
+error: expect(received).toBe(expected)
+
+Expected: "permission_denied:access_mismatch"
+Received: "ok"
+
+      at <anonymous> (/code/garrytan/gbrain/test/rust-served-nonowner-claims.serial.test.ts:153:102)
+(fail) remote writes a served client claims for a member credential > owner restricted reads cannot widen a claim but can narrow the stored grant [12.81ms]
+(pass) remote writes a served client claims for a member credential > a replaced member claim warns exactly once and answers as the bound member [39.97ms]
+(pass) remote writes a served client claims for a member credential > a forged member receives only the bound member view and leaves a claim audit [42.22ms]
+(pass) remote writes a served client claims for a member credential > a claim of another OAuth client id is refused, and request_tools never sets another client's surface [13.19ms]
+(pass) remote writes a served client claims for a member credential > a claim for a deleted OAuth client or a revoked token is refused, nothing written [11.92ms]
+
+test/engine-parity/stale-credential-binding.test.ts:
+  Setting up brain schema (v355)...
+(pass) a disabled credential snapshot is still requester-scoped before an open read runs [221.49ms]
+(pass) a rebound credential snapshot cannot read as its former member [142.15ms]
+(pass) a rebound credential snapshot cannot validate readers as its replacement member [133.20ms]
+ 97 |       return result;
+ 98 |     };
+ 99 |   } }) as BrainEngine;
+100 |   const out = await call(hooked, 'put_page', { slug: 'notes/race', content: '---\ntitle: Race\nreadable_by: [bob-example]\n---\nBody.' }, auth);
+101 |   expect(rebound).toBe(true);
+102 |   expect(out.text).toContain('readable_by_invalid');
+                         ^
+error: [rust] expect(received).toContain(expected)
+
+Expected to contain: "readable_by_invalid"
+Received: "{\n  \"error\": \"access_member_invalid\",\n  \"code\": \"access_member_invalid\",\n  \"message\": \"No member \\\"bob-example\\\" exists on this brain.\",\n  \"suggestion\": \"Check the id with gbrain access member list, or add it: gbrain access member add bob-example. Next: gbrain access member list --all --json\",\n  \"docs\": \"https://github.com/garrytan/gbrain/blob/master/docs/guides/write-refusals.md#access_member_invalid\",\n  \"reason\": \"unknown\",\n  \"why\": \"Only an existing member can be bound or previewed; an unknown id is refused rather than read as unbound.\",\n  \"fix\": {\n    \"argv\": [\n      \"gbrain\",\n      \"access\",\n      \"member\",\n      \"list\",\n      \"--all\",\n      \"--json\"\n    ],\n    \"command\": \"gbrain access member list --all --json\",\n    \"consent\": [],\n    \"actor\": \"host_admin\",\n    \"next\": \"tell_user_to_run\",\n    \"why\": \"Read-only: lists every member id on this brain with its status.\",\n    \"verify\": {\n      \"argv\": [\n        \"gbrain\",\n        \"access\",\n        \"member\",\n        \"list\",\n        \"--all\",\n        \"--json\"\n      ]\n    },\n    \"requires_exclusive\": false\n  },\n  \"docs_cmd\": [\n    \"gbrain\",\n    \"errors\",\n    \"access_member_invalid\"\n  ],\n  \"class\": \"caller\",\n  \"retryable\": false,\n  \"contract_version\": 1\n}"
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/stale-credential-binding.test.ts:102:20)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:1310:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:1121:21)
+(fail) a rebind between dispatch identity and reader admission cannot name its replacement [135.07ms]
+[warn] served member claim replaced {"claimed":{"id":"alice-example","groups":[]},"bound":{"id":"bob-example","groups":[]}}
+109 | }, async engine => {
+110 |   const auth = await staleAuth(engine);
+111 |   await engine.setAccessMemberLabelledOnly(BOB, true);
+112 |   await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB });
+113 |   const out = await call(engine, 'put_page', { slug: 'notes/labelled-replacement', content: '---\ntitle: Replacement\nreadable_by: [bob-example]\n---\nBody.' }, auth);
+114 |   expect(out.text).toContain('readable_by_invalid');
+                         ^
+error: [rust] expect(received).toContain(expected)
+
+Expected to contain: "readable_by_invalid"
+Received: "{\"noop\":false,\"slug\":\"notes/labelled-replacement\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"098b299d-8078-451e-b8a6-08efea62e148\",\"source_id\":\"work\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"put_page wrote only to the database for source 'work': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\",\"outcome\":{\"noop\":false,\"slug\":\"notes/labelled-replacement\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"098b299d-8078-451e-b8a6-08efea62e148\",\"source_id\":\"work\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"put_page wrote only to the database for source 'work': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"},\"request_id\":\"01a259e2-fce3-730c-b6e0-004049552495\",\"state\":\"committed\",\"retry_after_ms\":null,\"created_at\":\"2026-12-09T08:19:37.834Z\",\"updated_at\":\"2026-12-09T08:19:37.858Z\",\"write_request\":{\"noop\":false,\"slug\":\"notes/labelled-replacement\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"098b299d-8078-451e-b8a6-08efea62e148\",\"source_id\":\"work\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"put_page wrote only to the database for source 'work': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\",\"outcome\":{\"noop\":false,\"slug\":\"notes/labelled-replacement\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"098b299d-8078-451e-b8a6-08efea62e148\",\"source_id\":\"work\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"warning\":\"put_page wrote only to the database for source 'work': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"},\"request_id\":\"01a259e2-fce3-730c-b6e0-004049552495\",\"state\":\"committed\",\"retry_after_ms\":null,\"created_at\":\"2026-12-09T08:19:37.834Z\",\"updated_at\":\"2026-12-09T08:19:37.858Z\"}}"
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/stale-credential-binding.test.ts:114:20)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:1310:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:1121:21)
+(fail) a rebound labelled-only replacement cannot broaden a stale writer snapshot [184.62ms]
+[rust arm] test/engine-parity/stale-credential-binding.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 10 pass
+ 3 fail
+ 67 expect() calls
+Ran 13 tests across 2 files. [3.74s]

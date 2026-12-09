@@ -1,0 +1,157 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-served-nonowner-claims.serial.test.ts:
+(pass) remote writes a served client claims for a member credential > the owner runs multi-user and the client is a served client [0.25ms]
+(pass) remote writes a served client claims for a member credential > the honest claim of a member credential writes inside its grant; a frame with no record writes a page every member may read [241.74ms]
+(pass) remote writes a served client claims for a member credential > a member credential claimed with the owner's record, a wider identity or relaxed privacy is refused and writes nothing [8.02ms]
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: Member "bob-example" already exists (enabled).
+ suggestion: "Change its groups with gbrain access group add <group> --members bob-example.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "exists",
+        why: "add creates a member once; it never edits an existing one.",
+        fix: {
+  argv: [Array ...],
+  consent: [],
+  actor: "agent",
+  requires_exclusive: false,
+  why: "Read-only: lists every member id on this brain with its status.",
+  verify: [Object ...],
+},
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "access_member_invalid"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at addMember (/code/garrytan/gbrain/src/core/access/members.ts:209:11)
+      at async <anonymous> (/code/garrytan/gbrain/test/rust-served-nonowner-claims.serial.test.ts:151:11)
+(fail) remote writes a served client claims for a member credential > owner restricted reads cannot widen a claim but can narrow the stored grant [0.53ms]
+(pass) remote writes a served client claims for a member credential > a replaced member claim warns exactly once and answers as the bound member [52.07ms]
+(pass) remote writes a served client claims for a member credential > a forged member receives only the bound member view and leaves a claim audit [40.80ms]
+(pass) remote writes a served client claims for a member credential > a claim of another OAuth client id is refused, and request_tools never sets another client's surface [12.70ms]
+(pass) remote writes a served client claims for a member credential > a claim for a deleted OAuth client or a revoked token is refused, nothing written [7.35ms]
+
+test/engine-parity/stale-credential-binding.test.ts:
+  Setting up brain schema (v355)...
+(pass) a disabled credential snapshot is still requester-scoped before an open read runs [214.60ms]
+(pass) a rebound credential snapshot cannot read as its former member [133.48ms]
+65 | 
+66 | parityTest('a rebound credential snapshot cannot validate readers as its replacement member', {
+67 |   methods: ['readAccessTokenMemberGrant', 'readAccessMembers', 'writeCredentialBinding'],
+68 | }, async engine => {
+69 |   const auth = await staleAuth(engine);
+70 |   await ensureMember(engine, BOB);
+             ^
+ReferenceError: [pglite] ensureMember is not defined
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/stale-credential-binding.test.ts:70:9)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:1137:27)
+(fail) a rebound credential snapshot cannot validate readers as its replacement member [53.30ms]
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: [pglite] Member "bob-example" already exists (enabled).
+ suggestion: "Change its groups with gbrain access group add <group> --members bob-example.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "exists",
+        why: "add creates a member once; it never edits an existing one.",
+        fix: {
+  argv: [Array ...],
+  consent: [],
+  actor: "agent",
+  requires_exclusive: false,
+  why: "Read-only: lists every member id on this brain with its status.",
+  verify: [Object ...],
+},
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "access_member_invalid"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at addMember (/code/garrytan/gbrain/src/core/access/members.ts:209:11)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/stale-credential-binding.test.ts:101:9)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:1137:27)
+(fail) a rebind between dispatch identity and reader admission cannot name its replacement [53.87ms]
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: [pglite] Member "bob-example" already exists (enabled).
+ suggestion: "Change its groups with gbrain access group add <group> --members bob-example.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "exists",
+        why: "add creates a member once; it never edits an existing one.",
+        fix: {
+  argv: [Array ...],
+  consent: [],
+  actor: "agent",
+  requires_exclusive: false,
+  why: "Read-only: lists every member id on this brain with its status.",
+  verify: [Object ...],
+},
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "access_member_invalid"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at addMember (/code/garrytan/gbrain/src/core/access/members.ts:209:11)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/stale-credential-binding.test.ts:113:9)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:1137:27)
+(fail) a rebound labelled-only replacement cannot broaden a stale writer snapshot [51.96ms]
+[rust arm] test/engine-parity/stale-credential-binding.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 4 fail
+ 46 expect() calls
+Ran 13 tests across 2 files. [3.42s]

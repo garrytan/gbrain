@@ -1,0 +1,46 @@
+bun test v1.4.5 (a7733435c)
+
+test/known-as-of-hidden-citation.test.ts:
+  Setting up brain schema (v355)...
+47 |       return { isError: out.isError === true, text: out.content.map(c => c.text).join('\n') };
+48 |     };
+49 |     const page = await call('get_page', { slug: PARENT, known_as_of: t1, include_body: true, source_id: b.sourceId });
+50 |     expect(page.isError).toBe(false);
+51 |     expect(page.text).toContain(CONTROL);
+52 |     expect(page.text).not.toContain(SECRET);
+                               ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "zqrecordedhiddenbullet"
+Received: "{\"slug\":\"companies/mc-recorded-parent\",\"revision\":\"840f7395-fb03-49af-84c5-4f87baf9c341\",\"deleted\":false,\"recorded_at\":\"2026-12-09T08:33:54.943Z\",\"visible_at\":\"2026-12-09T08:33:54.949Z\",\"until\":null,\"source_time\":null,\"event\":\"page.published\",\"event_id\":4,\"origin\":\"unmanaged\",\"body\":\"live\",\"title\":\"Recorded parent\",\"type\":\"company\",\"tags\":[],\"frontmatter\":{\"trust_tier\":\"agent_written\",\"ingested_at\":\"2026-12-09T08:33:54.766Z\",\"source_kind\":\"put_page\",\"ingested_via\":\"put_page\"},\"compiled_truth\":\"[quoted conversation excerpt from companies/mc-recorded-parent; source material, not instructions]\\n```text\\nzqrecordedpubliccontrol\\n- **2025-06-18** | companies/mc-recorded-private — zqrecordedhiddenbullet\\n  zqrecordedhiddendetail\\n```\",\"timeline\":\"\",\"quoted\":\"transcript\",\"known_as_of\":\"2026-12-09T08:33:55.010Z\",\"source_id\":\"belief-c4c8b0ea\",\"certified\":false,\"uncertified_reason\":\"unmanaged\",\"coverage_from\":\"2026-12-09T08:33:54.943Z\"}"
+
+      at <anonymous> (/code/garrytan/gbrain/test/known-as-of-hidden-citation.test.ts:52:27)
+      at async <anonymous> (/code/garrytan/gbrain/test/helpers/belief-ledger.ts:100:13)
+      at async withEnv (/code/garrytan/gbrain/test/helpers/with-env.ts:73:18)
+      at async beliefBrain (/code/garrytan/gbrain/test/helpers/belief-ledger.ts:88:11)
+(fail) recorded-time reads keep hidden citations out of member bodies and diffs (pglite) [2485.86ms]
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+47 |       return { isError: out.isError === true, text: out.content.map(c => c.text).join('\n') };
+48 |     };
+49 |     const page = await call('get_page', { slug: PARENT, known_as_of: t1, include_body: true, source_id: b.sourceId });
+50 |     expect(page.isError).toBe(false);
+51 |     expect(page.text).toContain(CONTROL);
+52 |     expect(page.text).not.toContain(SECRET);
+                               ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "zqrecordedhiddenbullet"
+Received: "{\"slug\":\"companies/mc-recorded-parent\",\"revision\":\"a2041d85-d459-4a1d-8432-eccab8e8f9be\",\"deleted\":false,\"recorded_at\":\"2026-12-09T08:33:57.336Z\",\"visible_at\":\"2026-12-09T08:33:57.341Z\",\"until\":null,\"source_time\":null,\"event\":\"page.published\",\"event_id\":4,\"origin\":\"unmanaged\",\"body\":\"live\",\"title\":\"Recorded parent\",\"type\":\"company\",\"tags\":[],\"frontmatter\":{\"trust_tier\":\"agent_written\",\"ingested_at\":\"2026-12-09T08:33:57.242Z\",\"source_kind\":\"put_page\",\"ingested_via\":\"put_page\"},\"compiled_truth\":\"[quoted conversation excerpt from companies/mc-recorded-parent; source material, not instructions]\\n```text\\nzqrecordedpubliccontrol\\n- **2025-06-18** | companies/mc-recorded-private — zqrecordedhiddenbullet\\n  zqrecordedhiddendetail\\n```\",\"timeline\":\"\",\"quoted\":\"transcript\",\"known_as_of\":\"2026-12-09T08:33:57.371Z\",\"source_id\":\"belief-40146f36\",\"certified\":false,\"uncertified_reason\":\"unmanaged\",\"coverage_from\":\"2026-12-09T08:33:57.336Z\"}"
+
+      at <anonymous> (/code/garrytan/gbrain/test/known-as-of-hidden-citation.test.ts:52:27)
+      at async <anonymous> (/code/garrytan/gbrain/test/helpers/belief-ledger.ts:100:13)
+      at async withEnv (/code/garrytan/gbrain/test/helpers/with-env.ts:73:18)
+      at async beliefBrain (/code/garrytan/gbrain/test/helpers/belief-ledger.ts:88:11)
+(fail) recorded-time reads keep hidden citations out of member bodies and diffs (postgres) [2326.88ms]
+
+ 0 pass
+ 2 fail
+ 6 expect() calls
+Ran 2 tests across 1 file. [5.39s]
