@@ -298,6 +298,7 @@ test/engine-parity/page-tier-reads-direct.test.ts
 test/engine-parity/page-twin.test.ts
 test/engine-parity/page-vector-flip.test.ts
 test/engine-parity/page-vector-overflow.test.ts
+test/engine-parity/page-window-chunk-reads.test.ts
 test/engine-parity/page-write-readers.test.ts
 test/engine-parity/pages.test.ts
 test/engine-parity/part5-lineage-closed-direct.test.ts
@@ -325,10 +326,13 @@ test/engine-parity/repair-slug-spelling.test.ts
 test/engine-parity/request-index-direct.test.ts
 test/engine-parity/retained-sources-direct.test.ts
 test/engine-parity/retention-purge-direct.test.ts
+test/engine-parity/retirement-hop.test.ts
+test/engine-parity/retrieval-coverage.test.ts
 test/engine-parity/retrieval-feedback-direct.test.ts
 test/engine-parity/revival-guards-direct.test.ts
 test/engine-parity/saved-match-direct.test.ts
 test/engine-parity/search-deep-query.test.ts
+test/engine-parity/search-delivery-direct.test.ts
 test/engine-parity/search-privacy-retention.test.ts
 test/engine-parity/search-privacy.test.ts
 test/engine-parity/search-private-fence.test.ts
@@ -357,6 +361,7 @@ test/engine-parity/source-write-row-direct.test.ts
 test/engine-parity/stale-origin-release-direct.test.ts
 test/engine-parity/stats-vectors.test.ts
 test/engine-parity/stats.test.ts
+test/engine-parity/stored-slug-spellings.test.ts
 test/engine-parity/sync-admission-direct.test.ts
 test/engine-parity/sync-aliases.test.ts
 test/engine-parity/sync-hold-checkpoints-direct.test.ts

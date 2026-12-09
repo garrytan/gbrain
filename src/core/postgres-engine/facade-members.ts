@@ -56,6 +56,8 @@ import * as listReadsImpl from '../engine-sql/list-reads.ts';
 import * as embeddingCatalogImpl from '../engine-sql/embedding-catalog.ts';
 import * as contentSetupImpl from '../engine-sql/content-setup.ts';
 import * as aliasFanoutReadsImpl from '../engine-sql/alias-fanout-reads.ts';
+import * as pageWindowChunks from '../engine-sql/page-window-chunks.ts';
+import * as slugSpellingsImpl from '../engine-sql/slug-spellings.ts';
 import * as purgeReceiptImpl from '../engine-sql/purge-receipt.ts';
 import * as fenceHoldsImpl from '../engine-sql/fence-holds.ts';
 import * as remirrorEffects from '../engine-sql/segmented-mirror-effects.ts';
@@ -136,6 +138,7 @@ import * as effectScansImpl from '../engine-sql/persistence-effect-scans.ts';
 import * as effectWorkerImpl from '../engine-sql/persistence-effect-worker.ts';
 import * as noopSettleImpl from '../engine-sql/persistence-embedding-noop-settle.ts';
 import * as cliReadsOpsImpl from '../engine-sql/cli-reads-ops.ts';
+import * as retrievalCoverageImpl from '../engine-sql/retrieval-coverage.ts';
 import * as dreamCycleImpl from '../engine-sql/dream-cycle.ts';
 import * as factsCycleImpl from '../engine-sql/facts-cycle.ts';
 import * as factsPurgeImpl from '../engine-sql/facts-purge.ts';
@@ -151,6 +154,7 @@ import * as takesReads from '../engine-sql/takes-reads.ts';
 import * as segmentedPurgeWrites from '../engine-sql/segmented-purge-writes.ts';
 import * as linkReadsImpl from '../engine-sql/link-reads.ts';
 import * as chunkReadsImpl from '../engine-sql/chunk-reads.ts';
+import { chunkManifestReads } from '../search/safe-chunks.ts';
 import type { UnsealedPageScope } from '../engine-sql/chunk-reads.ts';
 import { ownerOnlyLineageReadable } from '../access/owner-only.ts';
 import * as segmentDeriveStoreImpl from '../engine-sql/segment-derive-store.ts';
@@ -163,7 +167,7 @@ import type { OauthClientGrantInsert, OauthTokenRung, TokenByHashCaller } from '
 import type { ScopeSourceLock } from '../engine-sql/access-credentials.ts';
 
 import type { ReservedConnection } from '../engine.ts';
-import type { ResolvedColumn } from '../types.ts';
+import type { PageReadScope, ResolvedColumn } from '../types.ts';
 
 async function whenNotAborted<T>(fn: () => Promise<T>): Promise<T> { throwIfRequestAborted(); return fn(); }
 
@@ -306,6 +310,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     recordDerivationPurgeRow(row: purgeReceiptImpl.DerivationPurgeRecord) { return purgeReceiptImpl.recordDerivationPurgeRow(this, row); }
     nextLivePageAfter(afterPageId: number) { return cliReadsOpsImpl.nextLivePageAfter(this.executeRaw.bind(this), afterPageId); }
     readFactActivity(id: number, sourceId: string) { return factsTrustImpl.readFactActivity(this.executeRaw.bind(this), id, sourceId); }
+    listFactQuotedPageMatches(opts: Parameters<typeof factsTrustImpl.listFactQuotedPageMatches>[1]) { return factsTrustImpl.listFactQuotedPageMatches(this.executeRaw.bind(this), opts); }
     readCurrentWriteTrust() { return transactionSettingsImpl.readCurrentWriteTrust(unscopedExecutor(this.engineSql, 'transaction settings: write trust read ran through the transaction executeRaw')); }
     listLiveSlugSourceIds(slug: string) { return listReadsImpl.listLiveSlugSourceIds(this.executeRaw.bind(this), slug); }
     readChunkVectorColumn(column: string) { return embeddingCatalogImpl.readChunkVectorColumn(this.executeRaw.bind(this), column); }
@@ -323,12 +328,30 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     hasCoveringFactWithdrawal(sourceId: string, visibility: string, factHash: string, claim: string, subject: string) { return trustWithdrawalsImpl.hasCoveringFactWithdrawal(unscopedExecutor(this.engineSql, 'trust: the withdrawal ledger read ran through executeRaw unscoped'), sourceId, visibility, factHash, claim, subject); }
     readRequestIndexStates(names: readonly string[]) { return this.ownRawRead(exec => doctorPersistenceImpl.readRequestIndexStates(exec.executeRaw.bind(exec), names)); }
     resolveChainAnchorRows(slug: string, policy: PageReadPolicy) { return listReadsImpl.resolveChainAnchorRows(this.executeRaw.bind(this), slug, policy); }
+    probeTargetRows(slug: string, policy: PageReadPolicy, chunkManifest?: boolean) { return listReadsImpl.probeTargetRows(this.executeRaw.bind(this), slug, policy, chunkManifest); }
+    async resolveFrozenHits(hits: chunkReadsImpl.FrozenHitKey[], scope: PageReadScope) { return chunkReadsImpl.resolveFrozenHits(this.chunkRead, hits, scope, await chunkManifestReads(this)); }
     hasSharedSkillPack(sourceId: string, incarnation: string) { return this.writeMiscRead(exec => writeMiscImpl.hasSharedSkillPack(exec, sourceId, incarnation)); }
     async planFactPurgeTakes(spec: takesReads.PurgeTakesSpec) { return takesReads.planFactPurgeTakes(this, spec); }
     requestGitHoldRetry(sourceId: string, incarnation: string, paths: readonly string[], requestedAt: string) { return gitHoldsImpl.requestGitHoldRetry(this, sourceId, incarnation, paths, requestedAt); }
     scanExactBatch(opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number) { return cliReadsOpsImpl.scanExactBatch(this.executeRaw.bind(this), opts, afterPageId, batchPages, timeoutMs); }
     readExactSnippetChunks(keys: readonly cliReadsOpsImpl.ExactSnippetKey[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.readExactSnippetChunks(this.executeRaw.bind(this), keys, opts); }
     listExactRescanChunks(pageIds: readonly number[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.listExactRescanChunks(this.executeRaw.bind(this), pageIds, opts); }
+    countPendingProjectionPages(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope, relevance: import('../search/retrieval-coverage.ts').CoverageRelevance) { return retrievalCoverageImpl.countPendingProjectionPages(this.executeRaw.bind(this), scope, relevance); }
+    countEmbeddingHeldPages(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope, relevance: import('../search/retrieval-coverage.ts').CoverageRelevance) { return retrievalCoverageImpl.countEmbeddingHeldPages(this.executeRaw.bind(this), scope, relevance); }
+    projectionRebuildProgress(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope) { return retrievalCoverageImpl.projectionRebuildProgress(this.executeRaw.bind(this), scope); }
+    readProjectionReadinessGeneration() { return retrievalCoverageImpl.readProjectionReadinessGeneration(this.executeRaw.bind(this)); }
+    readProjectionReadiness(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope) { return retrievalCoverageImpl.readProjectionReadiness(this.executeRaw.bind(this), scope); }
+    async readWindowChunk(chunkId: number, pageId: number) {
+      const chunkManifest = await chunkManifestReads(this as never);
+      return pageWindowChunks.readWindowChunk(this, chunkId, pageId, chunkManifest);
+    }
+    async countPageChunks(pageId: number) {
+      const chunkManifest = await chunkManifestReads(this as never);
+      return pageWindowChunks.countPageChunks(this, pageId, chunkManifest);
+    }
+    readStoredSlugSpellings(key: string, scope: slugSpellingsImpl.StoredSpellingScope, after: string, keys?: readonly string[] | null) {
+      return this.preparationRead(exec => slugSpellingsImpl.readStoredSlugSpellings(unscopedExecutor(exec, 'slug params: the stored-spelling scan read unscoped through executeRaw'), key, scope, after, keys));
+    }
     stampEffectClaim<R = Record<string, unknown>>(claim: effectWorkerImpl.EffectClaim) { return effectWorkerImpl.stampEffectClaim<R>(this, claim); }
     maxFenceRowNum(sourceId: string, slug: string) { return factsCycleImpl.maxFenceRowNum(this.executeRaw.bind(this), sourceId, slug); }
     listEffectRecoveries<R = Record<string, unknown>>(hostId: string, after: string | null, limit: number) { return this.preparationRead(exec => effectScansImpl.listEffectRecoveries<R>(unscopedExecutor(exec, 'persistence: effect recovery scan ran unscoped through executeRaw'), hostId, after, limit)); }
@@ -380,6 +403,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     listAccessMemberRows(includeRemoved: boolean) { return doctorAccImpl.listAccessMemberRows(this.executeRaw.bind(this), includeRemoved); }
     readFeedbackStatus() { return doctorAccImpl.readFeedbackStatus(this.executeRaw.bind(this)); }
     findExactSlug(sourceId: string, slugs: readonly string[], opts?: { retired?: boolean }) { return this.preparationRead(exec => entityReadsImpl.findExactSlug(unscopedExecutor(exec, 'entities: exact slug ran unscoped through executeRaw'), sourceId, slugs, opts)); }
+    readRetirementHop(sourceId: string, slug: string, privacy: entityReadsImpl.RetirementPrivacy) { return this.preparationRead(exec => entityReadsImpl.readRetirementHop(unscopedExecutor(exec, 'entities: retirement hop ran unscoped through executeRaw'), sourceId, slug, privacy)); }
     readIdentitySiblingCandidates(sourceId: string, q: entityReadsImpl.SiblingCandidateQuery) { return this.preparationRead(exec => entityReadsImpl.readIdentitySiblingCandidates(unscopedExecutor(exec, 'entities: sibling candidates ran unscoped through executeRaw'), sourceId, q)); }
     readSiblingGroupRows(sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }) { return this.preparationRead(exec => entityReadsImpl.readSiblingGroupRows(unscopedExecutor(exec, 'entities: sibling group rows ran unscoped through executeRaw'), sourceId, slugs, opts)); }
     clearOntologySlots(ids: number[]) { return ontologyRepairImpl.clearOntologySlots(this.executeRaw.bind(this), ids); }

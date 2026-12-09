@@ -12,15 +12,19 @@ import type {TimelineRepairPage,TimelineHistoryQuery} from '../engine-sql/timeli
 import type {OriginPathPageRow} from '../engine-sql/repair-plan-scans.ts';
 import type {McpLifetimeUsageRow} from '../engine-sql/telemetry.ts';
 import type * as HandoverSql from '../engine-sql/handover-reads.ts';
-import type { SiblingCandidateQuery,SiblingCandidateRow } from '../engine-sql/entity-reads.ts';
+import type { RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery,SiblingCandidateRow } from '../engine-sql/entity-reads.ts';
 import type { FactWithdrawalClaim, FactWithdrawalClaimSpec } from '../engine.ts';
 import type { CallerPageAccessRow, PagePolicyPart } from '../engine-sql/page-visibility.ts';
 import type { PrivateOnlySlugScope } from '../engine-sql/page-visibility.ts';
 import type { ExactRescanChunkRow, ExactSnippetChunkRow, ExactSnippetKey, WantedPageRow } from '../engine-sql/cli-reads-ops.ts';
+import type { CoverageRelevance, ProjectionRebuildProgress, ScopedCount } from '../search/retrieval-coverage.ts';
+import type { ProjectionReadinessRow, ProjectionReadinessScope } from '../search/projection-readiness.ts';
 import type { ExactScanOpts, ExactBatchRow } from '../search/exact-scan.ts';
 import type { PurgeTakesSpec } from '../engine-sql/takes-reads.ts';
 import type { SourceWriteRow } from '../engine.ts';
 import type { UnattributedFactRow } from '../engine-sql/cli-reads-ops.ts';
+import type { PageChunkCounts, WindowChunkRow } from '../engine-sql/page-window-chunks.ts';
+import type { StoredSpellingScope } from '../engine-sql/slug-spellings.ts';
 
 import type { AmendmentNotAppliedRow, AmendmentsNotAppliedSpec, BeliefHistoryRowQuery, CorePageRow, CorePageRowSpec, CursorEditionRow, PageIdRef, PageVersionEditionRow, TrustScanRow, TrustScanRowSpec, TrustScanTable, UnscannedTrustSpec, ValidTimeIdentityRow, ValidTimeIdentitySpec, ValidTimePickSpec } from '../engine-sql/trust-tier-reads.ts';
 import type { ReflexPageMatch, ReflexPageRow, ReflexScope } from '../engine-sql/reflex-reads.ts';
@@ -28,6 +32,12 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  /** The text chunk a get_page window centers on, at the page's live generation. */
+  readWindowChunk(chunkId: number, pageId: number): Promise<WindowChunkRow | null>;
+  /** The live-generation chunk and embedded counts for get_page body none. */
+  countPageChunks(pageId: number): Promise<PageChunkCounts>;
+  /** A scalar slug read's stored-spelling scan, in byte order after `after`. */
+  readStoredSlugSpellings(key: string, scope: StoredSpellingScope, after: string, keys?: readonly string[] | null): Promise<string[]>;
   listUntiledSegmentedPages(opts?:import('../engine-sql/repair-plan-scans.ts').UntiledPageQuery):Promise<import('../engine-sql/repair-plan-scans.ts').UntiledPage[]>;
   logMcpRequest(row:import('../engine-sql/telemetry.ts').McpRequestLogRow):Promise<void>;
   readOpCheckpointDoc(op: string, fingerprint: string): Promise<unknown>;
@@ -92,6 +102,7 @@ export interface ReadStatementMembers {
   readSiblingGroupRows(sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }): Promise<SiblingCandidateRow[]>;
   readIdentitySiblingCandidates(sourceId: string, q: SiblingCandidateQuery): Promise<SiblingCandidateRow[]>;
   findExactSlug(sourceId: string, slugs: readonly string[], opts?: { retired?: boolean }): Promise<string | null>;
+  readRetirementHop(sourceId: string, slug: string, privacy: RetirementPrivacy): Promise<RetirementHopRow | null>;
   readFactWithdrawalClaim(spec: FactWithdrawalClaimSpec): Promise<FactWithdrawalClaim | null>;
   readPageWorldVisible(sourceId: string, slug: string): Promise<boolean>;
   readCallerPageAccess(pages: readonly { source_id: string; slug: string }[], opts: { policy: PagePolicyPart }): Promise<CallerPageAccessRow[]>;
@@ -103,6 +114,11 @@ export interface ReadStatementMembers {
   readExactSnippetChunks(keys: readonly ExactSnippetKey[], opts: { excludePrivate: boolean }): Promise<ExactSnippetChunkRow[]>;
   /** search_exact: the visible, safe-fenced chunks of `pageIds` by page id then chunk index; `excludePrivate` drops the caller's private pages. */
   listExactRescanChunks(pageIds: readonly number[], opts: { excludePrivate: boolean }): Promise<ExactRescanChunkRow[]>;
+  countPendingProjectionPages(scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null>;
+  countEmbeddingHeldPages(scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null>;
+  projectionRebuildProgress(scope: ProjectionReadinessScope): Promise<ProjectionRebuildProgress | null>;
+  readProjectionReadinessGeneration(): Promise<string | null>;
+  readProjectionReadiness(scope: ProjectionReadinessScope): Promise<ProjectionReadinessRow>;
   planFactPurgeTakes(spec: PurgeTakesSpec): Promise<Array<{ id: number; page_id: number }>>;
   readSourceWriteRow(sourceId: string): Promise<SourceWriteRow | null>;
   listUnattributedFacts(opts: { sourceIds: string[]; worldOnly: boolean; excludePrivateProvenance: boolean; limit: number; offset: number }): Promise<UnattributedFactRow[]>;

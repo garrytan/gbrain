@@ -32,7 +32,9 @@ import { ownerOnlyPageSql } from '../../access/owner-only.ts';
 import {
   currentCallerAccess,
   privacyAliasSql,
+  callerAccessAllowedSql,
   privatePagesFilterForCaller,
+  remoteReadFloorSql,
   privateSnapshotFilterFragment,
   withCallerAccess,
   withoutCallerAccess,
@@ -43,6 +45,7 @@ import {
 import { MEMBER_PAGE_PREFIX } from '../../access/principals.ts';
 import type { HybridSearchOpts, PostFusionOpts } from '../../search/hybrid.ts';
 import type { PageReadScope } from '../../types.ts';
+import type { RetirementPrivacy } from '../../engine-sql/entity-reads.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall } from './common.ts';
 
@@ -209,6 +212,21 @@ export function storePagePolicy(
 ): StorePrivacyPolicy | undefined {
   if (!excludePrivate) return undefined;
   return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), opts);
+}
+
+/** The store page policy a retirement hop applies: caller, remote-floor, member-access, or no policy. */
+export function retirementHopPolicy(privacy: RetirementPrivacy, member = 'readRetirementHop'): StorePrivacyPolicy | undefined {
+  if (privacy === 'none') return undefined;
+  if (privacy === 'caller') return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), { callerReaders: true });
+  if (privacy === 'floor') return storePageTextPolicy(member, () => remoteReadFloorSql('p'), { callerReaders: true });
+  const text = callerAccessAllowedSql('p');
+  const baseline = withoutCallerAccess(() => callerAccessAllowedSql('p'));
+  if (text === baseline) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, baseline, 'p') };
+  const access = currentCallerAccess();
+  const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
+  const canonical = withoutCallerAccess(() => withCallerAccess({ ...readers, hidePrivate: true }, () => callerAccessAllowedSql('p')));
+  if (text === canonical) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, canonical, 'p'), ...readers };
+  refuseMember(member, 'a caller whose member pages, grants or lineage widen the member-access policy');
 }
 
 /**

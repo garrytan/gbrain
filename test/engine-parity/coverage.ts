@@ -46,6 +46,8 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  c1a_page_delivery: ['readWindowChunk', 'countPageChunks', 'readStoredSlugSpellings', 'readRetirementHop', 'probeTargetRows', 'resolveFrozenHits'],
+  c1a_readiness: ['countPendingProjectionPages', 'countEmbeddingHeldPages', 'projectionRebuildProgress', 'readProjectionReadinessGeneration', 'readProjectionReadiness'],
   dream_config_direct: ["readDreamJobStatus", "ensureDreamMapConfigRow", "lockDreamMapConfigRow", "writeDreamMapConfigRow"],
   wake_forget_direct: ["openWakeWatch", "hasWakeTermsAcceptance", "recordWakeTermsAcceptance", "forgetWakeMember", "forgetWakeCredential"],
   access_credentials_direct: ["insertAccessToken", "revokeAccessTokensNamed", "revokeAccessToken", "insertOauthClientGrant", "readOauthAccessTokenRows", "readActiveAccessTokenByHash", "deleteExpiredOauthCredentials", "readOauthCodeChallenge", "readAccessTokenReceiptGrant"],

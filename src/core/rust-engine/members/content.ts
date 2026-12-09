@@ -30,6 +30,13 @@ export const CONTENT_MEMBERS = {
   scanExactBatch: 'keyword_search',
   readExactSnippetChunks: 'keyword_search',
   listExactRescanChunks: 'keyword_search',
+  countPendingProjectionPages: 'health',
+  countEmbeddingHeldPages: 'health',
+  projectionRebuildProgress: 'health',
+  readProjectionReadinessGeneration: 'health',
+  readProjectionReadiness: 'health',
+  readWindowChunk: 'chunks',
+  countPageChunks: 'chunks',
   readRequestIndexStates: 'persistence_journal',
   hasSegmentStorage: 'page_body',
   readLatestVersionId: 'page_versions',
@@ -42,6 +49,7 @@ export const CONTENT_MEMBERS = {
   listEmbeddingStores: 'embeddings',
   readChunkVectorColumn: 'embeddings',
   readEmbeddingIdentity: 'embeddings',
+  resolveFrozenHits: 'chunks',
   readPageEmbeddingBudget: 'pages', // held: no Rust store member yet; served later as 'embeddings'
   recordPageEmbeddingHold: 'pages', // held: no Rust store member yet; served later as 'embeddings'
   openPageEmbeddingHold: 'pages', // held: no Rust store member yet; served later as 'embeddings'
