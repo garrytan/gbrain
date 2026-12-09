@@ -85,6 +85,30 @@ for (const kind of testBackends()) {
       });
     }, 300_000);
 
+    test('an unavailable output guard refuses unknown page and fact writes before either mutation', async () => {
+      const fault = { preload: join(import.meta.dir, 'helpers', 'enforced-output-guard-fault-preload.ts') };
+      const before = await withBrain(async engine => ({
+        pages: (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE slug = 'notes/guard-unavailable-example'"))[0]!.n,
+        facts: (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM facts WHERE fact = 'Guard unavailable fact canaryemguard'"))[0]!.n,
+      }));
+      const writes: Array<[string[], string | undefined]> = [
+        [['put', 'notes/guard-unavailable-example'], '---\ntype: note\ntitle: Guard unavailable\n---\n# Guard unavailable\n\nMust not land.\n'],
+        [['remember', 'Guard unavailable fact canaryemguard', '--entity', PAGES.open.slug, '--provenance', 'test'], undefined],
+      ];
+      for (const [args, stdin] of writes) {
+        const refused = await cli(args, { ...fault, stdin });
+        expect({ args: args[0], exit: refused.exitCode, first: refused.stderr.split('\n')[0], out: refused.stdout })
+          .toEqual({ args: args[0], exit: 3, first: FIRST(MEMBER, args[0]!), out: '' });
+        expect(refused.stderr).toContain('Why: A page or source this command would write or read is outside what this member may read.');
+        expect(refused.stderr).toContain('nothing was changed');
+      }
+      const after = await withBrain(async engine => ({
+        pages: (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE slug = 'notes/guard-unavailable-example'"))[0]!.n,
+        facts: (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM facts WHERE fact = 'Guard unavailable fact canaryemguard'"))[0]!.n,
+      }));
+      expect(after).toEqual(before);
+    }, 300_000);
+
     test("write-request reads the member's own receipts; any other id answers exactly as an unknown one", async () => {
       const body = '---\ntype: note\ntitle: Receipt example\n---\n# Receipt example\n\nBody.\n';
       const own = await cli(['put', 'notes/alice-example-receipt', '--json'], { stdin: body });
