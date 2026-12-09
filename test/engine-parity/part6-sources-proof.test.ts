@@ -215,7 +215,7 @@ parityTest('checkout roots include only the requested host bindings, preserve nu
 parityTest('pending roster reads committed sync anchors and host roots for live bound pathless sources', {
   methods: ['advanceSourceCommit', 'listPendingRoster'],
 }, async (engine, backend) => {
-  const host = '22222222-2222-4222-8222-222222222222';
+  const host = '018f9b7d-23a4-7c8d-8e1f-123456789abc';
   await createSource(engine, backend, 'bound-source');
   await createSource(engine, backend, 'other-source', {}, '/fixture/other');
   const worktree = await seedWorktree(engine, host);
@@ -226,9 +226,11 @@ parityTest('pending roster reads committed sync anchors and host roots for live 
   expect(rows.map(sourceView)).toEqual([{ id: 'bound-source', last_commit: 'anchor-one', managed: true, root: '/fixture/managed' }]);
   const noHost = await engine.listPendingRoster(['bound-source'], null);
   const invalidHost = await engine.listPendingRoster(['bound-source'], 'not-a-uuid');
+  const uppercaseHost = await engine.listPendingRoster(['bound-source'], host.toUpperCase());
   expect(noHost.map(sourceView)).toEqual([{ id: 'bound-source', last_commit: 'anchor-one', managed: true, root: null }]);
   expect(invalidHost.map(sourceView)).toEqual(noHost.map(sourceView));
-  return { rows: rows.map(sourceView), noHost: noHost.map(sourceView), invalidHost: invalidHost.map(sourceView) };
+  expect(uppercaseHost.map(sourceView)).toEqual(noHost.map(sourceView));
+  return { rows: rows.map(sourceView), noHost: noHost.map(sourceView), invalidHost: invalidHost.map(sourceView), uppercaseHost: uppercaseHost.map(sourceView) };
 });
 
 parityTest('doctor source projections retain sync anchors, source modes, all-source drift rows, and SQL missing-source validation', {

@@ -56,8 +56,8 @@ export const listPendingRoster: Member<'listPendingRoster'> = async (brain, sour
   const roster = [];
   for (const source of sources) {
     if (!live(source) || (sourceIds && !sourceIds.includes(source.id))) continue;
-    // SQL compares `host_id::text` to arbitrary text. Do not send malformed text through the UUID N-API binding.
-    const validHost = hostId === null || /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(hostId);
+    // SQL compares lowercase `host_id::text` exactly. Forward only canonical lowercase UUID text; all other text is unmatched.
+    const validHost = hostId === null || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(hostId);
     const stored = await storeCall(context, () => brain.getWorktreeBinding(source.id, validHost ? hostId : null)) as {
       source_incarnation: string; local_path: string | null;
     } | null;
