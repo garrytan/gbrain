@@ -3,6 +3,8 @@ import { remoteReadPolicyPart, remoteTargetHidden } from '../persistence/page-vi
 import type { OperationContext } from './contract.ts';
 import { hasUnambiguousTranscriptLine, isOperatorMeetingRef } from '../search/operator-meetings.ts';
 import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
+import { CHUNK_HEADER_RE } from '../chunkers/code.ts';
+import { EVIDENCE_CUT_MARKER, EVIDENCE_OMISSION } from '../search/evidence-delivery.ts';
 
 /**
  * GST-687: an untrusted reader gets an entry of a chat page, or one below the owner's tier, quoted like get_page's timeline.
@@ -82,8 +84,35 @@ export async function visibleChunkTextFor(ctx: Pick<OperationContext, 'engine'>,
   const inCanon = (v: string) => !!v && canon.some(c => norm(c).includes(v));
   if (inCanon(norm(text))) return text;
   const filtered = await withoutHiddenSourceBullets(ctx, sourceId, text);
-  return inCanon(norm(filtered)) ? filtered : '';
+  if (inCanon(norm(filtered))) return filtered;
+  // Delivery and chunking wrap a row's text in producer-known decorations the
+  // canonical body never carries (a generated code-chunk header, the delivery
+  // date header, the omission/cut markers). The wrappers carry no hidden text
+  // of their own, so strip exactly those known shapes — never arbitrary
+  // bracketed text — and judge the underlying payload against the visible
+  // canon. Anything still unproven (a genuine citation continuation included)
+  // fails closed.
+  for (const candidate of filtered === text ? [text] : [text, filtered]) {
+    const payload = stripProducerDecorations(candidate);
+    if (payload !== candidate && inCanon(norm(payload))) return candidate;
+  }
+  return '';
 }
+
+/** A text minus its producer-known wrappers, or the text unchanged when it carries none. */
+function stripProducerDecorations(text: string): string {
+  let out = text
+    .replace(/^\[observed [^\]\r\n]*\][^\r\n]*\r?\n/, '') // the delivery date header
+    .replace(CHUNK_HEADER_RE, ''); // the code chunker's generated `[Lang] path:N-M symbol` header
+  if (out.includes(OMISSION_MARKER)) {
+    out = out.split(EVIDENCE_OMISSION).join('\n\n');
+    if (out.endsWith(EVIDENCE_CUT_MARKER)) out = out.slice(0, -EVIDENCE_CUT_MARKER.length);
+  }
+  return out;
+}
+
+/** The delivery omission marker's own text (`…` between the wrapper newlines). */
+const OMISSION_MARKER = '[\u2026]';
 
 /** Scan a segmented document's stream for citation sources hidden from this caller. */
 export async function segmentedDocHidden(ctx: Pick<OperationContext, 'engine'>, sourceId: string, doc: { stream(): AsyncIterable<Buffer> }): Promise<boolean> {

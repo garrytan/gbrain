@@ -5,6 +5,7 @@ import { buildKeywordMatch } from './keyword-statement.ts';
 import { parseQueryOperators } from './query-operators.ts';
 import type { SearchOpts } from '../types.ts';
 import { visibleChunkTextFor } from '../ops/timeline-quote.ts';
+import { countEvidenceTokens } from './evidence-delivery.ts';
 import { filterSourceBlocks } from '../timeline-source-blocks.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 /**
@@ -214,7 +215,7 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     const visible = await visibleChunkTextFor(ctx, sourceId, inner, state.canon);
     // Deliver exactly the filtered text: unwrapped rows get `visible`; a quoted row keeps its fence, re-wrapped.
     const shownText = !visible ? '' : wrapped ? `${wrapped.prefix}${visible}${wrapped.suffix}` : visible;
-    const shown = visible === inner ? row : { ...row, chunk_text: shownText };
+    const shown = visible === inner ? row : invalidateDeliveredMeta(row, shownText);
     if (!keyword) { out.push(shown); continue; }
     if (!query || await visibleKeywordWitness(ctx, id, sourceId, state.canon, query, p?.__keywordOpts as SearchOpts | undefined, candidateSuperset)) out.push(shown);
   }
@@ -227,6 +228,31 @@ function parseTranscriptFence(text: string): { prefix: string; body: string; suf
   if (!wrapped?.groups) return null;
   const { header = '', marker, fence, open, body, close } = wrapped.groups;
   return { prefix: `${header}${marker}${fence}text${open}`, body, suffix: close };
+}
+
+/**
+ * redactDelivered's invalidation, applied to a row whose text this final safety
+ * filter changed: its delivery metadata still describes bytes that are gone.
+ * The match spans point into the old text (their chunks become explicitly
+ * unmapped), the top-level line range describes the old block, the old
+ * delivered-line mapping must not travel with the new delivered object, and
+ * the token count is stale. Drop the first three and recount over the final
+ * text. A row whose bytes survived untouched passes through unchanged.
+ */
+function invalidateDeliveredMeta(row: SearchResult, finalText: string): SearchResult {
+  if (!row.delivered) return { ...row, chunk_text: finalText };
+  const unmapped = [...new Set([...(row.delivered.unmapped_chunk_ids ?? []), ...row.delivered.match_spans.map(s => s.chunk_id)])];
+  const { line_start: _ls, line_end: _le, ...rest } = row;
+  return {
+    ...rest,
+    chunk_text: finalText,
+    delivered: {
+      ...row.delivered,
+      match_spans: [],
+      tokens: countEvidenceTokens(finalText),
+      ...(unmapped.length > 0 ? { unmapped_chunk_ids: unmapped } : {}),
+    },
+  };
 }
 
 /** Does the caller-visible page text still satisfy the original keyword query? */
