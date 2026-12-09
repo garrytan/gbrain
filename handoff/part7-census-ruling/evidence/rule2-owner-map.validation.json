@@ -1,0 +1,25 @@
+{
+  "status": "PASS",
+  "scope": "source-only artifact validation",
+  "groups": 17,
+  "case_identities": 27,
+  "owner_sql_variants_verified": 132,
+  "owner_driver_variants_verified": 27,
+  "standin6.7_extra_missing": [
+    345,
+    18
+  ],
+  "standin6.8_extra_missing": [
+    375,
+    0
+  ],
+  "rule3_blob": "9ec14cfff05407dd82b38851de98b24302608817",
+  "rule3_patch_sha256": "a3fb052f380bc0bdd71e79646f948a37ddbfdf2fca228d78a4fa7fecd76695e4",
+  "repository_source_test_edits_by_this_task": false,
+  "runtime_tests_run": false,
+  "p1_followup": {
+    "status": "SUPERSEDED_P1_INFERENCE",
+    "report": "/code/.plans/part7-preserved-evidence/rule2-p1-boundary.json",
+    "reason": "Owner-absent375 keys are not invalid stand-in mappings: every one has matching explicit engine/classification cutter ownership.84 own7.1+291 otherparts are live;only owner2227+own84 would hide291. Under current narrow authorization P1 stays HELD;no safe patch, no edits. Prior CUT-SIDE label applied to baseline mismatch, not proven-invalid capabilities."
+  }
+}

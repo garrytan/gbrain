@@ -1,0 +1,74 @@
+[
+  {
+    "text": "SELECT f.fact, f.entity_slug, f.context, (TRUE AND f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'\n  OR COALESCE(f.context, '') LIKE '%entity promoted from candidate %')\n  AND COALESCE(f.context, '') NOT LIKE '%owner relinked from speaker_owner%'\n  AND COALESCE(f.context, '') NOT LIKE '%owner entity moved%'\n        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried\n      FROM facts f\n      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.fact = ANY($3::text[])\n        AND f.source LIKE 'cli:extract-conversation-facts%'\n      ORDER BY (CASE WHEN f.expired_at IS NULL THEN 0 ELSE 1 END), f.id DESC",
+    "params": [
+      "src-a",
+      "conversations/c1",
+      [
+        "candidate-a"
+      ]
+    ]
+  },
+  {
+    "text": "SELECT f.fact, f.entity_slug, f.context, (f.expired_at IS NOT NULL AND f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'\n  OR COALESCE(f.context, '') LIKE '%entity promoted from candidate %')\n  AND COALESCE(f.context, '') NOT LIKE '%owner relinked from speaker_owner%'\n  AND COALESCE(f.context, '') NOT LIKE '%owner entity moved%'\n        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried\n      FROM facts f\n      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.fact = ANY($3::text[])\n        AND f.source LIKE 'cli:extract-conversation-facts%'\n      ORDER BY (CASE WHEN FALSE THEN 0 ELSE 1 END), f.id DESC",
+    "params": [
+      "src-a",
+      "conversations/c1",
+      [
+        "candidate-a"
+      ]
+    ]
+  },
+  {
+    "text": "SELECT f.fact, f.entity_slug, f.context, ((f.expired_at IS NOT NULL OR (f.expired_at IS NULL AND ((f.source_window IS NOT NULL AND (f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($4::text[])) OR (f.source_window IS NULL OR NOT ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])))))) AND f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'\n  OR COALESCE(f.context, '') LIKE '%entity promoted from candidate %')\n  AND COALESCE(f.context, '') NOT LIKE '%owner relinked from speaker_owner%'\n  AND COALESCE(f.context, '') NOT LIKE '%owner entity moved%'\n        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried\n      FROM facts f\n      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.fact = ANY($3::text[])\n        AND f.source LIKE 'cli:extract-conversation-facts%'\n      ORDER BY (CASE WHEN (f.expired_at IS NULL AND ((f.source_window IS NOT NULL AND (f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($4::text[])) OR (f.source_window IS NULL OR NOT ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[]))))) THEN 0 ELSE 1 END), f.id DESC",
+    "params": [
+      "src-a",
+      "conversations/c1",
+      [
+        "candidate-a"
+      ],
+      [
+        "a:1:x"
+      ],
+      [
+        "b:2:y"
+      ]
+    ]
+  },
+  {
+    "text": "SELECT count(*)::int AS n FROM pages p\n    WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])\n      AND (NOT $6::boolean OR NOT (\n    p.frontmatter->'transcript_archive'->>'harness' = 'openclaw'\n    AND (p.frontmatter->'transcript_archive'->>'cron_job' IS NOT NULL OR p.slug ~ '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-[^/]+-[0-9a-f]{8}(-p[0-9]+)?$')\n    AND NOT (\n      (trim(both '-' from regexp_replace(regexp_replace(lower(trim(coalesce(p.frontmatter->'transcript_archive'->>'cron_job', ''))), '[^a-z0-9._-]+', '-', 'g'), '-+', '-', 'g')) <> '' AND trim(both '-' from regexp_replace(regexp_replace(lower(trim(coalesce(p.frontmatter->'transcript_archive'->>'cron_job', ''))), '[^a-z0-9._-]+', '-', 'g'), '-+', '-', 'g')) = ANY($7::text[]))\n      OR (p.frontmatter->'transcript_archive'->>'cron_job' IS NULL AND char_length(coalesce(lower((regexp_match(p.slug, '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-([^/]+?)-[0-9a-f]{8}(?:-p[0-9]+)?$'))[1]), '')) BETWEEN 1 AND 22 AND coalesce(lower((regexp_match(p.slug, '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-([^/]+?)-[0-9a-f]{8}(?:-p[0-9]+)?$'))[1]), '') = ANY($7::text[]))\n    )\n  ))\n      AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug\n        AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))",
+    "params": [
+      "src-a",
+      [
+        "note"
+      ],
+      false,
+      "cli:extract-conversation-facts:terminal:v2",
+      "cli:extract-conversation-facts:non-extractable:v2",
+      false,
+      []
+    ]
+  },
+  {
+    "text": "SELECT id FROM facts WHERE source_id=$1 AND visibility=$2\n    AND gbrain_fact_fingerprint(fact)=$3 AND ($4::text='*' OR entity_slug=$5::text OR COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page\n    WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false))\n    AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) ORDER BY id",
+    "params": [
+      "src-a",
+      "world",
+      "hash-a",
+      "people/a",
+      "people/a"
+    ]
+  },
+  {
+    "text": "SELECT DISTINCT k.id,k.page_id FROM takes k JOIN pages p ON p.id=k.page_id\n      WHERE p.source_id=$1 AND (k.id IN (SELECT consolidated_into FROM facts WHERE id=ANY($2::bigint[]) AND consolidated_into IS NOT NULL)\n        OR (gbrain_fact_fingerprint(k.claim)=$3 AND ($4='*' OR p.slug=$4))) ORDER BY k.id",
+    "params": [
+      "src-a",
+      [
+        7,
+        8
+      ],
+      "hash-a",
+      "people/a"
+    ]
+  }
+]

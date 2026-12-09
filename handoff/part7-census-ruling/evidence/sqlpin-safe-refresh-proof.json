@@ -1,0 +1,23 @@
+[
+  {
+    "label": "local",
+    "masterEqualsTyped": true,
+    "length": 3046,
+    "sha256": "c606ece14f290a118d0ffebc58e9a28468a21f3b52652226280f06d1230dd646",
+    "masterSource": "72d115ef232ad86ee825659ed41d651aaa8a0645:src/core/facts/contested-claims.ts"
+  },
+  {
+    "label": "remote, private hidden",
+    "masterEqualsTyped": true,
+    "length": 52104,
+    "sha256": "661300b8c77813560491b2e3b1d0006d3e553de0492fa128dd254a5132f6e54e",
+    "masterSource": "72d115ef232ad86ee825659ed41d651aaa8a0645:src/core/facts/contested-claims.ts"
+  },
+  {
+    "label": "remote, trust floor",
+    "masterEqualsTyped": true,
+    "length": 4150,
+    "sha256": "dd432e5145586f363aac3d1b31a9deec24fd1adacd73fdd6069e49ae962f54ce",
+    "masterSource": "72d115ef232ad86ee825659ed41d651aaa8a0645:src/core/facts/contested-claims.ts"
+  }
+]

@@ -1,0 +1,216 @@
+diff --git a/rust/crates/gbrain-store/src/facts/recall.rs b/rust/crates/gbrain-store/src/facts/recall.rs
+index 18670bc728..3c5f72348a 100644
+--- a/rust/crates/gbrain-store/src/facts/recall.rs
++++ b/rust/crates/gbrain-store/src/facts/recall.rs
+@@ -190,6 +190,16 @@ pub(super) fn plain_row(row: &FactRecord) -> Value {
+     value
+ }
+ 
++/// A slot row is a pool row plus the normalized slot value that `SlotRow` uses
++/// to identify restatements within a stint.
++fn slot_row(row: &FactRecord) -> Value {
++    let mut value = plain_row(row);
++    if let Value::Object(map) = &mut value {
++        map.insert("value".into(), json!(row.value));
++    }
++    value
++}
++
+ /// The pool's admitted rows over every source of the pool, in source then id order.
+ fn admitted(store: &Store, op: &str, args: &PoolArgs) -> Result<Vec<FactRecord>> {
+     let read = store.read()?;
+@@ -307,7 +317,7 @@ impl Store {
+             .collect();
+         // `ORDER BY f.valid_from, f.id`: an unknown date sorts last.
+         rows.sort_by_key(|f| (f.valid_from().is_none(), f.valid_from_us, f.id));
+-        Ok(rows.iter().map(plain_row).collect())
++        Ok(rows.iter().map(slot_row).collect())
+     }
+ 
+     /// `listPoolUnbackedKeys`: the distinct `(source, entity)` pairs of `keys` that hold a pool row and no live page.
+diff --git a/rust/crates/gbrain-store/tests/facts_trust.rs b/rust/crates/gbrain-store/tests/facts_trust.rs
+index 71ab3cb79f..e00014d18e 100644
+--- a/rust/crates/gbrain-store/tests/facts_trust.rs
++++ b/rust/crates/gbrain-store/tests/facts_trust.rs
+@@ -677,6 +677,7 @@ fn slot_rows_read_the_active_conversation_rows_of_the_named_slots_oldest_first()
+     let got = read(json!([slot("people/a", "role")]), pool.clone());
+     assert_eq!(texts(&got), ["role-old", "expired-by-time", "role-new"]);
+     assert_eq!(got[0]["dimension"], json!("role"));
++    assert_eq!(got[0]["value"], json!("v"));
+     assert_eq!(got[0]["value_hash"], json!("h1"));
+     assert!(got[0].get("similarity").is_none());
+     let two = read(
+diff --git a/src/core/engine-sql/facts-recall.ts b/src/core/engine-sql/facts-recall.ts
+index cecf9d5ea5..0ff4ca95fb 100644
+--- a/src/core/engine-sql/facts-recall.ts
++++ b/src/core/engine-sql/facts-recall.ts
+@@ -165,7 +165,9 @@ export async function listSlotRows(raw: EngineRawRead, scope: FactPoolScope,
+            AND (f.dimension = s.dimension OR (s.dimension = ANY(${[...SCOPED_SLOT_BASES]}::text[]) AND f.dimension LIKE s.dimension || ':%'))
+        )`
+     : sqlFragment`(f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest(${slotSources}::text[], ${slotEntities}::text[], ${slotDimensions}::text[]))`;
+-  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM facts f
++  // Slot windows compare their normalized value as well as their hash (facts/slots.ts).
++  // Keep this local to slot reads: other pool consumers do not expose `value`.
++  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, f.value FROM facts f
+      WHERE ${poolWhere(scope, { includeExpired: true })} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL AND COALESCE(f.dim_status, 'active') = 'active' AND ${trustedSql(conversationSlotSql())}
+        AND ${match}
+      ORDER BY f.valid_from, f.id`);
+diff --git a/test/fact-relevance-entity-first.test.ts b/test/fact-relevance-entity-first.test.ts
+index 9263da5374..ab1c0b79a8 100644
+--- a/test/fact-relevance-entity-first.test.ts
++++ b/test/fact-relevance-entity-first.test.ts
+@@ -18,8 +18,13 @@ import {
+ import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+ import { valueHash } from '../src/core/chronicle/ontology.ts';
+ 
+-function spyEngine(engine: PGLiteEngine): { proxy: PGLiteEngine; queries: Array<{ sql: string; params: unknown[] }> } {
++function spyEngine(engine: PGLiteEngine): {
++  proxy: PGLiteEngine;
++  queries: Array<{ sql: string; params: unknown[] }>;
++  members: Array<{ name: 'listSlotRows' | 'listCallOffCueFacts'; args: unknown[] }>;
++} {
+   const queries: Array<{ sql: string; params: unknown[] }> = [];
++  const members: Array<{ name: 'listSlotRows' | 'listCallOffCueFacts'; args: unknown[] }> = [];
+   const proxy = new Proxy(engine, {
+     get(target, prop) {
+       if (prop === 'executeRaw') {
+@@ -28,11 +33,17 @@ function spyEngine(engine: PGLiteEngine): { proxy: PGLiteEngine; queries: Array<
+           return target.executeRaw(sql, params);
+         };
+       }
++      if (prop === 'listSlotRows' || prop === 'listCallOffCueFacts') {
++        return (...args: unknown[]) => {
++          members.push({ name: prop, args });
++          return Reflect.get(target, prop, target).apply(target, args);
++        };
++      }
+       const value = Reflect.get(target, prop, target);
+       return typeof value === 'function' ? value.bind(target) : value;
+     },
+   }) as PGLiteEngine;
+-  return { proxy, queries };
++  return { proxy, queries, members };
+ }
+ 
+ /** Collect every node type and relation/CTE name in an EXPLAIN (FORMAT JSON) plan tree. */
+@@ -117,7 +128,7 @@ describe('#11283: entity-first materialization ahead of privacy anti-joins', ()
+     }
+   });
+ 
+-  test('readSlotRows (exact and includeScoped) materializes slot candidates before privacy anti-joins', async () => {
++  test('readSlotRows delegates exact and scoped reads to the typed member', async () => {
+     await engine.executeRaw(`
+       INSERT INTO pages (source_id, slug, type, title, compiled_truth)
+       SELECT 'default', 'people/person-' || g, 'person', 'Person ' || g, 'Bio'
+@@ -139,35 +150,21 @@ describe('#11283: entity-first materialization ahead of privacy anti-joins', ()
+ 
+     // Exact slot match (includeScoped: false)
+     {
+-      const { proxy, queries } = spyEngine(engine);
++      const { proxy, queries, members } = spyEngine(engine);
+       const rows = await readSlotRows(proxy, scope, [
+         { source_id: 'default', entity_slug: 'people/person-1', dimension: 'lead' },
+       ]);
+       expect(rows.length).toBe(10);
+       expect(rows.every(r => r.dimension === 'lead')).toBe(true);
+-      expect(queries).toHaveLength(1);
+-      const { sql, params } = queries[0]!;
+-      const matIdx = sql.indexOf('AS MATERIALIZED');
+-      const policyIdx = sql.search(/NOT EXISTS \(SELECT 1 FROM pages/);
+-      expect(matIdx).toBeGreaterThanOrEqual(0);
+-      expect(sql.search(/f\.entity_slug\s*=\s*ANY/)).toBeGreaterThan(matIdx);
+-      expect(sql.search(/f\.dimension\s*=\s*ANY/)).toBeGreaterThan(matIdx);
+-      expect(policyIdx).toBeGreaterThan(sql.search(/unnest\(/));
+-
+-      const [planRow] = await engine.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>(
+-        `EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`,
+-        params,
+-      );
+-      const nodes = collectPlanNodes(planRow!['QUERY PLAN'][0]!.Plan);
+-      expect(nodes.some(n => n['Node Type'] === 'CTE Scan' && n['CTE Name'] === 'cand')).toBe(true);
+-      for (const aj of nodes.filter(n => n['Join Type'] === 'Anti')) {
+-        expect(Number(aj['Actual Rows'])).toBeLessThanOrEqual(10);
+-      }
++      expect(queries).toHaveLength(0);
++      expect(members).toEqual([{ name: 'listSlotRows', args: [scope, [
++        { source_id: 'default', entity_slug: 'people/person-1', dimension: 'lead' },
++      ], undefined] }]);
+     }
+ 
+     // Scoped slot match (includeScoped: true returns both 'lead' and 'lead:infra')
+     {
+-      const { proxy, queries } = spyEngine(engine);
++      const { proxy, queries, members } = spyEngine(engine);
+       const rows = await readSlotRows(
+         proxy,
+         scope,
+@@ -176,27 +173,14 @@ describe('#11283: entity-first materialization ahead of privacy anti-joins', ()
+       );
+       expect(rows.length).toBe(20);
+       expect(new Set(rows.map(r => r.dimension))).toEqual(new Set(['lead', 'lead:infra']));
+-      expect(queries).toHaveLength(1);
+-      const { sql, params } = queries[0]!;
+-      const matIdx = sql.indexOf('AS MATERIALIZED');
+-      const policyIdx = sql.search(/NOT EXISTS \(SELECT 1 FROM pages/);
+-      expect(matIdx).toBeGreaterThanOrEqual(0);
+-      expect(sql.search(/f\.entity_slug\s*=\s*ANY/)).toBeGreaterThan(matIdx);
+-      expect(policyIdx).toBeGreaterThan(sql.search(/unnest\(/));
+-
+-      const [planRow] = await engine.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Record<string, unknown> }> }>(
+-        `EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`,
+-        params,
+-      );
+-      const nodes = collectPlanNodes(planRow!['QUERY PLAN'][0]!.Plan);
+-      expect(nodes.some(n => n['Node Type'] === 'CTE Scan' && n['CTE Name'] === 'cand')).toBe(true);
+-      for (const aj of nodes.filter(n => n['Join Type'] === 'Anti')) {
+-        expect(Number(aj['Actual Rows'])).toBeLessThanOrEqual(20);
+-      }
++      expect(queries).toHaveLength(0);
++      expect(members).toEqual([{ name: 'listSlotRows', args: [scope, [
++        { source_id: 'default', entity_slug: 'people/person-1', dimension: 'lead' },
++      ], { includeScoped: true }] }]);
+     }
+   });
+ 
+-  test('laterRetractions materializes entity candidates before privacy anti-joins', async () => {
++  test('laterRetractions delegates candidate reads to the typed cue member', async () => {
+     await engine.executeRaw(`
+       INSERT INTO facts (source_id, entity_slug, fact, kind, source, valid_from, visibility)
+       VALUES
+@@ -206,17 +190,15 @@ describe('#11283: entity-first materialization ahead of privacy anti-joins', ()
+     const [seed] = await engine.executeRaw<FactCandidate>(
+       "SELECT id, fact, kind, entity_slug, source_id, source, valid_from, valid_until, created_at, claim_metric, claim_period, source_markdown_slug, visibility, attributed_to, dimension, value, value_hash FROM facts WHERE fact LIKE '%scheduled%'",
+     );
+-    const { proxy, queries } = spyEngine(engine);
++    const { proxy, queries, members } = spyEngine(engine);
+     const scope: FactPoolScope = { sourceIds: ['default'], worldOnly: true, excludePrivate: true };
+     const retractions = await laterRetractions(proxy, scope, [{ ...seed!, id: Number(seed!.id), entity: true }]);
+     expect(retractions.get(Number(seed!.id))?.length).toBe(1);
+-    expect(queries).toHaveLength(1);
+-    const sql = queries[0]!.sql;
+-    const matIdx = sql.indexOf('AS MATERIALIZED');
+-    const policyIdx = sql.search(/NOT EXISTS \(SELECT 1 FROM pages/);
+-    expect(matIdx).toBeGreaterThanOrEqual(0);
+-    expect(sql.search(/f\.entity_slug\s*=\s*ANY/)).toBeGreaterThan(matIdx);
+-    expect(policyIdx).toBeGreaterThan(sql.search(/unnest\(/));
++    expect(queries).toHaveLength(0);
++    expect(members).toHaveLength(1);
++    expect(members[0]!.name).toBe('listCallOffCueFacts');
++    expect(members[0]!.args[0]).toEqual(scope);
++    expect(members[0]!.args[1]).toEqual([{ source_id: 'default', entity_slug: 'people/alice-example' }]);
+   });
+ 
+   test('preserves exact privacy, reader, visibility, and multi-source pair isolation semantics', async () => {
+diff --git a/test/facts-rest-sites-sql-pin.test.ts b/test/facts-rest-sites-sql-pin.test.ts
+index 9593e8b728..620df36cd8 100644
+--- a/test/facts-rest-sites-sql-pin.test.ts
++++ b/test/facts-rest-sites-sql-pin.test.ts
+@@ -568,7 +568,7 @@ const PINS: Pin[] = [
+     member: 'listSlotRows',
+     label: "one source",
+     run: e => e.listSlotRows(scopeA, [{ source_id: 's1', entity_slug: 'people/x', dimension: 'role' }, { source_id: 's1', entity_slug: 'people/y', dimension: 'city' }]),
+-    statements: [{ text: `SELECT f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value_hash FROM facts f
++    statements: [{ text: `SELECT f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value_hash, f.value FROM facts f
+      WHERE f.source_id = ANY($1::text[]) AND f.source != ALL($2::text[]) AND NOT EXISTS (SELECT 1 FROM pages qp WHERE qp.source_id = f.source_id AND qp.slug = f.source_markdown_slug AND NOT NOT (COALESCE(qp.frontmatter, '{}'::jsonb) ? 'quarantine')) AND NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = f.source_id
+       AND elig_dp.slug = ANY(ARRAY[f.source_markdown_slug, f.entity_slug]) AND elig_dp.deleted_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.source_id = f.source_id AND elig_qp.slug = f.source_markdown_slug
+       AND elig_qp.deleted_at IS NULL AND (COALESCE(elig_qp.frontmatter, '{}'::jsonb) ? 'quarantine')) AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'facts' AND elig_nr.derived_id = f.id::text) AND NOT EXISTS (SELECT 1 FROM pages elig_nrp

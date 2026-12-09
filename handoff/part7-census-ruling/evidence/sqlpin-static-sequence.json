@@ -1,0 +1,1081 @@
+{
+  "method": "static textual reconstruction from git show, no repository code execution",
+  "ref": "ae7abbd358eadbf028c2b5b3ca1e02b60a8f23c3",
+  "statement_count": 101,
+  "computed_sha256": "04090ae4d65abec9e6103fb5bfeccbc15ffb0814722bc9f1fdd93745d1b37e38",
+  "census_received_sha256": "04090ae4d65abec9e6103fb5bfeccbc15ffb0814722bc9f1fdd93745d1b37e38",
+  "expected_pin_sha256": "cfd632242d68cb5af88173307fdf3d06ff5ff6f8c50e141f3ca62682012d95cc",
+  "expected_pin_matching_reverts": [],
+  "exact_expected_digest_proof": {
+    "capture_ref": "ddf550db0450081291da8449116d9c1554508e8d",
+    "only_replaced_statement_index_zero_based": 8,
+    "replacement": {
+      "text": "SELECT c.id,c.page_id,p.slug,c.chunk_text FROM content_chunks c JOIN pages p ON p.id=c.page_id\n        WHERE p.source_id=$1 AND c.id>$2 AND ($3::text[] IS NULL OR p.slug=ANY($4::text[]))\n          AND EXISTS (SELECT 1 FROM jsonb_to_recordset($5::text::jsonb) k(subject text,patterns text[])\n            WHERE (k.subject='*' OR k.subject=p.slug) AND lower(c.chunk_text) LIKE ALL(k.patterns))\n        ORDER BY c.id LIMIT $6",
+      "params": [
+        "src-a",
+        0,
+        [],
+        [],
+        "[]",
+        128
+      ],
+      "lane": "pool"
+    },
+    "computed_sha256": "cfd632242d68cb5af88173307fdf3d06ff5ff6f8c50e141f3ca62682012d95cc",
+    "expected_pin_matches": true,
+    "unchanged_statement_count": 100
+  },
+  "statements": [
+    {
+      "index": 0,
+      "label": "OLD.s0",
+      "text": "SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1",
+      "params": [
+        "src-a",
+        "acmename"
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 1,
+      "label": "planFactPurgeIds",
+      "text": "SELECT id FROM facts WHERE source_id=$1 AND visibility=$2\n    AND gbrain_fact_fingerprint(fact)=$3 AND ($4::text='*' OR entity_slug=$5::text OR COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page\n    WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false))\n    AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) ORDER BY id",
+      "params": [
+        "src-a",
+        "world",
+        "abcdef0123456789",
+        "*",
+        "*"
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 2,
+      "label": "planFactPurgeTakes",
+      "text": "SELECT DISTINCT k.id,k.page_id FROM takes k JOIN pages p ON p.id=k.page_id\n      WHERE p.source_id=$1 AND (k.id IN (SELECT consolidated_into FROM facts WHERE id=ANY($2::bigint[]) AND consolidated_into IS NOT NULL)\n        OR (gbrain_fact_fingerprint(k.claim)=$3 AND ($4='*' OR p.slug=$4))) ORDER BY k.id",
+      "params": [
+        "src-a",
+        [],
+        "abcdef0123456789",
+        "*"
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 3,
+      "label": "claim_keys",
+      "text": "WITH w AS (\n      SELECT w.visibility,w.fact_hash,COALESCE(w.subject,'*') AS subject,gbrain_fact_normalize(COALESCE(w.claim,\n        (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint(f.fact)=w.fact_hash LIMIT 1),\n        (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint_v2(f.fact)=w.fact_hash LIMIT 1),\n        (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint_v1(f.fact)=w.fact_hash LIMIT 1))) AS norm\n      FROM jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,subject text,claim text)\n    ) SELECT * FROM w",
+      "params": [
+        "src-a",
+        "[{\"visibility\":\"world\",\"fact_hash\":\"abcdef0123456789\",\"subject\":\"*\",\"claim\":\"Acme \\\"raised\\\" a Seed\"}]"
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 4,
+      "label": "SELECT DISTINCT p.id",
+      "text": "SELECT DISTINCT p.id\n    FROM jsonb_to_recordset($2::text::jsonb) k(visibility text,fact_hash text,subject text,norm text)\n    JOIN facts f ON f.source_id=$1 AND f.visibility=k.visibility\n      AND gbrain_fact_fingerprint(f.fact)=COALESCE(encode(sha256(convert_to(k.norm,'UTF8')),'hex'),k.fact_hash)\n      AND (k.subject='*' OR f.entity_slug=k.subject OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND f.source_markdown_slug=k.subject))\n    JOIN pages p ON p.source_id=f.source_id AND p.slug=COALESCE(f.source_markdown_slug,f.entity_slug)",
+      "params": [
+        "src-a",
+        "[]"
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 5,
+      "label": "SELECT p.id,p.slug,p.compiled_truth,p.timeline",
+      "text": "SELECT p.id,p.slug,p.compiled_truth,p.timeline FROM pages p\n      WHERE p.source_id=$1 AND p.id>$3 AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))\n        AND (strpos(p.compiled_truth,'gbrain:facts:')>0 OR strpos(p.timeline,'gbrain:facts:')>0)\n        AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[])\n          WHERE (k.subject='*' OR k.subject=p.slug) AND ((lower(p.compiled_truth) LIKE ALL(k.patterns)) OR (lower(p.timeline) LIKE ALL(k.patterns))))\n      ORDER BY p.id LIMIT $4",
+      "params": [
+        "src-a",
+        "[]",
+        0,
+        128,
+        []
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 6,
+      "label": "SELECT p.id,m.occurrence_id",
+      "text": "SELECT p.id,m.occurrence_id::text AS occurrence_id,p.slug,\n        ARRAY(SELECT convert_from(substring(t.body from (s->>'start')::int + 1 for (s->>'end')::int - (s->>'start')::int),'UTF8') FROM jsonb_array_elements(m.facts_slots) s WHERE NOT s ? 'open_start') AS fences\n      FROM page_body_manifest m JOIN pages p ON p.id=m.page_id JOIN page_segment_texts t ON t.source_id=m.source_id AND t.sha256=m.sha256\n      WHERE p.source_id=$1 AND p.body_storage='segmented' AND m.gen_to IS NULL AND m.staging_id IS NULL AND m.facts_slots<>'[]'::jsonb\n        AND (m.page_id,m.occurrence_id)>($3::int,$6::bigint) AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))\n        AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[]), jsonb_array_elements(m.facts_slots) s\n          WHERE (k.subject='*' OR k.subject=p.slug) AND NOT s ? 'open_start' AND lower(convert_from(substring(t.body from (s->>'start')::int + 1 for (s->>'end')::int - (s->>'start')::int),'UTF8')) LIKE ALL(k.patterns))\n      ORDER BY m.page_id,m.occurrence_id LIMIT $4",
+      "params": [
+        "src-a",
+        "[]",
+        0,
+        128,
+        [],
+        0
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 7,
+      "label": "split_fence_slots",
+      "text": "SELECT m.page_id,p.slug,m.region,\n        (s->>'open_start')::bigint::text AS open_start,sum((s->>'end')::bigint-(s->>'start')::bigint)::text AS bytes\n      FROM page_body_manifest m JOIN pages p ON p.id=m.page_id CROSS JOIN LATERAL jsonb_array_elements(m.facts_slots) s\n      WHERE p.source_id=$1 AND p.body_storage='segmented' AND m.gen_to IS NULL AND m.staging_id IS NULL AND m.facts_slots<>'[]'::jsonb AND s ? 'open_start'\n        AND ($2::text[] IS NULL OR p.slug=ANY($2::text[])) AND (m.page_id,m.region COLLATE \"C\",(s->>'open_start')::bigint)>($3::int,$4::text,$5::bigint)\n      GROUP BY m.page_id,p.slug,m.region,(s->>'open_start')::bigint ORDER BY m.page_id,m.region COLLATE \"C\",(s->>'open_start')::bigint LIMIT $6",
+      "params": [
+        "src-a",
+        [],
+        0,
+        "",
+        -1,
+        128
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 8,
+      "label": "chunks",
+      "text": "SELECT c.id,c.page_id,p.slug,c.chunk_text\n      FROM content_chunks c JOIN pages p ON p.id=c.page_id\n      WHERE p.source_id=$1 AND c.id>$3 AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))\n        AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[])\n          WHERE (k.subject='*' OR k.subject=p.slug) AND lower(c.chunk_text) LIKE ALL(k.patterns))\n      ORDER BY c.id LIMIT $4",
+      "params": [
+        "src-a",
+        "[]",
+        0,
+        128,
+        []
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 9,
+      "label": "target_pages",
+      "text": "SELECT slug,id AS page_id,knowledge_revision AS revision FROM pages WHERE source_id=$1 AND id=ANY($2::int[])",
+      "params": [
+        "src-a",
+        []
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 10,
+      "label": "OLD.s10",
+      "text": "SELECT slug,id AS page_id,knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND id=ANY($2::int[])",
+      "params": [
+        "src-a",
+        [
+          9
+        ]
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 11,
+      "label": "OLD.s11",
+      "text": "SELECT count(*)::int AS n FROM page_versions v JOIN pages p ON p.id=v.page_id\n    WHERE p.source_id=$1 AND ((strpos(lower(v.compiled_truth),$2)>0 OR strpos(lower(COALESCE(v.timeline,'')),$2)>0\n  OR strpos(lower(COALESCE(v.title,'')),$2)>0 OR strpos(lower(COALESCE(v.frontmatter::text,'')),$3)>0) OR strpos(lower(v.change_reason),$2)>0 OR strpos(lower(v.change_reason),$4)>0\n      OR (v.body_storage='segmented' AND EXISTS (SELECT 1 FROM page_body_manifest m JOIN page_segment_texts t ON t.source_id=m.source_id AND t.sha256=m.sha256\n  WHERE m.page_id=v.page_id AND m.staging_id IS NULL AND m.gen_from<=v.body_generation AND (m.gen_to IS NULL OR m.gen_to>v.body_generation)\n    AND strpos(lower(convert_from(t.body,'UTF8')),$2)>0)))",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed",
+        "acme \"raised\" a seed"
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 12,
+      "label": "OLD.s12",
+      "text": "SELECT s.id::text AS id FROM page_body_stagings s\n    WHERE s.source_id=$1 AND ((s.state IN ('open','sealed','prepared') AND (EXISTS (SELECT 1 FROM page_body_manifest m\n        JOIN page_segment_texts t ON t.source_id=m.source_id AND t.sha256=m.sha256 WHERE m.staging_id=s.id AND strpos(lower(convert_from(t.body,'UTF8')),$2)>0)\n      OR EXISTS (SELECT 1 FROM page_body_staging_parts pt WHERE pt.staging_id=s.id AND position(convert_to($3::text,'UTF8') in pt.body)>0)))\n      OR ((s.state IN ('open','sealed','prepared')\n          OR EXISTS (SELECT 1 FROM persistence_requests rq WHERE rq.state IN ('queued','deferred','running','recovering')\n                      AND rq.intent->'body_ref'->>'staging_id' = s.id::text)) AND EXISTS (SELECT 1 FROM page_body_staging_texts r JOIN page_segment_texts t ON t.source_id=r.source_id AND t.sha256=r.sha256\n        WHERE r.staging_id=s.id AND (strpos(lower(convert_from(t.body,'UTF8')),$2)>0 OR strpos(lower(convert_from(t.body,'UTF8')),$4)>0))))\n    ORDER BY s.id",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "Acme \"raised\" a Seed",
+        "acme \"raised\" a seed"
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 13,
+      "label": "OLD.s13",
+      "text": "SELECT pt.staging_id::text AS id,pt.part_no,\n        substring(pt.body from 1 for $2) AS head,substring(pt.body from greatest(1,octet_length(pt.body)-$2+1)) AS tail\n      FROM page_body_staging_parts pt JOIN page_body_stagings s ON s.id=pt.staging_id\n      WHERE s.source_id=$1 AND s.state IN ('open','sealed','prepared') AND (pt.staging_id,pt.part_no)>($3::uuid,$4::int)\n      ORDER BY pt.staging_id,pt.part_no LIMIT 1000",
+      "params": [
+        "src-a",
+        19,
+        "00000000-0000-0000-0000-000000000000",
+        -1
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 14,
+      "label": "OLD.s14",
+      "text": "SELECT id::text AS id,principal_kind,principal_id FROM persistence_requests\n    WHERE source_id=$1 AND state IN ('queued','deferred','running','recovering') AND intent->'body_ref'->>'staging_id'=ANY($2::text[]) ORDER BY sequence",
+      "params": [
+        "src-a",
+        [
+          "00000000-0000-0000-0000-0000000000aa"
+        ]
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 15,
+      "label": "plan requests",
+      "text": "SELECT id::text AS id,principal_kind,principal_id FROM persistence_requests\n    WHERE source_id=$1 AND ((intent IS NOT NULL AND (strpos(lower(intent::text),$2)>0 OR strpos(lower(intent::text),$3)>0 OR strpos(lower(intent::text),$4)>0)) OR (outcome IS NOT NULL AND (strpos(lower(outcome::text),$2)>0 OR strpos(lower(outcome::text),$3)>0 OR strpos(lower(outcome::text),$4)>0)) OR (error_detail IS NOT NULL AND (strpos(lower(error_detail::text),$2)>0 OR strpos(lower(error_detail::text),$3)>0 OR strpos(lower(error_detail::text),$4)>0)) OR (error_message IS NOT NULL AND (strpos(lower(error_message::text),$2)>0 OR strpos(lower(error_message::text),$3)>0 OR strpos(lower(error_message::text),$4)>0)))\n    ORDER BY sequence LIMIT $5",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed",
+        "acme \\\"raised\\\" a seed",
+        10000
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 16,
+      "label": "OLD.s16",
+      "text": "SELECT DISTINCT d.derived_table,d.derived_id\n      FROM derivation_inputs d JOIN jsonb_to_recordset($1::text::jsonb) AS f(input_table text,input_id text)\n        ON d.input_table=f.input_table AND d.input_id=f.input_id\n      ORDER BY d.derived_table,d.derived_id LIMIT $2",
+      "params": [
+        "[{\"input_table\":\"takes\",\"input_id\":\"1\"}]",
+        1001
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 17,
+      "label": "OLD.s17",
+      "text": "SELECT\n    (SELECT count(*)::int FROM decide_review_queue WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[]))) AS q,\n    (SELECT count(*)::int FROM decide_review_proposals WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[]))) AS rp,\n    (SELECT count(*)::int FROM decide_proposals WHERE source_id=$1 AND (new_fact_id=ANY($3::bigint[]) OR old_fact_id=ANY($3::bigint[]))) AS dp",
+      "params": [
+        "src-a",
+        [],
+        []
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 18,
+      "label": "OLD.s18",
+      "text": "SELECT v.page_id,p.slug,v.body_generation AS generation,v.id AS version_id\n      FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.source_id=$1 AND v.body_storage='segmented' ORDER BY v.id LIMIT $2",
+      "params": [
+        "src-a",
+        1001
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 19,
+      "label": "OLD.s19",
+      "text": "SELECT count(*)::int AS n FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL\n    AND (p.type='atom' OR p.frontmatter->>'dream_generated'='true')\n    AND NOT EXISTS (SELECT 1 FROM derivation_inputs d WHERE d.derived_table='pages' AND d.derived_id=p.id::text)",
+      "params": [
+        "src-a"
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 20,
+      "label": "timeout:context_volunteer_events",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 21,
+      "label": "probe:context_volunteer_events",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM context_volunteer_events WHERE source_id=$1 AND ((strpos(lower(rationale::text),$2)>0 OR strpos(lower(rationale::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 22,
+      "label": "timeout:mention_gazetteer_entries",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 23,
+      "label": "probe:mention_gazetteer_entries",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM mention_gazetteer_entries WHERE source_id=$1 AND ((strpos(lower(name_norm::text),$2)>0 OR strpos(lower(name_norm::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 24,
+      "label": "timeout:calibration_profiles",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 25,
+      "label": "probe:calibration_profiles",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM calibration_profiles WHERE source_id=$1 AND ((strpos(lower(pattern_statements::text),$2)>0 OR strpos(lower(pattern_statements::text),$3)>0) OR (strpos(lower(domain_scorecards::text),$2)>0 OR strpos(lower(domain_scorecards::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 26,
+      "label": "timeout:conversation_parser_llm_cache",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 27,
+      "label": "probe:conversation_parser_llm_cache",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM conversation_parser_llm_cache WHERE $1::text IS NOT NULL AND ((strpos(lower(value_json::text),$2)>0 OR strpos(lower(value_json::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 28,
+      "label": "timeout:decision_receipts",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 29,
+      "label": "probe:decision_receipts",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM decision_receipts WHERE source_id=$1 AND ((strpos(lower(run_meta::text),$2)>0 OR strpos(lower(run_meta::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 30,
+      "label": "timeout:dream_verdicts",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 31,
+      "label": "probe:dream_verdicts",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM dream_verdicts WHERE $1::text IS NOT NULL AND ((strpos(lower(segments::text),$2)>0 OR strpos(lower(segments::text),$3)>0) OR (strpos(lower(entities::text),$2)>0 OR strpos(lower(entities::text),$3)>0) OR (strpos(lower(reasons::text),$2)>0 OR strpos(lower(reasons::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 32,
+      "label": "timeout:drift_decisions",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 33,
+      "label": "probe:drift_decisions",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM drift_decisions WHERE $1::text IS NOT NULL AND ((strpos(lower(reasoning::text),$2)>0 OR strpos(lower(reasoning::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 34,
+      "label": "timeout:eval_candidates",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 35,
+      "label": "probe:eval_candidates",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM eval_candidates WHERE $1::text IS NOT NULL AND ((strpos(lower(query::text),$2)>0 OR strpos(lower(query::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 36,
+      "label": "timeout:eval_contradictions_cache",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 37,
+      "label": "probe:eval_contradictions_cache",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM eval_contradictions_cache WHERE $1::text IS NOT NULL AND ((strpos(lower(verdict::text),$2)>0 OR strpos(lower(verdict::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 38,
+      "label": "timeout:eval_contradictions_runs",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 39,
+      "label": "probe:eval_contradictions_runs",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM eval_contradictions_runs WHERE $1::text IS NOT NULL AND ((strpos(lower(report_json::text),$2)>0 OR strpos(lower(report_json::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 40,
+      "label": "timeout:eval_takes_quality_runs",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 41,
+      "label": "probe:eval_takes_quality_runs",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM eval_takes_quality_runs WHERE $1::text IS NOT NULL AND ((strpos(lower(receipt_json::text),$2)>0 OR strpos(lower(receipt_json::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 42,
+      "label": "timeout:fact_relink_attempts",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 43,
+      "label": "probe:fact_relink_attempts",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM fact_relink_attempts WHERE source_id=$1 AND ((strpos(lower(reason::text),$2)>0 OR strpos(lower(reason::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 44,
+      "label": "timeout:ingest_log",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 45,
+      "label": "probe:ingest_log",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM ingest_log WHERE source_id=$1 AND ((strpos(lower(summary::text),$2)>0 OR strpos(lower(summary::text),$3)>0) OR (strpos(lower(pages_updated::text),$2)>0 OR strpos(lower(pages_updated::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 46,
+      "label": "timeout:learning_items",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 47,
+      "label": "probe:learning_items",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM learning_items WHERE source_id=$1 AND ((strpos(lower(subject_slug::text),$2)>0 OR strpos(lower(subject_slug::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 48,
+      "label": "timeout:link_edge_proposals",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 49,
+      "label": "probe:link_edge_proposals",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM link_edge_proposals WHERE source_id=$1 AND ((strpos(lower(generated_line::text),$2)>0 OR strpos(lower(generated_line::text),$3)>0) OR (strpos(lower(detail::text),$2)>0 OR strpos(lower(detail::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 50,
+      "label": "timeout:links",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 51,
+      "label": "probe:links",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 'link:' || l.id || ' ' || f.slug || ' -> ' || t.slug AS item FROM links l JOIN pages f ON f.id = l.from_page_id\n    JOIN pages t ON t.id = l.to_page_id WHERE (f.source_id = $1 OR t.source_id = $1) AND ((strpos(lower(l.context::text),$2)>0 OR strpos(lower(l.context::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 52,
+      "label": "timeout:mcp_request_log",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 53,
+      "label": "probe:mcp_request_log",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM mcp_request_log WHERE $1::text IS NOT NULL AND ((strpos(lower(params::text),$2)>0 OR strpos(lower(params::text),$3)>0) OR (strpos(lower(error_message::text),$2)>0 OR strpos(lower(error_message::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 54,
+      "label": "timeout:memory_proposals",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 55,
+      "label": "probe:memory_proposals",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM memory_proposals WHERE source_id=$1 AND ((strpos(lower(payload::text),$2)>0 OR strpos(lower(payload::text),$3)>0) OR (strpos(lower(reason::text),$2)>0 OR strpos(lower(reason::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 56,
+      "label": "timeout:migration_impact_log",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 57,
+      "label": "probe:migration_impact_log",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM migration_impact_log WHERE source_id=$1 AND ((strpos(lower(details::text),$2)>0 OR strpos(lower(details::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 58,
+      "label": "timeout:minion_attachments",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 59,
+      "label": "probe:minion_attachments",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM minion_attachments WHERE $1::text IS NOT NULL AND (position(convert_to($2::text,'UTF8') in content)>0) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "Acme \"raised\" a Seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 60,
+      "label": "timeout:minion_inbox",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 61,
+      "label": "probe:minion_inbox",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM minion_inbox WHERE $1::text IS NOT NULL AND ((strpos(lower(payload::text),$2)>0 OR strpos(lower(payload::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 62,
+      "label": "timeout:minion_jobs",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 63,
+      "label": "probe:minion_jobs",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM minion_jobs WHERE $1::text IS NOT NULL AND ((strpos(lower(data::text),$2)>0 OR strpos(lower(data::text),$3)>0) OR (strpos(lower(result::text),$2)>0 OR strpos(lower(result::text),$3)>0) OR (strpos(lower(error_text::text),$2)>0 OR strpos(lower(error_text::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 64,
+      "label": "timeout:persistence_graduation",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 65,
+      "label": "probe:persistence_graduation",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM persistence_graduation WHERE $1::text IS NOT NULL AND ((strpos(lower(table_receipts::text),$2)>0 OR strpos(lower(table_receipts::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 66,
+      "label": "timeout:persistence_topology_changes",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 67,
+      "label": "probe:persistence_topology_changes",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM persistence_topology_changes WHERE source_id=$1 AND ((strpos(lower(recovery::text),$2)>0 OR strpos(lower(recovery::text),$3)>0) OR (strpos(lower(outcome::text),$2)>0 OR strpos(lower(outcome::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 68,
+      "label": "timeout:persistence_worktree_refreshes",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 69,
+      "label": "probe:persistence_worktree_refreshes",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM persistence_worktree_refreshes WHERE $1::text IS NOT NULL AND ((strpos(lower(outcome::text),$2)>0 OR strpos(lower(outcome::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 70,
+      "label": "timeout:pinned_questions",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 71,
+      "label": "probe:pinned_questions",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM pinned_questions WHERE source_id=$1 AND ((strpos(lower(question::text),$2)>0 OR strpos(lower(question::text),$3)>0) OR (strpos(lower(answer::text),$2)>0 OR strpos(lower(answer::text),$3)>0) OR (strpos(lower(last_error::text),$2)>0 OR strpos(lower(last_error::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 72,
+      "label": "timeout:raw_data",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 73,
+      "label": "probe:raw_data",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 'raw_data:' || r.id || ' ' || p.slug || ' ' || r.source AS item FROM raw_data r JOIN pages p ON p.id = r.page_id WHERE p.source_id = $1 AND ((strpos(lower(r.data::text),$2)>0 OR strpos(lower(r.data::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 74,
+      "label": "timeout:session_context_state",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 75,
+      "label": "probe:session_context_state",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM session_context_state WHERE source_id=$1 AND ((strpos(lower(checkpoint_manifest::text),$2)>0 OR strpos(lower(checkpoint_manifest::text),$3)>0) OR (strpos(lower(standing_entities::text),$2)>0 OR strpos(lower(standing_entities::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 76,
+      "label": "timeout:shared_skill_revisions",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 77,
+      "label": "probe:shared_skill_revisions",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM shared_skill_revisions WHERE source_id=$1 AND ((strpos(lower(files::text),$2)>0 OR strpos(lower(files::text),$3)>0) OR (strpos(lower(metadata::text),$2)>0 OR strpos(lower(metadata::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 78,
+      "label": "timeout:source_ingestion_receipts",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 79,
+      "label": "probe:source_ingestion_receipts",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM source_ingestion_receipts WHERE source_id=$1 AND ((strpos(lower(diagnostic::text),$2)>0 OR strpos(lower(diagnostic::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 80,
+      "label": "timeout:subagent_messages",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 81,
+      "label": "probe:subagent_messages",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM subagent_messages WHERE $1::text IS NOT NULL AND ((strpos(lower(content_blocks::text),$2)>0 OR strpos(lower(content_blocks::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 82,
+      "label": "timeout:subagent_tool_executions",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 83,
+      "label": "probe:subagent_tool_executions",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM subagent_tool_executions WHERE $1::text IS NOT NULL AND ((strpos(lower(input::text),$2)>0 OR strpos(lower(input::text),$3)>0) OR (strpos(lower(output::text),$2)>0 OR strpos(lower(output::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 84,
+      "label": "timeout:sync_notifier_sources",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 85,
+      "label": "probe:sync_notifier_sources",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM sync_notifier_sources WHERE source_id=$1 AND ((strpos(lower(last_error::text),$2)>0 OR strpos(lower(last_error::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 86,
+      "label": "timeout:take_grade_cache",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 87,
+      "label": "probe:take_grade_cache",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM take_grade_cache WHERE $1::text IS NOT NULL AND ((strpos(lower(verdict::text),$2)>0 OR strpos(lower(verdict::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 88,
+      "label": "timeout:think_ab_results",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 89,
+      "label": "probe:think_ab_results",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM think_ab_results WHERE source_id=$1 AND ((strpos(lower(question::text),$2)>0 OR strpos(lower(question::text),$3)>0) OR (strpos(lower(baseline_answer::text),$2)>0 OR strpos(lower(baseline_answer::text),$3)>0) OR (strpos(lower(with_calibration_answer::text),$2)>0 OR strpos(lower(with_calibration_answer::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 90,
+      "label": "timeout:timeline_entries",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 91,
+      "label": "probe:timeline_entries",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 'timeline:' || x.id || ' ' || p.slug || ' ' || x.date::text AS item FROM timeline_entries x\n    JOIN pages p ON p.id = x.page_id WHERE p.source_id = $1 AND ((strpos(lower(x.summary::text),$2)>0 OR strpos(lower(x.summary::text),$3)>0) OR (strpos(lower(x.detail::text),$2)>0 OR strpos(lower(x.detail::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 92,
+      "label": "timeout:wanted_links",
+      "text": "SELECT set_config('statement_timeout',$1,true)",
+      "params": [
+        "2000ms"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 93,
+      "label": "probe:wanted_links",
+      "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM wanted_links WHERE source_id=$1 AND ((strpos(lower(context::text),$2)>0 OR strpos(lower(context::text),$3)>0)) LIMIT 1001) bounded",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed"
+      ],
+      "lane": "tx"
+    },
+    {
+      "index": 94,
+      "label": "leftovers",
+      "text": "SELECT count(*)::int AS n FROM facts WHERE source_id=$1 AND gbrain_fact_fingerprint(fact)=$2\n    AND NOT (visibility=$3 AND ($4::text='*' OR entity_slug=$5::text)) AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE'))",
+      "params": [
+        "src-a",
+        "abcdef0123456789",
+        "world",
+        "*",
+        "*"
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 95,
+      "label": "getSource",
+      "text": "SELECT id, name, local_path, last_commit, last_sync_at, config, created_at,\n            contextual_retrieval_mode, trust_frontmatter_overrides\n     FROM sources WHERE id = $1",
+      "params": [
+        "src-a"
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 96,
+      "label": "OLD.s94",
+      "text": "SELECT DISTINCT source_path FROM (\n      SELECT source_path FROM pages WHERE id=ANY($1::int[]) UNION ALL SELECT source_path FROM page_versions WHERE page_id=ANY($1::int[])) s\n    WHERE source_path IS NOT NULL AND source_path<>'' AND source_path NOT LIKE '/%' AND source_path NOT LIKE '%..%' LIMIT 64",
+      "params": [
+        [
+          9
+        ]
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 97,
+      "label": "OLD.s95",
+      "text": "SELECT id, similarity, contains_claim FROM (\n        SELECT id,(1-(embedding <=> $1::halfvec))::float8 AS similarity, embedding <=> $1::halfvec AS distance,\n          strpos(gbrain_fact_normalize(fact),gbrain_fact_normalize($4))>0 AS contains_claim\n        FROM facts WHERE source_id=$2 AND embedding_model=$3 AND embedding IS NOT NULL\n        ORDER BY embedding <=> $1::halfvec LIMIT 5) nearest\n      ORDER BY distance, id",
+      "params": [
+        "[1,0]",
+        "src-a",
+        "m",
+        "Acme \"raised\" a Seed"
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 98,
+      "label": "findRequestsCarrying",
+      "text": "SELECT id::text AS id,principal_kind,principal_id FROM persistence_requests\n    WHERE source_id=$1 AND ((intent IS NOT NULL AND (strpos(lower(intent::text),$2)>0 OR strpos(lower(intent::text),$3)>0 OR strpos(lower(intent::text),$4)>0)) OR (outcome IS NOT NULL AND (strpos(lower(outcome::text),$2)>0 OR strpos(lower(outcome::text),$3)>0 OR strpos(lower(outcome::text),$4)>0)) OR (error_detail IS NOT NULL AND (strpos(lower(error_detail::text),$2)>0 OR strpos(lower(error_detail::text),$3)>0 OR strpos(lower(error_detail::text),$4)>0)) OR (error_message IS NOT NULL AND (strpos(lower(error_message::text),$2)>0 OR strpos(lower(error_message::text),$3)>0 OR strpos(lower(error_message::text),$4)>0)))\n    ORDER BY sequence LIMIT $5",
+      "params": [
+        "src-a",
+        "acme \"raised\" a seed",
+        "acme \\\"raised\\\" a seed",
+        "acme reason",
+        10000
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 99,
+      "label": "OLD.s14",
+      "text": "SELECT id::text AS id,principal_kind,principal_id FROM persistence_requests\n    WHERE source_id=$1 AND state IN ('queued','deferred','running','recovering') AND intent->'body_ref'->>'staging_id'=ANY($2::text[]) ORDER BY sequence",
+      "params": [
+        "src-a",
+        [
+          "00000000-0000-0000-0000-0000000000aa"
+        ]
+      ],
+      "lane": "pool"
+    },
+    {
+      "index": 100,
+      "label": "derivedRowsFrom",
+      "text": "SELECT DISTINCT d.derived_table,d.derived_id\n      FROM derivation_inputs d JOIN jsonb_to_recordset($1::text::jsonb) AS f(input_table text,input_id text)\n        ON d.input_table=f.input_table AND d.input_id=f.input_id\n      ORDER BY d.derived_table,d.derived_id LIMIT $2",
+      "params": [
+        "[{\"input_table\":\"facts\",\"input_id\":\"7\"}]",
+        1001
+      ],
+      "lane": "pool"
+    }
+  ]
+}

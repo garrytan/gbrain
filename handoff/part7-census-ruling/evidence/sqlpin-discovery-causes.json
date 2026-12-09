@@ -1,0 +1,1626 @@
+{
+  "schema": 1,
+  "scope": "Exactly7 withdrawal4/dynamicB2/purgePlan1 causal classifications",
+  "master": "72d115ef232ad86ee825659ed41d651aaa8a0645",
+  "cuts": {
+    "1": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+    "2": "438c24fd680732dc4444c136e5b139c029f5c681",
+    "3": "ae7abbd358eadbf028c2b5b3ca1e02b60a8f23c3",
+    "4": "cd9b737d2b4168ede109d792b90f7771994f7c05",
+    "5": "7341fb9c41123f391295732014e8da5c3593c4ee"
+  },
+  "methods": [
+    "Read-only immutable git show/git diff; no checkout, repository edits, test/pin/production changes, builds, repository execution, scratch worktree, PR/CI/bot contact.",
+    "Existing Bun1.4.5 one-process-per-file60000ms census logs supply execution outcomes.",
+    "Python standard-library textual reconstruction consumes git-show source only; never imports/executes repository code. Both introduction and cut3 hashes checked.",
+    "Byte identity, semantic comparison and permission to refresh are separate conclusions."
+  ],
+  "counts": {
+    "cases": 7,
+    "CUT-ONLY": 7,
+    "INHERITED": 0,
+    "SANDBOX-ONLY": 0,
+    "unclassified": 0,
+    "authorized_safe_refresh": 0,
+    "DECISION": 7
+  },
+  "cases": [
+    {
+      "suite": "test/withdrawal-discovery-reads-sql-pin.test.ts",
+      "case": "claim_keys sends the old keying statement",
+      "classification": "CUT-ONLY",
+      "master_status": "PASS",
+      "master_case_counts": {
+        "pass": 4,
+        "fail": 0,
+        "error": 0,
+        "total": 4,
+        "kind": "EXECUTED"
+      },
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_withdrawal-discovery-reads-sql-pin.test.ts.log"
+      ],
+      "resolution": "DECISION",
+      "safe_pin_refresh_authorized": false,
+      "pin_owner_commit": "a9c0908f74bc0290ca7cd7f01944bce6f4dd512a",
+      "causal_sql_commit": "e3ece1a2b6786ab0180f454774b648b094ee613e",
+      "causal_origin": "pre-part7 stand-in prerequisite 6.7, not the part7.1 commit",
+      "immediate_delta": "Adds gbrain_fact_fingerprint_v2 fallback between current and v1 fact lookup inside COALESCE. Binds and lane do not change.",
+      "master_match": "NOT BYTE-IDENTICAL; potentially different normalized key for retained v2 hashes. Original master member lines53-58 has no v2 fallback.",
+      "decision_group": "A",
+      "decision": {
+        "why_blocked": "The pre-part7 prerequisite adds v2 fingerprint compatibility, while the existing master pin and original master typed member only try current/v1. This changes matching behavior, not only formatting.",
+        "question": "Keep the prerequisite v2 compatibility behavior or preserve exact master behavior?",
+        "options": {
+          "1": "Explicitly approve prerequisite v2 compatibility, prove old/current/v2 hash matching and precedence behavior, and authorize the existing-pin changes.",
+          "2": "Restore the original master two-fingerprint SQL byte for byte; no existing pin changes."
+        },
+        "recommendation": "1 if compatibility with retained v2 hashes is intended; this requires explicit behavior/pin authorization and is not a safe-refresh instruction."
+      },
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/b545282377dbd48bb3f55aa33d365bc1ea3e485e/test/withdrawal-discovery-reads-sql-pin.test.ts#L32",
+        "https://github.com/garrytan/gbrain/blob/b545282377dbd48bb3f55aa33d365bc1ea3e485e/src/core/engine-sql/withdrawal-discovery.ts#L62",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/engine-sql/withdrawal-discovery.ts#L44",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/facts/withdrawal-discovery.ts#L94"
+      ],
+      "typed_sql_excerpt": "62: const CLAIM_KEYS_SQL = `WITH w AS (\n63:       SELECT w.visibility,w.fact_hash,COALESCE(w.subject,'*') AS subject,gbrain_fact_normalize(COALESCE(w.claim,\n64:         (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint(f.fact)=w.fact_hash LIMIT 1),\n65:         (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint_v2(f.fact)=w.fact_hash LIMIT 1),\n66:         (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint_v1(f.fact)=w.fact_hash LIMIT 1))) AS norm\n67:       FROM jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,subject text,claim text)\n68:     ) SELECT * FROM w`;",
+      "recommended_action": "1 if compatibility with retained v2 hashes is intended; this requires explicit behavior/pin authorization and is not a safe-refresh instruction."
+    },
+    {
+      "suite": "test/withdrawal-discovery-reads-sql-pin.test.ts",
+      "case": "claim_matches sends the old fingerprint match statement",
+      "classification": "CUT-ONLY",
+      "master_status": "PASS",
+      "master_case_counts": {
+        "pass": 4,
+        "fail": 0,
+        "error": 0,
+        "total": 4,
+        "kind": "EXECUTED"
+      },
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_withdrawal-discovery-reads-sql-pin.test.ts.log"
+      ],
+      "resolution": "DECISION",
+      "safe_pin_refresh_authorized": false,
+      "pin_owner_commit": "a9c0908f74bc0290ca7cd7f01944bce6f4dd512a",
+      "causal_sql_commit": "e3ece1a2b6786ab0180f454774b648b094ee613e",
+      "causal_origin": "pre-part7 stand-in prerequisite 6.7, not the part7.1 commit",
+      "immediate_delta": "Adds gbrain_fact_fingerprint_v2(i.claim) to the fingerprint IN list. Binds and lane do not change.",
+      "master_match": "NOT BYTE-IDENTICAL; expands accepted hash compatibility. Original master member lines60-64 only has current and v1.",
+      "decision_group": "A",
+      "decision": {
+        "why_blocked": "The pre-part7 prerequisite adds v2 fingerprint compatibility, while the existing master pin and original master typed member only try current/v1. This changes matching behavior, not only formatting.",
+        "question": "Keep the prerequisite v2 compatibility behavior or preserve exact master behavior?",
+        "options": {
+          "1": "Explicitly approve prerequisite v2 compatibility, prove old/current/v2 hash matching and precedence behavior, and authorize the existing-pin changes.",
+          "2": "Restore the original master two-fingerprint SQL byte for byte; no existing pin changes."
+        },
+        "recommendation": "1 if compatibility with retained v2 hashes is intended; this requires explicit behavior/pin authorization and is not a safe-refresh instruction."
+      },
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/b545282377dbd48bb3f55aa33d365bc1ea3e485e/test/withdrawal-discovery-reads-sql-pin.test.ts#L47",
+        "https://github.com/garrytan/gbrain/blob/b545282377dbd48bb3f55aa33d365bc1ea3e485e/src/core/engine-sql/withdrawal-discovery.ts#L77",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/engine-sql/withdrawal-discovery.ts#L44",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/facts/withdrawal-discovery.ts#L94"
+      ],
+      "typed_sql_excerpt": "77: const CLAIM_MATCHES_SQL = `SELECT DISTINCT i.id,i.ambiguous\n78:       FROM jsonb_to_recordset($1::text::jsonb) i(id integer,slug text,claim text,visibility text,ambiguous boolean)\n79:       JOIN jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,subject text)\n80:         ON (i.visibility IS NULL OR i.visibility=w.visibility) AND (w.subject='*' OR w.subject=i.slug)\n81:           AND w.fact_hash IN (gbrain_fact_fingerprint(i.claim),gbrain_fact_fingerprint_v2(i.claim),gbrain_fact_fingerprint_v1(i.claim))`;",
+      "recommended_action": "1 if compatibility with retained v2 hashes is intended; this requires explicit behavior/pin authorization and is not a safe-refresh instruction."
+    },
+    {
+      "suite": "test/withdrawal-discovery-reads-sql-pin.test.ts",
+      "case": "split_fence_slots sends the old split fence statement",
+      "classification": "CUT-ONLY",
+      "master_status": "PASS",
+      "master_case_counts": {
+        "pass": 4,
+        "fail": 0,
+        "error": 0,
+        "total": 4,
+        "kind": "EXECUTED"
+      },
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_withdrawal-discovery-reads-sql-pin.test.ts.log"
+      ],
+      "resolution": "DECISION",
+      "safe_pin_refresh_authorized": false,
+      "pin_owner_commit": "a9c0908f74bc0290ca7cd7f01944bce6f4dd512a",
+      "causal_sql_commit": "e3ece1a2b6786ab0180f454774b648b094ee613e",
+      "causal_origin": "pre-part7 stand-in prerequisite 6.7, not the part7.1 commit",
+      "immediate_delta": "Adds COLLATE \"C\" in both the m.region cursor tuple and ORDER BY. Parameters are unchanged.",
+      "master_match": "NOT BYTE-IDENTICAL; cursor and ordering can differ under non-C database collation. Original master member lines46-51 has no explicit collation.",
+      "decision_group": "B",
+      "decision": {
+        "why_blocked": "The prerequisite replaces database collation with C ordering in a split-fence cursor and slug sample. Original master caller SQL does not do this.",
+        "question": "Keep deterministic byte ordering or preserve master collation?",
+        "options": {
+          "1": "Explicitly approve C ordering for both cursor comparison and ORDER BY, prove cross-engine/non-ASCII boundary behavior, and authorize prerequisite-owned pin changes.",
+          "2": "Restore exact master locale-dependent SQL and preserve its pins."
+        },
+        "recommendation": "1 for a deterministic cross-engine cursor/sample contract, only with explicit behavior approval; linguistic-locale results can differ."
+      },
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/b545282377dbd48bb3f55aa33d365bc1ea3e485e/test/withdrawal-discovery-reads-sql-pin.test.ts#L61",
+        "https://github.com/garrytan/gbrain/blob/b545282377dbd48bb3f55aa33d365bc1ea3e485e/src/core/engine-sql/withdrawal-discovery.ts#L55",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/engine-sql/withdrawal-discovery.ts#L44",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/facts/withdrawal-discovery.ts#L94"
+      ],
+      "typed_sql_excerpt": "55: const SPLIT_FENCE_SLOTS_SQL = `SELECT m.page_id,p.slug,m.region,\n56:         (s->>'open_start')::bigint::text AS open_start,sum((s->>'end')::bigint-(s->>'start')::bigint)::text AS bytes\n57:       FROM page_body_manifest m JOIN pages p ON p.id=m.page_id CROSS JOIN LATERAL jsonb_array_elements(m.facts_slots) s\n58:       WHERE p.source_id=$1 AND p.body_storage='segmented' AND m.gen_to IS NULL AND m.staging_id IS NULL AND m.facts_slots<>'[]'::jsonb AND s ? 'open_start'\n59:         AND ($2::text[] IS NULL OR p.slug=ANY($2::text[])) AND (m.page_id,m.region COLLATE \"C\",(s->>'open_start')::bigint)>($3::int,$4::text,$5::bigint)\n60:       GROUP BY m.page_id,p.slug,m.region,(s->>'open_start')::bigint ORDER BY m.page_id,m.region COLLATE \"C\",(s->>'open_start')::bigint LIMIT $6`;",
+      "recommended_action": "1 for a deterministic cross-engine cursor/sample contract, only with explicit behavior approval; linguistic-locale results can differ."
+    },
+    {
+      "suite": "test/withdrawal-discovery-reads-sql-pin.test.ts",
+      "case": "target_pages and sample_slugs send the old page reads",
+      "classification": "CUT-ONLY",
+      "master_status": "PASS",
+      "master_case_counts": {
+        "pass": 4,
+        "fail": 0,
+        "error": 0,
+        "total": 4,
+        "kind": "EXECUTED"
+      },
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_withdrawal-discovery-reads-sql-pin.test.ts.log"
+      ],
+      "resolution": "DECISION",
+      "safe_pin_refresh_authorized": false,
+      "pin_owner_commit": "a9c0908f74bc0290ca7cd7f01944bce6f4dd512a",
+      "causal_sql_commit": "e3ece1a2b6786ab0180f454774b648b094ee613e",
+      "causal_origin": "pre-part7 stand-in prerequisite 6.7, not the part7.1 commit",
+      "immediate_delta": "target_pages still matches and its assertion passes; sample_slugs alone adds ORDER BY slug COLLATE \"C\" LIMIT 20.",
+      "master_match": "NOT BYTE-IDENTICAL for sample_slugs; sorted first20 can change under a linguistic locale. Original master member line44 uses ORDER BY slug LIMIT 20.",
+      "decision_group": "B",
+      "decision": {
+        "why_blocked": "The prerequisite replaces database collation with C ordering in a split-fence cursor and slug sample. Original master caller SQL does not do this.",
+        "question": "Keep deterministic byte ordering or preserve master collation?",
+        "options": {
+          "1": "Explicitly approve C ordering for both cursor comparison and ORDER BY, prove cross-engine/non-ASCII boundary behavior, and authorize prerequisite-owned pin changes.",
+          "2": "Restore exact master locale-dependent SQL and preserve its pins."
+        },
+        "recommendation": "1 for a deterministic cross-engine cursor/sample contract, only with explicit behavior approval; linguistic-locale results can differ."
+      },
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/b545282377dbd48bb3f55aa33d365bc1ea3e485e/test/withdrawal-discovery-reads-sql-pin.test.ts#L75",
+        "https://github.com/garrytan/gbrain/blob/b545282377dbd48bb3f55aa33d365bc1ea3e485e/src/core/engine-sql/withdrawal-discovery.ts#L53",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/engine-sql/withdrawal-discovery.ts#L44",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/facts/withdrawal-discovery.ts#L94"
+      ],
+      "typed_sql_excerpt": "53: const SAMPLE_SLUGS_SQL = `SELECT slug FROM pages WHERE source_id=$1 AND id=ANY($2::int[]) ORDER BY slug COLLATE \"C\" LIMIT 20`;",
+      "recommended_action": "1 for a deterministic cross-engine cursor/sample contract, only with explicit behavior approval; linguistic-locale results can differ."
+    },
+    {
+      "suite": "test/engine-sql-dynamic-pins-b.test.ts",
+      "case": "repair-bookkeeping.ts rendered SQL > listConnectorSources matches the connector kinds with one bound array",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "master_case_counts": {
+        "pass": 0,
+        "fail": 0,
+        "error": 0,
+        "total": 0,
+        "kind": "ABSENT"
+      },
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_engine-sql-dynamic-pins-b.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_engine-sql-dynamic-pins-b.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_engine-sql-dynamic-pins-b.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_engine-sql-dynamic-pins-b.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_engine-sql-dynamic-pins-b.test.ts.log"
+      ],
+      "resolution": "DECISION",
+      "safe_pin_refresh_authorized": false,
+      "pin_owner_commit": "e3ece1a2b6786ab0180f454774b648b094ee613e",
+      "causal_sql_commit": "a23587ceb2515559a2753951519dcda529d56478",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "Only params differ: published-works appended to canonical bound kinds array in 1 statement(s). SQL text, lock/read order and lane match the pin.",
+      "master_match": "Semantic membership matches original master: both contain seven connector kinds. NOT BYTE-IDENTICAL: typed = ANY($1::text[]) with one array bind versus original master IN (quoted inline canonical list) with no bind.",
+      "decision_group": "C",
+      "decision": {
+        "why_blocked": "Canonical master includes published-works but the prerequisite pin hard-codes six kinds. The typed ANY-array protocol also differs from original master inline IN SQL.",
+        "question": "Authorize the prerequisite pin update while retaining ANY, or restore the original master IN protocol?",
+        "options": {
+          "1": "Explicitly authorize both prerequisite pin cases to append published-works, retaining canonical seven-kind membership and the typed ANY array protocol.",
+          "2": "Restore original master inline IN rendering, including all seven canonical kinds, in typed members and pin the exact statements."
+        },
+        "recommendation": "1: preserve the valid published-works connector and current canonical-list binding. Do not remove a real connector merely to satisfy the old six-kind pin."
+      },
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/b545282377dbd48bb3f55aa33d365bc1ea3e485e/test/engine-sql-dynamic-pins-b.test.ts#L145",
+        "https://github.com/garrytan/gbrain/blob/b545282377dbd48bb3f55aa33d365bc1ea3e485e/src/core/engine-sql/repair-bookkeeping.ts#L97",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/persistence/connector-checkpoint-migration.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/persistence/connector-checkpoint-migration.ts#L109",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/persistence/connector-kinds.ts#L9"
+      ],
+      "recommended_action": "1: preserve the valid published-works connector and current canonical-list binding. Do not remove a real connector merely to satisfy the old six-kind pin."
+    },
+    {
+      "suite": "test/engine-sql-dynamic-pins-b.test.ts",
+      "case": "repair-bookkeeping.ts rendered SQL > listConnectorSources with a lock takes the lock statement first and binds the kinds in both",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "master_case_counts": {
+        "pass": 0,
+        "fail": 0,
+        "error": 0,
+        "total": 0,
+        "kind": "ABSENT"
+      },
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_engine-sql-dynamic-pins-b.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_engine-sql-dynamic-pins-b.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_engine-sql-dynamic-pins-b.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_engine-sql-dynamic-pins-b.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_engine-sql-dynamic-pins-b.test.ts.log"
+      ],
+      "resolution": "DECISION",
+      "safe_pin_refresh_authorized": false,
+      "pin_owner_commit": "e3ece1a2b6786ab0180f454774b648b094ee613e",
+      "causal_sql_commit": "a23587ceb2515559a2753951519dcda529d56478",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "Only params differ: published-works appended to canonical bound kinds array in 2 statement(s). SQL text, lock/read order and lane match the pin.",
+      "master_match": "Semantic membership matches original master: both contain seven connector kinds. NOT BYTE-IDENTICAL: typed = ANY($1::text[]) with one array bind versus original master IN (quoted inline canonical list) with no bind.",
+      "decision_group": "C",
+      "decision": {
+        "why_blocked": "Canonical master includes published-works but the prerequisite pin hard-codes six kinds. The typed ANY-array protocol also differs from original master inline IN SQL.",
+        "question": "Authorize the prerequisite pin update while retaining ANY, or restore the original master IN protocol?",
+        "options": {
+          "1": "Explicitly authorize both prerequisite pin cases to append published-works, retaining canonical seven-kind membership and the typed ANY array protocol.",
+          "2": "Restore original master inline IN rendering, including all seven canonical kinds, in typed members and pin the exact statements."
+        },
+        "recommendation": "1: preserve the valid published-works connector and current canonical-list binding. Do not remove a real connector merely to satisfy the old six-kind pin."
+      },
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/b545282377dbd48bb3f55aa33d365bc1ea3e485e/test/engine-sql-dynamic-pins-b.test.ts#L151",
+        "https://github.com/garrytan/gbrain/blob/b545282377dbd48bb3f55aa33d365bc1ea3e485e/src/core/engine-sql/repair-bookkeeping.ts#L97",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/persistence/connector-checkpoint-migration.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/persistence/connector-checkpoint-migration.ts#L109",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/persistence/connector-kinds.ts#L9"
+      ],
+      "recommended_action": "1: preserve the valid published-works connector and current canonical-list binding. Do not remove a real connector merely to satisfy the old six-kind pin."
+    },
+    {
+      "suite": "test/purge-plan-sql-pin.test.ts",
+      "case": "the plan, dry run and request finders send the same 101 statements as before (99 plus the learning_items probe), in order, on the same lanes",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "master_case_counts": {
+        "pass": 0,
+        "fail": 0,
+        "error": 0,
+        "total": 0,
+        "kind": "ABSENT"
+      },
+      "first_cut": 3,
+      "first_cut_sha": "ae7abbd358eadbf028c2b5b3ca1e02b60a8f23c3",
+      "failed_cuts": [
+        3
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_purge-plan-sql-pin.test.ts.log"
+      ],
+      "resolution": "DECISION",
+      "safe_pin_refresh_authorized": false,
+      "pin_owner_commit": "4ed12f9f39e116b2d74f5f5b4e345f83c592d5b3",
+      "causal_pin_commit": "4ed12f9f39e116b2d74f5f5b4e345f83c592d5b3",
+      "causal_sql_commit": "ddf550db0450081291da8449116d9c1554508e8d",
+      "causal_origin": "4ed12f9 imports the capture-era pin unchanged but not its chunk caller migration. ddf550 is provenance of expected SQL, not a later mutation of the current cut.",
+      "additional_causal_commits": [
+        "73c7d9012815ac9e38317418d658917f2fde89ca",
+        "d029699d29b762b64fe0ce1ad4f8a083fc8855e3",
+        "e3ece1a2b6786ab0180f454774b648b094ee613e"
+      ],
+      "immediate_delta": "Exact pin mismatch isolated to zero-based statement8: capture-era typed listWithdrawalChunks six-bind sqlFragment rendering versus current/master raw five-bind chunk rendering. Replacing only this statement among101 exactly converts received04090ae4 to expectedcfd63224.",
+      "master_match": "The actual chunk statement is byte-identical to original master caller (caller blobs equal). The FULL typed plan is NOT BYTE-IDENTICAL to original master: index1 duplicates subject bind with explicit text casts/newline; index2 indentation differs; prerequisite v2 at index3 and C collation at index7 also differ. Semantic parity for these changes is not proven by a fake hash.",
+      "decision_group": "D",
+      "decision": {
+        "why_blocked": "The aggregate pin was copied from a capture with a typed six-bind chunk read, while this cut retains the original master raw five-bind chunk read. Both digest variants are reproduced exactly. The complete typed plan still differs from original master SQL at other statements, so strict refresh authorization is not met.",
+        "question": "Restore the byte-preserving contract before rebaselining, or explicitly approve the current protocol/behavior deltas?",
+        "options": {
+          "1": "Restore original master planFactPurgeIds SQL/binds and planFactPurgeTakes whitespace, decide prerequisite v2/C behavior separately, and replace the opaque wrong-boundary capture with an audited per-statement baseline before refreshing the own-part7 aggregate hash.",
+          "2": "Explicitly approve the current planner placeholder/cast/whitespace deltas plus prerequisite v2/C changes, retain the master raw chunk read, and authorize the own-part7 digest refresh to 04090ae4d65abec9e6103fb5bfeccbc15ffb0814722bc9f1fdd93745d1b37e38 after required parity proof."
+        },
+        "recommendation": "1 under the stated byte-preservation contract. Do not migrate the raw chunk caller to the six-bind member solely to recreate an obsolete hash, and do not blindly regenerate the digest."
+      },
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/ae7abbd358eadbf028c2b5b3ca1e02b60a8f23c3/test/purge-plan-sql-pin.test.ts#L138",
+        "https://github.com/garrytan/gbrain/blob/ddf550db0450081291da8449116d9c1554508e8d/src/core/engine-sql/chunk-reads.ts#L334",
+        "https://github.com/garrytan/gbrain/blob/ddf550db0450081291da8449116d9c1554508e8d/src/core/facts/withdrawal-discovery.ts#L148",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/facts/withdrawal-discovery.ts#L153",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/facts/purge.ts#L173",
+        "https://github.com/garrytan/gbrain/blob/ae7abbd358eadbf028c2b5b3ca1e02b60a8f23c3/src/core/engine-sql/facts-purge.ts#L63",
+        "https://github.com/garrytan/gbrain/blob/ae7abbd358eadbf028c2b5b3ca1e02b60a8f23c3/src/core/engine-sql/takes-reads.ts#L49"
+      ],
+      "static_digest_proof": {
+        "method": "static textual reconstruction from git show, no repository code execution",
+        "ref": "ae7abbd358eadbf028c2b5b3ca1e02b60a8f23c3",
+        "statement_count": 101,
+        "computed_sha256": "04090ae4d65abec9e6103fb5bfeccbc15ffb0814722bc9f1fdd93745d1b37e38",
+        "census_received_sha256": "04090ae4d65abec9e6103fb5bfeccbc15ffb0814722bc9f1fdd93745d1b37e38",
+        "expected_pin_sha256": "cfd632242d68cb5af88173307fdf3d06ff5ff6f8c50e141f3ca62682012d95cc",
+        "expected_pin_matching_reverts": [],
+        "exact_expected_digest_proof": {
+          "capture_ref": "ddf550db0450081291da8449116d9c1554508e8d",
+          "only_replaced_statement_index_zero_based": 8,
+          "replacement": {
+            "text": "SELECT c.id,c.page_id,p.slug,c.chunk_text FROM content_chunks c JOIN pages p ON p.id=c.page_id\n        WHERE p.source_id=$1 AND c.id>$2 AND ($3::text[] IS NULL OR p.slug=ANY($4::text[]))\n          AND EXISTS (SELECT 1 FROM jsonb_to_recordset($5::text::jsonb) k(subject text,patterns text[])\n            WHERE (k.subject='*' OR k.subject=p.slug) AND lower(c.chunk_text) LIKE ALL(k.patterns))\n        ORDER BY c.id LIMIT $6",
+            "params": [
+              "src-a",
+              0,
+              [],
+              [],
+              "[]",
+              128
+            ],
+            "lane": "pool"
+          },
+          "computed_sha256": "cfd632242d68cb5af88173307fdf3d06ff5ff6f8c50e141f3ca62682012d95cc",
+          "expected_pin_matches": true,
+          "unchanged_statement_count": 100
+        },
+        "statements": [
+          {
+            "index": 0,
+            "label": "OLD.s0",
+            "text": "SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1",
+            "params": [
+              "src-a",
+              "acmename"
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 1,
+            "label": "planFactPurgeIds",
+            "text": "SELECT id FROM facts WHERE source_id=$1 AND visibility=$2\n    AND gbrain_fact_fingerprint(fact)=$3 AND ($4::text='*' OR entity_slug=$5::text OR COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page\n    WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false))\n    AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) ORDER BY id",
+            "params": [
+              "src-a",
+              "world",
+              "abcdef0123456789",
+              "*",
+              "*"
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 2,
+            "label": "planFactPurgeTakes",
+            "text": "SELECT DISTINCT k.id,k.page_id FROM takes k JOIN pages p ON p.id=k.page_id\n      WHERE p.source_id=$1 AND (k.id IN (SELECT consolidated_into FROM facts WHERE id=ANY($2::bigint[]) AND consolidated_into IS NOT NULL)\n        OR (gbrain_fact_fingerprint(k.claim)=$3 AND ($4='*' OR p.slug=$4))) ORDER BY k.id",
+            "params": [
+              "src-a",
+              [],
+              "abcdef0123456789",
+              "*"
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 3,
+            "label": "claim_keys",
+            "text": "WITH w AS (\n      SELECT w.visibility,w.fact_hash,COALESCE(w.subject,'*') AS subject,gbrain_fact_normalize(COALESCE(w.claim,\n        (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint(f.fact)=w.fact_hash LIMIT 1),\n        (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint_v2(f.fact)=w.fact_hash LIMIT 1),\n        (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint_v1(f.fact)=w.fact_hash LIMIT 1))) AS norm\n      FROM jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,subject text,claim text)\n    ) SELECT * FROM w",
+            "params": [
+              "src-a",
+              "[{\"visibility\":\"world\",\"fact_hash\":\"abcdef0123456789\",\"subject\":\"*\",\"claim\":\"Acme \\\"raised\\\" a Seed\"}]"
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 4,
+            "label": "SELECT DISTINCT p.id",
+            "text": "SELECT DISTINCT p.id\n    FROM jsonb_to_recordset($2::text::jsonb) k(visibility text,fact_hash text,subject text,norm text)\n    JOIN facts f ON f.source_id=$1 AND f.visibility=k.visibility\n      AND gbrain_fact_fingerprint(f.fact)=COALESCE(encode(sha256(convert_to(k.norm,'UTF8')),'hex'),k.fact_hash)\n      AND (k.subject='*' OR f.entity_slug=k.subject OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND f.source_markdown_slug=k.subject))\n    JOIN pages p ON p.source_id=f.source_id AND p.slug=COALESCE(f.source_markdown_slug,f.entity_slug)",
+            "params": [
+              "src-a",
+              "[]"
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 5,
+            "label": "SELECT p.id,p.slug,p.compiled_truth,p.timeline",
+            "text": "SELECT p.id,p.slug,p.compiled_truth,p.timeline FROM pages p\n      WHERE p.source_id=$1 AND p.id>$3 AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))\n        AND (strpos(p.compiled_truth,'gbrain:facts:')>0 OR strpos(p.timeline,'gbrain:facts:')>0)\n        AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[])\n          WHERE (k.subject='*' OR k.subject=p.slug) AND ((lower(p.compiled_truth) LIKE ALL(k.patterns)) OR (lower(p.timeline) LIKE ALL(k.patterns))))\n      ORDER BY p.id LIMIT $4",
+            "params": [
+              "src-a",
+              "[]",
+              0,
+              128,
+              []
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 6,
+            "label": "SELECT p.id,m.occurrence_id",
+            "text": "SELECT p.id,m.occurrence_id::text AS occurrence_id,p.slug,\n        ARRAY(SELECT convert_from(substring(t.body from (s->>'start')::int + 1 for (s->>'end')::int - (s->>'start')::int),'UTF8') FROM jsonb_array_elements(m.facts_slots) s WHERE NOT s ? 'open_start') AS fences\n      FROM page_body_manifest m JOIN pages p ON p.id=m.page_id JOIN page_segment_texts t ON t.source_id=m.source_id AND t.sha256=m.sha256\n      WHERE p.source_id=$1 AND p.body_storage='segmented' AND m.gen_to IS NULL AND m.staging_id IS NULL AND m.facts_slots<>'[]'::jsonb\n        AND (m.page_id,m.occurrence_id)>($3::int,$6::bigint) AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))\n        AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[]), jsonb_array_elements(m.facts_slots) s\n          WHERE (k.subject='*' OR k.subject=p.slug) AND NOT s ? 'open_start' AND lower(convert_from(substring(t.body from (s->>'start')::int + 1 for (s->>'end')::int - (s->>'start')::int),'UTF8')) LIKE ALL(k.patterns))\n      ORDER BY m.page_id,m.occurrence_id LIMIT $4",
+            "params": [
+              "src-a",
+              "[]",
+              0,
+              128,
+              [],
+              0
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 7,
+            "label": "split_fence_slots",
+            "text": "SELECT m.page_id,p.slug,m.region,\n        (s->>'open_start')::bigint::text AS open_start,sum((s->>'end')::bigint-(s->>'start')::bigint)::text AS bytes\n      FROM page_body_manifest m JOIN pages p ON p.id=m.page_id CROSS JOIN LATERAL jsonb_array_elements(m.facts_slots) s\n      WHERE p.source_id=$1 AND p.body_storage='segmented' AND m.gen_to IS NULL AND m.staging_id IS NULL AND m.facts_slots<>'[]'::jsonb AND s ? 'open_start'\n        AND ($2::text[] IS NULL OR p.slug=ANY($2::text[])) AND (m.page_id,m.region COLLATE \"C\",(s->>'open_start')::bigint)>($3::int,$4::text,$5::bigint)\n      GROUP BY m.page_id,p.slug,m.region,(s->>'open_start')::bigint ORDER BY m.page_id,m.region COLLATE \"C\",(s->>'open_start')::bigint LIMIT $6",
+            "params": [
+              "src-a",
+              [],
+              0,
+              "",
+              -1,
+              128
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 8,
+            "label": "chunks",
+            "text": "SELECT c.id,c.page_id,p.slug,c.chunk_text\n      FROM content_chunks c JOIN pages p ON p.id=c.page_id\n      WHERE p.source_id=$1 AND c.id>$3 AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))\n        AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[])\n          WHERE (k.subject='*' OR k.subject=p.slug) AND lower(c.chunk_text) LIKE ALL(k.patterns))\n      ORDER BY c.id LIMIT $4",
+            "params": [
+              "src-a",
+              "[]",
+              0,
+              128,
+              []
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 9,
+            "label": "target_pages",
+            "text": "SELECT slug,id AS page_id,knowledge_revision AS revision FROM pages WHERE source_id=$1 AND id=ANY($2::int[])",
+            "params": [
+              "src-a",
+              []
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 10,
+            "label": "OLD.s10",
+            "text": "SELECT slug,id AS page_id,knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND id=ANY($2::int[])",
+            "params": [
+              "src-a",
+              [
+                9
+              ]
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 11,
+            "label": "OLD.s11",
+            "text": "SELECT count(*)::int AS n FROM page_versions v JOIN pages p ON p.id=v.page_id\n    WHERE p.source_id=$1 AND ((strpos(lower(v.compiled_truth),$2)>0 OR strpos(lower(COALESCE(v.timeline,'')),$2)>0\n  OR strpos(lower(COALESCE(v.title,'')),$2)>0 OR strpos(lower(COALESCE(v.frontmatter::text,'')),$3)>0) OR strpos(lower(v.change_reason),$2)>0 OR strpos(lower(v.change_reason),$4)>0\n      OR (v.body_storage='segmented' AND EXISTS (SELECT 1 FROM page_body_manifest m JOIN page_segment_texts t ON t.source_id=m.source_id AND t.sha256=m.sha256\n  WHERE m.page_id=v.page_id AND m.staging_id IS NULL AND m.gen_from<=v.body_generation AND (m.gen_to IS NULL OR m.gen_to>v.body_generation)\n    AND strpos(lower(convert_from(t.body,'UTF8')),$2)>0)))",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed",
+              "acme \"raised\" a seed"
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 12,
+            "label": "OLD.s12",
+            "text": "SELECT s.id::text AS id FROM page_body_stagings s\n    WHERE s.source_id=$1 AND ((s.state IN ('open','sealed','prepared') AND (EXISTS (SELECT 1 FROM page_body_manifest m\n        JOIN page_segment_texts t ON t.source_id=m.source_id AND t.sha256=m.sha256 WHERE m.staging_id=s.id AND strpos(lower(convert_from(t.body,'UTF8')),$2)>0)\n      OR EXISTS (SELECT 1 FROM page_body_staging_parts pt WHERE pt.staging_id=s.id AND position(convert_to($3::text,'UTF8') in pt.body)>0)))\n      OR ((s.state IN ('open','sealed','prepared')\n          OR EXISTS (SELECT 1 FROM persistence_requests rq WHERE rq.state IN ('queued','deferred','running','recovering')\n                      AND rq.intent->'body_ref'->>'staging_id' = s.id::text)) AND EXISTS (SELECT 1 FROM page_body_staging_texts r JOIN page_segment_texts t ON t.source_id=r.source_id AND t.sha256=r.sha256\n        WHERE r.staging_id=s.id AND (strpos(lower(convert_from(t.body,'UTF8')),$2)>0 OR strpos(lower(convert_from(t.body,'UTF8')),$4)>0))))\n    ORDER BY s.id",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "Acme \"raised\" a Seed",
+              "acme \"raised\" a seed"
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 13,
+            "label": "OLD.s13",
+            "text": "SELECT pt.staging_id::text AS id,pt.part_no,\n        substring(pt.body from 1 for $2) AS head,substring(pt.body from greatest(1,octet_length(pt.body)-$2+1)) AS tail\n      FROM page_body_staging_parts pt JOIN page_body_stagings s ON s.id=pt.staging_id\n      WHERE s.source_id=$1 AND s.state IN ('open','sealed','prepared') AND (pt.staging_id,pt.part_no)>($3::uuid,$4::int)\n      ORDER BY pt.staging_id,pt.part_no LIMIT 1000",
+            "params": [
+              "src-a",
+              19,
+              "00000000-0000-0000-0000-000000000000",
+              -1
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 14,
+            "label": "OLD.s14",
+            "text": "SELECT id::text AS id,principal_kind,principal_id FROM persistence_requests\n    WHERE source_id=$1 AND state IN ('queued','deferred','running','recovering') AND intent->'body_ref'->>'staging_id'=ANY($2::text[]) ORDER BY sequence",
+            "params": [
+              "src-a",
+              [
+                "00000000-0000-0000-0000-0000000000aa"
+              ]
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 15,
+            "label": "plan requests",
+            "text": "SELECT id::text AS id,principal_kind,principal_id FROM persistence_requests\n    WHERE source_id=$1 AND ((intent IS NOT NULL AND (strpos(lower(intent::text),$2)>0 OR strpos(lower(intent::text),$3)>0 OR strpos(lower(intent::text),$4)>0)) OR (outcome IS NOT NULL AND (strpos(lower(outcome::text),$2)>0 OR strpos(lower(outcome::text),$3)>0 OR strpos(lower(outcome::text),$4)>0)) OR (error_detail IS NOT NULL AND (strpos(lower(error_detail::text),$2)>0 OR strpos(lower(error_detail::text),$3)>0 OR strpos(lower(error_detail::text),$4)>0)) OR (error_message IS NOT NULL AND (strpos(lower(error_message::text),$2)>0 OR strpos(lower(error_message::text),$3)>0 OR strpos(lower(error_message::text),$4)>0)))\n    ORDER BY sequence LIMIT $5",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed",
+              "acme \\\"raised\\\" a seed",
+              10000
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 16,
+            "label": "OLD.s16",
+            "text": "SELECT DISTINCT d.derived_table,d.derived_id\n      FROM derivation_inputs d JOIN jsonb_to_recordset($1::text::jsonb) AS f(input_table text,input_id text)\n        ON d.input_table=f.input_table AND d.input_id=f.input_id\n      ORDER BY d.derived_table,d.derived_id LIMIT $2",
+            "params": [
+              "[{\"input_table\":\"takes\",\"input_id\":\"1\"}]",
+              1001
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 17,
+            "label": "OLD.s17",
+            "text": "SELECT\n    (SELECT count(*)::int FROM decide_review_queue WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[]))) AS q,\n    (SELECT count(*)::int FROM decide_review_proposals WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[]))) AS rp,\n    (SELECT count(*)::int FROM decide_proposals WHERE source_id=$1 AND (new_fact_id=ANY($3::bigint[]) OR old_fact_id=ANY($3::bigint[]))) AS dp",
+            "params": [
+              "src-a",
+              [],
+              []
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 18,
+            "label": "OLD.s18",
+            "text": "SELECT v.page_id,p.slug,v.body_generation AS generation,v.id AS version_id\n      FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.source_id=$1 AND v.body_storage='segmented' ORDER BY v.id LIMIT $2",
+            "params": [
+              "src-a",
+              1001
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 19,
+            "label": "OLD.s19",
+            "text": "SELECT count(*)::int AS n FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NULL\n    AND (p.type='atom' OR p.frontmatter->>'dream_generated'='true')\n    AND NOT EXISTS (SELECT 1 FROM derivation_inputs d WHERE d.derived_table='pages' AND d.derived_id=p.id::text)",
+            "params": [
+              "src-a"
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 20,
+            "label": "timeout:context_volunteer_events",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 21,
+            "label": "probe:context_volunteer_events",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM context_volunteer_events WHERE source_id=$1 AND ((strpos(lower(rationale::text),$2)>0 OR strpos(lower(rationale::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 22,
+            "label": "timeout:mention_gazetteer_entries",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 23,
+            "label": "probe:mention_gazetteer_entries",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM mention_gazetteer_entries WHERE source_id=$1 AND ((strpos(lower(name_norm::text),$2)>0 OR strpos(lower(name_norm::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 24,
+            "label": "timeout:calibration_profiles",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 25,
+            "label": "probe:calibration_profiles",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM calibration_profiles WHERE source_id=$1 AND ((strpos(lower(pattern_statements::text),$2)>0 OR strpos(lower(pattern_statements::text),$3)>0) OR (strpos(lower(domain_scorecards::text),$2)>0 OR strpos(lower(domain_scorecards::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 26,
+            "label": "timeout:conversation_parser_llm_cache",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 27,
+            "label": "probe:conversation_parser_llm_cache",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM conversation_parser_llm_cache WHERE $1::text IS NOT NULL AND ((strpos(lower(value_json::text),$2)>0 OR strpos(lower(value_json::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 28,
+            "label": "timeout:decision_receipts",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 29,
+            "label": "probe:decision_receipts",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM decision_receipts WHERE source_id=$1 AND ((strpos(lower(run_meta::text),$2)>0 OR strpos(lower(run_meta::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 30,
+            "label": "timeout:dream_verdicts",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 31,
+            "label": "probe:dream_verdicts",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM dream_verdicts WHERE $1::text IS NOT NULL AND ((strpos(lower(segments::text),$2)>0 OR strpos(lower(segments::text),$3)>0) OR (strpos(lower(entities::text),$2)>0 OR strpos(lower(entities::text),$3)>0) OR (strpos(lower(reasons::text),$2)>0 OR strpos(lower(reasons::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 32,
+            "label": "timeout:drift_decisions",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 33,
+            "label": "probe:drift_decisions",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM drift_decisions WHERE $1::text IS NOT NULL AND ((strpos(lower(reasoning::text),$2)>0 OR strpos(lower(reasoning::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 34,
+            "label": "timeout:eval_candidates",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 35,
+            "label": "probe:eval_candidates",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM eval_candidates WHERE $1::text IS NOT NULL AND ((strpos(lower(query::text),$2)>0 OR strpos(lower(query::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 36,
+            "label": "timeout:eval_contradictions_cache",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 37,
+            "label": "probe:eval_contradictions_cache",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM eval_contradictions_cache WHERE $1::text IS NOT NULL AND ((strpos(lower(verdict::text),$2)>0 OR strpos(lower(verdict::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 38,
+            "label": "timeout:eval_contradictions_runs",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 39,
+            "label": "probe:eval_contradictions_runs",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM eval_contradictions_runs WHERE $1::text IS NOT NULL AND ((strpos(lower(report_json::text),$2)>0 OR strpos(lower(report_json::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 40,
+            "label": "timeout:eval_takes_quality_runs",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 41,
+            "label": "probe:eval_takes_quality_runs",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM eval_takes_quality_runs WHERE $1::text IS NOT NULL AND ((strpos(lower(receipt_json::text),$2)>0 OR strpos(lower(receipt_json::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 42,
+            "label": "timeout:fact_relink_attempts",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 43,
+            "label": "probe:fact_relink_attempts",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM fact_relink_attempts WHERE source_id=$1 AND ((strpos(lower(reason::text),$2)>0 OR strpos(lower(reason::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 44,
+            "label": "timeout:ingest_log",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 45,
+            "label": "probe:ingest_log",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM ingest_log WHERE source_id=$1 AND ((strpos(lower(summary::text),$2)>0 OR strpos(lower(summary::text),$3)>0) OR (strpos(lower(pages_updated::text),$2)>0 OR strpos(lower(pages_updated::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 46,
+            "label": "timeout:learning_items",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 47,
+            "label": "probe:learning_items",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM learning_items WHERE source_id=$1 AND ((strpos(lower(subject_slug::text),$2)>0 OR strpos(lower(subject_slug::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 48,
+            "label": "timeout:link_edge_proposals",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 49,
+            "label": "probe:link_edge_proposals",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM link_edge_proposals WHERE source_id=$1 AND ((strpos(lower(generated_line::text),$2)>0 OR strpos(lower(generated_line::text),$3)>0) OR (strpos(lower(detail::text),$2)>0 OR strpos(lower(detail::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 50,
+            "label": "timeout:links",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 51,
+            "label": "probe:links",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 'link:' || l.id || ' ' || f.slug || ' -> ' || t.slug AS item FROM links l JOIN pages f ON f.id = l.from_page_id\n    JOIN pages t ON t.id = l.to_page_id WHERE (f.source_id = $1 OR t.source_id = $1) AND ((strpos(lower(l.context::text),$2)>0 OR strpos(lower(l.context::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 52,
+            "label": "timeout:mcp_request_log",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 53,
+            "label": "probe:mcp_request_log",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM mcp_request_log WHERE $1::text IS NOT NULL AND ((strpos(lower(params::text),$2)>0 OR strpos(lower(params::text),$3)>0) OR (strpos(lower(error_message::text),$2)>0 OR strpos(lower(error_message::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 54,
+            "label": "timeout:memory_proposals",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 55,
+            "label": "probe:memory_proposals",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM memory_proposals WHERE source_id=$1 AND ((strpos(lower(payload::text),$2)>0 OR strpos(lower(payload::text),$3)>0) OR (strpos(lower(reason::text),$2)>0 OR strpos(lower(reason::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 56,
+            "label": "timeout:migration_impact_log",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 57,
+            "label": "probe:migration_impact_log",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM migration_impact_log WHERE source_id=$1 AND ((strpos(lower(details::text),$2)>0 OR strpos(lower(details::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 58,
+            "label": "timeout:minion_attachments",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 59,
+            "label": "probe:minion_attachments",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM minion_attachments WHERE $1::text IS NOT NULL AND (position(convert_to($2::text,'UTF8') in content)>0) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "Acme \"raised\" a Seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 60,
+            "label": "timeout:minion_inbox",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 61,
+            "label": "probe:minion_inbox",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM minion_inbox WHERE $1::text IS NOT NULL AND ((strpos(lower(payload::text),$2)>0 OR strpos(lower(payload::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 62,
+            "label": "timeout:minion_jobs",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 63,
+            "label": "probe:minion_jobs",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM minion_jobs WHERE $1::text IS NOT NULL AND ((strpos(lower(data::text),$2)>0 OR strpos(lower(data::text),$3)>0) OR (strpos(lower(result::text),$2)>0 OR strpos(lower(result::text),$3)>0) OR (strpos(lower(error_text::text),$2)>0 OR strpos(lower(error_text::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 64,
+            "label": "timeout:persistence_graduation",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 65,
+            "label": "probe:persistence_graduation",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM persistence_graduation WHERE $1::text IS NOT NULL AND ((strpos(lower(table_receipts::text),$2)>0 OR strpos(lower(table_receipts::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 66,
+            "label": "timeout:persistence_topology_changes",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 67,
+            "label": "probe:persistence_topology_changes",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM persistence_topology_changes WHERE source_id=$1 AND ((strpos(lower(recovery::text),$2)>0 OR strpos(lower(recovery::text),$3)>0) OR (strpos(lower(outcome::text),$2)>0 OR strpos(lower(outcome::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 68,
+            "label": "timeout:persistence_worktree_refreshes",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 69,
+            "label": "probe:persistence_worktree_refreshes",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM persistence_worktree_refreshes WHERE $1::text IS NOT NULL AND ((strpos(lower(outcome::text),$2)>0 OR strpos(lower(outcome::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 70,
+            "label": "timeout:pinned_questions",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 71,
+            "label": "probe:pinned_questions",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM pinned_questions WHERE source_id=$1 AND ((strpos(lower(question::text),$2)>0 OR strpos(lower(question::text),$3)>0) OR (strpos(lower(answer::text),$2)>0 OR strpos(lower(answer::text),$3)>0) OR (strpos(lower(last_error::text),$2)>0 OR strpos(lower(last_error::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 72,
+            "label": "timeout:raw_data",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 73,
+            "label": "probe:raw_data",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 'raw_data:' || r.id || ' ' || p.slug || ' ' || r.source AS item FROM raw_data r JOIN pages p ON p.id = r.page_id WHERE p.source_id = $1 AND ((strpos(lower(r.data::text),$2)>0 OR strpos(lower(r.data::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 74,
+            "label": "timeout:session_context_state",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 75,
+            "label": "probe:session_context_state",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM session_context_state WHERE source_id=$1 AND ((strpos(lower(checkpoint_manifest::text),$2)>0 OR strpos(lower(checkpoint_manifest::text),$3)>0) OR (strpos(lower(standing_entities::text),$2)>0 OR strpos(lower(standing_entities::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 76,
+            "label": "timeout:shared_skill_revisions",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 77,
+            "label": "probe:shared_skill_revisions",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM shared_skill_revisions WHERE source_id=$1 AND ((strpos(lower(files::text),$2)>0 OR strpos(lower(files::text),$3)>0) OR (strpos(lower(metadata::text),$2)>0 OR strpos(lower(metadata::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 78,
+            "label": "timeout:source_ingestion_receipts",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 79,
+            "label": "probe:source_ingestion_receipts",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM source_ingestion_receipts WHERE source_id=$1 AND ((strpos(lower(diagnostic::text),$2)>0 OR strpos(lower(diagnostic::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 80,
+            "label": "timeout:subagent_messages",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 81,
+            "label": "probe:subagent_messages",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM subagent_messages WHERE $1::text IS NOT NULL AND ((strpos(lower(content_blocks::text),$2)>0 OR strpos(lower(content_blocks::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 82,
+            "label": "timeout:subagent_tool_executions",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 83,
+            "label": "probe:subagent_tool_executions",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM subagent_tool_executions WHERE $1::text IS NOT NULL AND ((strpos(lower(input::text),$2)>0 OR strpos(lower(input::text),$3)>0) OR (strpos(lower(output::text),$2)>0 OR strpos(lower(output::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 84,
+            "label": "timeout:sync_notifier_sources",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 85,
+            "label": "probe:sync_notifier_sources",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM sync_notifier_sources WHERE source_id=$1 AND ((strpos(lower(last_error::text),$2)>0 OR strpos(lower(last_error::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 86,
+            "label": "timeout:take_grade_cache",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 87,
+            "label": "probe:take_grade_cache",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM take_grade_cache WHERE $1::text IS NOT NULL AND ((strpos(lower(verdict::text),$2)>0 OR strpos(lower(verdict::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 88,
+            "label": "timeout:think_ab_results",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 89,
+            "label": "probe:think_ab_results",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM think_ab_results WHERE source_id=$1 AND ((strpos(lower(question::text),$2)>0 OR strpos(lower(question::text),$3)>0) OR (strpos(lower(baseline_answer::text),$2)>0 OR strpos(lower(baseline_answer::text),$3)>0) OR (strpos(lower(with_calibration_answer::text),$2)>0 OR strpos(lower(with_calibration_answer::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 90,
+            "label": "timeout:timeline_entries",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 91,
+            "label": "probe:timeline_entries",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 'timeline:' || x.id || ' ' || p.slug || ' ' || x.date::text AS item FROM timeline_entries x\n    JOIN pages p ON p.id = x.page_id WHERE p.source_id = $1 AND ((strpos(lower(x.summary::text),$2)>0 OR strpos(lower(x.summary::text),$3)>0) OR (strpos(lower(x.detail::text),$2)>0 OR strpos(lower(x.detail::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 92,
+            "label": "timeout:wanted_links",
+            "text": "SELECT set_config('statement_timeout',$1,true)",
+            "params": [
+              "2000ms"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 93,
+            "label": "probe:wanted_links",
+            "text": "SELECT count(*)::int AS n FROM (SELECT 1 FROM wanted_links WHERE source_id=$1 AND ((strpos(lower(context::text),$2)>0 OR strpos(lower(context::text),$3)>0)) LIMIT 1001) bounded",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed"
+            ],
+            "lane": "tx"
+          },
+          {
+            "index": 94,
+            "label": "leftovers",
+            "text": "SELECT count(*)::int AS n FROM facts WHERE source_id=$1 AND gbrain_fact_fingerprint(fact)=$2\n    AND NOT (visibility=$3 AND ($4::text='*' OR entity_slug=$5::text)) AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE'))",
+            "params": [
+              "src-a",
+              "abcdef0123456789",
+              "world",
+              "*",
+              "*"
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 95,
+            "label": "getSource",
+            "text": "SELECT id, name, local_path, last_commit, last_sync_at, config, created_at,\n            contextual_retrieval_mode, trust_frontmatter_overrides\n     FROM sources WHERE id = $1",
+            "params": [
+              "src-a"
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 96,
+            "label": "OLD.s94",
+            "text": "SELECT DISTINCT source_path FROM (\n      SELECT source_path FROM pages WHERE id=ANY($1::int[]) UNION ALL SELECT source_path FROM page_versions WHERE page_id=ANY($1::int[])) s\n    WHERE source_path IS NOT NULL AND source_path<>'' AND source_path NOT LIKE '/%' AND source_path NOT LIKE '%..%' LIMIT 64",
+            "params": [
+              [
+                9
+              ]
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 97,
+            "label": "OLD.s95",
+            "text": "SELECT id, similarity, contains_claim FROM (\n        SELECT id,(1-(embedding <=> $1::halfvec))::float8 AS similarity, embedding <=> $1::halfvec AS distance,\n          strpos(gbrain_fact_normalize(fact),gbrain_fact_normalize($4))>0 AS contains_claim\n        FROM facts WHERE source_id=$2 AND embedding_model=$3 AND embedding IS NOT NULL\n        ORDER BY embedding <=> $1::halfvec LIMIT 5) nearest\n      ORDER BY distance, id",
+            "params": [
+              "[1,0]",
+              "src-a",
+              "m",
+              "Acme \"raised\" a Seed"
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 98,
+            "label": "findRequestsCarrying",
+            "text": "SELECT id::text AS id,principal_kind,principal_id FROM persistence_requests\n    WHERE source_id=$1 AND ((intent IS NOT NULL AND (strpos(lower(intent::text),$2)>0 OR strpos(lower(intent::text),$3)>0 OR strpos(lower(intent::text),$4)>0)) OR (outcome IS NOT NULL AND (strpos(lower(outcome::text),$2)>0 OR strpos(lower(outcome::text),$3)>0 OR strpos(lower(outcome::text),$4)>0)) OR (error_detail IS NOT NULL AND (strpos(lower(error_detail::text),$2)>0 OR strpos(lower(error_detail::text),$3)>0 OR strpos(lower(error_detail::text),$4)>0)) OR (error_message IS NOT NULL AND (strpos(lower(error_message::text),$2)>0 OR strpos(lower(error_message::text),$3)>0 OR strpos(lower(error_message::text),$4)>0)))\n    ORDER BY sequence LIMIT $5",
+            "params": [
+              "src-a",
+              "acme \"raised\" a seed",
+              "acme \\\"raised\\\" a seed",
+              "acme reason",
+              10000
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 99,
+            "label": "OLD.s14",
+            "text": "SELECT id::text AS id,principal_kind,principal_id FROM persistence_requests\n    WHERE source_id=$1 AND state IN ('queued','deferred','running','recovering') AND intent->'body_ref'->>'staging_id'=ANY($2::text[]) ORDER BY sequence",
+            "params": [
+              "src-a",
+              [
+                "00000000-0000-0000-0000-0000000000aa"
+              ]
+            ],
+            "lane": "pool"
+          },
+          {
+            "index": 100,
+            "label": "derivedRowsFrom",
+            "text": "SELECT DISTINCT d.derived_table,d.derived_id\n      FROM derivation_inputs d JOIN jsonb_to_recordset($1::text::jsonb) AS f(input_table text,input_id text)\n        ON d.input_table=f.input_table AND d.input_id=f.input_id\n      ORDER BY d.derived_table,d.derived_id LIMIT $2",
+            "params": [
+              "[{\"input_table\":\"facts\",\"input_id\":\"7\"}]",
+              1001
+            ],
+            "lane": "pool"
+          }
+        ]
+      },
+      "static_digest_evidence_file": "/code/.plans/part7-preserved-evidence/sqlpin-static-sequence.json",
+      "recommended_action": "1 under the stated byte-preservation contract. Do not migrate the raw chunk caller to the six-bind member solely to recreate an obsolete hash, and do not blindly regenerate the digest."
+    }
+  ],
+  "decisions": {
+    "A": {
+      "why_blocked": "The pre-part7 prerequisite adds v2 fingerprint compatibility, while the existing master pin and original master typed member only try current/v1. This changes matching behavior, not only formatting.",
+      "question": "Keep the prerequisite v2 compatibility behavior or preserve exact master behavior?",
+      "options": {
+        "1": "Explicitly approve prerequisite v2 compatibility, prove old/current/v2 hash matching and precedence behavior, and authorize the existing-pin changes.",
+        "2": "Restore the original master two-fingerprint SQL byte for byte; no existing pin changes."
+      },
+      "recommendation": "1 if compatibility with retained v2 hashes is intended; this requires explicit behavior/pin authorization and is not a safe-refresh instruction."
+    },
+    "B": {
+      "why_blocked": "The prerequisite replaces database collation with C ordering in a split-fence cursor and slug sample. Original master caller SQL does not do this.",
+      "question": "Keep deterministic byte ordering or preserve master collation?",
+      "options": {
+        "1": "Explicitly approve C ordering for both cursor comparison and ORDER BY, prove cross-engine/non-ASCII boundary behavior, and authorize prerequisite-owned pin changes.",
+        "2": "Restore exact master locale-dependent SQL and preserve its pins."
+      },
+      "recommendation": "1 for a deterministic cross-engine cursor/sample contract, only with explicit behavior approval; linguistic-locale results can differ."
+    },
+    "C": {
+      "why_blocked": "Canonical master includes published-works but the prerequisite pin hard-codes six kinds. The typed ANY-array protocol also differs from original master inline IN SQL.",
+      "question": "Authorize the prerequisite pin update while retaining ANY, or restore the original master IN protocol?",
+      "options": {
+        "1": "Explicitly authorize both prerequisite pin cases to append published-works, retaining canonical seven-kind membership and the typed ANY array protocol.",
+        "2": "Restore original master inline IN rendering, including all seven canonical kinds, in typed members and pin the exact statements."
+      },
+      "recommendation": "1: preserve the valid published-works connector and current canonical-list binding. Do not remove a real connector merely to satisfy the old six-kind pin."
+    },
+    "D": {
+      "why_blocked": "The aggregate pin was copied from a capture with a typed six-bind chunk read, while this cut retains the original master raw five-bind chunk read. Both digest variants are reproduced exactly. The complete typed plan still differs from original master SQL at other statements, so strict refresh authorization is not met.",
+      "question": "Restore the byte-preserving contract before rebaselining, or explicitly approve the current protocol/behavior deltas?",
+      "options": {
+        "1": "Restore original master planFactPurgeIds SQL/binds and planFactPurgeTakes whitespace, decide prerequisite v2/C behavior separately, and replace the opaque wrong-boundary capture with an audited per-statement baseline before refreshing the own-part7 aggregate hash.",
+        "2": "Explicitly approve the current planner placeholder/cast/whitespace deltas plus prerequisite v2/C changes, retain the master raw chunk read, and authorize the own-part7 digest refresh to 04090ae4d65abec9e6103fb5bfeccbc15ffb0814722bc9f1fdd93745d1b37e38 after required parity proof."
+      },
+      "recommendation": "1 under the stated byte-preservation contract. Do not migrate the raw chunk caller to the six-bind member solely to recreate an obsolete hash, and do not blindly regenerate the digest."
+    }
+  },
+  "hypotheses": [
+    {
+      "hypothesis": "Inherited exact-master failures",
+      "verdict": "DISCARDED",
+      "evidence": "Withdrawal suite passes4/4 on exact master; dynamicB and purge suites are ABSENT, not failing master controls."
+    },
+    {
+      "hypothesis": "Sandbox/runtime flake",
+      "verdict": "DISCARDED",
+      "evidence": "Census shows stable text/parameter deltas on every ref where present. Static source-only reconstruction reproduces both purge digests exactly without Bun, repository imports, DB or runtime timing."
+    },
+    {
+      "hypothesis": "Part7.1 SQL changes cause the withdrawal4",
+      "verdict": "DISCARDED",
+      "evidence": "Full e3ece1 prerequisite diff already introduces all4 v2/C deltas; master/cut caller and pin blobs are equal. Do not assign to83e018 merely because cut1 exposes them."
+    },
+    {
+      "hypothesis": "Withdrawal pin merely missed enhanced original-master SQL",
+      "verdict": "DISCARDED",
+      "evidence": "Exact master typed member is the old expected SQL, without v2 or C. The original caller already invokes that member; no enhanced master caller text justifies refresh."
+    },
+    {
+      "hypothesis": "Prerequisite v2/C SQL changes cause withdrawal4",
+      "verdict": "ACCEPTED",
+      "evidence": "Full exact diff and expected/received logs isolate each named change; params unchanged."
+    },
+    {
+      "hypothesis": "DynamicB failure caused by changed lock order or SQL",
+      "verdict": "DISCARDED",
+      "evidence": "Both logs have identical expected/received text. Only one added kind in each read/lock parameter array differs."
+    },
+    {
+      "hypothesis": "Published-works canonical-list growth causes dynamicB2",
+      "verdict": "ACCEPTED",
+      "evidence": "a23587ce grows the shared canonical list from6 to7; the prerequisite test still hard-codes6. Master raw caller already derives all7 through CONNECTOR_KINDS_SQL."
+    },
+    {
+      "hypothesis": "DynamicB is strict authorized own-part7 refresh",
+      "verdict": "DISCARDED",
+      "evidence": "Pin originates e3ece1 prerequisite and ANY array rendering is not original master inline IN bytes, despite equivalent intended membership."
+    },
+    {
+      "hypothesis": "Purge digest introduced by later merged safety changes",
+      "verdict": "DISCARDED",
+      "evidence": "Same current04090ae4 sequence reconstructs at pin introduction4ed12f9 and exact cut3; later changes do not explain this mismatch."
+    },
+    {
+      "hypothesis": "Purge learning_items count/order drift",
+      "verdict": "DISCARDED",
+      "evidence": "101 count passes. Reconstruction includes37 probes including learning_items, each with tx timeout/count, and matches current digest. Replacing only chunk statement preserves count/order/lanes and matches expected."
+    },
+    {
+      "hypothesis": "Purge probeItems SELECT item versus SELECT * causes digest",
+      "verdict": "DISCARDED",
+      "evidence": "Fake counts0 in aggregate path, so no item read runs. The separate probe-items pin passes."
+    },
+    {
+      "hypothesis": "Purge JSON reason escaping causes production mismatch",
+      "verdict": "DISCARDED",
+      "evidence": "Original master caller and typed helper both use JSON-escaped claim/reason. Correctly escaping reason in reconstruction reproduces current digest; the earlier plain-reason reconstruction was investigator error, not a production bug."
+    },
+    {
+      "hypothesis": "Purge planner raw-vs-typed/v2/C deltas explain expected digest alone",
+      "verdict": "DISCARDED",
+      "evidence": "All independent combinations of four known deltas were checked statically; none produced expected digest. They are real original-master parity differences, but not the isolated old-pin/current-sequence difference."
+    },
+    {
+      "hypothesis": "Purge expected digest captures a different chunk rendering boundary",
+      "verdict": "ACCEPTED",
+      "evidence": "Only index8 replaced with exact ddf550 listWithdrawalChunks SQL+params6 converts current101 digest04090ae4 to expectedcfd63224. Test blob identical atddf550,4ed12f9,cut3; current/master withdrawal caller blobf346 is unchanged and still raw."
+    },
+    {
+      "hypothesis": "Purge own-part7 pin can be blindly refreshed now",
+      "verdict": "DISCARDED",
+      "evidence": "Pin is own-part7 and exact stale boundary is proved, but full sequence does not match original master SQL. Strict authorization requires both ownership and byte matching; second condition fails."
+    }
+  ],
+  "full_relevant_diffs": {
+    "prerequisite_withdrawal_sql": "commit e3ece1a2b6786ab0180f454774b648b094ee613e\nAuthor:     Vorflux AI <249966464+vorflux[bot]@users.noreply.github.com>\nAuthorDate: Sat Dec 5 13:09:38 2026 +0000\nCommit:     Vorflux AI <249966464+vorflux[bot]@users.noreply.github.com>\nCommitDate: Sat Dec 5 13:09:38 2026 +0000\n\n    Stand-in base: tool cut of 6.7 (cut.ts 6.7, manifest cf469ac1f8)\n\ndiff --git a/src/core/engine-sql/withdrawal-discovery.ts b/src/core/engine-sql/withdrawal-discovery.ts\nindex a84be70af0..04f82c0b03 100644\n--- a/src/core/engine-sql/withdrawal-discovery.ts\n+++ b/src/core/engine-sql/withdrawal-discovery.ts\n@@ -3,17 +3,20 @@\n  * every page that carries a withdrawn claim. They ran through `executeRaw` before they had one typed member,\n  * `readWithdrawalDiscovery`; each kind keeps the statement text and parameter order its call site ran, so PGLite and\n  * Postgres answer exactly as before (test/withdrawal-discovery-reads-sql-pin.test.ts pins the text). A Rust brain\n- * does not serve the member yet: it is held as raw_sql there.\n+ * answers from its store (rust/crates/gbrain-store/src/facts/withdrawal_discovery.rs).\n  *\n  * - `claim_keys`: each claim's ledger subject and normalized text (its own text, else a source fact's with its fingerprint).\n+ * - `provenance_pages`: the pages that carry a fact with a key's claim as its provenance or entity page.\n  * - `claim_matches`: the fence and chunk rows whose claim fingerprints equal a key's, with whether the row was ambiguous.\n+ * - `inline_fence_pages`: inline pages with a facts fence whose body holds every token of a key, by id after a cursor.\n+ * - `segment_fence_rows`: live manifest rows of segmented pages whose whole facts slots hold every token of a key.\n  * - `split_fence_slots`: the facts fences of segmented pages a forced cut split, with the bytes their slots hold.\n  * - `target_pages`: slug, id and knowledge revision of the matched pages.\n  * - `sample_slugs`: up to 20 slugs of the matched pages, for the capacity refusal.\n  *\n- * Each statement is the call site's text byte for byte, so the PGLite and Postgres answers do not move. The reads that\n- * splice text into their statement (provenance pages, inline fence pages, segment fence rows, with the owned-memory-page\n- * rule and the LIKE shortlist) stay at the call site: engine-sql binds every value and splices no text.\n+ * The statements reuse a parameter and number them out of order, which sqlFragment cannot render, so each runs as\n+ * constant text. PROVENANCE_PAGES_SQL holds onOwnedMemoryPageSql('f') inline; the pin test builds the old text with\n+ * the builder and fails when the two drift.\n  */\n import type { BrainEngine } from '../engine.ts';\n \n@@ -26,14 +29,20 @@ export interface WithdrawalDiscoveryCandidate { id: number; slug: string; claim:\n \n export type WithdrawalDiscoveryRead =\n   | { kind: 'claim_keys'; sourceId: string; claims: Array<{ visibility: string; fact_hash: string; subject: string; claim: string | null }> }\n+  | { kind: 'provenance_pages'; sourceId: string; keys: WithdrawalDiscoveryKey[] }\n   | { kind: 'claim_matches'; incoming: WithdrawalDiscoveryCandidate[]; keys: WithdrawalDiscoveryKey[] }\n+  | { kind: 'inline_fence_pages'; sourceId: string; keys: WithdrawalDiscoveryKey[]; after: number; limit: number; subjects: string[] | null }\n+  | { kind: 'segment_fence_rows'; sourceId: string; keys: WithdrawalDiscoveryKey[]; after: [page: number, occurrence: number]; limit: number; subjects: string[] | null }\n   | { kind: 'split_fence_slots'; sourceId: string; subjects: string[] | null; after: [page: number, region: string, openStart: number]; limit: number }\n   | { kind: 'target_pages'; sourceId: string; ids: number[] }\n   | { kind: 'sample_slugs'; sourceId: string; ids: number[] };\n \n export interface WithdrawalDiscoveryRows {\n   claim_keys: Array<{ visibility: string; fact_hash: string; subject: string; norm: string | null }>;\n+  provenance_pages: Array<{ id: number }>;\n   claim_matches: Array<{ id: number; ambiguous: boolean }>;\n+  inline_fence_pages: Array<{ id: number; slug: string; compiled_truth: string; timeline: string }>;\n+  segment_fence_rows: Array<{ id: number; occurrence_id: string; slug: string; fences: string[] }>;\n   split_fence_slots: Array<{ page_id: number; slug: string; region: string; open_start: string; bytes: string }>;\n   target_pages: Array<{ slug: string; page_id: number; revision: string }>;\n   sample_slugs: Array<{ slug: string }>;\n@@ -41,34 +50,62 @@ export interface WithdrawalDiscoveryRows {\n \n export type WithdrawalDiscoveryKind = WithdrawalDiscoveryRead['kind'];\n \n-const SAMPLE_SLUGS_SQL = `SELECT slug FROM pages WHERE source_id=$1 AND id=ANY($2::int[]) ORDER BY slug LIMIT 20`;\n+const SAMPLE_SLUGS_SQL = `SELECT slug FROM pages WHERE source_id=$1 AND id=ANY($2::int[]) ORDER BY slug COLLATE \"C\" LIMIT 20`;\n \n const SPLIT_FENCE_SLOTS_SQL = `SELECT m.page_id,p.slug,m.region,\n         (s->>'open_start')::bigint::text AS open_start,sum((s->>'end')::bigint-(s->>'start')::bigint)::text AS bytes\n       FROM page_body_manifest m JOIN pages p ON p.id=m.page_id CROSS JOIN LATERAL jsonb_array_elements(m.facts_slots) s\n       WHERE p.source_id=$1 AND p.body_storage='segmented' AND m.gen_to IS NULL AND m.staging_id IS NULL AND m.facts_slots<>'[]'::jsonb AND s ? 'open_start'\n-        AND ($2::text[] IS NULL OR p.slug=ANY($2::text[])) AND (m.page_id,m.region,(s->>'open_start')::bigint)>($3::int,$4::text,$5::bigint)\n-      GROUP BY m.page_id,p.slug,m.region,(s->>'open_start')::bigint ORDER BY m.page_id,m.region,(s->>'open_start')::bigint LIMIT $6`;\n+        AND ($2::text[] IS NULL OR p.slug=ANY($2::text[])) AND (m.page_id,m.region COLLATE \"C\",(s->>'open_start')::bigint)>($3::int,$4::text,$5::bigint)\n+      GROUP BY m.page_id,p.slug,m.region,(s->>'open_start')::bigint ORDER BY m.page_id,m.region COLLATE \"C\",(s->>'open_start')::bigint LIMIT $6`;\n \n const CLAIM_KEYS_SQL = `WITH w AS (\n       SELECT w.visibility,w.fact_hash,COALESCE(w.subject,'*') AS subject,gbrain_fact_normalize(COALESCE(w.claim,\n         (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint(f.fact)=w.fact_hash LIMIT 1),\n+        (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint_v2(f.fact)=w.fact_hash LIMIT 1),\n         (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint_v1(f.fact)=w.fact_hash LIMIT 1))) AS norm\n       FROM jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,subject text,claim text)\n     ) SELECT * FROM w`;\n \n+const PROVENANCE_PAGES_SQL = `SELECT DISTINCT p.id\n+    FROM jsonb_to_recordset($2::text::jsonb) k(visibility text,fact_hash text,subject text,norm text)\n+    JOIN facts f ON f.source_id=$1 AND f.visibility=k.visibility\n+      AND gbrain_fact_fingerprint(f.fact)=COALESCE(encode(sha256(convert_to(k.norm,'UTF8')),'hex'),k.fact_hash)\n+      AND (k.subject='*' OR f.entity_slug=k.subject OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND f.source_markdown_slug=k.subject))\n+    JOIN pages p ON p.source_id=f.source_id AND p.slug=COALESCE(f.source_markdown_slug,f.entity_slug)`;\n+\n const CLAIM_MATCHES_SQL = `SELECT DISTINCT i.id,i.ambiguous\n       FROM jsonb_to_recordset($1::text::jsonb) i(id integer,slug text,claim text,visibility text,ambiguous boolean)\n       JOIN jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,subject text)\n         ON (i.visibility IS NULL OR i.visibility=w.visibility) AND (w.subject='*' OR w.subject=i.slug)\n-          AND w.fact_hash IN (gbrain_fact_fingerprint(i.claim),gbrain_fact_fingerprint_v1(i.claim))`;\n+          AND w.fact_hash IN (gbrain_fact_fingerprint(i.claim),gbrain_fact_fingerprint_v2(i.claim),gbrain_fact_fingerprint_v1(i.claim))`;\n+\n+const INLINE_FENCE_PAGES_SQL = `SELECT p.id,p.slug,p.compiled_truth,p.timeline FROM pages p\n+      WHERE p.source_id=$1 AND p.id>$3 AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))\n+        AND (strpos(p.compiled_truth,'gbrain:facts:')>0 OR strpos(p.timeline,'gbrain:facts:')>0)\n+        AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[])\n+          WHERE (k.subject='*' OR k.subject=p.slug) AND ((lower(p.compiled_truth) LIKE ALL(k.patterns)) OR (lower(p.timeline) LIKE ALL(k.patterns))))\n+      ORDER BY p.id LIMIT $4`;\n+\n+const SEGMENT_FENCE_ROWS_SQL = `SELECT p.id,m.occurrence_id::text AS occurrence_id,p.slug,\n+        ARRAY(SELECT convert_from(substring(t.body from (s->>'start')::int + 1 for (s->>'end')::int - (s->>'start')::int),'UTF8') FROM jsonb_array_elements(m.facts_slots) s WHERE NOT s ? 'open_start') AS fences\n+      FROM page_body_manifest m JOIN pages p ON p.id=m.page_id JOIN page_segment_texts t ON t.source_id=m.source_id AND t.sha256=m.sha256\n+      WHERE p.source_id=$1 AND p.body_storage='segmented' AND m.gen_to IS NULL AND m.staging_id IS NULL AND m.facts_slots<>'[]'::jsonb\n+        AND (m.page_id,m.occurrence_id)>($3::int,$6::bigint) AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))\n+        AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[]), jsonb_array_elements(m.facts_slots) s\n+          WHERE (k.subject='*' OR k.subject=p.slug) AND NOT s ? 'open_start' AND lower(convert_from(substring(t.body from (s->>'start')::int + 1 for (s->>'end')::int - (s->>'start')::int),'UTF8')) LIKE ALL(k.patterns))\n+      ORDER BY m.page_id,m.occurrence_id LIMIT $4`;\n \n const TARGET_PAGES_SQL = `SELECT slug,id AS page_id,knowledge_revision AS revision FROM pages WHERE source_id=$1 AND id=ANY($2::int[])`;\n \n function statement(read: WithdrawalDiscoveryRead): { text: string; params: unknown[] } {\n   switch (read.kind) {\n     case 'claim_keys': return { text: CLAIM_KEYS_SQL, params: [read.sourceId, JSON.stringify(read.claims)] };\n+    case 'provenance_pages': return { text: PROVENANCE_PAGES_SQL, params: [read.sourceId, JSON.stringify(read.keys)] };\n     case 'claim_matches': return { text: CLAIM_MATCHES_SQL, params: [JSON.stringify(read.incoming), JSON.stringify(read.keys)] };\n+    case 'inline_fence_pages': return { text: INLINE_FENCE_PAGES_SQL, params: [read.sourceId, JSON.stringify(read.keys), read.after, read.limit, read.subjects] };\n+    case 'segment_fence_rows':\n+      return { text: SEGMENT_FENCE_ROWS_SQL, params: [read.sourceId, JSON.stringify(read.keys), read.after[0], read.limit, read.subjects, read.after[1]] };\n     case 'split_fence_slots':\n       return { text: SPLIT_FENCE_SLOTS_SQL, params: [read.sourceId, read.subjects, read.after[0], read.after[1], read.after[2], read.limit] };\n     case 'target_pages': return { text: TARGET_PAGES_SQL, params: [read.sourceId, read.ids] };\n",
+    "canonical_connector_growth": "commit a23587ceb2515559a2753951519dcda529d56478\nAuthor:     Garry Tan <garrytan@gmail.com>\nAuthorDate: Mon Dec 7 15:31:11 2026 -0800\nCommit:     GitHub <noreply@github.com>\nCommitDate: Mon Dec 7 23:31:11 2026 +0000\n\n    Add keyless published-works catalog connector and gbrain works CLI (GST-5495) (#11187)\n    \n    Closes GST-5495\n\ndiff --git a/src/core/persistence/connector-kinds.ts b/src/core/persistence/connector-kinds.ts\nindex 496dc107c4..c0bd5747f6 100644\n--- a/src/core/persistence/connector-kinds.ts\n+++ b/src/core/persistence/connector-kinds.ts\n@@ -4,9 +4,9 @@\n  * kind list and kind branch reads these: a literal kind list elsewhere fails\n  * test/connector-kind-routing.test.ts.\n  */\n-export type ConnectorKind = 'google' | 'github' | 'meetings' | 'slack' | 'imessage' | 'apple-contacts';\n+export type ConnectorKind = 'google' | 'github' | 'meetings' | 'slack' | 'imessage' | 'apple-contacts' | 'published-works';\n \n-export const CONNECTOR_SOURCE_KINDS: readonly ConnectorKind[] = ['google', 'github', 'meetings', 'slack', 'imessage', 'apple-contacts'];\n+export const CONNECTOR_SOURCE_KINDS: readonly ConnectorKind[] = ['google', 'github', 'meetings', 'slack', 'imessage', 'apple-contacts', 'published-works'];\n /** A connector source kind (`sources.config.kind`). */\n export function isConnectorSourceKind(kind: unknown): kind is ConnectorKind { return CONNECTOR_SOURCE_KINDS.includes(kind as ConnectorKind); }\n /** The `sources.config` key holding a connector source's directory. */\n@@ -18,6 +18,22 @@ export function connectorDirKey(kind: ConnectorKind): string {\n     case 'slack': return 's_dir';\n     case 'imessage': return 'i_dir';\n     case 'apple-contacts': return 'ac_dir';\n+    case 'published-works': return 'pw_dir';\n+    default: { const unhandled: never = kind; throw new Error(`Unhandled connector kind: ${String(unhandled)}`); }\n+  }\n+}\n+/** Exhaustive check: kinds whose unmanaged cursor lives in op_checkpoints (db-cursor.ts), never in a state file. */\n+export function connectorUsesDbCursor(kind: ConnectorKind): boolean {\n+  switch (kind) {\n+    case 'google':\n+    case 'github':\n+      return false;\n+    case 'meetings':\n+    case 'slack':\n+    case 'imessage':\n+    case 'apple-contacts':\n+    case 'published-works':\n+      return true;\n     default: { const unhandled: never = kind; throw new Error(`Unhandled connector kind: ${String(unhandled)}`); }\n   }\n }\n",
+    "planner_migration": "commit 73c7d9012815ac9e38317418d658917f2fde89ca\nAuthor:     Vorflux AI <249966464+vorflux[bot]@users.noreply.github.com>\nAuthorDate: Sat Dec 5 13:10:12 2026 +0000\nCommit:     Vorflux AI <249966464+vorflux[bot]@users.noreply.github.com>\nCommitDate: Sat Dec 5 13:10:12 2026 +0000\n\n    Rust brains serve the rest of the fact reads and writes (part 7.2 of the Rust engine landing)\n    \n    Cut with docs/handoff/parts-cutter/cut.ts 7.2 (manifest cf469ac1f8).\n\ndiff --git a/src/core/facts/purge.ts b/src/core/facts/purge.ts\nindex 832141fac4..6a5deb031a 100644\n--- a/src/core/facts/purge.ts\n+++ b/src/core/facts/purge.ts\n@@ -30,7 +30,6 @@ import { contentHash, rowToPage } from '../utils.ts';\n import { rewriteLiveSegmentedFences, rewriteSegmentedGeneration, segmentedBodyContains } from '../page-body/segment-rewrite.ts';\n import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge } from '../page-body/segment-derive.ts';\n import { discoverWithdrawalTargets, withdrawalDiscoveryFailure } from './withdrawal-discovery.ts';\n-import { unbackedEntitySql } from './withdrawal-schema.ts';\n import { dropPurgedFenceRows } from './purge-overlay.ts';\n import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from './derivation-inputs.ts';\n import { initializeLocalPersistence, requestPrincipalForContext } from '../persistence/page-mutations.ts';\n@@ -40,7 +39,6 @@ import { assertPersistenceAccepting } from '../persistence/service.ts';\n import { declareDurablePersistence } from '../persistence/protocol.ts';\n import { parseWriteRequestId } from '../persistence/preconditions.ts';\n import { withCoordinatedWrite } from '../persistence/context.ts';\n-import { outcomeMarkerSql } from './audit-sources.ts';\n import { requestAttribution } from '../persistence/attribution.ts';\n import { isTerminal, principalKey, type WriteRequest } from '../persistence/model.ts';\n import { retryWriteAdmission } from '../persistence/admission-retry.ts';\n@@ -48,14 +46,11 @@ import { cancelRequestsHoldingStagings, findRequestsCarrying, findRequestsHoldin\n import { withPageTierKept } from '../trust/fence-append.ts';\n import { rebuildPendingPageProjections } from '../page-state/projections.ts';\n import { buildSegmentedProjection } from '../page-body/projection.ts';\n-import { liveStagingSql } from '../page-body/schema.ts';\n import { escapeFenceCell } from '../fence-shared.ts';\n-import { holdingSlugSql } from '../facts-fence.ts';\n import { carriesClaimSql, claimNeedles, purgeCompletion, reasonNeedle, verifyFactPurge, type PurgeReceipt, type StoreCount } from './purge-verify.ts';\n import { noteBelief, withBeliefBatch } from '../belief/ledger.ts';\n import { markBeliefCommits } from '../belief/append.ts';\n import { appendPurgeCommitted, appendPurgeIntent } from '../belief/purge-mirror.ts';\n-import { createPageVersion } from '../page-state/versions.ts';\n import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';\n import { recordReasonTombstones, redactGitEffectReasons, scanPurgeTrailers } from './purge-reasons.ts';\n import { clearReasonScanCache } from '../reason-trailers.ts';\n@@ -107,10 +102,7 @@ function notFound(rawId: string): OperationError {\n }\n \n async function loadTarget(engine: BrainEngine, id: number, sourceId: string): Promise<PurgeTarget | null> {\n-  const [row] = await engine.executeRaw<PurgeTarget>(`SELECT id,source_id,visibility,fact,entity_slug,source_markdown_slug,\n-      gbrain_fact_fingerprint(fact) AS fact_hash,embedding::text AS embedding,embedding_model\n-    FROM facts WHERE id=$1 AND source_id=$2 AND NOT ${outcomeMarkerSql('facts')}`, [id, sourceId]);\n-  return row ? { ...row, id: Number(row.id) } : null;\n+  return engine.loadPurgeTarget(id, sourceId);\n }\n \n /** @internal Work the cross-part staging scan does, for its bound test: parts visited and bytes read. Counts, not time. */\n@@ -131,11 +123,7 @@ async function stagingsWithClaimAcrossParts(engine: BrainEngine, sourceId: strin\n   let carry = Buffer.alloc(0);\n   let previous: { id: string; part: number } = { id: '00000000-0000-0000-0000-000000000000', part: -1 };\n   for (;;) {\n-    const parts = await engine.executeRaw<{ id: string; part_no: number; head: Uint8Array; tail: Uint8Array }>(`SELECT pt.staging_id::text AS id,pt.part_no,\n-        substring(pt.body from 1 for $2) AS head,substring(pt.body from greatest(1,octet_length(pt.body)-$2+1)) AS tail\n-      FROM page_body_staging_parts pt JOIN page_body_stagings s ON s.id=pt.staging_id\n-      WHERE s.source_id=$1 AND s.state IN ('open','sealed','prepared') AND (pt.staging_id,pt.part_no)>($3::uuid,$4::int)\n-      ORDER BY pt.staging_id,pt.part_no LIMIT ${STAGING_PART_BATCH}`, [sourceId, keep, previous.id, previous.part]);\n+    const parts = await engine.listStagingPartEdges(sourceId, keep, previous);\n     for (const part of parts) {\n       const head = Buffer.from(part.head), tail = Buffer.from(part.tail);\n       purgeStagingWork.parts++;\n@@ -157,13 +145,7 @@ async function stagingsWithClaimAcrossParts(engine: BrainEngine, sourceId: strin\n  * create refuses cleanly (body_staging_expired) instead of failing on the manifest's text foreign key.\n  */\n export async function stagingsHoldingClaim(engine: BrainEngine, sourceId: string, claim: string): Promise<Pick<PurgePlan, 'stagings' | 'held'>> {\n-  const stagings = [...new Set([...(await engine.executeRaw<{ id: string }>(`SELECT s.id::text AS id FROM page_body_stagings s\n-    WHERE s.source_id=$1 AND ((s.state IN ('open','sealed','prepared') AND (EXISTS (SELECT 1 FROM page_body_manifest m\n-        JOIN page_segment_texts t ON t.source_id=m.source_id AND t.sha256=m.sha256 WHERE m.staging_id=s.id AND strpos(lower(convert_from(t.body,'UTF8')),$2)>0)\n-      OR EXISTS (SELECT 1 FROM page_body_staging_parts pt WHERE pt.staging_id=s.id AND position(convert_to($3::text,'UTF8') in pt.body)>0)))\n-      OR (${liveStagingSql('s')} AND EXISTS (SELECT 1 FROM page_body_staging_texts r JOIN page_segment_texts t ON t.source_id=r.source_id AND t.sha256=r.sha256\n-        WHERE r.staging_id=s.id AND (strpos(lower(convert_from(t.body,'UTF8')),$2)>0 OR strpos(lower(convert_from(t.body,'UTF8')),$4)>0))))\n-    ORDER BY s.id`, [sourceId, claim.toLowerCase(), claim, escapeFenceCell(claim).toLowerCase()])).map(row => row.id),\n+  const stagings = [...new Set([...(await engine.listStagingsHoldingClaim(sourceId, claim)),\n   ...await stagingsWithClaimAcrossParts(engine, sourceId, claim)])].sort();\n   return { stagings, held: await findRequestsHoldingStagings(engine, sourceId, stagings) };\n }\n@@ -171,26 +153,19 @@ export async function stagingsHoldingClaim(engine: BrainEngine, sourceId: string\n /** Read-only: everything a purge of `target` would touch. Inside the purge transaction it runs under the source lock. */\n export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, allSubjects: boolean): Promise<PurgePlan> {\n   // GBRA-574 A1: a fact on an unbacked name key (no live page) purges source-wide, and every purge of the claim reaches such rows.\n-  const unbacked = !allSubjects && !!target.entity_slug && !target.entity_slug.includes('/') && (await engine.executeRaw(\n-    'SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1', [target.source_id, target.entity_slug])).length === 0;\n+  const unbacked = !allSubjects && !!target.entity_slug && !target.entity_slug.includes('/') && !(await engine.purgeSubjectPageLive(target.source_id, target.entity_slug));\n   const subject = allSubjects || unbacked ? '*' : target.entity_slug ?? '*';\n-  const facts = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE source_id=$1 AND visibility=$2\n-    AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4 OR ${unbackedEntitySql('facts')}) AND NOT ${outcomeMarkerSql('facts')} ORDER BY id`, [target.source_id, target.visibility, target.fact_hash, subject]);\n+  const facts = await engine.planFactPurgeIds(target.source_id, target.visibility, target.fact_hash, subject);\n   const factIds = facts.map(f => Number(f.id));\n-  const takes = (await engine.executeRaw<{ id: number; page_id: number }>(`SELECT DISTINCT k.id,k.page_id FROM takes k JOIN pages p ON p.id=k.page_id\n-    WHERE p.source_id=$1 AND (k.id IN (SELECT consolidated_into FROM facts WHERE id=ANY($2::bigint[]) AND consolidated_into IS NOT NULL)\n-      OR (gbrain_fact_fingerprint(k.claim)=$3 AND ($4='*' OR p.slug=$4))) ORDER BY k.id`,\n-  [target.source_id, factIds, target.fact_hash, subject])).map(t => ({ id: Number(t.id), page_id: Number(t.page_id) }));\n+  const takes = await engine.planFactPurgeTakes({ sourceId: target.source_id, factIds, factHash: target.fact_hash, subject });\n   const discovered = await discoverWithdrawalTargets(engine, target.source_id,\n     [{ visibility: target.visibility, fact_hash: target.fact_hash, subject, claim: target.fact }]).catch(withdrawalDiscoveryFailure);\n   const known = new Set(discovered.map(p => p.page_id));\n   const extra = takes.map(t => t.page_id).filter(id => !known.has(id));\n-  const takePages = extra.length ? await engine.executeRaw<{ slug: string; page_id: number; revision: string }>(\n-    'SELECT slug,id AS page_id,knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND id=ANY($2::int[])', [target.source_id, extra]) : [];\n+  const takePages = extra.length ? await engine.listPurgePagesById(target.source_id, extra) : [];\n   const pages = [...discovered, ...takePages.map(p => ({ ...p, page_id: Number(p.page_id) }))].sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);\n-  const [versions] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM page_versions v JOIN pages p ON p.id=v.page_id\n-    WHERE p.source_id=$1 AND (${carriesClaimSql('v', 2)} OR strpos(lower(v.change_reason),$2)>0 OR strpos(lower(v.change_reason),$4)>0\n-      OR (v.body_storage='segmented' AND ${SEGMENTED_VERSION_CARRIES}))`, [target.source_id, ...claimNeedles(target.fact), reasonNeedle(target.fact)]);\n+  const [needle, escaped] = claimNeedles(target.fact);\n+  const versions = await engine.countPurgeVersionsCarryingClaim(target.source_id, needle, escaped, reasonNeedle(target.fact));\n   const { stagings, held } = await stagingsHoldingClaim(engine, target.source_id, target.fact);\n   // #6511 [R5]: a statement timeout of this unindexable substring search is deterministic on a large journal, not contention: the typed code, not a retry.\n   const requests = await faultPoint('purge:carrying_lookup', { sourceId: target.source_id, operation: PURGE_OPERATION })\n@@ -203,25 +178,19 @@ export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, al\n   });\n   const inputs: DerivationRef[] = [...factIds.map(id => ({ table: 'facts', id })), ...takes.map(t => ({ table: 'takes', id: t.id }))];\n   const derived = await derivedRowsFrom(engine, inputs);\n-  const [counts] = await engine.executeRaw<{ q: number; rp: number; dp: number }>(`SELECT\n-    (SELECT count(*)::int FROM decide_review_queue WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[]))) AS q,\n-    (SELECT count(*)::int FROM decide_review_proposals WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[]))) AS rp,\n-    (SELECT count(*)::int FROM decide_proposals WHERE source_id=$1 AND (new_fact_id=ANY($3::bigint[]) OR old_fact_id=ANY($3::bigint[]))) AS dp`,\n-  [target.source_id, factIds.map(String), factIds]);\n-  const review = { decide_review_queue: Number(counts?.q ?? 0), decide_review_proposals: Number(counts?.rp ?? 0), decide_proposals: Number(counts?.dp ?? 0) };\n+  const review = await engine.countPurgeReviewRows(target.source_id, factIds.map(String), factIds);\n   const { createHash } = await import('node:crypto');\n   const revision = createHash('sha256').update(JSON.stringify({ subject, factIds, takes: takes.map(t => t.id),\n     pages: pages.map(p => [p.page_id, p.revision]), requests: requests.map(r => r.id), stagings })).digest('hex').slice(0, 16);\n-  return { subject, factIds, takes, pages, versions: Number(versions?.n ?? 0), requests, stagings, held, derived,\n+  return { subject, factIds, takes, pages, versions, requests, stagings, held, derived,\n     reviewRows: review.decide_review_queue + review.decide_review_proposals + review.decide_proposals, review, revision };\n }\n \n /** The belief streams a fact purge batches: each purged fact's stream, the rewritten pages, and each derived row's stream. */\n async function factPurgeStreams(tx: BrainEngine, sourceId: string, plan: PurgePlan): Promise<string[]> {\n-  const facts = await tx.executeRaw<{ slug: string }>(`SELECT DISTINCT COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts\n-    WHERE id = ANY($1::bigint[]) AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL`, [plan.factIds]);\n+  const facts = await tx.listPurgeStreamSlugs(plan.factIds);\n   const derived = await derivedStreamSlugs(tx, sourceId, plan.derived.rows);\n-  return [...new Set([...facts.map(f => f.slug), ...plan.pages.map(page => page.slug), ...derived.values()])].sort();\n+  return [...new Set([...facts, ...plan.pages.map(page => page.slug), ...derived.values()])].sort();\n }\n \n /** The ledger redaction's statement timeout refuses the whole purge with the typed code, as the journal lookup does (#6511). */\n@@ -249,23 +218,13 @@ async function derivationSweep(fn: () => Promise<void>, factId: number, sourceId\n /** Pages with a pending recovery record or an unfinished mirror refuse a purge, as effects refuse other writes. */\n async function assertNoPendingPublication(tx: BrainEngine, sourceId: string, pages: PurgePlan['pages'], ownRequest: string): Promise<void> {\n   if (!pages.length) return;\n-  const [blocked] = await tx.executeRaw<{ request_id: string; slug: string; state: string }>(`SELECT r.request_id::text,r.slug,r.state FROM persistence_requests r\n-      WHERE r.source_id=$1 AND r.id<>$3::uuid AND r.slug=ANY($2::text[]) AND (r.recovery IS NOT NULL OR r.state IN ('queued','deferred','running','recovering'))\n-    UNION ALL SELECT r.request_id::text,COALESCE(t->>'slug',r.slug),e.state FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id\n-      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(e.data->'targets','[]'::jsonb)) t\n-      WHERE e.source_id=$1 AND e.request_id<>$3::uuid AND e.kind='withdrawal-mirror' AND (e.state<>'committed' OR e.recovery IS NOT NULL) AND t->>'slug'=ANY($2::text[])\n-    LIMIT 1`, [sourceId, pages.map(p => p.slug), ownRequest]);\n+  const blocked = await tx.findPurgeBlockedPublication(sourceId, pages.map(p => p.slug), ownRequest);\n   if (blocked) throw opError('purge_blocked_pending_recovery', 'A page this purge rewrites has a pending write or recovery, so nothing was purged.',\n     `Request ${blocked.request_id} on ${blocked.slug} is ${blocked.state} or still recovering; its publication must finish first. Retry the purge with the same request id once it is final.`,\n     { fix: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,\n       why: 'Shows the source\\'s pending and recovering writes, read-only.' } });\n }\n \n-/** A segmented version (`v`) whose generation's segment texts hold the lowered claim `$2`. */\n-const SEGMENTED_VERSION_CARRIES = `EXISTS (SELECT 1 FROM page_body_manifest m JOIN page_segment_texts t ON t.source_id=m.source_id AND t.sha256=m.sha256\n-  WHERE m.page_id=v.page_id AND m.staging_id IS NULL AND m.gen_from<=v.body_generation AND (m.gen_to IS NULL OR m.gen_to>v.body_generation)\n-    AND strpos(lower(convert_from(t.body,'UTF8')),$2)>0)`;\n-\n /** What the body rewrites changed: slugs rewritten, segmented pages touched, and the segment texts they stopped referencing. */\n interface BodyRewrites { rewritten: string[]; segmented: number[]; unsealed: string[]; replaced: Uint8Array[]; derivations: number }\n \n@@ -277,8 +236,7 @@ interface BodyRewrites { rewritten: string[]; segmented: number[]; unsealed: str\n export async function rewritePageBodies(tx: BrainEngine, sourceId: string, pages: PurgePlan['pages']): Promise<BodyRewrites> {\n   const out: BodyRewrites = { rewritten: [], segmented: [], unsealed: [], replaced: [], derivations: 0 };\n   if (!pages.length) return out;\n-  const rows = await tx.executeRaw<Record<string, unknown>>(`SELECT p.*,COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id=p.id),'[]'::jsonb) AS purge_tags\n-    FROM pages p WHERE p.source_id=$1 AND p.id=ANY($2::int[]) ORDER BY p.slug`, [sourceId, pages.map(p => p.page_id)]);\n+  const rows = await tx.listPagesForPurgeRewrite(sourceId, pages.map(p => p.page_id));\n   for (const row of rows) {\n     if (row.body_storage === 'segmented') {\n       const slug = String(row.slug);\n@@ -288,7 +246,7 @@ export async function rewritePageBodies(tx: BrainEngine, sourceId: string, pages\n       if (!done) continue;\n       // The version of the revision the flip moved off references the new generation: that is the revision's body as a\n       // reader sees it under this purge's tombstone, as the inline preimage is read, so no generation holding the claim stays pinned.\n-      if (preimage) await createPageVersion(tx, slug, sourceId, preimage);\n+      if (preimage) await tx.createVersion(slug, { sourceId, preimage });\n       out.rewritten.push(slug);\n       out.replaced.push(...done.replaced);\n       out.derivations += done.derivations;\n@@ -300,11 +258,10 @@ export async function rewritePageBodies(tx: BrainEngine, sourceId: string, pages\n     const timeline = await dropPurgedFenceRows(tx, sourceId, page.timeline ?? '', page.slug);\n     if (compiled === page.compiled_truth && timeline === (page.timeline ?? '')) continue;\n     const preimage = await tx.readPageSnapshot(page.slug, { sourceId, includeDeleted: true });\n-    if (preimage) await createPageVersion(tx, page.slug, sourceId, preimage);\n+    if (preimage) await tx.createVersion(page.slug, { sourceId, preimage });\n     const hash = contentHash({ ...page, compiled_truth: compiled, timeline, tags: row.purge_tags as string[] });\n     // #5575 ENG-1: dropping a fence row is a gbrain-managed fence edit, not authorship: the page keeps its tier and origin.\n-    await withPageTierKept(tx, { sourceId, slug: page.slug }, () => tx.executeRaw(`UPDATE pages SET compiled_truth=$3,timeline=$4,content_hash=$5,updated_at=now(),text_projection_revision=NULL,embedding_signature=NULL\n-      WHERE source_id=$1 AND id=$2`, [sourceId, page.id, compiled, timeline, hash]));\n+    await withPageTierKept(tx, { sourceId, slug: page.slug }, () => tx.updatePageBodyForPurge(sourceId, page.id, compiled, timeline, hash));\n     out.rewritten.push(page.slug);\n   }\n   // The shadow write capture copied each affected page's old bodies, purged rows included: those copies go in this transaction (nothing without a\n@@ -315,6 +272,11 @@ export async function rewritePageBodies(tx: BrainEngine, sourceId: string, pages\n \n const VERSION_REDACTION_BATCH = 5000;\n \n+type VersionBodyRow<X> = X & { id: number; slug: string; compiled_truth: string; timeline: string | null };\n+/** The versions to edit: a raw-SQL `where` over source $1, or a typed engine read of one batch after a version id (VERSION_REDACTION_BATCH rows). */\n+type VersionBodyQuery<X> = { keepNullTimeline?: boolean } & ({ columns?: string; where: string; params: (after: number) => unknown[]; lock?: boolean }\n+  | { read: (after: number) => Promise<Array<VersionBodyRow<X>>> });\n+\n /**\n  * The one reader and rewriter of inline saved-version bodies, for purge's redaction and the held-fact move\n  * (fence-fact-append.ts heldRowsInVersions): the inline versions of source $1 matching `where` in keyset batches by id,\n@@ -323,11 +285,12 @@ const VERSION_REDACTION_BATCH = 5000;\n  * NULL. Segmented versions are each caller's own pass.\n  */\n export async function rewriteVersionBodies<X extends object>(tx: BrainEngine,\n-  query: { columns?: string; where: string; params: (after: number) => unknown[]; lock?: boolean; keepNullTimeline?: boolean },\n+  query: VersionBodyQuery<X>,\n   edit: (text: string, slug: string) => Promise<string> | string,\n   visit: (v: X & { id: number; slug: string }, edited: [string, string], changed: boolean) => void, write = true): Promise<void> {\n   for (let after = 0; ;) {\n-    const rows = await tx.executeRaw<X & { id: number; slug: string; compiled_truth: string; timeline: string | null }>(`SELECT v.id,p.slug,v.compiled_truth,v.timeline${query.columns ? `,${query.columns}` : ''}\n+    const rows = 'read' in query ? await query.read(after)\n+      : await tx.executeRaw<VersionBodyRow<X>>(`SELECT v.id,p.slug,v.compiled_truth,v.timeline${query.columns ? `,${query.columns}` : ''}\n       FROM page_versions v JOIN pages p ON p.id=v.page_id\n       WHERE p.source_id=$1 AND v.body_storage='inline' AND ${query.where}\n       ORDER BY v.id LIMIT ${VERSION_REDACTION_BATCH}${query.lock ? ' FOR UPDATE OF v' : ''}`, query.params(after));\n@@ -337,8 +300,8 @@ export async function rewriteVersionBodies<X extends object>(tx: BrainEngine,\n       const compiled = await edit(v.compiled_truth, v.slug);\n       const timeline = await edit(v.timeline ?? '', v.slug);\n       const changed = compiled !== v.compiled_truth || timeline !== (v.timeline ?? '');\n-      if (changed && write) await tx.executeRaw('UPDATE page_versions SET compiled_truth=$2,timeline=$3 WHERE id=$1',\n-        [v.id, compiled, query.keepNullTimeline && v.timeline === null && timeline === '' ? null : timeline]);\n+      if (changed && write) await tx.setPurgeVersionBody(v.id, compiled,\n+        query.keepNullTimeline && v.timeline === null && timeline === '' ? null : timeline);\n       visit(v, [compiled, timeline], changed);\n     }\n     if (rows.length < VERSION_REDACTION_BATCH) break;\n@@ -350,15 +313,11 @@ export async function redactPageVersions(tx: BrainEngine, sourceId: string, clai\n   Promise<{ redacted: number; prose: Array<{ slug: string; version_id: number }>; segmentedPages: number[]; replaced: Uint8Array[] }> {\n   const [needle, escaped] = claimNeedles(claim);\n   // GBRA-217 (A7): a change reason quoting the claim, on inline and segmented snapshots alike, wherever its page is.\n-  const reasons = new Set((await tx.executeRaw<{ id: number }>(`UPDATE page_versions v SET change_reason = '[purged]' FROM pages p\n-    WHERE p.id = v.page_id AND p.source_id = $1 AND (strpos(lower(v.change_reason), $2) > 0 OR strpos(lower(v.change_reason), $3) > 0) RETURNING v.id`,\n-  [sourceId, needle, reasonNeedle(claim)])).map(row => Number(row.id)));\n+  const reasons = new Set(await tx.redactVersionChangeReasons(sourceId, needle, reasonNeedle(claim)));\n   let redacted = reasons.size;\n   const prose: Array<{ slug: string; version_id: number }> = [];\n   await rewriteVersionBodies<{ metadata: boolean }>(tx, {\n-    columns: `\n-        (strpos(lower(COALESCE(v.title,'')),$4)>0 OR strpos(lower(COALESCE(v.frontmatter::text,'')),$5)>0) AS metadata`,\n-    where: `v.id>$3 AND (v.page_id=ANY($2::int[]) OR ${carriesClaimSql('v', 4)})`, params: after => [sourceId, pageIds, after, needle, escaped],\n+    read: after => tx.listPurgeVersionBodies({ sourceId, pageIds, after, needle, escaped }),\n   }, (text, slug) => dropPurgedFenceRows(tx, sourceId, text, slug), (v, [compiled, timeline], changed) => {\n     if (changed && !reasons.has(Number(v.id))) redacted++;\n     if (v.metadata || compiled.toLowerCase().includes(needle) || timeline.toLowerCase().includes(needle)) prose.push({ slug: v.slug, version_id: Number(v.id) });\n@@ -369,11 +328,7 @@ export async function redactPageVersions(tx: BrainEngine, sourceId: string, clai\n   const segmentedPages = new Set<number>();\n   const replaced: Uint8Array[] = [];\n   for (let after = 0; ;) {\n-    const segmented = await tx.executeRaw<{ id: number; page_id: number; generation: number; slug: string; title: string; type: string;\n-      frontmatter: Record<string, unknown>; tags: string[] | null }>(`SELECT v.id,v.page_id,v.body_generation AS generation,p.slug,v.title,v.type,v.frontmatter,v.tags\n-      FROM page_versions v JOIN pages p ON p.id=v.page_id\n-      WHERE p.source_id=$1 AND v.body_storage='segmented' AND v.id>$4 AND (v.page_id=ANY($3::int[]) OR ${SEGMENTED_VERSION_CARRIES})\n-      ORDER BY v.id LIMIT ${VERSION_REDACTION_BATCH}`, [sourceId, needle, pageIds, after]);\n+    const segmented = await tx.listSegmentedVersionsForPurge(sourceId, needle, pageIds, after);\n     if (!segmented.length) break;\n     after = Number(segmented[segmented.length - 1].id);\n     for (const v of segmented) {\n@@ -407,18 +362,13 @@ export async function purgeSegmentStorage(tx: BrainEngine, sourceId: string, cla\n   let parts = 0;\n   const staged: number[] = [];\n   if (plan.stagings.length) {\n-    staged.push(...(await tx.executeRaw<{ page_id: number | null }>(`UPDATE page_body_stagings SET state='aborted',updated_at=now()\n-      WHERE id=ANY($1::uuid[]) AND state<>'committed' RETURNING page_id`, [plan.stagings])).flatMap(row => row.page_id === null ? [] : [Number(row.page_id)]));\n-    parts = (await tx.executeRaw('DELETE FROM page_body_staging_parts WHERE staging_id=ANY($1::uuid[]) RETURNING 1', [plan.stagings])).length;\n+    staged.push(...await tx.abortPurgedStagings(plan.stagings));\n+    parts = await tx.deletePurgedStagingParts(plan.stagings);\n   }\n   for (const pageId of new Set([...pageIds, ...staged])) await tx.sweepSegments({ pageId });\n   // The cached view digests (sizes and sha256 of a read view) of the rewritten bodies describe pre-purge text.\n-  if (pageIds.length) await tx.executeRaw('DELETE FROM page_view_digests WHERE page_id=ANY($1::int[])', [pageIds]);\n-  const texts = (await tx.executeRaw(`DELETE FROM page_segment_texts d WHERE (d.source_id,d.sha256) IN (SELECT t.source_id,t.sha256 FROM page_segment_texts t\n-      WHERE t.source_id=$1 AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id=t.source_id AND m.sha256=t.sha256) OFFSET 0)\n-    AND (d.sha256=ANY(SELECT decode(h,'hex') FROM unnest($2::text[]) AS h) OR strpos(lower(convert_from(d.body,'UTF8')),$3)>0\n-      OR strpos(lower(convert_from(d.body,'UTF8')),$4)>0) RETURNING 1`,\n-  [sourceId, replaced.map(sha => Buffer.from(sha).toString('hex')), claim.toLowerCase(), escapeFenceCell(claim).toLowerCase()])).length;\n+  if (pageIds.length) await tx.deletePageViewDigests(pageIds);\n+  const texts = await tx.deleteUnreferencedPurgedTexts(sourceId, replaced, claim);\n   return { texts, stagings: plan.stagings.length, parts, cancelled };\n }\n \n@@ -438,8 +388,7 @@ function parseParams(ctx: OperationContext, params: Record<string, unknown>): Pu\n \n /** `--match`: candidate facts for a text, so the owner picks an id (purge always needs a ref). Owner-only output. */\n async function matchCandidates(engine: BrainEngine, sourceId: string, text: string): Promise<Record<string, unknown>> {\n-  const rows = await engine.executeRaw<{ id: number; entity_slug: string | null; visibility: string; expired: boolean; fact: string }>(`SELECT id,entity_slug,visibility,\n-    expired_at IS NOT NULL AS expired,left(fact,160) AS fact FROM facts WHERE source_id=$1 AND strpos(lower(fact),lower($2))>0 ORDER BY id LIMIT 25`, [sourceId, text]);\n+  const rows = await engine.listPurgeMatchCandidates(sourceId, text);\n   return { action: 'purge_fact', match: true, candidates: rows.map(r => ({ ...r, id: Number(r.id) })),\n     next: rows.length ? 'Pick one id and run gbrain forget <id> --purge; --match never purges.' : 'No fact in this source contains that text.' };\n }\n@@ -517,7 +466,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec\n   const beliefReport = { appended: 0 };\n   const row = await retryWriteAdmission(p.requestId, remaining => ctx.engine.transaction(async tx => {\n     await declareDurablePersistence(tx, `${Math.min(2000, remaining)}ms`, '30s');\n-    const [source] = await tx.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation,archived FROM sources WHERE id=$1 FOR UPDATE', [p.sourceId]);\n+    const source = await tx.lockPurgeSource(p.sourceId);\n     if (!source || source.archived) throw opError('source_changed', 'The purge source is not active.', `Source ${p.sourceId} is archived or missing, so nothing was purged.`);\n     const prior = await getWriteRequest(tx, principal, p.requestId);\n     if (prior) {\n@@ -556,34 +505,24 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec\n       noteBelief({ kind: 'purged', table: 'takes', ids: plan.takes.map(t => t.id), request: admitted.id });\n       // Derived rows are hidden while their evidence still exists.\n       const derived = await hideDerivedRows(tx, plan.derived.rows, { sourceId: p.sourceId, requestId: admitted.id, reason: `purge:${token}` });\n-      await tx.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason)\n-        VALUES ($1,$2,$3,$4,$5::uuid,$6,$7) ON CONFLICT DO NOTHING`,\n-      [p.sourceId, current.visibility, plan.subject, current.fact_hash, admitted.id, `${principal.kind}:${principal.id}`, p.reason]);\n+      await tx.insertFactPurge({ sourceId: p.sourceId, visibility: current.visibility, subject: plan.subject, factHash: current.fact_hash,\n+        requestId: admitted.id, actor: `${principal.kind}:${principal.id}`, reason: p.reason });\n       // GST-2492: a fact a holding page holds for an entity with no page is purged from that holding page as well.\n-      if (plan.subject !== '*') await tx.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,request_id,actor,reason)\n-        SELECT DISTINCT $1::text,$2::text,f.source_markdown_slug,$3::text,$4::uuid,$5::text,$6::text FROM facts f\n-          WHERE f.id=ANY($7::bigint[]) AND f.source_id=$1 AND ${holdingSlugSql('f.source_markdown_slug')} AND f.entity_slug IS NOT NULL ON CONFLICT DO NOTHING`,\n-      [p.sourceId, current.visibility, current.fact_hash, admitted.id, `${principal.kind}:${principal.id}`, p.reason, plan.factIds]);\n-      await tx.executeRaw(`INSERT INTO take_purges(source_id,subject,claim_hash,request_id) VALUES ($1,$2,$3,$4::uuid) ON CONFLICT DO NOTHING`,\n-        [p.sourceId, plan.subject, current.fact_hash, admitted.id]);\n-      const takes = plan.takes.length ? (await tx.executeRaw('DELETE FROM takes WHERE id=ANY($1::bigint[]) RETURNING id', [plan.takes.map(t => t.id)])).length : 0;\n+      if (plan.subject !== '*') await tx.insertHoldingPagePurges(p.sourceId, current.visibility, current.fact_hash, admitted.id, `${principal.kind}:${principal.id}`, p.reason, plan.factIds);\n+      await tx.insertTakePurge({ sourceId: p.sourceId, subject: plan.subject, claimHash: current.fact_hash, requestId: admitted.id });\n+      const takes = plan.takes.length ? await tx.deletePurgedTakes(plan.takes.map(t => t.id)) : 0;\n       const ids = plan.factIds;\n-      const review = (await tx.executeRaw(`DELETE FROM decide_review_queue WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[])) RETURNING 1`, [p.sourceId, ids.map(String)])).length\n-        + (await tx.executeRaw(`DELETE FROM decide_review_proposals WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[])) RETURNING 1`, [p.sourceId, ids.map(String)])).length\n-        + (await tx.executeRaw(`DELETE FROM decide_proposals WHERE source_id=$1 AND (new_fact_id=ANY($2::bigint[]) OR old_fact_id=ANY($2::bigint[])) RETURNING 1`, [p.sourceId, ids])).length\n-        + (await tx.executeRaw(`DELETE FROM trust_proposals WHERE source_id=$1 AND ((target_table='facts' AND target_id=ANY($2::bigint[])) OR (related_table='facts' AND related_id=ANY($2::bigint[]))\n-            OR (target_table='takes' AND target_id=ANY($3::bigint[])) OR (related_table='takes' AND related_id=ANY($3::bigint[]))) RETURNING 1`, [p.sourceId, ids, plan.takes.map(t => t.id)])).length;\n-      const loops = (await tx.executeRaw('DELETE FROM open_loops WHERE source_id=$1 AND fact_id=ANY($2::bigint[]) RETURNING 1', [p.sourceId, ids])).length;\n+      const review = await tx.deletePurgeReviewQueue(p.sourceId, ids.map(String))\n+        + await tx.deletePurgeReviewProposals(p.sourceId, ids.map(String))\n+        + await tx.deletePurgeDecideProposals(p.sourceId, ids)\n+        + await tx.deletePurgeTrustProposals(p.sourceId, ids, plan.takes.map(t => t.id));\n+      const loops = await tx.deletePurgeOpenLoops(p.sourceId, ids);\n       // #5575: held writes carrying the claim (fact text or take claim) and the gate receipts naming purged rows or those holds.\n-      const holdIds = (await tx.executeRaw<{ id: string }>(`DELETE FROM write_gate_holds WHERE source_id=$1\n-          AND gbrain_fact_fingerprint(COALESCE(payload->>'fact', payload->>'claim', ''))=$2 RETURNING id::text AS id`, [p.sourceId, current.fact_hash])).map(r => r.id);\n-      const gateReceipts = (await tx.executeRaw(`DELETE FROM write_gate_receipts WHERE (target_table='facts' AND target_id=ANY($1::text[]))\n-          OR (target_table='takes' AND target_id=ANY($2::text[])) OR (target_table='write_gate_holds' AND target_id=ANY($3::text[])) RETURNING 1`,\n-        [ids.map(String), plan.takes.map(t => String(t.id)), holdIds])).length;\n-      const proposals = (await tx.executeRaw('DELETE FROM take_proposals WHERE source_id=$1 AND gbrain_fact_fingerprint(claim_text)=$2 RETURNING 1', [p.sourceId, current.fact_hash])).length;\n-      const notices = (await tx.executeRaw(`UPDATE core_edit_notices SET base_text=NULL WHERE source_id=$1 AND strpos(lower(base_text),$2)>0 RETURNING 1`,\n-        [p.sourceId, current.fact.toLowerCase()])).length;\n-      const facts = (await tx.executeRaw('DELETE FROM facts WHERE id=ANY($1::bigint[]) AND source_id=$2 RETURNING id', [ids, p.sourceId])).length;\n+      const holdIds = await tx.deletePurgeWriteGateHolds(p.sourceId, current.fact_hash);\n+      const gateReceipts = await tx.deletePurgeWriteGateReceipts(ids.map(String), plan.takes.map(t => String(t.id)), holdIds);\n+      const proposals = await tx.deletePurgeTakeProposals(p.sourceId, current.fact_hash);\n+      const notices = await tx.blankPurgeCoreEditNotices(p.sourceId, current.fact.toLowerCase());\n+      const facts = await tx.deletePurgedFacts(ids, p.sourceId);\n       await sweepPeopleStores(tx, p.sourceId, { factIds: ids });\n       const bodies = await rewritePageBodies(tx, p.sourceId, plan.pages);\n       ({ rewritten, unsealed } = bodies);\n@@ -594,24 +533,17 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec\n       // A segmented page's flip already retired only the chunks of the occurrences it rewrote.\n       const inline = pageIds.filter(id => !bodies.segmented.includes(id));\n       // Deleting a page's chunks voids the seal that certified them (#8502), also on a page whose body held no purged row.\n-      const chunks = inline.length ? (await tx.executeRaw(`WITH gone AS (DELETE FROM content_chunks WHERE page_id=ANY($1::integer[]) RETURNING page_id),\n-        unsealed AS (UPDATE pages SET text_projection_revision=NULL WHERE id IN (SELECT page_id FROM gone) AND text_projection_revision IS NOT NULL)\n-        SELECT 1 FROM gone`, [inline])).length : 0;\n+      const chunks = inline.length ? await tx.deletePurgedChunks(inline) : 0;\n       const versions = await redactPageVersions(tx, p.sourceId, current.fact, pageIds);\n       const ledger = await (await import('../generations/ledger-scrub.ts')).scrubGenerationLedger(tx, p.sourceId, { needles: [current.fact] });\n       prose = versions.prose;\n       const segments = await purgeSegmentStorage(tx, p.sourceId, current.fact, plan, [...new Set([...bodies.segmented, ...versions.segmentedPages])],\n         [...bodies.replaced, ...versions.replaced], admitted.id);\n       const cache = (await clearRebuildableCache(tx, 'query_cache')) ?? 0;\n-      const pages = pageIds.length ? await tx.executeRaw<{ id: number; slug: string; knowledge_revision: string }>(\n-        'SELECT id,slug,knowledge_revision::text AS knowledge_revision FROM pages WHERE source_id=$1 AND id=ANY($2::int[]) ORDER BY slug', [p.sourceId, pageIds]) : [];\n-      await tx.executeRaw(`INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)\n-        SELECT $1::uuid,k.kind,$3::text::jsonb,s.id,s.incarnation,b.worktree_id\n-        FROM sources s LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation\n-        CROSS JOIN (VALUES ('withdrawal-mirror'),('git'),('embedding')) AS k(kind)\n-        WHERE s.id=$2 ON CONFLICT(request_id,kind) DO NOTHING`, [admitted.id, p.sourceId, JSON.stringify({ version: 2, mode: 'purge',\n+      const pages = pageIds.length ? await tx.listPurgedPageRevisions(p.sourceId, pageIds) : [];\n+      await tx.insertPurgeEffects(admitted.id, p.sourceId, { version: 2, mode: 'purge',\n         commit_subject: `gbrain: purge fact ${token}`, commit_line: `purge fact ${token}`,\n-        targets: pages.map(page => ({ slug: page.slug, page_id: Number(page.id), revision: page.knowledge_revision })) })]);\n+        targets: pages.map(page => ({ slug: page.slug, page_id: Number(page.id), revision: page.knowledge_revision })) });\n       counts = { facts, takes, chunks, page_versions: versions.redacted, pages: rewritten.length, persistence_requests: intents, persistence_effects: effectReasons,\n         reason_purge_tombstones: reasonTombstones,\n         query_cache: cache, decide_review: review, open_loops: loops, take_proposals: proposals, core_edit_notices: notices, ...ledger,\n@@ -621,7 +553,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec\n       derivedHidden = derived;\n       });\n       ledger = ledgerPresent ? await ledgerLookup(async () => ({\n-        purged_events: await redactPurgedKeys(tx, { sourceId: p.sourceId, claimFps: [current.fact_hash], lifetimes: [] }),\n+        purged_events: await redactPurgedKeys(tx, { sourceId: p.sourceId, claimFps: [current.fact_hash], lifetimes: [], claims: [current.fact] }),\n         redacted_fields: await redactCarryingFields(tx, { sourceId: p.sourceId, request: admitted.id, claims: [current.fact] }),\n         live_carriers: await registerLiveCarriers(tx, { sourceId: p.sourceId, request: admitted.id, claims: [current.fact] }),\n         version_carriers: await registerVersionCarriers(tx, { sourceId: p.sourceId, request: admitted.id, claims: [current.fact], versionIds: prose.map(v => v.version_id) }),\n",
+    "capture_chunk_caller_migration": "commit ddf550db0450081291da8449116d9c1554508e8d\nAuthor:     Vorflux AI <249966464+vorflux[bot]@users.noreply.github.com>\nAuthorDate: Wed Dec 2 15:01:24 2026 +0000\nCommit:     Vorflux AI <249966464+vorflux[bot]@users.noreply.github.com>\nCommitDate: Fri Dec 4 10:23:57 2026 +0000\n\n    Fix: a CLI save whose owner left before it was sent goes to the next owner\n    \n    When the owner of a Rust brain exited after a forwarded save checked its\n    connection but before it sent the request, the save failed owner_unavailable\n    (not_sent). Nothing had been sent, so it now runs the election again: the new\n    owner takes it, or this process runs it when it became the owner. The request id\n    is kept across the rerun, and it is rerun at most three times.\n    \n    \n    (kept merge-free: git cherry-pick of 30109571b130ec6157cb00915774b46a0bdd8dfd conflicted in src/core/rust-engine/owner-ipc/whole-op.ts on this base, so this commit is git commit-tree of the original commit's own tree 8945ab11f4513bafc3757d9f5a3bae0d956533c1 on top; no code was resolved. The tree is the original intake G tree, so this commit also replaces every other file with that tree; docs/handoff stays in the parent commits.)\n\ndiff --git a/src/core/facts/withdrawal-discovery.ts b/src/core/facts/withdrawal-discovery.ts\nindex 7450845dba..4715bd4098 100644\n--- a/src/core/facts/withdrawal-discovery.ts\n+++ b/src/core/facts/withdrawal-discovery.ts\n@@ -7,7 +7,6 @@ import { fenceTooLargeError, readStoredFence } from '../page-body/read-range.ts'\n import { FENCE_MAX_BYTES } from '../page-body/limits.ts';\n import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';\n import type { BodyRegion } from '../page-body/types.ts';\n-import { onOwnedMemoryPageSql } from '../access/member-facts.ts';\n import type { WithdrawalDiscoveryCandidate, WithdrawalDiscoveryKey } from '../engine-sql/withdrawal-discovery.ts';\n \n export const WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 10_000, batch: 128, matchRows: 16_384, matchBytes: 8 * 1024 * 1024 } as const;\n@@ -110,18 +109,12 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s\n   const deadline = performance.now() + WITHDRAWAL_LIMITS.scanMs;\n   const keyed: KeyedClaim[] = await engine.readWithdrawalDiscovery({ kind: 'claim_keys', sourceId,\n     claims: claims.map(c => ({ visibility: c.visibility, fact_hash: c.fact_hash, subject: c.subject ?? '*', claim: c.claim ?? null })) });\n-  const keyList: WithdrawalDiscoveryKey[] = keyed.map(k => ({ ...k,\n+  const keys: WithdrawalDiscoveryKey[] = keyed.map(k => ({ ...k,\n     patterns: (k.norm ? k.norm.split(' ').filter(Boolean) : []).map(token => `%${token.replace(/[\\\\%_]/g, '\\\\$&')}%`),\n   }));\n-  const keys = JSON.stringify(keyList);\n   const subjects = keyed.some(k => k.subject === '*') ? null : [...new Set(keyed.map(k => k.subject))];\n   const affected = new Set<number>();\n-  const provenance = await engine.executeRaw<{ id: number }>(`SELECT DISTINCT p.id\n-    FROM jsonb_to_recordset($2::text::jsonb) k(visibility text,fact_hash text,subject text,norm text)\n-    JOIN facts f ON f.source_id=$1 AND f.visibility=k.visibility\n-      AND gbrain_fact_fingerprint(f.fact)=COALESCE(encode(sha256(convert_to(k.norm,'UTF8')),'hex'),k.fact_hash)\n-      AND (k.subject='*' OR f.entity_slug=k.subject OR (${onOwnedMemoryPageSql('f')} AND f.source_markdown_slug=k.subject))\n-    JOIN pages p ON p.source_id=f.source_id AND p.slug=COALESCE(f.source_markdown_slug,f.entity_slug)`, [sourceId, keys]);\n+  const provenance = await engine.readWithdrawalDiscovery({ kind: 'provenance_pages', sourceId, keys });\n   for (const row of provenance) affected.add(row.id);\n   if (affected.size > WITHDRAWAL_LIMITS.targets) await refuseAffected(engine, sourceId, affected);\n   const match = async (incoming: WithdrawalDiscoveryCandidate[], splitFence?: string) => {\n@@ -131,37 +124,23 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s\n       if (splitFence !== undefined) splitFenceTooLarge(sourceId, splitFence, incoming.length, bytes);\n       refuse();\n     }\n-    const matches = await engine.readWithdrawalDiscovery({ kind: 'claim_matches', incoming, keys: keyList });\n+    const matches = await engine.readWithdrawalDiscovery({ kind: 'claim_matches', incoming, keys });\n     if (matches.some(row => row.ambiguous)) refuse('withdrawal_provenance');\n     for (const row of matches) affected.add(row.id);\n     if (affected.size > WITHDRAWAL_LIMITS.targets) await refuseAffected(engine, sourceId, affected);\n   };\n-  const shortlist = (text: string) => `lower(${text}) LIKE ALL(k.patterns)`;\n   for (let after = 0; ;) {\n     if (performance.now() > deadline) refuse();\n-    const pages = await engine.executeRaw<{ id: number; slug: string; compiled_truth: string; timeline: string }>(`SELECT p.id,p.slug,p.compiled_truth,p.timeline FROM pages p\n-      WHERE p.source_id=$1 AND p.id>$3 AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))\n-        AND (strpos(p.compiled_truth,'gbrain:facts:')>0 OR strpos(p.timeline,'gbrain:facts:')>0)\n-        AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[])\n-          WHERE (k.subject='*' OR k.subject=p.slug) AND ((${shortlist('p.compiled_truth')}) OR (${shortlist('p.timeline')})))\n-      ORDER BY p.id LIMIT $4`, [sourceId, keys, after, WITHDRAWAL_LIMITS.batch, subjects]);\n+    const pages = await engine.readWithdrawalDiscovery({ kind: 'inline_fence_pages', sourceId, keys, after, limit: WITHDRAWAL_LIMITS.batch, subjects });\n     await match(pages.flatMap(page => [page.compiled_truth, page.timeline].flatMap(body => fenceClaims(page.id, page.slug, body))));\n     if (pages.length < WITHDRAWAL_LIMITS.batch) break;\n     after = pages[pages.length - 1].id;\n   }\n   // Wave B (spec 11): a segmented page's fences live in its segments; only live rows flagged with facts slots are\n   // read, and only each slot's bytes; a fence split by a forced cut is joined across it (splitFactsFences).\n-  const slotText = `convert_from(substring(t.body from (s->>'start')::int + 1 for (s->>'end')::int - (s->>'start')::int),'UTF8')`;\n-  for (let after = [0, 0]; ;) {\n+  for (let after: [number, number] = [0, 0]; ;) {\n     if (performance.now() > deadline) refuse();\n-    const rows = await engine.executeRaw<{ id: number; occurrence_id: string; slug: string; fences: string[] }>(`SELECT p.id,m.occurrence_id::text AS occurrence_id,p.slug,\n-        ARRAY(SELECT ${slotText} FROM jsonb_array_elements(m.facts_slots) s WHERE NOT s ? 'open_start') AS fences\n-      FROM page_body_manifest m JOIN pages p ON p.id=m.page_id JOIN page_segment_texts t ON t.source_id=m.source_id AND t.sha256=m.sha256\n-      WHERE p.source_id=$1 AND p.body_storage='segmented' AND m.gen_to IS NULL AND m.staging_id IS NULL AND m.facts_slots<>'[]'::jsonb\n-        AND (m.page_id,m.occurrence_id)>($3::int,$6::bigint) AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))\n-        AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[]), jsonb_array_elements(m.facts_slots) s\n-          WHERE (k.subject='*' OR k.subject=p.slug) AND NOT s ? 'open_start' AND ${shortlist(slotText)})\n-      ORDER BY m.page_id,m.occurrence_id LIMIT $4`, [sourceId, keys, after[0], WITHDRAWAL_LIMITS.batch, subjects, after[1]]);\n+    const rows = await engine.readWithdrawalDiscovery({ kind: 'segment_fence_rows', sourceId, keys, after, limit: WITHDRAWAL_LIMITS.batch, subjects });\n     await match(rows.flatMap(row => row.fences.flatMap(fence => fenceClaims(Number(row.id), row.slug, fence))));\n     if (rows.length < WITHDRAWAL_LIMITS.batch) break;\n     after = [Number(rows[rows.length - 1].id), Number(rows[rows.length - 1].occurrence_id)];\n@@ -169,12 +148,7 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s\n   for await (const split of splitFactsFences(engine, sourceId, keyed, subjects, deadline)) await match(fenceClaims(split.id, split.slug, split.fence), split.slug);\n   for (let after = 0; ;) {\n     if (performance.now() > deadline) refuse();\n-    const chunks = await engine.executeRaw<{ id: number; page_id: number; slug: string; chunk_text: string }>(`SELECT c.id,c.page_id,p.slug,c.chunk_text\n-      FROM content_chunks c JOIN pages p ON p.id=c.page_id\n-      WHERE p.source_id=$1 AND c.id>$3 AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))\n-        AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[])\n-          WHERE (k.subject='*' OR k.subject=p.slug) AND ${shortlist('c.chunk_text')})\n-      ORDER BY c.id LIMIT $4`, [sourceId, keys, after, WITHDRAWAL_LIMITS.batch, subjects]);\n+    const chunks = await engine.listWithdrawalChunks(sourceId, keys, { after, limit: WITHDRAWAL_LIMITS.batch, subjects });\n     await match(chunks.flatMap(chunk => {\n       const rows = [{ id: chunk.page_id, slug: chunk.slug, claim: chunk.chunk_text, visibility: null as string | null, ambiguous: false }];\n       for (const line of chunk.chunk_text.split('\\n')) {\n",
+    "capture_pin_vs_own_pin": ""
+  },
+  "source_evidence": {
+    "master_withdrawal_member": "44: const SAMPLE_SLUGS_SQL = `SELECT slug FROM pages WHERE source_id=$1 AND id=ANY($2::int[]) ORDER BY slug LIMIT 20`;\n45: \n46: const SPLIT_FENCE_SLOTS_SQL = `SELECT m.page_id,p.slug,m.region,\n47:         (s->>'open_start')::bigint::text AS open_start,sum((s->>'end')::bigint-(s->>'start')::bigint)::text AS bytes\n48:       FROM page_body_manifest m JOIN pages p ON p.id=m.page_id CROSS JOIN LATERAL jsonb_array_elements(m.facts_slots) s\n49:       WHERE p.source_id=$1 AND p.body_storage='segmented' AND m.gen_to IS NULL AND m.staging_id IS NULL AND m.facts_slots<>'[]'::jsonb AND s ? 'open_start'\n50:         AND ($2::text[] IS NULL OR p.slug=ANY($2::text[])) AND (m.page_id,m.region,(s->>'open_start')::bigint)>($3::int,$4::text,$5::bigint)\n51:       GROUP BY m.page_id,p.slug,m.region,(s->>'open_start')::bigint ORDER BY m.page_id,m.region,(s->>'open_start')::bigint LIMIT $6`;\n52: \n53: const CLAIM_KEYS_SQL = `WITH w AS (\n54:       SELECT w.visibility,w.fact_hash,COALESCE(w.subject,'*') AS subject,gbrain_fact_normalize(COALESCE(w.claim,\n55:         (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint(f.fact)=w.fact_hash LIMIT 1),\n56:         (SELECT f.fact FROM facts f WHERE f.source_id=$1 AND f.visibility=w.visibility AND gbrain_fact_fingerprint_v1(f.fact)=w.fact_hash LIMIT 1))) AS norm\n57:       FROM jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,subject text,claim text)\n58:     ) SELECT * FROM w`;\n59: \n60: const CLAIM_MATCHES_SQL = `SELECT DISTINCT i.id,i.ambiguous\n61:       FROM jsonb_to_recordset($1::text::jsonb) i(id integer,slug text,claim text,visibility text,ambiguous boolean)\n62:       JOIN jsonb_to_recordset($2::text::jsonb) w(visibility text,fact_hash text,subject text)\n63:         ON (i.visibility IS NULL OR i.visibility=w.visibility) AND (w.subject='*' OR w.subject=i.slug)\n64:           AND w.fact_hash IN (gbrain_fact_fingerprint(i.claim),gbrain_fact_fingerprint_v1(i.claim))`;\n65: \n66: const TARGET_PAGES_SQL = `SELECT slug,id AS page_id,knowledge_revision AS revision FROM pages WHERE source_id=$1 AND id=ANY($2::int[])`;\n67: \n68: function statement(read: WithdrawalDiscoveryRead): { text: string; params: unknown[] } {\n69:   switch (read.kind) {\n70:     case 'claim_keys': return { text: CLAIM_KEYS_SQL, params: [read.sourceId, JSON.stringify(read.claims)] };\n71:     case 'claim_matches': return { text: CLAIM_MATCHES_SQL, params: [JSON.stringify(read.incoming), JSON.stringify(read.keys)] };\n72:     case 'split_fence_slots':\n73:       return { text: SPLIT_FENCE_SLOTS_SQL, params: [read.sourceId, read.subjects, read.after[0], read.after[1], read.after[2], read.limit] };\n74:     case 'target_pages': return { text: TARGET_PAGES_SQL, params: [read.sourceId, read.ids] };\n75:     case 'sample_slugs': return { text: SAMPLE_SLUGS_SQL, params: [read.sourceId, read.ids] };",
+    "master_connector_caller": "38: /**\n39:  * Checkpoint keys of every registered connector source (archived ones included: a restore must still find its\n40:  * cursor): each source's stable key, plus its alias keys (`alias: true`, #6561) so rows an earlier release wrote\n41:  * under them are never orphans while the source exists.\n42:  */\n43: export async function loadableConnectorKeys(engine: Pick<BrainEngine, 'executeRaw'>): Promise<Map<string, LoadableConnectorKey>> {\n44:   const rows = await engine.executeRaw<SourceRow>(`SELECT id,incarnation::text,local_path,config,archived FROM sources WHERE config->>'kind' IN (${CONNECTOR_KINDS_SQL})`);\n45:   const keys = new Map<string, LoadableConnectorKey>();\n46:   for (const row of rows) {\n47:     const config = typeof row.config === 'string' ? JSON.parse(row.config) as Record<string, unknown> : row.config ?? {};\n48:     const [stable, ...aliases] = connectorCheckpointKeys(row.id, row.incarnation, connectorIdentity(config.kind as ConnectorKind, config, row.local_path));\n49:     const source = { id: row.id, incarnation: row.incarnation, archived: row.archived === true };\n50:     keys.set(stable!, { ...source, alias: false });\n51:     for (const alias of aliases) keys.set(alias, { ...source, alias: true });\n52:   }\n53:   return keys;\n54: }",
+    "master_connector_lock": "104: export async function deleteOrphanConnectorCheckpoints(engine: Pick<BrainEngine, 'executeRaw' | 'transaction'>, rows: OrphanCheckpointRow[], opts: { before?: string; minAgeDays?: number } = {}): Promise<{ checkpoints: number; retries: number }> {\n105:   const removed = { checkpoints: 0, retries: 0 };\n106:   if (!rows.length) return removed;\n107:   // Connector source rows stay share-locked while loadability is recomputed and rows are deleted, so a config change cannot make a deleted key current.\n108:   await engine.transaction(async tx => {\n109:     await tx.executeRaw(`SELECT id FROM sources WHERE config->>'kind' IN (${CONNECTOR_KINDS_SQL}) ORDER BY id FOR SHARE`);\n110:     const loadable = [...(await loadableConnectorKeys(tx)).keys()];\n111:     for (const row of rows) {",
+    "master_kinds": "7: export type ConnectorKind = 'google' | 'github' | 'meetings' | 'slack' | 'imessage' | 'apple-contacts' | 'published-works';\n8: \n9: export const CONNECTOR_SOURCE_KINDS: readonly ConnectorKind[] = ['google', 'github', 'meetings', 'slack', 'imessage', 'apple-contacts', 'published-works'];\n10: /** A connector source kind (`sources.config.kind`). */\n11: export function isConnectorSourceKind(kind: unknown): kind is ConnectorKind { return CONNECTOR_SOURCE_KINDS.includes(kind as ConnectorKind); }\n12: /** The `sources.config` key holding a connector source's directory. */\n13: export function connectorDirKey(kind: ConnectorKind): string {\n14:   switch (kind) {\n15:     case 'google': return 'g_dir';\n16:     case 'github': return 'gh_dir';\n17:     case 'meetings': return 'm_dir';\n18:     case 'slack': return 's_dir';\n19:     case 'imessage': return 'i_dir';\n20:     case 'apple-contacts': return 'ac_dir';\n21:     case 'published-works': return 'pw_dir';\n22:     default: { const unhandled: never = kind; throw new Error(`Unhandled connector kind: ${String(unhandled)}`); }\n23:   }\n24: }\n25: /** Exhaustive check: kinds whose unmanaged cursor lives in op_checkpoints (db-cursor.ts), never in a state file. */\n26: export function connectorUsesDbCursor(kind: ConnectorKind): boolean {\n27:   switch (kind) {\n28:     case 'google':\n29:     case 'github':\n30:       return false;\n31:     case 'meetings':\n32:     case 'slack':\n33:     case 'imessage':\n34:     case 'apple-contacts':\n35:     case 'published-works':\n36:       return true;\n37:     default: { const unhandled: never = kind; throw new Error(`Unhandled connector kind: ${String(unhandled)}`); }\n38:   }\n39: }\n40: /** The connector kinds as a quoted SQL list (`'google','github','meetings','slack','imessage','apple-contacts'`): every SQL filter on connector kinds interpolates it. */\n41: export const CONNECTOR_KINDS_SQL = CONNECTOR_SOURCE_KINDS.map(kind => `'${kind}'`).join(',');\n42: /** The same list in parentheses (`('google',...)`), for engine-sql statements, which splice it as one constant after `IN`. */\n43: export const CONNECTOR_KIND_LIST_SQL = `(${CONNECTOR_KINDS_SQL})`;",
+    "master_purge_planner": "173: export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, allSubjects: boolean): Promise<PurgePlan> {\n174:   // GBRA-574 A1: a fact on an unbacked name key (no live page) purges source-wide, and every purge of the claim reaches such rows.\n175:   const unbacked = !allSubjects && !!target.entity_slug && !target.entity_slug.includes('/') && (await engine.executeRaw(\n176:     'SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1', [target.source_id, target.entity_slug])).length === 0;\n177:   const subject = allSubjects || unbacked ? '*' : target.entity_slug ?? '*';\n178:   const facts = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE source_id=$1 AND visibility=$2\n179:     AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4 OR ${unbackedEntitySql('facts')}) AND NOT ${outcomeMarkerSql('facts')} ORDER BY id`, [target.source_id, target.visibility, target.fact_hash, subject]);\n180:   const factIds = facts.map(f => Number(f.id));\n181:   const takes = (await engine.executeRaw<{ id: number; page_id: number }>(`SELECT DISTINCT k.id,k.page_id FROM takes k JOIN pages p ON p.id=k.page_id\n182:     WHERE p.source_id=$1 AND (k.id IN (SELECT consolidated_into FROM facts WHERE id=ANY($2::bigint[]) AND consolidated_into IS NOT NULL)\n183:       OR (gbrain_fact_fingerprint(k.claim)=$3 AND ($4='*' OR p.slug=$4))) ORDER BY k.id`,\n184:   [target.source_id, factIds, target.fact_hash, subject])).map(t => ({ id: Number(t.id), page_id: Number(t.page_id) }));\n185:   const discovered = await discoverWithdrawalTargets(engine, target.source_id,\n186:     [{ visibility: target.visibility, fact_hash: target.fact_hash, subject, claim: target.fact }]).catch(withdrawalDiscoveryFailure);\n187:   const known = new Set(discovered.map(p => p.page_id));\n188:   const extra = takes.map(t => t.page_id).filter(id => !known.has(id));\n189:   const takePages = extra.length ? await engine.executeRaw<{ slug: string; page_id: number; revision: string }>(\n190:     'SELECT slug,id AS page_id,knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND id=ANY($2::int[])', [target.source_id, extra]) : [];\n191:   const pages = [...discovered, ...takePages.map(p => ({ ...p, page_id: Number(p.page_id) }))].sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);\n192:   const [versions] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM page_versions v JOIN pages p ON p.id=v.page_id\n193:     WHERE p.source_id=$1 AND (${carriesClaimSql('v', 2)} OR strpos(lower(v.change_reason),$2)>0 OR strpos(lower(v.change_reason),$4)>0\n194:       OR (v.body_storage='segmented' AND ${SEGMENTED_VERSION_CARRIES}))`, [target.source_id, ...claimNeedles(target.fact), reasonNeedle(target.fact)]);",
+    "master_chunk_caller": "153:     const chunks = await engine.executeRaw<{ id: number; page_id: number; slug: string; chunk_text: string }>(`SELECT c.id,c.page_id,p.slug,c.chunk_text\n154:       FROM content_chunks c JOIN pages p ON p.id=c.page_id\n155:       WHERE p.source_id=$1 AND c.id>$3 AND ($5::text[] IS NULL OR p.slug=ANY($5::text[]))\n156:         AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(subject text,patterns text[])\n157:           WHERE (k.subject='*' OR k.subject=p.slug) AND ${shortlist('c.chunk_text')})\n158:       ORDER BY c.id LIMIT $4`, [sourceId, keys, after, WITHDRAWAL_LIMITS.batch, subjects]);",
+    "cut_planner_ids": "63: export async function planFactPurgeIds(raw: EngineRawRead, sourceId: string, visibility: string, factHash: string, subject: string): Promise<Array<{ id: number }>> {\n64:   const { text, params } = renderFragment(sqlFragment`SELECT id FROM facts WHERE source_id=${sourceId} AND visibility=${visibility}\n65:     AND gbrain_fact_fingerprint(fact)=${factHash} AND (${subject}::text='*' OR entity_slug=${subject}::text OR ${trustedSql(unbackedEntitySql('facts'))})\n66:     AND NOT ${trustedSql(outcomeMarkerSql('facts'))} ORDER BY id`);\n67:   return raw<{ id: number }>(text, params);\n68: }",
+    "cut_planner_takes": "49: export async function planFactPurgeTakes(tx: Raw, spec: PurgeTakesSpec): Promise<Array<{ id: number; page_id: number }>> {\n50:   const rows = await tx.executeRaw<{ id: number | string; page_id: number | string }>(\n51:     `SELECT DISTINCT k.id,k.page_id FROM takes k JOIN pages p ON p.id=k.page_id\n52:       WHERE p.source_id=$1 AND (k.id IN (SELECT consolidated_into FROM facts WHERE id=ANY($2::bigint[]) AND consolidated_into IS NOT NULL)\n53:         OR (gbrain_fact_fingerprint(k.claim)=$3 AND ($4='*' OR p.slug=$4))) ORDER BY k.id`,\n54:     [spec.sourceId, [...spec.factIds], spec.factHash, spec.subject]);\n55:   return rows.map(t => ({ id: Number(t.id), page_id: Number(t.page_id) }));"
+  },
+  "verified_blob_identity": {
+    "master_and_all_cuts_withdrawal_caller": "f346da09a0b1058bf245ab8345792b86063f7c72",
+    "master_and_cuts_withdrawal_pin": "32aca2c5fba3341a9376e743f96b82248d0f9b58",
+    "capture_intro_and_cut3_purge_pin": "2f3899f0929b17629b6f9545d0b6aef59d05cc2d"
+  }
+}

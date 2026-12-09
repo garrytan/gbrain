@@ -1,0 +1,12 @@
+import { listClearedRelinkedFacts, countConversationPagesToExtract } from '/code/garrytan/gbrain-p7-align-publication/src/core/engine-sql/facts-conversation.ts';
+import { planFactPurgeIds } from '/code/garrytan/gbrain-p7-align-publication/src/core/engine-sql/facts-purge.ts';
+import { planFactPurgeTakes } from '/code/garrytan/gbrain-p7-align-publication/src/core/engine-sql/takes-reads.ts';
+const calls: unknown[] = [];
+const raw = async (text: string, params?: unknown[]) => { calls.push({ text, params }); return []; };
+await listClearedRelinkedFacts(raw, 'src-a', 'conversations/c1', { facts: ['candidate-a'], activeScope: { kind: 'all' } });
+await listClearedRelinkedFacts(raw, 'src-a', 'conversations/c1', { facts: ['candidate-a'], activeScope: { kind: 'none' } });
+await listClearedRelinkedFacts(raw, 'src-a', 'conversations/c1', { facts: ['candidate-a'], activeScope: { kind: 'windows', replace: ['a:1:x'], live: ['b:2:y'] } });
+await countConversationPagesToExtract(raw, 'src-a', ['note'], false);
+await planFactPurgeIds(raw, 'src-a', 'world', 'hash-a', 'people/a');
+await planFactPurgeTakes({ executeRaw: raw }, { sourceId: 'src-a', factIds: [7, 8], factHash: 'hash-a', subject: 'people/a' });
+console.log(JSON.stringify(calls, null, 2));

@@ -1,0 +1,112 @@
+check	outcome	rc	detail	seconds
+check:admin-build	pass	0		1
+check:admin-embedded	pass	0		0
+check:wasm	pass	0		2
+check:pglite-embedded	pass	0		7
+check:skills-embedded	pass	0		1
+check:image-decoders	pass	0		0
+check:fuzz-purity	pass	0		0
+check:orphan-modules	fail	1	/var/tmp/p7-ruling-71-verify-details/check_orphan-modules.log	2
+check:error-codes	fail	1	/var/tmp/p7-ruling-71-verify-details/check_error-codes.log	0
+check:rust-engine-status	fail	1	/var/tmp/p7-ruling-71-verify-details/check_rust-engine-status.log	0
+check:write-gate-regex	pass	0		0
+check:agent-contract	pass	0		8
+check:test-placeholders	pass	0		11
+check:bootstrap-templates	pass	0		0
+check:skill-brain-first	pass	0		2
+check:skill-publication	pass	0		0
+check:skill-health	pass	0		0
+check:conversation-parser	pass	0		1
+check:resolver	pass	0		0
+check:privacy	pass	0		5
+check:test-names	pass	0		0
+check:test-fragment-reads	pass	0		0
+check:test-isolation	pass	0		3
+check:test-env-opt-ins	pass	0		5
+check:postgres-lanes	fail	1	/var/tmp/p7-ruling-71-verify-details/check_postgres-lanes.log	8
+check:no-committed-shard-weights	pass	0		0
+check:recipe-pricing	pass	0		0
+check:proposal-pii	pass	0		0
+check:jsonb	pass	0		1
+check:jsonb-params	pass	0		0
+check:search-path	pass	0		37
+check:source-id-projection	pass	0		2
+check:source-config-leak	fail	1	/var/tmp/p7-ruling-71-verify-details/check_source-config-leak.log	0
+check:progress	pass	0		0
+check:no-tracked-symlinks	pass	0		0
+check:admin-scope-drift	pass	0		0
+check:cli-exec	pass	0		0
+check:system-of-record	pass	0		1
+check:eval-glossary	pass	0		0
+check:tool-catalog	pass	0		0
+check:cli-reference	pass	0		1
+check:tool-reference	pass	0		1
+check:skills-manifest	pass	0		0
+check:skills-lock-history	pass	0		0
+check:moved-skills	skip	0	skills/moved-skills.json names no destination yet	0
+check:no-pii-agent-voice	pass	0		0
+check:synthetic-corpus-privacy	pass	0		0
+check:operations-filter-bypass	pass	0		0
+check:gateway-routed	pass	0		0
+check:worker-pool-atomicity	pass	0		1
+check:doc-history	fail	1	/var/tmp/p7-ruling-71-verify-details/check_doc-history.log	0
+check:docs-repo-paths	fail	1	/var/tmp/p7-ruling-71-verify-details/check_docs-repo-paths.log	1
+check:fixture-privacy	pass	0		0
+check:source-scope-onboard	pass	0		0
+check:getpage-scope	pass	0		0
+check:relative-dotdot	pass	0		1
+check:origin-assignment	pass	0		0
+check:no-double-retry	pass	0		0
+check:batch-audit-site	pass	0		0
+check:engine-dynamic-import	pass	0		2
+check:file-url-pathname	pass	0		0
+check:grok-pin	pass	0		0
+check:opencode-pin	pass	0		0
+check:pin-doc-privacy	pass	0		0
+check:worker-lock-renewal-shape	pass	0		0
+check:bootstrap-tag	pass	0		0
+check:install-ref	pass	0		1
+check:openclaw-plugin	fail	1	/var/tmp/p7-ruling-71-verify-details/check_openclaw-plugin.log	1
+check:plugin-tree	pass	0		0
+check:skill-refs	pass	0		1
+check:newlines	pass	0		10
+check:no-legacy-getconnection	pass	0		1
+check:pg-url-redaction	pass	0		0
+check:module-size	fail	1	/var/tmp/p7-ruling-71-verify-details/check_module-size.log	12
+check:core-guard-coverage	pass	0		1
+check:function-size	fail	1	/var/tmp/p7-ruling-71-verify-details/check_function-size.log	7
+check:item-allowlist-catches	pass	0		6
+check:silent-read-catches	fail	1	/var/tmp/p7-ruling-71-verify-details/check_silent-read-catches.log	6
+check:layering	pass	0		1
+check:ai-sdk-importers	pass	0		7
+check:durable-flush	pass	0		7
+check:schema-error-predicates	pass	0		7
+check:dynamic-ci	pass	0		0
+check:windows-hide	pass	0		6
+check:engine-sql-ratchet	pass	0		1
+check:engine-raw-sql-ratchet	fail	1	/var/tmp/p7-ruling-71-verify-details/check_engine-raw-sql-ratchet.log	6
+check:engine-kind-branches	fail	1	/var/tmp/p7-ruling-71-verify-details/check_engine-kind-branches.log	6
+check:core-world-reads	fail	1	/var/tmp/p7-ruling-71-verify-details/check_core-world-reads.log	6
+check:derived-census	fail	1	/var/tmp/p7-ruling-71-verify-details/check_derived-census.log	0
+check:page-body-readers	fail	1	/var/tmp/p7-ruling-71-verify-details/check_page-body-readers.log	8
+check:chunk-visibility	fail	1	/var/tmp/p7-ruling-71-verify-details/check_chunk-visibility.log	8
+check:engine-sql-dynamic	fail	1	/var/tmp/p7-ruling-71-verify-details/check_engine-sql-dynamic.log	1
+check:migration-projection	pass	0		0
+check:remote-privacy-reads	pass	0		7
+check:engine-sql-brands	pass	0		1
+check:sync-run-state	pass	0		1
+check:schema-migrations	pass	0		0
+check:schema-fresh	pass	0		0
+check:pglite-fresh-schema	fail	1	/var/tmp/p7-ruling-71-verify-details/check_pglite-fresh-schema.log	7
+check:retired-phrases	pass	0		0
+check:shared-tree-git	pass	0		1
+check:schema-migration-order	pass	0		1
+check:behavior-since	pass	0		0
+check:public-surface	pass	0		2
+check:changelog-headings	pass	0		0
+check:readme-append	pass	0		0
+check:structural-manifest	fail	1	/var/tmp/p7-ruling-71-verify-details/check_structural-manifest.log	1
+check:regen-all	fail	1	/var/tmp/p7-ruling-71-verify-details/check_regen-all.log	12
+check:compile-autoload	pass	0		0
+check:vendor-postgres	pass	0		0
+check:guard-self-test	fail	1	/var/tmp/p7-ruling-71-verify-details/check_guard-self-test.log	11

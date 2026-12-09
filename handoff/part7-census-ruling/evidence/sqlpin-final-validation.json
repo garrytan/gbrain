@@ -1,0 +1,53 @@
+{
+  "status": "PASS",
+  "checks": [
+    "44/44 exact census identities in census order",
+    "44 explicit CUT-ONLY markdown rows",
+    "40 decision cases each map to concrete options",
+    "all causal commit objects verified",
+    "19 embedded log texts match recorded hashes",
+    "146 domain golden variants preserved",
+    "four refresh suggestions only19/20/21/41",
+    "owned scratch worktree absent"
+  ],
+  "counts": {
+    "total_cases": 44,
+    "sql_golden_inventory_cases": 42,
+    "startup_cases": 2,
+    "cut_only": 44,
+    "inherited": 0,
+    "sandbox_only": 0,
+    "unclassified": 0,
+    "own_part7_narrow_refresh_suggestions": 4,
+    "decision_cases": 40,
+    "first_appearance_by_cut": {
+      "1": 40,
+      "2": 2,
+      "3": 1,
+      "4": 0,
+      "5": 1
+    },
+    "master_case_status": {
+      "ABSENT": 27,
+      "PASS": 17
+    },
+    "evaluated_hypotheses": 34
+  },
+  "commit_objects_verified": 20,
+  "group_counts": {
+    "caller": 7,
+    "discovery": 7,
+    "golden": 11,
+    "fact": 19
+  },
+  "outputs": {
+    "/code/.plans/part7-preserved-evidence/sqlpin-causes.json": {
+      "bytes": 4566073,
+      "sha256": "b2841ebfcc5b5bbaf9f02d69ebbe47f7e611d4578c300094ee24598c541c0808"
+    },
+    "/code/.plans/part7-preserved-evidence/sqlpin-causes.md": {
+      "bytes": 113992,
+      "sha256": "baaacd7996dc1947088e894e694f42fa5d8105d0f47b10a7c8fbc5f53eeab12e"
+    }
+  }
+}

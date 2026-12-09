@@ -1,0 +1,3525 @@
+{
+  "schema": "part7-sqlpin-census/rule-refresh-v1",
+  "scope": "Stable-head refresh after accepted Ember ruling; no new fixes, golden edits, BASE_SQL edits, full gates, PR, CI, bot, or platform submission.",
+  "execution": {
+    "bun": "1.4.5",
+    "command": "bun --no-env-file test --timeout=60000 ./<suite>",
+    "outerTimeoutSeconds": 300,
+    "method": "serial one Bun process per suite; bun --no-env-file test --timeout=60000; outer timeout 300 seconds",
+    "currentExactHeads": {
+      "vorflux/part7-1-facts": "646a83c1fc7c7a3e455a45c18d6054d5f7856ec9",
+      "vorflux/part7-2-facts": "e5479c8596c34f39edb7561483c1639b29f29534",
+      "vorflux/part7-3-purge": "7a89230e7b89159b152b646b53949da4824681f0",
+      "vorflux/part7-4-repair": "1957a298e00bd988612982095afd90e8867ad5b0",
+      "vorflux/part7-5-repair": "a0cc36747adedf18b1dcbd53c203316684a0835e"
+    },
+    "originalMasterBaselineReused": {
+      "ref": "master72d115ef232ad86ee825659ed41d651aaa8a0645",
+      "sha": "72d115ef232ad86ee825659ed41d651aaa8a0645",
+      "reason": "unchanged original baseline; not rerun in this refresh",
+      "originalSuiteResults": {
+        "sha": "72d115ef232ad86ee825659ed41d651aaa8a0645",
+        "results": {
+          "test/belief-purge-ledger-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_belief-purge-ledger-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/chronicle-executor-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_chronicle-executor-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/derivation-sweep-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_derivation-sweep-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/dream-cycle-sites-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_dream-cycle-sites-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/engine-sql-caller-raw-sql-pins.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_engine-sql-caller-raw-sql-pins.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/engine-sql-dynamic-pins-a.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_engine-sql-dynamic-pins-a.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/engine-sql-dynamic-pins-b.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_engine-sql-dynamic-pins-b.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/engine-sql-held-take-rows-golden.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_engine-sql-held-take-rows-golden.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/engine-sql-page-awaits-rederive-golden.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_engine-sql-page-awaits-rederive-golden.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/engine-sql-sql-text.test.ts": {
+            "status": "PASS",
+            "exitCode": 0,
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_engine-sql-sql-text.test.ts.log",
+            "summary": [
+              "15 pass",
+              "0 fail"
+            ],
+            "failures": [],
+            "caseCounts": {
+              "pass": 15,
+              "fail": 0,
+              "error": 0,
+              "total": 15,
+              "kind": "EXECUTED"
+            }
+          },
+          "test/extract-takes-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_extract-takes-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/fact-purge-sites-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_fact-purge-sites-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/facts-conversation-sites-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_facts-conversation-sites-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/facts-cycle-sites-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_facts-cycle-sites-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/facts-entity-dated-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_facts-entity-dated-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/facts-purge-sites-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_facts-purge-sites-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/facts-repair-sites-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_facts-repair-sites-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/facts-rest-sites-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_facts-rest-sites-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/family-tail-sites-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_family-tail-sites-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/handover-reads-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_handover-reads-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/large-page-sql-pin.test.ts": {
+            "status": "PASS",
+            "exitCode": 0,
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_large-page-sql-pin.test.ts.log",
+            "summary": [
+              "1 pass",
+              "0 fail"
+            ],
+            "failures": [],
+            "caseCounts": {
+              "pass": 1,
+              "fail": 0,
+              "error": 0,
+              "total": 1,
+              "kind": "EXECUTED"
+            }
+          },
+          "test/list-reads-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_list-reads-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/page-visibility-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_page-visibility-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/persistence-upkeep-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_persistence-upkeep-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/projection-rebuild-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_projection-rebuild-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/purge-plan-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_purge-plan-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/raw-sql-skip.test.ts": {
+            "status": "PASS",
+            "exitCode": 0,
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_raw-sql-skip.test.ts.log",
+            "summary": [
+              "8 pass",
+              "0 fail"
+            ],
+            "failures": [],
+            "caseCounts": {
+              "pass": 8,
+              "fail": 0,
+              "error": 0,
+              "total": 8,
+              "kind": "EXECUTED"
+            }
+          },
+          "test/refusal-swallow-sites-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_refusal-swallow-sites-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/relational-reads-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_relational-reads-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/remote-read-statements-golden.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_remote-read-statements-golden.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/rust-raw-sql-inventory.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_rust-raw-sql-inventory.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/schema-detect-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_schema-detect-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/scripts/engine-raw-sql-ratchet.test.ts": {
+            "status": "PASS",
+            "exitCode": 0,
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_scripts_engine-raw-sql-ratchet.test.ts.log",
+            "summary": [
+              "23 pass",
+              "0 fail"
+            ],
+            "failures": [],
+            "caseCounts": {
+              "pass": 23,
+              "fail": 0,
+              "error": 0,
+              "total": 23,
+              "kind": "EXECUTED"
+            }
+          },
+          "test/scripts/engine-sql-ratchet.test.ts": {
+            "status": "PASS",
+            "exitCode": 0,
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_scripts_engine-sql-ratchet.test.ts.log",
+            "summary": [
+              "7 pass",
+              "0 fail"
+            ],
+            "failures": [],
+            "caseCounts": {
+              "pass": 7,
+              "fail": 0,
+              "error": 0,
+              "total": 7,
+              "kind": "EXECUTED"
+            }
+          },
+          "test/segmented-purge-writes-sql-pin.test.ts": {
+            "status": "ABSENT",
+            "reason": "missing_on_ref",
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_segmented-purge-writes-sql-pin.test.ts.log",
+            "caseCounts": {
+              "pass": 0,
+              "fail": 0,
+              "error": 0,
+              "total": 0,
+              "kind": "ABSENT"
+            }
+          },
+          "test/withdrawal-discovery-reads-sql-pin.test.ts": {
+            "status": "PASS",
+            "exitCode": 0,
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_withdrawal-discovery-reads-sql-pin.test.ts.log",
+            "summary": [
+              "4 pass",
+              "0 fail"
+            ],
+            "failures": [],
+            "caseCounts": {
+              "pass": 4,
+              "fail": 0,
+              "error": 0,
+              "total": 4,
+              "kind": "EXECUTED"
+            }
+          },
+          "test/withdrawal-fence-sql-pin.test.ts": {
+            "status": "PASS",
+            "exitCode": 0,
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_withdrawal-fence-sql-pin.test.ts.log",
+            "summary": [
+              "2 pass",
+              "0 fail"
+            ],
+            "failures": [],
+            "caseCounts": {
+              "pass": 2,
+              "fail": 0,
+              "error": 0,
+              "total": 2,
+              "kind": "EXECUTED"
+            }
+          },
+          "test/withdrawal-pages-sql-pin.test.ts": {
+            "status": "PASS",
+            "exitCode": 0,
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_withdrawal-pages-sql-pin.test.ts.log",
+            "summary": [
+              "2 pass",
+              "0 fail"
+            ],
+            "failures": [],
+            "caseCounts": {
+              "pass": 2,
+              "fail": 0,
+              "error": 0,
+              "total": 2,
+              "kind": "EXECUTED"
+            }
+          },
+          "test/write-misc-sql-pin.test.ts": {
+            "status": "PASS",
+            "exitCode": 0,
+            "log": "/var/tmp/sqlpin-census-logs/master72d115ef232ad86ee825659ed41d651aaa8a0645__test_write-misc-sql-pin.test.ts.log",
+            "summary": [
+              "23 pass",
+              "0 fail"
+            ],
+            "failures": [],
+            "caseCounts": {
+              "pass": 23,
+              "fail": 0,
+              "error": 0,
+              "total": 23,
+              "kind": "EXECUTED"
+            }
+          }
+        },
+        "executedSha": "72d115ef232ad86ee825659ed41d651aaa8a0645"
+      }
+    },
+    "union": {
+      "originalSuiteCount": 39,
+      "addedRule1Suites": [
+        "test/rule1-meta-sql-pin.test.ts",
+        "test/facts-recall-master-candidate-pin.test.ts",
+        "test/facts-publication-ruling-j-sql-pin.test.ts",
+        "test/facts-publication-ruling-k-sql-pin.test.ts"
+      ],
+      "totalStableCutSuitePaths": 43
+    },
+    "preservedEvidence": {
+      "handoffDirectory": "/code/.plans/part7-preserved-evidence/rule-refresh-execution",
+      "executionScript": "/code/.plans/part7-preserved-evidence/rule-refresh-execution/run-sqlpin-rule-refresh.py",
+      "suiteList": "/code/.plans/part7-preserved-evidence/rule-refresh-execution/sqlpin-39-suites.txt",
+      "results": "/code/.plans/part7-preserved-evidence/rule-refresh-execution/results.json",
+      "logs": "/code/.plans/part7-preserved-evidence/rule-refresh-execution/logs/"
+    }
+  },
+  "summary": {
+    "residualHeldCaseIdentities": 31,
+    "newBugCaseIdentities": 0,
+    "ownedCorrectionsPass": true,
+    "heldGroups": 9,
+    "perRef": {
+      "vorflux/part7-1-facts": {
+        "passSuites": 26,
+        "failSuites": 5,
+        "absentSuites": 12,
+        "failingCases": 31
+      },
+      "vorflux/part7-2-facts": {
+        "passSuites": 30,
+        "failSuites": 5,
+        "absentSuites": 8,
+        "failingCases": 31
+      },
+      "vorflux/part7-3-purge": {
+        "passSuites": 35,
+        "failSuites": 5,
+        "absentSuites": 3,
+        "failingCases": 31
+      },
+      "vorflux/part7-4-repair": {
+        "passSuites": 32,
+        "failSuites": 5,
+        "absentSuites": 6,
+        "failingCases": 31
+      },
+      "vorflux/part7-5-repair": {
+        "passSuites": 33,
+        "failSuites": 5,
+        "absentSuites": 5,
+        "failingCases": 31
+      }
+    }
+  },
+  "suiteMatrix": [
+    {
+      "suite": "test/belief-purge-ledger-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-2-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 6,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 6
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__belief-purge-ledger-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-5-repair": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        }
+      }
+    },
+    {
+      "suite": "test/chronicle-executor-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 21,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 21
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__chronicle-executor-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 21,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 21
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__chronicle-executor-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 21,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 21
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__chronicle-executor-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 21,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 21
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__chronicle-executor-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 21,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 21
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__chronicle-executor-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/derivation-sweep-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__derivation-sweep-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__derivation-sweep-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__derivation-sweep-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__derivation-sweep-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__derivation-sweep-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/dream-cycle-sites-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 35,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 35
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__dream-cycle-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 35,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 35
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__dream-cycle-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 35,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 35
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__dream-cycle-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 35,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 35
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__dream-cycle-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 35,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 35
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__dream-cycle-sites-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/engine-sql-caller-raw-sql-pins.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 716,
+            "fail": 5,
+            "error": 0,
+            "skip": 0,
+            "total": 721
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__engine-sql-caller-raw-sql-pins.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 716,
+            "fail": 5,
+            "error": 0,
+            "skip": 0,
+            "total": 721
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__engine-sql-caller-raw-sql-pins.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 716,
+            "fail": 5,
+            "error": 0,
+            "skip": 0,
+            "total": 721
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__engine-sql-caller-raw-sql-pins.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 716,
+            "fail": 5,
+            "error": 0,
+            "skip": 0,
+            "total": 721
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__engine-sql-caller-raw-sql-pins.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 716,
+            "fail": 5,
+            "error": 0,
+            "skip": 0,
+            "total": 721
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__engine-sql-caller-raw-sql-pins.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/engine-sql-dynamic-pins-a.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 19,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 19
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__engine-sql-dynamic-pins-a.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 19,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 19
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__engine-sql-dynamic-pins-a.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 19,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 19
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__engine-sql-dynamic-pins-a.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 19,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 19
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__engine-sql-dynamic-pins-a.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 20,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 20
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__engine-sql-dynamic-pins-a.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/engine-sql-dynamic-pins-b.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 31,
+            "fail": 2,
+            "error": 0,
+            "skip": 0,
+            "total": 33
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__engine-sql-dynamic-pins-b.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 31,
+            "fail": 2,
+            "error": 0,
+            "skip": 0,
+            "total": 33
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__engine-sql-dynamic-pins-b.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 31,
+            "fail": 2,
+            "error": 0,
+            "skip": 0,
+            "total": 33
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__engine-sql-dynamic-pins-b.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 31,
+            "fail": 2,
+            "error": 0,
+            "skip": 0,
+            "total": 33
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__engine-sql-dynamic-pins-b.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 31,
+            "fail": 2,
+            "error": 0,
+            "skip": 0,
+            "total": 33
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__engine-sql-dynamic-pins-b.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/engine-sql-held-take-rows-golden.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__engine-sql-held-take-rows-golden.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__engine-sql-held-take-rows-golden.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__engine-sql-held-take-rows-golden.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__engine-sql-held-take-rows-golden.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/engine-sql-page-awaits-rederive-golden.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__engine-sql-page-awaits-rederive-golden.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__engine-sql-page-awaits-rederive-golden.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__engine-sql-page-awaits-rederive-golden.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__engine-sql-page-awaits-rederive-golden.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__engine-sql-page-awaits-rederive-golden.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/engine-sql-sql-text.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 4,
+            "fail": 11,
+            "error": 0,
+            "skip": 0,
+            "total": 15
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__engine-sql-sql-text.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 4,
+            "fail": 11,
+            "error": 0,
+            "skip": 0,
+            "total": 15
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__engine-sql-sql-text.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 4,
+            "fail": 11,
+            "error": 0,
+            "skip": 0,
+            "total": 15
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__engine-sql-sql-text.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 4,
+            "fail": 11,
+            "error": 0,
+            "skip": 0,
+            "total": 15
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__engine-sql-sql-text.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 4,
+            "fail": 11,
+            "error": 0,
+            "skip": 0,
+            "total": 15
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__engine-sql-sql-text.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/extract-takes-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 13,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 13
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__extract-takes-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 13,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 13
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__extract-takes-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 13,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 13
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__extract-takes-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 13,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 13
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__extract-takes-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/fact-purge-sites-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-2-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 36,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 36
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__fact-purge-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-5-repair": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        }
+      }
+    },
+    {
+      "suite": "test/facts-conversation-sites-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 41,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 41
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__facts-conversation-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 40,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 40
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__facts-conversation-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 40,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 40
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__facts-conversation-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 40,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 40
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__facts-conversation-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 39,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 39
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__facts-conversation-sites-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/facts-cycle-sites-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 36,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 36
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__facts-cycle-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 36,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 36
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__facts-cycle-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 36,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 36
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__facts-cycle-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 36,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 36
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__facts-cycle-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 36,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 36
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__facts-cycle-sites-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/facts-entity-dated-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 12,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 12
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__facts-entity-dated-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 12,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 12
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__facts-entity-dated-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 12,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 12
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__facts-entity-dated-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 12,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 12
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__facts-entity-dated-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/facts-purge-sites-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-2-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 40,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 40
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__facts-purge-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-5-repair": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        }
+      }
+    },
+    {
+      "suite": "test/facts-repair-sites-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-2-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-3-purge": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 29,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 29
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__facts-repair-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 29,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 29
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__facts-repair-sites-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 54,
+            "fail": 9,
+            "error": 0,
+            "skip": 0,
+            "total": 63
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__facts-rest-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 54,
+            "fail": 9,
+            "error": 0,
+            "skip": 0,
+            "total": 63
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__facts-rest-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 54,
+            "fail": 9,
+            "error": 0,
+            "skip": 0,
+            "total": 63
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__facts-rest-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 54,
+            "fail": 9,
+            "error": 0,
+            "skip": 0,
+            "total": 63
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__facts-rest-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 54,
+            "fail": 9,
+            "error": 0,
+            "skip": 0,
+            "total": 63
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__facts-rest-sites-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/family-tail-sites-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 44,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 44
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__family-tail-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 44,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 44
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__family-tail-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 44,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 44
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__family-tail-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 44,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 44
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__family-tail-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 44,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 44
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__family-tail-sites-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/handover-reads-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__handover-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__handover-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__handover-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__handover-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__handover-reads-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/large-page-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__large-page-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__large-page-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__large-page-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__large-page-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__large-page-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/list-reads-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 3,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 3
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__list-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 3,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 3
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__list-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 3,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 3
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__list-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 3,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 3
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__list-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 3,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 3
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__list-reads-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/page-visibility-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 19,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 19
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__page-visibility-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 19,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 19
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__page-visibility-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 19,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 19
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__page-visibility-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 19,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 19
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__page-visibility-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 19,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 19
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__page-visibility-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/persistence-upkeep-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__persistence-upkeep-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__persistence-upkeep-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__persistence-upkeep-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__persistence-upkeep-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__persistence-upkeep-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/projection-rebuild-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 19,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 19
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__projection-rebuild-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 19,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 19
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__projection-rebuild-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 19,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 19
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__projection-rebuild-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 19,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 19
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__projection-rebuild-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 19,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 19
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__projection-rebuild-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/purge-plan-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-2-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 4,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 4
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__purge-plan-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-5-repair": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        }
+      }
+    },
+    {
+      "suite": "test/raw-sql-skip.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 7,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 7
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__raw-sql-skip.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 7,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 7
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__raw-sql-skip.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 7,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 7
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__raw-sql-skip.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 7,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 7
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__raw-sql-skip.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 7,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 7
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__raw-sql-skip.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/refusal-swallow-sites-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-2-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-3-purge": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 6,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 6
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__refusal-swallow-sites-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 6,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 6
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__refusal-swallow-sites-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/relational-reads-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 14,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 14
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__relational-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 14,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 14
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__relational-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 14,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 14
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__relational-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 14,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 14
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__relational-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 14,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 14
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__relational-reads-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/remote-read-statements-golden.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__remote-read-statements-golden.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__remote-read-statements-golden.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__remote-read-statements-golden.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__remote-read-statements-golden.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__remote-read-statements-golden.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/rust-raw-sql-inventory.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__rust-raw-sql-inventory.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__rust-raw-sql-inventory.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__rust-raw-sql-inventory.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__rust-raw-sql-inventory.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__rust-raw-sql-inventory.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/schema-detect-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__schema-detect-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__schema-detect-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__schema-detect-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__schema-detect-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__schema-detect-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/scripts/engine-raw-sql-ratchet.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 23,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 23
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__scripts__engine-raw-sql-ratchet.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 23,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 23
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__scripts__engine-raw-sql-ratchet.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 23,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 23
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__scripts__engine-raw-sql-ratchet.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 23,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 23
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__scripts__engine-raw-sql-ratchet.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 23,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 23
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__scripts__engine-raw-sql-ratchet.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/scripts/engine-sql-ratchet.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 7,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 7
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__scripts__engine-sql-ratchet.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 7,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 7
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__scripts__engine-sql-ratchet.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 7,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 7
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__scripts__engine-sql-ratchet.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 7,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 7
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__scripts__engine-sql-ratchet.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 7,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 7
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__scripts__engine-sql-ratchet.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/segmented-purge-writes-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-2-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 5,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 5
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__segmented-purge-writes-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-5-repair": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        }
+      }
+    },
+    {
+      "suite": "test/withdrawal-discovery-reads-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 0,
+            "fail": 4,
+            "error": 0,
+            "skip": 0,
+            "total": 4
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__withdrawal-discovery-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 0,
+            "fail": 4,
+            "error": 0,
+            "skip": 0,
+            "total": 4
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__withdrawal-discovery-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 0,
+            "fail": 4,
+            "error": 0,
+            "skip": 0,
+            "total": 4
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__withdrawal-discovery-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 0,
+            "fail": 4,
+            "error": 0,
+            "skip": 0,
+            "total": 4
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__withdrawal-discovery-reads-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "FAIL",
+          "exitCode": 1,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 0,
+            "fail": 4,
+            "error": 0,
+            "skip": 0,
+            "total": 4
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__withdrawal-discovery-reads-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/withdrawal-fence-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__withdrawal-fence-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__withdrawal-fence-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__withdrawal-fence-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__withdrawal-fence-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__withdrawal-fence-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/withdrawal-pages-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__withdrawal-pages-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__withdrawal-pages-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__withdrawal-pages-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__withdrawal-pages-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 2,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 2
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__withdrawal-pages-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/write-misc-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 27,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 27
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__write-misc-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 27,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 27
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__write-misc-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 27,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 27
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__write-misc-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 27,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 27
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__write-misc-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 27,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 27
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__write-misc-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/rule1-meta-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 4,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 4
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__rule1-meta-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 4,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 4
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__rule1-meta-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 4,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 4
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__rule1-meta-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 4,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 4
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__rule1-meta-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 4,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 4
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__rule1-meta-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/facts-recall-master-candidate-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 3,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 3
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-1-facts__test__facts-recall-master-candidate-pin.test.ts.log"
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 3,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 3
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__facts-recall-master-candidate-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 3,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 3
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__facts-recall-master-candidate-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 3,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 3
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__facts-recall-master-candidate-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 3,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 3
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__facts-recall-master-candidate-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/facts-publication-ruling-j-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-2-facts": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-2-facts__test__facts-publication-ruling-j-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-3-purge": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-3-purge__test__facts-publication-ruling-j-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-4-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-4-repair__test__facts-publication-ruling-j-sql-pin.test.ts.log"
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__facts-publication-ruling-j-sql-pin.test.ts.log"
+        }
+      }
+    },
+    {
+      "suite": "test/facts-publication-ruling-k-sql-pin.test.ts",
+      "results": {
+        "vorflux/part7-1-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-2-facts": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-3-purge": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-4-repair": {
+          "status": "ABSENT",
+          "reason": "missing_on_exact_ref",
+          "caseCounts": {
+            "kind": "ABSENT"
+          }
+        },
+        "vorflux/part7-5-repair": {
+          "status": "PASS",
+          "exitCode": 0,
+          "caseCounts": {
+            "kind": "EXECUTED",
+            "pass": 1,
+            "fail": 0,
+            "error": 0,
+            "skip": 0,
+            "total": 1
+          },
+          "log": "/var/tmp/sqlpin-rule-refresh/logs/vorflux__part7-5-repair__test__facts-publication-ruling-k-sql-pin.test.ts.log"
+        }
+      }
+    }
+  ],
+  "residualHeldGroups": [
+    {
+      "group": "A1 / B2\u2013B4",
+      "count": 4,
+      "suite": "test/engine-sql-caller-raw-sql-pins.test.ts",
+      "cases": "listLinkPageMetadataForSlugs; readChronicleBackfillBatch (default, sources-since, source)",
+      "owner": "9bf4a4971d7dbb3de785ccae00849edf57972713",
+      "fileline": "test/engine-sql-caller-raw-sql-pins.test.ts:4086\u20134091, 4124\u20134152",
+      "reason": "Exact master-aligned production now passes independent Rule 1 pins; broad prerequisite fixture remains old."
+    },
+    {
+      "group": "C",
+      "count": 1,
+      "suite": "test/engine-sql-caller-raw-sql-pins.test.ts",
+      "cases": "listExpiringOriginPages/default",
+      "owner": "9bf4a4971d7dbb3de785ccae00849edf57972713",
+      "fileline": "src/core/engine-sql/retention-purge.ts:101\u2013108",
+      "reason": "Prerequisite trace retains old JIT probe; current master retains bounded timeout without that probe."
+    },
+    {
+      "group": "N",
+      "count": 2,
+      "suite": "test/engine-sql-dynamic-pins-b.test.ts",
+      "cases": "listConnectorSources; locked listConnectorSources",
+      "owner": "9bf4a4971d7dbb3de785ccae00849edf57972713",
+      "fileline": "src/core/engine-sql/repair-bookkeeping.ts:97\u2013104",
+      "reason": "Prerequisite six-kind fixture; master adds published-works as a seventh kind."
+    },
+    {
+      "group": "P1",
+      "count": 1,
+      "suite": "test/engine-sql-sql-text.test.ts",
+      "cases": "classification inventory",
+      "owner": "9bf4a4971d7dbb3de785ccae00849edf57972713",
+      "fileline": "test/helpers/postgres-engine-sql-cases.ts:209\u2013217",
+      "reason": "HELD boundary: owner has 2227 keys; live 2602 includes 84 own and 291 other-part live members. No narrow safe refresh."
+    },
+    {
+      "group": "P2\u2013P11",
+      "count": 10,
+      "suite": "test/engine-sql-sql-text.test.ts",
+      "cases": "pages, links, tags, timeline, sources, chunks, facts, salience, code-edges, driver facts",
+      "owner": "9bf4a4971d7dbb3de785ccae00849edf57972713",
+      "fileline": "engine-sql/{pages:521\u2013531, links:670\u2013680, tags:14\u201324, timeline:182\u2013192, sources:222\u2013232, chunks:415\u2013425, facts:605\u2013615, salience:106\u2013116, code-edges:74\u201384}",
+      "reason": "Owner-present SQL/driver variants match; these are prerequisite semantics, not new Part 7 defects."
+    },
+    {
+      "group": "I",
+      "count": 4,
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "cases": "listPoolUnbackedKeys (2); listPoolEntityPairs (2)",
+      "owner": "9bf4a4971d7dbb3de785ccae00849edf57972713",
+      "fileline": "src/core/engine-sql/facts-recall.ts:179\u2013183",
+      "reason": "C collation/pair ordering is real prerequisite behavior."
+    },
+    {
+      "group": "H-ANN",
+      "count": 5,
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "cases": "listNearestFacts (five ANN variants)",
+      "owner": "9bf4a4971d7dbb3de785ccae00849edf57972713",
+      "fileline": "src/core/engine-sql/facts-recall.ts:133\u2013147",
+      "reason": "Distance/id ANN wrapper is held; independent Rule 1 nearest projection pin passes."
+    },
+    {
+      "group": "L",
+      "count": 2,
+      "suite": "test/withdrawal-discovery-reads-sql-pin.test.ts",
+      "cases": "claim_keys; claim_matches",
+      "owner": "9bf4a4971d7dbb3de785ccae00849edf57972713",
+      "fileline": "src/core/engine-sql/withdrawal-discovery.ts:62\u201368",
+      "reason": "v2 fallback/match is prerequisite-owned."
+    },
+    {
+      "group": "M",
+      "count": 2,
+      "suite": "test/withdrawal-discovery-reads-sql-pin.test.ts",
+      "cases": "split_fence_slots; target_pages and sample_slugs",
+      "owner": "9bf4a4971d7dbb3de785ccae00849edf57972713",
+      "fileline": "src/core/engine-sql/withdrawal-discovery.ts:53\u201360",
+      "reason": "C cursor/sample ordering is prerequisite-owned."
+    }
+  ],
+  "ownedCorrectionEvidence": {
+    "rule1Meta": {
+      "suite": "test/rule1-meta-sql-pin.test.ts",
+      "cases": 4,
+      "result": "PASS on all five cuts"
+    },
+    "rule1Recall": {
+      "suite": "test/facts-recall-master-candidate-pin.test.ts",
+      "cases": 3,
+      "result": "PASS on all five cuts"
+    },
+    "rule1J42": {
+      "suite": "test/facts-publication-ruling-j-sql-pin.test.ts",
+      "cases": 1,
+      "result": "ABSENT on 7.1; PASS on 7.2\u20137.5"
+    },
+    "rule1O43": {
+      "suite": "test/purge-plan-sql-pin.test.ts",
+      "cases": 4,
+      "result": "PASS only on 7.3; ABSENT elsewhere. Audited 101-call plan statements, not an aggregate digest."
+    },
+    "rule1K44": {
+      "suite": "test/facts-publication-ruling-k-sql-pin.test.ts",
+      "cases": 1,
+      "result": "PASS only on 7.5; ABSENT elsewhere"
+    },
+    "rule3RawSqlSkip": {
+      "suite": "test/raw-sql-skip.test.ts",
+      "result": "PASS 7/0 on all five cuts",
+      "source": "Exact restored blob 9ec14cfff05407dd82b38851de98b24302608817 from cutter input 379043be4fced323a30c0ce7b61afa1e6fd3e94a. D35 is deleted; E36 retains >=2 after the planner state read. Do not claim both original tests pass."
+    }
+  },
+  "notRun": [
+    "Fresh execution on original master 72d115ef232ad86ee825659ed41d651aaa8a0645 (explicitly reused unchanged baseline).",
+    "Typecheck/verify for each cut (owned by main).",
+    "Full gates, Docker/Postgres/PgBouncer, Rust addon/parity, managed-Rust, cargo/full build (outside this census; no overlap).",
+    "Any new fix round, golden or prerequisite BASE_SQL change, PR/CI/bot/platform Test Report."
+  ]
+}

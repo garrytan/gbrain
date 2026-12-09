@@ -1,0 +1,953 @@
+{
+  "schema": 1,
+  "scope": "19 failing cases: rest16 + conversation2 + extract-takes1",
+  "master": "72d115ef232ad86ee825659ed41d651aaa8a0645",
+  "cuts": [
+    "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+    "438c24fd680732dc4444c136e5b139c029f5c681",
+    "ae7abbd358eadbf028c2b5b3ca1e02b60a8f23c3",
+    "cd9b737d2b4168ede109d792b90f7771994f7c05",
+    "7341fb9c41123f391295732014e8da5c3593c4ee"
+  ],
+  "methods": "Read-only git show/diff/log exact immutable objects and existing census logs; Python compares source strings only; no branch switches, checkout, builds, test runs, SQL, production/test/pin edits, worktrees or external contact.",
+  "counts": {
+    "cases": 19,
+    "CUT-ONLY": 19,
+    "INHERITED": 0,
+    "SANDBOX-ONLY": 0,
+    "AUTHORIZED_OWN_PART7_PIN_REFRESH": 4,
+    "DECISION": 15,
+    "unclassified": 0
+  },
+  "cases": [
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listPoolEntityPairs (no filters) <- src/core/search/fact-relevance.ts:355 poolEntityPairs",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/search/fact-relevance.ts#L779"
+      ],
+      "resolution": "DECISION",
+      "group": "pool_keys",
+      "master_match": "NOT BYTE-IDENTICAL: both distinct projection fields and both ORDER BY fields use COLLATE \"C\" in prerequisite typed SQL; original master poolUnbackedKeys/poolEntityPairs use database default collation. LIMIT can therefore select different non-ASCII keys.",
+      "recommended_action": "D1 recommended: restore original master caller collation in typed SQL, then refresh own pin after equality. D2: retain e3ece1a2b6786ab0180f454774b648b094ee613e byte-order choice explicitly, with non-ASCII/locale outcome decision and parity evidence. Do not disguise as privacy-only pin refresh.",
+      "decision": "D1 or D2 required.",
+      "additional_causal_commits": [
+        "e3ece1a2b6786ab0180f454774b648b094ee613e"
+      ]
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listPoolEntityPairs (remote, trust floor, every filter) <- src/core/search/fact-relevance.ts:355 poolEntityPairs",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/search/fact-relevance.ts#L779"
+      ],
+      "resolution": "DECISION",
+      "group": "pool_keys",
+      "master_match": "NOT BYTE-IDENTICAL: both distinct projection fields and both ORDER BY fields use COLLATE \"C\" in prerequisite typed SQL; original master poolUnbackedKeys/poolEntityPairs use database default collation. LIMIT can therefore select different non-ASCII keys.",
+      "recommended_action": "D1 recommended: restore original master caller collation in typed SQL, then refresh own pin after equality. D2: retain e3ece1a2b6786ab0180f454774b648b094ee613e byte-order choice explicitly, with non-ASCII/locale outcome decision and parity evidence. Do not disguise as privacy-only pin refresh.",
+      "decision": "D1 or D2 required.",
+      "additional_causal_commits": [
+        "e3ece1a2b6786ab0180f454774b648b094ee613e"
+      ]
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listNearestFacts (column without declared dimensions) <- src/core/search/fact-relevance.ts:224 collectFactCandidates (nearest); the text is the NEW renumbered one, see the header",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/search/fact-relevance.ts#L312"
+      ],
+      "resolution": "DECISION",
+      "group": "nearest",
+      "master_match": "NOT BYTE-IDENTICAL: master nearest is single SELECT ordered by distance, with COLS including f.value and reused vector/model/dimension placeholders; prerequisite e3ece1 uses inner ANN limit + outer distance,id tie-break, duplicates/renumbers binds and omits value.",
+      "recommended_action": "C1 recommended: preserve master f3589f3ee20b279b0f3d0f175e2f172bda999e99 projection through SQL/native first and explicitly reconcile prerequisite e3ece1a2b6786ab0180f454774b648b094ee613e ANN wrapper/placeholders against master before own pin refresh. C2: retain prerequisite wrapper with documented tie/order change and parity/performance evidence; requires authorization, not automatic refresh.",
+      "decision": "C1 or C2 required.",
+      "additional_causal_commits": [
+        "e3ece1a2b6786ab0180f454774b648b094ee613e",
+        "f3589f3ee20b279b0f3d0f175e2f172bda999e99"
+      ]
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listNearestFacts (column with declared dimensions) <- src/core/search/fact-relevance.ts:224 collectFactCandidates (nearest); the text is the NEW renumbered one, see the header",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/search/fact-relevance.ts#L312"
+      ],
+      "resolution": "DECISION",
+      "group": "nearest",
+      "master_match": "NOT BYTE-IDENTICAL: master nearest is single SELECT ordered by distance, with COLS including f.value and reused vector/model/dimension placeholders; prerequisite e3ece1 uses inner ANN limit + outer distance,id tie-break, duplicates/renumbers binds and omits value.",
+      "recommended_action": "C1 recommended: preserve master f3589f3ee20b279b0f3d0f175e2f172bda999e99 projection through SQL/native first and explicitly reconcile prerequisite e3ece1a2b6786ab0180f454774b648b094ee613e ANN wrapper/placeholders against master before own pin refresh. C2: retain prerequisite wrapper with documented tie/order change and parity/performance evidence; requires authorization, not automatic refresh.",
+      "decision": "C1 or C2 required.",
+      "additional_causal_commits": [
+        "e3ece1a2b6786ab0180f454774b648b094ee613e",
+        "f3589f3ee20b279b0f3d0f175e2f172bda999e99"
+      ]
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listNearestFacts (halfvec column) <- src/core/search/fact-relevance.ts:224 collectFactCandidates (nearest); the text is the NEW renumbered one, see the header",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/search/fact-relevance.ts#L312"
+      ],
+      "resolution": "DECISION",
+      "group": "nearest",
+      "master_match": "NOT BYTE-IDENTICAL: master nearest is single SELECT ordered by distance, with COLS including f.value and reused vector/model/dimension placeholders; prerequisite e3ece1 uses inner ANN limit + outer distance,id tie-break, duplicates/renumbers binds and omits value.",
+      "recommended_action": "C1 recommended: preserve master f3589f3ee20b279b0f3d0f175e2f172bda999e99 projection through SQL/native first and explicitly reconcile prerequisite e3ece1a2b6786ab0180f454774b648b094ee613e ANN wrapper/placeholders against master before own pin refresh. C2: retain prerequisite wrapper with documented tie/order change and parity/performance evidence; requires authorization, not automatic refresh.",
+      "decision": "C1 or C2 required.",
+      "additional_causal_commits": [
+        "e3ece1a2b6786ab0180f454774b648b094ee613e",
+        "f3589f3ee20b279b0f3d0f175e2f172bda999e99"
+      ]
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listNearestFacts (hnsw iterative scan strict_order: version read, settings read, settings set, select, settings reset) <- src/core/search/fact-relevance.ts:224 collectFactCandidates (nearest); the text is the NEW renumbered one, see the header",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/search/fact-relevance.ts#L312"
+      ],
+      "resolution": "DECISION",
+      "group": "nearest",
+      "master_match": "NOT BYTE-IDENTICAL: master nearest is single SELECT ordered by distance, with COLS including f.value and reused vector/model/dimension placeholders; prerequisite e3ece1 uses inner ANN limit + outer distance,id tie-break, duplicates/renumbers binds and omits value.",
+      "recommended_action": "C1 recommended: preserve master f3589f3ee20b279b0f3d0f175e2f172bda999e99 projection through SQL/native first and explicitly reconcile prerequisite e3ece1a2b6786ab0180f454774b648b094ee613e ANN wrapper/placeholders against master before own pin refresh. C2: retain prerequisite wrapper with documented tie/order change and parity/performance evidence; requires authorization, not automatic refresh.",
+      "decision": "C1 or C2 required.",
+      "additional_causal_commits": [
+        "e3ece1a2b6786ab0180f454774b648b094ee613e",
+        "f3589f3ee20b279b0f3d0f175e2f172bda999e99"
+      ]
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listNearestFacts (hnsw iterative scan off: only ef_search is set) <- src/core/search/fact-relevance.ts:224 collectFactCandidates (nearest); the text is the NEW renumbered one, see the header",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/search/fact-relevance.ts#L312"
+      ],
+      "resolution": "DECISION",
+      "group": "nearest",
+      "master_match": "NOT BYTE-IDENTICAL: master nearest is single SELECT ordered by distance, with COLS including f.value and reused vector/model/dimension placeholders; prerequisite e3ece1 uses inner ANN limit + outer distance,id tie-break, duplicates/renumbers binds and omits value.",
+      "recommended_action": "C1 recommended: preserve master f3589f3ee20b279b0f3d0f175e2f172bda999e99 projection through SQL/native first and explicitly reconcile prerequisite e3ece1a2b6786ab0180f454774b648b094ee613e ANN wrapper/placeholders against master before own pin refresh. C2: retain prerequisite wrapper with documented tie/order change and parity/performance evidence; requires authorization, not automatic refresh.",
+      "decision": "C1 or C2 required.",
+      "additional_causal_commits": [
+        "e3ece1a2b6786ab0180f454774b648b094ee613e",
+        "f3589f3ee20b279b0f3d0f175e2f172bda999e99"
+      ]
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listContestedProposalPairs (local) <- src/core/facts/contested-claims.ts:36 withDecideContested",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/facts/contested-claims.ts#L27"
+      ],
+      "resolution": "AUTHORIZED_OWN_PART7_PIN_REFRESH",
+      "group": "contested",
+      "master_match": "BYTE-IDENTICAL: literal HEAD+TAIL, active/world-only predicates, predicate order and shared eligibility/privateFactFilterForCaller outputs match original master withDecideContested; ids bind unchanged.",
+      "recommended_action": "Refresh only these three own-part7 expected texts/digests to master quarantine predicate. Remote/private-hidden length 52078 -> 52104 (+13 each for n and o). Keep all private/read-policy, RLS and trust clauses.",
+      "decision": null,
+      "prerequisite_implementation_commit": "d029699d29b762b64fe0ce1ad4f8a083fc8855e3"
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listContestedProposalPairs (remote, private hidden) <- src/core/facts/contested-claims.ts:36 withDecideContested",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/facts/contested-claims.ts#L27"
+      ],
+      "resolution": "AUTHORIZED_OWN_PART7_PIN_REFRESH",
+      "group": "contested",
+      "master_match": "BYTE-IDENTICAL: literal HEAD+TAIL, active/world-only predicates, predicate order and shared eligibility/privateFactFilterForCaller outputs match original master withDecideContested; ids bind unchanged.",
+      "recommended_action": "Refresh only these three own-part7 expected texts/digests to master quarantine predicate. Remote/private-hidden length 52078 -> 52104 (+13 each for n and o). Keep all private/read-policy, RLS and trust clauses.",
+      "decision": null,
+      "prerequisite_implementation_commit": "d029699d29b762b64fe0ce1ad4f8a083fc8855e3"
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listContestedProposalPairs (remote, trust floor) <- src/core/facts/contested-claims.ts:36 withDecideContested",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/facts/contested-claims.ts#L27"
+      ],
+      "resolution": "AUTHORIZED_OWN_PART7_PIN_REFRESH",
+      "group": "contested",
+      "master_match": "BYTE-IDENTICAL: literal HEAD+TAIL, active/world-only predicates, predicate order and shared eligibility/privateFactFilterForCaller outputs match original master withDecideContested; ids bind unchanged.",
+      "recommended_action": "Refresh only these three own-part7 expected texts/digests to master quarantine predicate. Remote/private-hidden length 52078 -> 52104 (+13 each for n and o). Keep all private/read-policy, RLS and trust clauses.",
+      "decision": null,
+      "prerequisite_implementation_commit": "d029699d29b762b64fe0ce1ad4f8a083fc8855e3"
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listSlotRows (one source) <- src/core/search/fact-relevance.ts:277 readSlotRows",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/search/fact-relevance.ts#L397"
+      ],
+      "resolution": "DECISION",
+      "group": "slots",
+      "master_match": "NOT BYTE-IDENTICAL: master readSlotRows has MATERIALIZED cand prefilter, allowedSources/scopedSlots filtering and three extra uniqSources/uniqSlugs/uniqDims binds; typed prerequisite SQL is older direct scan. Master COLS places value before value_hash; own fix appends value after value_hash.",
+      "recommended_action": "A1 recommended: port master f7922a38a14b4dffc3c6700f0daf8b724eca1fef candidate-bounded SQL/source filtering into typed member, retaining value from f3589f3ee20b279b0f3d0f175e2f172bda999e99/80f189d60b243efc5e4643a27d82563069c7c28a, then repin own case only after source equality. A2: explicitly accept older query plan and column order (performance/parity waiver), not an automatic stale-pin refresh.",
+      "decision": "A1 or A2 required; do not merely regenerate these pins.",
+      "additional_causal_commits": [
+        "80f189d60b243efc5e4643a27d82563069c7c28a",
+        "e3ece1a2b6786ab0180f454774b648b094ee613e",
+        "f3589f3ee20b279b0f3d0f175e2f172bda999e99",
+        "f7922a38a14b4dffc3c6700f0daf8b724eca1fef"
+      ]
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listSlotRows (remote, trust floor, two sources) <- src/core/search/fact-relevance.ts:277 readSlotRows",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence; remote digest also misses +9 chars for , f.value from 80f189d60b243efc5e4643a27d82563069c7c28a (27166 -> 27188 = +13+9).",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/search/fact-relevance.ts#L397"
+      ],
+      "resolution": "DECISION",
+      "group": "slots",
+      "master_match": "NOT BYTE-IDENTICAL: master readSlotRows has MATERIALIZED cand prefilter, allowedSources/scopedSlots filtering and three extra uniqSources/uniqSlugs/uniqDims binds; typed prerequisite SQL is older direct scan. Master COLS places value before value_hash; own fix appends value after value_hash.",
+      "recommended_action": "A1 recommended: port master f7922a38a14b4dffc3c6700f0daf8b724eca1fef candidate-bounded SQL/source filtering into typed member, retaining value from f3589f3ee20b279b0f3d0f175e2f172bda999e99/80f189d60b243efc5e4643a27d82563069c7c28a, then repin own case only after source equality. A2: explicitly accept older query plan and column order (performance/parity waiver), not an automatic stale-pin refresh.",
+      "decision": "A1 or A2 required; do not merely regenerate these pins.",
+      "additional_causal_commits": [
+        "80f189d60b243efc5e4643a27d82563069c7c28a",
+        "e3ece1a2b6786ab0180f454774b648b094ee613e",
+        "f3589f3ee20b279b0f3d0f175e2f172bda999e99",
+        "f7922a38a14b4dffc3c6700f0daf8b724eca1fef"
+      ]
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listPoolUnbackedKeys (one source) <- src/core/search/fact-relevance.ts:293 poolUnbackedKeys",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/search/fact-relevance.ts#L704"
+      ],
+      "resolution": "DECISION",
+      "group": "pool_keys",
+      "master_match": "NOT BYTE-IDENTICAL: both distinct projection fields and both ORDER BY fields use COLLATE \"C\" in prerequisite typed SQL; original master poolUnbackedKeys/poolEntityPairs use database default collation. LIMIT can therefore select different non-ASCII keys.",
+      "recommended_action": "D1 recommended: restore original master caller collation in typed SQL, then refresh own pin after equality. D2: retain e3ece1a2b6786ab0180f454774b648b094ee613e byte-order choice explicitly, with non-ASCII/locale outcome decision and parity evidence. Do not disguise as privacy-only pin refresh.",
+      "decision": "D1 or D2 required.",
+      "additional_causal_commits": [
+        "e3ece1a2b6786ab0180f454774b648b094ee613e"
+      ]
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listPoolUnbackedKeys (remote, trust floor, two sources) <- src/core/search/fact-relevance.ts:293 poolUnbackedKeys",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/search/fact-relevance.ts#L704"
+      ],
+      "resolution": "DECISION",
+      "group": "pool_keys",
+      "master_match": "NOT BYTE-IDENTICAL: both distinct projection fields and both ORDER BY fields use COLLATE \"C\" in prerequisite typed SQL; original master poolUnbackedKeys/poolEntityPairs use database default collation. LIMIT can therefore select different non-ASCII keys.",
+      "recommended_action": "D1 recommended: restore original master caller collation in typed SQL, then refresh own pin after equality. D2: retain e3ece1a2b6786ab0180f454774b648b094ee613e byte-order choice explicitly, with non-ASCII/locale outcome decision and parity evidence. Do not disguise as privacy-only pin refresh.",
+      "decision": "D1 or D2 required.",
+      "additional_causal_commits": [
+        "e3ece1a2b6786ab0180f454774b648b094ee613e"
+      ]
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listCallOffCueFacts (one source) <- src/core/search/fact-relevance.ts:324 laterRetractions",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/search/fact-relevance.ts#L732"
+      ],
+      "resolution": "DECISION",
+      "group": "cues",
+      "master_match": "NOT BYTE-IDENTICAL: master laterRetractions uses MATERIALIZED cand, source-scope filtering, uniq source/slug arrays and extra binds; master projection includes f.value, typed FACT_POOL_COLUMNS omits it.",
+      "recommended_action": "B1 recommended: port master f7922a38a14b4dffc3c6700f0daf8b724eca1fef candidate-bounded cue SQL/source filtering plus f3589f3ee20b279b0f3d0f175e2f172bda999e99 value projection into typed chain before own pins. B2: explicitly accept old performance/projection contract; cannot call that stale baseline.",
+      "decision": "B1 or B2 required.",
+      "additional_causal_commits": [
+        "e3ece1a2b6786ab0180f454774b648b094ee613e",
+        "f3589f3ee20b279b0f3d0f175e2f172bda999e99",
+        "f7922a38a14b4dffc3c6700f0daf8b724eca1fef"
+      ]
+    },
+    {
+      "suite": "test/facts-rest-sites-sql-pin.test.ts",
+      "case": "caller raw SQL moved into facts write-path and recall members keeps its Postgres text byte for byte > listCallOffCueFacts (remote, trust floor, two sources) <- src/core/search/fact-relevance.ts:324 laterRetractions",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 1,
+      "first_cut_sha": "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+      "failed_cuts": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-1-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-rest-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-rest-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+      "causal_cut_merge_commit": "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+      "immediate_delta": "quarantinedProjectionHiddenSql facts form adds source_markdown_slug IS NULL OR and removes COALESCE(frontmatter); +13 chars per occurrence",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/eligibility/sql.ts#L43",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/search/fact-relevance.ts#L732"
+      ],
+      "resolution": "DECISION",
+      "group": "cues",
+      "master_match": "NOT BYTE-IDENTICAL: master laterRetractions uses MATERIALIZED cand, source-scope filtering, uniq source/slug arrays and extra binds; master projection includes f.value, typed FACT_POOL_COLUMNS omits it.",
+      "recommended_action": "B1 recommended: port master f7922a38a14b4dffc3c6700f0daf8b724eca1fef candidate-bounded cue SQL/source filtering plus f3589f3ee20b279b0f3d0f175e2f172bda999e99 value projection into typed chain before own pins. B2: explicitly accept old performance/projection contract; cannot call that stale baseline.",
+      "decision": "B1 or B2 required.",
+      "additional_causal_commits": [
+        "e3ece1a2b6786ab0180f454774b648b094ee613e",
+        "f3589f3ee20b279b0f3d0f175e2f172bda999e99",
+        "f7922a38a14b4dffc3c6700f0daf8b724eca1fef"
+      ]
+    },
+    {
+      "suite": "test/facts-conversation-sites-sql-pin.test.ts",
+      "case": "conversation publication and relink members send the statements their callers sent before the move > listClearedRelinkedFacts",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 2,
+      "first_cut_sha": "438c24fd680732dc4444c136e5b139c029f5c681",
+      "failed_cuts": [
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_facts-conversation-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_facts-conversation-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_facts-conversation-sites-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-conversation-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "d73fd8f7d8571f602413ed9e76783c0d94a19833",
+      "prerequisite_pin_commit": "e3ece1a2b6786ab0180f454774b648b094ee613e",
+      "master_caller_change_commit": "36fdbb028fb6772a4dec8ebb2224c136007f6cd6",
+      "resolution": "DECISION",
+      "group": "relink",
+      "immediate_delta": "New query builder emits TRUE AND, splits WHERE line, and ORDER BY (CASE WHEN FALSE THEN 0 ELSE 1 END), f.id DESC even when query is omitted. Binds remain [sourceId,slug].",
+      "master_match": "NOT BYTE-IDENTICAL for failing fixture: master always requires nonempty candidate facts and binds ANY($3::text[]), so its no-query whole-page read does not exist. Actual nonempty-candidate typed template does match master including all/none/windows active scope.",
+      "recommended_action": "E1 recommended: keep d73fd8f7d8571f602413ed9e76783c0d94a19833 safety port from master36fdbb; replace own case with real nonempty facts query and exact master template, adding all/none/windows with replace/live empty/null coverage. Leave prerequisite BASE_SQL.listClearedRelinkedFacts unchanged unless separately authorized. E2: explicitly retain legacy no-query compatibility fixture and authorize its changed SQL (constant TRUE/FALSE are semantically neutral but not master-byte-identical).",
+      "decision": "E1 or E2 required; no blanket pin regeneration.",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/facts/conversation-relink-carry.ts#L59",
+        "https://github.com/garrytan/gbrain/blob/438c24fd680732dc4444c136e5b139c029f5c681/src/core/engine-sql/facts-conversation.ts#L361"
+      ]
+    },
+    {
+      "suite": "test/extract-takes-sql-pin.test.ts",
+      "case": "the takes re-extract sends the hand-written Postgres statements > listCoveredSources (coveredSources)",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 2,
+      "first_cut_sha": "438c24fd680732dc4444c136e5b139c029f5c681",
+      "failed_cuts": [
+        2,
+        3,
+        4,
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-2-facts__test_extract-takes-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-3-purge__test_extract-takes-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-4-repair__test_extract-takes-sql-pin.test.ts.log",
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_extract-takes-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "73c7d9012815ac9e38317418d658917f2fde89ca",
+      "causal_pin_commit": "73c7d9012815ac9e38317418d658917f2fde89ca",
+      "causal_sql_commit": "a9c0908f74bc0290ca7cd7f01944bce6f4dd512a",
+      "resolution": "AUTHORIZED_OWN_PART7_PIN_REFRESH",
+      "group": "coverage",
+      "immediate_delta": "Own new test expects ORDER BY s.id COLLATE \"C\" but unchanged master/typed listCoveredSources sends ORDER BY 1. Same JSON subject key bind.",
+      "master_match": "BYTE-IDENTICAL: entire engine-sql/belief.ts is identical pinned master/cut2. Master coverage-report.ts delegates; pre-extraction raw caller verified in a9c0908^ also ORDER BY 1.",
+      "recommended_action": "Change only own-part7 listCoveredSources expected ORDER BY s.id COLLATE \"C\" to ORDER BY 1; retain the exact ['[\"coverage\"]'] JSON string bind. Do not alter production collation to satisfy incorrect test comment.",
+      "decision": null,
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/belief/coverage-report.ts#L412",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/engine-sql/belief.ts#L51",
+        "https://github.com/garrytan/gbrain/blob/73c7d9012815ac9e38317418d658917f2fde89ca/test/extract-takes-sql-pin.test.ts#L92"
+      ]
+    },
+    {
+      "suite": "test/facts-conversation-sites-sql-pin.test.ts",
+      "case": "conversation publication and relink members send the statements their callers sent before the move > countConversationPagesToExtract",
+      "classification": "CUT-ONLY",
+      "master_status": "ABSENT",
+      "first_cut": 5,
+      "first_cut_sha": "7341fb9c41123f391295732014e8da5c3593c4ee",
+      "failed_cuts": [
+        5
+      ],
+      "logs": [
+        "/var/tmp/sqlpin-census-logs/vorflux_part7-5-repair__test_facts-conversation-sites-sql-pin.test.ts.log"
+      ],
+      "pin_owner_commit": "83e018a71dfe5e20a8989742a0ae00a2155e517f",
+      "causal_sql_commit": "fc68ddd0d298b1bdd3de145e49ca3d38232d0f25",
+      "master_caller_change_commit": "f5f1c10885d3745e68b51d19cac193b0f3ea43c1",
+      "prerequisite_pin_commit": "e3ece1a2b6786ab0180f454774b648b094ee613e",
+      "resolution": "DECISION",
+      "group": "cron",
+      "immediate_delta": "Adds exact master cronExcludedPageSql(p,$6,$7) before outcome filter, and binds false, [] after old five params for no-options fixture.",
+      "master_match": "BYTE-IDENTICAL master plannedAdmissions template after fixed CONVERSATION_FACTS_SOURCE_PREFIX substitution; full noise-scrubber-config.ts blob identical master/cut5. Binding default exclusion false and empty allowlist matches master caller.",
+      "recommended_action": "F1 recommended: update only own-part7 case to an explicit exact-master SQL expectation plus [false,[]], leaving prerequisite helper untouched; or F2: explicitly authorize prerequisite e3ece1a2b6786ab0180f454774b648b094ee613e BASE_SQL.countConversationPagesToExtract baseline refresh. Do not remove master cron filter to appease old baseline.",
+      "decision": "F1 or F2 required because failing expected SQL is stored in prerequisite helper, not owned part7 pin text; SQL parity proven, shared helper edit not preauthorized.",
+      "source_refs": [
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/facts/conversation-publication.ts#L345",
+        "https://github.com/garrytan/gbrain/blob/72d115ef232ad86ee825659ed41d651aaa8a0645/src/core/facts/noise-scrubber-config.ts#L173",
+        "https://github.com/garrytan/gbrain/blob/7341fb9c41123f391295732014e8da5c3593c4ee/src/core/engine-sql/facts-conversation.ts#L95"
+      ]
+    }
+  ],
+  "hypotheses": [
+    {
+      "hypothesis": "Inherited failing master tests",
+      "verdict": "DISCARDED",
+      "evidence": "All three scoped suites ABSENT at exact pinned master; no executed master failure. Every scoped case is CUT-ONLY relative to census, never inherited."
+    },
+    {
+      "hypothesis": "Sandbox database locale/addon/runtime explains failures",
+      "verdict": "DISCARDED",
+      "evidence": "Tests use recording fake Postgres driver; no database connection, locale scan, migration or native addon occurs in assertion path. Exact changes are source text and expected binds. No sandbox-only claim."
+    },
+    {
+      "hypothesis": "Fingerprint/withdrawal hash normalization drift causes the 16 rest failures",
+      "verdict": "DISCARDED for these cases",
+      "evidence": "All16 first mismatches are quarantine eligibility text; failing pool queries do not call endedFactSql/fingerprint functions. The same suite passes withdrawal read cases in census. History does contain prerequisite v2 fingerprint changes, but those are not the mismatch here."
+    },
+    {
+      "hypothesis": "New master eligibility SQL explains all16 immediate rest assertions",
+      "verdict": "ACCEPTED",
+      "evidence": "427f5b2504e7c12a0ff6f9db759f4d315a5ad960 changes facts quarantine renderer, applied by cut merge 5663bae4c2a7d8108598e2aa244544f8f00288e7. +13 characters per occurrence; +26 contested n/o; remote slot +22 adds own +9 value repair."
+    },
+    {
+      "hypothesis": "All16 can therefore safely be repinned",
+      "verdict": "DISCARDED",
+      "evidence": "Only3 contested exact master output matches. Other13 retain prerequisite C collation, older ANN shape, missing f.value or unported master MATERIALIZED candidate reads. A new digest would conceal master-port gaps."
+    },
+    {
+      "hypothesis": "Relink active window safety regressed because the no-query case fails",
+      "verdict": "DISCARDED as a production conclusion; stale legacy fixture ACCEPTED",
+      "evidence": "Master36fdbb added candidates and active all/none/windows; typed d73fd8 ports it. Query template matches when actual caller sends nonempty candidates, but failing no-query fixture has no exact master caller. It needs decision/test redesign, not rollback."
+    },
+    {
+      "hypothesis": "Cron filter is an unauthorized new behavior in cut5",
+      "verdict": "DISCARDED",
+      "evidence": "It restores master plannedAdmissions SQL exactly. Separate ownership limitation accepted: expected shared helper belongs to prerequisite e3ece1, so no blanket authorization to edit it."
+    },
+    {
+      "hypothesis": "Coverage mismatch comes from JSON quoting",
+      "verdict": "DISCARDED",
+      "evidence": "Both log sides bind the same string [\"coverage\"]; only ORDER BY C vs ORDER BY1 differs. Own test introduced false collation expectation while production file is identical master."
+    }
+  ],
+  "full_relevant_diffs": [
+    {
+      "label": "quarantine master source",
+      "command": [
+        "git",
+        "diff",
+        "427f5b2504e7c12a0ff6f9db759f4d315a5ad960^",
+        "427f5b2504e7c12a0ff6f9db759f4d315a5ad960",
+        "--",
+        "src/core/eligibility/sql.ts"
+      ],
+      "text": "diff --git a/src/core/eligibility/sql.ts b/src/core/eligibility/sql.ts\nindex bfb40b5c57..bcd882b240 100644\n--- a/src/core/eligibility/sql.ts\n+++ b/src/core/eligibility/sql.ts\n@@ -42,8 +42,8 @@ const quarantined = (pageAlias: string) => `(COALESCE(${pageAlias}.frontmatter,\n  */\n export function quarantinedProjectionHiddenSql(table: Exclude<EligibilityTable, 'pages'>, alias: string): string {\n   if (table === 'facts') {\n-    return `NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.source_id = ${alias}.source_id AND elig_qp.slug = ${alias}.source_markdown_slug\n-      AND elig_qp.deleted_at IS NULL AND ${quarantined('elig_qp')})`;\n+    return `(${alias}.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.source_id = ${alias}.source_id AND elig_qp.slug = ${alias}.source_markdown_slug\n+      AND elig_qp.deleted_at IS NULL AND (elig_qp.frontmatter ? '${QUARANTINE_KEY}')))`;\n   }\n   return `NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.id = ${alias}.page_id AND ${quarantined('elig_qp')})`;\n }\n"
+    },
+    {
+      "label": "quarantine applied on cut first-parent",
+      "command": [
+        "git",
+        "diff",
+        "5663bae4c2a7d8108598e2aa244544f8f00288e7^1",
+        "5663bae4c2a7d8108598e2aa244544f8f00288e7",
+        "--",
+        "src/core/eligibility/sql.ts"
+      ],
+      "text": "diff --git a/src/core/eligibility/sql.ts b/src/core/eligibility/sql.ts\nindex bfb40b5c57..bcd882b240 100644\n--- a/src/core/eligibility/sql.ts\n+++ b/src/core/eligibility/sql.ts\n@@ -42,8 +42,8 @@ const quarantined = (pageAlias: string) => `(COALESCE(${pageAlias}.frontmatter,\n  */\n export function quarantinedProjectionHiddenSql(table: Exclude<EligibilityTable, 'pages'>, alias: string): string {\n   if (table === 'facts') {\n-    return `NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.source_id = ${alias}.source_id AND elig_qp.slug = ${alias}.source_markdown_slug\n-      AND elig_qp.deleted_at IS NULL AND ${quarantined('elig_qp')})`;\n+    return `(${alias}.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.source_id = ${alias}.source_id AND elig_qp.slug = ${alias}.source_markdown_slug\n+      AND elig_qp.deleted_at IS NULL AND (elig_qp.frontmatter ? '${QUARANTINE_KEY}')))`;\n   }\n   return `NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.id = ${alias}.page_id AND ${quarantined('elig_qp')})`;\n }\n"
+    },
+    {
+      "label": "prerequisite recall SQL construction",
+      "command": [
+        "git",
+        "diff",
+        "e3ece1a2b6786ab0180f454774b648b094ee613e^",
+        "e3ece1a2b6786ab0180f454774b648b094ee613e",
+        "--",
+        "src/core/engine-sql/facts-recall.ts"
+      ],
+      "text": "diff --git a/src/core/engine-sql/facts-recall.ts b/src/core/engine-sql/facts-recall.ts\nindex 76b3b67941..d45ba6034e 100644\n--- a/src/core/engine-sql/facts-recall.ts\n+++ b/src/core/engine-sql/facts-recall.ts\n@@ -10,27 +10,246 @@\n  * placeholders after the pool's own are numbered in the order they appear. The same rows come back (test/facts-rest-sites-sql-pin.test.ts\n  * pins the new text; test/engine-parity/facts-rest-sites.test.ts pins the rows).\n  */\n+import { rederiveHiddenSql } from '../eligibility/sql.ts';\n import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';\n-import type { SlotRow } from '../facts/slots.ts';\n+import { SCOPED_SLOT_BASES, type SlotRow } from '../facts/slots.ts';\n import type { FactCandidate } from '../search/fact-relevance.ts';\n+import type { HnswIterativeScanMode } from '../search/hnsw-iterative-scan.ts';\n+import { RETRACTION } from '../search/saved-facts-match.ts';\n+import { VECTOR_EXTENSION_VERSION_SQL } from '../search/vector-statement.ts';\n+import { withVectorSettings } from '../search/vector-settings.ts';\n+import { supportsHnswIterativeScan } from '../vector-index.ts';\n import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';\n-import { FACT_POOL_COLUMNS, poolWhere, type EngineRawRead, type FactPoolScope } from './facts-trust.ts';\n+import {\n+  FACT_POOL_COLUMNS, poolWhere, relevanceSimilarity,\n+  type EngineRawRead, type EngineRawTransaction, type FactPoolFilters, type FactPoolScope, type RelevanceVector,\n+} from './facts-trust.ts';\n+import type { FactRowSqlShape } from './facts.ts';\n+import { pageReadFilter } from '../search/read-policy-sql.ts';\n+import { memberFactAdmitSql } from '../access/member-facts.ts';\n+import type { PageReadScope } from '../types.ts';\n \n // The vetted builder below is named in scripts/check-engine-sql-dynamic.ts: it wraps one constant fragment.\n function conversationSlotSql(): string { return CONVERSATION_SLOT_SQL; }\n \n+/** GBRA-574 B5: plain cancellation words the call-off cue adds to saved-facts-match.ts's RETRACTION. Fixed, never configurable. */\n+export const CALLED_OFF = String.raw`rumour|rumor|called off|cancelled|canceled|fell through|not happening|never happened|no longer planned`;\n+/** The Postgres regex a call-off cue fact matches (`\\m...\\M` word bounds). */\n+export const CALL_OFF_SQL = String.raw`\\m(${RETRACTION}|${CALLED_OFF})\\M`;\n+/** Cue facts read per entity at most, the newest first. */\n+export const CALL_OFF_DEPTH = 50;\n+\n+/** The type and declared dimensions of the facts embedding column (`atttypmod`; 0 or less when undeclared), or null when there is none. */\n+export async function readFactsEmbeddingColumn(raw: EngineRawRead): Promise<{ type: string; dims: number } | null> {\n+  const [row] = await raw<{ type: string; dims: number }>(\n+    `SELECT t.typname AS type, a.atttypmod AS dims FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid\n+     WHERE a.attrelid = to_regclass('facts') AND a.attname = 'embedding' AND NOT a.attisdropped`);\n+  return row ?? null;\n+}\n+\n export type SlotFactRow = SlotRow & Omit<FactCandidate, 'entity'>;\n \n+/** `includeScoped`: a slot of a SCOPED_SLOT_BASES dimension (lead, vendor) also matches the rows of its `base:scope` dimensions. */\n+export interface SlotRowsOptions { includeScoped?: boolean }\n+export type CueFactRow = FactCandidate;\n+export type { FactRowSqlShape };\n+export type PoolFactRow = FactCandidate & { similarity?: number | null };\n+\n+export interface NearestFactsQuery {\n+  scope: FactPoolScope;\n+  filters?: FactPoolFilters;\n+  /** The query embedding, its column type, and the model and dimensions a row must carry. */\n+  vector: RelevanceVector;\n+  /** Whether the facts embedding column declares its dimensions (when it does not, rows are also matched on `vector_dims`). */\n+  declared: boolean;\n+  limit: number;\n+  /** Set: the read runs in a transaction that sets the HNSW iterative-scan settings first (`off` leaves them as the server has them). */\n+  hnswIterativeScan?: HnswIterativeScanMode;\n+}\n+\n+/** One fact the facts arm reserves and the live page that holds it (search/facts-arm.ts applyFactSourcePages). */\n+export interface FactSourcePageRow { id: number; page_id: number; slug: string; title: string | null; type: string | null }\n+\n+/**\n+ * The facts arm's source-page read: for each of `ids`, the live page of its own source whose slug is the fact's\n+ * `source_markdown_slug`, when that slug is not the fact's entity (a fact held on its entity's page names no other\n+ * page). Facts of any source; a fact with no such page has no row. The rows come in no set order.\n+ */\n+export async function listFactSourcePages(raw: EngineRawRead, ids: readonly number[]): Promise<FactSourcePageRow[]> {\n+  if (!ids.length) return [];\n+  const { text, params } = renderFragment(sqlFragment`SELECT f.id, p.id AS page_id, p.slug, p.title, p.type FROM facts f\n+       JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}\n+       WHERE f.id = ANY(${[...ids]}::bigint[]) AND f.source_markdown_slug IS DISTINCT FROM f.entity_slug`);\n+  const rows = await raw<{ id: number | string; page_id: number | string; slug: string; title: string | null; type: string | null }>(text, params);\n+  return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), slug: r.slug, title: r.title, type: r.type }));\n+}\n+\n+/** A fact's holding page ref (`listFactHoldingRefs`): its source, `source_markdown_slug` as `slug`, and its entity. */\n+export interface FactHoldingRefRow { id: number; source_id: string; slug: string | null; entity_slug: string | null }\n+\n+/**\n+ * Each of `ids`'s source, holding page slug and entity (search/evidence-date.ts `factObservationDates`, for facts\n+ * that do not carry their holding slug), facts of any source and any state; a missing id has no row. The rows come\n+ * in no set order. The text is the one evidence-date.ts sent (pinned in test/engine-sql-caller-raw-sql-pins.test.ts).\n+ */\n+export async function listFactHoldingRefs(raw: EngineRawRead, ids: readonly number[]): Promise<FactHoldingRefRow[]> {\n+  if (!ids.length) return [];\n+  const rows = await raw<{ id: number | string; source_id: string; slug: string | null; entity_slug: string | null }>(\n+    'SELECT id, source_id, source_markdown_slug AS slug, entity_slug FROM facts WHERE id = ANY($1::bigint[])', [[...ids]]);\n+  return rows.map(r => ({ ...r, id: Number(r.id) }));\n+}\n+\n+/** A typed-claim fact of `listTypedClaimFactsAtPages`. `id` is a JS number; `valid_from` is whatever the driver hands back. */\n+export interface TypedClaimFactRow {\n+  id: number;\n+  source_markdown_slug: string;\n+  source_id: string;\n+  entity_slug: string;\n+  claim_metric: string;\n+  claim_period: string | null;\n+  /** Null for a fact with no event date (#10288). */\n+  valid_from: Date | string | null;\n+}\n+\n+/**\n+ * The facts arm's superseded-claim read (search/facts-arm.ts stampSupersededClaims): the typed-claim facts held on\n+ * one of `pageSlugs` about one of `entitySlugs`, of any source and any state (expired, superseded and consolidated\n+ * rows count). The rows come in no set order. The text is the one the arm sent (pinned in\n+ * test/engine-sql-caller-raw-sql-pins.test.ts).\n+ */\n+export async function listTypedClaimFactsAtPages(raw: EngineRawRead, pageSlugs: readonly string[], entitySlugs: readonly string[]): Promise<TypedClaimFactRow[]> {\n+  const rows = await raw<{ id: number | string; source_markdown_slug: string; source_id: string; entity_slug: string; claim_metric: string; claim_period: string | null; valid_from: Date | string | null }>(\n+    `SELECT f.id, f.source_markdown_slug, f.source_id, f.entity_slug, f.claim_metric, f.claim_period, f.valid_from FROM facts f\n+     WHERE f.source_markdown_slug = ANY($1::text[]) AND f.entity_slug = ANY($2::text[]) AND f.claim_metric IS NOT NULL`,\n+    [[...pageSlugs], [...entitySlugs]]);\n+  return rows.map(r => ({ ...r, id: Number(r.id) }));\n+}\n+\n+/**\n+ * The pool facts nearest `vector.literal` by cosine distance under the pool's read policy, closest first, with `similarity` on rows\n+ * whose embedding is comparable. With `hnswIterativeScan` the read is wrapped in the iterative-scan settings of\n+ * search/vector-settings.ts on one connection.\n+ */\n+export async function listNearestFacts(raw: EngineRawRead, transaction: EngineRawTransaction, q: NearestFactsQuery): Promise<PoolFactRow[]> {\n+  const v = q.vector;\n+  const cast = v.type === 'halfvec' ? '::halfvec' : '::vector';\n+  const dimsMatch = q.declared ? sqlFragment`` : sqlFragment` AND vector_dims(f.embedding) = ${v.dims}`;\n+  // The inner query orders by distance alone so the HNSW index (and its iterative scan) serves it; the outer sort breaks ties\n+  // inside the limit by fact id. Which rows tie at the cut stays approximate, as any ANN read is.\n+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, f.similarity FROM (\n+       SELECT ${trustedSql(FACT_POOL_COLUMNS)}, ${relevanceSimilarity(v)}, f.embedding <=> ${v.literal}${trustedSql(cast)} AS distance FROM facts f WHERE ${poolWhere(q.scope, q.filters)} AND f.embedding IS NOT NULL AND f.embedding_model = ${v.model}${dimsMatch}\n+        ORDER BY f.embedding <=> ${v.literal}${trustedSql(cast)} LIMIT ${q.limit}) f\n+       ORDER BY f.distance, f.id`);\n+  if (!q.hnswIterativeScan) return raw<PoolFactRow>(text, params);\n+  const mode = q.hnswIterativeScan;\n+  return transaction(async tx => {\n+    const iterative = mode !== 'off' && supportsHnswIterativeScan((await tx<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);\n+    return withVectorSettings((s, vals) => tx(s, vals), iterative, q.limit, 20_000, () => tx<PoolFactRow>(text, params), undefined, mode);\n+  });\n+}\n+\n /**\n  * GBRA-574 B2: every active conversation slot row (dim_status active; ontology observations never shape a window) of the given\n  * (source, entity, dimension) slots under exactly the pool's read policy; ordered by valid_from, id. A row whose stored valid_until\n  * has passed still ends the value before it; withdrawn and superseded rows never do.\n  */\n export async function listSlotRows(raw: EngineRawRead, scope: FactPoolScope,\n-  slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>): Promise<SlotFactRow[]> {\n+  slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>, opts?: SlotRowsOptions): Promise<SlotFactRow[]> {\n+  const includeScoped = opts?.includeScoped === true && slots.some(s => SCOPED_SLOT_BASES.has(s.dimension));\n+  const slotSources = slots.map(s => s.source_id), slotEntities = slots.map(s => s.entity_slug), slotDimensions = slots.map(s => s.dimension);\n+  const match = includeScoped\n+    ? sqlFragment`EXISTS (\n+         SELECT 1 FROM unnest(${slotSources}::text[], ${slotEntities}::text[], ${slotDimensions}::text[]) AS s(source_id, entity_slug, dimension)\n+         WHERE f.source_id = s.source_id AND f.entity_slug = s.entity_slug\n+           AND (f.dimension = s.dimension OR (s.dimension = ANY(${[...SCOPED_SLOT_BASES]}::text[]) AND f.dimension LIKE s.dimension || ':%'))\n+       )`\n+    : sqlFragment`(f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest(${slotSources}::text[], ${slotEntities}::text[], ${slotDimensions}::text[]))`;\n   const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM facts f\n      WHERE ${poolWhere(scope, { includeExpired: true })} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL AND COALESCE(f.dim_status, 'active') = 'active' AND ${trustedSql(conversationSlotSql())}\n-       AND (f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest(${slots.map(s => s.source_id)}::text[], ${slots.map(s => s.entity_slug)}::text[], ${slots.map(s => s.dimension)}::text[]))\n+       AND ${match}\n      ORDER BY f.valid_from, f.id`);\n-  return raw<SlotFactRow>(text, params);\n+  const rows = await raw<SlotFactRow>(text, params);\n+  return rows.map(r => ({ ...r, id: Number(r.id) }));\n+}\n+\n+/**\n+ * GBRA-574 F (D1): the distinct (source_id, entity_slug) pairs among `keys` that hold an active fact in the pool under its read\n+ * policy and have no live page at that slug (an unbacked name key), at most `limit`, by source then slug.\n+ */\n+export async function listPoolUnbackedKeys(raw: EngineRawRead, scope: FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>> {\n+  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id COLLATE \"C\", f.entity_slug COLLATE \"C\" FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.entity_slug = ANY(${[...keys]}::text[])\n+       AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)\n+     ORDER BY f.source_id COLLATE \"C\", f.entity_slug COLLATE \"C\" LIMIT ${limit}`);\n+  return raw<{ source_id: string; entity_slug: string }>(text, params);\n+}\n+\n+/**\n+ * GBRA-574 B5: the cue facts that retract or call off a fact: for each (source, entity) pair, the newest CALL_OFF_DEPTH active pool\n+ * facts whose text matches the call-off words, under exactly the pool's read policy.\n+ */\n+export async function listCallOffCueFacts(raw: EngineRawRead, scope: FactPoolScope, pairs: ReadonlyArray<{ source_id: string; entity_slug: string }>): Promise<CueFactRow[]> {\n+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank\n+       FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.valid_from IS NOT NULL AND f.fact ~* ${CALL_OFF_SQL}\n+         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest(${pairs.map(p => p.source_id)}::text[], ${pairs.map(p => p.entity_slug)}::text[]))) f\n+     WHERE f.call_off_rank <= ${CALL_OFF_DEPTH}`);\n+  return raw<FactCandidate>(text, params);\n+}\n+\n+/** The distinct (source_id, entity_slug) pairs with a fact in the authorized, filtered pool (the namesake check runs on these before any ranking). */\n+export async function listPoolEntityPairs(raw: EngineRawRead, scope: FactPoolScope, filters: FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>> {\n+  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id COLLATE \"C\", f.entity_slug COLLATE \"C\" FROM facts f WHERE ${poolWhere(scope, filters)} AND f.entity_slug IS NOT NULL ORDER BY f.source_id COLLATE \"C\", f.entity_slug COLLATE \"C\"`);\n+  return raw<{ source_id: string; entity_slug: string }>(text, params);\n+}\n+\n+/** The whole fact rows of these ids within these sources (recall's final read; the caller strips the embedding). */\n+export async function listFactRowsByIds(raw: EngineRawRead, sourceIds: readonly string[], ids: readonly number[]): Promise<FactRowSqlShape[]> {\n+  return raw<FactRowSqlShape>('SELECT * FROM facts WHERE source_id = ANY($1::text[]) AND id = ANY($2::bigint[])', [[...sourceIds], [...ids]]);\n+}\n+\n+/** One fact's written day: `d` is `YYYY-MM-DD` in UTC, as the database writes it (a driver's timestamp parse reads years 1-99 as 19xx). */\n+export interface FactWrittenDateRow { id: number | string; d: string }\n+\n+/** The statement `ops/qm-memory.ts` ran through `executeRaw` for memory_recall's dates, byte for byte. A fact with no event date (`valid_from` is nullable since migration v339) gets the day it was saved. */\n+export const FACT_WRITTEN_DATES_SQL = `SELECT id, to_char(COALESCE(valid_from, created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS d FROM facts WHERE id = ANY($1::bigint[])`;\n+\n+/** The written day of each of the facts `ids` (memory_recall's date column); a missing id has no row, and the rows come in no set order. */\n+export async function readFactWrittenDates(raw: EngineRawRead, ids: readonly number[]): Promise<FactWrittenDateRow[]> {\n+  return raw<FactWrittenDateRow>(FACT_WRITTEN_DATES_SQL, [[...ids]]);\n+}\n+\n+/** One fact id of the caller's own member page (`readOwnMemberFactIds`). */\n+export interface OwnMemberFactIdRow { id: number | string }\n+\n+/**\n+ * The facts among `ids` in `sourceId` that sit on the current caller's own member page, by `memberFactAdmitSql` (private facts on the\n+ * caller's live member page that names it, while the caller may read that page). The statement is the one `ownMemberFactIds`\n+ * (access/member-facts.ts) ran through `executeRaw`, byte for byte: the caller renders the admission text, so it names the caller's member.\n+ */\n+export async function readOwnMemberFactIds(raw: EngineRawRead, sourceId: string, ids: readonly number[]): Promise<OwnMemberFactIdRow[]> {\n+  const { text, params } = renderFragment(sqlFragment`SELECT id FROM facts WHERE id = ANY(${[...ids]}::bigint[]) AND source_id = ${sourceId} AND ${trustedSql(memberFactAdmitSql('facts'))}`);\n+  return raw<OwnMemberFactIdRow>(text, params);\n+}\n+\n+/**\n+ * The whole fact rows of these ids read again under the pool's read policy and filters (#10225), so a fact whose visibility,\n+ * provenance or trust narrowed after the pool read is not returned (recall's final read; the caller strips the embedding).\n+ */\n+export async function listPooledFactRows(raw: EngineRawRead, scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]): Promise<FactRowSqlShape[]> {\n+  const { text, params } = renderFragment(sqlFragment`SELECT f.* FROM facts f WHERE ${poolWhere(scope, filters)} AND f.id = ANY(${[...ids]}::bigint[])`);\n+  return raw<FactRowSqlShape>(text, params);\n+}\n+\n+const READABLE_PAGE_SLUGS_HEAD = 'SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ';\n+\n+/**\n+ * Of `slugs` in source `sourceId`, the live pages `scope`'s read policy admits (its source filter is not applied: the\n+ * source is `sourceId`), at most `limit` (search/slot-history.ts entityKeys).\n+ */\n+export async function listReadablePageSlugs(raw: EngineRawRead, sourceId: string, slugs: readonly string[], scope: PageReadScope,\n+  limit: number): Promise<string[]> {\n+  if (!Number.isFinite(limit)) throw new Error(`listReadablePageSlugs: limit must be a finite number, got ${limit}`);\n+  const params: unknown[] = [sourceId, [...slugs]];\n+  const filter = pageReadFilter('p', { ...scope, sourceId: undefined, sourceIds: undefined }, params, true);\n+  const rows = await raw<{ slug: string }>(`${READABLE_PAGE_SLUGS_HEAD}${filter} LIMIT ${limit}`, params);\n+  return rows.map(r => r.slug);\n }\n"
+    },
+    {
+      "label": "own slot value repair",
+      "command": [
+        "git",
+        "diff",
+        "80f189d60b243efc5e4643a27d82563069c7c28a^",
+        "80f189d60b243efc5e4643a27d82563069c7c28a",
+        "--",
+        "src/core/engine-sql/facts-recall.ts",
+        "test/facts-rest-sites-sql-pin.test.ts"
+      ],
+      "text": "diff --git a/src/core/engine-sql/facts-recall.ts b/src/core/engine-sql/facts-recall.ts\nindex d45ba6034e..da2859b054 100644\n--- a/src/core/engine-sql/facts-recall.ts\n+++ b/src/core/engine-sql/facts-recall.ts\n@@ -164,7 +164,9 @@ export async function listSlotRows(raw: EngineRawRead, scope: FactPoolScope,\n            AND (f.dimension = s.dimension OR (s.dimension = ANY(${[...SCOPED_SLOT_BASES]}::text[]) AND f.dimension LIKE s.dimension || ':%'))\n        )`\n     : sqlFragment`(f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest(${slotSources}::text[], ${slotEntities}::text[], ${slotDimensions}::text[]))`;\n-  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM facts f\n+  // Slot windows compare their normalized value as well as their hash (facts/slots.ts).\n+  // Keep this local to slot reads: other pool consumers do not expose `value`.\n+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, f.value FROM facts f\n      WHERE ${poolWhere(scope, { includeExpired: true })} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL AND COALESCE(f.dim_status, 'active') = 'active' AND ${trustedSql(conversationSlotSql())}\n        AND ${match}\n      ORDER BY f.valid_from, f.id`);\ndiff --git a/test/facts-rest-sites-sql-pin.test.ts b/test/facts-rest-sites-sql-pin.test.ts\nindex 9593e8b728..620df36cd8 100644\n--- a/test/facts-rest-sites-sql-pin.test.ts\n+++ b/test/facts-rest-sites-sql-pin.test.ts\n@@ -568,7 +568,7 @@ const PINS: Pin[] = [\n     member: 'listSlotRows',\n     label: \"one source\",\n     run: e => e.listSlotRows(scopeA, [{ source_id: 's1', entity_slug: 'people/x', dimension: 'role' }, { source_id: 's1', entity_slug: 'people/y', dimension: 'city' }]),\n-    statements: [{ text: `SELECT f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value_hash FROM facts f\n+    statements: [{ text: `SELECT f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value_hash, f.value FROM facts f\n      WHERE f.source_id = ANY($1::text[]) AND f.source != ALL($2::text[]) AND NOT EXISTS (SELECT 1 FROM pages qp WHERE qp.source_id = f.source_id AND qp.slug = f.source_markdown_slug AND NOT NOT (COALESCE(qp.frontmatter, '{}'::jsonb) ? 'quarantine')) AND NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = f.source_id\n       AND elig_dp.slug = ANY(ARRAY[f.source_markdown_slug, f.entity_slug]) AND elig_dp.deleted_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.source_id = f.source_id AND elig_qp.slug = f.source_markdown_slug\n       AND elig_qp.deleted_at IS NULL AND (COALESCE(elig_qp.frontmatter, '{}'::jsonb) ? 'quarantine')) AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'facts' AND elig_nr.derived_id = f.id::text) AND NOT EXISTS (SELECT 1 FROM pages elig_nrp\n"
+    },
+    {
+      "label": "master value contract",
+      "command": [
+        "git",
+        "diff",
+        "f3589f3ee20b279b0f3d0f175e2f172bda999e99^",
+        "f3589f3ee20b279b0f3d0f175e2f172bda999e99",
+        "--",
+        "src/core/search/fact-relevance.ts"
+      ],
+      "text": "diff --git a/src/core/search/fact-relevance.ts b/src/core/search/fact-relevance.ts\nindex 4e385a0c76..36b3fcfb42 100644\n--- a/src/core/search/fact-relevance.ts\n+++ b/src/core/search/fact-relevance.ts\n@@ -47,7 +47,7 @@ import { VECTOR_EXTENSION_VERSION_SQL } from './vector-statement.ts';\n import { withVectorSettings } from './vector-settings.ts';\n import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';\n import { RETRACTION } from './saved-facts-match.ts';\n-import { SCOPED_SLOT_BASES, type SlotRow } from '../facts/slots.ts';\n+import { SCOPED_SLOT_BASES, type SlotRow, type UnslottedTransitionRow } from '../facts/slots.ts';\n \n const STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their',\n   'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next', 'use', 'uses', 'tell']);\n@@ -150,10 +150,12 @@ export interface FactCandidate {\n   /** The page the fact was taken from (its observation date) and the columns copies collapse on (capture-dedup.ts). */\n   source_markdown_slug?: string | null; visibility?: string; attributed_to?: import('../engine.ts').FactAttribution | null;\n   /** GBRA-574 B2: the fact's slot (facts/slots.ts), when it carries one. */\n-  dimension?: string | null; value_hash?: string | null;\n+  dimension?: string | null; value?: string | null; value_hash?: string | null;\n   similarity?: number;\n   /** Found by the named-entity arm. */\n   entity: boolean;\n+  /** True when loaded from the ENDED_FACT_SQL (expired/superseded) branch for historical display only. */\n+  is_ended?: boolean;\n }\n \n export interface FactPool {\n@@ -204,7 +206,7 @@ export const ENDED_FACT_SQL = `(f.superseded_by IS NOT NULL OR (f.expired_at IS\n   AND (f.source_markdown_slug IS NOT NULL OR f.source NOT IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})\n     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = ${contextHeadSql('f')}))`;\n \n-const COLS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value_hash';\n+const COLS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value, f.value_hash';\n \n /** The facts embedding column's type and declared dimensions, or null when there is none. */\n async function factsEmbeddingColumn(engine: BrainEngine): Promise<{ type: string; dims: number } | null> {\n@@ -425,6 +427,162 @@ export async function readSlotRows(\n   return rows.map(r => ({ ...r, id: Number(r.id) }));\n }\n \n+/**\n+ * GST-5166: active, readable, unslotted conversation fact candidates for the given (source_id, entity_slug) pairs,\n+ * under the exact same read policy as readSlotRows. Passed to deriveSlotEnds so an unslotted state-change update\n+ * (including reported updates tagged attributed_to='other') closes the prior slotted stint cleanly instead of letting\n+ * the older value span across it. Excludes assistant statements and non-fact/event kinds.\n+ */\n+/** Default maximum unslotted transition rows read per (source_id, entity_slug) for slot-window derivation. */\n+export const MAX_UNSLOTTED_TRANSITION_ROWS = 200;\n+/** Broad SQL prefilter matching any transition cue stem in UNSLOTTED_TRANSITION_CUES so unrelated chatter never consumes the per-entity cap. */\n+const UNSLOTTED_TRANSITION_SQL_RE = '\\\\m(moved|relocat|joined|hired|employ|work|switched|left|started|took|stepped|promoted|named|appointed|became|leads?|heads?|runs?|oversees?|uses?|buys?|contracts?|replaced|migrated|reports?|manager|transferred|reassigned|upgraded|downgraded|entered|shifted|transitioned|changed|updated|salary|pay|compensation|wage|stipend|budget|spending|spend|valuation|market|based|living|located|headquartered|lives|resides)';\n+\n+export async function readUnslottedTransitionRows(\n+  engine: BrainEngine,\n+  scope: FactPoolScope,\n+  entities: ReadonlyArray<{ source_id: string; entity_slug: string }>,\n+  opts: { minValidFrom?: Date | string | null; limit?: number } = {},\n+): Promise<UnslottedTransitionRow[]> {\n+  if (!entities.length) return [];\n+  const dedup = [...new Map(entities.map(e => [`${e.source_id}\\u0000${e.entity_slug}`, e])).values()];\n+  const { where, params } = poolPredicate(scope, { includeExpired: true });\n+  const sqlParams: unknown[] = [...params, dedup.map(e => e.source_id), dedup.map(e => e.entity_slug), UNSLOTTED_TRANSITION_SQL_RE];\n+  const n = params.length;\n+  const cueParam = n + 3;\n+  let floorSql = '';\n+  if (opts.minValidFrom != null) {\n+    const d = opts.minValidFrom instanceof Date ? opts.minValidFrom : new Date(opts.minValidFrom);\n+    if (!Number.isNaN(d.getTime())) {\n+      sqlParams.push(d.toISOString());\n+      floorSql = ` AND f.valid_from > $${sqlParams.length}::timestamptz`;\n+    }\n+  }\n+  const limit = Math.max(1, Math.min(opts.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500));\n+  sqlParams.push(limit);\n+  const rows = await engine.executeRaw<UnslottedTransitionRow>(\n+    `WITH ranked AS (\n+       SELECT f.id, f.source_id, f.entity_slug, f.valid_from, f.source_markdown_slug, f.fact, f.attributed_to, f.kind,\n+              ROW_NUMBER() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY f.valid_from DESC, f.id DESC) AS _rn\n+       FROM facts f\n+       WHERE ${where} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL\n+         AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL}\n+         AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')\n+         AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))\n+         AND f.fact ~* $${cueParam}\n+         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[]))${floorSql}\n+     )\n+     SELECT id, source_id, entity_slug, valid_from, source_markdown_slug, fact, attributed_to, kind\n+     FROM ranked WHERE _rn <= $${sqlParams.length}\n+     ORDER BY valid_from, id`,\n+    sqlParams,\n+  );\n+  return rows.map(r => ({ ...r, id: Number(r.id) }));\n+}\n+\n+/** Maximum cross-entity mention-matched dated facts read per branch in slot-history recovery. */\n+export const MAX_MENTIONED_ENTITY_DATED_FACTS = 100;\n+\n+/**\n+ * GST-5166: readable dated facts stored under OTHER entity_slugs (or NULL) whose text mentions one of `phrases`\n+ * (e.g. a person-slug fact \"Alice Example became the lead on Project Alpha\" when querying Project Alpha),\n+ * enforcing the exact same pool read policy and ENDED_FACT_SQL as readEntityDatedFacts. Callers must still verify\n+ * exact word-boundary entity mention and dimension-cue relevance in JS.\n+ */\n+export async function readMentionedEntityDatedFacts(\n+  engine: BrainEngine,\n+  scope: FactPoolScope,\n+  sourceId: string,\n+  excludeSlugs: readonly string[],\n+  phrases: readonly string[],\n+  opts: { limit?: number; targetWindows?: ReadonlyArray<{ start: string; end: string }> } = {},\n+): Promise<FactCandidate[]> {\n+  const cleanPhrases = [...new Set(phrases.map(p => p.trim()).filter(p => p.length >= 2))].slice(0, 4);\n+  if (!cleanPhrases.length) return [];\n+  const limit = opts.limit ?? MAX_MENTIONED_ENTITY_DATED_FACTS;\n+  const windows = opts.targetWindows?.length ? [...opts.targetWindows] : null;\n+  const active = poolPredicate(scope, undefined);\n+  const ended = poolPredicate(scope, { includeExpired: true });\n+  const doc = factsFtsDocument('f');\n+  const lang = getFtsLanguage();\n+  const build = (pred: { where: string; params: unknown[] }, extra: string, useFts: boolean) => {\n+    const params: unknown[] = [...pred.params, sourceId, [...excludeSlugs]];\n+    let nextParam = pred.params.length + 3;\n+    const phraseClauses: string[] = [];\n+    for (const phrase of cleanPhrases) {\n+      const likeParam = nextParam++;\n+      const likeWords = phrase.split(/[\\s_-]+/).filter(Boolean).map(escapeLikePattern);\n+      params.push(`%${likeWords.join('%')}%`);\n+      if (useFts) {\n+        const ftsParam = nextParam++;\n+        params.push(phrase);\n+        phraseClauses.push(`((NULLIF(plainto_tsquery('${lang}'::regconfig, $${ftsParam})::text, '') IS NULL OR ${doc} @@ plainto_tsquery('${lang}'::regconfig, $${ftsParam})) AND f.fact ILIKE $${likeParam} ESCAPE '\\\\')`);\n+      } else {\n+        phraseClauses.push(`f.fact ILIKE $${likeParam} ESCAPE '\\\\'`);\n+      }\n+    }\n+    const baseWhere = `${pred.where}${extra} AND COALESCE(f.dim_status, 'active') = 'active'\n+         AND f.source_id = $${pred.params.length + 1}\n+         AND (f.entity_slug IS NULL OR NOT (f.entity_slug = ANY($${pred.params.length + 2}::text[])))\n+         AND f.valid_from IS NOT NULL\n+         AND (${phraseClauses.join(' OR ')})`;\n+    if (!windows) {\n+      params.push(limit);\n+      return {\n+        sql: `SELECT ${COLS} FROM facts f WHERE ${baseWhere} ORDER BY f.valid_from DESC, f.id DESC LIMIT $${nextParam}`,\n+        params,\n+      };\n+    }\n+    const wStartsParam = nextParam++;\n+    const wEndsParam = nextParam++;\n+    params.push(\n+      windows.map(w => `${w.start}T00:00:00Z`),\n+      windows.map(w => `${addDays(w.end, 1)}T00:00:00Z`),\n+    );\n+    params.push(limit);\n+    const limParam = `$${nextParam}`;\n+    return {\n+      sql: `WITH w(idx, s, e) AS (\n+         SELECT idx, s, e FROM unnest($${wStartsParam}::timestamptz[], $${wEndsParam}::timestamptz[]) WITH ORDINALITY AS t(s, e, idx)\n+       ), matched AS (\n+         SELECT ${COLS},\n+           COALESCE((SELECT MAX(CASE WHEN f.valid_from >= w.s AND f.valid_from < w.e THEN 2 WHEN f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s) THEN 1 ELSE 0 END) FROM w), 0) AS _wtier,\n+           COALESCE(\n+             (SELECT MIN(w.idx) FROM w WHERE f.valid_from >= w.s AND f.valid_from < w.e),\n+             (SELECT MIN(w.idx) FROM w WHERE f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s)),\n+             0\n+           ) AS _widx\n+         FROM facts f\n+         WHERE ${baseWhere}\n+       ), ranked AS (\n+         SELECT f.*,\n+           ROW_NUMBER() OVER (PARTITION BY f._widx ORDER BY f._wtier DESC, f.valid_from DESC, f.id DESC) AS _wrank\n+         FROM matched f\n+       )\n+       SELECT ${COLS} FROM ranked f\n+       ORDER BY (CASE WHEN f._wtier > 0 THEN 1 ELSE 0 END) DESC,\n+         CASE WHEN f._wtier > 0 THEN f._wrank ELSE 0 END ASC,\n+         f._wtier DESC, f.valid_from DESC, f.id DESC\n+       LIMIT ${limParam}`,\n+      params,\n+    };\n+  };\n+  const a = build(active, '', true);\n+  const e = build(ended, ` AND ${ENDED_FACT_SQL} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`, false);\n+  const runBranch = (q: { sql: string; params: unknown[] }) => engine.executeRaw<FactCandidate>(q.sql, q.params);\n+  const [activeRows, endedRows] = await Promise.all([runBranch(a), runBranch(e)]);\n+  const byId = new Map<number, FactCandidate>();\n+  for (const r of activeRows) {\n+    const id = Number(r.id);\n+    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true, is_ended: false });\n+  }\n+  for (const r of endedRows) {\n+    const id = Number(r.id);\n+    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true, is_ended: true });\n+  }\n+  return [...byId.values()].sort((x, y) => factRecency(y) - factRecency(x) || y.id - x.id);\n+}\n+\n /** Maximum dated facts read per branch for one entity in the general temporal-history arm. */\n export const MAX_ENTITY_DATED_FACTS = 200;\n \n@@ -505,9 +663,13 @@ export async function readEntityDatedFacts(\n   const runBranch = (q: { sql: string; params: unknown[] }) => engine.executeRaw<FactCandidate>(q.sql, q.params);\n   const [activeRows, endedRows] = await Promise.all([runBranch(a), runBranch(e)]);\n   const byId = new Map<number, FactCandidate>();\n-  for (const r of [...activeRows, ...endedRows]) {\n+  for (const r of activeRows) {\n+    const id = Number(r.id);\n+    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true, is_ended: false });\n+  }\n+  for (const r of endedRows) {\n     const id = Number(r.id);\n-    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true });\n+    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true, is_ended: true });\n   }\n   return [...byId.values()].sort((x, y) => factRecency(y) - factRecency(x) || y.id - x.id);\n }\n"
+    },
+    {
+      "label": "master bounded slot/cue performance contract",
+      "command": [
+        "git",
+        "diff",
+        "f7922a38a14b4dffc3c6700f0daf8b724eca1fef^",
+        "f7922a38a14b4dffc3c6700f0daf8b724eca1fef",
+        "--",
+        "src/core/search/fact-relevance.ts"
+      ],
+      "text": "diff --git a/src/core/search/fact-relevance.ts b/src/core/search/fact-relevance.ts\nindex ea73e70f1c..ac7b88e235 100644\n--- a/src/core/search/fact-relevance.ts\n+++ b/src/core/search/fact-relevance.ts\n@@ -401,27 +401,42 @@ export async function readSlotRows(\n   opts?: { includeScoped?: boolean },\n ): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {\n   if (!slots.length) return [];\n+  const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);\n+  const scopedSlots = slots.filter(s => allowedSources.has(s.source_id));\n+  if (!scopedSlots.length) return [];\n   const { where, params } = poolPredicate(scope, { includeExpired: true });\n   const n = params.length;\n-  const includeScoped = opts?.includeScoped === true && slots.some(s => SCOPED_SLOT_BASES.has(s.dimension));\n+  const includeScoped = opts?.includeScoped === true && scopedSlots.some(s => SCOPED_SLOT_BASES.has(s.dimension));\n+  const uniqSources = [...new Set(scopedSlots.map(s => s.source_id))];\n+  const uniqSlugs = [...new Set(scopedSlots.map(s => s.entity_slug))];\n+  const uniqDims = [...new Set(scopedSlots.map(s => s.dimension))];\n   const matchSql = includeScoped\n     ? `EXISTS (\n          SELECT 1 FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]) AS s(source_id, entity_slug, dimension)\n          WHERE f.source_id = s.source_id AND f.entity_slug = s.entity_slug\n-           AND (f.dimension = s.dimension OR (s.dimension = ANY($${n + 4}::text[]) AND f.dimension LIKE s.dimension || ':%'))\n+           AND (f.dimension = s.dimension OR (s.dimension = ANY($${n + 6}::text[]) AND f.dimension LIKE s.dimension || ':%'))\n        )`\n-    : `(f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]))`;\n+    : `f.dimension = ANY($${n + 6}::text[])\n+         AND (f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]))`;\n   const args = [\n     ...params,\n-    slots.map(s => s.source_id),\n-    slots.map(s => s.entity_slug),\n-    slots.map(s => s.dimension),\n-    ...(includeScoped ? [[...SCOPED_SLOT_BASES]] : []),\n+    scopedSlots.map(s => s.source_id),\n+    scopedSlots.map(s => s.entity_slug),\n+    scopedSlots.map(s => s.dimension),\n+    uniqSources,\n+    uniqSlugs,\n+    includeScoped ? [...SCOPED_SLOT_BASES] : uniqDims,\n   ];\n   const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'>>(\n-    `SELECT ${COLS} FROM facts f\n-     WHERE ${where} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL}\n-       AND ${matchSql}\n+    `WITH cand AS MATERIALIZED (\n+       SELECT f.* FROM facts f\n+       WHERE f.source_id = ANY($${n + 4}::text[]) AND f.entity_slug = ANY($${n + 5}::text[])\n+         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL\n+         AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL} AND f.source != ALL($2::text[])\n+         AND ${matchSql}\n+     )\n+     SELECT ${COLS} FROM cand f\n+     WHERE ${where}\n      ORDER BY f.valid_from, f.id`,\n     args);\n   return rows.map(r => ({ ...r, id: Number(r.id) }));\n@@ -445,11 +460,15 @@ export async function readUnslottedTransitionRows(\n   opts: { minValidFrom?: Date | string | null; limit?: number } = {},\n ): Promise<UnslottedTransitionRow[]> {\n   if (!entities.length) return [];\n-  const dedup = [...new Map(entities.map(e => [`${e.source_id}\\u0000${e.entity_slug}`, e])).values()];\n+  const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);\n+  const dedup = [...new Map(entities.filter(e => allowedSources.has(e.source_id)).map(e => [`${e.source_id}\\u0000${e.entity_slug}`, e])).values()];\n+  if (!dedup.length) return [];\n   const { where, params } = poolPredicate(scope, { includeExpired: true });\n-  const sqlParams: unknown[] = [...params, dedup.map(e => e.source_id), dedup.map(e => e.entity_slug), UNSLOTTED_TRANSITION_SQL_RE];\n+  const uniqSources = [...new Set(dedup.map(e => e.source_id))];\n+  const uniqSlugs = [...new Set(dedup.map(e => e.entity_slug))];\n+  const sqlParams: unknown[] = [...params, dedup.map(e => e.source_id), dedup.map(e => e.entity_slug), uniqSources, uniqSlugs, UNSLOTTED_TRANSITION_SQL_RE];\n   const n = params.length;\n-  const cueParam = n + 3;\n+  const cueParam = n + 5;\n   let floorSql = '';\n   if (opts.minValidFrom != null) {\n     const d = opts.minValidFrom instanceof Date ? opts.minValidFrom : new Date(opts.minValidFrom);\n@@ -461,16 +480,20 @@ export async function readUnslottedTransitionRows(\n   const limit = Math.max(1, Math.min(opts.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500));\n   sqlParams.push(limit);\n   const rows = await engine.executeRaw<UnslottedTransitionRow>(\n-    `WITH ranked AS (\n-       SELECT f.id, f.source_id, f.entity_slug, f.valid_from, f.source_markdown_slug, f.fact, f.attributed_to, f.kind,\n-              ROW_NUMBER() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY f.valid_from DESC, f.id DESC) AS _rn\n-       FROM facts f\n-       WHERE ${where} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL\n-         AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL}\n+    `WITH cand AS MATERIALIZED (\n+       SELECT f.* FROM facts f\n+       WHERE f.source_id = ANY($${n + 3}::text[]) AND f.entity_slug = ANY($${n + 4}::text[])\n+         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL\n+         AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL} AND f.source != ALL($2::text[])\n          AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')\n          AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))\n-         AND f.fact ~* $${cueParam}\n          AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[]))${floorSql}\n+         AND f.fact ~* $${cueParam}\n+     ), ranked AS (\n+       SELECT f.id, f.source_id, f.entity_slug, f.valid_from, f.source_markdown_slug, f.fact, f.attributed_to, f.kind,\n+              ROW_NUMBER() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY f.valid_from DESC, f.id DESC) AS _rn\n+       FROM cand f\n+       WHERE ${where}\n      )\n      SELECT id, source_id, entity_slug, valid_from, source_markdown_slug, fact, attributed_to, kind\n      FROM ranked WHERE _rn <= $${sqlParams.length}\n@@ -710,15 +733,26 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope\n   const out = new Map<number, FactCandidate[]>();\n   const keyed = facts.filter((f): f is FactCandidate & { valid_from: Date | string } => !!f.entity_slug && f.valid_from != null);\n   if (!keyed.length) return out;\n-  const pairs = [...new Map(keyed.map(f => [`${f.source_id}\\u0000${f.entity_slug}`, f])).values()];\n+  const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);\n+  const pairs = [...new Map(keyed.filter(f => allowedSources.has(f.source_id)).map(f => [`${f.source_id}\\u0000${f.entity_slug}`, f])).values()];\n+  if (!pairs.length) return out;\n   const { where, params } = poolPredicate(scope, undefined);\n   const n = params.length;\n+  const uniqSources = [...new Set(pairs.map(f => f.source_id))];\n+  const uniqSlugs = [...new Set(pairs.map(f => f.entity_slug!))];\n   const cues = await engine.executeRaw<FactCandidate>(\n-    `SELECT ${COLS} FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank\n-       FROM facts f WHERE ${where} AND f.valid_from IS NOT NULL AND f.fact ~* $${n + 1}\n-         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($${n + 2}::text[], $${n + 3}::text[]))) f\n-     WHERE f.call_off_rank <= $${n + 4}`,\n-    [...params, CALL_OFF_SQL, pairs.map(f => f.source_id), pairs.map(f => f.entity_slug), CALL_OFF_DEPTH]);\n+    `WITH cand AS MATERIALIZED (\n+       SELECT f.* FROM facts f\n+       WHERE f.source_id = ANY($${n + 4}::text[]) AND f.entity_slug = ANY($${n + 5}::text[])\n+         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())\n+         AND f.source != ALL($2::text[]) AND f.valid_from IS NOT NULL\n+         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($${n + 2}::text[], $${n + 3}::text[]))\n+         AND f.fact ~* $${n + 1}\n+     )\n+     SELECT ${COLS} FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank\n+       FROM cand f WHERE ${where}) f\n+     WHERE f.call_off_rank <= $${n + 6}`,\n+    [...params, CALL_OFF_SQL, pairs.map(f => f.source_id), pairs.map(f => f.entity_slug), uniqSources, uniqSlugs, CALL_OFF_DEPTH]);\n   const time = (v: Date | string | null) => (v == null ? Number.NaN : new Date(v).getTime());\n   const calledOff = (text: string) => [...text.matchAll(CALL_OFF_WORDS)].some(m => !NEGATED.test(text.slice(0, m.index)));\n   const terms = (slug: string, text: string) => {\n"
+    },
+    {
+      "label": "master relink scope contract",
+      "command": [
+        "git",
+        "diff",
+        "36fdbb028fb6772a4dec8ebb2224c136007f6cd6^",
+        "36fdbb028fb6772a4dec8ebb2224c136007f6cd6",
+        "--",
+        "src/core/facts/conversation-relink-carry.ts"
+      ],
+      "text": "diff --git a/src/core/facts/conversation-relink-carry.ts b/src/core/facts/conversation-relink-carry.ts\nindex 83bf2a163a..e29f36eefc 100644\n--- a/src/core/facts/conversation-relink-carry.ts\n+++ b/src/core/facts/conversation-relink-carry.ts\n@@ -15,8 +15,8 @@\n  * found no proof of its subject, and an earlier link must not restore one.\n  */\n import type { BrainEngine } from '../engine.ts';\n-import { appendContextNote } from './subject-infer.ts';\n-import { OWNER_MOVE_NOTE, OWNER_RELINK_NOTE, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';\n+import { appendContextNote, CONTEXT_NOTE_SEPARATOR } from './subject-infer.ts';\n+import { OWNER_FALLBACK_NOTE, OWNER_MOVE_NOTE, OWNER_RELINK_NOTE, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';\n \n /** The context note `gbrain people promote` puts on each row it links, followed by the candidate id (#9906). */\n export const PROMOTE_NOTE = 'entity promoted from candidate';\n@@ -29,24 +29,88 @@ export const RELINKED_DERIVED_ROW = `f.entity_slug IS NOT NULL AND (COALESCE(f.c\n const NOTE = /entity relinked from ([a-z]+)/;\n const PROMOTED = new RegExp(`${PROMOTE_NOTE} [0-9a-f]+`);\n \n-/** `rows` with the entity a cleared relinked row of page `slug` carried for the same claim, when that entity page is still live. */\n-export async function inheritRelinkedEntities<T extends { fact: string; entity_slug?: string | null; context?: string | null }>(\n-  db: BrainEngine, sourceId: string, slug: string, rows: T[]): Promise<T[]> {\n-  if (!rows.some(row => !row.entity_slug)) return rows;\n+function stripOwnerFallbackNote(context: string | null | undefined): string | null {\n+  if (!context) return null;\n+  const parts = context.split(CONTEXT_NOTE_SEPARATOR).filter(part => part.trim() !== OWNER_FALLBACK_NOTE);\n+  return parts.length ? parts.join(CONTEXT_NOTE_SEPARATOR) : null;\n+}\n+\n+const WINDOW_KEY_SQL = `(f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha')`;\n+\n+/**\n+ * Which active rows of the page are being retired by the enclosing publication (and may therefore transfer their free\n+ * relink onto replacement rows). Retained active rows never transfer relinks to newly appended windows, while newer\n+ * retained active non-relinked rows still veto stale older expired relinks when no active row is being retired.\n+ */\n+export type RelinkCarryActiveScope =\n+  | { kind: 'none' }\n+  | { kind: 'all' }\n+  | { kind: 'windows'; replace: readonly string[]; live: readonly string[] | null };\n+\n+const isRelinkCandidate = (row: { entity_slug?: string | null; context?: string | null }): boolean =>\n+  !row.context?.includes(SPEAKER_UNKNOWN_NOTE)\n+  && (!row.entity_slug || !!row.context?.includes(OWNER_FALLBACK_NOTE));\n+\n+/**\n+ * `rows` with the entity a prior relinked/promoted row of page `slug` carried for the same claim, when that entity\n+ * page is still live. Covers null-entity rows and `OWNER_FALLBACK_NOTE` rows so a prior free relink or promote wins\n+ * over owner fallback inside the locked publication transaction (and before duplicate detection).\n+ */\n+export async function inheritRelinkedEntities<T extends { fact: string; entity_slug?: string | null; context?: string | null; dimension?: string | null; value?: string | null }>(\n+  db: BrainEngine, sourceId: string, slug: string, rows: T[], opts: { activeScope?: RelinkCarryActiveScope } = {}): Promise<T[]> {\n+  const candidates = [...new Set(rows.filter(isRelinkCandidate).map(row => row.fact))];\n+  if (!candidates.length) return rows;\n   // #10443: expired rows are kept as history, so only each claim's newest prior row decides; an older relink never overrides a later entity.\n+  const params: unknown[] = [sourceId, slug, candidates];\n+  let expiryFilter = ' AND f.expired_at IS NOT NULL';\n+  let retiringActiveSql = 'FALSE';\n+  let carryEligibleSql = 'TRUE';\n+  if (opts.activeScope) {\n+    expiryFilter = '';\n+    if (opts.activeScope.kind === 'all') {\n+      retiringActiveSql = 'f.expired_at IS NULL';\n+      carryEligibleSql = 'TRUE';\n+    } else if (opts.activeScope.kind === 'none') {\n+      retiringActiveSql = 'FALSE';\n+      carryEligibleSql = 'f.expired_at IS NOT NULL';\n+    } else {\n+      const activeParts: string[] = [];\n+      if (opts.activeScope.replace.length > 0) {\n+        params.push([...opts.activeScope.replace]);\n+        activeParts.push(`(f.source_window IS NOT NULL AND ${WINDOW_KEY_SQL} = ANY($${params.length}::text[]))`);\n+      }\n+      if (opts.activeScope.live !== null) {\n+        params.push([...opts.activeScope.live]);\n+        activeParts.push(`(f.source_window IS NULL OR NOT (${WINDOW_KEY_SQL} = ANY($${params.length}::text[])))`);\n+      }\n+      retiringActiveSql = activeParts.length > 0\n+        ? `(f.expired_at IS NULL AND (${activeParts.join(' OR ')}))`\n+        : 'FALSE';\n+      carryEligibleSql = `(f.expired_at IS NOT NULL OR ${retiringActiveSql})`;\n+    }\n+  }\n   const prior = await db.executeRaw<{ fact: string; entity_slug: string; context: string; carried: boolean }>(\n-    `SELECT f.fact, f.entity_slug, f.context, (${RELINKED_DERIVED_ROW}\n+    `SELECT f.fact, f.entity_slug, f.context, (${carryEligibleSql} AND ${RELINKED_DERIVED_ROW}\n         AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried\n       FROM facts f\n-      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NOT NULL\n-      ORDER BY f.id DESC`, [sourceId, slug]);\n+      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.fact = ANY($3::text[])\n+        AND f.source LIKE 'cli:extract-conversation-facts%'${expiryFilter}\n+      ORDER BY (CASE WHEN ${retiringActiveSql} THEN 0 ELSE 1 END), f.id DESC`, params);\n   if (!prior.length) return rows;\n   const byClaim = new Map<string, { entity_slug: string; context: string; carried: boolean }>();\n   for (const p of prior) if (!byClaim.has(p.fact)) byClaim.set(p.fact, p);\n   return rows.map(row => {\n-    const p = row.entity_slug || row.context?.includes(SPEAKER_UNKNOWN_NOTE) ? undefined : byClaim.get(row.fact);\n+    if (!isRelinkCandidate(row)) return row;\n+    const p = byClaim.get(row.fact);\n     if (!p?.carried) return row;\n     const note = PROMOTED.exec(p.context)?.[0] ?? `entity relinked from ${NOTE.exec(p.context)?.[1] ?? 'mention'}`;\n-    return { ...row, entity_slug: p.entity_slug, context: appendContextNote(row.context ?? null, note) };\n+    const baseContext = row.context?.includes(OWNER_FALLBACK_NOTE) ? stripOwnerFallbackNote(row.context) : (row.context ?? null);\n+    const entityChanged = !!row.entity_slug && row.entity_slug !== p.entity_slug;\n+    return {\n+      ...row,\n+      entity_slug: p.entity_slug,\n+      context: appendContextNote(baseContext, note),\n+      ...(entityChanged && (row.dimension !== undefined || row.value !== undefined) ? { dimension: null, value: null } : {}),\n+    };\n   });\n }\n"
+    },
+    {
+      "label": "cut relink active-scope port",
+      "command": [
+        "git",
+        "diff",
+        "d73fd8f7d8571f602413ed9e76783c0d94a19833^1",
+        "d73fd8f7d8571f602413ed9e76783c0d94a19833",
+        "--",
+        "src/core/engine-sql/facts-conversation.ts",
+        "src/core/facts/conversation-relink-carry.ts"
+      ],
+      "text": "diff --git a/src/core/engine-sql/facts-conversation.ts b/src/core/engine-sql/facts-conversation.ts\nindex fe10fcbe98..9b38d21db2 100644\n--- a/src/core/engine-sql/facts-conversation.ts\n+++ b/src/core/engine-sql/facts-conversation.ts\n@@ -358,17 +358,56 @@ export async function lockPageById(raw: EngineRawRead, pageId: number): Promise<\n \n export interface ClearedRelinkedFactRow { fact: string; entity_slug: string; context: string; carried: boolean }\n \n+/** The active extractor rows a publication is retiring and may therefore carry forward. */\n+export type ClearedRelinkedFactsScope =\n+  | { kind: 'none' }\n+  | { kind: 'all' }\n+  | { kind: 'windows'; replace: readonly string[]; live: readonly string[] | null };\n+\n+export interface ClearedRelinkedFactsQuery {\n+  facts: readonly string[];\n+  activeScope?: ClearedRelinkedFactsScope;\n+}\n+\n /**\n  * The page's expired conversation facts, newest first (#10443: expired rows are kept as history, so the caller takes each claim's\n  * newest prior row). `carried` marks a row a relink had linked to a still-live entity page, whose entity a replacement inherits.\n  */\n-export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string): Promise<ClearedRelinkedFactRow[]> {\n-  const { text, params } = renderFragment(sqlFragment`SELECT f.fact, f.entity_slug, f.context, (${trustedSql(RELINKED_DERIVED_ROW)}\n+export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string,\n+  query?: ClearedRelinkedFactsQuery): Promise<ClearedRelinkedFactRow[]> {\n+  const params: unknown[] = [sourceId, slug];\n+  const factsFilter = query?.facts.length ? (params.push([...query.facts]), ` AND f.fact = ANY($${params.length}::text[])`) : '';\n+  let expiryFilter = ' AND f.expired_at IS NOT NULL';\n+  let retiringActiveSql = 'FALSE';\n+  let carryEligibleSql = 'TRUE';\n+  const scope = query?.activeScope;\n+  if (scope) {\n+    expiryFilter = '';\n+    if (scope.kind === 'all') {\n+      retiringActiveSql = 'f.expired_at IS NULL';\n+    } else if (scope.kind === 'none') {\n+      carryEligibleSql = 'f.expired_at IS NOT NULL';\n+    } else {\n+      const activeParts: string[] = [];\n+      if (scope.replace.length > 0) {\n+        params.push([...scope.replace]);\n+        activeParts.push(`(f.source_window IS NOT NULL AND ${WINDOW_KEY_SQL} = ANY($${params.length}::text[]))`);\n+      }\n+      if (scope.live !== null) {\n+        params.push([...scope.live]);\n+        activeParts.push(`(f.source_window IS NULL OR NOT (${WINDOW_KEY_SQL} = ANY($${params.length}::text[])))`);\n+      }\n+      retiringActiveSql = activeParts.length > 0 ? `(f.expired_at IS NULL AND (${activeParts.join(' OR ')}))` : 'FALSE';\n+      carryEligibleSql = `(f.expired_at IS NOT NULL OR ${retiringActiveSql})`;\n+    }\n+  }\n+  return raw<ClearedRelinkedFactRow>(\n+    `SELECT f.fact, f.entity_slug, f.context, (${carryEligibleSql} AND ${RELINKED_DERIVED_ROW}\n         AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried\n       FROM facts f\n-      WHERE f.source_id = ${sourceId} AND f.source_markdown_slug = ${slug} AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NOT NULL\n-      ORDER BY f.id DESC`);\n-  return raw<ClearedRelinkedFactRow>(text, params);\n+      WHERE f.source_id = $1 AND f.source_markdown_slug = $2${factsFilter}\n+        AND f.source LIKE 'cli:extract-conversation-facts%'${expiryFilter}\n+      ORDER BY (CASE WHEN ${retiringActiveSql} THEN 0 ELSE 1 END), f.id DESC`, params);\n }\n \n // ---------------------------------------------------------------------------------------------------------------------\ndiff --git a/src/core/facts/conversation-relink-carry.ts b/src/core/facts/conversation-relink-carry.ts\nindex c9a0a2cd45..089e14de59 100644\n--- a/src/core/facts/conversation-relink-carry.ts\n+++ b/src/core/facts/conversation-relink-carry.ts\n@@ -15,28 +15,61 @@\n  * found no proof of its subject, and an earlier link must not restore one.\n  */\n import type { BrainEngine } from '../engine.ts';\n-import { appendContextNote } from './subject-infer.ts';\n import { PROMOTE_NOTE, RELINKED_DERIVED_ROW } from '../engine-sql/facts-conversation.ts';\n-import { SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';\n+import { appendContextNote, CONTEXT_NOTE_SEPARATOR } from './subject-infer.ts';\n+import { OWNER_FALLBACK_NOTE, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';\n \n /** The SQL predicate (on alias `f`) of a derived row the free conversation relink or a people promote linked (defined with the statements that read it, engine-sql/facts-conversation.ts). */\n export { RELINKED_DERIVED_ROW, PROMOTE_NOTE };\n const NOTE = /entity relinked from ([a-z]+)/;\n const PROMOTED = new RegExp(`${PROMOTE_NOTE} [0-9a-f]+`);\n \n-/** `rows` with the entity a cleared relinked row of page `slug` carried for the same claim, when that entity page is still live. */\n-export async function inheritRelinkedEntities<T extends { fact: string; entity_slug?: string | null; context?: string | null }>(\n-  db: BrainEngine, sourceId: string, slug: string, rows: T[]): Promise<T[]> {\n-  if (!rows.some(row => !row.entity_slug)) return rows;\n+function stripOwnerFallbackNote(context: string | null | undefined): string | null {\n+  if (!context) return null;\n+  const parts = context.split(CONTEXT_NOTE_SEPARATOR).filter(part => part.trim() !== OWNER_FALLBACK_NOTE);\n+  return parts.length ? parts.join(CONTEXT_NOTE_SEPARATOR) : null;\n+}\n+\n+/**\n+ * Which active rows of the page are being retired by the enclosing publication (and may therefore transfer their free\n+ * relink onto replacement rows). Retained active rows never transfer relinks to newly appended windows, while newer\n+ * retained active non-relinked rows still veto stale older expired relinks when no active row is being retired.\n+ */\n+export type RelinkCarryActiveScope =\n+  | { kind: 'none' }\n+  | { kind: 'all' }\n+  | { kind: 'windows'; replace: readonly string[]; live: readonly string[] | null };\n+\n+const isRelinkCandidate = (row: { entity_slug?: string | null; context?: string | null }): boolean =>\n+  !row.context?.includes(SPEAKER_UNKNOWN_NOTE)\n+  && (!row.entity_slug || !!row.context?.includes(OWNER_FALLBACK_NOTE));\n+\n+/**\n+ * `rows` with the entity a prior relinked/promoted row of page `slug` carried for the same claim, when that entity\n+ * page is still live. Covers null-entity rows and `OWNER_FALLBACK_NOTE` rows so a prior free relink or promote wins\n+ * over owner fallback inside the locked publication transaction (and before duplicate detection).\n+ */\n+export async function inheritRelinkedEntities<T extends { fact: string; entity_slug?: string | null; context?: string | null; dimension?: string | null; value?: string | null }>(\n+  db: BrainEngine, sourceId: string, slug: string, rows: T[], opts: { activeScope?: RelinkCarryActiveScope } = {}): Promise<T[]> {\n+  const candidates = [...new Set(rows.filter(isRelinkCandidate).map(row => row.fact))];\n+  if (!candidates.length) return rows;\n   // #10443: expired rows are kept as history, so only each claim's newest prior row decides; an older relink never overrides a later entity.\n-  const prior = await db.listClearedRelinkedFacts(sourceId, slug);\n+  const prior = await db.listClearedRelinkedFacts(sourceId, slug, { facts: candidates, activeScope: opts.activeScope });\n   if (!prior.length) return rows;\n   const byClaim = new Map<string, { entity_slug: string; context: string; carried: boolean }>();\n   for (const p of prior) if (!byClaim.has(p.fact)) byClaim.set(p.fact, p);\n   return rows.map(row => {\n-    const p = row.entity_slug || row.context?.includes(SPEAKER_UNKNOWN_NOTE) ? undefined : byClaim.get(row.fact);\n+    if (!isRelinkCandidate(row)) return row;\n+    const p = byClaim.get(row.fact);\n     if (!p?.carried) return row;\n     const note = PROMOTED.exec(p.context)?.[0] ?? `entity relinked from ${NOTE.exec(p.context)?.[1] ?? 'mention'}`;\n-    return { ...row, entity_slug: p.entity_slug, context: appendContextNote(row.context ?? null, note) };\n+    const baseContext = row.context?.includes(OWNER_FALLBACK_NOTE) ? stripOwnerFallbackNote(row.context) : (row.context ?? null);\n+    const entityChanged = !!row.entity_slug && row.entity_slug !== p.entity_slug;\n+    return {\n+      ...row,\n+      entity_slug: p.entity_slug,\n+      context: appendContextNote(baseContext, note),\n+      ...(entityChanged && (row.dimension !== undefined || row.value !== undefined) ? { dimension: null, value: null } : {}),\n+    };\n   });\n }\n"
+    },
+    {
+      "label": "cut cron port",
+      "command": [
+        "git",
+        "diff",
+        "fc68ddd0d298b1bdd3de145e49ca3d38232d0f25^1",
+        "fc68ddd0d298b1bdd3de145e49ca3d38232d0f25",
+        "--",
+        "src/core/engine-sql/facts-conversation.ts"
+      ],
+      "text": "diff --git a/src/core/engine-sql/facts-conversation.ts b/src/core/engine-sql/facts-conversation.ts\nindex fe10fcbe98..1e6af20e7c 100644\n--- a/src/core/engine-sql/facts-conversation.ts\n+++ b/src/core/engine-sql/facts-conversation.ts\n@@ -11,6 +11,7 @@ import type { SourceWindow } from '../page-body/derivations.ts';\n import type { FactAttribution } from '../engine.ts';\n import type { FactVisibility } from '../facts/visibility.ts';\n import { AUDIT_ROW_SOURCES, NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE } from '../facts/audit-sources.ts';\n+import { cronExcludedPageSql } from '../facts/conversation-noise-policy.ts';\n import { OWNER_MOVE_NOTE, OWNER_RELINK_NOTE } from '../facts/conversation-owner-guard.ts';\n import { retiredPageSql } from '../entities/resolve.ts';\n import { folderRestrictedSql } from '../search/private-visibility.ts';\n@@ -94,13 +95,21 @@ export async function readPrincipalCounters(raw: EngineRawRead, key: string): Pr\n   return counter ?? null;\n }\n \n+export interface ConversationPagesToExtractOptions {\n+  excludeCron?: boolean;\n+  allowedCronJobs?: readonly string[];\n+}\n+\n /** Live pages of the given types in a source that a run would extract: all of them with `force`, else those with no active outcome row. */\n-export async function countConversationPagesToExtract(raw: EngineRawRead, sourceId: string, pageTypes: string[], force: boolean): Promise<number> {\n+export async function countConversationPagesToExtract(raw: EngineRawRead, sourceId: string, pageTypes: string[], force: boolean,\n+  opts: ConversationPagesToExtractOptions = {}): Promise<number> {\n+  const allowedCronJobs = opts.allowedCronJobs ? [...opts.allowedCronJobs] : [];\n   const [row] = await raw<{ n: number | string }>(`SELECT count(*)::int AS n FROM pages p\n     WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])\n+      AND ${cronExcludedPageSql('p', '$6', '$7')}\n       AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug\n         AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))`,\n-  [sourceId, pageTypes, force, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE]);\n+  [sourceId, pageTypes, force, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, opts.excludeCron === true, allowedCronJobs]);\n   return Number(row?.n ?? 0);\n }\n \n@@ -358,17 +367,56 @@ export async function lockPageById(raw: EngineRawRead, pageId: number): Promise<\n \n export interface ClearedRelinkedFactRow { fact: string; entity_slug: string; context: string; carried: boolean }\n \n+/** The active extractor rows a publication is retiring and may therefore carry forward. */\n+export type ClearedRelinkedFactsScope =\n+  | { kind: 'none' }\n+  | { kind: 'all' }\n+  | { kind: 'windows'; replace: readonly string[]; live: readonly string[] | null };\n+\n+export interface ClearedRelinkedFactsQuery {\n+  facts: readonly string[];\n+  activeScope?: ClearedRelinkedFactsScope;\n+}\n+\n /**\n  * The page's expired conversation facts, newest first (#10443: expired rows are kept as history, so the caller takes each claim's\n  * newest prior row). `carried` marks a row a relink had linked to a still-live entity page, whose entity a replacement inherits.\n  */\n-export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string): Promise<ClearedRelinkedFactRow[]> {\n-  const { text, params } = renderFragment(sqlFragment`SELECT f.fact, f.entity_slug, f.context, (${trustedSql(RELINKED_DERIVED_ROW)}\n+export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string,\n+  query?: ClearedRelinkedFactsQuery): Promise<ClearedRelinkedFactRow[]> {\n+  const params: unknown[] = [sourceId, slug];\n+  const factsFilter = query?.facts.length ? (params.push([...query.facts]), ` AND f.fact = ANY($${params.length}::text[])`) : '';\n+  let expiryFilter = ' AND f.expired_at IS NOT NULL';\n+  let retiringActiveSql = 'FALSE';\n+  let carryEligibleSql = 'TRUE';\n+  const scope = query?.activeScope;\n+  if (scope) {\n+    expiryFilter = '';\n+    if (scope.kind === 'all') {\n+      retiringActiveSql = 'f.expired_at IS NULL';\n+    } else if (scope.kind === 'none') {\n+      carryEligibleSql = 'f.expired_at IS NOT NULL';\n+    } else {\n+      const activeParts: string[] = [];\n+      if (scope.replace.length > 0) {\n+        params.push([...scope.replace]);\n+        activeParts.push(`(f.source_window IS NOT NULL AND ${WINDOW_KEY_SQL} = ANY($${params.length}::text[]))`);\n+      }\n+      if (scope.live !== null) {\n+        params.push([...scope.live]);\n+        activeParts.push(`(f.source_window IS NULL OR NOT (${WINDOW_KEY_SQL} = ANY($${params.length}::text[])))`);\n+      }\n+      retiringActiveSql = activeParts.length > 0 ? `(f.expired_at IS NULL AND (${activeParts.join(' OR ')}))` : 'FALSE';\n+      carryEligibleSql = `(f.expired_at IS NOT NULL OR ${retiringActiveSql})`;\n+    }\n+  }\n+  return raw<ClearedRelinkedFactRow>(\n+    `SELECT f.fact, f.entity_slug, f.context, (${carryEligibleSql} AND ${RELINKED_DERIVED_ROW}\n         AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried\n       FROM facts f\n-      WHERE f.source_id = ${sourceId} AND f.source_markdown_slug = ${slug} AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NOT NULL\n-      ORDER BY f.id DESC`);\n-  return raw<ClearedRelinkedFactRow>(text, params);\n+      WHERE f.source_id = $1 AND f.source_markdown_slug = $2${factsFilter}\n+        AND f.source LIKE 'cli:extract-conversation-facts%'${expiryFilter}\n+      ORDER BY (CASE WHEN ${retiringActiveSql} THEN 0 ELSE 1 END), f.id DESC`, params);\n }\n \n // ---------------------------------------------------------------------------------------------------------------------\n"
+    },
+    {
+      "label": "coverage original member extraction",
+      "command": [
+        "git",
+        "diff",
+        "a9c0908f74bc0290ca7cd7f01944bce6f4dd512a^",
+        "a9c0908f74bc0290ca7cd7f01944bce6f4dd512a",
+        "--",
+        "src/core/engine-sql/belief.ts",
+        "src/core/belief/coverage-report.ts"
+      ],
+      "text": "diff --git a/src/core/belief/coverage-report.ts b/src/core/belief/coverage-report.ts\nindex ad41ff4758..933063181c 100644\n--- a/src/core/belief/coverage-report.ts\n+++ b/src/core/belief/coverage-report.ts\n@@ -344,9 +344,7 @@ export async function fillCommitMarks(engine: BrainEngine, sourceId: string, opt\n \n /** Sources with any coverage event in their current incarnation. */\n export async function coveredSources(engine: BrainEngine): Promise<string[]> {\n-  const rows = await engine.executeRaw<{ id: string }>(`SELECT s.id FROM sources s WHERE EXISTS (SELECT 1 FROM belief_events e\n-    WHERE e.source_id = s.id AND e.subject_kind = 'coverage' AND e.subject_key = $1 AND e.source_incarnation = s.incarnation) ORDER BY 1`, [COVERAGE_KEY]);\n-  return rows.map(r => r.id);\n+  return engine.listCoveredSources(COVERAGE_KEY);\n }\n \n /** The cycle's extract phase: a sampled drift reconcile and commit-mark fill on each covered source (or the cycle's source); failures become details. */\ndiff --git a/src/core/engine-sql/belief.ts b/src/core/engine-sql/belief.ts\nindex 4889c4e034..adbaef8262 100644\n--- a/src/core/engine-sql/belief.ts\n+++ b/src/core/engine-sql/belief.ts\n@@ -6,6 +6,7 @@\n  * (state reads, event appends, commit marks) stays in `src/core/belief/`.\n  */\n import { COVERAGE_KEY } from '../belief/keys.ts';\n+import type { BrainEngine } from '../engine.ts';\n import type { LegacyUnscopedRead } from './brands.ts';\n import { sqlFragment, trustedSql } from './fragment.ts';\n import { managedModeRowsJson } from './persistence-state.ts';\n@@ -42,3 +43,13 @@ export async function readLedgerSource(exec: LegacyUnscopedRead, sourceId: strin\n     purgesPossible: row.purges === true,\n     ...(opts.batch ? { managedRows: row.managed_rows as Array<{ enabled: unknown }>, planModePrev: String(row.plan_mode_prev) } : {}) };\n }\n+\n+/**\n+ * The sources with a belief event about `subjectKey` (`COVERAGE_KEY` for coverage) in their current incarnation, by id.\n+ * The statement `belief/coverage-report.ts` `coveredSources` sent through `executeRaw`.\n+ */\n+export async function listCoveredSources(tx: Pick<BrainEngine, 'executeRaw'>, subjectKey: string): Promise<string[]> {\n+  const rows = await tx.executeRaw<{ id: string }>(`SELECT s.id FROM sources s WHERE EXISTS (SELECT 1 FROM belief_events e\n+    WHERE e.source_id = s.id AND e.subject_kind = 'coverage' AND e.subject_key = $1 AND e.source_incarnation = s.incarnation) ORDER BY 1`, [subjectKey]);\n+  return rows.map(r => r.id);\n+}\n"
+    },
+    {
+      "label": "own takes pin introduced",
+      "command": [
+        "git",
+        "diff",
+        "73c7d9012815ac9e38317418d658917f2fde89ca^",
+        "73c7d9012815ac9e38317418d658917f2fde89ca",
+        "--",
+        "test/extract-takes-sql-pin.test.ts"
+      ],
+      "text": "diff --git a/test/extract-takes-sql-pin.test.ts b/test/extract-takes-sql-pin.test.ts\nnew file mode 100644\nindex 0000000000..ee589a4fd3\n--- /dev/null\n+++ b/test/extract-takes-sql-pin.test.ts\n@@ -0,0 +1,121 @@\n+/**\n+ * The typed reads and the delete of `gbrain extract takes` (engine-sql/takes-reads.ts, engine-sql/trust-fence.ts\n+ * `listGuardedTakeRows`, engine-sql/belief.ts `listCoveredSources`) send Postgres the statements cycle/extract-takes.ts,\n+ * generations/adapters/take-rows.ts, trust/fence-guard.ts and belief/coverage-report.ts sent through `executeRaw` before\n+ * they became typed members: the same text and the same bound values.\n+ *\n+ * Protects: the takes re-extract keeps its exact Postgres statements, including both forms of the fence-leaving read\n+ * and both forms (with and without the open-contest clause) of the batch guard.\n+ * Fails when a member's text or parameter order drifts from the statement its caller wrote by hand.\n+ * No database: the engine runs on the recording fake.\n+ */\n+import { describe, expect, test } from 'bun:test';\n+import { PostgresEngine } from '../src/core/postgres-engine.ts';\n+import { OPEN_CONTEST_SQL, WRITER_RANK_SQL } from '../src/core/engine-sql/trust-fence.ts';\n+import { trustRankSql } from '../src/core/trust/tier.ts';\n+import { TAKE_PREIMAGE_SQL } from '../src/core/engine-sql/takes-reads.ts';\n+import { makeFakeSql } from './helpers/fake-postgres-sql.ts';\n+\n+/** The (text, params) of every query statement `fn` sends. */\n+async function sent(fn: (engine: PostgresEngine) => Promise<unknown>): Promise<Array<{ text: string; params: unknown[] }>> {\n+  const fake = makeFakeSql(() => undefined);\n+  const engine = new PostgresEngine();\n+  (engine as unknown as { _sql: unknown })._sql = fake.sql;\n+  await fn(engine);\n+  return fake.trace.flatMap(s => (s.kind === 'query' ? [{ text: s.text, params: s.params }] : []));\n+}\n+\n+async function same(old: (e: PostgresEngine) => Promise<unknown>, typed: (e: PostgresEngine) => Promise<unknown>) {\n+  const before = await sent(old);\n+  expect(before).toHaveLength(1);\n+  expect(await sent(typed)).toEqual(before);\n+}\n+\n+describe('the takes re-extract sends the hand-written Postgres statements', () => {\n+  test('readLivePageIdBySlug (getPageIdForSlug)', () => same(\n+    e => e.executeRaw(`SELECT id FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL LIMIT 1`, ['notes/a', 'default']),\n+    e => e.readLivePageIdBySlug('notes/a', 'default')));\n+\n+  test('readPageTierRef (reconcileTier)', () => same(\n+    e => e.executeRaw('SELECT source_id, slug, trust_tier FROM pages WHERE id = $1', [7]),\n+    e => e.readPageTierRef(7)));\n+\n+  test('readPageTierRows (upsertProjectedTakes)', () => same(\n+    e => e.executeRaw('SELECT id,source_id,slug,trust_tier FROM pages WHERE id=ANY($1::int[])', [[3, 4]]),\n+    e => e.readPageTierRows([3, 4])));\n+\n+  test('pageHasFrontmatterKey (the FS quarantine check)', () => same(\n+    e => e.executeRaw('SELECT 1 FROM pages WHERE id=$1 AND frontmatter ? $2', [7, 'quarantine']),\n+    e => e.pageHasFrontmatterKey(7, 'quarantine')));\n+\n+  test('listTakeIdsLeavingFence, removed (unheldTakes)', () => same(\n+    e => e.executeRaw(`SELECT id FROM takes WHERE page_id = $1 AND ${'NOT (row_num = ANY($2::integer[]))'}`, [7, [1, 3]]),\n+    e => e.listTakeIdsLeavingFence(7, { change: 'removed', rowNums: [1, 3] })));\n+\n+  test('listTakeIdsLeavingFence, replaced (unheldTakes)', () => {\n+    const rows = [{ row_num: 1, claim: 'one' }, { row_num: 2, claim: 'two' }];\n+    return same(\n+      e => e.executeRaw(`SELECT id FROM takes WHERE page_id = $1 AND ${`NOT EXISTS (\n+        SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) AS f(row_num int, claim text) WHERE f.row_num = takes.row_num AND f.claim = takes.claim)`}`,\n+      [7, JSON.stringify(rows)]),\n+      e => e.listTakeIdsLeavingFence(7, { change: 'replaced', rows }));\n+  });\n+\n+  test('listTakePreimages (takePreimages)', () => {\n+    const incoming = [{ row_num: 2, claim: 'two', kind: 'take', holder: 'h' }];\n+    return same(\n+      e => e.executeRaw(`SELECT ${TAKE_PREIMAGE_SQL} AS preimage, k.id = ANY($2::bigint[]) AS gone FROM takes k\n+      LEFT JOIN jsonb_to_recordset($3::text::jsonb) AS n(row_num integer, claim text, kind text, holder text) ON n.row_num = k.row_num\n+     WHERE k.page_id = $1 AND (k.id = ANY($2::bigint[]) OR (n.row_num IS NOT NULL AND (k.claim, k.kind, k.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder)))\n+     ORDER BY k.row_num`, [7, [11, 12], JSON.stringify(incoming)]),\n+      e => e.listTakePreimages(7, [11, 12], incoming));\n+  });\n+\n+  test('TAKE_PREIMAGE_SQL keeps every take column but its vector and write attribution', () => {\n+    expect(TAKE_PREIMAGE_SQL).toBe(`jsonb_build_object('id', k.id, 'page_id', k.page_id, 'row_num', k.row_num, 'claim', k.claim, 'kind', k.kind, 'holder', k.holder,\n+  'weight', k.weight, 'since_date', k.since_date, 'until_date', k.until_date, 'source', k.source, 'superseded_by', k.superseded_by, 'active', k.active,\n+  'resolved_at', k.resolved_at, 'resolved_outcome', k.resolved_outcome, 'resolved_value', k.resolved_value, 'resolved_unit', k.resolved_unit,\n+  'resolved_source', k.resolved_source, 'resolved_by', k.resolved_by, 'resolved_quality', k.resolved_quality)`);\n+  });\n+\n+  test('deleteTakesByIds (the prune delete); an empty list sends nothing', async () => {\n+    await same(\n+      e => e.executeRaw('DELETE FROM takes WHERE id = ANY($1::bigint[])', [[11, 12]]),\n+      e => e.deleteTakesByIds([11, 12]));\n+    expect(await sent(e => e.deleteTakesByIds([]))).toEqual([]);\n+  });\n+\n+  test('findTakeId (the take-id read of upsertProjectedTakes)', () => same(\n+    e => e.executeRaw('SELECT id FROM takes WHERE page_id=$1 AND row_num=$2', [7, 2]),\n+    e => e.findTakeId(7, 2)));\n+\n+  // Main join (da99c637a7): main's member sorted `ORDER BY 1`; the cli-members line's copy of this read\n+  // (engine-sql/doctor-acc.ts listBeliefCoveredSources at de72811022) sorted `ORDER BY s.id COLLATE \"C\"`. The join kept\n+  // main's member and re-applied this line's byte order, so the hand-written statement carries it too.\n+  test('listCoveredSources (coveredSources)', () => same(\n+    e => e.executeRaw(`SELECT s.id FROM sources s WHERE EXISTS (SELECT 1 FROM belief_events e\n+    WHERE e.source_id = s.id AND e.subject_kind = 'coverage' AND e.subject_key = $1 AND e.source_incarnation = s.incarnation) ORDER BY s.id COLLATE \"C\"`, ['[\"coverage\"]']),\n+    e => e.listCoveredSources('[\"coverage\"]')));\n+\n+  for (const pending of [false, true]) {\n+    test(`listGuardedTakeRows (guardTakeRows), ${pending ? 'with' : 'without'} the open-contest clause; an empty batch sends nothing`, async () => {\n+      const incoming = [{ page_id: 3, row_num: 1, claim: 'one', kind: 'take', holder: 'h', active: true }];\n+      const gone = [{ page_id: 4, row_num: 2 }];\n+      await same(\n+        e => e.executeRaw(`SELECT x.id, x.page_id, x.row_num, x.trust_tier,\n+      CASE WHEN n.row_num IS NULL THEN 'removed' WHEN (x.claim, x.kind, x.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder) THEN 'replaced'\n+        ELSE 'deactivated' END AS change\n+    FROM takes x\n+    LEFT JOIN jsonb_to_recordset($1::text::jsonb) AS n(page_id integer, row_num integer, claim text, kind text, holder text, active boolean)\n+      ON n.page_id = x.page_id AND n.row_num = x.row_num\n+    LEFT JOIN jsonb_to_recordset($2::text::jsonb) AS g(page_id integer, row_num integer) ON g.page_id = x.page_id AND g.row_num = x.row_num\n+    WHERE x.page_id = ANY($3::integer[]) AND (${trustRankSql('x.trust_tier')} > ${WRITER_RANK_SQL}${pending ? ` OR ${OPEN_CONTEST_SQL('takes')}` : ''})\n+      AND (g.row_num IS NOT NULL OR (n.row_num IS NOT NULL\n+        AND ((x.claim, x.kind, x.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder) OR (x.active AND NOT n.active))))\n+    ORDER BY x.page_id, x.row_num FOR UPDATE OF x`,\n+        [JSON.stringify(incoming), JSON.stringify(gone), [...new Set([...incoming, ...gone].map(r => r.page_id))]]),\n+        e => e.listGuardedTakeRows({ incoming, gone, pending }));\n+      expect(await sent(e => e.listGuardedTakeRows({ incoming: [], gone: [], pending }))).toEqual([]);\n+    });\n+  }\n+});\n"
+    },
+    {
+      "label": "master vs cut original recall caller",
+      "command": [
+        "git",
+        "diff",
+        "72d115ef232ad86ee825659ed41d651aaa8a0645",
+        "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+        "--",
+        "src/core/search/fact-relevance.ts"
+      ],
+      "text": "diff --git a/src/core/search/fact-relevance.ts b/src/core/search/fact-relevance.ts\nindex ac7b88e235..9d92c0d992 100644\n--- a/src/core/search/fact-relevance.ts\n+++ b/src/core/search/fact-relevance.ts\n@@ -29,25 +29,20 @@\n  * and each caller picks its policy.\n  */\n import type { BrainEngine } from '../engine.ts';\n-import type { TrustTier } from '../trust/tier.ts';\n-import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';\n+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';\n+import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';\n+import { escapeLikePattern } from '../cjk.ts';\n import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';\n import { addDays } from '../temporal-grammar.ts';\n import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';\n-import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';\n+import { withdrawalCoversFactSql } from '../access/member-facts.ts';\n+import { renderFragment } from '../engine-sql/fragment.ts';\n import { getEmbeddingModel } from '../ai/gateway.ts';\n-import { privateProvenanceFilterUnderPolicy } from './private-visibility.ts';\n-import { factVisibilitySql, withdrawalCoversFactSql } from '../access/member-facts.ts';\n-import { quarantinedProvenanceFilterFragment } from '../quarantine.ts';\n import { namedEntity } from './entity-anchor.ts';\n-import { projectionEligibleSql } from '../eligibility/sql.ts';\n-import { escapeLikePattern } from '../cjk.ts';\n-import { supportsHnswIterativeScan } from '../vector-index.ts';\n-import { VECTOR_EXTENSION_VERSION_SQL } from './vector-statement.ts';\n-import { withVectorSettings } from './vector-settings.ts';\n+import { poolWhere, type FactPoolScope, type FactPoolFilters, type RelevanceVector } from '../engine-sql/facts-trust.ts';\n import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';\n import { RETRACTION } from './retraction-cues.ts';\n-import { SCOPED_SLOT_BASES, type SlotRow, type UnslottedTransitionRow } from '../facts/slots.ts';\n+import type { SlotRow, UnslottedTransitionRow } from '../facts/slots.ts';\n \n const STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their',\n   'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next', 'use', 'uses', 'tell']);\n@@ -105,29 +100,7 @@ export const FACTS_ARM_COSINE_MIN = 0.6;\n  */\n export const FACT_ADMISSION_FLOOR_EVIDENCE: Readonly<Record<string, string>> = {};\n \n-export interface FactPoolScope {\n-  sourceId?: string; sourceIds?: string[];\n-  /** World-only facts: worldOnlyFacts(remote) for the caller (private facts only for the local CLI and the brain owner). */\n-  worldOnly: boolean;\n-  /** #5575 read floor and activation control, applied in the pool SQL like every retrieval arm. */\n-  minTrust?: TrustTier; suppressFlagged?: boolean;\n-  /** Hide facts whose provenance page is private (resolveExcludePrivatePages for the caller). */\n-  excludePrivate: boolean;\n-}\n-\n-/** recall's fact filters, applied inside every arm before its LIMIT. */\n-export interface FactPoolFilters {\n-  /** (source_id, entity_slug) pairs the entity resolved to, one per source. */\n-  entities?: Array<{ sourceId: string; slug: string }>;\n-  sessionId?: string;\n-  /** Event time, COALESCE(valid_from, created_at). */\n-  since?: Date;\n-  /** With `since`: also facts with no event date saved in the window (recall's `include_undated`). */\n-  includeUndated?: boolean;\n-  grep?: string;\n-  /** Also pool expired, superseded and lapsed facts (recall's `include_expired`). */\n-  includeExpired?: boolean;\n-}\n+export type { FactPoolScope, FactPoolFilters };\n \n export interface FactPoolOpts {\n   depth: { keyword: number; cosine: number; entity: number };\n@@ -179,14 +152,13 @@ export type WordStems = Map<string, string[]>;\n async function wordStems(engine: BrainEngine, words: string[]): Promise<WordStems | null> {\n   if (!words.length) return new Map();\n   try {\n-    const rows = await engine.executeRaw<{ w: string; lexemes: string[] | string | null }>(\n-      `SELECT w, tsvector_to_array(to_tsvector('${getFtsLanguage()}'::regconfig, w)) AS lexemes FROM unnest($1::text[]) AS w`, [words]);\n-    return new Map(rows.map(r => {\n-      const all = Array.isArray(r.lexemes) ? r.lexemes : typeof r.lexemes === 'string' ? r.lexemes.replace(/^\\{|\\}$/g, '').split(',').filter(Boolean) : [];\n-      const whole = all.filter(l => l.length > 1 || l === r.w);\n-      return [r.w, whole.length ? whole : all];\n+    const lexemes = await engine.wordLexemes(words);\n+    return new Map([...lexemes].map(([w, all]) => {\n+      const whole = all.filter(l => l.length > 1 || l === w);\n+      return [w, whole.length ? whole : all];\n     }));\n-  } catch {\n+  } catch (err) {\n+    rethrowCapabilityRefusal(err);\n     return null;\n   }\n }\n@@ -200,7 +172,7 @@ async function wordStems(engine: BrainEngine, words: string[]): Promise<WordStem\n  */\n export const ENDED_FACT_SQL = `(f.superseded_by IS NOT NULL OR (f.expired_at IS NULL AND f.valid_until <= now()))\n   AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility\n-    AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversFactSql('w', 'f')})\n+    AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v2(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversFactSql('w', 'f')})\n   AND (f.source_markdown_slug IS NULL OR (f.dimension IS NOT NULL AND NOT ${CONVERSATION_SLOT_SQL})\n     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug))\n   AND (f.source_markdown_slug IS NOT NULL OR f.source NOT IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})\n@@ -210,52 +182,10 @@ const COLS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.vali\n \n /** The facts embedding column's type and declared dimensions, or null when there is none. */\n async function factsEmbeddingColumn(engine: BrainEngine): Promise<{ type: string; dims: number } | null> {\n-  const [row] = await engine.executeRaw<{ type: string; dims: number }>(\n-    `SELECT t.typname AS type, a.atttypmod AS dims FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid\n-     WHERE a.attrelid = to_regclass('facts') AND a.attname = 'embedding' AND NOT a.attisdropped`);\n+  const row = await engine.readFactsEmbeddingColumn();\n   return row && (row.type === 'vector' || row.type === 'halfvec') ? { type: row.type, dims: Number(row.dims) } : null;\n }\n \n-/**\n- * The pool's WHERE clause and its bound params ($1.. in order): the caller's\n- * read policy plus the filters. Arms append their own params after these.\n- */\n-function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefined): { where: string; params: unknown[] } {\n-  const params: unknown[] = [scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'], [...AUDIT_ROW_SOURCES]];\n-  const bind = (v: unknown) => { params.push(v); return `$${params.length}`; };\n-  const clauses = [\n-    filters?.includeExpired ? 'f.source_id = ANY($1::text[])' : 'f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.superseded_by IS NULL',\n-    filters?.includeExpired ? 'f.source != ALL($2::text[])' : '(f.valid_until IS NULL OR f.valid_until > now()) AND f.source != ALL($2::text[])',\n-    quarantinedProvenanceFilterFragment('f'),\n-    ...(scope.worldOnly ? [factVisibilitySql('f', ['world'])] : []),\n-    ...(scope.excludePrivate ? [privateProvenanceFilterUnderPolicy('f')] : []),\n-    projectionEligibleSql('facts', 'f', { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }),\n-  ];\n-  if (filters?.entities) {\n-    clauses.push(`(f.source_id, f.entity_slug) IN (SELECT * FROM unnest(${bind(filters.entities.map(e => e.sourceId))}::text[], ${bind(filters.entities.map(e => e.slug))}::text[]))`);\n-  }\n-  if (filters?.sessionId) clauses.push(`f.source_session = ${bind(filters.sessionId)}`);\n-  if (filters?.since) clauses.push(...(filters.includeUndated ? [] : ['f.valid_from IS NOT NULL']), `COALESCE(f.valid_from, f.created_at) >= ${bind(filters.since.toISOString())}::text::timestamptz`);\n-  if (filters?.grep?.trim()) clauses.push(`f.fact ILIKE ${bind(`%${escapeLikePattern(filters.grep.trim())}%`)} ESCAPE '\\\\'`);\n-  return { where: clauses.join(' AND '), params };\n-}\n-\n-/** The comparable-embedding predicate: same model, current text hash, same dimensions (`dims` null when the column declares the query's). */\n-const comparable = (model: string, dims: string | null) =>\n-  `f.embedding IS NOT NULL AND f.embedding_model = ${model} AND f.embedded_text_hash = md5(f.fact)${dims ? ` AND vector_dims(f.embedding) = ${dims}` : ''}`;\n-\n-/**\n- * Run with a custom plan per call. A cached generic plan (PGLite reuses named\n- * statements) cannot see the source arrays, estimates one matching fact and\n- * nests the policy anti-joins over every match: about 9x slower at 100k facts.\n- */\n-function customPlan<T>(engine: BrainEngine, sql: string, params: unknown[]): Promise<T[]> {\n-  return engine.transaction(async tx => {\n-    await tx.executeRaw('SET LOCAL plan_cache_mode = force_custom_plan');\n-    return tx.executeRaw<T>(sql, params);\n-  });\n-}\n-\n /**\n  * GST-1304: a question of up to MAX_QUERY_TERMS content terms is scored on them all. A longer one (a provider's\n  * instruction preamble ahead of the turn) is searched on its last SEARCH_TERMS and scored on the MAX_QUERY_TERMS of\n@@ -280,14 +210,9 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin\n   const literal = opts.literalFallback === true && literalQuestion(question);\n   const all = literal ? literalTerms(question) : contentTerms(question);\n   const searched = opts.distinctiveTerms && all.length > MAX_QUERY_TERMS ? all.slice(-SEARCH_TERMS) : all.slice(0, MAX_QUERY_TERMS);\n-  const { where, params } = poolPredicate(scope, opts.filters);\n   const column = queryEmbedding?.length ? await factsEmbeddingColumn(engine) : null;\n   const cosine = !!column && (column.dims <= 0 || column.dims === queryEmbedding!.length);\n-  const armParams = (extra: unknown[]) => [...params, ...extra];\n-  const vec = cosine ? { lit: `[${Array.from(queryEmbedding!).join(',')}]`, cast: column!.type === 'halfvec' ? '::halfvec' : '::vector' } : null;\n-  const n = params.length;\n-  const simParams = vec ? [vec.lit, getEmbeddingModel(), queryEmbedding!.length] : [];\n-  const simSql = vec ? `CASE WHEN ${comparable(`$${n + 2}`, `$${n + 3}`)} THEN 1 - (f.embedding <=> $${n + 1}${vec.cast}) END AS similarity` : 'NULL::float8 AS similarity';\n+  const vec = cosine ? { lit: `[${Array.from(queryEmbedding!).join(',')}]`, type: column!.type === 'halfvec' ? 'halfvec' as const : 'vector' as const } : null;\n   const allSim = vec && opts.cosineForAll;\n   const found = new Map<number, FactCandidate>();\n   const add = (rows: Array<FactCandidate & { similarity?: number | null }>, entity = false) => {\n@@ -299,51 +224,25 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin\n   };\n \n   type Row = FactCandidate & { similarity?: number | null };\n+  const vector: RelevanceVector | null = allSim ? { literal: vec!.lit, type: vec!.type, model: getEmbeddingModel(), dims: queryEmbedding!.length } : null;\n   const keyword = async (): Promise<Row[]> => {\n     if (!searched.length) return [];\n-    const p = armParams(allSim ? simParams : []);\n-    const doc = factsFtsDocument('f');\n-    const tsq = `NULLIF(replace(plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})::text, ' & ', ' | '), '')::tsquery`;\n-    // A fact holding every searched word is pooled ahead of any partial match, however many partial matches rank higher.\n-    return customPlan<Row>(engine,\n-      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${where} AND ${doc} @@ ${tsq}\n-       ORDER BY (${doc} @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})) DESC, ts_rank_cd(${doc}, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT $${p.length + 2}`,\n-      [...p, searched.join(' '), opts.depth.keyword]);\n+    return engine.listFactsForRelevance({ arm: 'keyword', scope, filters: opts.filters, vector, terms: searched.join(' '), limit: opts.depth.keyword }) as Promise<Row[]>;\n   };\n   const nearest = async (): Promise<Row[]> => {\n     if (!vec) return [];\n-    const p = armParams(simParams);\n-    const sql = `SELECT ${COLS}, ${simSql} FROM facts f WHERE ${where} AND f.embedding IS NOT NULL AND f.embedding_model = $${n + 2}${column!.dims > 0 ? '' : ` AND vector_dims(f.embedding) = $${n + 3}`}\n-       ORDER BY f.embedding <=> $${n + 1}${vec.cast} LIMIT $${p.length + 1}`;\n-    const bound = [...p, opts.depth.cosine];\n-    if (!opts.hnswIterativeScan) return engine.executeRaw<Row>(sql, bound);\n-    return engine.transaction(async tx => {\n-      const iterative = opts.hnswIterativeScan !== 'off'\n-        && supportsHnswIterativeScan((await tx.executeRaw<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);\n-      return withVectorSettings((s, v) => tx.executeRaw(s, v), iterative, opts.depth.cosine, 20_000,\n-        () => tx.executeRaw<Row>(sql, bound), undefined, opts.hnswIterativeScan);\n-    });\n+    return engine.listNearestFacts({ scope, filters: opts.filters, vector: { literal: vec.lit, type: vec.type, model: getEmbeddingModel(), dims: queryEmbedding!.length },\n+      declared: column!.dims > 0, limit: opts.depth.cosine, hnswIterativeScan: opts.hnswIterativeScan });\n   };\n   const entityFacts = async (): Promise<Row[]> => {\n     const sourceIds = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];\n     const named = await namedEntity(engine, question, { sourceIds, excludePrivate: scope.excludePrivate });\n     if (!named) return [];\n-    const p = armParams(allSim ? simParams : []);\n-    // GST-3170: a future-dated fact ranks as of when it was written, and #10288 an undated one as of when it was saved;\n-    // each branch keeps an index-ordered scan.\n-    const arm = (order: string, from: string) => `(SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${where}\n-       AND f.source_id = $${p.length + 1} AND f.entity_slug = $${p.length + 2} AND ${from} ORDER BY ${order} DESC, f.id DESC LIMIT $${p.length + 3})`;\n-    const active = await engine.executeRaw<Row>(\n-      `SELECT * FROM (${arm('f.valid_from', 'f.valid_from <= now()')} UNION ALL ${arm('f.created_at', '(f.valid_from > now() OR f.valid_from IS NULL)')}) f\n-       ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT $${p.length + 3}`,\n-      [...p, named.source_id, named.slug, opts.depth.entity]);\n+    const read = (arm: 'entity' | 'entity_ended') => engine.listFactsForRelevance({ arm, scope, filters: opts.filters, vector,\n+      entity: { sourceId: named.source_id, slug: named.slug }, limit: opts.depth.entity }) as Promise<Row[]>;\n+    const active = await read('entity');\n     if (!opts.history) return active;\n-    const ended = poolPredicate(scope, { ...opts.filters, includeExpired: true });\n-    const e = [...ended.params, ...(allSim ? simParams : [])];\n-    return [...active, ...await engine.executeRaw<Row>(\n-      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${ended.where} AND ${ENDED_FACT_SQL} AND f.source_id = $${e.length + 1} AND f.entity_slug = $${e.length + 2}\n-       ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT $${e.length + 3}`,\n-      [...e, named.source_id, named.slug, opts.depth.entity])];\n+    return [...active, ...await read('entity_ended')];\n   };\n   // Independent arms run concurrently (separate connections on Postgres); merged in a fixed order.\n   const [byKeyword, byCosine, byEntity] = await Promise.all([keyword(), nearest(), entityFacts()]);\n@@ -361,8 +260,7 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin\n  * provenance or trust narrowed after the pool read is not returned. Throws on a database error.\n  */\n export async function readPooledFacts<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]): Promise<T[]> {\n-  const { where, params } = poolPredicate(scope, filters);\n-  return engine.executeRaw<T>(`SELECT f.* FROM facts f WHERE ${where} AND f.id = ANY($${params.length + 1}::bigint[])`, [...params, [...ids]]);\n+  return await engine.listPooledFactRows(scope, filters, ids) as unknown as T[];\n }\n \n /**\n@@ -371,22 +269,9 @@ export async function readPooledFacts<T>(engine: BrainEngine, scope: FactPoolSco\n  * dimensions), per source. Only meaningful when an embedding was compared.\n  */\n export async function countUncomparableFacts(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined, dims: number): Promise<Array<{ source_id: string; n: number }>> {\n-  const { where, params } = poolPredicate(scope, filters);\n-  const model = `$${params.length + 1}`;\n   const column = await factsEmbeddingColumn(engine);\n   if (!column) return [];\n-  const declared = column.dims === dims;\n-  const active = filters?.includeExpired ? '' : ' AND f.expired_at IS NULL';\n-  // Cheap candidates first (idx_facts_unembedded, idx_facts_embedding_model), then the read policy on those rows only.\n-  const uncomparable = declared\n-    ? `SELECT f.id FROM facts f WHERE f.source_id = ANY($1::text[])${active} AND (f.embedding IS NULL OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact))\n-       UNION SELECT f.id FROM facts f WHERE f.source_id = ANY($1::text[])${active} AND (f.embedding_model IS NULL OR f.embedding_model < ${model} OR f.embedding_model > ${model})`\n-    : `SELECT f.id FROM facts f WHERE f.source_id = ANY($1::text[])${active} AND NOT (${comparable(model, `$${params.length + 2}`)})`;\n-  const rows = await customPlan<{ source_id: string; n: number | string }>(engine,\n-    `WITH u AS MATERIALIZED (${uncomparable})\n-     SELECT f.source_id, count(*) AS n FROM facts f WHERE f.id IN (SELECT id FROM u) AND ${where}\n-     GROUP BY f.source_id ORDER BY count(*) DESC, f.source_id`, [...params, getEmbeddingModel(), ...(declared ? [] : [dims])]);\n-  return rows.map(r => ({ source_id: r.source_id, n: Number(r.n) }));\n+  return engine.countUncomparableFacts({ scope, filters, dims, model: getEmbeddingModel(), declared: column.dims === dims });\n }\n \n /**\n@@ -401,45 +286,13 @@ export async function readSlotRows(\n   opts?: { includeScoped?: boolean },\n ): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {\n   if (!slots.length) return [];\n-  const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);\n-  const scopedSlots = slots.filter(s => allowedSources.has(s.source_id));\n-  if (!scopedSlots.length) return [];\n-  const { where, params } = poolPredicate(scope, { includeExpired: true });\n-  const n = params.length;\n-  const includeScoped = opts?.includeScoped === true && scopedSlots.some(s => SCOPED_SLOT_BASES.has(s.dimension));\n-  const uniqSources = [...new Set(scopedSlots.map(s => s.source_id))];\n-  const uniqSlugs = [...new Set(scopedSlots.map(s => s.entity_slug))];\n-  const uniqDims = [...new Set(scopedSlots.map(s => s.dimension))];\n-  const matchSql = includeScoped\n-    ? `EXISTS (\n-         SELECT 1 FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]) AS s(source_id, entity_slug, dimension)\n-         WHERE f.source_id = s.source_id AND f.entity_slug = s.entity_slug\n-           AND (f.dimension = s.dimension OR (s.dimension = ANY($${n + 6}::text[]) AND f.dimension LIKE s.dimension || ':%'))\n-       )`\n-    : `f.dimension = ANY($${n + 6}::text[])\n-         AND (f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]))`;\n-  const args = [\n-    ...params,\n-    scopedSlots.map(s => s.source_id),\n-    scopedSlots.map(s => s.entity_slug),\n-    scopedSlots.map(s => s.dimension),\n-    uniqSources,\n-    uniqSlugs,\n-    includeScoped ? [...SCOPED_SLOT_BASES] : uniqDims,\n-  ];\n-  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'>>(\n-    `WITH cand AS MATERIALIZED (\n-       SELECT f.* FROM facts f\n-       WHERE f.source_id = ANY($${n + 4}::text[]) AND f.entity_slug = ANY($${n + 5}::text[])\n-         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL\n-         AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL} AND f.source != ALL($2::text[])\n-         AND ${matchSql}\n-     )\n-     SELECT ${COLS} FROM cand f\n-     WHERE ${where}\n-     ORDER BY f.valid_from, f.id`,\n-    args);\n-  return rows.map(r => ({ ...r, id: Number(r.id) }));\n+  return engine.listSlotRows(scope, slots, opts);\n+}\n+\n+/** The pool's WHERE clause and its bound params ($1.. in order): the caller's read policy plus the filters (`poolWhere`, engine-sql/facts-trust.ts). */\n+function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefined): { where: string; params: unknown[] } {\n+  const { text, params } = renderFragment(poolWhere(scope, filters));\n+  return { where: text, params };\n }\n \n /**\n@@ -703,22 +556,14 @@ export async function readEntityDatedFacts(\n  */\n export async function poolUnbackedKeys(engine: BrainEngine, scope: FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>> {\n   if (!keys.length) return [];\n-  const { where, params } = poolPredicate(scope, undefined);\n-  const n = params.length;\n-  return engine.executeRaw<{ source_id: string; entity_slug: string }>(\n-    `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where} AND f.entity_slug = ANY($${n + 1}::text[])\n-       AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)\n-     ORDER BY f.source_id, f.entity_slug LIMIT $${n + 2}`, [...params, [...keys], limit]);\n+  return engine.listPoolUnbackedKeys(scope, keys, limit);\n }\n \n /** GBRA-574 B5: what marks a later fact as calling an earlier one off: saved-facts-match.ts's RETRACTION plus plain cancellation words. Fixed, never configurable. */\n const CALLED_OFF = String.raw`rumour|rumor|called off|cancelled|canceled|fell through|not happening|never happened|no longer planned`;\n-const CALL_OFF_SQL = String.raw`\\m(${RETRACTION}|${CALLED_OFF})\\M`;\n const CALL_OFF_WORDS = new RegExp(String.raw`\\b(${RETRACTION}|${CALLED_OFF})\\b`, 'gi');\n /** A cue a word or two after one of these is negated (\"not cancelled\", \"wasn't called off\", \"isn't a rumour\"). Fixed, never configurable. */\n const NEGATED = /(?:^|[^\\p{L}\\p{N}'\u2019])(?:not|never|no|[\\p{L}]+n['\u2019]t)\\s+(?:[\\p{L}\\p{N}'\u2019-]+\\s+)?$/iu;\n-/** Cue facts read per entity at most, the newest first. */\n-const CALL_OFF_DEPTH = 50;\n \n /**\n  * GBRA-574 B5: for each fact, the later facts that retract it or call it off, oldest first. One read of the cue facts\n@@ -733,26 +578,8 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope\n   const out = new Map<number, FactCandidate[]>();\n   const keyed = facts.filter((f): f is FactCandidate & { valid_from: Date | string } => !!f.entity_slug && f.valid_from != null);\n   if (!keyed.length) return out;\n-  const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);\n-  const pairs = [...new Map(keyed.filter(f => allowedSources.has(f.source_id)).map(f => [`${f.source_id}\\u0000${f.entity_slug}`, f])).values()];\n-  if (!pairs.length) return out;\n-  const { where, params } = poolPredicate(scope, undefined);\n-  const n = params.length;\n-  const uniqSources = [...new Set(pairs.map(f => f.source_id))];\n-  const uniqSlugs = [...new Set(pairs.map(f => f.entity_slug!))];\n-  const cues = await engine.executeRaw<FactCandidate>(\n-    `WITH cand AS MATERIALIZED (\n-       SELECT f.* FROM facts f\n-       WHERE f.source_id = ANY($${n + 4}::text[]) AND f.entity_slug = ANY($${n + 5}::text[])\n-         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())\n-         AND f.source != ALL($2::text[]) AND f.valid_from IS NOT NULL\n-         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($${n + 2}::text[], $${n + 3}::text[]))\n-         AND f.fact ~* $${n + 1}\n-     )\n-     SELECT ${COLS} FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank\n-       FROM cand f WHERE ${where}) f\n-     WHERE f.call_off_rank <= $${n + 6}`,\n-    [...params, CALL_OFF_SQL, pairs.map(f => f.source_id), pairs.map(f => f.entity_slug), uniqSources, uniqSlugs, CALL_OFF_DEPTH]);\n+const pairs = [...new Map(keyed.map(f => [`${f.source_id}\\0${f.entity_slug}`, f])).values()];\n+  const cues = await engine.listCallOffCueFacts(scope, pairs.map(f => ({ source_id: f.source_id, entity_slug: f.entity_slug! })));\n   const time = (v: Date | string | null) => (v == null ? Number.NaN : new Date(v).getTime());\n   const calledOff = (text: string) => [...text.matchAll(CALL_OFF_WORDS)].some(m => !NEGATED.test(text.slice(0, m.index)));\n   const terms = (slug: string, text: string) => {\n@@ -777,9 +604,7 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope\n \n /** The distinct (source_id, entity_slug) pairs with a fact in the authorized, filtered pool (the namesake check runs on these before any ranking). */\n export async function poolEntityPairs(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>> {\n-  const { where, params } = poolPredicate(scope, filters);\n-  return engine.executeRaw<{ source_id: string; entity_slug: string }>(\n-    `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where} AND f.entity_slug IS NOT NULL ORDER BY f.source_id, f.entity_slug`, params);\n+  return engine.listPoolEntityPairs(scope, filters);\n }\n \n export interface ScoredFact {\n"
+    },
+    {
+      "label": "master vs cut privacy renderer output-preserving refactors",
+      "command": [
+        "git",
+        "diff",
+        "72d115ef232ad86ee825659ed41d651aaa8a0645",
+        "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+        "--",
+        "src/core/search/private-visibility.ts"
+      ],
+      "text": "diff --git a/src/core/search/private-visibility.ts b/src/core/search/private-visibility.ts\nindex 5eb9bd5db0..928089b021 100644\n--- a/src/core/search/private-visibility.ts\n+++ b/src/core/search/private-visibility.ts\n@@ -151,13 +151,18 @@ export function folderRulesAllowedSql(alias: string, satisfied: readonly string[\n   return `(${alias}.folder_rule_ids IS NULL${listed}${lineage})${coverageSql(alias)}`;\n }\n \n+/** A page under a pending prefix, or any page while the folder-rule state is unreadable, read live from the database. */\n+export function liveCoverageSql(alias: string): string {\n+  return ` AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = ${alias}.source_id AND ${ruleCoversSql(`${alias}.slug`, 'pc.prefix')}) AND NOT (SELECT gbrain_access_state_unreadable())`;\n+}\n+\n /**\n  * The pending or invalid prefixes of the current record as a conjunct (empty when none); an ill-formed entry hides\n  * everything. Outside any caller record the prefixes are read live, so a page under a pending prefix stays hidden;\n  * a database role that row-level security keeps from reading them reads every page as covered.\n  */\n function coverageSql(alias: string): string {\n-  if (!callerAccessStore.getStore()) return ` AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = ${alias}.source_id AND ${ruleCoversSql(`${alias}.slug`, 'pc.prefix')}) AND NOT (SELECT gbrain_access_state_unreadable())`;\n+  if (!callerAccessStore.getStore()) return liveCoverageSql(alias);\n   const coverage = currentCallerAccess().folderCoverage;\n   if (!coverage.length) return '';\n   return coverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? ' AND FALSE'\n@@ -569,10 +574,31 @@ export function callerReadersAllowedSql(alias: string, row: 'page' | 'snapshot'\n \n type LabelledRecord = Pick<CallerAccess, 'identity' | 'audienceIdentities' | 'satisfiedRuleIds' | 'lineage' | 'owner'>;\n \n+/**\n+ * The two sets the SQL renderer applies for a caller's identity and satisfied folder rules: a whole set is emptied when any entry\n+ * of it is invalid (readersAllowedSql and labelledOnlySql: validIdentity; folderRulesAllowedSql and labelledOnlySql:\n+ * validQualifiedRuleId), so a caller holding one invalid entry reads nothing through that set. An engine that matches entries one\n+ * by one (the Rust store) must be sent these sets, never the raw ones.\n+ */\n+export function sqlAppliedSets(identity: readonly string[], satisfiedRuleIds: readonly string[]): { identity: string[]; satisfiedRuleIds: string[] } {\n+  return {\n+    identity: identity.length && validIdentity(identity) ? [...identity] : [],\n+    satisfiedRuleIds: satisfiedRuleIds.length && satisfiedRuleIds.every(validQualifiedRuleId) ? [...satisfiedRuleIds] : [],\n+  };\n+}\n+\n /** GBRA-108 design 1: every principal a labelled-only read may be named by (the identity, or each audience entry's). */\n-function labelledIdentity(access: LabelledRecord): string[] {\n-  const identity = [...new Set([...access.identity, ...access.audienceIdentities.flat()])].sort();\n-  return identity.length && validIdentity(identity) ? identity : [];\n+function labelledIdentity(access: Pick<LabelledRecord, 'identity' | 'audienceIdentities'>): string[] {\n+  return sqlAppliedSets([...new Set([...access.identity, ...access.audienceIdentities.flat()])].sort(), []).identity;\n+}\n+\n+/**\n+ * GBRA-108 design 1: the two sets a labelled-only conjunct tests a page against, as labelledOnlySql embeds them: the principals\n+ * the page's readers may name (empty when any is not a valid identity) and the folder rules a page may hold (empty when any\n+ * is not a valid qualified id). The Rust store takes them as data (`LabelledOnly`), so both engines judge the same sets.\n+ */\n+export function labelledOnlyTerms(access: Pick<LabelledRecord, 'identity' | 'audienceIdentities' | 'satisfiedRuleIds'>): { identity: string[]; satisfiedRuleIds: string[] } {\n+  return { identity: labelledIdentity(access), satisfiedRuleIds: sqlAppliedSets([], access.satisfiedRuleIds).satisfiedRuleIds };\n }\n \n /**\n@@ -584,8 +610,9 @@ function labelledIdentity(access: LabelledRecord): string[] {\n  * `readers` false tests only the rules (a version snapshot carries its own readers). Ids embed as validated literals.\n  */\n function labelledOnlySql(alias: string, access: LabelledRecord, readers = true): string {\n-  const identity = textArraySql(labelledIdentity(access));\n-  const satisfied = textArraySql(access.satisfiedRuleIds.every(validQualifiedRuleId) ? access.satisfiedRuleIds : []);\n+  const terms = labelledOnlyTerms(access);\n+  const identity = textArraySql(terms.identity);\n+  const satisfied = textArraySql(terms.satisfiedRuleIds);\n   const named = `(${readers ? `COALESCE(${alias}.page_readers && ${identity}, false) OR ` : ''}COALESCE(${alias}.folder_rule_ids && ${satisfied}, false))`;\n   if (!access.lineage || access.owner) return named;\n   return `(${named} OR ((${alias}.type IN ('atom', 'question', 'concept', 'event') OR ${alias}.frontmatter ? 'derived_from')\n@@ -1221,25 +1248,7 @@ export async function findPrivateOnlySlugs(\n   opts: { includeDeleted?: boolean } = {},\n ): Promise<Set<string>> {\n   if (slugs.length === 0) return new Set();\n-  const params: unknown[] = [slugs];\n-  let scopeClause = '';\n-  if (scope.sourceIds && scope.sourceIds.length > 0) {\n-    params.push(scope.sourceIds);\n-    scopeClause = `AND p.source_id = ANY($${params.length}::text[])`;\n-  } else if (scope.sourceId) {\n-    params.push(scope.sourceId);\n-    scopeClause = `AND p.source_id = $${params.length}`;\n-  }\n-  const rows = await engine.executeRaw<{ slug: string }>(\n-    `SELECT p.slug FROM pages p\n-      WHERE p.slug = ANY($1::text[])\n-        ${opts.includeDeleted ? '' : 'AND p.deleted_at IS NULL'}\n-        ${scopeClause}\n-      GROUP BY p.slug\n-      HAVING bool_and(NOT (${privatePagesFilterForCaller('p')}))`,\n-    params,\n-  );\n-  return new Set(rows.map(r => r.slug));\n+  return new Set(await engine.readPrivateOnlySlugs(slugs, scope, opts));\n }\n \n const CACHE_TTL_MS = 30_000;\n"
+    },
+    {
+      "label": "master vs cut contested caller",
+      "command": [
+        "git",
+        "diff",
+        "72d115ef232ad86ee825659ed41d651aaa8a0645",
+        "b545282377dbd48bb3f55aa33d365bc1ea3e485e",
+        "--",
+        "src/core/facts/contested-claims.ts"
+      ],
+      "text": ""
+    }
+  ]
+}
