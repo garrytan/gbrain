@@ -227,6 +227,8 @@ test('addon stress work uses enabled costs, stays separate and caps seed-piece c
   const file = 'test/shadow-seed-pieces.test.ts';
   expect(stressNeedsAddon(file)).toBe(true);
   expect(stressNeedsAddon('test/e2e/shadow-write-compare-stdio.test.ts')).toBe(true);
+  expect(stressNeedsAddon('test/e2e/shadow-write-compare.test.ts')).toBe(true);
+  expect(iterationEstimateMs('test/e2e/shadow-write-compare.test.ts', 'e2e', empty)).toBe(180_000);
   expect(stressNeedsAddon('test/scripts/nightly-e2e.test.ts')).toBe(false);
   const perIterationMs = iterationEstimateMs(file, 'unit', empty);
   expect(perIterationMs).toBe(111_000);
