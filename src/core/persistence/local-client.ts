@@ -208,8 +208,9 @@ export async function maybeDelegateLocalOperation(
   try { capability = await residentOwnerCapabilities(socketPath, () => inspectLockHolder(config.database_path), holder, options.startupWaitMs); }
   catch (error) {
     // A holder that is not a serve and answers no owner socket is another
-    // command, such as a concurrent CLI call: the engine path waits for its lock.
-    if (error instanceof PersistenceIpcTransportError && holder.serve === false) return { handled: false };
+    // command (concurrent CLI call) or an unverifiable pre-kernel legacy lock:
+    // the engine path waits for or diagnoses its lock (C-3 legacy_owner_unverified).
+    if (error instanceof PersistenceIpcTransportError && !error.sent && holder.serve !== true) return { handled: false };
     throw error;
   }
   if (!capability.operations.includes(operation) && !capability.read_extensions?.includes(operation)) {
@@ -225,6 +226,17 @@ export async function maybeDelegateLocalOperation(
       if (capability.read_env.values.GBRAIN_SCHEMA_PACK !== env.values.GBRAIN_SCHEMA_PACK) {
         throw new OperationError('known_names_schema_mismatch', "This shell's GBRAIN_SCHEMA_PACK differs from the running serve's, so the serve would answer with another definition of a person.",
           'Run the command with the same GBRAIN_SCHEMA_PACK as the serve (or none), or restart the serve with the setting you want.');
+      }
+    } else if (operation === 'get_stats' || operation === 'find_conflicts' || operation === 'entity_timeline') {
+      // GST-5927: zero-LLM/zero-embedding reads on this PGLite-only owner route ignore provider keys,
+      // search excludes, and Postgres-only statement timeouts; only get_stats with collapse_aliases
+      // consults GBRAIN_SCHEMA_PACK.
+      if (
+        operation === 'get_stats' &&
+        wireParams.collapse_aliases === true &&
+        capability.read_env.values.GBRAIN_SCHEMA_PACK !== env.values.GBRAIN_SCHEMA_PACK
+      ) {
+        return { handled: false };
       }
     } else if (behaviorEnvMismatch(capability.read_env, env) !== null) return { handled: false };
   }
