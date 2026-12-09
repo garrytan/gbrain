@@ -218,19 +218,75 @@ for (const file of files) {
     const fm = fmMatch[1];
     const composesMatch = fm.match(/^composes:[ \t]*(.*)$/m);
     if (composesMatch) {
-      const inline = composesMatch[1].trim();
-      let slugs = [];
-      if (inline && inline !== '|' && !inline.startsWith('#')) {
-        slugs = inline.replace(/^\[|\]$/g, '').split(',').map((s) => s.trim()).filter(Boolean);
-      } else {
-        // block-list form: "  - slug" or object entries ("  - skill: slug" / "    skill: slug")
-        const after = fm.slice(fm.indexOf(composesMatch[0]) + composesMatch[0].length);
-        for (const line of after.split(/\r?\n/)) {
-          if (line.trim() && !line.startsWith(' ')) break;
-          const objMatch = line.match(/^\s+(?:-\s+)?skill:\s*["']?([^"'\s#]+)["']?/);
-          if (objMatch) { slugs.push(objMatch[1]); continue; }
-          const lm = line.match(/^\s+-\s+["']?([^"'\s#:]+)["']?(?:\s|$)/);
-          if (lm) slugs.push(lm[1]);
+      const start = fm.indexOf(composesMatch[0]);
+      const lines = fm.slice(start).split(/\r?\n/);
+      const blockLines = [lines[0]];
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i];
+        if (line.trim() && !/^[ \t]/.test(line) && !/^-(?:\s|$)/.test(line)) break;
+        blockLines.push(line);
+      }
+      const slugs = [];
+      const pushString = (val) => {
+        for (const part of String(val).split(',')) {
+          const tok = part.trim().split(/\s+/)[0]?.replace(/^["']|["']$/g, '');
+          if (tok) slugs.push(tok);
+        }
+      };
+      let parsedOk = false;
+      if (typeof globalThis.Bun?.YAML?.parse === 'function') {
+        try {
+          const doc = globalThis.Bun.YAML.parse(blockLines.join('\n'));
+          if (doc && typeof doc === 'object' && 'composes' in doc) {
+            parsedOk = true;
+            const val = doc.composes;
+            if (typeof val === 'string') {
+              pushString(val);
+            } else if (Array.isArray(val)) {
+              for (const item of val) {
+                if (typeof item === 'string') {
+                  pushString(item);
+                } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+                  if (typeof item.skill === 'string' && item.skill.trim()) {
+                    slugs.push(item.skill.trim());
+                  } else {
+                    const keys = Object.keys(item);
+                    if (keys.length === 1 && item[keys[0]] == null && keys[0].trim()) {
+                      slugs.push(keys[0].trim());
+                    }
+                  }
+                }
+              }
+            }
+          }
+        } catch {
+          // Fall back to indent-aware line parser for non-strict YAML.
+        }
+      }
+      if (!parsedOk) {
+        const inline = composesMatch[1].trim();
+        if (inline && inline !== '|' && !inline.startsWith('#')) {
+          pushString(inline.replace(/^\[|\]$/g, ''));
+        } else {
+          let itemIndent = null;
+          for (const line of blockLines.slice(1)) {
+            if (!line.trim() || /^\s*#/.test(line)) continue;
+            const dashMatch = line.match(/^(\s*)-\s+(.*)$/);
+            if (dashMatch) {
+              const indent = dashMatch[1].length;
+              if (itemIndent === null) itemIndent = indent;
+              if (indent > itemIndent) continue;
+              const rest = dashMatch[2];
+              const objSkill = rest.match(/^skill:\s*["']?([^"'\s#]+)["']?/);
+              if (objSkill) { slugs.push(objSkill[1]); continue; }
+              if (/^[A-Za-z0-9_-]+:\s+\S/.test(rest)) continue;
+              const bare = rest.match(/^["']?([^"'\s#:]+)["']?(?:\s|:|$)/);
+              if (bare) slugs.push(bare[1]);
+              continue;
+            }
+            const propSkill = line.match(/^\s+skill:\s*["']?([^"'\s#]+)["']?/);
+            if (propSkill) slugs.push(propSkill[1]);
+          }
         }
       }
       for (const slug of slugs) {

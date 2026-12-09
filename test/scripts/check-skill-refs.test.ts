@@ -193,6 +193,41 @@ describe('check-skill-refs', () => {
     expect(annotated.code).toBe(1);
     expect(annotated.out).toContain('dangling-composes');
     expect(annotated.out).toContain('ghost-skill');
+
+    const nestedList = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      mkdirSync(join(skills, 'leaf-std'));
+      writeFileSync(join(skills, 'leaf-std', 'SKILL.md'), '---\nname: leaf-std\n---\nbody\n');
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        [
+          '---',
+          'name: alpha',
+          'composes:',
+          '  - skill: leaf-std',
+          '    mode: required',
+          '    sections:',
+          '      - "§1 Scope"',
+          '      - "§2 Rules"',
+          '    role: "normative rules"',
+          '---',
+          'body',
+          '',
+        ].join('\n'),
+      );
+    });
+    expect(nestedList.code).toBe(0);
+
+    const trailingColon = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        '---\nname: alpha\ncomposes:\n  - ghost-colon:\n---\nbody\n',
+      );
+    });
+    expect(trailingColon.code).toBe(1);
+    expect(trailingColon.out).toContain('dangling-composes');
+    expect(trailingColon.out).toContain('ghost-colon');
   });
 
   test('exits 2 when --skills-dir does not exist', () => {
