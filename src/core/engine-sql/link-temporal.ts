@@ -15,7 +15,7 @@
  */
 import { executeRawJsonb } from '../sql-query.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
-import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { privatePagesFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
 import {
   buildRelationshipStateWrite, temporalKeys,
   type AssertionRow, type ExistingRow, type RelationshipEvidence, type RelationshipKey, type RelationshipStateWrite, type TransitionRow,
@@ -44,7 +44,7 @@ function rows<R>(exec: Exec, fragment: SqlFragment): Promise<R[]> {
 export async function readLinkRelationshipEvidence(exec: Exec, keys: readonly RelationshipKey[]): Promise<RelationshipEvidence> {
   if (!keys.length) return { assertions: [], transitions: [], existing: [] };
   const payload = { rows: keys };
-  const assertions = await jsonbRows<AssertionRow>(exec, sqlFragment`SELECT v.from_page_id, v.to_page_id, v.link_type,
+  const assertions = await jsonbRows<AssertionRow>(exec, withoutCallerAccess(() => sqlFragment`SELECT v.from_page_id, v.to_page_id, v.link_type,
             COALESCE(l.origin_page_id, l.from_page_id) AS origin_id,
             COALESCE(l.assertion_tense, 'present') AS tense, l.created_at, f.source_id,
             (${trustedSql(privatePagesFilterFragment('o'))}) AS origin_public
@@ -52,8 +52,8 @@ export async function readLinkRelationshipEvidence(exec: Exec, keys: readonly Re
        JOIN links l ON l.from_page_id = v.from_page_id AND l.to_page_id = v.to_page_id AND l.link_type = v.link_type
        JOIN pages f ON f.id = l.from_page_id AND f.deleted_at IS NULL
        JOIN pages t ON t.id = l.to_page_id AND t.deleted_at IS NULL
-       JOIN pages o ON o.id = COALESCE(l.origin_page_id, l.from_page_id) AND o.deleted_at IS NULL AND o.source_id = f.source_id`);
-  const transitions = await jsonbRows<TransitionRow>(exec, sqlFragment`SELECT v.from_page_id, v.to_page_id, v.link_type, lt.origin_page_id AS origin_id, lt.kind,
+       JOIN pages o ON o.id = COALESCE(l.origin_page_id, l.from_page_id) AND o.deleted_at IS NULL AND o.source_id = f.source_id`));
+  const transitions = await jsonbRows<TransitionRow>(exec, withoutCallerAccess(() => sqlFragment`SELECT v.from_page_id, v.to_page_id, v.link_type, lt.origin_page_id AS origin_id, lt.kind,
             lt.occurred_on::text AS occurred_on, lt.producer, lt.created_at, f.source_id,
             (o.id IS NULL OR ${trustedSql(privatePagesFilterFragment('o'))}) AS origin_public
        FROM jsonb_to_recordset((${payload}::jsonb)->'rows') AS v(from_page_id int, to_page_id int, link_type text)
@@ -61,7 +61,7 @@ export async function readLinkRelationshipEvidence(exec: Exec, keys: readonly Re
        JOIN pages f ON f.id = lt.from_page_id AND f.deleted_at IS NULL
        JOIN pages t ON t.id = lt.to_page_id AND t.deleted_at IS NULL
        LEFT JOIN pages o ON o.id = lt.origin_page_id
-      WHERE lt.origin_page_id IS NULL OR (o.deleted_at IS NULL AND o.source_id = f.source_id)`);
+      WHERE lt.origin_page_id IS NULL OR (o.deleted_at IS NULL AND o.source_id = f.source_id)`));
   const existing = await executeRawJsonb<ExistingRow>(exec,
     `SELECT lr.from_page_id, lr.to_page_id, lr.link_type, lr.scope, lr.recorded_at, lr.retired_at, lr.evidence_hash
        FROM jsonb_to_recordset(($1::jsonb)->'rows') AS v(from_page_id int, to_page_id int, link_type text)

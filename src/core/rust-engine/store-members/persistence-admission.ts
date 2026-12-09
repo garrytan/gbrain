@@ -15,9 +15,6 @@ export const readWorktreeAdmission: StoreMember<[key: WorktreeAdmissionKey, opts
 export const completeSyncedRefresh: StoreMember<[refreshId: string], boolean> = (brain, refreshId) =>
   storeCall({ member: 'completeSyncedRefresh' }, () => brain.completeSyncedRefresh(refreshId));
 
-export const hasDeferralRoom: StoreMember<[worktreeId: string, capability: string, liveMs: number], boolean> = (brain, worktreeId, _capability, liveMs) =>
-  storeCall({ member: 'hasDeferralRoom' }, () => brain.hasDeferralRoom(worktreeId, liveMs));
-
 export const readRefreshTiming: StoreMember<[refreshId: string], RefreshTiming | null> = async (brain, refreshId) =>
   (await storeCall({ member: 'readRefreshTiming' }, () => brain.readRefreshTiming(refreshId))) ?? null;
 
