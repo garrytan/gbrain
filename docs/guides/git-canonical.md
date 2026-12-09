@@ -94,6 +94,11 @@ before the flag was set, and strict (Git wins) if it stopped after. Wait until
 `gbrain sync status --source <id> --json` shows it idle, preview again and apply
 the new hash.
 
+While any live page in the source is marked `needs_rederive`, the preview
+and the apply refuse with `git_conversion_blocked` (reason
+`rederive_hidden_pages`), because those pages are left out of the inventory.
+Wait for rederive to clear, then preview again.
+
 ### Pages with no import record: content evidence
 
 A page whose database copy differs from its committed file and that has no

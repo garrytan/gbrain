@@ -302,13 +302,16 @@ impl Store {
         Ok(rows)
     }
 
-    /// `listChronicleCoverageGapRows()`: the chronicle advisor's coverage-gap read. The live
+    /// `listChronicleCoverageGapRows(scope)`: the chronicle advisor's guarded coverage-gap read. The live
     /// `meeting`, `conversation` and `calendar-event` pages of every source updated in the last 30
     /// days (by the store clock, as the SQL reads `now()`) that own no timeline row with an event
-    /// page, each as `{ type, effective_date, effective_date_source, fm_date, fm_start }`
-    /// (`effective_date` as ISO text, the frontmatter fields as `->>` text), in page record order
-    /// (the SQL sets no order).
-    pub fn list_chronicle_coverage_gap_rows(&self) -> Result<Vec<Value>> {
+    /// page, each as `{ source_id, type, effective_date, effective_date_source, fm_date, fm_start }`
+    /// (`effective_date` as ISO text, the frontmatter fields as `->>` text), ordered by source and type.
+    /// Source grants, caller privacy and archive/rederive/quarantine guards share this read handle.
+    pub fn list_chronicle_coverage_gap_rows(
+        &self,
+        scope: &crate::page_ops::PageReadScope,
+    ) -> Result<Vec<Value>> {
         const WINDOW_US: i64 = 30 * 86_400 * 1_000_000;
         let read = self.read()?;
         let cutoff = self.env.now_micros() - WINDOW_US;
@@ -329,6 +332,7 @@ impl Store {
             return Err(e);
         }
         let mut rows = Vec::new();
+        let mut owner_only = crate::facts::OwnerOnlyCache::default();
         for page in crate::pages::all_pages(&*read)? {
             if !matches!(
                 page.page_type.as_str(),
@@ -339,12 +343,28 @@ impl Store {
             {
                 continue;
             }
+            if scope
+                .source_ids
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(&page.source_id))
+                || page.frontmatter.contains_key("quarantine")
+                || crate::generations::page_marked(&*read, page.id)?
+                || crate::sources::read_source(&*read, &page.source_id)?.is_some_and(|s| s.archived)
+            {
+                continue;
+            }
+            if let Some(policy) = &scope.exclude_private
+                && owner_only.page_hidden(&*read, &page, policy)?
+            {
+                continue;
+            }
             let field = |key: &str| {
                 page.frontmatter
                     .get(key)
                     .and_then(crate::cli_reads::entities::arrow_text)
             };
             rows.push(json!({
+                "source_id": page.source_id,
                 "type": page.page_type,
                 "effective_date": page.effective_date_us.map(crate::env::iso),
                 "effective_date_source": page.effective_date_source,
@@ -352,6 +372,12 @@ impl Store {
                 "fm_start": field("start"),
             }));
         }
+        rows.sort_by(|a, b| {
+            a["source_id"]
+                .as_str()
+                .cmp(&b["source_id"].as_str())
+                .then_with(|| a["type"].as_str().cmp(&b["type"].as_str()))
+        });
         Ok(rows)
     }
 }
@@ -668,7 +694,9 @@ mod tests {
                 "depthPageId": covered, "date": "2026-01-03", "source": "s", "summary": "x", "detail": "", "eventPageId": event,
             })).unwrap())
             .unwrap();
-        let rows = store.list_chronicle_coverage_gap_rows().unwrap();
+        let rows = store
+            .list_chronicle_coverage_gap_rows(&crate::page_ops::PageReadScope::default())
+            .unwrap();
         let mut shape: Vec<String> = rows
             .iter()
             .map(|r| json!([r["type"], r["fm_date"], r["fm_start"]]).to_string())

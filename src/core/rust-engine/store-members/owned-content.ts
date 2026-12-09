@@ -2,15 +2,15 @@
  * The owned-content reads (listOwnedContentRows, readContentReceiptBinding, the statements of
  * engine-sql/owned-content.ts) on the Rust engine. A Rust brain can be managed and holds writer bindings: the store keeps
  * the persistence brain mode, worktrees, host bindings, source bindings and write requests
- * (rust/docs/store/repair-bookkeeping.md, "Owned content"), so each member evaluates the statement's joins over those
- * records. The store keeps no `source_ingestion_receipts` (rust/docs/store/purge-absent-stores.md), so the statement's
- * company-brain exclusion never removes a row.
+ * (rust/docs/store/repair-bookkeeping.md, "Owned content"). readContentReceiptBinding evaluates the binding joins;
+ * listOwnedContentRows preserves proven-empty reads and otherwise refuses until recovery presence and a coherent
+ * composite snapshot can be read exactly. No missing count binding is called, and populated content is never empty.
  */
 import type { ContentReceiptBinding } from '../../engine-sql/owned-content.ts';
 import type { OwnedContentRow } from '../../engine-sql/doctor-sources.ts';
 import type { StoredWorktreeManifest } from '../../persistence/worktree-manifest.ts';
 import type { StoreBrain } from '../store.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { readPersistenceBrainId } from './persistence-identity.ts';
 import { readBrainMode } from './writer-release.ts';
 
@@ -35,36 +35,20 @@ async function ownerBinding(brain: StoreBrain, member: string, sourceId: string,
 const receiptKey = (sourceId: string, incarnation: string) => `shared_skills.content.v1.${sourceId}.${incarnation}`;
 
 /**
- * Each active source with a local path, a content receipt and an active owner binding, while the brain is managed (or the caller
- * inherits persistence). `pending` and `recovering` are the store's open-work counts of the source's live incarnation
- * (`sourceWorkCounts`).
+ * Empty only when a store read proves the SQL cannot have a row: no persistence identity, unmanaged without
+ * inheritance, or no selected active source with a local path. Any potential row refuses: recovery presence loses
+ * SQL NULL versus JSON null, and separate source/receipt/owner reads cannot reproduce one SQL statement's snapshot.
  */
 export const listOwnedContentRows: StoreMember<[sourceIds: readonly string[] | null, inheritsPersistence: boolean], OwnedContentRow[]> =
   async (brain, sourceIds, inheritsPersistence) => {
     const member = 'listOwnedContentRows';
     const brainId = await readPersistenceBrainId(brain);
     if (brainId === null || (!inheritsPersistence && !(await readBrainMode(brain, member)).enabled)) return [];
-    const records: Array<{ id: string; last_commit?: string | null; config: unknown; archived?: boolean }> =
+    const records: Array<{ id: string; local_path: string | null; archived: boolean }> =
       await storeCall({ member }, () => brain.listSourceRecords());
-    const rows: OwnedContentRow[] = [];
-    for (const record of records) {
-      if (record.archived === true || (sourceIds !== null && !sourceIds.includes(record.id))) continue;
-      const localPath: string | null = await storeCall({ member, sourceId: record.id }, () => brain.readSourceLocalPath(record.id));
-      const live: { incarnation: unknown } | null = localPath === null ? null : await storeCall({ member, sourceId: record.id }, () => brain.readSourceIncarnation(record.id));
-      if (localPath === null || !live) continue;
-      const incarnation = String(live.incarnation);
-      const receipt: string | null = await storeCall({ member }, () => brain.getConfig(receiptKey(record.id, incarnation)));
-      if (receipt === null || receipt === undefined) continue;
-      const owner = await ownerBinding(brain, member, record.id, incarnation);
-      if (!owner || owner.state !== 'active') continue;
-      const work: { pending: number; recovering: number } = await storeCall({ member, sourceId: record.id }, () => brain.sourceWorkCounts(record.id, incarnation));
-      rows.push({
-        id: record.id, incarnation, local_path: localPath, config: typeof record.config === 'string' ? JSON.parse(record.config) : record.config,
-        last_commit: record.last_commit ?? null, brain_id: brainId, receipt, owner_root: owner.local_path, relative_path: owner.relative_path,
-        pending: work.pending, recovering: work.recovering,
-      });
-    }
-    return rows;
+    if (!records.some(record => !record.archived && record.local_path !== null
+      && (sourceIds === null || sourceIds.includes(record.id)))) return [];
+    return refuseMember(member, 'exact recovery presence and a coherent source/receipt/owner/work snapshot are unsupported');
   };
 
 /** The source's content receipt and owner binding (the worktree in any state), or null when it has none. */
