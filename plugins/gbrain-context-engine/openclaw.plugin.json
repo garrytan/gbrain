@@ -1,0 +1,118 @@
+{
+  "id": "gbrain-context-engine",
+  "name": "GBrain Context Engine",
+  "version": "0.60.823.0",
+  "description": "Personal knowledge brain with Postgres + pgvector hybrid search",
+  "kind": "context-engine",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "database_url": {
+        "type": "string",
+        "description": "PostgreSQL connection URL (Supabase recommended)"
+      },
+      "openai_api_key": {
+        "type": "string",
+        "description": "OpenAI API key for embeddings (uses OPENAI_API_KEY env var if not set)"
+      },
+      "workspaceDir": {
+        "type": "string",
+        "description": "Absolute workspace for legacy hosts without per-session workspace context; omit for multi-agent hosts"
+      },
+      "contextFolding": {
+        "type": "boolean",
+        "description": "Fold older finished tool outputs into compact labelled notes with unfold(id) on compaction (default true; set false to delegate directly to OpenClaw summary compaction)"
+      },
+      "contextFoldingTargetRatio": {
+        "type": "number",
+        "minimum": 0.1,
+        "maximum": 0.95,
+        "description": "Target fraction of available message token room to retain after folding (default 0.5)"
+      },
+      "contextFoldingKeepSteps": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 50,
+        "description": "Number of newest tool-calling assistant steps to keep unfolded (default 2)"
+      },
+      "contextFoldingMinChars": {
+        "type": "integer",
+        "minimum": 100,
+        "maximum": 100000,
+        "description": "Minimum tool output character length before eligible for folding (default 600)"
+      },
+      "contextFoldingUnfoldCap": {
+        "type": "integer",
+        "minimum": 500,
+        "maximum": 500000,
+        "description": "Maximum characters returned by unfold(id) per call (default 12000)"
+      },
+      "contextFoldingDir": {
+        "type": "string",
+        "description": "Optional absolute directory path for persisted folded tool outputs (default ~/.gbrain/context-folds)"
+      },
+      "promptCacheMode": {
+        "type": "string",
+        "enum": [
+          "legacy",
+          "tail_ephemeral"
+        ],
+        "description": "Prompt-cache layout for OpenClaw turns: legacy (default, all context in systemPromptAddition) or tail_ephemeral (byte-frozen systemPromptAddition + ephemeral per-turn dynamic tail via before_model_request with automatic before_prompt_build/legacy fallback)"
+      },
+      "excludedAgentIds": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "OpenClaw agent IDs completely opted out of gbrain-context-engine (returns a zero-IPC pass-through ContextEngine and skips registering unfold; a workspace .gbrain-context-disabled sentinel file triggers the same opt-out)"
+      },
+      "ownerAgentIds": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [
+          "main"
+        ],
+        "description": "Allowlist of OpenClaw agent IDs permitted to receive owner-scoped brain injection and compaction checkpoint spooling (defaults to [\"main\"])"
+      },
+      "ownerSessionPatterns": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Optional explicit allowlist of owner sessionKey glob patterns eligible for owner-scoped brain injection; when non-empty, include agent:main:main if main sessions should remain eligible (shared groups, channels, relays, webhooks, non-owner senders, and non-owner spawn lineage remain excluded)"
+      },
+      "strictOwnerScope": {
+        "type": "boolean",
+        "default": false,
+        "description": "Also deny legacy calls without sessionKey, 3-segment local named sessions like agent:main:work, and subagent calls lacking verified owner parent lineage (non-owner agents, shared rooms, unverified DMs, bare custom keys, and multi-segment channel keys already fail closed by default)"
+      }
+    }
+  },
+  "uiHints": {
+    "database_url": {
+      "sensitive": true
+    },
+    "openai_api_key": {
+      "sensitive": true
+    }
+  },
+  "openclaw": {
+    "compat": {
+      "pluginApi": ">=2026.4.0"
+    }
+  },
+  "contracts": {
+    "contextEngines": [
+      "gbrain-context-engine",
+      "gbrain-context"
+    ],
+    "tools": [
+      "unfold"
+    ],
+    "conversationAccess": [
+      "read"
+    ]
+  }
+}
