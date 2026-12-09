@@ -519,6 +519,10 @@ describe('write map coverage', () => {
     return [...names].sort();
   };
 
+  test('the segmented staging lock is ignored by shadow follow because it changes no copied data', () => {
+    expect(memberKind('lockBodyStagingState')).toBe('ignored');
+  });
+
   test('every PGLite engine member is a mirrored read, a transaction, raw, ignored, read-named or mapped', () => {
     const tx = new Set<string>(SHADOW_TRANSACTION_MEMBERS);
     const unclassified = protoMembers().filter((name) => !isShadowReadMember(name) && !tx.has(name) && memberKind(name) === 'unmapped');
