@@ -160,7 +160,10 @@ describe('engine parity: fresh setup and embedding identity', () => {
       if (backend === 'postgres') {
         // The arm's second engine points at the initialised database; a database before its schema is a new one.
         const empty = await encodedPostgres(process.env.DATABASE_URL!, 'UTF8');
-        try { before = await empty.engine.readFreshContentDatabase(); } finally { await empty.close(); }
+        try {
+          before = await empty.engine.readFreshContentDatabase();
+          expect(await empty.engine.listEmbeddingStores()).toEqual([]);
+        } finally { await empty.close(); }
       } else {
         const second = ctx.unconnectedEngine();
         // This fixture must start without schema even when the parent arm uses a prepared snapshot.
@@ -209,14 +212,30 @@ describe('engine parity: fresh setup and embedding identity', () => {
   );
 
   parityTest(
+    'initialized embedding schema identity remains visible inside a transaction',
+    { methods: ['setConfig', 'initSchema', 'transaction'], timeout: 60_000 },
+    async (engine) => {
+      await seedEmbeddingConfig(engine);
+      await engine.initSchema();
+      const result = await engine.transaction(async tx => ({
+        stores: await tx.listEmbeddingStores(),
+        fresh: await tx.readFreshContentDatabase(),
+      }));
+      expect(result).toEqual({ stores: ['content_chunks', 'facts', 'query_cache', 'takes'], fresh: false });
+      return result;
+    },
+  );
+
+  parityTest(
     'reopened brains retain embedding stores and warn about disabled file settings over stored vectors',
     { methods: ['initSchema', 'setConfig', 'putPage', 'upsertChunks', 'listEmbeddingStores', 'getConfig', 'hasStoredVectors', 'readEmbeddingIdentity'], timeout: 60_000 },
     async (_engine, backend, ctx) => {
       const { engine, config } = ctx.unconnectedEngine();
-      const dir = backend === 'pglite' ? mkdtempSync('/var/tmp/gbrain-reopened-') : null;
+      const dir = backend === 'pglite' ? mkdtempSync(join(tmpdir(), 'gbrain-reopened-')) : null;
       if (dir) config.database_path = join(dir, 'brain');
       try {
         await engine.connect(config);
+        if (backend === 'postgres') await seedEmbeddingConfig(engine);
         await engine.initSchema();
         await seedEmbeddingConfig(engine);
         await engine.putPage('notes/reopened', PAGE('Reopened', 'Stored vectors survive a reopened brain.'));
