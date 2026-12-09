@@ -47,6 +47,7 @@ import {
   logBatchExhausted as auditLogBatchExhausted,
 } from '../audit/batch-retry-audit.ts';
 import { retryOnStalePlan } from '../retry-matcher.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 /** Trusted 4th argument, kept outside user-spread job options. */
 export interface TrustedSubmitOpts {
   submissionAuthority?: SubmissionAuthority;
@@ -796,6 +797,7 @@ export class MinionQueue {
    * retain the queue's normal bookkeeping semantics.
    */
   async reconcilePrivateQueue(queueName: string, reason: string): Promise<MinionJob[]> {
+    requireLegacyPart5Sql(this.engine, 'listOpenJobIdsInQueue');
     if (!isDreamInlinePrivateQueue(queueName)) {
       throw new Error(`refusing to reconcile non-private queue '${queueName}'`);
     }
@@ -892,6 +894,7 @@ export class MinionQueue {
     reason?: string;
     maxQueues?: number;
   } = {}): Promise<PrivateQueueRecoveryResult> {
+    requireLegacyPart5Sql(this.engine, 'listOwnedPrivateQueues');
     await assertNoUnreviewedJobs(this.engine);
     const result: PrivateQueueRecoveryResult = {
       scanned_queues: 0,
@@ -963,6 +966,7 @@ export class MinionQueue {
   async classifyPrivateQueueForRecovery(
     queueName: string,
   ): Promise<'orphan' | 'live' | 'unowned' | 'not_orphan'> {
+    requireLegacyPart5Sql(this.engine, 'readPrivateQueueState');
     const rows = await this.engine.executeRaw<{
       active_healthy: string | number;
       owner_ids: unknown;
@@ -1158,6 +1162,7 @@ export class MinionQueue {
    * (the channel where the notice prints); this method just sweeps.
    */
   async handleWaitingTTL(opts?: { maxPerTick?: number }): Promise<{ cancelled: number; by_name: Record<string, number> }> {
+    requireLegacyPart5Sql(this.engine, 'listStaleWaitingJobIds');
     await assertNoUnreviewedJobs(this.engine);
     const maxPerTick = Math.max(1, Math.floor(opts?.maxPerTick ?? 500));
     const ttlNames = await resolveTtlNames(this.engine);
@@ -1244,6 +1249,7 @@ export class MinionQueue {
 
   /** Prune old jobs in terminal statuses. Returns count of deleted rows. */
   async prune(opts?: { olderThan?: Date; status?: MinionJobStatus[]; dryRun?: boolean }): Promise<number> {
+    requireLegacyPart5Sql(this.engine, 'pruneJobs');
     const statuses = opts?.status ?? ['completed', 'dead', 'cancelled'];
     const olderThan = opts?.olderThan ?? new Date(Date.now() - 30 * 86400000);
 
@@ -1313,6 +1319,7 @@ export class MinionQueue {
       minutes_since_completion: number | null;
     };
   }> {
+    requireLegacyPart5Sql(this.engine, 'readJobStats');
     const since = opts?.since ?? new Date(Date.now() - 86400000);
     const wedgeQueue = opts?.queue ?? 'default';
 
@@ -1544,6 +1551,7 @@ export class MinionQueue {
    * but will be caught the next one (after re-claim). Never double-handled.
    */
   async handleTimeouts(): Promise<MinionJob[]> {
+    requireLegacyPart5Sql(this.engine, 'killTimedOutJobs');
     await assertNoUnreviewedJobs(this.engine);
     return this.engine.transaction(async (tx) => {
       // #1737: count the timed-out run as a spent attempt (terminal, no retry).
@@ -1684,6 +1692,7 @@ export class MinionQueue {
    *   timeout_ms null  -> 2 * lockDurationMs * max_stalled
    */
   async handleWallClockTimeouts(lockDurationMs: number): Promise<MinionJob[]> {
+    requireLegacyPart5Sql(this.engine, 'killWallClockJobs');
     await assertNoUnreviewedJobs(this.engine);
     return this.engine.transaction(async (tx) => {
       // W0 (D5.12): same parents-first discover/lock/kill shape as
@@ -2024,6 +2033,7 @@ export class MinionQueue {
    * a key for weeks must not accumulate one stack entry per retry).
    */
   async deferJob(id: number, lockToken: string, note: string, delayMs: number): Promise<MinionJob | null> {
+    requireLegacyPart5Sql(this.engine, 'delayActiveJob');
     const rows = await this.engine.executeRaw<Record<string, unknown>>(
       `UPDATE minion_jobs SET
         status = 'delayed', error_text = $1,
@@ -2163,6 +2173,7 @@ export class MinionQueue {
 
   /** Detect and handle stalled jobs. Single CTE, no off-by-one. Returns affected jobs. */
   async handleStalled(graceMsOverride?: number): Promise<{ requeued: MinionJob[]; dead: MinionJob[] }> {
+    requireLegacyPart5Sql(this.engine, 'resolveStrandedParents');
     await assertNoUnreviewedJobs(this.engine);
     // W0 fix-wave (Tier-1 #4): the dead-letter branch previously emitted NO
     // child_done and never unblocked aggregator parents — a child that died
@@ -2266,6 +2277,7 @@ export class MinionQueue {
    * on_child_fail='continue'/'ignore' doesn't strand the parent.
    */
   async resolveParent(parentId: number): Promise<MinionJob | null> {
+    requireLegacyPart5Sql(this.engine, 'resolveParentJob');
     const rows = await this.engine.executeRaw<Record<string, unknown>>(
       `UPDATE minion_jobs SET status = 'waiting', started_at = NULL, updated_at = now()
        WHERE id = $1 AND status = 'waiting-children'
@@ -2282,6 +2294,7 @@ export class MinionQueue {
 
   /** Fail the parent when a child fails with fail_parent policy. */
   async failParent(parentId: number, childId: number, errorText: string): Promise<MinionJob | null> {
+    requireLegacyPart5Sql(this.engine, 'failParentJob');
     const rows = await this.engine.executeRaw<Record<string, unknown>>(
       `UPDATE minion_jobs SET status = 'failed', lock_token = NULL, lock_until = NULL,
         error_text = $1, finished_at = now(), updated_at = now()
@@ -2343,6 +2356,7 @@ export class MinionQueue {
 
   /** Read unread inbox messages for a job. Token-fenced. Marks messages as read. */
   async readInbox(jobId: number, lockToken: string): Promise<InboxMessage[]> {
+    requireLegacyPart5Sql(this.engine, 'readJobInbox');
     // Verify lock ownership
     const lockCheck = await this.engine.executeRaw<{ id: number }>(
       `SELECT id FROM minion_jobs WHERE id = $1 AND lock_token = $2 AND status = 'active'`,
@@ -2397,6 +2411,7 @@ export class MinionQueue {
 
   /** Remove a child's dependency on its parent. */
   async removeChildDependency(childId: number): Promise<void> {
+    requireLegacyPart5Sql(this.engine, 'detachChildJob');
     await this.engine.executeRaw(
       `UPDATE minion_jobs SET parent_job_id = NULL, updated_at = now() WHERE id = $1`,
       [childId]
@@ -2452,6 +2467,7 @@ export class MinionQueue {
    * fence; the in-memory check just gives a faster error.
    */
   async addAttachment(jobId: number, input: AttachmentInput): Promise<Attachment> {
+    requireLegacyPart5Sql(this.engine, 'listJobAttachmentNames');
     await this.ensureSchema();
 
     // Verify job exists (FK guarantees this on insert too, but explicit error is clearer)
@@ -2489,6 +2505,7 @@ export class MinionQueue {
 
   /** List attachments for a job (metadata only, no bytes). */
   async listAttachments(jobId: number): Promise<Attachment[]> {
+    requireLegacyPart5Sql(this.engine, 'listJobAttachments');
     const rows = await this.engine.executeRaw<Record<string, unknown>>(
       `SELECT id, job_id, filename, content_type, storage_uri, size_bytes, sha256, created_at
        FROM minion_attachments
@@ -2504,6 +2521,7 @@ export class MinionQueue {
    * The bytes are returned as a Buffer (Uint8Array under the hood).
    */
   async getAttachment(jobId: number, filename: string): Promise<{ meta: Attachment; bytes: Buffer } | null> {
+    requireLegacyPart5Sql(this.engine, 'getJobAttachment');
     const rows = await this.engine.executeRaw<Record<string, unknown>>(
       `SELECT id, job_id, filename, content_type, storage_uri, size_bytes, sha256, created_at, content
        FROM minion_attachments
@@ -2529,6 +2547,7 @@ export class MinionQueue {
 
   /** Delete an attachment by job + filename. Returns true if a row was removed. */
   async deleteAttachment(jobId: number, filename: string): Promise<boolean> {
+    requireLegacyPart5Sql(this.engine, 'deleteJobAttachment');
     const rows = await this.engine.executeRaw<{ id: number }>(
       `DELETE FROM minion_attachments WHERE job_id = $1 AND filename = $2 RETURNING id`,
       [jobId, filename]
