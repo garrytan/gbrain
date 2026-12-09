@@ -26,6 +26,7 @@ export const PAGES_MEMBERS = {
   requestGitHoldRetry: 'persistence_journal',
   hasSharedSkillPack: 'sources',
   resolveChainAnchorRows: 'pages',
+  probeTargetRows: 'pages',
   listLiveSlugSourceIds: 'pages',
   nextLivePageAfter: 'pages',
   readDatabaseClock: 'pages',
@@ -43,6 +44,7 @@ export const PAGES_MEMBERS = {
   readPageIndexingState: 'pages',
   readWriteVisibilityProbe: 'pages',
   listSlugAliases: 'pages',
+  readStoredSlugSpellings: 'pages',
   readPageTrustRows: 'pages',
   readOwnerOnlySourcesPresent: 'pages', // held: no Rust store member yet; served later as 'sources'
   readOwnerOnlySourceConfig: 'pages', // held: no Rust store member yet; served later as 'sources'

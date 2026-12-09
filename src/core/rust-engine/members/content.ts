@@ -35,6 +35,8 @@ export const CONTENT_MEMBERS = {
   projectionRebuildProgress: 'health',
   readProjectionReadinessGeneration: 'health',
   readProjectionReadiness: 'health',
+  readWindowChunk: 'chunks',
+  countPageChunks: 'chunks',
   readRequestIndexStates: 'persistence_journal',
   hasSegmentStorage: 'page_body',
   readLatestVersionId: 'page_versions',
@@ -43,6 +45,7 @@ export const CONTENT_MEMBERS = {
   readSegmentedEmbedPage: 'page_body',
   deleteRewrittenSegmentDerivations: 'page_body',
   hasUnsealedPages: 'chunks',
+  resolveFrozenHits: 'chunks',
   readPageEmbeddingBudget: 'pages', // held: no Rust store member yet; served later as 'embeddings'
   recordPageEmbeddingHold: 'pages', // held: no Rust store member yet; served later as 'embeddings'
   openPageEmbeddingHold: 'pages', // held: no Rust store member yet; served later as 'embeddings'

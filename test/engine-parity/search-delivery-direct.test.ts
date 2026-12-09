@@ -1,0 +1,48 @@
+/** Typed target probing and frozen evidence delivery produce the same visible rows on every engine. */
+import { describe, expect } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { probeTarget } from '../../src/core/search/explain-target.ts';
+import { resolveFrozenHits } from '../../src/core/search/evidence-delivery.ts';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { chunk, installChunks } from './chunk-fixtures.ts';
+
+const { parityTest } = parityArms(testBackends());
+const page = (title: string, body: string) => ({ type: 'note', title, compiled_truth: body, timeline: '' });
+
+async function seed(engine: BrainEngine, backend: 'pglite' | 'postgres' | 'rust') {
+  await createSource(engine, backend, 'other');
+  await engine.putPage('notes/target', page('Default target', 'default delivery body'));
+  await installChunks(engine, 'notes/target', [chunk(0, 'default first'), chunk(1, 'default second')]);
+  await engine.putPage('notes/target', page('Other target', 'other delivery body'), { sourceId: 'other' });
+  await installChunks(engine, 'notes/target', [chunk(0, 'other first')], { sourceId: 'other' });
+}
+
+describe('engine parity: typed search delivery reads', () => {
+  parityTest('probeTargetRows preserves readable source byte order through explain-target',
+    { methods: ['putPage', 'sealChunks', 'probeTargetRows'] }, async (engine, backend) => {
+      await seed(engine, backend);
+      const all = await probeTarget(engine, 'notes/target', {});
+      const other = await probeTarget(engine, 'notes/target', { sourceId: 'other' });
+      expect(all.map(row => [row.source_id, row.chunks, row.embedded])).toEqual([['default', 2, 0], ['other', 1, 0]]);
+      expect(other.map(row => row.source_id)).toEqual(['other']);
+      return { all, other };
+    });
+
+  parityTest('resolveFrozenHits preserves frozen hit order and marks missing chunks unresolved through evidence delivery',
+    { methods: ['putPage', 'sealChunks', 'getChunks', 'resolveFrozenHits'] }, async (engine, backend) => {
+      await seed(engine, backend);
+      const [defaultChunk] = await engine.getChunks('notes/target');
+      const [otherChunk] = await engine.getChunks('notes/target', { sourceId: 'other' });
+      const output = await resolveFrozenHits(engine, [
+        { source_id: 'other', slug: 'notes/target', chunk_id: otherChunk!.id, score: 4 },
+        { source_id: 'default', slug: 'notes/target', chunk_id: defaultChunk!.id, score: 3 },
+        { source_id: 'default', slug: 'notes/target', chunk_id: 2147483647, score: 2 },
+      ], {});
+      expect(output.rows.map(row => [row.source_id, row.chunk_text, row.score])).toEqual([
+        ['other', 'other first', 4], ['default', 'default first', 3],
+      ]);
+      expect(output.unresolved).toEqual([2]);
+      return { rows: output.rows.map(({ page_id: _pageId, chunk_id: _chunkId, ...row }) => row), unresolved: output.unresolved };
+    });
+});
