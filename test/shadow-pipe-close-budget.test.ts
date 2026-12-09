@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,13 +7,20 @@ import { attachShadowParts } from '../src/shadow/attach.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+let engine: PGLiteEngine;
+beforeAll(async () => {
+  engine = new PGLiteEngine();
+  await engine.connect({} as never);
+});
+afterAll(async () => {
+  await (engine as unknown as { _closingWork?: Promise<void> })._closingWork;
+  await engine.disconnect();
+});
 test('a slow pipe drain includes earlier hooks and leaves a margin below the real 5000ms close deadline', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'shadow-pipe-budget-'));
-  const engine = new PGLiteEngine();
   let allowance: number | undefined;
   let elapsedAtDrain = 0;
   try {
-    await engine.connect({} as never);
     engine.registerBeforeDisconnect(() => wait(600));
     const { supervisor } = attachShadowParts(engine, dir, { version: 1, enabled: true, primary_engine: 'pglite', queue_bound: 64, sample_rate: 1 } as never,
       { supervisor: { drainMs: 6000 } });
