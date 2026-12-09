@@ -64,8 +64,13 @@ test.skipIf(!HAVE_ADDON)('an older addon refuses a brain in a newer store format
   const format = JSON.parse(text) as Record<string, unknown>;
   const storedVersion = format.format_version;
   expect(typeof storedVersion, 'FORMAT names its stored format version').toBe('number');
-  expect(addon.formatVersions as number[], 'the stored format is one this addon advertises').toContain(storedVersion);
-  const newer = Math.max(...(addon.formatVersions as number[])) + 1;
+  if (typeof storedVersion !== 'number') throw new Error('FORMAT does not name a numeric format version');
+  const advertisedVersions = addon.formatVersions;
+  if (!advertisedVersions.every((version): version is number => typeof version === 'number')) {
+    throw new Error('the addon does not advertise only numeric format versions');
+  }
+  expect(advertisedVersions, 'the stored format is one this addon advertises').toContain(storedVersion);
+  const newer = Math.max(...advertisedVersions) + 1;
   format.format_version = newer;
   writeFileSync(formatFile, JSON.stringify(format));
   const before = snapshot(dir);
