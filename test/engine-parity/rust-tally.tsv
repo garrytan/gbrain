@@ -23,6 +23,7 @@ test/engine-parity/chunk-reads.test.ts	14	0
 test/engine-parity/chunk-safe-fence.test.ts	3	0
 test/engine-parity/chunk-vector-overflow.test.ts	1	0
 test/engine-parity/chunks.test.ts	16	0
+test/engine-parity/belief-ledger.test.ts	13	1
 test/engine-parity/cli-reads-export.test.ts	17	1
 test/engine-parity/cli-reads-import.test.ts	21	0
 test/engine-parity/cli-reads-ops.test.ts	25	0
@@ -101,6 +102,7 @@ test/engine-parity/facts-cycle.test.ts	15	0
 test/engine-parity/facts-doctor.test.ts	17	0
 test/engine-parity/facts-purge.test.ts	30	0
 test/engine-parity/facts-relink-carry-options.test.ts	1	0
+test/engine-parity/facts-trust-owner.test.ts	8	0
 test/engine-parity/facts-unique-violation.test.ts	3	0
 test/engine-parity/facts.test.ts	34	0
 test/engine-parity/family-tail-sites.test.ts	4	0
