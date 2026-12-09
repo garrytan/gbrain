@@ -2010,7 +2010,7 @@ async function routeEngineFreeSubcommands(command: string, args: string[]): Prom
     if (!mcpNeedsEngine(args)) { await runMcp(args); return true; }
     const cfg = loadConfig();
     if (isThinClient(cfg)) {
-      await (await import('../commands/thin-client-routing.ts')).refuseThinClientMcp(thinRefusalSubcommand('mcp'), args.includes('--json'));
+      await (await import('../commands/thin-client-routing.ts')).refuseThinClientMcp(thinRefusalSubcommand('mcp'), true);
     }
     if (cfg?.database_path && !cfg.database_url) {
       const { probeLivePgliteHolder } = await import('../core/bootstrap/uninstall.ts');
@@ -2419,6 +2419,7 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   if (command === 'jobs') {
     const cfgJobs = loadConfig();
     if (isThinClient(cfgJobs)) {
+      if (getCliOptions().brain) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), 'jobs');
       const jobsSub = args[0];
       if (jobsSub === 'list' || jobsSub === 'get' || jobsSub === 'wait') {
         const { runJobs } = await import('../commands/jobs.ts');

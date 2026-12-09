@@ -93,12 +93,12 @@ async function runInitBranches(args: string[]) {
     return initRemoteMcp({ args, jsonOutput, isForce, isNonInteractive });
   }
 
-  // Re-run & host-only guard (A8 + GST-6066): refuse non---mcp-only init on thin clients (incl. --migrate-only & launcher-root --force).
+  // Re-run & host-only guard (A8 + GST-6066): refuse non---mcp-only init on thin clients (incl. --migrate-only & active/prepared launcher-root --force).
   const existing = loadConfigFileOnly();
-  const isLauncherRoot = existsSync(gbrainPath('harness-connection.json'));
-  if (isThinClient(existing) && (isLauncherRoot || isMigrateOnly || !isForce)) {
-    const { refuseThinClientInit } = await import('./thin-client-routing.ts');
-    await refuseThinClientInit(existing!.remote_mcp!.mcp_url, { configFile: configPath(), isLauncherRoot, isMigrateOnly, jsonOutput });
+  const { readActiveLauncherReceipt, refuseThinClientInit } = await import('./thin-client-routing.ts');
+  const receipt = await readActiveLauncherReceipt(gbrainPath('harness-connection.json'));
+  if (receipt.active || (isThinClient(existing) && (isMigrateOnly || !isForce))) {
+    await refuseThinClientInit(existing?.remote_mcp?.mcp_url ?? receipt.mcpUrl ?? '(harness-connection.json)', { configFile: configPath(), isLauncherRoot: receipt.active, isMigrateOnly, jsonOutput });
   }
 
   // Schema-only path: apply initSchema against the already-configured engine
@@ -1029,7 +1029,7 @@ async function initRemoteMcp(opts: {
     console.log('Next steps:');
     console.log(`  1. Configure your agent's MCP client to point at ${config.remote_mcp!.mcp_url} (Claude Desktop / Hermes / openclaw).`);
     console.log('  2. Run `gbrain doctor` to re-verify connectivity at any time.');
-    console.log('  3. Run `gbrain remote ping` after writing markdown if you want the host to re-index immediately (Tier B).');
+    console.log('  3. Run `gbrain remote ping` to verify connectivity, or `gbrain remote ping --sync` (admin + git-backed source) to enqueue a host sync.');
   }
 }
 

@@ -12,6 +12,7 @@ import { shellQuote } from '../mcp-registration.ts';
 import type { CatalogProvenance } from '../grants/profiles.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { EXECUTION_PREREQUISITES, addedOnlyByName, requiresExplicitApproval } from '../ops/execution-prerequisites.ts';
+import { NO_SOURCES } from '../source-id.ts';
 
 type GrantSurface = 'verbs' | 'core' | 'starter' | 'full';
 
@@ -381,6 +382,7 @@ export function filterCallableOperations<T extends OperationMeta & Pick<Operatio
   ops: readonly T[],
   opts: CallableOpsFilterOptions,
 ): T[] {
+  if (opts.auth?.sourceId === NO_SOURCES) return [];
   const transport = opts.transport ?? 'http';
   const extraOps = opts.extraOps ?? (opts.auth ? grantedCompatOpsForAuth(opts.auth, opts.surface, opts.surfaceCeiling) : undefined);
   const attest = opts.attest ?? null;
@@ -395,6 +397,7 @@ export function filterCallableOperations<T extends OperationMeta & Pick<Operatio
       extraOps,
     })
     && (!opts.auth || opAllowedForBoundClient(opts.auth, op))
+    && (!addedOnlyByName(op.name) || (opts.auth ? Boolean(opts.auth.allowedOperations?.includes(op.name)) : Boolean(opts.allowedOps?.has(op.name))))
     && (!attest || (attest.ops.includes(op.name) && attestableOp(op.name, op))),
   );
 }

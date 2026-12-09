@@ -21,7 +21,7 @@
  */
 
 import { loadConfig, isThinClient } from '../core/config.ts';
-import { callRemoteTool, unpackToolResult, RemoteMcpError } from '../core/mcp-client.ts';
+import { callRemoteTool, listRemoteTools, unpackToolResult, RemoteMcpError } from '../core/mcp-client.ts';
 import type { DoctorReport, Check } from './doctor.ts';
 import { fixLine } from './doctor/check-fix.ts';
 
@@ -104,15 +104,49 @@ async function runRemotePing(config: NonNullable<ReturnType<typeof loadConfig>>,
   }
 
   const startMs = Date.now();
-  let identity: Record<string, unknown>;
+  let identity: Record<string, unknown> | null = null;
+  let whoamiFallbackReason: string | null = null;
+  let fallbackToolsCount: number | null = null;
   try {
     const res = await callRemoteTool(config, 'whoami', {});
-    identity = unpackToolResult<Record<string, unknown>>(res);
+    const unpacked = unpackToolResult<unknown>(res);
+    if (!unpacked || typeof unpacked !== 'object' || Array.isArray(unpacked)) {
+      throw new Error('whoami returned an invalid response payload');
+    }
+    identity = unpacked as Record<string, unknown>;
   } catch (e) {
-    failWhoamiPing(e, json);
+    const msg = e instanceof Error ? e.message : String(e);
+    if (isWhoamiSurfaceUnavailable(msg)) {
+      try {
+        const listed = await listRemoteTools(config);
+        whoamiFallbackReason = msg;
+        fallbackToolsCount = listed.length;
+      } catch (fallbackErr) {
+        failWhoamiPing(fallbackErr, json);
+      }
+    } else {
+      failWhoamiPing(e, json);
+    }
   }
 
   const latencyMs = Date.now() - startMs;
+  if (!identity) {
+    if (json) {
+      console.log(JSON.stringify({
+        status: 'ok',
+        mode: 'tools_list',
+        mcp_url: config.remote_mcp!.mcp_url,
+        latency_ms: latencyMs,
+        whoami_unavailable: whoamiFallbackReason,
+        available_operations_count: fallbackToolsCount,
+      }));
+    } else {
+      console.log(
+        `Remote host reachable (${latencyMs}ms) — authenticated tools/list succeeded (ops=${fallbackToolsCount ?? 0}; whoami not exposed on this grant/surface).`,
+      );
+    }
+    process.exit(0);
+  }
   const transport = typeof identity.transport === 'string' ? identity.transport : null;
   const scopes = Array.isArray(identity.scopes) ? identity.scopes.filter((s): s is string => typeof s === 'string') : [];
   const profile = typeof identity.profile === 'string' ? identity.profile : null;
@@ -246,6 +280,10 @@ function failWhoamiPing(e: unknown, json: boolean): never {
     console.error(`Remote ping failed: ${msg}`);
   }
   process.exit(1);
+}
+
+function isWhoamiSurfaceUnavailable(message: string): boolean {
+  return /unknown tool|tool .*not found|method not found|-32601|operation_not_allowed|outside this client'?s approved operation snapshot|not available on|not exposed|surface/i.test(message);
 }
 
 function failSyncPing(e: unknown, json: boolean): never {

@@ -176,6 +176,23 @@ describe('PR 1B.1 & 1B.2: unified callable-ops filter & legacy whoami', () => {
     expect(oauthCaps.federated_read).toEqual(['default']);
     expect((oauthCaps as Record<string, unknown>).write_source).toBeUndefined();
     expect((oauthCaps as Record<string, unknown>).read_sources).toBeUndefined();
+
+    // Unconditional grant checks: reveal_secret requires explicit snapshot membership, and NO_SOURCES returns []
+    expect(directCallable).not.toContain('reveal_secret');
+    expect(oauthCaps.available_operations).not.toContain('reveal_secret');
+    const withReveal = filterCallableOperations(operations, {
+      transport: 'http',
+      surface: 'full',
+      surfaceCeiling: 'full',
+      scopes: adminOAuth.scopes,
+      publishGates,
+      auth: { ...adminOAuth, allowedOperations: ['get_page', 'reveal_secret'] },
+    }).map(op => op.name);
+    expect(withReveal).toContain('reveal_secret');
+
+    const { NO_SOURCES } = await import('../src/core/source-id.ts');
+    const noSourcesCaps = await resolveAuthCapabilities({ ...adminOAuth, sourceId: NO_SOURCES, allowedSources: [] }, engine, cfg, { surfaceCeiling: 'full' });
+    expect(noSourcesCaps.available_operations).toEqual([]);
   });
 
   test('attested actor narrows available_operations and sharedSkillToolAccess identically to serve-http-mcp', async () => {
@@ -301,13 +318,15 @@ describe('PR 1B.3: host-only structured Agent Operator v1 refusals', () => {
     ];
     const results = await runCliBatch(cmds, { home: thinHome, env, timeoutMs: 60_000 });
 
-    const byCmd = (idx: number) => {
+    const byCmd = (idx: number, expectedActor: 'host_admin' | 'user' = 'host_admin') => {
       const r = results[idx]!;
       expect(r.exitCode, `cmd=${cmds[idx]!.join(' ')} stderr=${r.stderr}`).toBe(1);
       const doc = JSON.parse(r.stdout.trim());
       expect(doc.code, `cmd=${cmds[idx]!.join(' ')}`).toBe('requires_local_engine');
-      expect(doc.fix?.next, `cmd=${cmds[idx]!.join(' ')}`).toBe('tell_user_to_run');
-      expect(doc.fix?.actor, `cmd=${cmds[idx]!.join(' ')}`).toBe('host_admin');
+      expect(doc.fix?.actor, `cmd=${cmds[idx]!.join(' ')}`).toBe(expectedActor);
+      if (expectedActor === 'host_admin') {
+        expect(doc.fix?.next, `cmd=${cmds[idx]!.join(' ')}`).toBe('tell_user_to_run');
+      }
       return { r, doc };
     };
 
@@ -328,12 +347,14 @@ describe('PR 1B.3: host-only structured Agent Operator v1 refusals', () => {
     expect(googleConnect.doc.ok).toBe(false);
     expect(existsSync(join(thinHome, '.gbrain', 'creds'))).toBe(false);
 
-    // init & init --migrate-only: v1 requires_local_engine + preserves legacy reason
-    const initPlain = byCmd(4);
+    // init (client-side recovery; NEVER prescribes bare gbrain init on host!) & init --migrate-only (host_admin)
+    const initPlain = byCmd(4, 'user');
     expect(initPlain.doc.reason).toBe('thin_client_config_present');
     expect(initPlain.doc.suggestion).not.toContain('Pass --force to overwrite');
-    const initMigrate = byCmd(5);
+    expect(initPlain.doc.fix?.argv).toEqual(['gbrain', 'init', '--mcp-only', '--force']);
+    const initMigrate = byCmd(5, 'host_admin');
     expect(initMigrate.doc.reason).toBe('thin_client_config_present');
+    expect(initMigrate.doc.fix?.argv).toEqual(['gbrain', 'init', '--migrate-only']);
 
     // agent register: v1 requires_local_engine + preserves legacy ok/reason
     const agentReg = byCmd(6);
@@ -353,7 +374,7 @@ describe('PR 1B.3: host-only structured Agent Operator v1 refusals', () => {
     expect(byCmd(10).doc.why ?? byCmd(10).doc.suggestion).toContain('submit_agent');
   }, 120_000);
 
-  test('gbrain init --force inside a harness launcher root is hard-refused and preserves remote_mcp', async () => {
+  test('gbrain init --force inside a harness launcher root (incl. prepared-only receipt) is hard-refused', async () => {
     const before = readFileSync(join(launcherRoot, '.gbrain', 'config.json'), 'utf8');
     const r = await runCli(['init', '--force', '--pglite', '--no-embedding', '--non-interactive', '--json'], {
       home: launcherRoot,
@@ -363,23 +384,53 @@ describe('PR 1B.3: host-only structured Agent Operator v1 refusals', () => {
     expect(r.exitCode).toBe(1);
     const doc = JSON.parse(r.stdout.trim());
     expect(doc.code).toBe('requires_local_engine');
-    expect(doc.fix?.next).toBe('tell_user_to_run');
-    expect(doc.fix?.actor).toBe('host_admin');
+    expect(doc.fix?.actor).toBe('user');
+    expect(doc.fix?.argv).toEqual(['gbrain', 'connect', '--status']);
+    expect(doc.suggestion).not.toContain('--replace');
     expect(readFileSync(join(launcherRoot, '.gbrain', 'config.json'), 'utf8')).toBe(before);
+
+    // Prepared-only receipt (interrupted install before config.json existed) must STILL refuse init --force
+    const preparedRoot = mkdtempSync(join(tmpdir(), 'gbrain-pr1b-prepared-'));
+    try {
+      mkdirSync(join(preparedRoot, '.gbrain'), { recursive: true });
+      writeFileSync(join(preparedRoot, '.gbrain', 'harness-connection.json'), JSON.stringify({ status: 'prepared', mcp_url: 'http://127.0.0.1:1/mcp' }));
+      const rp = await runCli(['init', '--force', '--pglite', '--no-embedding', '--non-interactive', '--json'], {
+        home: preparedRoot,
+        env,
+        timeoutMs: 60_000,
+      });
+      expect(rp.exitCode).toBe(1);
+      const pdoc = JSON.parse(rp.stdout.trim());
+      expect(pdoc.code).toBe('requires_local_engine');
+      expect(existsSync(join(preparedRoot, '.gbrain', 'config.json'))).toBe(false);
+    } finally {
+      rmSync(preparedRoot, { recursive: true, force: true });
+    }
   }, 60_000);
 
-  test('gbrain google --help still exits 0 on a thin client', async () => {
-    const r = await runCli(['google', '--help'], { home: thinHome, env, timeoutMs: 60_000 });
-    expect(r.exitCode).toBe(0);
-    expect(r.stdout).toContain('gbrain google');
-  });
+  test('thin-client mcp grant emits JSON by default without --json and --brain jobs cancel is refused', async () => {
+    const [mcpNoFlag, brainJobs, badDelay, googleHelp] = await runCliBatch([
+      ['mcp', 'grant', 'alice-example', '--harness', 'grok-bot', '--profile', 'memory-writer', '--source', 'default', '--url', 'https://brain.example/mcp'],
+      ['--brain', 'other', 'jobs', 'cancel', '42', '--json'],
+      ['jobs', 'submit', 'sync', '--delay', 'abc', '--json'],
+      ['google', '--help'],
+    ], { home: thinHome, env, timeoutMs: 60_000 });
 
-  test('gbrain jobs submit rejects malformed --delay with exit 2 and no RPC', async () => {
-    const r = await runCli(['jobs', 'submit', 'sync', '--delay', 'abc', '--json'], { home: thinHome, env, timeoutMs: 60_000 });
-    expect(r.exitCode).toBe(2);
-    const doc = JSON.parse(r.stdout.trim());
-    expect(doc.code).toBe('invalid_params');
-  });
+    expect(mcpNoFlag!.exitCode).toBe(1);
+    const mcpDoc = JSON.parse(mcpNoFlag!.stdout.trim());
+    expect(mcpDoc.code).toBe('requires_local_engine');
+    expect(mcpDoc.status).toBe('error');
+    expect(mcpDoc.reason).toBe('host_administration_required');
+
+    expect(brainJobs!.exitCode).toBe(2);
+    expect(brainJobs!.stdout + brainJobs!.stderr).toContain('--brain');
+
+    expect(badDelay!.exitCode).toBe(2);
+    expect(JSON.parse(badDelay!.stdout.trim()).code).toBe('invalid_params');
+
+    expect(googleHelp!.exitCode).toBe(0);
+    expect(googleHelp!.stdout).toContain('gbrain google');
+  }, 60_000);
 });
 
 describe('PR 1B.4: thin-client jobs submit|cancel|retry & submit_job security clamp', () => {
@@ -473,12 +524,17 @@ describe('PR 1B.4: thin-client jobs submit|cancel|retry & submit_job security cl
     expect(calls[1]!.args).toMatchObject({ id: 55 });
   });
 
-  test('jobs submit rejects malformed --delay/--timeout-ms/--lock-duration-ms synchronously with exit 2 and 0 RPCs', async () => {
+  test('jobs submit/cancel/retry reject missing flag values and unknown flags with exit 2 and 0 RPCs', async () => {
     for (const argv of [
       ['submit', 'sync', '--delay', 'abc', '--json'],
       ['submit', 'sync', '--delay', '-1', '--json'],
+      ['submit', 'sync', '--delay'],
+      ['submit', 'sync', '--params', '--json'],
+      ['submit', 'sync', '--max-usd', '1', '--json'],
       ['submit', 'sync', '--timeout-ms', '0', '--json'],
       ['submit', 'sync', '--lock-duration-ms', 'nope', '--json'],
+      ['cancel', '42', '--bogus', '--json'],
+      ['retry', '42', 'extra', '--json'],
     ]) {
       calls.length = 0;
       stdoutDocs.length = 0;
@@ -486,12 +542,14 @@ describe('PR 1B.4: thin-client jobs submit|cancel|retry & submit_job security cl
       expect(await routeThinClientCommand(cfg, 'jobs', argv)).toBe(true);
       expect(calls).toEqual([]);
       expect(cliForceExit.currentExitCode()).toBe(2);
-      const doc = JSON.parse(stdoutDocs.join(''));
-      expect(doc.code, argv.join(' ')).toBe('invalid_params');
+      if (argv.includes('--json')) {
+        const doc = JSON.parse(stdoutDocs.join(''));
+        expect(doc.code, argv.join(' ')).toBe('invalid_params');
+      }
     }
   });
 
-  test('jobs submit --follow sets exit verdict 124 when job remains non-terminal after max polls', async () => {
+  test('jobs submit --follow sets exit 124 on timeout and preserves job ID if wait_job fails', async () => {
     reply = (tool, args) => {
       if (tool === 'submit_job') return { id: 77, name: args.name, status: 'waiting' };
       if (tool === 'wait_job') return { id: 77, name: 'sync', status: 'active', terminal: false };
@@ -500,6 +558,20 @@ describe('PR 1B.4: thin-client jobs submit|cancel|retry & submit_job security cl
     expect(await routeThinClientCommand(cfg, 'jobs', ['submit', 'sync', '--follow', '--json'])).toBe(true);
     expect(calls.filter(c => c.tool === 'wait_job').length).toBe(60);
     expect(cliForceExit.currentExitCode()).toBe(124);
+
+    // Wait failure must NOT lose submitted job ID
+    calls.length = 0;
+    logs.length = 0;
+    cliForceExit._resetCliExitVerdictForTests();
+    reply = (tool, args) => {
+      if (tool === 'submit_job') return { id: 88, name: args.name, status: 'waiting' };
+      if (tool === 'wait_job') throw new Error('429 rate limited');
+      return {};
+    };
+    expect(await routeThinClientCommand(cfg, 'jobs', ['submit', 'sync', '--follow', '--json'])).toBe(true);
+    expect(cliForceExit.currentExitCode()).toBe(1);
+    const outDoc = JSON.parse(logs.join('\n'));
+    expect(outDoc).toMatchObject({ id: 88, follow_failed: true, hint: 'gbrain jobs wait 88' });
   });
 
   test('jobs submit refuses local-only flags BEFORE calling MCP with v1 requires_local_engine', async () => {
@@ -653,6 +725,11 @@ describe('PR 1B.5: remote ping defaults to read-only whoami (--sync opt-in)', ()
           res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'gbrain', version: '0.0.0' } } }));
           return;
         }
+        if (body.method === 'tools/list') {
+          const schema = { type: 'object', properties: {} };
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools: [{ name: 'recall', inputSchema: schema }, { name: 'search', inputSchema: schema }, { name: 'get_page', inputSchema: schema }] } }));
+          return;
+        }
         if (body.method === 'tools/call') {
           const name = body.params?.name as string;
           const args = (body.params?.arguments ?? {}) as Record<string, unknown>;
@@ -749,6 +826,20 @@ describe('PR 1B.5: remote ping defaults to read-only whoami (--sync opt-in)', ()
       read_sources: ['default'],
       available_operations_count: 4,
     });
+  });
+
+  test('default remote ping falls back to authenticated tools/list when whoami is unavailable on a verbs surface', async () => {
+    toolHandler = (name) => {
+      if (name === 'whoami') {
+        return { isError: true, content: [{ type: 'text', text: JSON.stringify({ code: 'operation_not_allowed', message: 'Unknown tool whoami on verbs surface' }) }] };
+      }
+      throw new Error(`unexpected tool ${name}`);
+    };
+    const r = await invokeRemote(['ping', '--json']);
+    expect(r.exitCode).toBe(0);
+    const doc = JSON.parse(r.stdout.trim());
+    expect(doc).toMatchObject({ status: 'ok', mode: 'tools_list' });
+    expect(typeof doc.available_operations_count).toBe('number');
   });
 
   test('remote ping --sync submits sync (never autopilot-cycle) and reports clear error when denied', async () => {
