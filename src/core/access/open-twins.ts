@@ -11,6 +11,7 @@ import { folderAccessFor } from './caller.ts';
 import { listMembers } from './members.ts';
 import { identityFor, normalizePrincipal } from './principals.ts';
 import { folderRulesAllowedSql, privateSnapshotFilterFragment, readersAllowedSql } from '../search/private-visibility.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 /** The pages of one preview checked for twins, and the twins listed. */
 export const OPEN_TWINS_PAGES = 1000;
@@ -22,6 +23,7 @@ export async function openTwins(engine: BrainEngine, pages: ReadonlyArray<{ sour
   cover: (sourceId: string, slugs: string[]) => string): Promise<OpenTwins> {
   const window = pages.slice(0, OPEN_TWINS_PAGES);
   if (!window.length) return { count: 0, twins: [], commands: [] };
+  requireLegacyPart5Sql(engine, 'listOpenTwinRows');
   const inside = new Set<string | null>(readers.map(normalizePrincipal));
   const outside = [[], ...(await listMembers(engine)).filter(member => member.status === 'enabled')
     .map(member => identityFor(member.id, member.groups)).filter(identity => !identity.some(principal => inside.has(principal)))];

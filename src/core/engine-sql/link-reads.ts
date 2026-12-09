@@ -1,3 +1,4 @@
+import {getFtsLanguage} from '../fts-language.ts';
 
 import type { LegacyUnscopedRead } from './brands.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
@@ -38,4 +39,11 @@ export async function readLinkContextOriginPages(exec: LegacyUnscopedRead, ids: 
   if (ids.length === 0) return [];
   const found = await rows<LinkContextOriginPage>(exec, LINK_CONTEXT_ORIGIN_SQL(ids));
   return found.map(r => ({ ...r, id: Number(r.id) }));
+}
+
+export async function wordLexemes(exec: LegacyUnscopedRead, words: string[]): Promise<Map<string, string[]>> {
+  const found = await rows<{ w: string; lexemes: string[] | string | null }>(exec,
+    sqlFragment`SELECT w, tsvector_to_array(to_tsvector(${getFtsLanguage()}::regconfig, w)) AS lexemes FROM unnest(${words}::text[]) AS w`);
+  return new Map(found.map(r => [r.w,
+    Array.isArray(r.lexemes) ? r.lexemes : typeof r.lexemes === 'string' ? r.lexemes.replace(/^\{|\}$/g, '').split(',').filter(Boolean) : []]));
 }

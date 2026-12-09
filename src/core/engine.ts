@@ -30,7 +30,7 @@ import type { TakeFenceRow } from './engine-sql/takes.ts';
 import type { CodeTraversalCacheClear, CodeTraversalCacheKey, CodeTraversalCacheRow } from './engine-sql/code-traversal-cache.ts';
 import type { LedgerSource } from './engine-sql/belief.ts';
 import type {
-  AccessTokenRow, AdmissionSourceRow, AttachSourcePathOptions, PendingProposalRow, ProposalListQuery, SharedSkillPackRoot, SourceStateOptions, SourceStateRow, WorktreeBinding,
+  OpCheckpointRecord, AccessTokenRow, AdmissionSourceRow, AttachSourcePathOptions, PendingProposalRow, ProposalListQuery, SharedSkillPackRoot, SourceStateOptions, SourceStateRow, WorktreeBinding,
 } from './engine-sql/write-misc.ts';
 import type { EffectiveDateFallbackRow, EffectiveDateSampleCounts, OwnTimelineRow, PageTimelineRow, SegmentedTimelinePages, TimelineOrphanPage, TimelineRowDeletion } from './engine-sql/timeline-reads.ts';
 import type * as DecideProposalsSql from './engine-sql/decide-proposals.ts';
@@ -66,22 +66,6 @@ import type {
   EnrichCandidatesOpts, EnrichCandidate,
 } from './types.ts';
 
-/**
- * v0.27.1: file row for binary-asset metadata. Mirrors the `files` table
- * shape on both engines (Postgres has had it since v0.18; PGLite gets it
- * via migration v36).
- */
-/**
- * Options for `traverseGraph`.
- *
- * `frontierCap`: when set, each breadth-first layer adds at most N new
- * pages, chosen after deduplication in (slug, id) order. Default: unset = no
- * per-layer cap (the walk is still bounded by TRAVERSE_WALK_ROW_CAP).
- *
- * NOTE: no truncation signal is exposed yet. The per-layer cap now dedupes
- * before it limits, which was the precondition in TODOS.md → "T8 truncation
- * signal"; restoring the callback is still open there.
- */
 /**
  * v0.38: bare row shape returned by `BrainEngine.listAllSources()`.
  * Kept lean (no per-source page_count) so the autopilot tick stays O(1)
@@ -481,6 +465,11 @@ import type { StaleTakeOpts, StaleTakeRow, TakeEmbeddingInput } from './takes-ro
 import type { BodyFlipInput, BodyFlipResult, BodyRegion, BodyStagingInput, BodyStagingState, ManifestRow, ManifestRowInput, SegmentChunkInput,
   SegmentedPageMeta, SegmentSweepOptions, SegmentSweepResult, SegmentTextInput } from './page-body/types.ts';
 import type { SegmentDerivationInput, SegmentDerivationKind, SegmentDerivationRow } from './page-body/derivations.ts';
+import type { SegmentRegionHit, SegmentRegionRow } from './engine-sql/segmented-regions.ts';
+import type { ListReadMembers } from './engine-members/list-reads.ts';
+import type { Part5FacadeMembers } from './engine-members/part5-facade-members.ts';
+import type { C1PrivacyMembers } from './engine-members/c1-privacy.ts';
+import type { C1CountMembers } from './engine-members/c1-count.ts';
 import type { ReadStatementMembers } from './engine-members/read-statements.ts';
 import type { FactsStatementMembers } from './engine-members/facts-statements.ts';
 import type { PersistenceMembers } from './engine-members/persistence.ts';
@@ -1016,7 +1005,7 @@ export interface SourceRecordRow {
   created_at: Date; archived?: boolean; newest_content_at?: Date | null;
 }
 
-export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers {
+export interface BrainEngine extends Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
   readonly kind: 'postgres' | 'pglite' | 'rust';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind
@@ -2521,7 +2510,6 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
    * housekeeping — reads already treat expired rows as misses (#4069).
    */
   sweepDreamVerdicts(): Promise<number>;
-
   // ============================================================
   // v0.32.6 Contradiction probe — batched takes fetch + cache + trends
   // ============================================================
@@ -2882,6 +2870,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   stageSegmentTexts(sourceId: string, texts: readonly SegmentTextInput[], opts?: { stagingId?: string }): Promise<{ inserted: number }>;
   /** Segment texts by sha256 for one source, keyed by lowercase hex; missing shas are absent. */
   readSegmentTexts(sourceId: string, sha256s: readonly Uint8Array[]): Promise<Map<string, Uint8Array>>;
+  /** Stored offsets of the live segmented occurrences for served search hits. */
+  readSegmentRegions(hits: readonly SegmentRegionHit[]): Promise<SegmentRegionRow[]>;
   /** Insert manifest rows (staged rows carry `stagingId`), in bounded statements. */
   stageManifestRows(rows: readonly ManifestRowInput[]): Promise<void>;
   /** Manifest metadata (never text) of generation `generation` (default: the page's live body_generation), or of a staging, in seq order; `lastN` returns the tail rows of `region` (or the page). */
@@ -3699,3 +3689,5 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
 
 
 }
+
+export interface StoredTimelineRow { id: number; date: string; source: string; summary: string; detail: string | null }

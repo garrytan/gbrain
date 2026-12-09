@@ -1,11 +1,14 @@
+import type {SourceDeleteResult} from '../../engine-sql/sources.ts';
+import {refusing} from './constraint-errors.ts';
 /**
  * Source-resolution members (BrainEngine listLocalPathSources, listSourceRoutingRows, countDefaultSourceSplit, readSourceRow) served by
  * gbrain-store `cli_reads::sources` and `cli_reads::import` (rust/docs/store/sources.md).
  */
 import type { SourceRecordRow } from '../../engine.ts';
 import type { ActiveSourceConfigRow, DefaultSourceSplit, LocalPathSourceRow, SourceCheckRow, SourceRoutingRow } from '../../engine-sql/sources.ts';
+import { isValidSourceId } from '../../source-id.ts';
 import type { StoreBrain } from '../store.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 export const listLocalPathSources: StoreMember<[], LocalPathSourceRow[]> = async (brain) =>
   (await storeCall({ member: 'listLocalPathSources' }, () => brain.listLocalPathSources())) as LocalPathSourceRow[];
@@ -30,3 +33,34 @@ export const listActiveSourceConfigs: StoreMember<[], ActiveSourceConfigRow[]> =
   const rows = (await storeCall({ member: 'listActiveSourceConfigs' }, () => brain.listSourceRecords())) as SourceRecordRow[];
   return rows.filter(row => row.archived !== true).map(({ id, config }) => ({ id, config, archived: false }));
 };
+
+import type { SourceInsert, PageSizeRow } from '../../engine-sql/sources.ts';
+export const lockSourceForUpdate: StoreMember<[sourceId: string], void> = async () => {};
+
+export const readPageSizeRows: StoreMember<[sourceId: string, maxBytes: number, slugs: readonly string[] | null], PageSizeRow[]> = async (brain, sourceId, maxBytes, slugs) =>
+  (await storeCall({ member: 'readPageSizeRows', sourceId }, () => brain.readPageSizeRows(sourceId, maxBytes, slugs ? [...slugs] : null))) as PageSizeRow[];
+
+export const holdPageEmbedding: StoreMember<[pageId: number, reason: string], void> = async (brain, pageId, reason) => {
+  await storeCall({ member: 'holdPageEmbedding' }, () => brain.holdPageEmbedding(pageId, reason));
+};
+
+export const insertSource: StoreMember<[row: SourceInsert], void> = async (brain, row) => {
+  if (!isValidSourceId(row.id)) refuseMember('insertSource', 'a source ID outside the native source-record grammar');
+  await refusing('insertSource', () => storeCall({ member: 'insertSource', sourceId: row.id }, () => brain.insertSource(row.id, row.name, row.local_path, row.config)));
+};
+
+export const countSourcePages: StoreMember<[sourceId: string, opts?: { includeDeleted?: boolean }], number> = async (brain, sourceId, opts) =>
+  Number(await storeCall({ member: 'countSourcePages', sourceId }, () => brain.countSourcePages(sourceId, opts?.includeDeleted === true)));
+
+export const deleteSourceRecord: StoreMember<[sourceId: string, opts?: { expiredArchiveOnly?: boolean }], SourceDeleteResult> = async (brain, sourceId, opts) => ({
+  deleted: (await refusing<boolean>('deleteSourceRecord', () => brain.deleteSourceRecord(sourceId, opts?.expiredArchiveOnly === true))) === true,
+  stranded: 0,
+});
+
+export const listSourceIds: StoreMember<[], string[]> = async (brain) => {
+  const rows = (await storeCall({ member: 'listSourceIds' }, () => brain.listSourceRecords())) as SourceRecordRow[];
+  return rows.map(r => r.id).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+};
+
+export const readOpCheckpointDoc: StoreMember<[op: string, fingerprint: string], unknown> = async (brain, op, fingerprint) =>
+  (await storeCall({ member: 'readOpCheckpointDoc' }, () => brain.readOpCheckpointDoc(op, fingerprint))) ?? null;

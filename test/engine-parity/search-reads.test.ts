@@ -26,6 +26,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
 import { structuralExactLookup } from '../../src/core/search/exact-lookup.ts';
 import { hybridSearch, _resetSupersedeProbeForTests } from '../../src/core/search/hybrid.ts';
+import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -188,6 +189,29 @@ describe('engine parity: search reads', () => {
       const empty = key(await engine.aliasCanonicalRefs([]));
       expect(open).toEqual(['default::concepts/after']);
       return { open, scoped, elsewhere, empty };
+    },
+  );
+
+  // SQL's master contract treats an explicit empty sourceIds array as absent here; the Rust store would instead widen its
+  // null source scope, so it stops with named `empty_source_scope` rather than returning aliases from another source.
+  parityTest(
+    'aliasCanonicalRefs: an explicit empty sourceIds array keeps the SQL master output while Rust refuses its unmodelled empty scope',
+    { methods: ['putPage', 'updateSlug', 'aliasCanonicalRefs'] },
+    async (engine, backend) => {
+      await put(engine, 'concepts/before');
+      await engine.updateSlug('concepts/before', 'concepts/after');
+      const refs = [{ slug: 'concepts/after', source_id: 'default' }];
+      try {
+        const output = sorted((await engine.aliasCanonicalRefs(refs, { sourceIds: [] })).map((row) => `${row.source_id}::${row.canonical_slug}`));
+        expect(output).toEqual(['default::concepts/after']);
+        return output;
+      } catch (error) {
+        if (backend === 'rust') {
+          expect(error).toMatchObject({ code: 'engine_capability_missing' });
+          expect(namedRefusalOf(error)).toBe('empty_source_scope');
+        }
+        throw error;
+      }
     },
   );
 

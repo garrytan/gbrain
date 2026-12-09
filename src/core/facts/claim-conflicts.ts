@@ -28,6 +28,7 @@ import { insertProposal } from '../ai/decide/proposals-store.ts';
 import { claimBucketSql } from './typed-claim.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { CLAIM_CONFLICTS_MAX_PAIRS_KEY, readPhaseConfigNumber } from '../cycle/phase-config-values.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export const CLAIM_CONFLICTS_MODE_KEY = 'dream.claim_conflicts.mode';
 export const CLAIM_CONFLICTS_MODES = ['propose', 'off'] as const;
@@ -123,6 +124,7 @@ export async function findClaimConflicts(engine: BrainEngine, sourceId: string, 
  * without a local path). dryRun finds pairs and writes nothing.
  */
 export async function runClaimConflicts(engine: BrainEngine, opts: { sourceIds?: string[]; dryRun?: boolean } = {}): Promise<ClaimConflictRun> {
+  requireLegacyPart5Sql(engine, 'listActiveSourceIds');
   const sweepId = CLAIM_CONFLICTS_SWEEP_PREFIX + randomUUID();
   const knob = await readPhaseConfigNumber(engine, CLAIM_CONFLICTS_MAX_PAIRS_KEY);
   const maxPairs = knob.value ?? CLAIM_CONFLICTS_DEFAULT_MAX_PAIRS;
