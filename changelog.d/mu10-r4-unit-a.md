@@ -1,0 +1,12 @@
+**A caller's stored access now governs served whole operations, and stale member snapshots get one answer on every engine.**
+
+### Fixed
+- A served brain replaced every caller access record it verified with the record it built from the store, so an honest narrowed claim (for example a member view with private pages hidden) ran with the owner's wider access and could overwrite a private page, and every honest call logged a "served member claim replaced" warning. The verified record is now kept whenever it reads no more than the stored one, and the warning only names a call that actually replaced something.
+- An honest credential with no member binding (OAuth or legacy token, `member: null`) was refused with `member_mismatch` on served Rust while the reference engines allowed it. A null claim with a null stored binding now runs, and a forged owner record still refuses `access_mismatch`.
+- Same-member group drift (a group added or revoked after the caller's snapshot) was promoted to the live groups on served Rust and answered differently from the reference engines. Both paths now refuse `member_mismatch` on any change to the sorted identity, and a member claim omitted from a served frame can no longer run as the credential's replacement owner after a rebind.
+- The stored private-page and private-fact source grants (`private_pages: granted_sources`, `private_facts: granted_sources`) were ignored when a served brain built its own record, so an honest member's granted read was refused `access_mismatch`. The stored grants now feed that record, keeping read-only, audience, actor and world-only restrictions.
+- Reading a write receipt (`get_write_request`, `list_write_requests`) with a stale member snapshot answered `not_found` or an empty list on PGLite, Postgres and embedded Rust, while served Rust refused `permission_denied:member_mismatch`. All engines now refuse the same way, before any receipt lookup, so an empty list or an unknown id no longer hides a stale caller.
+
+### Blast radius
+- A malformed member claim (a scalar, an array, or a bad id or group list) now refuses with `permission_denied:member_mismatch` on the reference authority path too, where it previously failed open; trusted local calls without a remote claim are unchanged.
+- The Rust-arm parity tally pins (`test/engine-parity/rust-tally.tsv`, `rust-managed-tally.tsv`) now list every parity file in byte order, including `hidden-edit-boundaries.test.ts` and `stale-credential-binding.test.ts` in the managed tally.

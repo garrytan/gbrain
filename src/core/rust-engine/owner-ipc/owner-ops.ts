@@ -156,7 +156,6 @@ async function runOperation(engine: BrainEngine, config: GBrainConfig | undefine
     logger: { info: (m: string) => { logs.push(['info', m]); }, warn: (m: string) => { logs.push(['warn', m]); }, error: (m: string) => { logs.push(['error', m]); } },
     emitNotice: (notice: Notice) => { notices.push(notice); },
   } as unknown as OperationContext;
-  if (resolved) logs.push(['warn', `served member claim replaced ${JSON.stringify({ claimed: resolved.claimed, bound: resolved.bound })}`]);
   const result = writer === null ? await (resolved ? withCallerAccess(resolved.access, () => operationsByName[name]!.handler(ctx, args))
     : operationsByName[name]!.handler(ctx, args)) : await withVerifiedLocalRegistration(engine, writer, async verified => {
     // The grant first: a writer it refuses learns nothing of the owner's settings, and nothing of the handler runs.

@@ -21,9 +21,9 @@
 import type { BrainEngine } from '../../engine.ts';
 import { opError, type AuthInfo, type Operation } from '../../ops/contract.ts';
 import { hasScope } from '../../scope.ts';
-import { grantFromTokenRow } from '../../grants/model.ts';
+import { grantFromTokenRow, grantFromClient, grantFromRow, privatePagesSources, privateFactsSources } from '../../grants/model.ts';
 import { boundMemberNotLive, folderAccessFor, memberIdentityFor, remoteCallerAccess } from '../../access/caller.ts';
-import { identityFor } from '../../access/principals.ts';
+import { identityFor, ACCESS_ID_RE } from '../../access/principals.ts';
 import { labelledOnlyFor } from '../../access/labelled-only.ts';
 import { storedActorIdentity } from '../../access/actor.ts';
 import { parseStoredActor } from '../../access/actor-model.ts';
@@ -90,7 +90,13 @@ async function storedRecord(engine: BrainEngine, principal: Principal, claimed: 
       labelledOnly: !!base.restricted && await labelledOnlyFor(engine, [identity]) };
   }
   const audience = claimed.audience?.length ? claimed.audience as readonly AudiencePrincipal[] : null;
-  return remoteCallerAccess(engine, auth, undefined, transport, audience, undefined, op.mutating === false);
+  const readOnly = op.mutating === false;
+  const eligible = readOnly && name !== 'context_pack' && name !== 'delta';
+  const grant = !eligible ? null : principal.kind === 'legacy_token'
+    ? grantFromTokenRow((await engine.readAccessTokenWriteGrant(principal.id))!)
+    : grantFromClient(grantFromRow((await engine.readOauthClient(principal.id)) as never));
+  const own = await remoteCallerAccess(engine, auth, grant ? privatePagesSources(grant) : undefined, transport, audience, undefined, readOnly);
+  return { ...own, privateFactSources: grant && !audience ? privateFactsSources(grant) : [] };
 }
 
 /** True when record `c` reads no more than record `r`: every widening field of `c` is inside `r`'s. */
@@ -124,8 +130,9 @@ export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: O
   // A claim that leaves out the stored operation list does not widen it: the store's list decides.
   if (stored.operations !== null && !stored.operations.includes(name)) throw refused('operation_not_granted', name);
   if (await boundMemberNotLive(engine, principal.kind === 'oauth_client' ? 'client' : 'token', principal.id)) throw refused('member_mismatch', name);
-  if (auth.member !== undefined && auth.member !== null && (typeof auth.member !== 'object' || Array.isArray(auth.member)
-    || typeof auth.member.id !== 'string' || !Array.isArray(auth.member.groups) || !auth.member.groups.every(g => typeof g === 'string'))) throw refused('member_mismatch', name);
+  if (auth.member !== null && (auth.member === undefined || typeof auth.member !== 'object' || Array.isArray(auth.member)
+    || typeof auth.member.id !== 'string' || !ACCESS_ID_RE.test(auth.member.id) || !Array.isArray(auth.member.groups)
+    || !auth.member.groups.every(g => typeof g === 'string' && ACCESS_ID_RE.test(g)))) throw refused('member_mismatch', name);
   const bound = await memberIdentityFor(engine, { principal });
   const claimed = callerAccessRecord();
   const claim: readonly string[] | null | undefined = auth.member && typeof auth.member === 'object'
@@ -136,14 +143,7 @@ export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: O
     // (b) A rebind or a null-member claim never promotes and never keeps the raw caller snapshot: member_mismatch.
     const claimMember = claim === null ? null : claim?.find(identity => identity.startsWith('member:'))?.slice('member:'.length) ?? null;
     const boundMember = bound.find(identity => identity.startsWith('member:'))?.slice('member:'.length) ?? null;
-    if (claimMember === null || boundMember === null || claimMember !== boundMember) throw refused('member_mismatch', name);
-    // (a) Same-member drift (a revoked group) always narrows against the live record and never keeps the group.
-    if (sorted(claim ?? undefined) !== sorted(bound)) {
-      const own = await storedAccess();
-      if (claimed !== null && !narrows(claimed, own)) throw refused('access_mismatch', name);
-      const live = { id: boundMember, groups: bound.filter(i => i.startsWith('group:')).map(i => i.slice('group:'.length)) };
-      return { auth: { ...auth, member: live } as AuthInfo, access: own, claimed: auth.member, bound: live };
-    }
+    if (claimMember !== boundMember || sorted(claim ?? undefined) !== sorted(bound)) throw refused('member_mismatch', name);
   }
   // (c) A frame without a caller access record still runs under the stored record's narrowing flags (labelledOnly,
   // folderCoverage, hidePrivate); the member claim above was answered from the live binding, so nothing promotes a
@@ -151,5 +151,5 @@ export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: O
   // session.ts), so a record-less frame is never a member-key session.
   const own = await storedAccess();
   if (claimed !== null && !narrows(claimed, own)) throw refused('access_mismatch', name);
-  return { auth, access: own, claimed: null, bound: null };
+  return { auth, access: claimed ?? own, claimed: null, bound: null };
 }

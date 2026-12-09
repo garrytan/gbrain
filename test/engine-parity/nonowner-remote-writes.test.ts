@@ -59,11 +59,11 @@ async function memberToken(engine: BrainEngine, name: string): Promise<AuthInfo>
   return await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
 }
 
-/** An OAuth client bound to `member`, and the grant the http verifier builds for it. */
+/** An OAuth client bound to `member`, and the grant the http verifier builds for it. A real verifier always sets `member`, so the hand-built auth carries it too. */
 async function memberClient(engine: BrainEngine, id: string, member: string): Promise<AuthInfo> {
   await engine.insertOauthClient({ client_id: id, client_name: id, scope: 'read write', source_id: SRC } as never);
   await bindCredential(engine, { kind: 'client', id }, { member });
-  return { token: '', clientId: id, principal: { kind: 'oauth_client', id }, sourceId: SRC, allowedSources: [SRC], scopes: ['read', 'write'], readsUnscoped: false, createdAt: null } as AuthInfo;
+  return { token: '', clientId: id, principal: { kind: 'oauth_client', id }, sourceId: SRC, allowedSources: [SRC], scopes: ['read', 'write'], readsUnscoped: false, createdAt: null, member: { id: member, groups: [] } } as AuthInfo;
 }
 
 /** One MCP call over http: the tool's answer, or the code it was refused with. */

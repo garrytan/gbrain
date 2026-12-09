@@ -14,6 +14,7 @@ import { assertSubmittedDefaultSourceReaders, authorizePageVisibility, excludesP
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { boundMemberNotLive } from '../access/caller.ts';
+import { ACCESS_ID_RE } from '../access/principals.ts';
 import { ownerSpeaksForItself, sameAttestedActor } from '../access/member-facts.ts';
 import { perCallWriteSource, storedPerCallWriteSource } from '../access/attest-sources.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
@@ -416,12 +417,13 @@ export async function assertCallerSnapshotLive(ctx: OperationContext): Promise<v
   if (!principal || (principal.kind !== 'legacy_token' && principal.kind !== 'oauth_client') || typeof principal.id !== 'string') return;
   const claim = ctx.auth?.member;
   if (claim === undefined) return;
-  const claimedIdentity = claim === null ? [] : claim && typeof claim === 'object' && typeof (claim as { id?: unknown }).id === 'string'
-    ? sortedIdentityFor((claim as { id: string }).id, Array.isArray((claim as { groups?: unknown[] }).groups) ? (claim as { groups: string[] }).groups : []) : null;
-  if (claimedIdentity === null) return;
+  const claimedIdentity = claim === null ? [] : claim && typeof claim === 'object' && !Array.isArray(claim)
+    && typeof claim.id === 'string' && ACCESS_ID_RE.test(claim.id)
+    && Array.isArray(claim.groups) && claim.groups.every(g => typeof g === 'string' && ACCESS_ID_RE.test(g))
+    ? sortedIdentityFor(claim.id, claim.groups) : null;
   const boundMember = await ctx.engine.readCredentialMemberId({ kind: principal.kind === 'legacy_token' ? 'token' : 'client', id: principal.id });
   const live = boundMember === null ? [] : await liveIdentityFor(ctx.engine, boundMember);
-  if (claimedIdentity.join('\u0000') !== live.join('\u0000')) {
+  if (claimedIdentity === null || claimedIdentity.join('\u0000') !== live.join('\u0000')) {
     throw opError('permission_denied', 'The call claimed a member other than the one its credential is bound to, so nothing ran.',
       'Inspect the current writer registration and source/operation grants.', { reason: 'member_mismatch', retryable: false });
   }
