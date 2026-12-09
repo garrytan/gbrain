@@ -6,10 +6,10 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 1475/2470
-# facts_second: 22/32
-# repair_followup: 6/28
-# repair_foundations: 32/54
+# covered: 1492/2470
+# facts_second: 23/32
+# repair_followup: 15/28
+# repair_foundations: 38/54
 # lifecycle: 9/12
 # pages: 95/139
 # search: 7/8
@@ -85,7 +85,7 @@
 # wanted_links: 2/2
 # content_setup: 1/2
 # write_misc: 73/141
-# repair_bookkeeping: 11/43
+# repair_bookkeeping: 12/43
 # write_attribution: 5/5
 # telemetry: 4/14
 # field_usage: 1/1
@@ -129,7 +129,7 @@
 # doctor_join: 9/9
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
 listRetiredFenceItems	facts_second	no	0	no	-	-	-
-listInlineVersionTexts	facts_second	no	0	no	-	-	-
+listInlineVersionTexts	facts_second	yes	1	no	yes	yes	serves
 hasActiveFactText	facts_second	yes	1	no	yes	yes	serves
 hasTakeClaim	facts_second	no	0	no	-	-	-
 readFactTrustTier	facts_second	yes	1	no	yes	yes	serves
@@ -165,8 +165,8 @@ deriveAccessReaders	repair_followup	no	0	no	-	-	-
 listOriginTwinGroups	repair_followup	yes	1	no	yes	yes	serves
 listLegacyOriginPairs	repair_followup	yes	1	no	yes	yes	serves
 countLiveFileBackedPages	repair_followup	yes	2	no	yes	yes	serves
-listContactRowPages	repair_followup	no	0	no	-	-	-
-listSplitFactsPages	repair_followup	no	0	no	-	-	-
+listContactRowPages	repair_followup	yes	1	no	yes	yes	serves
+listSplitFactsPages	repair_followup	yes	1	no	yes	yes	serves
 listAtomFenceCandidates	repair_followup	yes	1	no	yes	yes	serves
 listPageTruths	repair_followup	no	0	no	-	-	-
 countSegmentedOriginPages	repair_followup	yes	1	no	yes	yes	serves
@@ -174,14 +174,14 @@ listSegmentedPageSlugs	repair_followup	yes	2	no	yes	yes	serves
 listProvenAttributionTargets	repair_followup	no	0	no	-	-	-
 countUnfilledAttribution	repair_followup	no	0	no	-	-	-
 listFailedWriteRequests	repair_followup	no	0	no	-	-	-
-listTimelineMarkupRows	repair_followup	no	0	no	-	-	-
-listMaterializedMarkerPages	repair_followup	no	0	no	-	-	-
-rewriteTimelineRow	repair_followup	no	0	no	-	-	-
-listDateBulletPages	repair_followup	no	0	no	-	-	-
-listConnectorFencePages	repair_followup	no	0	no	-	-	-
-listRetainedVersionBodies	repair_followup	no	0	no	-	-	-
+listTimelineMarkupRows	repair_followup	yes	1	no	yes	yes	serves
+listMaterializedMarkerPages	repair_followup	yes	1	no	yes	yes	serves
+rewriteTimelineRow	repair_followup	yes	1	no	yes	yes	serves
+listDateBulletPages	repair_followup	yes	1	no	yes	yes	serves
+listConnectorFencePages	repair_followup	yes	1	no	yes	yes	serves
+listRetainedVersionBodies	repair_followup	yes	1	no	yes	yes	serves
 readArchivedVersionBody	repair_followup	no	0	no	-	-	-
-readVersionContent	repair_followup	no	0	no	-	-	-
+readVersionContent	repair_followup	yes	1	no	yes	yes	serves
 listTakeSupersessionCandidates	repair_followup	no	0	no	-	-	-
 listTakePointers	repair_followup	no	0	no	-	-	-
 listTakeSupersedeReceipts	repair_followup	no	0	no	-	-	-
@@ -190,16 +190,16 @@ listAcceptedTakeRemovals	repair_followup	no	0	no	-	-	-
 readTakeRowTier	repair_followup	no	0	no	-	-	-
 readRepairBusyRows	repair_foundations	yes	1	no	yes	yes	serves
 restoreOntologyFact	repair_foundations	yes	2	no	yes	yes	serves
-listSessionFactsForClassification	repair_foundations	no	0	no	-	-	-
-listSessionFactTwins	repair_foundations	no	0	no	-	-	-
-listCapturedFactsForClassification	repair_foundations	no	0	no	-	-	-
+listSessionFactsForClassification	repair_foundations	yes	1	no	yes	yes	serves
+listSessionFactTwins	repair_foundations	yes	1	no	yes	yes	serves
+listCapturedFactsForClassification	repair_foundations	yes	1	no	yes	yes	serves
 countLabelFacts	repair_foundations	no	0	no	-	-	-
 listLabelFactCandidates	repair_foundations	no	0	no	-	-	-
 listSegmentedLabelPages	repair_foundations	no	0	no	-	-	-
 hasActiveAuditMarker	repair_foundations	yes	1	no	yes	yes	serves
-listRedactedFactCandidates	repair_foundations	no	0	no	-	-	-
-restoreRedactedFactTexts	repair_foundations	no	0	no	-	-	-
-listProjectedFenceRows	repair_foundations	no	0	no	-	-	-
+listRedactedFactCandidates	repair_foundations	yes	1	no	yes	yes	serves
+restoreRedactedFactTexts	repair_foundations	yes	1	no	yes	yes	serves
+listProjectedFenceRows	repair_foundations	yes	1	no	yes	yes	serves
 listUnexpiredFactIds	repair_foundations	yes	1	no	yes	yes	serves
 lockFactRows	repair_foundations	yes	1	no	yes	yes	serves
 expireFactWithNote	repair_foundations	yes	1	no	yes	yes	serves
@@ -2161,7 +2161,7 @@ listSourceManagedSyncFailures	repair_bookkeeping	no	0	no	-	-	-
 deleteManagedSyncFailureObservation	repair_bookkeeping	no	0	no	-	-	-
 listOwnedContentRows	repair_bookkeeping	no	0	no	-	-	-
 readContentReceiptBinding	repair_bookkeeping	no	0	no	-	-	-
-readConfigForUpdate	repair_bookkeeping	no	0	no	-	-	-
+readConfigForUpdate	repair_bookkeeping	yes	1	no	yes	yes	serves
 countPageChildOrphans	repair_bookkeeping	no	0	no	-	-	-
 clearPageChildOrphans	repair_bookkeeping	no	0	no	-	-	-
 probeTornPages	repair_bookkeeping	no	0	no	-	-	-

@@ -309,7 +309,18 @@ impl Store {
             if let Some(f) =
                 read_fact(&*read, id)?.filter(|f| args.source_ids.contains(&f.source_id))
             {
-                out.push(f.to_json(false, false));
+                let mut row = f.to_json(false, false);
+                if let Value::Object(map) = &mut row {
+                    // This member reads SELECT *, not the public rowToFact projection.
+                    map.insert("row_num".into(), json!(f.row_num));
+                    map.insert("source_markdown_slug".into(), json!(f.source_markdown_slug));
+                    map.insert("event_type".into(), json!(f.event_type));
+                    map.insert("dimension".into(), json!(f.dimension));
+                    map.insert("value".into(), json!(f.value));
+                    map.insert("value_hash".into(), json!(f.value_hash));
+                    map.insert("dim_status".into(), json!(f.dim_status));
+                }
+                out.push(row);
             }
         }
         Ok(out)
