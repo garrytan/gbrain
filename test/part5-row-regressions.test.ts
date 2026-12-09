@@ -6,6 +6,7 @@ import { clearTieHeldGenerationRows } from '../src/core/engine-sql/derived-gener
 import { listPageTimelineReceipts } from '../src/core/engine-sql/page-purge-sweep.ts';
 import { applyRetrievalRatings } from '../src/core/engine-sql/retrieval-feedback.ts';
 import { clearConsolidationTies } from '../src/core/generations/adapters/fact-rows.ts';
+import { redactExpiredPageJournal } from '../src/core/persistence/page-purge.ts';
 
 const databases: PGlite[] = [];
 const open = async (): Promise<PGlite> => {
@@ -14,6 +15,7 @@ const open = async (): Promise<PGlite> => {
   return db;
 };
 const raw = (db: PGlite) => ({ executeRaw: async <T>(sql: string, params?: unknown[]): Promise<T[]> => (await db.query<T>(sql, params)).rows });
+const journal = (db: PGlite) => ({ ...raw(db), lockPersistenceCounters: async () => [] });
 afterEach(async () => { await Promise.all(databases.splice(0).map(db => db.close())); });
 
 test('belief rewrites leave a different source event unchanged', async () => {
@@ -42,6 +44,28 @@ test('receipt cursors remain numeric at the 9/10 boundary', async () => {
   const next = await listPageTimelineReceipts(raw(db), 'default', ['notes/row'], 1, first[0]!.sequence, false);
   expect(first.map(row => row.sequence)).toEqual(['9']);
   expect(next.map(row => row.sequence)).toEqual(['10']);
+});
+
+test('expiry journal redaction reaches the low numeric receipt after its 1,000-row batch', async () => {
+  const db = await open();
+  await db.exec(`CREATE TABLE persistence_requests (
+    id uuid PRIMARY KEY, principal_kind text, principal_id text, sequence bigint UNIQUE, source_id text,
+    slug text, operation text, outcome jsonb, compacted boolean NOT NULL DEFAULT false, intent jsonb,
+    state text NOT NULL DEFAULT 'completed', terminal_reservation bigint NOT NULL DEFAULT 0, authority text,
+    error_detail jsonb, error_message text, client_request_id text
+  ); INSERT INTO persistence_requests VALUES
+    ('00000000-0000-4000-8000-000000000009','local','fixture',9,'default','notes/row','add_timeline_entry',
+      '{"entry":{"summary":"low receipt secret"}}',true,NULL,'committed',0,NULL,NULL,NULL);
+    INSERT INTO persistence_requests(id,principal_kind,principal_id,sequence,source_id,slug,operation,outcome,compacted,state)
+    SELECT ('00000000-0000-4000-8000-' || lpad(sequence::text,12,'0'))::uuid, 'local','fixture',sequence,'default','notes/row',
+      'add_timeline_entry',jsonb_build_object('entry',jsonb_build_object('summary','high receipt ' || sequence)),true,'committed'
+    FROM generate_series(1000,1999) AS sequence;
+    CREATE TABLE persistence_effects(request_id uuid, kind text, data jsonb);
+    CREATE TABLE persistence_counters(key text PRIMARY KEY, terminal_bytes bigint NOT NULL DEFAULT 0);
+    INSERT INTO persistence_counters(key) VALUES ('brain'),('local:fixture')`);
+  await redactExpiredPageJournal(journal(db) as never, 'default', ['notes/row']);
+  expect((await db.query<{ summary: string | null }>(`SELECT outcome->'entry'->>'summary' AS summary FROM persistence_requests WHERE sequence=9`)).rows)
+    .toEqual([{ summary: '[purged]' }]);
 });
 
 test('retrieval ratings use the first duplicate target and retain other targets', async () => {
