@@ -146,25 +146,15 @@ pub struct TimelineOptions {
 /// The free-text source mention conjunct of `sourceMentionVisibleSql`: resolve one slug alias
 /// in the entry's depth-page source, then drop only when the named page exists and the policy
 /// hides it. Missing pages and empty sources remain visible, exactly as the SQL `NOT EXISTS` does.
+/// The alias resolution and the page policy live in `facts::privacy` (the domain that owns them),
+/// so this delegate keeps timeline inside its own domain (store-boundaries).
 pub(crate) fn source_mention_visible(
     read: &dyn KvRead,
     source_id: &str,
     source: &str,
     policy: Option<&PrivacyPolicy>,
 ) -> Result<bool> {
-    let Some(policy) = policy else {
-        return Ok(true);
-    };
-    if source.is_empty() {
-        return Ok(true);
-    }
-    let target = crate::aliases::read_slug_alias(read, source_id, source)?
-        .map(|alias| alias.canonical_slug)
-        .unwrap_or_else(|| source.to_string());
-    match read_page(read, source_id, &target)? {
-        Some(page) => Ok(!page_hidden(read, &page, policy)?),
-        None => Ok(true),
-    }
+    crate::facts::source_mention_visible(read, source_id, source, policy)
 }
 
 fn days_in_month(year: u32, month: u32) -> u32 {

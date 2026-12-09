@@ -3,7 +3,7 @@ import { remoteReadPolicyPart, remoteTargetHidden } from '../persistence/page-vi
 import type { OperationContext } from './contract.ts';
 import { hasUnambiguousTranscriptLine, isOperatorMeetingRef } from '../search/operator-meetings.ts';
 import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
-import { CHUNK_HEADER_RE } from '../chunkers/code.ts';
+import { CHUNK_HEADER_RE } from '../chunkers/chunk-header.ts';
 import { EVIDENCE_CUT_MARKER, EVIDENCE_OMISSION } from '../search/evidence-delivery.ts';
 import type { SegmentedDocument } from '../page-window/segmented.ts';
 

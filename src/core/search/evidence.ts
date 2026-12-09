@@ -5,7 +5,6 @@ import { buildKeywordMatch } from './keyword-statement.ts';
 import { chunkVisibleFilter } from './safe-chunks.ts';
 import { parseQueryOperators } from './query-operators.ts';
 import type { SearchOpts } from '../types.ts';
-import { visibleChunkTextFor } from '../ops/timeline-quote.ts';
 import { countEvidenceTokens } from './evidence-delivery.ts';
 import { filterSourceBlocks } from '../timeline-source-blocks.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
@@ -164,7 +163,7 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
   if (!ids.length) return rows;
   const refs = new Map((await ctx.engine.executeRaw<{ id: unknown; slug: string; source_id: string; body_storage: string | null }>(
     'SELECT id, slug, source_id, body_storage FROM pages WHERE id = ANY($1)', [ids])).map(r => [Number(r.id), r] as const));
-  const { visibleCanon, segmentedDocHidden, withoutHiddenSourceBullets } = await import('../ops/timeline-quote.ts');
+  const { visibleCanon, visibleChunkTextFor, segmentedDocHidden, withoutHiddenSourceBullets } = await import('../ops/timeline-quote.ts');
   type PageState = { canon: string[]; hasHidden: boolean } | { clean: true };
   const states = new Map<number, PageState>();
   for (const id of ids) {
@@ -205,7 +204,7 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
       // checks every eligible chunk against the original query; the selected
       // positive row may be a different chunk from the final strict witness.
       if (!needsOriginalWitness || await visibleKeywordWitness(ctx, id, sourceId, [], query,
-        p?.__keywordOpts as SearchOpts | undefined, candidateSuperset)) out.push(row);
+        p?.__keywordOpts as SearchOpts | undefined, candidateSuperset, visibleChunkTextFor)) out.push(row);
       continue;
     }
     // The delivered text may carry the producer's transcript quote fence. Its
@@ -218,7 +217,7 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     const shownText = !visible ? '' : wrapped ? `${wrapped.prefix}${visible}${wrapped.suffix}` : visible;
     const shown = visible === inner ? row : invalidateDeliveredMeta(row, shownText);
     if (!keyword) { out.push(shown); continue; }
-    if (!query || await visibleKeywordWitness(ctx, id, sourceId, state.canon, query, p?.__keywordOpts as SearchOpts | undefined, candidateSuperset)) out.push(shown);
+    if (!query || await visibleKeywordWitness(ctx, id, sourceId, state.canon, query, p?.__keywordOpts as SearchOpts | undefined, candidateSuperset, visibleChunkTextFor)) out.push(shown);
   }
   return out;
 }
@@ -282,7 +281,8 @@ async function visibleKeywordMatch(ctx: OperationContext, hay: string, query: st
  * page may instead pass its builder's direct handle arm.
  */
 async function visibleKeywordWitness(ctx: OperationContext, pageId: number, sourceId: string, canon: string[], query: string, opts: SearchOpts | undefined,
-  candidateSuperset = false): Promise<boolean> {
+  candidateSuperset = false,
+  chunkTextFor: (ctx: OperationContext, sourceId: string, text: string, canon: string[]) => Promise<string>): Promise<boolean> {
   // The original pass must retain the engine's exact query and score. Only a
   // supplementary candidate pass drops exclusions before filtering its public
   // chunks with the complete original query.
@@ -307,7 +307,7 @@ async function visibleKeywordWitness(ctx: OperationContext, pageId: number, sour
     // source citation is hidden. Its stored chunk is already public byte for
     // byte; using it directly still enforces the original query per chunk.
     const visible = canon.length
-      ? await visibleChunkTextFor(ctx, sourceId, String(chunk.chunk_text ?? ''), canon)
+      ? await chunkTextFor(ctx, sourceId, String(chunk.chunk_text ?? ''), canon)
       : String(chunk.chunk_text ?? '');
     if (visible && await visibleKeywordMatch(ctx, visible, query)) return true;
   }

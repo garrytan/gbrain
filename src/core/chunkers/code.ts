@@ -1030,13 +1030,11 @@ function mergeSmallSiblings(chunks: CodeChunk[], chunkTarget: number): CodeChunk
  * The structured header `buildChunk` prepends: "[Lang] path:N-M symbol\n\n".
  * It carries line numbers, so it is volatile across edits above a symbol —
  * `src/core/embed-reuse.ts` keys the embedding-reuse cache on the stripped body.
+ * The regex lives in `./chunk-header.ts` (re-exported here) so Node-loadable
+ * surfaces can strip a header without importing this chunker's WASM asset.
  */
-export const CHUNK_HEADER_RE = /^\[[^\]]+\] [^\n]+\n\n/;
-
-/** Chunk text minus its header, or unchanged when there is no header. */
-export function stripChunkHeader(text: string): string {
-  return text.replace(CHUNK_HEADER_RE, '');
-}
+export { CHUNK_HEADER_RE, stripChunkHeader } from './chunk-header.ts';
+import { CHUNK_HEADER_RE, stripChunkHeader } from './chunk-header.ts';
 
 function buildMergedChunk(group: CodeChunk[], index: number): CodeChunk {
   const first = group[0]!;

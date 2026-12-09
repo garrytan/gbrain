@@ -486,6 +486,32 @@ pub(crate) fn page_hidden_with(
     )
 }
 
+/// The free-text source mention conjunct of `sourceMentionVisibleSql`: resolve one slug alias
+/// in the entry's depth-page source, then drop only when the named page exists and the policy
+/// hides it. Missing pages and empty sources remain visible, exactly as the SQL `NOT EXISTS` does.
+/// `timeline.rs` (same facts domain) delegates here: alias resolution and the page policy belong
+/// to this module, so timeline keeps no cross-domain import (store-boundaries).
+pub(crate) fn source_mention_visible(
+    read: &dyn KvRead,
+    source_id: &str,
+    source: &str,
+    policy: Option<&PrivacyPolicy>,
+) -> Result<bool> {
+    let Some(policy) = policy else {
+        return Ok(true);
+    };
+    if source.is_empty() {
+        return Ok(true);
+    }
+    let target = read_slug_alias(read, source_id, source)?
+        .map(|alias| alias.canonical_slug)
+        .unwrap_or_else(|| source.to_string());
+    match read_page(read, source_id, &target)? {
+        Some(page) => Ok(!page_hidden(read, &page, policy)?),
+        None => Ok(true),
+    }
+}
+
 /// [`page_hidden_with`] with the labelled-only conjunct to apply: the policy's own, or none (the entity and holding pages
 /// of a fact, which `privateEntityFilterForCaller` judges by the caller's ordinary access).
 fn page_hidden_parts(
