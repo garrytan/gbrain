@@ -14,6 +14,9 @@ import { requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { openRustBrain, removeBrainDir, rustArmRequested, type RustBrainDir } from './engine-parity/rust-arm.ts';
 
 const requested = process.env.PART5_RULE409_REACHABLE_PRODUCT === '1';
+if (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' && !requested) {
+  throw new Error('Required reachable-product lane needs PART5_RULE409_REACHABLE_PRODUCT=1; refusing to skip');
+}
 const postgresUrl = requested ? requirePostgresTestDatabase() : null;
 if (requested && !rustArmRequested()) throw new Error('PART5_RULE409_REACHABLE_PRODUCT=1 requires GBRAIN_TEST_RUST_ARM=1');
 
@@ -43,6 +46,20 @@ async function expectRefusal(run: () => Promise<unknown>, member: string): Promi
     detail: `member=${member} capability=raw_sql outcome=none written=nothing`,
   });
 }
+
+describe.skipIf(requested)('Rule409 reachable SQL behavior smoke', () => {
+  beforeAll(async () => {
+    pglite = new PGLiteEngine();
+    await pglite.connect({});
+    await pglite.initSchema();
+  });
+
+  afterAll(async () => { await pglite?.disconnect(); });
+
+  test('real exported SQL caller paths execute on a fresh PGLite brain', async () => {
+    await sqlAssertions(pglite);
+  }, 60_000);
+});
 
 describe.skipIf(!requested)('Rule409 reachable historical boundaries', () => {
   beforeAll(async () => {

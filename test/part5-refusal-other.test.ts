@@ -36,6 +36,9 @@ import { readPurgeSourceLocalPath, listGitEffectsCarryingReason } from '../src/c
 import { openRustBrain, removeBrainDir, rustArmRequested, type RustBrainDir } from './engine-parity/rust-arm.ts';
 
 const productRequested = process.env.RUN_PART5_LEGACY_PRODUCT_TESTS === '1';
+if (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' && !productRequested) {
+  throw new Error('Required legacy-product lane needs RUN_PART5_LEGACY_PRODUCT_TESTS=1; refusing to skip');
+}
 const postgresUrl = productRequested ? requirePostgresTestDatabase() : null;
 if (productRequested && !rustArmRequested()) {
   throw new Error('RUN_PART5_LEGACY_PRODUCT_TESTS=1 requires GBRAIN_TEST_RUST_ARM=1; requested product arms never skip');
@@ -64,6 +67,46 @@ function expectRawSqlMember(error: Refusal, member: string): void {
   expect(error.detail).toBe(`member=${member} capability=raw_sql outcome=none written=nothing`);
 }
 
+describe.skipIf(productRequested)('Part 5 legacy SQL behavior smoke', () => {
+  let engine: PGLiteEngine;
+
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+  });
+
+  afterAll(async () => { await engine?.disconnect(); });
+
+  test('seeded repair paths read and repair a real consolidation row', async () => {
+    const [page] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages(source_id,slug,type,title,compiled_truth,source_path)
+      VALUES('default','part5/default-seed','note','Part 5 default seed','fixture','part5/default-seed.md') RETURNING id`);
+    expect(await countLivePagesAtPathPrefix(engine, 'part5/default-')).toBe(1);
+    expect(await listLivePagesBySourcePaths(engine, 'default', ['part5/default-seed.md'], -1)).toEqual([{
+      id: page!.id, slug: 'part5/default-seed', revision: expect.any(String), source_path: 'part5/default-seed.md',
+    }]);
+    const [take] = await engine.executeRaw<{ id: number }>(`INSERT INTO takes(page_id,row_num,claim,kind,holder,weight,since_date,source,active)
+      VALUES($1,1,'fixture','fact','self',1,'2026-01-01','fixture',true) RETURNING id`, [page!.id]);
+    const validFrom = '2026-01-01T00:00:00Z';
+    const [fact] = await engine.executeRaw<{ id: number }>(`INSERT INTO facts(source_id,entity_slug,fact,source,valid_from,valid_until,consolidated_into)
+      VALUES('default','part5/default-seed','fixture','fixture',$1::timestamptz,$1::timestamptz,$2) RETURNING id`, [validFrom, take!.id]);
+    expect(await restoreConsolidationTie(engine, { source_id: 'default', id: fact!.id, entity_slug: 'part5/default-seed', take_id: take!.id, valid_from: validFrom, partners: [] })).toBe(true);
+    expect(await engine.executeRaw<{ valid_until: string | null }>('SELECT valid_until::text AS valid_until FROM facts WHERE id=$1', [fact!.id]))
+      .toEqual([{ valid_until: null }]);
+  });
+
+  test('legacy raw-read helpers execute their real callback and engine paths', async () => {
+    await engine.executeRaw(`INSERT INTO pages(source_id,slug,type,title,compiled_truth)
+      VALUES('default','part5/default-callback','part5-callback','callback','fixture')`);
+    const legacyCallback: EngineRawRead = async <R = Record<string, unknown>>(statement: string, params?: unknown[]) => engine.executeRaw<R>(statement, params);
+    expect(await countConversationPipelinePages(legacyCallback, ['part5-callback'], [])).toBe(1);
+    expect(await countConversationPipelinePages(engine, [], [])).toBe(0);
+    expect(await countLegacyUnknownBySource(engine, null)).toEqual([{ source_id: 'default', n: expect.any(Number) }]);
+    expect(await readPurgeSourceLocalPath(engine, 'default')).toBeNull();
+    expect(await listGitEffectsCarryingReason(engine, 'default', 'x', 'x', 'x')).toEqual([]);
+  });
+});
+
 describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => {
   beforeAll(async () => {
     sql = new PGLiteEngine();
@@ -74,10 +117,10 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
   }, 120_000);
 
   afterAll(async () => {
-    await sql.disconnect();
-    await closePostgres();
-    await rust.engine.disconnect();
-    removeBrainDir(rust.dir);
+    await sql?.disconnect();
+    await closePostgres?.();
+    await rust?.engine.disconnect();
+    if (rust) removeBrainDir(rust.dir);
   });
 
   test('sync tombstone scan retains SQL result and names its Rust loss', async () => {
