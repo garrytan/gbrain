@@ -1,4 +1,4 @@
-import {privatePagesFilterFragmentFast} from '../search/private-visibility.ts';
+import {privatePagesFilterFragment,withoutCallerAccess} from '../search/private-visibility.ts';
 import type { PageReadPolicy } from '../types.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { bindParam } from '../sql-binds.ts';
@@ -33,7 +33,7 @@ export async function readChatCensusRows(raw: EngineRawRead, sourceIds: readonly
                 lower(substring(p.title from '^#([A-Za-z0-9._-]+)')), '') END) AS channels
        FROM pages p
       WHERE p.deleted_at IS NULL AND p.type = ANY(${chat}::text[]) AND p.source_id = ANY(${sources}::text[])
-        ${hidePrivate ? `AND ${privatePagesFilterFragmentFast('p')}` : ''}
+        ${hidePrivate ? `AND ${withoutCallerAccess(() => privatePagesFilterFragment('p'))}` : ''}
       GROUP BY p.source_id ORDER BY p.source_id COLLATE "C"`,
     params,
   );

@@ -1,9 +1,12 @@
 /** Contract: relationship evidence uses exact edge keys and live endpoint pages. */
-import {expect} from 'bun:test';
+import {expect,test} from 'bun:test';
+import {refreshRelationships} from '../../src/core/link-relationships.ts';
 import {withCallerAccess} from '../../src/core/search/private-visibility.ts';
-import {createSource,parityArms} from './harness.ts';
+import {createSource,parityArms,resetArm} from './harness.ts';
+import {rustArmRequested} from './rust-arm.ts';
 import {testBackends} from '../helpers/test-backends.ts';
-const {parityTest}=parityArms(testBackends());
+const suite=parityArms(testBackends());
+const {parityTest}=suite;
 parityTest('relationship evidence reads the exact asserted edge and public origin',{methods:['readLinkRelationshipEvidence']},async engine=>{
  const a=await engine.putPage('notes/a',{type:'note',title:'Fixture',compiled_truth:'body'});const b=await engine.putPage('notes/b',{type:'note',title:'Fixture',compiled_truth:'body'});
  await engine.addLink('notes/a','notes/b','fixture','related');const key={from_page_id:a.id,to_page_id:b.id,link_type:'related'};
@@ -20,9 +23,77 @@ parityTest('relationship evidence renders an owner-only origin without the calle
  await createSource(engine,backend,'vault',{owner_only:true});
  const a=await engine.putPage('notes/a',{type:'note',title:'Fixture',compiled_truth:'body'},{sourceId:'vault'});const b=await engine.putPage('notes/b',{type:'note',title:'Fixture',compiled_truth:'body'},{sourceId:'vault'});
  await engine.addLink('notes/a','notes/b','fixture','related',undefined,undefined,undefined,{fromSourceId:'vault',toSourceId:'vault'});const key={from_page_id:a.id,to_page_id:b.id,link_type:'related'};
+ // Fixture only: seed an origin-bearing transition through each engine's real storage path.
+ if(backend==='rust'){
+  const {brain}=(engine as unknown as import('../../src/core/rust-engine.ts').RustEngine).openStore('readLinkRelationshipEvidence');
+  await brain.applyLinkTemporalRows({pageId:a.id,sourceId:'vault',tenseRows:[],transitions:[{from_slug:'notes/a',to_slug:'notes/b',link_type:'related',kind:'start',occurred_on:'2026-01-01',date_precision:'day',producer:'timeline',line_hash:'owner-origin'}],explicitTargets:[],producers:['timeline'],linkTypes:['related']});
+ }else{
+  await engine.executeRaw("INSERT INTO link_transitions(source_id,from_page_id,to_page_id,link_type,kind,occurred_on,date_precision,producer,origin_page_id,line_hash) VALUES ('vault',$1,$2,'related','start','2026-01-01','day','timeline',$1,'owner-origin')",[a.id,b.id]);
+ }
  const result=await withCallerAccess({owner:true,identity:['member:owner'],lineage:true},()=>engine.readLinkRelationshipEvidence([key])).then(rows=>({rows,error:null}),error=>({rows:null,error}));
  expect(result.error).toBeNull();
  const rows=result.rows!;
- expect(rows.assertions).toMatchObject([{...key,origin_public:backend==='rust'?false:true,source_id:'vault'}]);
- return {checked:true};
+ expect(rows.assertions).toMatchObject([{...key,origin_public:false,source_id:'vault'}]);
+ expect(rows.transitions).toMatchObject([{...key,origin_id:a.id,kind:'start',origin_public:false,source_id:'vault'}]);
+ // Compare real evidence fields; normalize only generated IDs and wall-clock creation times.
+ const page=(id:number|null)=>id===a.id?'notes/a':id===b.id?'notes/b':id;
+ return {...rows,assertions:rows.assertions.map(({created_at,...row})=>({...row,from_page_id:page(row.from_page_id),to_page_id:page(row.to_page_id),origin_id:page(row.origin_id)})),transitions:rows.transitions.map(({created_at,...row})=>({...row,from_page_id:page(row.from_page_id),to_page_id:page(row.to_page_id),origin_id:page(row.origin_id)}))};
+});
+
+parityTest('owner refresh never publishes owner-only evidence into world relationship state',{methods:['executeRaw'],requires:'raw_sql'},async(engine,backend)=>{
+ await createSource(engine,backend,'vault',{owner_only:true});
+ const a=await engine.putPage('people/a',{type:'person',title:'A',compiled_truth:'body'},{sourceId:'vault'});
+ const b=await engine.putPage('companies/b',{type:'company',title:'B',compiled_truth:'body'},{sourceId:'vault'});
+ await engine.addLink('people/a','companies/b','fixture','works_at',undefined,undefined,undefined,{fromSourceId:'vault',toSourceId:'vault'});
+ await withCallerAccess({owner:true,identity:['member:owner'],lineage:true},()=>refreshRelationships(engine,[{from_page_id:a.id,to_page_id:b.id,link_type:'works_at'}]));
+ const rows=await engine.executeRaw<{scope:string}>("SELECT scope FROM link_relationships WHERE from_page_id=$1 AND to_page_id=$2 AND link_type='works_at' ORDER BY scope",[a.id,b.id]);
+ expect(rows).toEqual([{scope:'all'}]);
+ return rows;
+});
+test('owner batch and single-link writers keep identical world state and evidence hash',async()=>{
+ const sqlArms=suite.arms().filter(arm=>arm.backend!=='rust');
+ expect(sqlArms.length).toBeGreaterThan(0);
+ for(const arm of sqlArms){
+ await resetArm(arm);
+ const {engine,backend}=arm;
+ await createSource(engine,backend,'vault',{owner_only:true});
+ const a=await engine.putPage('people/a',{type:'person',title:'A',compiled_truth:'body'},{sourceId:'vault'});
+ const b=await engine.putPage('companies/b',{type:'company',title:'B',compiled_truth:'body'},{sourceId:'vault'});
+ const key={from_page_id:a.id,to_page_id:b.id,link_type:'works_at'};
+ await withCallerAccess({owner:true,identity:['member:owner'],lineage:true},async()=>{
+  await engine.addLinksBatch([{from_slug:'people/a',to_slug:'companies/b',link_type:'works_at',link_source:'fixture',from_source_id:'vault',to_source_id:'vault'}]);
+  const before=await engine.readLinkRelationshipEvidence([key]);
+  expect(before.existing.filter(row=>row.scope==='world')).toEqual([]);
+  expect(before.existing.filter(row=>row.scope==='all')).toHaveLength(1);
+  await engine.addLink('people/a','companies/b','fixture','works_at','fixture',undefined,undefined,{fromSourceId:'vault',toSourceId:'vault'});
+  const after=await engine.readLinkRelationshipEvidence([key]);
+  const state=(rows:typeof before.existing)=>rows.map(row=>({scope:row.scope,evidence_hash:row.evidence_hash}));
+  expect(state(after.existing)).toEqual(state(before.existing));
+  expect(after.assertions.every(row=>row.origin_public===false)).toBe(true);
+  return {before:state(before.existing),after:state(after.existing)};
+ });
+ }
+});
+
+test.skipIf(!rustArmRequested())('rust gap: link writers skip relationship refresh (follow-up: native link relationship refresh)',async()=>{
+ // Follow-up: native link relationship refresh covers addLink, addLinksBatch, removeLink, replaceDerivedLinks, replaceDerivedLinksBatch and removeLinksByPagesAndSource.
+ const arm=suite.arms().find(arm=>arm.backend==='rust')!;
+ await resetArm(arm);
+ const {engine}=arm;
+ await createSource(engine,'rust','vault',{owner_only:true});
+ const a=await engine.putPage('people/a',{type:'person',title:'A',compiled_truth:'body'},{sourceId:'vault'});
+ const b=await engine.putPage('companies/b',{type:'company',title:'B',compiled_truth:'body'},{sourceId:'vault'});
+ const key={from_page_id:a.id,to_page_id:b.id,link_type:'works_at'};
+ await withCallerAccess({owner:true,identity:['member:owner'],lineage:true},async()=>{
+  await engine.addLinksBatch([{from_slug:'people/a',to_slug:'companies/b',link_type:'works_at',link_source:'fixture',from_source_id:'vault',to_source_id:'vault'}]);
+  const before=await engine.readLinkRelationshipEvidence([key]);
+  expect(before.existing).toEqual([]);
+  expect(before.assertions).toMatchObject([{...key,origin_public:false,source_id:'vault'}]);
+  expect(before.assertions).toHaveLength(1);
+  await engine.addLink('people/a','companies/b','fixture','works_at','fixture',undefined,undefined,{fromSourceId:'vault',toSourceId:'vault'});
+  const after=await engine.readLinkRelationshipEvidence([key]);
+  expect(after.existing).toEqual([]);
+  expect(after.assertions).toMatchObject([{...key,origin_public:false,source_id:'vault'}]);
+  expect(after.assertions).toHaveLength(1);
+ });
 });
