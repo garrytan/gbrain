@@ -237,6 +237,24 @@ export function sameEntityName(reference: string, candidateTitle: string | null 
  * and a merged company or a superseded decision is still a record of its own
  * unless it names a target.
  */
+const RETIRED_STATUS_RE = /(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)/i;
+
+function jsonbText(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+/** JS mirror of `retiredPageSql` and Rust `cli_reads/{entities,reads}.rs` (Postgres `jsonb ->> key` coercion and U+0020 `btrim`). */
+export function isRetiredPageFrontmatter(frontmatter: Record<string, unknown> | null | undefined): boolean {
+  if (!frontmatter || typeof frontmatter !== 'object') return false;
+  const canonical = jsonbText(frontmatter.canonical).toLowerCase();
+  if (canonical === 'false' || canonical === 'no') return true;
+  if (/[^ ]/.test(jsonbText(frontmatter.superseded_by))) return true;
+  if (/[^ ]/.test(jsonbText(frontmatter.merged_into))) return true;
+  if (RETIRED_STATUS_RE.test(jsonbText(frontmatter.status))) return true;
+  return false;
+}
+
 export function retiredPageSql(p: string): string {
   return `(lower(COALESCE(${p}.frontmatter->>'canonical', '')) IN ('false', 'no')
     OR btrim(COALESCE(${p}.frontmatter->>'superseded_by', '')) <> ''
