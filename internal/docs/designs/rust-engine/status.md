@@ -10,14 +10,14 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**739 of 1031 members (71.7%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 733 served by the store. 291 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**723 of 1031 members (70.1%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 717 served by the store. 307 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
 | Capability | Served | Total | Reported |
 |---|---:|---:|---|
-| access_control | 49 | 57 | no |
-| belief_ledger | 19 | 28 | no |
+| access_control | 46 | 57 | no |
+| belief_ledger | 18 | 28 | no |
 | chunks | 10 | 16 | no |
 | code_edges | 5 | 8 | no |
 | config | 10 | 10 | yes |
@@ -25,7 +25,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | dream_verdicts | 3 | 3 | yes |
 | embeddings | 10 | 10 | yes |
 | eval_capture | 42 | 42 | yes |
-| facts | 108 | 108 | yes |
+| facts | 105 | 108 | no |
 | files | 3 | 3 | yes |
 | graph | 7 | 7 | yes |
 | health | 7 | 8 | no |
@@ -33,12 +33,12 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | keyword_search | 7 | 7 | yes |
 | links | 17 | 22 | no |
 | managed_persistence | 34 | 35 | no |
-| minion_queue | 70 | 79 | no |
+| minion_queue | 69 | 79 | no |
 | ontology | 4 | 4 | yes |
 | page_body | 32 | 36 | no |
 | page_versions | 5 | 5 | yes |
-| pages | 90 | 211 | no |
-| persistence_journal | 94 | 156 | no |
+| pages | 87 | 211 | no |
+| persistence_journal | 89 | 156 | no |
 | raw_data | 2 | 2 | yes |
 | raw_sql | 0 | 50 | no |
 | salience | 4 | 4 | yes |
@@ -51,7 +51,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | transactions | 7 | 10 | no |
 | vector_search | 2 | 2 | yes |
 
-Capabilities the engine reports (19): `config`, `contradictions`, `dream_verdicts`, `embeddings`, `eval_capture`, `facts`, `files`, `graph`, `ingest_log`, `keyword_search`, `ontology`, `page_versions`, `raw_data`, `salience`, `schema`, `sources`, `tags`, `telemetry`, `vector_search`.
+Capabilities the engine reports (18): `config`, `contradictions`, `dream_verdicts`, `embeddings`, `eval_capture`, `files`, `graph`, `ingest_log`, `keyword_search`, `ontology`, `page_versions`, `raw_data`, `salience`, `schema`, `sources`, `tags`, `telemetry`, `vector_search`.
 
 Capabilities with no member in the table, so never reported: `entity_identities`, `postgres_admin`, `session_state`, `single_owner`.
 
