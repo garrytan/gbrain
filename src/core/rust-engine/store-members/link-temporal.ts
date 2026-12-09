@@ -67,7 +67,7 @@ export const backfillSearchVectors: StoreMember<[target: 'pages' | 'chunks', opt
     let total = 0;
     for (;;) {
       const end = cursor + range;
-      const batch = await storeCall({ member: 'backfillSearchVectors' }, () => brain.searchVectorBackfillBatch(target, cursor, end));
+      const batch: { hi: number; n: number; last: number } = await storeCall({ member: 'backfillSearchVectors' }, () => brain.searchVectorBackfillBatch(target, cursor, end));
       hi ??= batch.hi;
       total += batch.n;
       if (batch.n > 0) opts.tick?.(batch.n);

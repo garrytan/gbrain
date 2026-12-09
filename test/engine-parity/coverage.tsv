@@ -109,7 +109,7 @@ readSourceChunkerVersion	sources	yes	1	no	yes	yes	serves
 setSourceChunkerVersion	sources	yes	1	no	yes	yes	serves
 writeSourceUpstreamObservation	sources	yes	1	no	yes	yes	serves
 replaceSearchVectorTriggerFunction	keyword_search	yes	2	no	yes	yes	serves
-backfillSearchVectors	keyword_search	yes	1	no	yes	yes	serves
+backfillSearchVectors	keyword_search	yes	2	no	yes	yes	serves
 ensureFactsKeywordIndex	keyword_search	yes	2	no	yes	yes	serves
 storeSegmentDerivationsIfLive	mention_pass	no	0	no	-	-	-
 bumpSourcePurgeEpoch	belief_purge	no	0	no	-	-	-
@@ -408,7 +408,7 @@ moveTwinRelationships	links	yes	2	no	yes	yes	serves
 probePageTypes	links	yes	1	no	yes	yes	serves
 readLongPageSizes	links	yes	2	no	yes	yes	serves
 listAttendedOriginSlugs	links	yes	1	no	yes	yes	serves
-linkRelationshipKeysForPages	links	yes	2	no	yes	yes	serves
+linkRelationshipKeysForPages	links	yes	3	no	yes	yes	serves
 staleLinkRelationshipKeys	links	yes	1	no	yes	yes	serves
 removeManualLinkTransitions	links	yes	1	no	yes	yes	serves
 edgeValidityCounts	links	yes	1	no	yes	yes	serves
@@ -529,8 +529,8 @@ replaceDerivedAliases	sync_aliases	yes	6	no	yes	yes	refuses:pages
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	2	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
-getConfig	config	yes	6	no	yes	yes	serves
-setConfig	config	yes	12	no	yes	yes	serves
+getConfig	config	yes	7	no	yes	yes	serves
+setConfig	config	yes	13	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves

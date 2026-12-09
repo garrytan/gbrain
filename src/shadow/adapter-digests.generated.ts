@@ -69,7 +69,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/doctor-sources-producers6a.ts", "0d9245d69adb7475eb0ff40745b63ff7535099cf9318432da2b26521ffa24dc8"],
 
-  ["store-members/doctor-sources.ts", "7d03b269efad18374c1534dedbc0d8999af21a7d280c3ef2b9a4cb72abcf612f"],
+  ["store-members/doctor-sources.ts", "a0a3649373f1cdc82ad545e3a7412fbdee051c1fceddbe2a023143becbbc396c"],
 
   ["store-members/dream.ts", "b81cfdfadbd1c8f375ff12d09061fd209c19998351475ddbc31b45b5038d6853"],
 
@@ -103,7 +103,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/link-temporal-producers6a.ts", "0034670cf1f1d114dc20db13c100e2d64f53e44a3c21d1b5634af2888acd9740"],
 
-  ["store-members/link-temporal.ts", "cfac8100b227927a554c29a6f8fedb3b86ff8a8b3a5b971af1c9407b8c6383b9"],
+  ["store-members/link-temporal.ts", "70cca37f7d7917dcfdadb54ecbf500f5640f01f89910162f5312b1c1227f6aa2"],
 
   ["store-members/links.ts", "8aa9dba952cdf69e080804a0931b42090b2ab8b7d95767435a16f900623a035d"],
 
