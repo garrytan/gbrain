@@ -1,9 +1,0 @@
-**Added the standalone box-local cross-harness usage, spend, and prompt-cache ledger sidecar (`gbrain usage --contract v1`), Claude Code local ingestor, and loopback-only admin HTTP usage routes.**
-<!-- public-surface: no-behavior-change: additive local gbrain usage CLI, loopback admin usage routes, and canonical pricing version constant -->
-
-### Added
-- Added the TypeScript-only `src/core/usage-ledger/` sidecar backed by `$GBRAIN_HOME/.gbrain/usage.sqlite` (mode `0600`, WAL, `busy_timeout = 5000`, `secure_delete = ON`, `user_version = 1`) with `usage_events`, `tool_events`, `agent_runs`, `spool_stats`, and `import_watermarks` tables outside `BrainEngine`, `schema.sql`, brain migrations, and the Rust store.
-- Added `CANONICAL_PRICING_VERSION` (`2026-12-07.v1`) to `src/core/model-pricing.ts` and bound usage pricing directly to `CANONICAL_PRICING` and `priceAtPromptSize`, returning `cost_usd: null` and `pricing_status: "unknown"` for unpriced or router-prefixed models and preserving `unknown-legacy` cache markers outside measured cache hit-rate denominators.
-- Added the `gbrain usage` pre-connect CLI (`ingest`, `record`, `import-alphaclaw`, `import-claude-code`, `summary`, `sessions`, `session`, `timeseries`, `cache-health`, `runs`, `status`) with fail-closed per-subcommand flag allowlists, bounded 50 MiB / 7-day crash-safe JSONL spools, WAL-snapshot high-water mark AlphaClaw imports, and local Claude Code JSONL and OTel ingestion with `run_key` deduplication and closed-window reconciliation.
-- Added loopback-only admin HTTP routes under `/admin/api/usage/` gated by `requireAdmin` (`GBRAIN_ADMIN_BOOTSTRAP_TOKEN`) and loopback socket enforcement, plus CI-enforced static and runtime isolation guards guaranteeing zero cross-imports or data leakage between `src/core/usage-ledger/` and `src/core/telemetry/`.
-- Documented the local usage ledger CLI, pricing policy, and loopback HTTP routes in `docs/guides/usage-ledger.md`.
