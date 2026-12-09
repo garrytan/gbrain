@@ -163,4 +163,18 @@ describe('read-only CLI commands while a live serve owns the PGLite brain', () =
     expect(r.stdout).not.toContain('people/alice-example');
     expect(r.exitCode).not.toBe(0);
   }, 90_000);
+
+  test('zero-LLM stats, conflicts, and entity-timeline still delegate through the live serve when provider keys or search excludes differ', async () => {
+    const extraEnv = { OPENAI_API_KEY: 'sk-test-different-from-serve', GBRAIN_SEARCH_EXCLUDE: 'people/' };
+    for (const [name, args] of [
+      ['stats', ['stats', '--json']],
+      ['conflicts', ['conflicts', 'people/alice-example', '--json']],
+      ['entity-timeline', ['entity-timeline', 'people/alice-example', '--json']],
+    ] as Array<[string, string[]]>) {
+      const r = await cli(args, extraEnv);
+      expect(r.stderr, `${name} hit pglite_busy with mismatched provider env`).not.toContain('pglite_busy');
+      expect(r.exitCode).toBe(0);
+      expect(stable(r.stdout, name)).toBe(cold.get(name)!);
+    }
+  }, 90_000);
 });

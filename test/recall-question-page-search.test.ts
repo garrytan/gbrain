@@ -17,7 +17,9 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
-import { operations, operationsByName, type OperationContext } from '../src/core/operations.ts';
+import { OperationError, operations, operationsByName, type OperationContext } from '../src/core/operations.ts';
+import { hybridSearch } from '../src/core/search/hybrid.ts';
+import { LITERAL_QUERY_OPERATORS } from '../src/core/search/query-operators.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { allowedOpNames } from '../src/mcp/surface.ts';
 import { DEFAULT_RECALL_INLINE_BYTES } from '../src/mcp/recall-inline-budget.ts';
@@ -90,6 +92,17 @@ beforeAll(async () => {
     );
     await tx.executeRaw(
       `UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"quarantine": {"reason": "junk_pattern", "detail": "test"}}'::jsonb WHERE slug = 'notes/quarantined-limiter'`,
+    );
+    await importFromContent(
+      tx,
+      'reference/compiler-switches',
+      serializeMarkdown(
+        {},
+        '# Compiler Switches\n\nThe compiler verbose switch enables diagnostic AST traces and emits token-level optimizer timings.',
+        '',
+        { type: 'reference', title: 'Compiler Switches', tags: ['compiler'] },
+      ),
+      { noEmbed: true, forceRechunk: true },
     );
     // Bulk pages to verify recall-inline-budget.ts bounds unsized starter recall({ question }).
     for (let i = 0; i < 30; i++) {
@@ -187,6 +200,99 @@ describe('GST-5929: recall({ question }) without query searches pages on factles
         ...selector,
       }) as Record<string, any>;
       expect(out.results).toBeUndefined();
+    }
+  });
+
+  test('compiler (-verbose) switch and dash-quoted prose never negate terms in keyless recall or hybrid LITERAL_QUERY_OPERATORS', async () => {
+    for (const q of [
+      'compiler (-verbose) switch',
+      'compiler -"verbose" switch',
+      'compiler - verbose switch',
+    ]) {
+      const out = await operationsByName.recall.handler(localCtx(), {
+        question: q,
+        budget_tokens: 2000,
+      }) as Record<string, any>;
+      expect(Array.isArray(out.results), `keyless failed for: ${q}`).toBe(true);
+      expect(out.results.map((r: any) => r.slug), `keyless missed page for: ${q}`).toContain('reference/compiler-switches');
+
+      const hybridRows = await hybridSearch(engine, q, {
+        ...LITERAL_QUERY_OPERATORS,
+        limit: 5,
+        expansion: false,
+      });
+      expect(hybridRows.map((r) => r.slug), `hybrid LITERAL_QUERY_OPERATORS missed page for: ${q}`).toContain('reference/compiler-switches');
+    }
+  });
+
+  test('budget_policy query_first without explicit query preserves facts_first packing and never drops matching facts', async () => {
+    await operationsByName.remember.handler(localCtx(), {
+      entity: 'reference/compiler-switches',
+      fact: 'Compiler verbose switch prints AST timings.',
+      provenance: 'test-seed',
+    });
+    try {
+      // Budget fits the short fact (~11 tokens) but NOT both the fact and the page chunk (~40+ tokens).
+      const out = await operationsByName.recall.handler(localCtx(), {
+        question: 'compiler verbose switch',
+        budget_policy: 'query_first',
+        budget_tokens: 15,
+      }) as Record<string, any>;
+
+      expect(out.facts.length).toBe(1);
+      expect(out.facts[0].fact).toContain('Compiler verbose switch');
+      expect(out.budget_packing?.policy).toBe('facts_first');
+      expect(out.budget_packing?.reason).toBe('no_query');
+    } finally {
+      await asOwner(engine, async tx => {
+        await tx.executeRaw(`DELETE FROM facts WHERE source = 'test-seed'`);
+      });
+    }
+  });
+
+  test('question-only page-arm statement timeout degrades gracefully and returns ranked facts; OperationError propagates', async () => {
+    await operationsByName.remember.handler(localCtx(), {
+      entity: 'reference/compiler-switches',
+      fact: 'Compiler verbose switch emits optimizer timings.',
+      provenance: 'test-timeout-seed',
+    });
+    try {
+      // 1. Statement timeout (SQLSTATE 57014) in page search returns the ranked facts + reports degradation.
+      const metas: Array<{ key: string; value: unknown }> = [];
+      const timeoutEngine = Object.create(engine) as PGLiteEngine;
+      timeoutEngine.searchKeyword = async () => {
+        const err = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+        throw err;
+      };
+      const out = await operationsByName.recall.handler({
+        ...localCtx(),
+        engine: timeoutEngine,
+        emitResponseMeta: (key, value) => { metas.push({ key, value }); },
+      } as OperationContext, {
+        question: 'compiler verbose switch',
+        budget_tokens: 2000,
+      }) as Record<string, any>;
+
+      expect(out.facts.length).toBe(1);
+      expect(out.facts[0].fact).toContain('Compiler verbose switch');
+      expect(out.search_degraded).toBe('keyword_timeout');
+      const retrievalMeta = metas.find(m => m.key === 'retrieval')?.value as { degraded?: Array<{ stage: string; reason?: string }> } | undefined;
+      expect(retrievalMeta?.degraded).toContainEqual({ stage: 'keyword_arm_failed', reason: 'timeout' });
+
+      // 2. Authorization / caller OperationError must NOT be swallowed.
+      const deniedEngine = Object.create(engine) as PGLiteEngine;
+      deniedEngine.searchKeyword = async () => {
+        throw new OperationError('scope_denied', 'Denied source.', 'Check grants.');
+      };
+      await expect(
+        operationsByName.recall.handler({ ...localCtx(), engine: deniedEngine } as OperationContext, {
+          question: 'compiler verbose switch',
+        }),
+      ).rejects.toMatchObject({ code: 'scope_denied' });
+    } finally {
+      await asOwner(engine, async tx => {
+        await tx.executeRaw(`DELETE FROM facts WHERE source = 'test-timeout-seed'`);
+      });
     }
   });
 });

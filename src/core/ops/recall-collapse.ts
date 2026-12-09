@@ -4,17 +4,19 @@
  * the fresher synced representative instead of returning duplicate rows.
  */
 import type { DegradedStageEntry, SearchOpts, SearchResult } from '../types.ts';
-import type { OperationContext } from './contract.ts';
+import { OperationError, type OperationContext } from './contract.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { dedupResults } from '../search/dedup.ts';
 import { collapseResults } from '../search/collapse.ts';
 import { markKeywordHits } from '../search/evidence.ts';
 import { stampEvidenceSafe } from './context.ts';
 import { stampContentFlags } from '../search/hybrid.ts';
+import { isTimeoutError } from '../search/hybrid/degraded.ts';
+import { isKeywordSkippedAfterTimeout } from '../postgres-engine/keyword-timeout-cache.ts';
 import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { searchLimitCap } from '../search/eval-pool-depth.ts';
-import { filterExcludedRows, type ParsedQueryOperators } from '../search/query-operators.ts';
+import { filterExcludedRows, sanitizeLiteralWebsearchQuery, type ParsedQueryOperators } from '../search/query-operators.ts';
 
 function hasCrossSourceDuplicateSlug(rows: SearchResult[]): boolean {
   const seen = new Map<string, string>();
@@ -36,10 +38,8 @@ export async function recallKeylessKeywordRows(
   stages: DegradedStageEntry[],
   operators?: ParsedQueryOperators,
 ): Promise<SearchResult[]> {
-  // GST-5929: when invoked from natural-language `question` (no parsed query operators), strip prose quotes and leading dashes so websearch_to_tsquery and OR-fallback never treat prose punctuation as search operators.
-  const lexicalQuery = operators
-    ? operators.compiledWebsearchQuery
-    : queryText.replace(/["\u201C\u201D\uFF02]/g, ' ').replace(/(^|\s)[-\uFF0D]+(?=\S)/g, '$1');
+  // GST-5929: when invoked from natural-language `question` (no parsed query operators), compile literal lexical input consistently with hybrid LITERAL_QUERY_OPERATORS.
+  const lexicalQuery = operators ? operators.compiledWebsearchQuery : sanitizeLiteralWebsearchQuery(queryText);
   const fetchLimit = operators?.hasExclusions ? Math.min(limit * 2, searchLimitCap()) : limit;
   const kwOpts: SearchOpts = {
     limit: fetchLimit,
@@ -80,4 +80,34 @@ export async function recallKeylessKeywordRows(
   stampEvidenceSafe(rows);
   await stampContentFlags(ctx.engine, rows, { ...searchScope, excludePrivate });
   return rows;
+}
+
+/**
+ * GST-5929: When recall's page-search arm runs as an additive question-only
+ * fallback (no explicit `query`), a keyword statement timeout or negative-cache
+ * skip must degrade and return the already-ranked facts instead of failing the
+ * whole call. Capability refusals and authorization/caller OperationErrors
+ * always propagate.
+ */
+export async function runQuestionFallbackPageSearch(
+  ctx: OperationContext,
+  isQuestionFallback: boolean,
+  run: () => Promise<{ rows: SearchResult[]; keywordOnly?: string; searched: boolean }>,
+): Promise<{ rows: SearchResult[]; keywordOnly?: string; searched: boolean }> {
+  if (!isQuestionFallback) return run();
+  try {
+    return await run();
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (err instanceof OperationError) throw err;
+    if (isKeywordSkippedAfterTimeout(err)) {
+      ctx.emitResponseMeta?.('retrieval', { degraded: [{ stage: 'keyword_arm_failed', reason: 'skipped_after_timeout' }] });
+      return { rows: [], searched: false, keywordOnly: 'keyword_skipped_after_timeout' };
+    }
+    if (isTimeoutError(err)) {
+      ctx.emitResponseMeta?.('retrieval', { degraded: [{ stage: 'keyword_arm_failed', reason: 'timeout' }] });
+      return { rows: [], searched: false, keywordOnly: 'keyword_timeout' };
+    }
+    throw err;
+  }
 }

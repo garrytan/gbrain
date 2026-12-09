@@ -20,6 +20,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
 import { createGBrainContextEngine } from '../src/core/context-engine.ts';
 import { resolveEntitiesToPointers } from '../src/core/context/retrieval-reflex.ts';
+import { formatFindPages } from '../src/cli/format-page-lookup.ts';
 import { asOwner } from './helpers/owner-tier.ts';
 
 const TARGET_SLUG = 'reference/calibration-ledger';
@@ -157,6 +158,32 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
         label: 'unnamed toolResult carrying catalog JSON array without page body',
         prior: [
           { role: 'toolResult', toolCallId: 'sh2', content: LIST_PAGES_JSON },
+        ],
+      },
+      {
+        label: 'bash toolResult carrying real formatFindPages 5-column TSV output (dated + undated)',
+        prior: [
+          {
+            role: 'toolResult',
+            toolCallId: 'sh3',
+            toolName: 'bash',
+            content: formatFindPages({
+              complete: true,
+              total: 2,
+              limit: 50,
+              pages: [
+                { slug: 'people/alice-example', source_id: 'default', type: 'person', updated_at: null, title: 'Alice Example' },
+                { slug: TARGET_SLUG, source_id: 'default', type: 'reference', updated_at: '2026-12-08T00:00:00Z', title: TARGET_TITLE },
+              ],
+            }),
+          },
+        ],
+      },
+      {
+        label: 'Anthropic user tool_result for non-page tool (whois) does not gain new suppression',
+        prior: [
+          { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_whois', name: 'whois', input: { query: 'Calibration' } }] },
+          { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_whois', content: `Matched slug: ${TARGET_SLUG}` }] },
         ],
       },
     ];

@@ -226,6 +226,15 @@ export async function maybeDelegateLocalOperation(
         throw new OperationError('known_names_schema_mismatch', "This shell's GBRAIN_SCHEMA_PACK differs from the running serve's, so the serve would answer with another definition of a person.",
           'Run the command with the same GBRAIN_SCHEMA_PACK as the serve (or none), or restart the serve with the setting you want.');
       }
+    } else if (operation === 'get_stats' || operation === 'find_conflicts' || operation === 'entity_timeline') {
+      // GST-5927: zero-LLM/zero-embedding reads ignore provider keys and search excludes;
+      // only GBRAIN_SCHEMA_PACK (used by stats collapse_aliases) or GBRAIN_STATEMENT_TIMEOUT can alter the answer.
+      if (
+        (operation === 'get_stats' && capability.read_env.values.GBRAIN_SCHEMA_PACK !== env.values.GBRAIN_SCHEMA_PACK) ||
+        capability.read_env.values.GBRAIN_STATEMENT_TIMEOUT !== env.values.GBRAIN_STATEMENT_TIMEOUT
+      ) {
+        return { handled: false };
+      }
     } else if (behaviorEnvMismatch(capability.read_env, env) !== null) return { handled: false };
   }
   const registration = readPersistenceCliRegistration(capability.brain_id);

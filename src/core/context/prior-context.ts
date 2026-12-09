@@ -42,7 +42,9 @@ const OPENED_PAGE_TOOL_NAMES = new Set([
 ]);
 
 const CATALOG_WRAPPER_KEYS = ['pages', 'matches', 'results', 'resolved', 'slugs', 'links', 'backlinks', 'items'] as const;
-const TSV_LISTING_LINE = /^\S+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?)\t/;
+// 4-column `gbrain list` (slug, type, date|?, title) and 5-column `gbrain find` (slug, source_id, type, date|?|empty, title).
+const TSV_LIST_LINE = /^\S+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?)\t/;
+const TSV_FIND_LINE = /^\S+\t[^\t]+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?|)\t/;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -156,7 +158,21 @@ export function isCatalogToolPayload(text: string): boolean {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !l.startsWith('[outside guest') && !l.startsWith('[gbrain '));
-  return lines.length > 0 && lines.every((l) => TSV_LISTING_LINE.test(l));
+  return lines.length > 0 && lines.every((l) => TSV_LIST_LINE.test(l) || TSV_FIND_LINE.test(l));
+}
+
+function isOpenedPagePayload(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const noticeIdx = trimmed.indexOf('\n\n[gbrain ');
+  const core = (noticeIdx >= 0 ? trimmed.slice(0, noticeIdx) : trimmed).trim();
+  if (!core.startsWith('{')) return false;
+  try {
+    const parsed: unknown = JSON.parse(core);
+    return isRecord(parsed) && hasPageBodyField(parsed);
+  } catch { // silent-read-ok: non-JSON tool_result block is not an opened-page JSON payload
+    return false;
+  }
 }
 
 function shouldIncludeToolResult(rawToolName: unknown, text: string): boolean {
@@ -164,6 +180,13 @@ function shouldIncludeToolResult(rawToolName: unknown, text: string): boolean {
   if (norm && CATALOG_TOOL_NAMES.has(norm)) return false;
   if (norm && OPENED_PAGE_TOOL_NAMES.has(norm)) return true;
   return !isCatalogToolPayload(text);
+}
+
+function shouldIncludeToolResultBlock(rawToolName: unknown, text: string): boolean {
+  const norm = normalizeToolName(rawToolName);
+  if (norm && CATALOG_TOOL_NAMES.has(norm)) return false;
+  if (norm && OPENED_PAGE_TOOL_NAMES.has(norm)) return true;
+  return !norm && isOpenedPagePayload(text);
 }
 
 /**
@@ -202,7 +225,7 @@ export function getPriorContextText(messages: readonly PriorContextMessage[]): s
           if (!text) continue;
           const callId = typeof b.tool_use_id === 'string' ? b.tool_use_id : typeof b.toolCallId === 'string' ? b.toolCallId : undefined;
           const rawName = b.toolName ?? b.tool_name ?? b.name ?? (callId ? toolNamesByCallId.get(callId) : undefined);
-          if (shouldIncludeToolResult(rawName, text)) blockTexts.push(text);
+          if (shouldIncludeToolResultBlock(rawName, text)) blockTexts.push(text);
         } else if (typeof b.text === 'string' && b.text) {
           blockTexts.push(b.text);
         }

@@ -561,7 +561,7 @@ const recall: Operation = {
       const pageCleanQuery = queryOps?.cleanQuery ?? pageQuery;
       ({ rows: searchResults, keywordOnly: searchDegraded, searched: pageSearchCounted } = await recallPageRows(ctx, pageQuery, limit, excludePrivate, searchScope, rankCutOpts, queryOps));
       bumpLastRetrievedAt(ctx.engine, searchResults.map(r => r.page_id));
-      const applied = recallDeliveryPlan(effectivePlan(evidencePlan, searchResults), p.budget_policy, pageCleanQuery, budgetTokens, rows);
+      const applied = recallDeliveryPlan(effectivePlan(evidencePlan, searchResults), p.budget_policy, queryText, budgetTokens, rows);
       if (applied) {
         ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, { ...searchScope, excludePrivate, requireSafeChunks: ctx.remote !== false }, { query: pageCleanQuery }));
         if (queryOps?.hasExclusions) searchResults = filterExcludedRows(searchResults, queryOps);
@@ -578,7 +578,7 @@ const recall: Operation = {
     let packedResults = searchResults;
     let budgetUsed: number | undefined;
     let droppedCount: number | undefined;
-    const queryFirst = p.budget_policy === 'query_first' && pageQuery !== null && budgetTokens !== null;
+    const queryFirst = p.budget_policy === 'query_first' && queryText !== null && budgetTokens !== null;
     if (queryFirst) {
       const resultsPack = budgetTokens > 0
         ? packToBudget(searchResults, recallResultCost(delivery), budgetTokens)
@@ -605,7 +605,7 @@ const recall: Operation = {
     }
 
     const grouped = ranking?.groupByEntity ? groupFactsByEntity(packedFacts, ranking, p, ctx.emitNotice) : null; if (grouped) packedFacts = grouped.rows; // #2953: reorders delivered facts only
-    const budgetPacking = recallBudgetPacking(p.budget_policy, pageQuery, budgetTokens, { rows, packedFacts, searchResults, packedResults }, recallResultCost(delivery)), contested: ContestedLookup = {};
+    const budgetPacking = recallBudgetPacking(p.budget_policy, queryText, budgetTokens, { rows, packedFacts, searchResults, packedResults }, recallResultCost(delivery)), contested: ContestedLookup = {};
 
     let observedUnavailable = false;
     const fullMeta = includeFullMeta(ctx, p);
@@ -653,6 +653,8 @@ const recall: Operation = {
       ...(pending_consolidation_count !== undefined ? { pending_consolidation_count } : {}),
       // MEMORY_VERBS v1 envelope (G1B superset — additive on every response).
       protocol_version: MEMORY_VERBS_VERSION,
+      ...(!queryText && searchResults.length === 0 && (searchDegraded === 'keyword_timeout' || searchDegraded === 'keyword_skipped_after_timeout')
+        ? { search_degraded: searchDegraded } : {}),
       ...(queryText || searchResults.length > 0
         ? {
             results: packedResults.map(r => {
@@ -1473,28 +1475,23 @@ async function recallPageRows(
   searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier }, rankCutOpts: Pick<HybridSearchOpts, 'pageRankCut'>,
   operators?: ParsedQueryOperators,
 ): Promise<{ rows: SearchResult[]; keywordOnly?: string; searched: boolean }> {
-  const keywordOnly = await recallKeywordOnlyReason(ctx);
-  const stages: DegradedStageEntry[] = [];
-  const searched = !keywordOnly || await keylessChainQuestion(ctx, operators?.cleanQuery ?? queryText);
-  const rows = searched
-    ? await hybridSearchCached(ctx.engine, queryText, {
-      ...(operators ? {} : LITERAL_QUERY_OPERATORS),
-      limit, expansion: false, excludePrivate, requireSafeChunks: ctx.remote !== false,
-      takesHoldersAllowList: readHolders(ctx), ...searchScope, ...rankCutOpts,
-      onMeta: m => { stages.push(...(m.degraded ?? [])); },
-    })
-    : await keylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators);
-  const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
-  if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
-  return { rows, searched, ...(keywordOnly ? { keywordOnly } : {}) };
-}
-
-async function keylessKeywordRows(
-  ctx: OperationContext, queryText: string, limit: number, excludePrivate: boolean,
-  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier }, stages: DegradedStageEntry[],
-  operators?: ParsedQueryOperators,
-): Promise<SearchResult[]> {
-  return (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators);
+  const { recallKeylessKeywordRows, runQuestionFallbackPageSearch } = await import('./recall-collapse.ts');
+  return runQuestionFallbackPageSearch(ctx, !operators, async () => {
+    const keywordOnly = await recallKeywordOnlyReason(ctx);
+    const stages: DegradedStageEntry[] = [];
+    const searched = !keywordOnly || await keylessChainQuestion(ctx, operators?.cleanQuery ?? queryText);
+    const rows = searched
+      ? await hybridSearchCached(ctx.engine, queryText, {
+        ...(operators ? {} : LITERAL_QUERY_OPERATORS),
+        limit, expansion: false, excludePrivate, requireSafeChunks: ctx.remote !== false,
+        takesHoldersAllowList: readHolders(ctx), ...searchScope, ...rankCutOpts,
+        onMeta: m => { stages.push(...(m.degraded ?? [])); },
+      })
+      : await recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators);
+    const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
+    if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
+    return { rows, searched, ...(keywordOnly ? { keywordOnly } : {}) };
+  });
 }
 
 /** Keyless recall routes a planned multi-relation question through the relational chain when the planner is on. */
