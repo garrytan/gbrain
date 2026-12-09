@@ -176,6 +176,22 @@ function resolveSlimConnectTimeout(url: string): number {
   return Math.min(seconds, MAX_CONNECT_TIMEOUT_S);
 }
 
+const DEFAULT_SLIM_IDLE_TIMEOUT_S = 20;
+const MAX_SLIM_IDLE_TIMEOUT_S = 2_147_483;
+
+function resolveSlimIdleTimeoutSeconds(
+  env: Record<string, string | undefined> = process.env,
+): number | null {
+  const raw = env.GBRAIN_POOL_IDLE_TIMEOUT_S;
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && Number.isInteger(parsed) && parsed >= 0) {
+      return parsed === 0 ? null : Math.min(parsed, MAX_SLIM_IDLE_TIMEOUT_S);
+    }
+  }
+  return DEFAULT_SLIM_IDLE_TIMEOUT_S;
+}
+
 function resolveSlimMaxLifetimeSeconds(
   env: Record<string, string | undefined> = process.env,
 ): number | null | (() => number) {
@@ -259,7 +275,7 @@ export function buildSlimPostgresPoolOptions(
   const timeouts = resolveSlimSessionTimeouts(env);
   const opts: Record<string, unknown> = {
     max: resolveSlimPoolSize(env),
-    idle_timeout: 20,
+    idle_timeout: resolveSlimIdleTimeoutSeconds(env),
     connect_timeout: resolveSlimConnectTimeout(url),
     max_lifetime: resolveSlimMaxLifetimeSeconds(env),
     types: { bigint: postgres.BigInt },
