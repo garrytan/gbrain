@@ -163,10 +163,13 @@ describe('engine parity: fresh setup and embedding identity', () => {
         try { before = await empty.engine.readFreshContentDatabase(); } finally { await empty.close(); }
       } else {
         const second = ctx.unconnectedEngine();
-        await second.engine.connect(second.config);
+        // This fixture must start without schema even when the parent arm uses a prepared snapshot.
+        await withEnv({ GBRAIN_NO_SNAPSHOT: '1' }, () => second.engine.connect(second.config));
         before = await isNewContentDatabase(second.engine);
+        expect(await second.engine.listEmbeddingStores()).toEqual([]);
         await second.engine.initSchema();
         expect(await second.engine.readFreshContentDatabase()).toBe(false);
+        expect(await second.engine.listEmbeddingStores()).toEqual(['content_chunks', 'facts', 'query_cache', 'takes']);
       }
       // The harness reset emptied the identity config an initialised brain keeps; initSchema refuses a brain without it.
       await seedEmbeddingConfig(engine);
