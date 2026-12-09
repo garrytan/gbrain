@@ -8,6 +8,8 @@ import { extractPageLinks, makeResolver, type LinkExtractionPack } from '../src/
 import { extractLinksFromFile } from '../src/commands/extract.ts';
 import { isRetiredPageFrontmatter, retiredPageSql } from '../src/core/entities/resolve.ts';
 import { extractTimelineFromMeetings } from '../src/core/extract-timeline-from-meetings.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { buildGazetteer } from '../src/core/by-mention.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
 import { runChronicleBackfill } from '../src/core/chronicle/backfill.ts';
@@ -618,4 +620,95 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
     );
     expect(links.map(l => l.link_type)).toEqual(['mentions']);
   });
+
+  test('p7 red-team #1: unmanaged extractTimelineFromMeetings rechecks meeting privacy inside flush', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-tl-priv', 'src-tl-priv', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await importFromContent(engine, 'people/alice-priv', '---\ntype: person\ntitle: Alice Priv\n---\n', { noEmbed: true, sourceId: 'src-tl-priv' });
+    await importFromContent(engine, 'meetings/priv-race', '---\ntype: meeting\ntitle: Priv Race Meeting\ndate: 2026-06-08\n---\n\nDiscussed with Alice Priv.\n', { noEmbed: true, sourceId: 'src-tl-priv' });
+    await engine.addLinksBatch([
+      { from_slug: 'people/alice-priv', to_slug: 'meetings/priv-race', from_source_id: 'src-tl-priv', to_source_id: 'src-tl-priv', origin_slug: 'meetings/priv-race', origin_source_id: 'src-tl-priv', link_type: 'attended', link_source: 'frontmatter' },
+    ]);
+
+    let madePrivate = false;
+    const origExec = engine.executeRaw.bind(engine);
+    (engine as any).executeRaw = async (...args: any[]) => {
+      const res = await (origExec as any)(...args);
+      if (!madePrivate && typeof args[0] === 'string' && args[0].includes("l.link_type = 'attended'")) {
+        madePrivate = true;
+        delete (engine as any).executeRaw;
+        await origExec(
+          "UPDATE pages SET frontmatter = frontmatter || '{\"visibility\":\"private\"}'::jsonb WHERE source_id = 'src-tl-priv' AND slug = 'meetings/priv-race'",
+        );
+      }
+      return res;
+    };
+    try {
+      const res = await extractTimelineFromMeetings(engine, { sourceIdFilter: 'src-tl-priv' });
+      expect(res.entries_created).toBe(0);
+    } finally {
+      delete (engine as any).executeRaw;
+    }
+    const written = await engine.executeRaw<{ slug: string }>(
+      "SELECT p.slug FROM timeline_entries t JOIN pages p ON p.id = t.page_id WHERE p.source_id = 'src-tl-priv'",
+    );
+    expect(written).toEqual([]);
+  });
+
+  test('p7 red-team #2: managed extractTimelineFromMeetings retries after a stale retirement commit once the meeting becomes live again', async () => {
+    await managedBrain(async ({ engine: managedEngine, ctx }) => {
+      await operationsByName.put_page.handler(ctx, {
+        slug: 'meetings/toggle-m', type: 'meeting', title: 'Toggle Sync',
+        content: '---\ntype: meeting\ntitle: Toggle Sync\ndate: 2026-06-09\n---\n\nDiscussed with Alice Managed.\n',
+        no_embed: true,
+      });
+
+      // Retire the meeting through the real managed coordinator right before apply runs
+      let retired = false;
+      const origReadSnap = managedEngine.readPageSnapshot.bind(managedEngine);
+      (managedEngine as any).readPageSnapshot = async (...args: any[]) => {
+        const snap = await (origReadSnap as any)(...args);
+        if (!retired && args[0] === 'people/alice-m') {
+          retired = true;
+          delete (managedEngine as any).readPageSnapshot;
+          const mSnap1 = await origReadSnap('meetings/toggle-m', { sourceId: 'default' });
+          await operationsByName.put_page.handler(ctx, {
+            slug: 'meetings/toggle-m', type: 'meeting', title: 'Toggle Sync',
+            expected_revision: mSnap1!.revision,
+            content: '---\ntype: meeting\ntitle: Toggle Sync\ndate: 2026-06-09\nmerged_into: meetings/other\n---\n\nDiscussed with Alice Managed.\n',
+            no_embed: true,
+          });
+        }
+        return snap;
+      };
+      try {
+        const first = await extractTimelineFromMeetings(managedEngine);
+        expect(first.batch_errors).toBe(0);
+        expect(first.entries_created).toBe(0);
+      } finally {
+        delete (managedEngine as any).readPageSnapshot;
+      }
+
+      // Un-retire the meeting with identical title & date while people/alice-m revision is unchanged
+      const mSnap2 = await managedEngine.readPageSnapshot('meetings/toggle-m', { sourceId: 'default' });
+      await operationsByName.put_page.handler(ctx, {
+        slug: 'meetings/toggle-m', type: 'meeting', title: 'Toggle Sync',
+        expected_revision: mSnap2!.revision,
+        content: '---\ntype: meeting\ntitle: Toggle Sync\ndate: 2026-06-09\n---\n\nDiscussed with Alice Managed.\n',
+        no_embed: true,
+      });
+      const second = await extractTimelineFromMeetings(managedEngine);
+      expect(second.batch_errors).toBe(0);
+      expect(second.entries_created).toBe(1);
+      const rows = await managedEngine.executeRaw<{ summary: string }>(
+        "SELECT t.summary FROM timeline_entries t JOIN pages p ON p.id = t.page_id WHERE p.slug = 'people/alice-m' AND t.source = 'extract-timeline-from-meetings:meetings/toggle-m'",
+      );
+      expect(rows.map(r => r.summary)).toEqual(['Discussed in Toggle Sync']);
+    }, {
+      setup: async ({ engine: seedEngine }) => {
+        await seedEngine.putPage('people/alice-m', { type: 'person', title: 'Alice Managed', compiled_truth: 'A person.', timeline: '', frontmatter: {} });
+      },
+    });
+  }, 120_000);
 });

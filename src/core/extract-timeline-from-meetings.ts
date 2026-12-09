@@ -451,7 +451,7 @@ async function submitPageRows(engine: BrainEngine, authority: MaintenanceAuthori
       const h = digest(['meeting-timeline-v1', page.source_id, page.slug, snapshot.revision, rows, attempt]);
       const requestId = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
       const prior = await getWriteRequest(engine, authority.writer.principal, requestId);
-      if (prior && isTerminal(prior) && prior.state !== 'committed') continue;
+      if (prior && isTerminal(prior) && (prior.state !== 'committed' || prior.compacted || Number((prior.outcome as { stale_rows?: unknown } | null)?.stale_rows ?? 0) > 0)) continue;
       try {
         const receipt = await submitDatabaseMaintenanceIntent(engine, authority, page.slug,
           { kind: MEETING_TIMELINE_INTENT, expected_revision: snapshot.revision, rows }, requestId);
@@ -494,7 +494,7 @@ export async function prepareMeetingTimeline(engine: BrainEngine, row: WriteRequ
     validate: async tx => { await authorizeWrite(tx, row.authority, 'submit_job', row.slug); },
     apply: async tx => {
       const targetElig = await loadLiveMeetingTimelineEligibility(tx, [], [{ sourceId: row.source_id, slug: row.slug }]);
-      if (!targetElig.liveTargetKeys.has(`${row.source_id}::${row.slug}`)) return { added: 0, withheld: 0 };
+      if (!targetElig.liveTargetKeys.has(`${row.source_id}::${row.slug}`)) return { status: 'completed', added: 0, stale_rows: queued.length };
       const meetings = new Map((await tx.executeRaw<{ id: number; slug: string; title: string; trust_tier: string | null; frontmatter: unknown; folder_restricted: boolean }>(
         `SELECT id, slug, title, trust_tier, frontmatter, ${folderRestrictedSql('pages')} AS folder_restricted FROM pages WHERE id = ANY($1::int[]) AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')} AND ${MEETING_PAGE_PREDICATE} ORDER BY id FOR SHARE`,
         [[...new Set(queued.map(r => r.meeting_id))]])).map(m => [Number(m.id), m]));

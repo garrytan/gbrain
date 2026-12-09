@@ -4,7 +4,9 @@
  * inside the publication transaction before inserting timeline_entries.
  */
 import type { BrainEngine } from '../engine.ts';
+import { parseFrontmatter } from '../backfill-effective-date.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
+import { isDerivationPrivate } from '../search/private-visibility.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 export async function loadLiveMeetingTimelineEligibility(
@@ -23,6 +25,8 @@ export async function loadLiveMeetingTimelineEligibility(
     SELECT p.id::int AS id,
            p.source_id,
            p.slug,
+           p.frontmatter,
+           (p.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(p.source_id, p.slug) OR (SELECT gbrain_access_state_unreadable())) AS folder_restricted,
            (p.type = 'meeting' OR (p.type = 'note' AND p.frontmatter ->> 'legacy_type' = 'meeting')) AS is_meeting
     FROM pages p
     WHERE p.deleted_at IS NULL
@@ -37,11 +41,13 @@ export async function loadLiveMeetingTimelineEligibility(
     ORDER BY p.id ASC
     FOR SHARE
   `);
-  const rows = await tx.executeRaw<{ id: number; source_id: string; slug: string; is_meeting: boolean }>(q.text, q.params);
+  const rows = await tx.executeRaw<{ id: number; source_id: string; slug: string; frontmatter: unknown; folder_restricted: boolean; is_meeting: boolean }>(q.text, q.params);
   const liveMeetingIds = new Set<number>();
   const liveTargetKeys = new Set<string>();
   for (const r of rows) {
-    if (r.is_meeting) liveMeetingIds.add(Number(r.id));
+    if (r.is_meeting && !isDerivationPrivate({ frontmatter: parseFrontmatter(r.frontmatter), folder_restricted: Boolean(r.folder_restricted) })) {
+      liveMeetingIds.add(Number(r.id));
+    }
     liveTargetKeys.add(`${r.source_id}::${r.slug}`);
   }
   return { liveMeetingIds, liveTargetKeys };
