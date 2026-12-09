@@ -406,7 +406,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'writeOpCheckpointRecords',
   'acquireCycleLock', 'addCodeEdges', 'addLink', 'addLinksBatch', 'addPageTagsById', 'addSynthesisEvidence',
   'addTag', 'addTakesBatch', 'addTimelineEntriesBatch', 'addTimelineEntry', 'allocateBodyOccurrenceIds',
-  'applyDecideReviewQueue', 'applyDecideSweepDeferred', 'applyTransactionSettings', 'closeOpenLoop',
+  'applyDecideReviewQueue', 'applyDecideSweepDeferred', 'applyTransactionSettings', 'bumpPageRetrievals', 'closeOpenLoop',
   'consolidateFact', 'createSegmentedPageShell', 'createVersion', 'deleteChunks', 'deleteCodeEdgesForChunks',
   'deleteDecideState', 'deleteEvalCandidatesBefore', 'deleteFactsForPage', 'deletePage', 'deletePages',
   'ensureDecideState', 'expireFact', 'flipBodyGeneration', 'initSchema', 'insertDecideCalibration',

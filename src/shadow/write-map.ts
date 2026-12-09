@@ -144,6 +144,9 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   closeOpenLoop: { tables: ['open_loops'], plan: (a) => [{ relation: 'open_loops', sel: { id: id(a[1]) } }] },
   attachSourcePath: { tables: ['sources', 'owner_only_marks'], plan: (a) => [{ relation: 'sources', sel: { id: a[0] } }, ...OWNER_MARKS] },
   updateTimelineDetails: { tables: ['timeline_entries'], plan: (a) => [childById('timeline_entries', a[0])] },
+  // A tracked read's retrieval stamp: the raw statement it replaced (last-retrieved.ts BUMP_LAST_RETRIEVED_SQL) wrote only
+  // page_retrievals, a table the follower does not copy, so a read never invalidates the follower's coverage.
+  bumpPageRetrievals: { tables: ['page_retrievals'] },
   // Facts
   insertFact: {
     tables: ['facts'], late: true,
