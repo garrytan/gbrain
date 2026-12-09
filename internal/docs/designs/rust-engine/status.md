@@ -46,13 +46,14 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | sources | 18 | 18 | yes |
 | tags | 5 | 5 | yes |
 | takes | 15 | 19 | no |
-| timeline | 8 | 13 | no |
+| timeline | 4 | 9 | no |
+| timeline_source_mentions | 4 | 4 | yes |
 | transactions | 5 | 8 | no |
 | vector_search | 2 | 2 | yes |
 
-Capabilities the engine reports (18): `config`, `contradictions`, `dream_verdicts`, `embeddings`, `eval_capture`, `facts`, `files`, `graph`, `ingest_log`, `keyword_search`, `ontology`, `page_versions`, `raw_data`, `salience`, `schema`, `sources`, `tags`, `vector_search`.
+Capabilities the engine reports (19): `config`, `contradictions`, `dream_verdicts`, `embeddings`, `eval_capture`, `facts`, `files`, `graph`, `ingest_log`, `keyword_search`, `ontology`, `page_versions`, `raw_data`, `salience`, `schema`, `sources`, `tags`, `timeline_source_mentions`, `vector_search`.
 
-Capabilities with no member in the table, so never reported: `entity_identities`, `postgres_admin`, `session_state`, `single_owner`, `telemetry`, `timeline_source_mentions`.
+Capabilities with no member in the table, so never reported: `entity_identities`, `postgres_admin`, `session_state`, `single_owner`, `telemetry`.
 
 ## Watched members
 
