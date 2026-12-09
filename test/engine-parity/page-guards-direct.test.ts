@@ -1,0 +1,41 @@
+/** Contract: caller guards distinguish privacy from access, source scope, missing rows, and soft deletion. */
+import { expect } from 'bun:test';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+const { parityTest } = parityArms(testBackends());
+parityTest('page guards distinguish private read policy from access-only policy', {methods:['readPageHiddenFromCaller','readCallerPageAccess','readPageWorldVisible']}, async engine => {
+  await engine.putPage('notes/private',{type:'note',title:'Private',compiled_truth:'fixture',frontmatter:{visibility:'private'}});
+  await engine.putPage('notes/public',{type:'note',title:'Public',compiled_truth:'fixture'});
+  expect(await engine.readPageHiddenFromCaller('default','notes/private',{policy:'read'})).toBe(true);
+  expect(await engine.readPageHiddenFromCaller('default','notes/private',{policy:'access'})).toBe(false);
+  expect(await engine.readPageWorldVisible('default','notes/private')).toBe(false);
+  expect(await engine.readPageWorldVisible('default','notes/public')).toBe(true);
+  const pages = ['notes/private','notes/public','notes/missing'].map(slug => ({source_id:'default',slug}));
+  const rows = (await engine.readCallerPageAccess(pages,{policy:'read'})).sort((a,b) => a.slug.localeCompare(b.slug));
+  expect(rows).toEqual([{source_id:'default',slug:'notes/private',readable:false},{source_id:'default',slug:'notes/public',readable:true}]);
+  expect((await engine.readCallerPageAccess([pages[0]!],{policy:'access'}))[0]?.readable).toBe(true);
+  return rows;
+});
+parityTest('page guards keep source boundaries and missing or deleted rows distinct', {methods:['readPageHiddenFromCaller','readCallerPageAccess','readPageWorldVisible']}, async (engine,backend) => {
+  await createSource(engine,backend,'work');
+  await engine.putPage('notes/same',{type:'note',title:'Public',compiled_truth:'fixture'});
+  await engine.putPage('notes/same',{type:'note',title:'Private',compiled_truth:'fixture',frontmatter:{visibility:'private'}},{sourceId:'work'});
+  expect(await engine.readPageHiddenFromCaller('work','notes/same',{policy:'read'})).toBe(true);
+  expect(await engine.readPageHiddenFromCaller('default','notes/same',{policy:'read'})).toBe(false);
+  expect(await engine.readPageHiddenFromCaller('default','notes/missing',{policy:'read'})).toBe(false);
+  expect(await engine.readPageWorldVisible('default','notes/missing')).toBe(false);
+  await engine.softDeletePage('notes/same');
+  expect(await engine.readPageWorldVisible('default','notes/same')).toBe(false);
+  const rows = await engine.readCallerPageAccess([{source_id:'default',slug:'notes/same'}],{policy:'read'});
+  expect(rows).toEqual([{source_id:'default',slug:'notes/same',readable:false}]);
+  expect(await engine.readCallerPageAccess([],{policy:'read'})).toEqual([]);
+  return rows;
+});
+parityTest('world visibility stays closed for an owner caller on an owner-only page', {methods:['readPageWorldVisible']}, async (engine, backend) => {
+  await createSource(engine, backend, 'vault', { owner_only: true });
+  await engine.putPage('notes/owner-only', { type:'note', title:'Owner only', compiled_truth:'fixture' }, { sourceId:'vault' });
+  expect(await withCallerAccess({ owner:true, identity:['member:owner'], lineage:true }, () =>
+    engine.readPageWorldVisible('vault', 'notes/owner-only'))).toBe(false);
+  return { world: await engine.readPageWorldVisible('vault', 'notes/owner-only') };
+});

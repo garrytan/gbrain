@@ -2824,6 +2824,13 @@
                 "reader": "grok-files"
               },
               {
+                "harness": "gemini-cli",
+                "newest_archived_day": null,
+                "newest_session_day": null,
+                "readable": false,
+                "reader": "gemini-cli-files"
+              },
+              {
                 "harness": "openclaw",
                 "newest_archived_day": null,
                 "newest_session_day": null,
@@ -2837,7 +2844,7 @@
             "stale_days": 2
           },
           "elapsed_ms": "<volatile>",
-          "message": "Conversation archive is on; no readable sessions for claude-code, codex, openclaw, hermes, grok (gbrain transcripts archive status names each reader).",
+          "message": "Conversation archive is on; no readable sessions for claude-code, codex, openclaw, hermes, grok, gemini-cli (gbrain transcripts archive status names each reader).",
           "name": "transcript_archive_freshness",
           "priority": "hygiene",
           "readiness_state": "not_applicable",

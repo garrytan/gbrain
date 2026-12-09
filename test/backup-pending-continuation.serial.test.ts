@@ -24,7 +24,7 @@ async function repository(name: string) {
   git(tmp, 'init', '--bare', '-b', 'main', remote); git(root, 'remote', 'add', 'origin', remote); git(root, 'push', '-u', 'origin', 'main');
   return root;
 }
-const engine = (roots: string[]) => ({ kind: 'pglite', executeRaw: async (sql: string) => sql.includes('FROM pages') ? [{ n: 1 }]
+const engine = (roots: string[]) => ({ kind: 'pglite', countBrainLivePages: async () => 1, executeRaw: async (sql: string) => sql.includes('FROM pages') ? [{ n: 1 }]
   : roots.map((root, i) => ({ id: `fixture-${i}`, name: 'fixture', local_path: root, archived: false, config: {} })) }) as unknown as BrainEngine;
 function spyLsRemote() {
   const run = childProcess.execFile; const commands: string[][] = [];

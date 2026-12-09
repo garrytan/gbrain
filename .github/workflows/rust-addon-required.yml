@@ -225,6 +225,13 @@ jobs:
           # Parity files outside test/engine-parity whose Rust arm no other workflow runs (the unit suite runs them
           # without it).
           r="env GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"
+          lane part5-typed-belief-privacy all:24 test/typed-belief-privacy.test.ts "$pg $r"
+          lane part5-jobs-product all:25 test/part5-refusal-jobs.test.ts "$pg env PART5_REFUSAL_JOBS_PRODUCT=1 $r"
+          lane part5-facade-atomic "suite:facade multi-statement atomicity (rust)" test/facade-member-atomic.test.ts "$pg $r"
+          lane part5-legacy-digest all:3 test/legacy-page-view-digest.test.ts "$pg $r"
+          lane part5-legacy-secrets all:1 test/legacy-part5-refusal-secrets.test.ts "$pg $r"
+          lane part5-legacy-product all:15 test/part5-refusal-other.test.ts "$pg env RUN_PART5_LEGACY_PRODUCT_TESTS=1 $r"
+          lane part5-reachable-historical all:2 test/part5-rule409-reachable-guards.test.ts "$pg env PART5_RULE409_REACHABLE_PRODUCT=1 $r"
           lane st-write-move-parity "suite:the Rust write members before and after: master's statements on PGLite against Rust" \
             test/st-write-move-parity.test.ts "$r"
           lane vector-embedding-parity "suite:vectors and embeddings (rust)" \

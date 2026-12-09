@@ -155,6 +155,7 @@ const DERIVED_ERRORS: Record<string, () => Error> = {
   provenance_required: () => new DerivedLinkRepairRequiredError(),
   endpoint_missing: () => new DerivedLinkEndpointChangedError('A derived link endpoint changed or was deleted'),
   endpoint_changed: () => new DerivedLinkEndpointChangedError('A derived link endpoint changed after type resolution'),
+  attendance_retired: () => new TypeError('Canonical attendance requires a live non-retired origin'),
   attendance_origin: () => new TypeError('Canonical attendance requires a meeting origin and revision-bound person endpoints'),
   attendance_person: () => new TypeError('Canonical attendance requires person endpoints'),
   not_persisted: () => new Error('Derived link replacement did not persist every candidate'),

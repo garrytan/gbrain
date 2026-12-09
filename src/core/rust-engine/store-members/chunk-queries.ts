@@ -9,6 +9,7 @@
  */
 import { mapChunkWindowRows, type ChunkWindowOpts, type ChunkWindowPage, type ChunkWindowRequest } from '../../search/chunk-windows.ts';
 import type { Chunk, ChunklessPageRow, PageReadScope } from '../../types.ts';
+import type { SegmentRegionHit, SegmentRegionRow } from '../../engine-sql/segmented-regions.ts';
 import { toChunk } from '../store-codec.ts';
 import { namedSourceIds, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 
@@ -50,6 +51,13 @@ export const getChunkWindows: StoreMember<[requests: ChunkWindowRequest[], opts:
       await storeCall({ member: 'getChunkWindows' }, () => brain.getChunkWindows(wire, { ...options, maxRows }));
     return mapChunkWindowRows(rows, maxRows);
   };
+
+export const readSegmentRegions: StoreMember<[hits: readonly SegmentRegionHit[]], SegmentRegionRow[]> = async (brain, hits) => {
+  if (hits.length === 0) return [];
+  const wire = hits.map(hit => ({ chunkId: hit.chunk_id }));
+  const rows: SegmentRegionRow[] = await storeCall({ member: 'readSegmentRegions' }, () => brain.readSegmentRegions(wire));
+  return rows.map(row => ({ chunk_id: Number(row.chunk_id), byte_start: Number(row.byte_start) }));
+};
 
 export const countChunklessPagesWithContent: StoreMember<[opts?: { sourceId?: string }], number> = (brain, opts) => {
   const options = takeOptions('countChunklessPagesWithContent', opts, ['sourceId']);

@@ -828,6 +828,16 @@ pub(crate) fn read_writer_record(read: &dyn KvRead, id: &str) -> Result<Option<(
 }
 
 impl WriterRecord {
+    fn to_list_row(&self) -> Value {
+        json!({
+            "id": self.id,
+            "lane": self.lane,
+            "grant_ceiling": crate::jsonb::ordered(&self.grant_ceiling),
+            "revoked_at": self.revoked_at_us.map(iso),
+            "created_at": iso(self.created_at_us),
+        })
+    }
+
     fn to_row(&self) -> Value {
         json!({
             "id": self.id,
@@ -959,6 +969,43 @@ impl Store {
             get_json::<WriterRecord>(&*read, &keys::writer(&id.to_lowercase()))?
                 .map(|w| w.to_row()),
         )
+    }
+
+    /// `listLocalWriters`: `persistence_local_writers` by id descending, revoked rows included,
+    /// the ids below `before` (every id when `None`), at most `limit` rows. Each row is
+    /// `{id, lane, grant_ceiling, revoked_at, created_at}` and never the credential hash: the
+    /// listing is administration output. Keys are the lowercase ids, so a reverse scan of the
+    /// writer prefix is PostgreSQL's uuid order; `before` is folded to lowercase the same way. A `before`
+    /// that is not a hyphenated uuid is refused with PostgreSQL's message (the TypeScript member
+    /// normalizes the other spellings `$1::uuid` accepts before it calls here).
+    pub fn list_local_writers(&self, before: Option<&str>, limit: usize) -> Result<Vec<Value>> {
+        if let Some(b) = before.filter(|b| !is_uuid(b)) {
+            return Err(StoreError::invalid(format!(
+                "invalid input syntax for type uuid: \"{b}\""
+            )));
+        }
+        let read = self.read()?;
+        let before = before.map(str::to_lowercase);
+        let mut out = Vec::new();
+        if limit == 0 {
+            return Ok(out);
+        }
+        let mut failed = None;
+        scan_prefix(&*read, &[keys::WRITER], true, &mut |_, v| {
+            match serde_json::from_slice::<WriterRecord>(v) {
+                Ok(w) => {
+                    if before.as_deref().is_none_or(|b| w.id.as_str() < b) {
+                        out.push(w.to_list_row());
+                    }
+                }
+                Err(e) => failed = Some(e),
+            }
+            failed.is_none() && out.len() < limit
+        })?;
+        if let Some(e) = failed {
+            return Err(e.into());
+        }
+        Ok(out)
     }
 
     /// `revokeLocalWriter`: true when the registration exists (a second revoke keeps the first time).

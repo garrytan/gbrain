@@ -1,3 +1,25 @@
+import type {HeldRowsQuery,GuardedTakeRowsQuery,GuardedTakeRow} from '../engine-sql/trust-fence.ts';
+import type {TakesLeavingFence} from '../engine-sql/takes-reads.ts';
+import type {InlinePageRegionsRow} from '../engine-sql/write-guards.ts';
+import type {PageTierRef} from '../engine-sql/takes-reads.ts';
+import type {TimelineVersionWitness,TimelineVersionBody} from '../engine-sql/timeline-repair-reads.ts';
+import type {PurgedSlugStoreRows} from '../engine-sql/purge-slug-stores.ts';
+import type {SourceDeleteResult} from '../engine-sql/sources.ts';
+import type {RelationshipKey,RelationshipEvidence} from '../link-relationships.ts';
+import type {FenceRowsTarget,FenceFactRow} from '../engine-sql/trust-fence.ts';
+import type {TimelineRepairPage,TimelineHistoryQuery} from '../engine-sql/timeline-repair-reads.ts';
+import type {OriginPathPageRow} from '../engine-sql/repair-plan-scans.ts';
+import type {McpLifetimeUsageRow} from '../engine-sql/telemetry.ts';
+import type * as HandoverSql from '../engine-sql/handover-reads.ts';
+import type { SiblingCandidateQuery,SiblingCandidateRow } from '../engine-sql/entity-reads.ts';
+import type { FactWithdrawalClaim, FactWithdrawalClaimSpec } from '../engine.ts';
+import type { CallerPageAccessRow, PagePolicyPart } from '../engine-sql/page-visibility.ts';
+import type { PrivateOnlySlugScope } from '../engine-sql/page-visibility.ts';
+import type { WantedPageRow } from '../engine-sql/cli-reads-ops.ts';
+import type { ExactScanOpts, ExactBatchRow } from '../search/exact-scan.ts';
+import type { PurgeTakesSpec } from '../engine-sql/takes-reads.ts';
+import type { SourceWriteRow } from '../engine.ts';
+import type { UnattributedFactRow } from '../engine-sql/cli-reads-ops.ts';
 
 import type { AmendmentNotAppliedRow, AmendmentsNotAppliedSpec, BeliefHistoryRowQuery, CorePageRow, CorePageRowSpec, CursorEditionRow, PageIdRef, PageVersionEditionRow, TrustScanRow, TrustScanRowSpec, TrustScanTable, UnscannedTrustSpec, ValidTimeIdentityRow, ValidTimeIdentitySpec, ValidTimePickSpec } from '../engine-sql/trust-tier-reads.ts';
 import type { ReflexPageMatch, ReflexPageRow, ReflexScope } from '../engine-sql/reflex-reads.ts';
@@ -5,6 +27,80 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  listUntiledSegmentedPages(opts?:import('../engine-sql/repair-plan-scans.ts').UntiledPageQuery):Promise<import('../engine-sql/repair-plan-scans.ts').UntiledPage[]>;
+  logMcpRequest(row:import('../engine-sql/telemetry.ts').McpRequestLogRow):Promise<void>;
+  readOpCheckpointDoc(op: string, fingerprint: string): Promise<unknown>;
+  listSourceIds(): Promise<string[]>;
+  insertCanonicalTimelineRows(pageId:number,rows:readonly import('../engine-sql/timeline.ts').CanonicalTimelineRow[]):Promise<void>;
+  listStoredTimelineRows(sourceId: string, slug: string): Promise<import('../engine.ts').StoredTimelineRow[]>;
+  listGuardedTakeRows(q: GuardedTakeRowsQuery): Promise<GuardedTakeRow[]>;
+  listHeldRows(q: HeldRowsQuery): Promise<Array<{ id: number; trust_tier: string }>>;
+  writeFenceTakeResolutions(pageId: number, resolutions: string): Promise<void>;
+  clearChangedTakeResolutions(pageId: number, claims: string): Promise<void>;
+  moveGuardedFenceRows(moves: readonly import('../engine-sql/trust-fence.ts').FenceRowMove[]): Promise<void>;
+  detachFenceFactRows(ids: readonly number[]): Promise<void>;
+  refreshFenceFactFields(sourceId: string, slug: string, fieldRows: string): Promise<void>;
+  expireFenceFacts(sourceId: string, slug: string, incoming: string, ids: readonly number[]): Promise<void>;
+  listFactsAboveWriter(sourceId: string, slug: string): Promise<Array<{ id: number; trust_tier: string }>>;
+  readLiveFenceFactAt(sourceId: string, slug: string, rowNum: number): Promise<{ id: number; trust_tier: string } | null>;
+  listTrustedPrivateCopies(sourceId: string, slug: string, restated: readonly import('../engine-sql/trust-fence.ts').FenceRestatement[]): Promise<import('../engine-sql/trust-fence.ts').TrustedPrivateCopy[]>;
+  listOccupiedFenceRowNums(sourceId: string, slug: string): Promise<number[]>;
+  listPageTakeRowNums(pageId: number): Promise<number[]>;
+  hasFenceAbsentHold(sourceId: string, kind: string, ownerKey: string): Promise<boolean>;
+  hasPositionedPageFacts(sourceId: string, slug: string): Promise<boolean>;
+  listPageFenceFactCells(sourceId: string, slug: string): Promise<import('../engine-sql/fence-projection.ts').PageFenceFactCell[]>;
+  deleteTakesByIds(ids: readonly number[]): Promise<void>;
+  listTakeIdsLeavingFence(pageId: number, fence: TakesLeavingFence): Promise<number[]>;
+  readInlinePageRegions(pageId: number): Promise<InlinePageRegionsRow | null>;
+  readPageChunkerVersion(pageId: number): Promise<{ chunker_version: number | null } | null>;
+  pageHasFrontmatterKey(pageId: number, key: string): Promise<boolean>;
+  readPageTierRows(ids: readonly number[]): Promise<Array<PageTierRef & { id: number }>>;
+  readPageTierRef(pageId: number): Promise<PageTierRef | null>;
+  readTimelineVersionBody(pageId: number, versionId: number): Promise<TimelineVersionBody | null>;
+  listTimelineVersionWitnesses(sourceId: string, slug: string): Promise<TimelineVersionWitness[]>;
+  deletePurgedSlugHolds(sourceId: string, pages: ReadonlyArray<{ slug: string; id?: number | null; deletedAt?: string | null }>): Promise<{ write_gate_holds: number; write_gate_receipts: number }>;
+  listPageSecretOccurrences(pageIds: readonly number[]): Promise<Array<{ id: string; page_id: number }>>;
+  deletePurgedSlugStoreRows(sourceId: string, slugs: readonly string[], opts?: { ifPresent?: boolean }): Promise<PurgedSlugStoreRows>;
+  deleteSourceRecord(sourceId: string, opts?: { expiredArchiveOnly?: boolean }): Promise<SourceDeleteResult>;
+  readLinkRelationshipEvidence(keys: readonly RelationshipKey[]): Promise<RelationshipEvidence>;
+  listFenceFactRows(target: FenceRowsTarget): Promise<FenceFactRow[]>;
+  listQuotedTakeRows(pageId: number, rowNums: readonly number[]): Promise<import('../engine-sql/fence-projection.ts').QuotedTakeRow[]>;
+  listVectorlessChunkIndexes(pageId:number,column:string):Promise<number[]>;
+  listTimelineHistoryPages(sourceIds: readonly string[], q: TimelineHistoryQuery): Promise<TimelineRepairPage[]>;
+  recordConnectorSyncAttempt(sourceId: string, at: string, seed: readonly unknown[]): Promise<boolean>;
+  wordLexemes(words: string[]): Promise<Map<string, string[]>>;
+  listPagesByOriginPath(sourceId: string): Promise<OriginPathPageRow[]>;
+  readMcpLifetimeUsage(tokenNames: readonly string[]): Promise<McpLifetimeUsageRow[]>;
+  listMemberSourceRows(memberId: string | null): Promise<HandoverSql.MemberSourceRow[]>;
+  listHandoverReaderPages(principals: readonly string[], limit: number): Promise<HandoverSql.HandoverReaderPage[]>;
+  /** The live pages of `sourceId` a folder-rule prefix covers, at most 5000, in no set order. */
+  listHandoverPrefixPages(sourceId: string, prefix: string): Promise<HandoverSql.HandoverPrefixPage[]>;
+  /** The live pages, in any source, with this slug. */
+  countMemberPage(slug: string): Promise<number>;
+  /** The facts kept on a live page with this slug, in any source. */
+  countMemberPageFacts(slug: string): Promise<number>;
+  /** The member's tokens not revoked plus the OAuth clients bound to it. */
+  countMemberBoundCredentials(memberId: string): Promise<number>;
+  /** The member's most recently undone handover id, or null. */
+  readLastUndoneHandoverId(memberId: string): Promise<string | null>;
+  /** One `access_handovers` row by id or plan hash, or null. */
+  readHandoverRow(by: 'id' | 'plan_hash', value: string): Promise<Record<string, unknown> | null>;
+  readRetainedSources(sourceIds: readonly string[]): Promise<string[]>;
+  countSourcePages(sourceId: string, opts?: { includeDeleted?: boolean }): Promise<number>;
+  readSiblingGroupRows(sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }): Promise<SiblingCandidateRow[]>;
+  readIdentitySiblingCandidates(sourceId: string, q: SiblingCandidateQuery): Promise<SiblingCandidateRow[]>;
+  findExactSlug(sourceId: string, slugs: readonly string[], opts?: { retired?: boolean }): Promise<string | null>;
+  readFactWithdrawalClaim(spec: FactWithdrawalClaimSpec): Promise<FactWithdrawalClaim | null>;
+  readPageWorldVisible(sourceId: string, slug: string): Promise<boolean>;
+  readCallerPageAccess(pages: readonly { source_id: string; slug: string }[], opts: { policy: PagePolicyPart }): Promise<CallerPageAccessRow[]>;
+  readPageHiddenFromCaller(sourceId: string, slug: string, opts: { policy: PagePolicyPart }): Promise<boolean>;
+  readPrivateOnlySlugs(slugs: readonly string[], scope?: PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }): Promise<string[]>;
+  listWantedPages(opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number }): Promise<{ total: number; rows: WantedPageRow[] }>;
+  scanExactBatch(opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number): Promise<ExactBatchRow[] | null>;
+  planFactPurgeTakes(spec: PurgeTakesSpec): Promise<Array<{ id: number; page_id: number }>>;
+  readSourceWriteRow(sourceId: string): Promise<SourceWriteRow | null>;
+  listUnattributedFacts(opts: { sourceIds: string[]; worldOnly: boolean; excludePrivateProvenance: boolean; limit: number; offset: number }): Promise<UnattributedFactRow[]>;
+  nextLivePageAfter(afterPageId: number): Promise<{ id: number; slug: string; source_id: string } | null>;
   /** GST-2891: the fence cells among `keys` held from the current world-only fact reader (eligibility/fence-overlay.ts heldRowSql), one row per distinct held cell. */
   listHeldFenceCells(keys: readonly HeldFenceCellKey[]): Promise<HeldFenceCellRow[]>;
   /** #5575 ENG-1: the fence overlay's read of one page's incoming world fence rows (eligibility/fence-overlay.ts loadFenceChunkOverlay), one row per incoming row in order; `hideHeld` adds heldRowSql for the caller in context. */
