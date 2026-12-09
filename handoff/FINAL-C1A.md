@@ -117,3 +117,11 @@ Raw PostgreSQL composite test totals: 9361 pass / 7 fail / 50 skip / 1 todo / 0 
 Historical doctor output caveat: controlled runs kept 317 checks in the same order and identical batch_retry_health, but full raw JSON was not byte-identical because timing and runtime fields differed. No normalizer or doctor-output change was added. The transaction identity difference named in Delta 3 now passes the three-engine parity check; do not claim that the historical whole-doctor raw-byte comparison passed.
 
 Final status is READY for owner delta review, not merge-ready while CI and the Gemini pair remain pending. Ember never merges.
+
+## Post-push bounce and report publication
+
+All 12 bounce files reran at pushed c6bebb2250 in parallel with up to 8 processes. Results match the table above: 5 files pass, 7 retain only PART 5 BASE failures; OWN 0. Detailed receipts live in /var/tmp/delta3-bounce-postpush-c6bebb2250. Test Report 2270 version 7 uses the existing title Receipt doctor placement verification and status PARTIAL. Full CI remains pending, with no failed job at the last bounded status read.
+
+The local PG17 server is stopped. Both clean scratch worktrees are removed after this handoff push. Final disk before removal: /code 21%, root 24%. No external VM was created: 0 VMs left.
+
+Run recovery disclosure: the interrupted serial PostgreSQL runner completed 299 distinct paths. Continuation retained its first 101 and reran the other 198 as overlap, not extra coverage. The 83 parse-window file failures were unexecuted tests and received designated final retries. Historical full-JSON byte identity is not claimed.
