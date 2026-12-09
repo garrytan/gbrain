@@ -59,12 +59,14 @@ test.skipIf(!HAVE_ADDON)('an older addon refuses a brain in a newer store format
   const formatPath = readdirSync(dir, { recursive: true }).map(String).find(p => p.endsWith('FORMAT'));
   expect(formatPath, 'the store writes a FORMAT file').toBeDefined();
   const formatFile = join(dir, formatPath!);
-  const newest = Math.max(...(addon.formatVersions as number[]));
-  const newer = newest + 1;
   const text = readFileSync(formatFile, 'utf8');
-  const upgraded = text.replace(new RegExp(`"format_version":\\s*${newest}\\b`), `"format_version": ${newer}`);
-  expect(upgraded).not.toBe(text);
-  writeFileSync(formatFile, upgraded);
+  const format = JSON.parse(text) as Record<string, unknown>;
+  const storedVersion = format.format_version;
+  expect(typeof storedVersion, 'FORMAT names its stored format version').toBe('number');
+  expect(addon.formatVersions as number[], 'the stored format is one this addon advertises').toContain(storedVersion);
+  const newer = Math.max(...(addon.formatVersions as number[])) + 1;
+  format.format_version = newer;
+  writeFileSync(formatFile, JSON.stringify(format));
   const before = snapshot(dir);
 
   const second = openRustEngine({ addon, databasePath: dir });

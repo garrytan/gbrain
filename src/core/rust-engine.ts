@@ -8,6 +8,7 @@ import { opError } from './ops/contract.ts';
 import { transactionAborted } from './postgres-engine/transaction-abort.ts';
 import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
 import { openRustStore, seedEmbeddingIdentity, storedSeedIdAt, type RustStore, type StoreBrain } from './rust-engine/store.ts';
+import { withManagedPersistencePaused as withManagedPersistencePausedOver, type ManagedPauseOutcome } from './engine-sql/eval-harness-reads.ts';
 import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-engine/member-access.ts';
 import { mapStoreError } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
@@ -899,6 +900,11 @@ export class RustEngine implements BrainEngine {
     const config = this._savedConfig;
     await this.disconnect();
     await this.connect(config);
+  }
+
+  /** The evals' harness pause around fn, over the two typed store members (engine-sql/eval-harness-reads.ts). */
+  withManagedPersistencePaused<T>(fn: () => Promise<T>): Promise<ManagedPauseOutcome<T>> {
+    return withManagedPersistencePausedOver(this, fn);
   }
 
   registerBeforeDisconnect(stop: () => Promise<void>): () => void {

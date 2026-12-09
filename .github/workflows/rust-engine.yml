@@ -1005,7 +1005,7 @@ jobs:
           if [ "$(cat "$RUNNER_TEMP/pglite-snapshot.status" 2>/dev/null)" = ok ]; then
             export GBRAIN_PGLITE_SNAPSHOT=test/fixtures/pglite-snapshot.tar
           fi
-          arm='GBRAIN_TEST_RUST_ADDON_REQUIRED=1'
+          arm='GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST_RUST_ARM=1'
           req="GBRAIN_TEST_RECEIPT_DIR=$(printf '%q' "$receipts")"
           t='bun test --timeout=60000'
           # Lanes that ran with a cold PGLite init before the pool (no schema snapshot): the CLI flows that migrate,
@@ -1022,9 +1022,19 @@ jobs:
           # The longest lanes first (measured on the macOS runner, run 47392403858, seconds in brackets), then the other
           # special lanes, then the parity files, then the short files.
           lane owner-client-writes "env $nosnap $req bash scripts/run-with-receipt.sh rust-store owner-client-writes -- bun test --timeout=900000 test/rust-owner-client-writes.serial.test.ts"   # 302
+          lane owner-notsent-rerun "env $nosnap $req bash scripts/run-with-receipt.sh rust-store owner-notsent-rerun -- bun test --timeout=900000 test/rust-owner-notsent-rerun.serial.test.ts"
+          lane apply-migrations-rust-owner "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-owner -- bun test --timeout=900000 test/apply-migrations-rust-owner.serial.test.ts"
+          lane apply-migrations-rust-swap "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-swap -- bun test --timeout=900000 test/apply-migrations-rust-swap.serial.test.ts"
+          lane apply-migrations-rust-client-conflict "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-client-conflict -- bun test --timeout=900000 test/apply-migrations-rust-client-conflict.serial.test.ts"
+          lane apply-migrations-rust-skill-adoption "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-skill-adoption -- bun test --timeout=900000 test/apply-migrations-rust-skill-adoption.serial.test.ts"
+          lane engine-swap-kill "env $nosnap $arm bun test --timeout=300000 test/engine-swap-kill.serial.test.ts"
+          lane engine-swap-run-1of3 "env $nosnap $arm bun test --timeout=120000 test/engine-swap-run.serial.test.ts --test-name-pattern='1/3'"
+          lane engine-swap-run-2of3 "env $nosnap $arm bun test --timeout=120000 test/engine-swap-run.serial.test.ts --test-name-pattern='2/3'"
+          lane engine-swap-run-3of3 "env $nosnap $arm bun test --timeout=120000 test/engine-swap-run.serial.test.ts --test-name-pattern='3/3'"
+          lane mcp-receipts "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=150000 test/rust-mcp-receipts.serial.test.ts"
+          lane managed-holds "env $nosnap $arm bun test --timeout=120000 test/rust-managed-hold.test.ts test/rust-managed-recovery-hold.test.ts test/rust-skill-activation-serialized.test.ts"
           lane write-compare "env $req bash scripts/run-with-receipt.sh rust-store write-compare -- $t test/shadow-write-compare.test.ts"   # 182
           lane cli-parity "env $req bash scripts/run-with-receipt.sh rust-cli parity -- $t test/rust-cli-parity.serial.test.ts"   # 147
-          lane token-member-parity "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $t test/token-member-cli-parity.serial.test.ts"   # 145 (it did not finish in that run)
           lane private-reads "env $req bash scripts/run-with-receipt.sh rust-private-reads private-reads -- $t test/rust-engine-private-reads.test.ts"
           lane transaction-gate "env $req bash scripts/run-with-receipt.sh rust-store transaction-gate -- $t test/rust-engine-transaction-gate.test.ts"
           lane transaction-lifetime "env $req bash scripts/run-with-receipt.sh rust-store transaction-lifetime -- $t test/rust-engine-transaction-lifetime.test.ts"

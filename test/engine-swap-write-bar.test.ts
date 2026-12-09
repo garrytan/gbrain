@@ -1,8 +1,7 @@
 /**
- * Criterion 5's per-brain write bar (the maintainer's ruling of 2026-11-25 ~3:45 PM PST, Slack C0CJDTJG5PE thread
- * 1795647713.176099, message 1795649537.562269, ask D = D1): bar = min(1000, max(100, window_days x W)), where
- * window_days is the shadow minimum in force (the shipped override, ruling B1, gives 2 days until 2026-12-14 08:00 UTC,
- * then 14; the bar mechanics below run under a 5-day test override that ends 2026-12-09 08:00 UTC, the A1 shape)
+ * Criterion 5's per-brain write bar is min(1000, max(100, window_days x W)), where window_days is the shadow minimum
+ * in force. The shipped override gives two days before it expires and fourteen days after; the bar mechanics below run
+ * under a five-day test override so its shape stays independent of the shipped policy.
  * and W is the brain's own qualifying writes per day, from its per-operation call counts with sampled-out calls included.
  *
  * Authoring gate (docs/TESTING.md): (1) protects criterion 5 of the swap readiness verdict and the numbers the swap
@@ -42,7 +41,7 @@ function doc(comparable: number, qualifying: ShadowStatus['write_comparisons'] e
 }
 /**
  * The bar mechanics are pinned under a 5-day override that ends 2026-12-09 08:00 UTC, so their numbers do not move with
- * the shipped value; the shipped override (ruling B1) has its own test below.
+ * the shipped value; the shipped override has its own test below.
  */
 const FIVE_DAY_POLICY: ReadinessPolicy = {
   ...READINESS_POLICY,
@@ -53,7 +52,7 @@ const criterionFor = (policy: ReadinessPolicy) => (d: ShadowStatus, now: Date) =
 const criterion5 = criterionFor(FIVE_DAY_POLICY);
 
 describe('the per-brain write bar', () => {
-  test('the shipped override (ruling B1) sets a 2-day window until the end of Dec 13 PST, and 14 days after it', () => {
+  test('the shipped override sets a 2-day window until its expiry, and 14 days after it', () => {
     const shipped = criterionFor(READINESS_POLICY);
     expect(shipped(doc(200, history(UNDER_OVERRIDE, 100)), UNDER_OVERRIDE).state).toBe('pass');
     const short = shipped(doc(199, history(UNDER_OVERRIDE, 100)), UNDER_OVERRIDE);
