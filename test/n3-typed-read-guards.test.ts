@@ -52,7 +52,7 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   listPendingPeoplePromotions: (e) => e.listPendingPeoplePromotions(),
 };
 /** The members a doctor check reaches. */
-const DOCTOR = ['listCoveredSources', 'listExportWithdrawals', 'readExportWithdrawalLedgerBytes', 'readQueueHealthSignals', 'listWaitingByQueue', 'readQueueDivergence', 'listQueueWedgeCounts', 'listPrivateQueueHealth', 'readWedgeSignals', 'readOldestWaitingAge', 'listStuckActiveJobsByName'];
+const DOCTOR = ['listCoveredSources', 'listExportWithdrawals', 'readExportWithdrawalLedgerBytes', 'readQueueHealthSignals', 'listWaitingByQueue', 'readQueueDivergence', 'listQueueWedgeCounts', 'listPrivateQueueHealth', 'readWedgeSignals', 'readOldestWaitingAge', 'listStuckActiveJobsByName', 'readPeoplePromotionReceipt', 'listPendingPeoplePromotions'];
 /** The members a segmented-page preparation reaches. */
 const PREPARATION = ['listForcedCutSeqs', 'readSegmentedVersionBodyBytes'];
 

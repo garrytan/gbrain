@@ -399,9 +399,7 @@ export async function computeAutopilotIdle(engine: BrainEngine, engineType: stri
 }
 
 export function guardAutopilotEngine(engine: BrainEngine, state: OwnerProcessingState): BrainEngine {
-  const refuse = (): never => {
-    throw new Error('Autopilot processing is configuration-blocked; repair and restart the owner.');
-  };
+  const refuse = (): never => { throw new Error('Autopilot processing is configuration-blocked; repair and restart the owner.'); };
   return new Proxy(engine, {
     get(target, property) {
       const value = Reflect.get(target, property);
@@ -412,9 +410,7 @@ export function guardAutopilotEngine(engine: BrainEngine, state: OwnerProcessing
           const fn = args[0] as (tx: BrainEngine) => Promise<unknown>;
           const transaction = property === 'admitJob' ? target.transaction : value;
           return Reflect.apply(transaction, target, [async (tx: BrainEngine) => {
-            const result = property === 'admitJob'
-              ? await tx.admitJob(...args as Parameters<BrainEngine['admitJob']>)
-              : await fn(guardAutopilotEngine(tx, state));
+            const result = property === 'admitJob' ? await tx.admitJob(...args as Parameters<BrainEngine['admitJob']>) : await fn(guardAutopilotEngine(tx, state));
             if (state.blocked) refuse();
             return result;
           }]);
