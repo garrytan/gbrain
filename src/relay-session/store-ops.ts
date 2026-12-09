@@ -23,6 +23,7 @@ import { authorizeRelayV2Grant, mintRelayV2BearerToken } from './grants.ts';
 import { relayV2Sanitize } from './sanitize.ts';
 import type { RelayV2Store } from './store.ts';
 import {
+  emptyRollingSnapshot,
   extractAdvertisedCapabilityId,
   mapSessionRow,
   sha256Hex,
@@ -427,13 +428,20 @@ export function steerSessionInStore(
       .prepareStatement('SELECT * FROM relay_v2_commands WHERE session_id = ? AND idempotency_key = ?')
       .get(input.session_id, input.idempotency_key) as Record<string, unknown> | null;
     if (existingCmdRow) {
-      const existingCmd = mapCommandRow(existingCmdRow);
+      let existingCmd = mapCommandRow(existingCmdRow);
       if (existingCmd.request_hash !== requestHash) throw relayIdempotencyConflictError(input.idempotency_key);
+      if ((existingCmd.status === 'queued' || existingCmd.status === 'leased') && Date.parse(existingCmd.expires_at) <= now.getTime()) {
+        store
+          .prepareStatement("UPDATE relay_v2_commands SET status = 'expired', updated_at = ? WHERE command_id = ? AND status IN ('queued', 'leased')")
+          .run(nowIso, existingCmd.command_id);
+        const refreshed = store.prepareStatement('SELECT * FROM relay_v2_commands WHERE command_id = ?').get(existingCmd.command_id) as Record<string, unknown> | null;
+        if (refreshed) existingCmd = mapCommandRow(refreshed);
+      }
       return {
         command: existingCmd,
         session: sess,
         idempotent_replay: true,
-        held_until_idle: Boolean(existingCmd.payload.held_until_idle),
+        held_until_idle: Boolean(existingCmd.payload.held_until_idle) && sess.status !== 'idle',
       };
     }
 
@@ -814,6 +822,12 @@ export function startSessionHandoffInStore(
       .get(input.session_id, input.idempotency_key) as Record<string, unknown> | null;
     if (existingHoRow) {
       const ho = mapHandoffRow(existingHoRow);
+      if (input.grant.role !== 'admin') {
+        const targetOk = input.grant.allowed_targets.includes('*') || input.grant.allowed_targets.includes(ho.to_target_id);
+        if (!targetOk) throw new Error('destination_target_forbidden');
+        const harnessOk = input.grant.allowed_harnesses.includes('*') || input.grant.allowed_harnesses.includes(ho.to_harness_id);
+        if (!harnessOk) throw new Error('destination_harness_forbidden');
+      }
       if (ho.request_hash !== requestHash) throw relayIdempotencyConflictError(input.idempotency_key);
       return { kind: 'planned', handoff: ho, session: sess, idempotent_replay: true };
     }
@@ -823,6 +837,12 @@ export function startSessionHandoffInStore(
       .get(sess.owner_principal_id, forkIdemKey) as Record<string, unknown> | null;
     if (existingForkRow) {
       const forked = mapSessionRow(existingForkRow);
+      if (input.grant.role !== 'admin') {
+        const targetOk = input.grant.allowed_targets.includes('*') || input.grant.allowed_targets.includes(forked.lease_owner_target_id);
+        if (!targetOk) throw new Error('destination_target_forbidden');
+        const harnessOk = input.grant.allowed_harnesses.includes('*') || input.grant.allowed_harnesses.includes(forked.harness_id);
+        if (!harnessOk) throw new Error('destination_harness_forbidden');
+      }
       if (forked.request_hash !== requestHash) throw relayIdempotencyConflictError(input.idempotency_key);
       const forkCmdRow = store
         .prepareStatement('SELECT * FROM relay_v2_commands WHERE session_id = ? AND idempotency_key = ?')
@@ -923,7 +943,7 @@ export function startSessionHandoffInStore(
       const newSessionId = 'sess_' + randomUUID().replace(/-/g, '');
       store
         .prepareStatement("INSERT INTO relay_v2_sessions (session_id, owner_principal_id, grant_id, parent_session_id, forked_from_session_id, source_quiescence, title, harness_id, driver_id, lease_owner_target_id, lease_epoch, lease_expires_at, lane, status, approval_policy, require_enforced_approvals, auto_deny_tainted_high_risk, workspace_handle, workspace_meta_json, latest_plan_json, rolling_snapshot_json, last_seq, min_retained_seq, taint_flags_json, idempotency_key, request_hash, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'unverified_timeout', ?, ?, ?, ?, 1, ?, ?, 'starting', ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?)")
-        .run(newSessionId, sess.owner_principal_id, input.grant.grant_id, sess.parent_session_id, sess.session_id, sess.title, dstHarness, dstDriver, dst.target_id, new Date(nowMs + 30_000).toISOString(), sess.lane, forkApprovalPolicy, forkRequireEnforced ? 1 : 0, sess.auto_deny_tainted_high_risk ? 1 : 0, sess.workspace_handle, JSON.stringify(sess.workspace_meta), sess.latest_plan !== null ? JSON.stringify(sess.latest_plan) : null, JSON.stringify(sess.rolling_snapshot), JSON.stringify(effectiveTaint), forkIdemKey, requestHash, nowIso, nowIso, new Date(nowMs + 7 * 86_400_000).toISOString());
+        .run(newSessionId, sess.owner_principal_id, input.grant.grant_id, sess.parent_session_id, sess.session_id, sess.title, dstHarness, dstDriver, dst.target_id, new Date(nowMs + 30_000).toISOString(), sess.lane, forkApprovalPolicy, forkRequireEnforced ? 1 : 0, sess.auto_deny_tainted_high_risk ? 1 : 0, sess.workspace_handle, JSON.stringify(sess.workspace_meta), sess.latest_plan !== null ? JSON.stringify(sess.latest_plan) : null, JSON.stringify(emptyRollingSnapshot()), JSON.stringify(effectiveTaint), forkIdemKey, requestHash, nowIso, nowIso, new Date(nowMs + 7 * 86_400_000).toISOString());
       const forkedSession = store.getSession(newSessionId)!;
       const forkPrompt =
         typeof input.fork_prompt === 'string' && input.fork_prompt.trim().length > 0

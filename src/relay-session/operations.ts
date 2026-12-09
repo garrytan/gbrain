@@ -23,6 +23,7 @@ import {
   computeSessionStartRequestHash,
   enqueueStartCommandInStore,
   getActiveHandoffForSession,
+  getApprovalById,
   getPendingApprovalRecords,
   getSessionEffectiveStatus,
   listSessionsFromStore,
@@ -302,15 +303,39 @@ const VALID_HANDOFF_STRATEGIES = new Set<string>(['auto', 'git_ref', 'patch_bund
 const COMMAND_LEASE_STALE_MS = 60_000;
 const TARGET_STALE_HEARTBEAT_MS = 60_000;
 
-function claimQueuedCommand(store: RelayV2Store, commandId: string, nowMs: number): boolean {
+function claimQueuedCommand(
+  store: RelayV2Store,
+  commandId: string,
+  nowMs: number,
+  fence?: { targetId?: string; expectedEpoch?: number },
+): boolean {
   const nowIso = new Date(nowMs).toISOString();
   const staleIso = new Date(nowMs - COMMAND_LEASE_STALE_MS).toISOString();
-  const res = store
-    .prepareStatement(
-      "UPDATE relay_v2_commands SET status = 'leased', updated_at = ? WHERE command_id = ? AND (status = 'queued' OR (status = 'leased' AND updated_at <= ?))",
-    )
-    .run(nowIso, commandId, staleIso);
-  return res.changes === 1;
+  return store.runInImmediateTx(() => {
+    store
+      .prepareStatement(
+        "UPDATE relay_v2_commands SET status = 'expired', updated_at = ? WHERE command_id = ? AND status IN ('queued', 'leased') AND expires_at <= ?",
+      )
+      .run(nowIso, commandId, nowIso);
+    const clauses = [
+      'command_id = ?',
+      "(status = 'queued' OR (status = 'leased' AND updated_at <= ?))",
+      'expires_at > ?',
+    ];
+    const params: Array<string | number> = [nowIso, commandId, staleIso, nowIso];
+    if (fence?.targetId !== undefined) {
+      clauses.push('target_id = ?');
+      params.push(fence.targetId);
+    }
+    if (fence?.expectedEpoch !== undefined) {
+      clauses.push('(expected_epoch IS NULL OR expected_epoch = ?)');
+      params.push(fence.expectedEpoch);
+    }
+    const res = store
+      .prepareStatement("UPDATE relay_v2_commands SET status = 'leased', updated_at = ? WHERE " + clauses.join(' AND '))
+      .run(...params);
+    return res.changes === 1;
+  });
 }
 
 function releaseLeasedCommand(store: RelayV2Store, commandId: string, nowIso: string): void {
@@ -961,11 +986,19 @@ async function handleSessionSteer(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
 
   let driverOutcome: unknown = null;
   const steerNowMs = (opts.now ?? Date.now)();
-  if (!res.held_until_idle) {
-    const bridge = opts.driverBridges?.get(res.session.lease_owner_target_id);
-    if (bridge && claimQueuedCommand(store, res.command.command_id, steerNowMs)) {
+  const liveBeforeSteer = store.getSession(sess.session_id) ?? res.session;
+  const shouldDispatchNow = !res.held_until_idle || liveBeforeSteer.status === 'idle';
+  if (shouldDispatchNow) {
+    const bridge = opts.driverBridges?.get(liveBeforeSteer.lease_owner_target_id);
+    if (
+      bridge &&
+      claimQueuedCommand(store, res.command.command_id, steerNowMs, {
+        targetId: liveBeforeSteer.lease_owner_target_id,
+        expectedEpoch: liveBeforeSteer.lease_epoch,
+      })
+    ) {
       try {
-        driverOutcome = await bridge.onSessionSteered(res.session, res.command.command_id, {
+        driverOutcome = await bridge.onSessionSteered(liveBeforeSteer, res.command.command_id, {
           text: String(res.command.payload.text ?? text),
           mode,
           idempotency_key: idempotencyKey,
@@ -978,14 +1011,18 @@ async function handleSessionSteer(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
   }
   opts.pubsub?.notifySession(sess.session_id);
   const fresh = store.getSession(sess.session_id) ?? res.session;
+  const cmdAfterRow = store
+    .prepareStatement('SELECT status FROM relay_v2_commands WHERE command_id = ?')
+    .get(res.command.command_id) as { status: string } | null;
   return sanitizeToolOutput(store, {
     session_id: fresh.session_id,
     command_id: res.command.command_id,
     command_kind: res.command.kind,
+    command_status: cmdAfterRow?.status ?? res.command.status,
     status: fresh.status,
     effective_status: getSessionEffectiveStatus(store, fresh),
     lease_epoch: fresh.lease_epoch,
-    held_until_idle: res.held_until_idle,
+    held_until_idle: res.held_until_idle && cmdAfterRow?.status === 'queued',
     idempotent_replay: res.idempotent_replay,
     ...(driverOutcome ? { driver_outcome: driverOutcome } : {}),
   }, fresh.session_id);
@@ -1041,11 +1078,12 @@ async function handleSessionApprove(opts: ExecuteRelayV2ToolOpts): Promise<Relay
   }
   opts.pubsub?.notifySession(sess.session_id);
   const fresh = store.getSession(sess.session_id) ?? sess;
+  const freshApproval = getApprovalById(store, resolved.approval.approval_id) ?? resolved.approval;
   return sanitizeToolOutput(store, {
     session_id: fresh.session_id,
-    approval_id: resolved.approval.approval_id,
-    decision: resolved.approval.status,
-    delivery_status: resolved.approval.delivery_status,
+    approval_id: freshApproval.approval_id,
+    decision: freshApproval.status,
+    delivery_status: freshApproval.delivery_status,
     command_id: resolved.command.command_id,
     effective_status: getSessionEffectiveStatus(store, fresh),
     idempotent_replay: resolved.idempotent_replay,

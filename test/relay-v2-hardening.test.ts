@@ -1119,4 +1119,243 @@ describe('Agent Relay v2 Pass 1 review hardening regressions', () => {
     const pollJson = (await pollRes.json()) as { events: unknown[] };
     expect(pollJson.events.length).toBe(200);
   });
+
+  test('Capy PR review regressions: expired steer refused on retry, held steer drains on idle, interruptTurn cancels active chunk loop, post-dispatch approval status & fork replay authz', async () => {
+    const dir = makeTempDir('relay-v2-capyrev-');
+    const store = makeStore(dir);
+    const pubsub = new RelayV2PubSub();
+
+    // 1. Expired steer command is never delivered on retry after TTL expires
+    let steerFailOnce = true;
+    let expSteerCalls = 0;
+    const expInner = new MockDriver({ driver_id: 'mock_exp', harness_id: 'mock' });
+    const expDriver: SessionDriverAdapter = {
+      driver_id: expInner.driver_id,
+      harness_id: expInner.harness_id,
+      probe: () => expInner.probe(),
+      startSession: (req, sink) => expInner.startSession(req, sink),
+      resumeSession: (req, sink) => expInner.resumeSession(req, sink),
+      reconcileSession: (n, k) => expInner.reconcileSession(n, k),
+      steer: async (h, r) => {
+        expSteerCalls += 1;
+        if (steerFailOnce) {
+          steerFailOnce = false;
+          throw new Error('transient_steer_error');
+        }
+        return await expInner.steer(h, r);
+      },
+      resolveApproval: (h, r) => expInner.resolveApproval(h, r),
+      interruptTurn: (h) => expInner.interruptTurn(h),
+      quiesceAndStop: (h, o) => expInner.quiesceAndStop(h, o),
+      exportCheckpoint: (h) => expInner.exportCheckpoint(h),
+      close: () => expInner.close(),
+    };
+
+    // 2. Driver without mid-turn steer or queued prompts holds steers until idle, then drains on idle transition
+    const holdDriver = new MockDriver({
+      driver_id: 'mock_hold',
+      harness_id: 'mock',
+      capabilities: { supports_proven_mid_turn_steer: false, supports_queued_prompt: false },
+      scenario: {
+        chunkDelayMs: 35,
+        deltaChunks: (p) => [`part1-${p} `, `part2-${p}`],
+      },
+    });
+
+    // 3. Slow chunked driver for interruptTurn cancellation verification
+    const intDriver = new MockDriver({
+      driver_id: 'mock_int',
+      harness_id: 'mock',
+      scenario: {
+        chunkDelayMs: 40,
+        deltaChunks: (p) =>
+          p === 'slow-turn' ? ['c0 ', 'c1 ', 'c2 ', 'c3 ', 'c4 '] : [`fresh-${p}`],
+      },
+    });
+
+    const bridgeExp = await createLocalDriverBridge({
+      store,
+      driver: expDriver,
+      target_id: 'target-exp',
+      harnesses: ['mock'],
+      notifySession: (sid) => pubsub.notifySession(sid),
+    });
+    const bridgeHold = await createLocalDriverBridge({
+      store,
+      driver: holdDriver,
+      target_id: 'target-hold',
+      harnesses: ['mock'],
+      notifySession: (sid) => pubsub.notifySession(sid),
+    });
+    const bridgeInt = await createLocalDriverBridge({
+      store,
+      driver: intDriver,
+      target_id: 'target-int',
+      harnesses: ['mock'],
+      notifySession: (sid) => pubsub.notifySession(sid),
+    });
+    cleanups.push(() => bridgeExp.close());
+    cleanups.push(() => bridgeHold.close());
+    cleanups.push(() => bridgeInt.close());
+
+    const srv = startSrv(store, {
+      pubsub,
+      driverBridges: new Map([
+        ['target-exp', bridgeExp],
+        ['target-hold', bridgeHold],
+        ['target-int', bridgeInt],
+      ]),
+    });
+    const baseUrl = srv.mcpUrl.replace(/\/relay\/v2\/mcp$/, '');
+    const admin = issueRelayV2Grant(store, {
+      principal_id: 'op-capy',
+      role: 'admin',
+      require_route: 'loopback',
+    });
+    const expOnlyGrant = issueRelayV2Grant(store, {
+      principal_id: 'op-capy',
+      role: 'controller',
+      scopes: ['session:read', 'session:control'],
+      allowed_targets: ['target-exp'],
+      allowed_harnesses: ['mock'],
+      require_route: 'loopback',
+    });
+    const cfg = { coreUrl: baseUrl, token: admin.token! };
+    const expOnlyCfg = { coreUrl: baseUrl, token: expOnlyGrant.token! };
+
+    // Test 1: Expired steer command never dispatches on retry
+    const sExp = await callRelayV2McpTool(cfg, 'session_start', {
+      target_id: 'target-exp',
+      harness: 'mock',
+      prompt: 'init',
+      idempotency_key: 'rk-exp-start',
+    });
+    expect(sExp.ok).toBe(true);
+    const sidExp = String(sExp.structuredContent!.session_id);
+    const failSteer = await callRelayV2McpTool(cfg, 'session_steer', {
+      session_id: sidExp,
+      text: 'stale-prompt',
+      ttl_seconds: 10,
+      idempotency_key: 'rk-exp-steer',
+    });
+    expect(failSteer.ok).toBe(false);
+    expect(expSteerCalls).toBe(1);
+    store
+      .prepareStatement("UPDATE relay_v2_commands SET expires_at = ? WHERE session_id = ? AND idempotency_key = 'rk-exp-steer'")
+      .run(new Date(Date.now() - 5_000).toISOString(), sidExp);
+    const retryExpired = await callRelayV2McpTool(cfg, 'session_steer', {
+      session_id: sidExp,
+      text: 'stale-prompt',
+      ttl_seconds: 10,
+      idempotency_key: 'rk-exp-steer',
+    });
+    expect(retryExpired.ok).toBe(true);
+    expect(retryExpired.structuredContent!.command_status).toBe('expired');
+    expect(expSteerCalls).toBe(1);
+
+    // Test 2: Held steer drains automatically when running turn reaches idle
+    const pHoldStart = callRelayV2McpTool(cfg, 'session_start', {
+      target_id: 'target-hold',
+      harness: 'mock',
+      prompt: 'first',
+      idempotency_key: 'rk-hold-start',
+    });
+    // Wait until session is created and running
+    let sidHold = '';
+    for (let i = 0; i < 40; i++) {
+      const row = store
+        .prepareStatement("SELECT session_id, status FROM relay_v2_sessions WHERE idempotency_key = 'rk-hold-start'")
+        .get() as { session_id: string; status: string } | null;
+      if (row && row.status === 'running') {
+        sidHold = row.session_id;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(sidHold).not.toBe('');
+    const heldSteer = await callRelayV2McpTool(cfg, 'session_steer', {
+      session_id: sidHold,
+      text: 'second-held',
+      mode: 'auto',
+      idempotency_key: 'rk-hold-steer',
+    });
+    expect(heldSteer.ok).toBe(true);
+    expect(heldSteer.structuredContent!.held_until_idle).toBe(true);
+    await pHoldStart;
+    // Wait for idle-triggered drain to complete the follow-up turn
+    let drainedApplied = false;
+    for (let i = 0; i < 60; i++) {
+      const cmdRow = store
+        .prepareStatement("SELECT status FROM relay_v2_commands WHERE session_id = ? AND idempotency_key = 'rk-hold-steer'")
+        .get(sidHold) as { status: string } | null;
+      if (cmdRow?.status === 'applied') {
+        drainedApplied = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(drainedApplied).toBe(true);
+    const holdEvs = store.readSessionEvents(sidHold, { afterSeq: 0, limit: 50 }).events;
+    expect(holdEvs.some((e) => e.kind === 'message.complete' && (e.payload_json ?? '').includes('second-held'))).toBe(true);
+
+    // Test 3: interruptTurn cancels in-flight chunkDelayMs loop cleanly with zero trailing emissions
+    const sInt = await callRelayV2McpTool(cfg, 'session_start', {
+      target_id: 'target-int',
+      harness: 'mock',
+      prompt: 'warmup',
+      idempotency_key: 'rk-int-init',
+    });
+    const sidInt = String(sInt.structuredContent!.session_id);
+    const pSlowSteer = callRelayV2McpTool(cfg, 'session_steer', {
+      session_id: sidInt,
+      text: 'slow-turn',
+      mode: 'auto',
+      idempotency_key: 'rk-int-slow',
+    });
+    for (let i = 0; i < 40 && store.getSession(sidInt)?.status !== 'running'; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(store.getSession(sidInt)?.status).toBe('running');
+    const intRes = await callRelayV2McpTool(cfg, 'session_stop', {
+      session_id: sidInt,
+      mode: 'interrupt_turn',
+      idempotency_key: 'rk-int-cancel',
+    });
+    expect(intRes.ok).toBe(true);
+    await pSlowSteer;
+    const seqAtInterrupt = store.getSession(sidInt)!.last_seq;
+    // Wait longer than remaining chunkDelayMs (4 * 40ms = 160ms) to prove no late events arrive
+    await new Promise((r) => setTimeout(r, 220));
+    expect(store.getSession(sidInt)!.last_seq).toBe(seqAtInterrupt);
+    const intEvs = store.readSessionEvents(sidInt, { afterSeq: 0, limit: 50 }).events;
+    expect(intEvs.some((e) => e.kind === 'message.complete' && (e.payload_json ?? '').includes('c4'))).toBe(false);
+
+    // Test 4: Handoff replay refuses narrower grant lacking destination target permission, and fork starts with fresh rolling_snapshot
+    store
+      .prepareStatement("UPDATE relay_v2_sessions SET status = 'reconciling', lease_expires_at = ? WHERE session_id = ?")
+      .run(new Date(Date.now() - 60_000).toISOString(), sidExp);
+    const forkAdmin = await callRelayV2McpTool(cfg, 'session_handoff', {
+      session_id: sidExp,
+      destination_target_id: 'target-int',
+      destination_driver: 'mock_int',
+      strategy: 'transcript_only',
+      allow_unverified_fork: true,
+      expected_epoch: 1,
+      idempotency_key: 'rk-fork-authz',
+    });
+    expect(forkAdmin.ok).toBe(true);
+    const forkedId = String((forkAdmin.structuredContent!.forked_session as { session_id: string }).session_id);
+    expect(store.getSession(forkedId)!.rolling_snapshot.as_of_seq).toBe(0);
+    const forkNarrowReplay = await callRelayV2McpTool(expOnlyCfg, 'session_handoff', {
+      session_id: sidExp,
+      destination_target_id: 'target-int',
+      destination_driver: 'mock_int',
+      strategy: 'transcript_only',
+      allow_unverified_fork: true,
+      expected_epoch: 1,
+      idempotency_key: 'rk-fork-authz',
+    });
+    expect(forkNarrowReplay.ok).toBe(false);
+    expect(String(forkNarrowReplay.structuredContent?.message ?? '')).toMatch(/destination_target_forbidden/i);
+  });
 });

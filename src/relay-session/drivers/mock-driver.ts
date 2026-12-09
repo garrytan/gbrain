@@ -15,6 +15,7 @@ import {
   ackStartCommandAndScrubToken,
   confirmSessionCancelled,
   createSessionApproval,
+  getPendingApprovalRecords,
   markApprovalDelivered,
   storeVerifiedArtifactInStore,
 } from '../store-ops.ts';
@@ -66,6 +67,9 @@ interface ActiveMockSession {
   handle: DriverSessionHandle;
   sink: NormalizedEventSink;
   turnCount: number;
+  turnGeneration: number;
+  activeTurnCancel: (() => void) | null;
+  activeTurnPromise: Promise<void> | null;
   activeTurnId: string | null;
   activeItemId: string | null;
   status: 'running' | 'idle' | 'stopped';
@@ -117,75 +121,100 @@ export class MockDriver implements SessionDriverAdapter {
   }
 
   private async runTurn(state: ActiveMockSession, initialPrompt: string): Promise<void> {
-    let nextPrompt: string | undefined = initialPrompt;
-    while (nextPrompt !== undefined && !state.stopped) {
-      const promptText = nextPrompt;
-      nextPrompt = undefined;
-      state.turnCount += 1;
-      const turnId = 'turn_' + state.turnCount;
-      const itemId = 'item_' + state.turnCount;
-      state.activeTurnId = turnId;
-      state.activeItemId = itemId;
-      state.status = 'running';
+    const myGen = ++state.turnGeneration;
+    const isCanceled = (): boolean => state.stopped || state.turnGeneration !== myGen;
+    const task = (async () => {
+      let nextPrompt: string | undefined = initialPrompt;
+      while (nextPrompt !== undefined && !isCanceled()) {
+        const promptText = nextPrompt;
+        nextPrompt = undefined;
+        state.turnCount += 1;
+        const turnId = 'turn_' + state.turnCount;
+        const itemId = 'item_' + state.turnCount;
+        state.activeTurnId = turnId;
+        state.activeItemId = itemId;
+        state.status = 'running';
 
-      await state.sink.emit({
-        event_id: 'ev_state_run_' + state.handle.session_id + '_' + state.turnCount,
-        kind: 'session.state',
-        turn_id: turnId,
-        payload: { status: 'running', turn_id: turnId },
-      });
-
-      const chunks = this.scenario.deltaChunks
-        ? this.scenario.deltaChunks(promptText, state.turnCount)
-        : ['Mock response to: ', promptText];
-
-      let offset = 0;
-      let accumulated = '';
-      for (let i = 0; i < chunks.length; i++) {
-        if (state.stopped) return;
-        const chunk = chunks[i]!;
-        if (this.scenario.chunkDelayMs && this.scenario.chunkDelayMs > 0) {
-          await new Promise((r) => setTimeout(r, this.scenario.chunkDelayMs));
-        }
-        if (state.stopped) return;
         await state.sink.emit({
-          event_id: 'ev_delta_' + state.handle.session_id + '_' + state.turnCount + '_' + i,
-          kind: 'message.delta',
+          event_id: 'ev_state_run_' + state.handle.session_id + '_' + state.turnCount,
+          kind: 'session.state',
+          turn_id: turnId,
+          payload: { status: 'running', turn_id: turnId },
+        });
+        if (isCanceled()) return;
+
+        const chunks = this.scenario.deltaChunks
+          ? this.scenario.deltaChunks(promptText, state.turnCount)
+          : ['Mock response to: ', promptText];
+
+        let offset = 0;
+        let accumulated = '';
+        for (let i = 0; i < chunks.length; i++) {
+          if (isCanceled()) return;
+          const chunk = chunks[i]!;
+          if (this.scenario.chunkDelayMs && this.scenario.chunkDelayMs > 0) {
+            await new Promise<void>((resolve) => {
+              let settled = false;
+              const done = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (state.activeTurnCancel === done) state.activeTurnCancel = null;
+                resolve();
+              };
+              state.activeTurnCancel = done;
+              const timer = setTimeout(done, this.scenario.chunkDelayMs);
+            });
+          }
+          if (isCanceled()) return;
+          await state.sink.emit({
+            event_id: 'ev_delta_' + state.handle.session_id + '_' + state.turnCount + '_' + i,
+            kind: 'message.delta',
+            turn_id: turnId,
+            item_id: itemId,
+            payload: { delta: chunk, delta_offset: offset, turn_id: turnId, item_id: itemId },
+          });
+          if (isCanceled()) return;
+          offset += Buffer.byteLength(chunk, 'utf8');
+          accumulated += chunk;
+        }
+
+        if (this.scenario.leaveTurnOpen) {
+          return;
+        }
+
+        if (isCanceled()) return;
+        await state.sink.emit({
+          event_id: 'ev_complete_' + state.handle.session_id + '_' + state.turnCount,
+          kind: 'message.complete',
           turn_id: turnId,
           item_id: itemId,
-          payload: { delta: chunk, delta_offset: offset, turn_id: turnId, item_id: itemId },
+          payload: { text: accumulated, turn_id: turnId, item_id: itemId },
         });
-        offset += Buffer.byteLength(chunk, 'utf8');
-        accumulated += chunk;
-      }
+        if (isCanceled()) return;
+        state.status = 'idle';
+        state.activeTurnId = null;
+        state.activeItemId = null;
+        await state.sink.emit({
+          event_id: 'ev_state_idle_' + state.handle.session_id + '_' + state.turnCount,
+          kind: 'session.state',
+          turn_id: turnId,
+          payload: { status: 'idle', turn_id: turnId },
+        });
+        if (isCanceled()) return;
 
-      if (this.scenario.leaveTurnOpen) {
-        return;
+        // Drain accepted queued steers in FIFO order once the active turn completes.
+        if (!isCanceled() && state.queuedSteers.length > 0) {
+          const queued = state.queuedSteers.shift()!;
+          nextPrompt = queued.text;
+        }
       }
-
-      if (state.stopped) return;
-      await state.sink.emit({
-        event_id: 'ev_complete_' + state.handle.session_id + '_' + state.turnCount,
-        kind: 'message.complete',
-        turn_id: turnId,
-        item_id: itemId,
-        payload: { text: accumulated, turn_id: turnId, item_id: itemId },
-      });
-      state.status = 'idle';
-      state.activeTurnId = null;
-      state.activeItemId = null;
-      await state.sink.emit({
-        event_id: 'ev_state_idle_' + state.handle.session_id + '_' + state.turnCount,
-        kind: 'session.state',
-        turn_id: turnId,
-        payload: { status: 'idle', turn_id: turnId },
-      });
-
-      // Drain accepted queued steers in FIFO order once the active turn completes.
-      if (!state.stopped && state.queuedSteers.length > 0) {
-        const queued = state.queuedSteers.shift()!;
-        nextPrompt = queued.text;
-      }
+    })();
+    state.activeTurnPromise = task;
+    try {
+      await task;
+    } finally {
+      if (state.activeTurnPromise === task) state.activeTurnPromise = null;
     }
   }
 
@@ -204,6 +233,9 @@ export class MockDriver implements SessionDriverAdapter {
       handle,
       sink,
       turnCount: 0,
+      turnGeneration: 0,
+      activeTurnCancel: null,
+      activeTurnPromise: null,
       activeTurnId: null,
       activeItemId: null,
       status: 'running',
@@ -275,6 +307,9 @@ export class MockDriver implements SessionDriverAdapter {
       handle,
       sink,
       turnCount: 0,
+      turnGeneration: 0,
+      activeTurnCancel: null,
+      activeTurnPromise: null,
       activeTurnId: null,
       activeItemId: null,
       status: 'idle',
@@ -383,6 +418,12 @@ export class MockDriver implements SessionDriverAdapter {
   async interruptTurn(handle: DriverSessionHandle): Promise<void> {
     const state = this.sessions.get(handle.session_id);
     if (!state || state.stopped) return;
+    state.turnGeneration += 1;
+    state.activeTurnCancel?.();
+    const pendingTurn = state.activeTurnPromise;
+    if (pendingTurn) {
+      await pendingTurn.catch(() => undefined);
+    }
     state.pendingApprovals.clear();
     state.status = 'idle';
     state.activeTurnId = null;
@@ -401,6 +442,12 @@ export class MockDriver implements SessionDriverAdapter {
     const state = this.sessions.get(handle.session_id);
     if (state) {
       state.stopped = true;
+      state.turnGeneration += 1;
+      state.activeTurnCancel?.();
+      const pendingTurn = state.activeTurnPromise;
+      if (pendingTurn) {
+        await pendingTurn.catch(() => undefined);
+      }
       state.status = 'stopped';
       state.pendingApprovals.clear();
       state.queuedSteers = [];
@@ -528,6 +575,7 @@ export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): 
     emittedRedacted: boolean;
   }
   const deltaStreams = new Map<string, PendingDeltaStream>();
+  const drainingSessions = new Set<string>();
   let bridgeClosed = false;
 
   const streamKey = (sessionId: string, itemId: string | null): string => sessionId + '::' + (itemId ?? '__default__');
@@ -720,6 +768,8 @@ export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): 
             opts.store.updateSessionStatus(session.session_id, nextStatus);
             if (nextStatus === 'completed' || nextStatus === 'failed') {
               handles.delete(session.session_id);
+            } else if (nextStatus === 'idle') {
+              scheduleHeldSteerDrain(session.session_id);
             }
           }
         }
@@ -757,6 +807,90 @@ export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): 
       opts.notifySession?.(session.session_id);
     },
   });
+
+  const scheduleHeldSteerDrain = (sessionId: string): void => {
+    if (bridgeClosed || drainingSessions.has(sessionId)) return;
+    drainingSessions.add(sessionId);
+    queueMicrotask(() => {
+      void (async () => {
+        try {
+          while (!bridgeClosed && !isSessionStoppedOrCancelled(sessionId)) {
+            const handle = handles.get(sessionId);
+            if (!handle) break;
+            const live = opts.store.getSession(sessionId);
+            if (!live || live.status !== 'idle' || live.lease_owner_target_id !== targetId) break;
+            const nowIso = new Date().toISOString();
+            if (getPendingApprovalRecords(opts.store, sessionId, nowIso).length > 0) break;
+
+            const nextCmd = opts.store.runInImmediateTx(() => {
+              opts.store
+                .prepareStatement(
+                  "UPDATE relay_v2_commands SET status = 'expired', updated_at = ? WHERE session_id = ? AND kind = 'steer' AND status = 'queued' AND expires_at <= ?",
+                )
+                .run(nowIso, sessionId, nowIso);
+              const row = opts.store
+                .prepareStatement(
+                  "SELECT command_id, idempotency_key, payload_json, expected_epoch FROM relay_v2_commands WHERE session_id = ? AND target_id = ? AND kind = 'steer' AND status = 'queued' AND expires_at > ? ORDER BY created_at ASC, rowid ASC LIMIT 1",
+                )
+                .get(sessionId, targetId, nowIso) as {
+                command_id: string;
+                idempotency_key: string;
+                payload_json: string;
+                expected_epoch: number | null;
+              } | null;
+              if (!row) return null;
+              if (row.expected_epoch !== null && row.expected_epoch !== live.lease_epoch) {
+                opts.store
+                  .prepareStatement("UPDATE relay_v2_commands SET status = 'rejected', error_code = 'epoch_mismatch', updated_at = ? WHERE command_id = ? AND status = 'queued'")
+                  .run(nowIso, row.command_id);
+                return { skipped: true as const };
+              }
+              const claimed = opts.store
+                .prepareStatement("UPDATE relay_v2_commands SET status = 'leased', updated_at = ? WHERE command_id = ? AND status = 'queued' AND expires_at > ?")
+                .run(nowIso, row.command_id, nowIso);
+              if (claimed.changes !== 1) return null;
+              return { skipped: false as const, row };
+            });
+
+            if (!nextCmd) break;
+            if (nextCmd.skipped) continue;
+            let parsedPayload: { text?: unknown; mode?: unknown } = {};
+            try {
+              parsedPayload = JSON.parse(nextCmd.row.payload_json) as { text?: unknown; mode?: unknown };
+            } catch { // silent-read-ok: malformed command payload
+            }
+            const steerText = typeof parsedPayload.text === 'string' ? parsedPayload.text : '';
+            const steerMode =
+              parsedPayload.mode === 'steer_now' ||
+              parsedPayload.mode === 'queue' ||
+              parsedPayload.mode === 'interrupt_and_steer'
+                ? parsedPayload.mode
+                : 'auto';
+            try {
+              renewLeaseIfOwned(live.session_id, live.lease_epoch);
+              const res = await opts.driver.steer(handle, {
+                text: steerText,
+                mode: steerMode,
+                idempotency_key: nextCmd.row.idempotency_key,
+              });
+              opts.store
+                .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', result_json = ?, updated_at = ? WHERE command_id = ?")
+                .run(JSON.stringify(res), new Date().toISOString(), nextCmd.row.command_id);
+              opts.notifySession?.(live.session_id);
+            } catch {
+              opts.store
+                .prepareStatement("UPDATE relay_v2_commands SET status = 'queued', updated_at = ? WHERE command_id = ? AND status = 'leased'")
+                .run(new Date().toISOString(), nextCmd.row.command_id);
+              break;
+            }
+          }
+        } catch { // silent-read-ok: store may have closed during teardown
+        } finally {
+          drainingSessions.delete(sessionId);
+        }
+      })();
+    });
+  };
 
   return {
     target_id: targetId,
@@ -805,6 +939,8 @@ export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): 
         handles.set(session.session_id, handle);
         ackStartCommandAndScrubToken(opts.store, commandId, handle.native_session_id);
         opts.notifySession?.(session.session_id);
+        // Drain any steer commands held while the initial turn was running before startSession returned its handle.
+        scheduleHeldSteerDrain(session.session_id);
       } finally {
         inFlightStarts.delete(session.session_id);
         startDoneResolve();
