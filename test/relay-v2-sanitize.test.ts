@@ -356,6 +356,16 @@ describe('RelayV2StreamSanitizer 16 KiB hold-back buffer', () => {
       expect(siblingRes.value).toBe('/work/application/file.ts and <workspace>/src/a.ts');
     }
 
+    // Unicode whitespace (NBSP / U+2028) ends workspace-root tokens just like ASCII whitespace
+    const nbspRes = relayV2Sanitize('see /work/app\u00a0and /work/app\u2028next', {
+      env: {},
+      allowedWorkspaceRoots: ['/work/app'],
+    });
+    expect(nbspRes.ok).toBe(true);
+    if (nbspRes.ok) {
+      expect(nbspRes.value).toBe('see <workspace>\u00a0and <workspace>\u2028next');
+    }
+
     // Transcript rules enabled: Cookie header blocked
     const cookieRes = relayV2Sanitize('Cookie: sid=sampleopaque1234567890', { env: {} });
     expect(cookieRes.ok).toBe(false);

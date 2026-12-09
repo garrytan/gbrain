@@ -258,7 +258,7 @@ function rewriteAllowedWorkspacePrefixes(text: string, roots: readonly string[])
         }
         rebuilt += out.slice(pos, hit);
         let end = hit + prefix.length;
-        while (end < out.length && !WS_TOKEN_STOP.has(out[end]!)) end++;
+        while (end < out.length && !/\s/.test(out[end]!) && !WS_TOKEN_STOP.has(out[end]!)) end++;
         const token = out.slice(hit, end);
         const boundaryOk =
           token.length === prefix.length || token[prefix.length] === '/' || token[prefix.length] === '\\';
