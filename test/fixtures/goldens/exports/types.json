@@ -4616,7 +4616,7 @@
       {
         "kind": "interface",
         "members": [
-          "auditSite?: \"upsertChunks\" | \"addLinksBatch\" | \"addTimelineEntriesBatch\" | \"addTakesBatch\" | \"updateTakeEmbeddings\" | \"extract.links_inc\" | \"extract.timeline_inc\" | \"extract.links_fs\" | \"extract.timeline_fs\" | \"extract.links_db\" | \"extract.timeline_db\" | \"extract.by_mention\" | \"extract.by_mention.rebuild\" | \"extract.mentions\" | \"extract.stale\" | \"cycle.extract_atoms.provenance\" | \"cycle.synthesize_concepts.provenance\" | \"mcp.put_page.autolink\" | \"sync.import_file\" | \"reindex.markdown\" | \"reindex.multimodal\" | \"backfill.outer\" | \"minion-lock\" | undefined",
+          "auditSite?: \"addLinksBatch\" | \"addTimelineEntriesBatch\" | \"addTakesBatch\" | \"updateTakeEmbeddings\" | \"upsertChunks\" | \"extract.links_inc\" | \"extract.timeline_inc\" | \"extract.links_fs\" | \"extract.timeline_fs\" | \"extract.links_db\" | \"extract.timeline_db\" | \"extract.by_mention\" | \"extract.by_mention.rebuild\" | \"extract.mentions\" | \"extract.stale\" | \"cycle.extract_atoms.provenance\" | \"cycle.synthesize_concepts.provenance\" | \"mcp.put_page.autolink\" | \"sync.import_file\" | \"reindex.markdown\" | \"reindex.multimodal\" | \"backfill.outer\" | \"minion-lock\" | undefined",
           "signal?: AbortSignal | undefined"
         ],
         "name": "BatchOpts"
@@ -6514,7 +6514,7 @@
       {
         "kind": "interface",
         "members": [
-          "auditSite?: \"upsertChunks\" | \"addLinksBatch\" | \"addTimelineEntriesBatch\" | \"addTakesBatch\" | \"updateTakeEmbeddings\" | \"extract.links_inc\" | \"extract.timeline_inc\" | \"extract.links_fs\" | \"extract.timeline_fs\" | \"extract.links_db\" | \"extract.timeline_db\" | \"extract.by_mention\" | \"extract.by_mention.rebuild\" | \"extract.mentions\" | \"extract.stale\" | \"cycle.extract_atoms.provenance\" | \"cycle.synthesize_concepts.provenance\" | \"mcp.put_page.autolink\" | \"sync.import_file\" | \"reindex.markdown\" | \"reindex.multimodal\" | \"backfill.outer\" | \"minion-lock\" | undefined",
+          "auditSite?: \"addLinksBatch\" | \"addTimelineEntriesBatch\" | \"addTakesBatch\" | \"updateTakeEmbeddings\" | \"upsertChunks\" | \"extract.links_inc\" | \"extract.timeline_inc\" | \"extract.links_fs\" | \"extract.timeline_fs\" | \"extract.links_db\" | \"extract.timeline_db\" | \"extract.by_mention\" | \"extract.by_mention.rebuild\" | \"extract.mentions\" | \"extract.stale\" | \"cycle.extract_atoms.provenance\" | \"cycle.synthesize_concepts.provenance\" | \"mcp.put_page.autolink\" | \"sync.import_file\" | \"reindex.markdown\" | \"reindex.multimodal\" | \"backfill.outer\" | \"minion-lock\" | undefined",
           "delayMaxMs?: number | undefined",
           "delayMs?: number | undefined",
           "jitter?: JitterMode | undefined",

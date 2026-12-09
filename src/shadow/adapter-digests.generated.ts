@@ -67,9 +67,9 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/doctor-facts-trust.ts", "5a53c6968e9e7fe0cd5adcdc6eb97de21b5ceeddaf9358a1f30674d706ec2a6f"],
 
-  ["store-members/doctor-sources-producers6a.ts", "93d2f6ab7f391d1e763b32fa436bb407344a4437dbc70beb3e3c87f8594ffa60"],
+  ["store-members/doctor-sources-producers6a.ts", "0d9245d69adb7475eb0ff40745b63ff7535099cf9318432da2b26521ffa24dc8"],
 
-  ["store-members/doctor-sources.ts", "a28e0775a1e6ba8a40ec7f25ae1fdfc898ddbefedfd8c66c5779ff8737e8c3ba"],
+  ["store-members/doctor-sources.ts", "7d03b269efad18374c1534dedbc0d8999af21a7d280c3ef2b9a4cb72abcf612f"],
 
   ["store-members/dream.ts", "b81cfdfadbd1c8f375ff12d09061fd209c19998351475ddbc31b45b5038d6853"],
 
@@ -103,7 +103,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/link-temporal-producers6a.ts", "0034670cf1f1d114dc20db13c100e2d64f53e44a3c21d1b5634af2888acd9740"],
 
-  ["store-members/link-temporal.ts", "6f30ecd904f9fa2391c8f334a7262d78a4dd4152a2ce36ab51f2523d4f5a16ec"],
+  ["store-members/link-temporal.ts", "cfac8100b227927a554c29a6f8fedb3b86ff8a8b3a5b971af1c9407b8c6383b9"],
 
   ["store-members/links.ts", "8aa9dba952cdf69e080804a0931b42090b2ab8b7d95767435a16f900623a035d"],
 
@@ -125,7 +125,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/part6a-import-members.ts", "d774e664765fe32f23f6f6cff753f297fc8057d095bdac6a7748d4cc22242b66"],
 
-  ["store-members/part6a-link-queries.ts", "6c14bde34e39c01466f59290dd8b2f4ab88e28b781949db0b5779073174c4a75"],
+  ["store-members/part6a-link-queries.ts", "24da7fc6cb84ef7bdf0c2d783b8eec4b8495cd054ef364bb66fca8ace2eb2a78"],
 
   ["store-members/persistence-identity.ts", "3f94872be99a845f2ea13c985a9dbdb95d59721dd00a7e41c76b111ed3361c43"],
 
@@ -153,7 +153,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/takes.ts", "908635c55a4703c783f9323ade2e1c5213c04933fbfbf90ed90e11dc12f5dc2a"],
 
-  ["store-members/telemetry.ts", "f03089b45d46dcf531bbea6335e1b4aa56c7f57e9613e7cfd49bca7ea4cf454e"],
+  ["store-members/telemetry.ts", "6b8acad07818102d0b988d73e2bcbf80626157237fe82775741fed7260a3370f"],
 
   ["store-members/timeline-queries.ts", "8ab0b0ea7be99e52852aa23c6c53aa606a0e861171e93dc04d312f0e9e84aecb"],
 
