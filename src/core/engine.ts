@@ -3204,10 +3204,10 @@ export interface BrainEngine extends Part5FacadeMembers, ListReadMembers, ReadSt
   getAllConfig(): Promise<Record<string, string>>;
 
   /**
-   * The stored `{ key, value }` rows for the named config keys in one read, ordered by key; a key with no row is absent.
-   * Reads the table, not the request snapshot. `forShare` locks the rows `FOR SHARE` until `transaction()` ends (Rust: no-op).
+   * The stored `{ key, value }` rows for the named config keys in one read, ordered by key; a key with no row is
+   * absent. Reads the table itself, not the request config snapshot (`getConfig` / `getAllConfig` honor that).
    */
-  getConfigValues(keys: readonly string[], opts?: { forShare?: boolean }): Promise<Array<{ key: string; value: string }>>;
+  getConfigValues(keys: readonly string[]): Promise<Array<{ key: string; value: string }>>;
   /**
    * One config key's stored value (null without a row), never from the request snapshot: inside `transaction()` on its
    * connection, so a value read twice in one transaction is the same (persistence/sync-admission.ts readSyncAdmission);
