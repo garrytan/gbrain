@@ -66,12 +66,14 @@ export function refusalEnvelope(error: OperationError): { code: string; message:
 }
 
 /** #6697: the stored authority's refusal, or null while the original writer may still act. */
-export async function storedAuthorityRefusal(tx: BrainEngine, request: WriteRequest, sourceId: string): Promise<OperationError | null> {
+export async function storedAuthorityRefusal(tx: BrainEngine, request: WriteRequest, sourceId: string, opts: { pageVisibility?: boolean } = {}): Promise<OperationError | null> {
   try {
-    await authorizeStoredRequest(tx, request, true);
-    const authority = await submissionAuthority({ engine: tx, remote: false, sourceId } as OperationContext,
-      request.operation, sourceId, request.source_incarnation, request.slug);
-    await authorizeWrite(tx, authority, request.operation, request.slug, true);
+    await authorizeStoredRequest(tx, request, true, { pageVisibility: opts.pageVisibility ?? true });
+    if (opts.pageVisibility !== false) {
+      const authority = await submissionAuthority({ engine: tx, remote: false, sourceId } as OperationContext,
+        request.operation, sourceId, request.source_incarnation, request.slug);
+      await authorizeWrite(tx, authority, request.operation, request.slug, true);
+    }
     return null;
   } catch (error) {
     if (error instanceof OperationError && error.code === 'permission_denied') return error;

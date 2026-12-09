@@ -27,7 +27,7 @@ import { configDir, isThinClient, loadConfigFileOnly, type GBrainConfig } from '
 import { VERSION } from '../../version.ts';
 import { isNewerVersion } from '../semver.ts';
 import enumsJson from './enums.json';
-import { telemetryEndpoint } from './endpoint.ts';
+import { canonicalEndpointKey, telemetryEndpoint, type TelemetryEndpoint } from './endpoint.ts';
 
 export type Tier = 'off' | 'anonymous' | 'community';
 export type Transport = 'none' | 'stdio' | 'http';
@@ -38,7 +38,17 @@ interface Bucket { consent_epoch?: number; command_counts?: CountMap; operation_
 type DayCounts = Record<string, Bucket>;
 
 /** epoch moves on every consent change and forget; a write captured under an older epoch is dropped. */
-export interface Settings { tier: Tier; installation_id?: string; answered_at?: string; last_run_version?: string; epoch?: number }
+export interface Settings {
+  tier: Tier;
+  installation_id?: string;
+  answered_at?: string;
+  last_run_version?: string;
+  epoch?: number;
+  endpoint_url?: string;
+  installation_endpoint_url?: string;
+  installation_ids?: Record<string, string>;
+  legacy_installation_id?: string;
+}
 interface State { last_attempt_at?: string; last_sent_at?: string; last_status?: number | 'offline'; client_errors?: number }
 
 export const ENUMS: Record<string, readonly string[]> = enumsJson;
@@ -180,9 +190,43 @@ function updateSettings(change: (s: Settings) => Settings | null, required: bool
 export function forcedOff(): boolean {
   return process.env.GBRAIN_TELEMETRY?.trim().toLowerCase() === 'off';
 }
+function readInstallationIds(raw: unknown): Record<string, string> {
+  if (!isPlainObject(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const canon = canonicalEndpointKey(k);
+    if (canon && typeof v === 'string' && UUID_RE.test(v)) out[canon] = v;
+  }
+  return out;
+}
+
 export function readSettings(): Settings {
   const s = readJson<Partial<Settings>>('settings.json', {});
-  return { ...s, tier: s.tier === 'anonymous' || s.tier === 'community' ? s.tier : 'off' };
+  const out: Settings = {
+    tier: s.tier === 'anonymous' || s.tier === 'community' ? s.tier : 'off',
+  };
+  if (typeof s.installation_id === 'string' && UUID_RE.test(s.installation_id)) out.installation_id = s.installation_id;
+  if (typeof s.answered_at === 'string') out.answered_at = s.answered_at;
+  if (typeof s.last_run_version === 'string') out.last_run_version = s.last_run_version;
+  if (typeof s.epoch === 'number' && Number.isInteger(s.epoch)) out.epoch = s.epoch;
+  if (typeof s.endpoint_url === 'string') {
+    const ep = canonicalEndpointKey(s.endpoint_url);
+    if (ep) out.endpoint_url = ep;
+  }
+  if (typeof s.installation_endpoint_url === 'string') {
+    const idEp = canonicalEndpointKey(s.installation_endpoint_url);
+    if (idEp) out.installation_endpoint_url = idEp;
+  }
+  const ids = readInstallationIds(s.installation_ids);
+  if (out.installation_id && !out.installation_endpoint_url) {
+    const owner = Object.entries(ids).find(([, id]) => id === out.installation_id)?.[0];
+    if (owner) out.installation_endpoint_url = owner;
+  }
+  if (Object.keys(ids).length) out.installation_ids = ids;
+  if (typeof s.legacy_installation_id === 'string' && UUID_RE.test(s.legacy_installation_id)) {
+    out.legacy_installation_id = s.legacy_installation_id;
+  }
+  return out;
 }
 export function currentTier(): Tier {
   return forcedOff() ? 'off' : readSettings().tier;
@@ -195,6 +239,44 @@ const stillConsented = (epoch: number) => {
   const s = readSettings();
   return !forcedOff() && s.tier !== 'off' && epochOf(s) === epoch;
 };
+// Exact canonical endpoint equality (both default and explicit overrides, including loopback).
+
+/**
+ * Returns the exact installation UUID bound to `canon`, or undefined if none is
+ * bound to that endpoint. Never returns an ID belonging to another endpoint or
+ * an unbound legacy ID.
+ */
+function boundIdForCanonical(canon: string, s: Settings): string | undefined {
+  const mapped = s.installation_ids?.[canon];
+  if (mapped && UUID_RE.test(mapped)) return mapped;
+  if (s.installation_id && s.installation_endpoint_url === canon && UUID_RE.test(s.installation_id)) {
+    return s.installation_id;
+  }
+  return undefined;
+}
+
+/**
+ * Checks that both consent and (for community tier) the active install ID belong
+ * to `endpoint`, so a community batch can never carry another server's or an
+ * unbound legacy ID.
+ */
+function endpointMatchesForSync(endpoint: TelemetryEndpoint, s: Settings): boolean {
+  const canon = canonicalEndpointKey(endpoint.url);
+  if (!canon || s.endpoint_url !== canon) return false;
+  if (s.tier !== 'community') return true;
+  if (boundIdForCanonical(canon, s)) return true;
+  // Allow minting a fresh ID at sync time only when no active ID exists yet
+  // (e.g., right after forget while still community).
+  return !s.installation_id;
+}
+
+function installationIdsWithActive(s: Settings): Record<string, string> {
+  const ids = { ...(s.installation_ids ?? {}) };
+  if (s.installation_id && s.installation_endpoint_url && !ids[s.installation_endpoint_url]) {
+    ids[s.installation_endpoint_url] = s.installation_id;
+  }
+  return ids;
+}
 
 let tierCache: { dir: string; tier: Tier; epoch: number; at: number } | null = null;
 function cachedTier(): { tier: Tier; epoch: number } {
@@ -232,14 +314,41 @@ function maxOnDiskEpoch(): number {
  * left behind if settings.json was lost or corrupted.
  */
 export function setTier(tier: Tier): Settings {
+  const endpoint = telemetryEndpoint();
+  const canon = endpoint ? canonicalEndpointKey(endpoint.url) : null;
+  let resetRetryState = false;
   const next = updateSettings((s) => {
     const n: Settings = { ...s, tier, answered_at: new Date().toISOString() };
-    if (tier === 'community' && !n.installation_id) n.installation_id = randomUUID();
+    const ids = installationIdsWithActive(s);
+    const endpointChanged = tier !== 'off' && !!s.answered_at && s.endpoint_url !== (canon ?? undefined);
+    resetRetryState = tier === 'off' || endpointChanged;
+    if (tier !== 'off') {
+      if (canon) n.endpoint_url = canon;
+      else delete n.endpoint_url;
+    }
+    if (tier === 'community') {
+      const mappedIds = new Set(Object.values(ids));
+      if (s.installation_id && !s.installation_endpoint_url && !mappedIds.has(s.installation_id) && !n.legacy_installation_id) {
+        n.legacy_installation_id = s.installation_id;
+      }
+      if (canon) {
+        const existing = ids[canon];
+        const id = existing ?? randomUUID();
+        ids[canon] = id;
+        n.installation_id = id;
+        n.installation_endpoint_url = canon;
+      } else {
+        delete n.installation_id;
+        delete n.installation_endpoint_url;
+      }
+    }
+    if (Object.keys(ids).length) n.installation_ids = ids;
+    else delete n.installation_ids;
     if (tier !== 'off') n.last_run_version ??= VERSION;
     const orphanedSendables = !s.answered_at && SENDABLE_FILES.some(f => existsSync(file(f)));
     if (orphanedSendables) {
       n.epoch = Math.max(epochOf(s), maxOnDiskEpoch(), Date.now()) + 1;
-    } else if (tier === 'off' || (s.tier !== tier && (s.tier !== 'off' || !!s.answered_at))) {
+    } else if (tier === 'off' || endpointChanged || (s.tier !== tier && (s.tier !== 'off' || !!s.answered_at))) {
       n.epoch = epochOf(s) + 1;
     }
     return n;
@@ -247,7 +356,11 @@ export function setTier(tier: Tier): Settings {
     if (epochOf(n) !== epochOf(prev) || !prev.answered_at) {
       clearFiles(tier === 'off' ? [...SENDABLE_FILES, 'pending.jsonl'] : SENDABLE_FILES);
     }
-    if (tier === 'off' || forcedOff() || !telemetryEndpoint()) return;
+    if (resetRetryState && existsSync(file('state.json'))) {
+      const prevState = readJson<State>('state.json', {});
+      if (prevState.client_errors) writeJson('state.json', { ...prevState, client_errors: 0 });
+    }
+    if (tier === 'off' || forcedOff() || !endpoint) return;
     const now = Date.now();
     const activeEpoch = epochOf(n);
     const consent = sanitize({ ...environmentFields(), event_type: 'consent', answer: tier });
@@ -384,18 +497,20 @@ const writeQueue = (rows: Row[]) => writeAtomic(file('events.jsonl'), rows.map(r
 /** Queue one event. Never throws; does nothing at tier off or with no telemetry address. */
 export function recordEvent(fields: Row): void {
   try {
-    if (!telemetryEndpoint()) return;
+    const endpoint = telemetryEndpoint();
+    if (!endpoint) return;
     const settings = readSettings();
     if (forcedOff() || settings.tier === 'off') {
       if (HELD_TYPES.has(String(fields.event_type)) && awaitingAnswer()) holdForAnswer(fields);
       return;
     }
+    if (!endpointMatchesForSync(endpoint, settings)) return;
     const clean = sanitize({ ...environmentFields(), ...fields });
     if (!clean) return;
     const now = Date.now();
     const activeEpoch = epochOf(settings);
     withQueueLock(() => {
-      if (!stillConsented(activeEpoch)) return;
+      if (!stillConsented(activeEpoch) || !endpointMatchesForSync(endpoint, readSettings())) return;
       const kept = readQueue().filter(e => freshAt(now)(e) && rowEpoch(e) === activeEpoch).slice(-(MAX_QUEUED_EVENTS - 1));
       writeQueue([...kept, { qid: randomUUID(), ts: hourStamp(now), consent_epoch: activeEpoch, ...clean }]);
     });
@@ -482,7 +597,8 @@ export function flushCounts(): void {
   const batch = pending;
   const epoch = pendingEpoch;
   pending = {};
-  if (!Object.keys(batch).length || !telemetryEndpoint()) return;
+  const endpoint = telemetryEndpoint();
+  if (!Object.keys(batch).length || !endpoint) return;
   try {
     const path = countFile(dayOf(Date.now()));
     const restorePending = () => {
@@ -498,7 +614,7 @@ export function flushCounts(): void {
       }
     };
     withQueueLock(() => {
-      if (!stillConsented(epoch)) return;
+      if (!stillConsented(epoch) || !endpointMatchesForSync(endpoint, readSettings())) return;
       const read = readJsonObjectAt<DayCounts>(path);
       if (!read.ok && read.kind === 'io') {
         restorePending();
@@ -533,8 +649,14 @@ function countDays(): string[] {
 
 export interface Batch { events: Row[]; qids: string[]; buckets: Array<[string, string]>; bytes: number }
 
-function makeStamper(settings: Settings): (ts: unknown, row: Row) => Row {
-  const id = settings.tier === 'community' && settings.installation_id && UUID_RE.test(settings.installation_id) ? settings.installation_id : undefined;
+function makeStamper(settings: Settings, canon?: string | null): (ts: unknown, row: Row) => Row {
+  let id: string | undefined;
+  if (settings.tier === 'community') {
+    const activeCanon = canon === undefined ? (telemetryEndpoint() ? canonicalEndpointKey(telemetryEndpoint()!.url) : null) : canon;
+    id = activeCanon
+      ? boundIdForCanonical(activeCanon, settings)
+      : (settings.installation_id && !settings.installation_endpoint_url && UUID_RE.test(settings.installation_id) ? settings.installation_id : undefined);
+  }
   return (ts: unknown, row: Row): Row => ({ v: 1, ts, ...row, tier: settings.tier, ...(id ? { installation_id: id } : {}) });
 }
 
@@ -564,11 +686,11 @@ function buildEventRow(e: Row, now: number, activeEpoch: number, stamp: (ts: unk
 }
 
 /** The exact JSON array the next send would post: queued events first, then finished days' rollups. */
-export function buildBatch(settings: Settings = readSettings(), now = Date.now()): Batch {
+export function buildBatch(settings: Settings = readSettings(), now = Date.now(), canon?: string | null): Batch {
   const today = dayOf(now);
   const oldest = dayOf(now - EVENT_TTL_MS);
   const activeEpoch = epochOf(settings);
-  const stamp = makeStamper(settings);
+  const stamp = makeStamper(settings, canon);
   const candidates: Array<{ row: Row; qid?: string; bucket?: [string, string] }> = [];
   for (const e of readQueue()) {
     const row = buildEventRow(e, now, activeEpoch, stamp);
@@ -595,9 +717,9 @@ export function buildBatch(settings: Settings = readSettings(), now = Date.now()
 }
 
 /** Under queue.lock: remove what a send settled and prune rows/buckets that can never be sent, unless consent changed. */
-function removeSent(batch: Batch, now: number, settings: Settings, sentWith?: number): void {
+function removeSent(batch: Batch, now: number, settings: Settings, sentWith?: number, canon?: string | null): void {
   const epoch = epochOf(settings);
-  const stamp = makeStamper(settings);
+  const stamp = makeStamper(settings, canon);
   withQueueLock(() => {
     if (!stillConsented(epoch)) return;
     if (sentWith) recordSent(batch.events, sentWith, now);
@@ -658,7 +780,9 @@ export function syncDue(now = Date.now()): boolean {
 /** True when a background send would have something to do: tier on, an endpoint, the 6-hour window open and a non-empty queue. */
 export function shouldSpawnSync(now = Date.now()): boolean {
   try {
-    if (currentTier() === 'off' || !telemetryEndpoint() || !syncDue(now)) return false;
+    const endpoint = telemetryEndpoint();
+    const settings = readSettings();
+    if (forcedOff() || settings.tier === 'off' || !endpoint || !endpointMatchesForSync(endpoint, settings) || !syncDue(now)) return false;
     const today = dayOf(now);
     return (existsSync(file('events.jsonl')) && statSync(file('events.jsonl')).size > 0) || countDays().some(d => d < today);
   } catch { // silent-read-ok: a failed check starts no send
@@ -666,8 +790,8 @@ export function shouldSpawnSync(now = Date.now()): boolean {
   }
 }
 
-export type SyncStatus = 'off' | 'blocked' | 'busy' | 'too_soon' | 'empty' | 'sent' | 'kept' | 'dropped' | 'refused_forgotten';
-export interface SyncOutcome { status: SyncStatus; http?: number; events?: number }
+export type SyncStatus = 'off' | 'blocked' | 'busy' | 'too_soon' | 'empty' | 'sent' | 'kept' | 'dropped' | 'refused_forgotten' | 'endpoint_mismatch';
+export interface SyncOutcome { status: SyncStatus; http?: number; events?: number; bound_endpoint?: string | null; endpoint?: string }
 
 /**
  * One send. A 2xx clears what was sent; a 429, a 5xx or no connection keeps it
@@ -677,6 +801,12 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
   if (currentTier() === 'off') return { status: 'off' };
   const endpoint = telemetryEndpoint();
   if (!endpoint) return { status: 'blocked' };
+  const canon = canonicalEndpointKey(endpoint.url);
+  if (!canon) return { status: 'blocked' };
+  const initial = readSettings();
+  if (!endpointMatchesForSync(endpoint, initial)) {
+    return { status: 'endpoint_mismatch', bound_endpoint: initial.endpoint_url ?? null, endpoint: canon };
+  }
   flushCounts();
   const lock = acquire('sync.lock', 1);
   if (!lock) return { status: 'busy' };
@@ -685,23 +815,37 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
     if (!opts.force && !syncDue(now)) return { status: 'too_soon' };
     let settings = readSettings();
     if (forcedOff() || settings.tier === 'off') return { status: 'off' };
+    if (!endpointMatchesForSync(endpoint, settings)) {
+      return { status: 'endpoint_mismatch', bound_endpoint: settings.endpoint_url ?? null, endpoint: canon };
+    }
     if (settings.tier === 'community' && !settings.installation_id) {
-      settings = updateSettings(s => (s.tier === 'community' && !s.installation_id ? { ...s, installation_id: randomUUID() } : null), true) ?? readSettings();
+      settings = updateSettings((s) => {
+        if (s.tier !== 'community' || s.installation_id || !endpointMatchesForSync(endpoint, s)) return null;
+        const ids = installationIdsWithActive(s);
+        const id = ids[canon] ?? randomUUID();
+        ids[canon] = id;
+        return { ...s, installation_id: id, installation_endpoint_url: canon, installation_ids: ids };
+      }, true) ?? readSettings();
       if (settings.tier === 'off') return { status: 'off' };
     }
     const queueLock = acquire('queue.lock', 50);
     if (!queueLock) return { status: 'busy' };
     let batch: Batch;
+    let usedId: string | undefined;
     try {
       settings = readSettings();
       if (forcedOff() || settings.tier === 'off') return { status: 'off' };
-      batch = buildBatch(settings, now);
+      if (!endpointMatchesForSync(endpoint, settings)) {
+        return { status: 'endpoint_mismatch', bound_endpoint: settings.endpoint_url ?? null, endpoint: canon };
+      }
+      usedId = settings.tier === 'community' ? boundIdForCanonical(canon, settings) : undefined;
+      batch = buildBatch(settings, now, canon);
     } finally {
       release(queueLock);
     }
     const epoch = epochOf(settings);
     if (!batch.events.length) {
-      removeSent(batch, now, settings);
+      removeSent(batch, now, settings, undefined, canon);
       if (stillConsented(epoch)) {
         writeJson('state.json', { ...readJson<State>('state.json', {}), last_attempt_at: new Date(now).toISOString() });
       }
@@ -718,12 +862,15 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
     try {
       const latest = readSettings();
       if (forcedOff() || latest.tier === 'off') return { status: 'off' };
-      if (epochOf(latest) !== epoch || latest.tier !== settings.tier || latest.installation_id !== settings.installation_id) return { status: 'busy' };
+      if (!endpointMatchesForSync(endpoint, latest)) return { status: 'endpoint_mismatch', bound_endpoint: latest.endpoint_url ?? null, endpoint: canon };
+      const latestId = latest.tier === 'community' ? boundIdForCanonical(canon, latest) : undefined;
+      if (epochOf(latest) !== epoch || latest.tier !== settings.tier || latestId !== usedId) return { status: 'busy' };
       try {
         reqPromise = fetch(`${endpoint.url}/functions/v1/gbrain-telemetry-ingest`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', apikey: endpoint.key },
           body: payload,
+          redirect: 'error',
           signal: AbortSignal.timeout(10_000),
         });
       } catch { // silent-read-ok: synchronous fetch failure is treated as offline and keeps the batch for the next window
@@ -756,10 +903,21 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
       if (refusedForgotten > 0) {
         let shouldClear = false;
         updateSettings((s) => {
-          if (!settings.installation_id || s.installation_id !== settings.installation_id) return null;
-          shouldClear = epochOf(s) === epoch || s.tier === 'community';
-          const { installation_id: _retired, ...rest } = s;
-          return shouldClear ? { ...rest, epoch: epochOf(s) + 1 } : rest;
+          if (!usedId) return null;
+          const ids = installationIdsWithActive(s);
+          const hasMapped = ids[canon] === usedId;
+          const isActive = s.installation_id === usedId;
+          if (!hasMapped && !isActive) return null;
+          if (hasMapped) delete ids[canon];
+          shouldClear = s.endpoint_url === canon && (epochOf(s) === epoch || s.tier === 'community');
+          const { installation_id: _retired, installation_endpoint_url: _retiredEp, installation_ids: _oldIds, ...rest } = s;
+          const next: Settings = {
+            ...rest,
+            ...(!isActive && s.installation_id ? { installation_id: s.installation_id, ...(s.installation_endpoint_url ? { installation_endpoint_url: s.installation_endpoint_url } : {}) } : {}),
+            ...(Object.keys(ids).length ? { installation_ids: ids } : {}),
+            ...(shouldClear ? { epoch: epochOf(s) + 1 } : {}),
+          };
+          return next;
         }, true, () => {
           if (shouldClear) clearFiles(SENDABLE_FILES);
         });
@@ -769,14 +927,14 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
         }
         return { status: 'refused_forgotten', http, events: batch.events.length };
       }
-      removeSent(batch, now, settings, http);
+      removeSent(batch, now, settings, http, canon);
       if (stillConsented(epoch)) writeJson('state.json', { ...base, last_sent_at: new Date(now).toISOString(), client_errors: 0 });
       return { status: 'sent', http, events: batch.events.length };
     }
     if (http >= 400 && http < 500 && http !== 429) {
       const errors = (base.client_errors ?? 0) + 1;
       if (errors >= DROP_AFTER_CLIENT_ERRORS) {
-        removeSent(batch, now, settings);
+        removeSent(batch, now, settings, undefined, canon);
         if (stillConsented(epoch)) writeJson('state.json', { ...base, client_errors: 0 });
         return { status: 'dropped', http, events: batch.events.length };
       }
@@ -790,7 +948,7 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
   }
 }
 
-export type ForgetStatus = 'no_id' | 'blocked' | 'busy' | 'forgotten' | 'failed';
+export type ForgetStatus = 'no_id' | 'blocked' | 'busy' | 'forgotten' | 'failed' | 'endpoint_mismatch';
 
 /**
  * Asks the server to delete this install's row and blank its id on stored
@@ -800,20 +958,67 @@ export type ForgetStatus = 'no_id' | 'blocked' | 'busy' | 'forgotten' | 'failed'
  * send window; refuses while a send holds sync.lock, so no in-flight post can
  * land after the server forgot the id. The tier is unchanged.
  */
-export async function forgetInstallation(): Promise<{ status: ForgetStatus; http?: number; events_cleared?: number }> {
+function pickForgetTarget(endpoint: TelemetryEndpoint, canon: string, s: Settings): { id: string; key: string | null } | null {
+  const bound = boundIdForCanonical(canon, s);
+  if (bound) return { id: bound, key: canon };
+  if (!endpoint.isDefault) {
+    const mappedIds = new Set(Object.values(s.installation_ids ?? {}));
+    if (s.installation_id && !s.installation_endpoint_url && !mappedIds.has(s.installation_id)) return { id: s.installation_id, key: null };
+    if (s.legacy_installation_id && !mappedIds.has(s.legacy_installation_id)) return { id: s.legacy_installation_id, key: null };
+  }
+  return null;
+}
+
+function hasSavedInstallationId(s: Settings): boolean {
+  return Boolean(
+    s.installation_id
+    || s.legacy_installation_id
+    || (s.installation_ids && Object.keys(s.installation_ids).length > 0),
+  );
+}
+
+function firstBoundEndpointForMismatch(s: Settings): string | null {
+  if (s.installation_id && s.installation_endpoint_url) return s.installation_endpoint_url;
+  const keys = Object.keys(s.installation_ids ?? {});
+  if (keys.length > 0) return keys[0]!;
+  return null;
+}
+
+export async function forgetInstallation(): Promise<{
+  status: ForgetStatus;
+  http?: number;
+  events_cleared?: number;
+  bound_endpoint?: string | null;
+  endpoint?: string;
+  local_queue_kept?: true;
+  remaining_endpoints?: number;
+}> {
   const settings = readSettings();
-  if (!settings.installation_id) return { status: 'no_id' };
   const endpoint = telemetryEndpoint();
-  if (!endpoint) return { status: 'blocked' };
+  const hasAnyId = hasSavedInstallationId(settings);
+  if (!endpoint) return hasAnyId || settings.tier === 'community' ? { status: 'blocked' } : { status: 'no_id' };
+  if (!hasAnyId) return { status: 'no_id' };
+  const canon = canonicalEndpointKey(endpoint.url);
+  if (!canon) return { status: 'blocked' };
+  if (!pickForgetTarget(endpoint, canon, settings)) {
+    return { status: 'endpoint_mismatch', bound_endpoint: firstBoundEndpointForMismatch(settings), endpoint: canon };
+  }
   const lock = acquire('sync.lock', 1);
   if (!lock) return { status: 'busy' };
   try {
+    const latest = readSettings();
+    if (!hasSavedInstallationId(latest)) return { status: 'no_id' };
+    const target = pickForgetTarget(endpoint, canon, latest);
+    if (!target) {
+      return { status: 'endpoint_mismatch', bound_endpoint: firstBoundEndpointForMismatch(latest), endpoint: canon };
+    }
     let res: Response;
     try {
       res = await fetch(`${endpoint.url}/functions/v1/gbrain-telemetry-ingest`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', apikey: endpoint.key },
-        body: JSON.stringify({ forget: settings.installation_id }),
+        body: JSON.stringify({ forget: target.id }),
+        redirect: 'error',
         signal: AbortSignal.timeout(10_000),
       });
     } catch {
@@ -821,9 +1026,48 @@ export async function forgetInstallation(): Promise<{ status: ForgetStatus; http
     }
     const body = (await res.json().catch(() => ({}))) as Row;
     if (!res.ok || body.forgotten !== true) return { status: 'failed', http: res.status };
-    updateSettings(({ installation_id: _gone, ...rest }) => ({ ...rest, epoch: epochOf(rest as Settings) + 1 }), true, () => clearFiles(SENDABLE_FILES));
+    let clearedQueue = false;
+    let remainingEndpoints = 0;
+    updateSettings((s) => {
+      const ids = installationIdsWithActive(s);
+      let changed = false;
+      if (target.key && ids[target.key] === target.id) {
+        delete ids[target.key];
+        changed = true;
+      }
+      const next: Settings = { ...s };
+      if (Object.keys(ids).length) next.installation_ids = ids;
+      else delete next.installation_ids;
+      if (s.installation_id === target.id) {
+        delete next.installation_id;
+        delete next.installation_endpoint_url;
+        changed = true;
+      }
+      if (s.legacy_installation_id === target.id) {
+        delete next.legacy_installation_id;
+        changed = true;
+      }
+      if (!changed) return null;
+      const matchesActiveQueue = target.key ? s.endpoint_url === target.key : !s.endpoint_url;
+      if (matchesActiveQueue) {
+        clearedQueue = true;
+        next.epoch = epochOf(s) + 1;
+      }
+      const unboundActive = next.installation_id && !next.installation_endpoint_url ? 1 : 0;
+      const legacyCount = next.legacy_installation_id ? 1 : 0;
+      remainingEndpoints = Object.keys(ids).length + unboundActive + legacyCount;
+      return next;
+    }, true, () => {
+      if (clearedQueue) clearFiles(SENDABLE_FILES);
+    });
     tierCache = null;
-    return { status: 'forgotten', http: res.status, events_cleared: typeof body.events_cleared === 'number' ? body.events_cleared : 0 };
+    return {
+      status: 'forgotten',
+      http: res.status,
+      events_cleared: typeof body.events_cleared === 'number' ? body.events_cleared : 0,
+      ...(clearedQueue ? {} : { local_queue_kept: true as const }),
+      ...(remainingEndpoints > 0 ? { remaining_endpoints: remainingEndpoints } : {}),
+    };
   } finally {
     release(lock);
   }
@@ -860,7 +1104,7 @@ export async function fetchPulse(now = Date.now()): Promise<PulseResult> {
   if (!endpoint) return { ok: false, reason: 'blocked' };
   let res: Response;
   try {
-    res = await fetch(`${endpoint.url}/functions/v1/gbrain-telemetry-pulse`, { headers: { apikey: endpoint.key }, signal: AbortSignal.timeout(10_000) });
+    res = await fetch(`${endpoint.url}/functions/v1/gbrain-telemetry-pulse`, { headers: { apikey: endpoint.key }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
   } catch {
     return { ok: false, reason: 'offline' };
   }
@@ -880,12 +1124,14 @@ export async function fetchPulse(now = Date.now()): Promise<PulseResult> {
  */
 export function noteRunVersion(channel?: string): void {
   try {
-    if (currentTier() === 'off' || !telemetryEndpoint()) return;
+    const endpoint = telemetryEndpoint();
+    if (currentTier() === 'off' || !endpoint) return;
     const settled = (s: Settings) => s.last_run_version === VERSION || (!!s.last_run_version && isNewerVersion(VERSION, s.last_run_version));
-    if (settled(readSettings())) return;
+    const current = readSettings();
+    if (!endpointMatchesForSync(endpoint, current) || settled(current)) return;
     let from: string | undefined;
     updateSettings((s) => {
-      if (s.tier === 'off' || settled(s)) return null;
+      if (s.tier === 'off' || !endpointMatchesForSync(endpoint, s) || settled(s)) return null;
       from = s.last_run_version;
       return { ...s, last_run_version: VERSION };
     }, false);
@@ -914,7 +1160,9 @@ export function sizeBand(pages: number | null): string | undefined {
 /** At most one doctor event per day: the score band, up to 10 failing check ids and the brain size band. */
 export function recordDoctor(input: { score: number; failing: readonly string[]; pages: number | null; mode?: 'manual' | 'autopilot' | 'alert' }): void {
   try {
-    if (currentTier() === 'off' || !telemetryEndpoint()) return;
+    const endpoint = telemetryEndpoint();
+    const settings = readSettings();
+    if (forcedOff() || settings.tier === 'off' || !endpoint || !endpointMatchesForSync(endpoint, settings)) return;
     const today = dayOf(Date.now());
     if (readJson<{ day?: string }>('doctor.json', {}).day === today) return;
     writeJson('doctor.json', { day: today });
@@ -939,6 +1187,8 @@ export interface TelemetryStatus {
   last_sent_at: string | null;
   last_status: number | 'offline' | null;
   endpoint: string | null;
+  bound_endpoint: string | null;
+  endpoint_mismatch: boolean;
   dir: string;
 }
 
@@ -946,23 +1196,28 @@ export function telemetryStatus(now = Date.now()): TelemetryStatus {
   const settings = readSettings();
   const state = readJson<State>('state.json', {});
   const endpoint = telemetryEndpoint();
+  const tier = currentTier();
   let host: string | null = null;
   try { host = endpoint ? new URL(endpoint.url).host : null; } catch { host = null; }
+  const boundEndpoint = settings.endpoint_url ?? null;
+  const mismatch = tier !== 'off' && Boolean(endpoint) && !endpointMatchesForSync(endpoint!, settings);
   return {
-    tier: currentTier(),
+    tier,
     forced_off_by_env: forcedOff(),
     answered: !!settings.answered_at,
     installation_id: settings.installation_id ?? null,
-    queued_events: currentTier() === 'off' ? 0 : readQueue().filter(e => freshAt(now)(e) && rowEpoch(e) === epochOf(settings)).length,
+    queued_events: tier === 'off' ? 0 : readQueue().filter(e => freshAt(now)(e) && rowEpoch(e) === epochOf(settings)).length,
     held_events: heldEvents(now).length,
-    count_days: currentTier() === 'off' ? 0 : countDays().filter((day) => {
+    count_days: tier === 'off' ? 0 : countDays().filter((day) => {
       const stored = readJsonAt<DayCounts>(countFile(day), {});
       return Object.values(stored).some((b) => b && typeof b === 'object' && rowEpoch(b) === epochOf(settings));
     }).length,
     last_attempt_at: state.last_attempt_at ?? null,
     last_sent_at: state.last_sent_at ?? null,
     last_status: state.last_status ?? null,
-    endpoint: host,
+    endpoint: mismatch ? null : host,
+    bound_endpoint: boundEndpoint,
+    endpoint_mismatch: mismatch,
     dir: telemetryDir(),
   };
 }

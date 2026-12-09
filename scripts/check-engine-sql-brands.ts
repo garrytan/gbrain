@@ -52,12 +52,14 @@ interface Entry {
 
 const under = (dir: string) => (p: string) => p.startsWith(`${dir}/`);
 const FACADES: Entry = { name: 'engine façades', match: (p) => p === 'src/core/pglite-engine.ts' || p === 'src/core/postgres-engine.ts' };
+const SLIM_OPENCLAW_FACADE: Entry = { name: 'slim openclaw postgres façade', match: (p) => p === 'scripts/lib/openclaw-slim-postgres.ts' };
 const ENGINE_SQL: Entry = { name: 'engine-sql', match: under('src/core/engine-sql') };
 const TESTS: Entry = { name: 'tests', match: under('test') };
 
 const UNSCOPED_ALLOWLIST: Entry[] = [
   ENGINE_SQL,
   FACADES,
+  SLIM_OPENCLAW_FACADE,
   { name: 'doctor', match: (p) => p === 'src/commands/doctor.ts' || under('src/commands/doctor')(p) || p.startsWith('src/core/doctor') },
   { name: 'maintenance (src/core/maintenance/**, no module yet)', match: under('src/core/maintenance') },
   { name: 'admin (src/commands/admin*.ts, src/core/admin/**, no module yet)', match: (p) => /^src\/commands\/admin[^/]*\.ts$/.test(p) || under('src/core/admin')(p) },

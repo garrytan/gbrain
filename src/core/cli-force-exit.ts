@@ -80,13 +80,15 @@ export function shouldForceExitAfterMain(
   // heuristic saw `30s` as the command for `gbrain --timeout 30s serve` and
   // (post-#2084, where this gates an unconditional process.exit) would have
   // killed the daemon ~250ms after boot. Cross-model adversarial finding.
-  let command: string | undefined;
+  let rest: string[];
   try {
-    command = parseGlobalFlags(argv).rest[0];
+    rest = parseGlobalFlags(argv).rest;
   } catch {
-    command = argv.find((arg) => !arg.startsWith('-'));
+    rest = argv.filter((arg) => !arg.startsWith('-'));
   }
+  const command = rest[0];
   if (!command) return true;
+  if (command === 'relay' && (rest[1] === 'serve' || rest[1] === 'listen')) return false;
   return !DAEMON_COMMANDS.has(command);
 }
 

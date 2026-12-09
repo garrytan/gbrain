@@ -7,6 +7,9 @@
  *
  * Enable in openclaw.json:
  *   plugins.slots.contextEngine: "gbrain-context-engine"
+ * For tail_ephemeral Layout A on OpenClaw >= 2026.12.4 (where before_model_request
+ * carries conversationAccess: true), also set both hooks.allowModelRequest: true and
+ * hooks.allowConversationAccess: true under plugins.entries.gbrain-context-engine.
  *
  * @module
  */
@@ -216,6 +219,14 @@ function createPassThroughContextEngine(): ContextEngine {
   };
 }
 
+/**
+ * Resolve hook delivery permissions from openclaw.json. OpenClaw >= 2026.12.4
+ * marks before_model_request with conversationAccess: true, so operators should
+ * set hooks.allowConversationAccess: true alongside hooks.allowModelRequest: true
+ * (or accept contracts.conversationAccess: ["read"] at plugin install). Leaving
+ * allowConversationAccess undefined stays allowed here so --accept-capabilities
+ * installs and older OpenClaw versions keep working.
+ */
 function readHookCapabilities(api: PluginApi): {
   canModelRequest: boolean;
   canPromptBuild: boolean;
@@ -329,12 +340,19 @@ function registerTailEphemeralHooks(
           dynamicTail,
         });
         if (!injected.applied) {
+          if (
+            injected.reason === 'anthropic_active_clear_at_boundary' ||
+            injected.reason === 'anthropic_paused_assistant_turn'
+          ) {
+            return undefined;
+          }
           const isStateful = injected.reason === 'stateful_server_thread';
+          const isSessionScoped = isStateful || injected.reason === 'anthropic_trailing_system_cache_control';
           const nextMode = coordinator.markModelRequestFallback({
             sessionId: scope.sessionId,
             sessionKey: scope.sessionKey,
             forceLegacy: isStateful,
-            processWide: !isStateful,
+            processWide: !isSessionScoped,
           });
           if (!warnedUnrecognizedShape) {
             warnedUnrecognizedShape = true;

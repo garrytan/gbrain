@@ -4,6 +4,27 @@ import { fenceRepairCommitSubject, type FenceRepairReceipt } from '../fence-repa
 import { contentRepairCommitSubject, contentRepairTrailer, type ContentRepairReceipt } from '../content-repair/receipt.ts';
 
 export type EffectKind = 'git' | 'embedding' | 'withdrawal-mirror' | 'facts-backstop' | 'links';
+/**
+ * GST-5715 (Loop 3 #1): typed pre-publication Git HEAD baseline pin carried in Git effect JSONB and strict-door targets.
+ * Always a Git blob OID + canonical file mode (or proved `absent`), never a raw SHA-256 content digest.
+ */
+export type GitHeadPin =
+  | { mode: 'absent'; head_blob_before: 'absent' }
+  | { mode: '100644' | '100755'; head_blob_before: string };
+
+export function isGitHeadPin(value: unknown): value is GitHeadPin {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  if (v.mode === 'absent') return v.head_blob_before === 'absent';
+  if (v.mode === '100644' || v.mode === '100755') {
+    return typeof v.head_blob_before === 'string' && /^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(v.head_blob_before);
+  }
+  return false;
+}
+
+export function sameGitHeadPin(a: GitHeadPin, b: GitHeadPin): boolean {
+  return a.mode === b.mode && a.head_blob_before === b.head_blob_before;
+}
 /** Brain config key gating the remote mention-links effect; unset is on, false/0/no/off turns it off. */
 export const REMOTE_AUTO_LINKS_KEY = 'mcp.remote_auto_links';
 /** link_source owned by the `links` effect; reconciliation of this producer never touches other producers' edges. */
@@ -110,6 +131,10 @@ export interface PersistenceEffect {
     commit_trailer?: string;
     /** G2 (git-door.ts): the file was committed with its publication (a strict source); the effect only pushes. */
     push_only?: boolean;
+    /** GST-5715 (Loop 3 #1): V1 pre-publication Git HEAD baseline pin verified under the worktree lock in commitGitTargets. */
+    head_pin?: GitHeadPin;
+    /** GST-5715 (Loop 3 #1): V2 per-path pre-publication Git HEAD baseline pins (worktree-relative path -> pin, including removals). */
+    head_pins?: Record<string, GitHeadPin>;
     /** Consecutive execution failures of the current Git or withdrawal target. */
     target_failures?: number;
     /** GBRA-133: consecutive `writer_busy` retries of this streak, when the streak began and when its last retry was recorded (ISO). */

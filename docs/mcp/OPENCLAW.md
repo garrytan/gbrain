@@ -19,15 +19,57 @@ ClawHub is an unofficial upload of an old 0.10.1 build whose manifest has no
 `id`, so `openclaw plugins install clawhub:gbrain` stops with
 `plugin manifest requires id`. Don't install it; use Option 2.
 
-GBrain ships [`openclaw.plugin.json`](../../openclaw.plugin.json) at the repo
-root. Installing the bundle plugin registers the MCP server for you — the
-manifest carries an `mcpServers.gbrain` entry that runs the bundled
-`.agents/gbrain-launcher serve` (the same launcher the Codex and Claude Code
-plugins use; it resolves your installed `gbrain` via `GBRAIN_BIN`, then
-`~/.bun/bin/gbrain`, then `PATH`, so it works under launchd's bare PATH and
-never needs a build step) plus the bundled skills — and declares the
-`gbrain-context-engine` context engine. To route OpenClaw's context-engine slot
-through gbrain, two steps, in this order:
+GBrain ships a slim standalone context-engine plugin at
+[`plugins/gbrain-context-engine/`](../../plugins/gbrain-context-engine/openclaw.plugin.json)
+(3 files, under 1 MB, zero `node_modules` or parent-directory imports) alongside
+the repo-root bundle manifest [`openclaw.plugin.json`](../../openclaw.plugin.json).
+
+**Recommended path for OpenClaw `>= 2026.12.4` (`plugins.load.paths`):** point
+OpenClaw at `<gbrain-checkout>/plugins/gbrain-context-engine` instead of the
+monorepo root. OpenClaw `2026.12.4+` snapshots every directory listed in
+`plugins.load.paths` into `plugin-captures/` during Gateway startup — pointing at
+the slim directory captures 3 files in tens of milliseconds instead of copying
+the full repository checkout, while keeping full runtime parity across PGLite
+IPC, Direct Postgres reads (including segmented core pages and configured
+schema-pack entity types), hooks, context folding, fail-closed session privacy,
+and durable compaction spooling.
+
+Before switching an existing installation from the repo root to
+`plugins/gbrain-context-engine`, note two differences from the root bundle:
+
+- **Context-engine only (no `mcpServers` or `skills`):** both manifests share
+  the plugin id `gbrain-context-engine`, so OpenClaw loads one or the other. If
+  your gateway relied on root `openclaw.plugin.json` for MCP registration or
+  bundled skills, register MCP separately via [Option 2](#option-2-openclaw-mcp-add)
+  (`openclaw mcp add`) and scaffold skills before replacing the root load path.
+- **Direct Postgres compaction extraction defers to sweep:** on Direct Postgres
+  the slim plugin spools each compaction window durably to the gateway's local
+  corpus (`status: "banked"`, `reason: "sweep_deferred"`) and defers LLM fact
+  extraction to `gbrain sweep --once` or `gbrain serve`'s background sweep so
+  the standalone bundle carries no AI provider SDKs. Run `gbrain serve` or a
+  scheduled `gbrain sweep --once` on the gateway host (or keep the repo-root load path
+  if you require inline compact-time extraction without a local sweeper). Root
+  `openclaw.plugin.json` stays backward compatible for legacy checkouts and
+  skillpack installs (carrying `mcpServers.gbrain` via `.agents/gbrain-launcher
+  serve` and bundled skills).
+
+```json
+{
+  "plugins": {
+    "load": {
+      "paths": ["/path/to/gbrain/plugins/gbrain-context-engine"]
+    },
+    "allow": ["gbrain-context-engine"],
+    "slots": {
+      "contextEngine": "gbrain-context-engine"
+    }
+  }
+}
+```
+
+**Say to your agent:** *"Verify my gbrain MCP server is registered via Option 2, then switch my OpenClaw `plugins.load.paths` entry for `gbrain-context-engine` to `plugins/gbrain-context-engine` and restart the gateway."*
+
+To route OpenClaw's context-engine slot through gbrain, two steps, in this order:
 
 1. Install and enable the plugin by its own id, `gbrain-context-engine`
    (the `id` in `openclaw.plugin.json`).
@@ -90,21 +132,50 @@ checkpoints stay byte-frozen in `systemPromptAddition`, while per-turn Live
 Context, Retrieval Reflex pointers, dynamic notices, and unsettled checkpoints
 ride ephemerally in a `<gbrain_turn_context>` tail:
 
-- **Layout A (`before_model_request`, primary):** enable
-  `plugins.entries.gbrain-context-engine.hooks.allowModelRequest: true` and
-  `allowConversationAccess: true` in `openclaw.json` (OpenClaw 2026.12.4+). The
-  plugin appends the dynamic tail to the outbound provider wire payload on every
-  turn and tool-loop step without mutating stored history or tool definitions,
-  supporting Google Gemini (`generateContent` and Interactions API), Anthropic
-  Messages (strictly after `cache_control`, `tool_result`, and media blocks),
-  and OpenAI (Responses API and Chat Completions).
+- **Layout A (`before_model_request`, primary, OpenClaw `>= 2026.12.4`):**
+  OpenClaw `>= 2026.12.4` marks `before_model_request` with
+  `conversationAccess: true`, so `openclaw.plugin.json` declares
+  `contracts.conversationAccess: ["read"]` and existing configs must enable
+  **both** `hooks.allowModelRequest: true` and
+  `hooks.allowConversationAccess: true` (setting only `allowModelRequest: true`
+  without an accepted conversation-access grant causes OpenClaw `2026.12.4+` to
+  silently drop `before_model_request` with `hookCount: 0`). Omit
+  `allowModelRequest` on older OpenClaw versions (`< 2026.12.4`) whose strict
+  `hooks` schema rejects that key.
+
+  ```json
+  {
+    "plugins": {
+      "entries": {
+        "gbrain-context-engine": {
+          "enabled": true,
+          "hooks": {
+            "allowModelRequest": true,
+            "allowConversationAccess": true
+          },
+          "config": {
+            "promptCacheMode": "tail_ephemeral"
+          }
+        }
+      }
+    }
+  }
+  ```
+
+  The plugin appends the dynamic tail to the outbound provider wire payload on
+  every turn and tool-loop step without mutating stored history or tool
+  definitions, supporting Google Gemini (`generateContent` and Interactions
+  API), Anthropic Messages (strictly after `cache_control`, `tool_result`, and
+  media blocks), and OpenAI (Responses API and Chat Completions).
 - **Layout B (`before_prompt_build`, fallback):** when `allowModelRequest` is
   not granted (or an unrecognized wire shape appears) and
   `allowConversationAccess` is enabled, the plugin falls back automatically to
-  `before_prompt_build` `{ appendContext }`.
+  `before_prompt_build` `{ appendContext }` while gating
+  `before_model_request` off so the two hooks never double-inject on the same
+  turn.
 - **Legacy fallback:** on older hosts without either hook, or if neither hook
-  fires for a turn, the session degrades automatically to `legacy` delivery so
-  delivery automatically degrades to Layout B or `legacy` starting from the next turn.
+  fires for a turn, the session degrades automatically to Layout B or `legacy`
+  starting from the next turn.
 
 Stateful server-side thread requests (OpenAI Responses without `store: false`
 or with `previous_response_id` / `conversation`, or Google Interactions without

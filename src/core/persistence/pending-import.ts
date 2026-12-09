@@ -17,8 +17,10 @@
  * is resubmitted by its caller after that sync.
  */
 import { spawn } from '../spawn.ts';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { statSync } from 'node:fs';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
 import { gitChildEnv } from '../git-env.ts';
@@ -45,13 +47,18 @@ function gitRead(root: string, args: string[], signal?: AbortSignal): Promise<st
 }
 
 /** #8826: gitRead's stdout as bytes, for an answer that must not be decoded lossily. GST-2331: a partial clone fetches nothing for it. */
-function gitBytes(root: string, args: string[], signal?: AbortSignal): Promise<Buffer> {
+export function gitBytes(root: string, args: string[], signal?: AbortSignal, input?: string | Buffer, maxBytes?: number, extraEnv?: NodeJS.ProcessEnv): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(signal.reason); return; }
     const group = process.platform !== 'win32';
-    const child = spawn('git', ['-c', 'core.quotepath=false', ...HARDENED_GIT_ARGS, '-C', root, ...args], { env: gitChildEnv(NO_LAZY_FETCH_ENV), stdio: ['ignore', 'pipe', 'ignore'], detached: group });
+    const child = spawn('git', ['-c', 'core.quotepath=false', ...HARDENED_GIT_ARGS, '-C', root, ...args], {
+      env: gitChildEnv(extraEnv ? { ...NO_LAZY_FETCH_ENV, ...extraEnv } : NO_LAZY_FETCH_ENV),
+      stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'],
+      detached: group,
+    });
     const kill = (name: NodeJS.Signals) => { try { if (group && child.pid) process.kill(-child.pid, name); else child.kill(name); } catch { /* already gone */ } };
     const stdout: Buffer[] = [];
+    let totalBytes = 0;
     let settled = false;
     const settle = (error: unknown, value = Buffer.alloc(0)) => {
       if (settled) return;
@@ -68,9 +75,21 @@ function gitBytes(root: string, args: string[], signal?: AbortSignal): Promise<B
     const onAbort = () => settle(signal!.reason);
     const timer = setTimeout(() => settle(new Error(`git ${args[0]} did not finish within ${GIT_TIMEOUT_MS} ms`)), GIT_TIMEOUT_MS);
     signal?.addEventListener('abort', onAbort, { once: true });
-    child.stdout.on('data', (chunk: Buffer) => { stdout.push(chunk); });
+    if (!child.stdout) { settle(new Error(`git ${args[0]} stdout unavailable`)); return; }
+    child.stdout.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (maxBytes !== undefined && totalBytes > maxBytes) {
+        settle(new Error(`git ${args[0]} output exceeded ${maxBytes} bytes`));
+        return;
+      }
+      stdout.push(chunk);
+    });
     child.on('error', error => settle(error));
-    child.on('close', code => settle(code === 0 ? undefined : new Error(`git ${args[0]} exited ${code}`), Buffer.concat(stdout)));
+    child.on('close', code => settle(code === 0 ? undefined : Object.assign(new Error(`git ${args[0]} exited ${code}`), { exitCode: code }), Buffer.concat(stdout)));
+    if (input !== undefined && child.stdin) {
+      child.stdin.on('error', () => { /* child closed stdin early */ });
+      child.stdin.end(input);
+    }
   });
 }
 
@@ -171,18 +190,299 @@ export async function commitParent(root: string, commit: string): Promise<string
 }
 
 /** #8824: the blob id `rev` holds at `path` (inside `root`), or null when it has no entry there or Git cannot read it. */
-export async function blobAt(root: string, rev: string, path: string): Promise<string | null> {
-  return quiet(gitRead(root, ['rev-parse', '--verify', '--quiet', `${rev}:./${relative(root, path).split(sep).join('/')}`]));
+export async function blobAt(root: string, rev: string, path: string, signal?: AbortSignal): Promise<string | null> {
+  return quiet(gitRead(root, ['rev-parse', '--verify', '--quiet', `${rev}:./${relative(root, path).split(sep).join('/')}`], signal), signal);
 }
 
 /** #8759: the text of `path` as `commit` holds it, or null when Git cannot read it there. */
-export async function fileAtCommit(root: string, commit: string, path: string): Promise<string | null> {
-  return gitRead(root, ['show', `${commit}:./${relative(root, path).split(sep).join('/')}`]).catch(() => null);
+export async function fileAtCommit(root: string, commit: string, path: string, signal?: AbortSignal): Promise<string | null> {
+  return gitRead(root, ['show', `${commit}:./${relative(root, path).split(sep).join('/')}`], signal).catch(error => { if (signal?.aborted) throw error; return null; });
 }
 
 /** The commit HEAD names in `root`, or null on an unborn branch or when Git cannot read it. */
 export async function headCommit(root: string, signal?: AbortSignal): Promise<string | null> {
   return quiet(gitRead(root, ['rev-parse', '--verify', '--quiet', 'HEAD'], signal), signal);
+}
+
+/**
+ * GST-5715: distinguishes a live HEAD commit, a verified unborn branch (`symbolic-ref HEAD` succeeds while
+ * `HEAD^{commit}` does not), and a Git inspection error so new-file fencing fails closed on unreadable HEAD.
+ */
+export async function headCommitStatus(
+  root: string,
+  signal?: AbortSignal,
+): Promise<{ status: 'commit'; sha: string } | { status: 'unborn' } | { status: 'error' }> {
+  const sha = await quiet(gitRead(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], signal), signal);
+  if (sha) return { status: 'commit', sha };
+  const sym = await quiet(gitRead(root, ['symbolic-ref', '--quiet', 'HEAD'], signal), signal);
+  if (sym) {
+    try {
+      // `git show-ref --exists -- <sym>` exits 0 when the ref exists, 2 ONLY when proven missing,
+      // and non-2 (e.g. 1/128/129) on any ref-store error or unsupported Git (all fail closed).
+      await gitBytes(root, ['show-ref', '--exists', '--', sym], signal);
+      return { status: 'error' };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return (error as { exitCode?: number })?.exitCode === 2 ? { status: 'unborn' } : { status: 'error' };
+    }
+  }
+  return { status: 'error' };
+}
+
+/** GST-5715: reads repo `core.fileMode` (default true); returns false only when explicitly disabled. */
+export async function readCoreFileMode(root: string, signal?: AbortSignal): Promise<boolean> {
+  try {
+    const out = (await gitBytes(root, ['config', '--type=bool', '--default=true', 'core.fileMode'], signal)).toString('utf8').trim();
+    return out !== 'false';
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return true;
+  }
+}
+
+/** GST-5715: whether `ancestor` is an ancestor commit of `descendant` (`git merge-base --is-ancestor`). */
+export async function isAncestor(root: string, ancestor: string, descendant: string, signal?: AbortSignal): Promise<boolean> {
+  try {
+    await gitBytes(root, ['merge-base', '--is-ancestor', ancestor, descendant], signal);
+    return true;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return false;
+  }
+}
+
+/** GST-5715: bounded first-parent commit walk touching `relPath` starting from `headSha`. */
+export async function pathFirstParentCommits(root: string, headSha: string, relPath: string, limit: number, signal?: AbortSignal): Promise<string[] | null> {
+  try {
+    const out = await gitRead(root, ['log', '--first-parent', '-n', String(limit), '--format=%H', headSha, '--', `:(literal)${relPath}`], signal);
+    return out.split('\n').map(line => line.trim()).filter(line => /^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(line));
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return null;
+  }
+}
+
+export interface GitTreeEntryInfo { mode: string; type: string; oid: string; path: string }
+
+/**
+ * GST-5715: non-recursive `git ls-tree -z <rev> -- :(literal)<relPath>` so a directory/tree entry at `relPath`
+ * returns `type: 'tree'` instead of looking absent. Returns null when no entry exists, or `'error'` on Git failure.
+ */
+export async function lsTreeEntry(root: string, rev: string, relPath: string, signal?: AbortSignal): Promise<GitTreeEntryInfo | null | 'error'> {
+  try {
+    const raw = (await gitBytes(root, ['ls-tree', '-z', rev, '--', `:(literal)${relPath}`], signal)).toString('utf8');
+    const records = raw.split('\0').filter(Boolean);
+    if (!records.length) return null;
+    const rec = records[0]!;
+    const tab = rec.indexOf('\t');
+    if (tab < 0) return 'error';
+    const [mode = '', type = '', oid = ''] = rec.slice(0, tab).split(' ');
+    if (!mode || !type || !oid) return 'error';
+    return { mode, type, oid, path: rec.slice(tab + 1) };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return 'error';
+  }
+}
+
+export interface GitIndexEolEntry { mode: string; oid: string; stage: string; indexEol: string; worktreeEol: string; path: string }
+
+/** GST-5715: `git ls-files -s --eol -z -- :(literal)<relPath>`; returns null on Git error. */
+export async function lsFilesEol(root: string, relPath: string, signal?: AbortSignal): Promise<GitIndexEolEntry[] | null> {
+  try {
+    const raw = (await gitBytes(root, ['ls-files', '-s', '--eol', '-z', '--', `:(literal)${relPath}`], signal)).toString('utf8');
+    const records = raw.split('\0').filter(Boolean);
+    const out: GitIndexEolEntry[] = [];
+    for (const rec of records) {
+      const tab1 = rec.indexOf('\t');
+      if (tab1 < 0) return null;
+      const meta = rec.slice(0, tab1);
+      const rest = rec.slice(tab1 + 1);
+      const tab2 = rest.indexOf('\t');
+      if (tab2 < 0) return null;
+      const eolInfo = rest.slice(0, tab2).trim().split(/\s+/);
+      const filePath = rest.slice(tab2 + 1);
+      const [mode = '', oid = '', stage = ''] = meta.split(' ');
+      if (!mode || !oid || !stage) return null;
+      out.push({ mode, oid, stage, indexEol: eolInfo[0] ?? '', worktreeEol: eolInfo[1] ?? '', path: filePath });
+    }
+    return out;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return null;
+  }
+}
+
+let asyncCheckAttrSourceSupported: boolean | undefined;
+
+/** Test seam: force the Git < 2.40 `--cached` scratch-index fallback in `checkAttrs`. Returns restore callback. */
+export function __setAsyncCheckAttrSourceForTests(value: boolean | undefined): () => void {
+  const prev = asyncCheckAttrSourceSupported;
+  asyncCheckAttrSourceSupported = value;
+  return () => { asyncCheckAttrSourceSupported = prev; };
+}
+
+async function supportsCheckAttrSource(root: string, signal?: AbortSignal): Promise<boolean> {
+  if (asyncCheckAttrSourceSupported !== undefined) return asyncCheckAttrSourceSupported;
+  try {
+    const ver = (await gitBytes(root, ['version'], signal)).toString('utf8');
+    const m = /git version (\d+)\.(\d+)/.exec(ver);
+    const major = Number(m?.[1] ?? 0), minor = Number(m?.[2] ?? 0);
+    asyncCheckAttrSourceSupported = major > 2 || (major === 2 && minor >= 40);
+    return asyncCheckAttrSourceSupported;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return false;
+  }
+}
+
+async function hasMissingCommittedGitattributes(root: string, relPath: string, sourceRev: string, signal?: AbortSignal): Promise<boolean> {
+  const rawPrefix = (await gitBytes(root, ['rev-parse', '--show-prefix'], signal)).toString('utf8').trim();
+  const repoRel = `${rawPrefix}${relPath.replace(/^\.\//, '')}`;
+  const parts = repoRel.split('/').filter(Boolean);
+  const candidates = ['.gitattributes'];
+  for (let i = 0; i < parts.length - 1; i++) candidates.push(`${parts.slice(0, i + 1).join('/')}/.gitattributes`);
+  const listed = (await gitBytes(root, ['ls-tree', '-z', '--full-tree', sourceRev, '--', ...candidates], signal)).toString('utf8');
+  const oids: string[] = [];
+  for (const rec of listed.split('\0')) {
+    const match = /^\d+ blob ([0-9a-f]+)\t/s.exec(rec);
+    if (match?.[1]) oids.push(match[1]);
+  }
+  if (!oids.length) return false;
+  const meta = await catFileBatchCheck(root, oids, signal);
+  if (!meta) return true;
+  return meta.some(entry => entry.missing);
+}
+
+/**
+ * GST-5715: evaluate `filter`, `text`, `eol`, `working-tree-encoding` via `git check-attr -z`.
+ * Pass `sourceRev` (e.g. pinned `headSha`) to pin committed `.gitattributes` via `--source=<rev>` (Loop 3 #8a),
+ * failing closed on missing partial-clone `.gitattributes` blobs and falling back to a scratch `--cached` index
+ * on Git < 2.40.
+ */
+export async function checkAttrs(root: string, relPath: string, sourceRev: string | null, signal?: AbortSignal): Promise<Record<string, string> | null> {
+  let scratchDir: string | null = null;
+  try {
+    if (sourceRev && await hasMissingCommittedGitattributes(root, relPath, sourceRev, signal)) {
+      return null;
+    }
+    let args: string[];
+    let extraEnv: NodeJS.ProcessEnv | undefined;
+    if (sourceRev && !(await supportsCheckAttrSource(root, signal))) {
+      scratchDir = await mkdtemp(join(tmpdir(), 'gbrain-attr-'));
+      extraEnv = { GIT_INDEX_FILE: join(scratchDir, 'index') };
+      await gitBytes(root, ['read-tree', sourceRev], signal, undefined, undefined, extraEnv);
+      args = ['check-attr', '--cached', '-z', 'filter', 'text', 'eol', 'working-tree-encoding', '--', relPath];
+    } else {
+      args = ['check-attr', '-z', ...(sourceRev ? [`--source=${sourceRev}`] : []), 'filter', 'text', 'eol', 'working-tree-encoding', '--', relPath];
+    }
+    const parts = (await gitBytes(root, args, signal, undefined, undefined, extraEnv)).toString('utf8').split('\0');
+    const out: Record<string, string> = {};
+    for (let i = 0; i + 2 < parts.length; i += 3) {
+      const attr = parts[i + 1];
+      const val = parts[i + 2];
+      if (attr) out[attr] = val ?? '';
+    }
+    return Object.keys(out).length === 4 ? out : null;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return null;
+  } finally {
+    if (scratchDir) await rm(scratchDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export interface GitObjectMeta { spec: string; missing: boolean; type?: string; size?: number; oid?: string }
+
+/**
+ * GST-5715 (Loop 3 #8b): inspect Git object type & byte size via `git cat-file --batch-check` BEFORE loading any blob body.
+ */
+export async function catFileBatchCheck(root: string, specs: readonly string[], signal?: AbortSignal): Promise<GitObjectMeta[] | null> {
+  if (!specs.length) return [];
+  try {
+    const input = `${specs.join('\n')}\n`;
+    const raw = (await gitBytes(root, ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], signal, input)).toString('utf8');
+    const lines = raw.split('\n');
+    if (lines.length < specs.length) return null;
+    return specs.map((spec, i) => {
+      const line = (lines[i] ?? '').trim();
+      if (!line || line.endsWith(' missing') || line.endsWith(' ambiguous')) return { spec, missing: true };
+      const [oid, type, sizeRaw] = line.split(' ');
+      const size = Number(sizeRaw);
+      if (!oid || !type || !Number.isFinite(size)) return { spec, missing: true };
+      return { spec, missing: false, oid, type, size };
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return null;
+  }
+}
+
+/** GST-5715 (Loop 3 #8b): bounded `git cat-file blob <oid>`, verifying object type & size via `--batch-check` first. */
+export async function blobBytes(root: string, oid: string, maxBytes: number, signal?: AbortSignal): Promise<Buffer | null> {
+  const checked = await catFileBatchCheck(root, [oid], signal);
+  const meta = checked?.[0];
+  if (!meta || meta.missing || meta.type !== 'blob' || (meta.size ?? Infinity) > maxBytes) return null;
+  try {
+    return await gitBytes(root, ['cat-file', 'blob', oid], signal, undefined, maxBytes);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return null;
+  }
+}
+
+/** GST-5715 (Loop 3 #8a): resolve a gitdir-relative path (`HEAD`, `packed-refs`, `refs/...`, markers) supporting linked worktrees. */
+export async function gitPathResolve(root: string, relGitPath: string, signal?: AbortSignal): Promise<string | null> {
+  try {
+    const out = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await gitBytes(root, ['rev-parse', '--git-path', relGitPath], signal));
+    const line = out.endsWith('\n') ? out.slice(0, -1) : '';
+    if (!line || line.includes('\n')) return null;
+    return isAbsolute(line) ? line : resolvePath(root, line);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return null;
+  }
+}
+
+/**
+ * GST-5715 (Loop 3 #8a): lightweight async read of HEAD's commit SHA supporting linked worktrees, loose refs, and packed-refs.
+ * Falls back to `headCommit` if packed-refs/symbolic resolution cannot confirm a commit OID directly.
+ */
+export async function resolveHeadRefSha(root: string, signal?: AbortSignal): Promise<string | null> {
+  const headPath = await gitPathResolve(root, 'HEAD', signal);
+  if (!headPath) return null;
+  try {
+    const headRaw = (await readFile(headPath, 'utf8')).trim();
+    if (/^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(headRaw)) return headRaw;
+    if (headRaw.startsWith('ref: ')) {
+      const refName = headRaw.slice(5).trim();
+      const refPath = await gitPathResolve(root, refName, signal);
+      if (refPath) {
+        try {
+          const refVal = (await readFile(refPath, 'utf8')).trim();
+          if (/^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(refVal)) return refVal;
+        // silent-read-ok: loose git ref missing on disk falls back to packed-refs and git rev-parse
+        } catch { /* may live in packed-refs */ }
+      }
+      const packedPath = await gitPathResolve(root, 'packed-refs', signal);
+      if (packedPath) {
+        try {
+          const packed = await readFile(packedPath, 'utf8');
+          for (const line of packed.split('\n')) {
+            if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+            const space = line.indexOf(' ');
+            if (space > 0 && line.slice(space + 1).trim() === refName) {
+              const sha = line.slice(0, space).trim();
+              if (/^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(sha)) return sha;
+            }
+          }
+        // silent-read-ok: absent packed-refs file falls back to git rev-parse
+        } catch { /* no packed-refs */ }
+      }
+    }
+  // silent-read-ok: unreadable .git/HEAD file falls back to git rev-parse
+  } catch { /* fall through to git rev-parse */ }
+  return headCommit(root, signal);
 }
 
 function quiet(read: Promise<string>, signal?: AbortSignal): Promise<string | null> {
@@ -194,20 +494,28 @@ function quiet(read: Promise<string>, signal?: AbortSignal): Promise<string | nu
  * GBRA-133: neither fix starts a sync; both read the status, so no caller puts a second sync owner beside a running one.
  */
 export function pendingImportRefusal(row: { source_id: string; slug: string; operation?: string }, remote: boolean, importFrom?: string,
-  importFile?: { root: string; path: string }): OperationError {
+  importFile?: { root: string; path: string }, opts: { replayable?: boolean } = {}): OperationError {
   const status = ['gbrain', 'sync', 'status', '--source', row.source_id, '--json'];
-  const remember = row.operation === 'remember';
-  const fix: Action = remember
+  // GST-5715 (Loop 3 #4): promise automatic replay ONLY when the remember row is actually replay-eligible
+  // (producer === null and entity-linked; default true for direct entity remember callers unless explicitly false).
+  const replayableRemember = row.operation === 'remember' && opts.replayable !== false;
+  const nonReplayableRemember = row.operation === 'remember' && opts.replayable === false;
+  const fix: Action = replayableRemember
     ? { argv: status, consent: [], actor: 'provider', requires_exclusive: false, verify: { argv: status }, docs: 'docs/guides/write-refusals.md#pending_import',
       why: `The fact is kept in this request's receipt and queued for one automatic replay attempt by the first managed sync that imports the file; do not save it again. `
         + `This read-only status shows when the source has synced; until the replay commits, gbrain repair failed-writes --source ${row.source_id} lists the fact (a replay that is refused stays there for a person to replay).` }
-    : { argv: status, consent: [], actor: remote ? 'host_admin' : 'agent', requires_exclusive: false,
-      verify: { argv: status }, docs: 'docs/guides/write-refusals.md#pending_import',
-      why: `${PENDING_IMPORT_OWNER.replace('<source>', row.source_id)} Once it has, read the page again and resubmit the intended write with a new request_id.` };
+    : nonReplayableRemember
+      ? { argv: status, consent: [], actor: remote ? 'host_admin' : 'agent', requires_exclusive: false,
+        verify: { argv: status }, docs: 'docs/guides/write-refusals.md#pending_import',
+        why: `${PENDING_IMPORT_OWNER.replace('<source>', row.source_id)} This remember is not eligible for automatic replay (no pinned entity or producer-owned); inspect gbrain repair failed-writes --source ${row.source_id} or resubmit with a new request_id after sync imports the file.` }
+      : { argv: status, consent: [], actor: remote ? 'host_admin' : 'agent', requires_exclusive: false,
+        verify: { argv: status }, docs: 'docs/guides/write-refusals.md#pending_import',
+        why: `${PENDING_IMPORT_OWNER.replace('<source>', row.source_id)} Once it has, read the page again and resubmit the intended write with a new request_id.` };
   const refusal = opError('source_changed', PENDING_IMPORT_MESSAGE,
     `Nothing was overwritten. The canonical file of ${row.slug} in source ${row.source_id} holds a change committed through Git that managed sync has not imported yet, `
-    + (remember ? 'so this remember was refused and kept: the first sync that imports the file makes one replay attempt, with its original date and authority.'
-      : 'so this write was refused rather than replacing those bytes: after the next sync imports them, read the page again and resubmit with a new request_id.'),
+    + (replayableRemember ? 'so this remember was refused and kept: the first sync that imports the file makes one replay attempt, with its original date and authority.'
+      : nonReplayableRemember ? `so this remember was refused rather than replacing those bytes: it is not eligible for automatic sync replay; inspect gbrain repair failed-writes --source ${row.source_id} or resubmit with a new request_id after sync imports the file.`
+        : 'so this write was refused rather than replacing those bytes: after the next sync imports them, read the page again and resubmit with a new request_id.'),
     { detail: 'file_database_drift', reason: PENDING_IMPORT, fix });
   // GST-1582: the last imported commit the check compared against, so a refresh-barrier consumer can hold the write for the import;
   // GST-1623: and the file it compared, so a write deferred behind a refresh is checked against that refresh before it is held.
