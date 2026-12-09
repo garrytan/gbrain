@@ -31,6 +31,7 @@ describe('the Rust arm check', () => {
   test('the capability names the tests rely on exist', () => {
     expect(rustRefusal(SERVED)).toBeNull();
     expect(rustRefusal(REFUSED)).not.toBeNull();
+    expect(rustRefusal('listCatalogForeignKeys')).toBe('raw_sql');
   });
 
   test('an equal answer passes and is counted equal', async () => {

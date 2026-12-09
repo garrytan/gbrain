@@ -15,9 +15,9 @@ import {
 } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
-const RUST_ADDON_REQUIRED = rustArmRequested() || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1';
+const RUST_ADDON_REQUIRED = rustArmRequested() || process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1';
 if (!HAVE_ADDON && RUST_ADDON_REQUIRED) {
-  throw new Error(`GBRAIN_TEST_RUST_ARM=1 or GBRAIN_TEST_RUST_ADDON_REQUIRED=1 needs the Rust addon at ${rustArmAddonPath()}; run bun run rust:build`);
+  throw new Error(`GBRAIN_TEST_RUST_ARM=1 or GBRAIN_TEST_REQUIRE_RUST_ADDON=1 needs the Rust addon at ${rustArmAddonPath()}; run bun run rust:build`);
 }
 const withAddon = test.skipIf(!HAVE_ADDON);
 

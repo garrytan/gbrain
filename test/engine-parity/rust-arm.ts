@@ -36,7 +36,11 @@ export function rustMemberCapability(method: string): string | null {
 
 /** The capability the Rust engine refuses `method` with, or null when it serves it (the store, or the lifecycle). */
 export function rustRefusal(method: string): string | null {
-  return Object.hasOwn(STORE_MEMBERS, method) ? null : rustMemberCapability(method);
+  const capability = rustMemberCapability(method);
+  // A store member can still be a named raw-SQL stop while it supplies that
+  // refusal envelope instead of a catalog equivalent.
+  if (capability === 'raw_sql') return capability;
+  return Object.hasOwn(STORE_MEMBERS, method) ? null : capability;
 }
 
 let addon: RustAddon | undefined;
