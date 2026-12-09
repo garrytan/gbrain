@@ -1,6 +1,5 @@
 import type { CoverageRelevance, ProjectionRebuildProgress, ScopedCount } from '../../search/retrieval-coverage.ts';
 import type { ProjectionReadinessRow, ProjectionReadinessScope } from '../../search/projection-readiness.ts';
-import type { StoreBrain } from '../store.ts';
 import { coveragePatternWord } from './coverage-pattern.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { coverageScope } from './coverage-scope.ts';
@@ -26,8 +25,3 @@ export const readProjectionReadinessGeneration: StoreMember<[], string | null> =
 
 export const readProjectionReadiness: StoreMember<[ProjectionReadinessScope], ProjectionReadinessRow> = (brain, scope) =>
   storeCall({ member: 'readProjectionReadiness' }, () => brain.readProjectionReadiness(coverageScope('readProjectionReadiness', scope)));
-
-export const countEmbeddingHeldPages: StoreMember<[ProjectionReadinessScope, CoverageRelevance], ScopedCount | null> =
-  async (_brain: StoreBrain, _scope, relevance) => ({
-    total: 0, could_affect: 0, capped: false, ...(relevance.exactTopPageId != null ? { top_counted: false } : {}),
-  });

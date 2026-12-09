@@ -337,7 +337,6 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readExactSnippetChunks(keys: readonly cliReadsOpsImpl.ExactSnippetKey[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.readExactSnippetChunks(this.executeRaw.bind(this), keys, opts); }
     listExactRescanChunks(pageIds: readonly number[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.listExactRescanChunks(this.executeRaw.bind(this), pageIds, opts); }
     countPendingProjectionPages(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope, relevance: import('../search/retrieval-coverage.ts').CoverageRelevance) { return retrievalCoverageImpl.countPendingProjectionPages(this.executeRaw.bind(this), scope, relevance); }
-    countEmbeddingHeldPages(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope, relevance: import('../search/retrieval-coverage.ts').CoverageRelevance) { return retrievalCoverageImpl.countEmbeddingHeldPages(this.executeRaw.bind(this), scope, relevance); }
     projectionRebuildProgress(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope) { return retrievalCoverageImpl.projectionRebuildProgress(this.executeRaw.bind(this), scope); }
     readProjectionReadinessGeneration() { return retrievalCoverageImpl.readProjectionReadinessGeneration(this.executeRaw.bind(this)); }
     readProjectionReadiness(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope) { return retrievalCoverageImpl.readProjectionReadiness(this.executeRaw.bind(this), scope); }

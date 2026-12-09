@@ -21,16 +21,6 @@ describe('engine parity: retrieval coverage', () => {
     },
   );
 
-  parityTest(
-    'countEmbeddingHeldPages reports no held embedding budget on a fresh page',
-    { methods: ['putPage', 'countEmbeddingHeldPages'] },
-    async engine => {
-      await engine.putPage('notes/widget', page('Widget'));
-      const held = await engine.countEmbeddingHeldPages({}, ALL);
-      expect(held).toEqual({ total: 0, could_affect: 0, capped: false });
-      return held;
-    },
-  );
 
   parityTest(
     'projectionRebuildProgress is null without an activation rebuild',

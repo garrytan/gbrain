@@ -22,6 +22,7 @@
     "countDeadDreamSubmissionRows",
     "countDerivedRowTaint",
     "countDreamProvenancePages",
+    "countEmbeddingHeldPages",
     "countLeasePressure",
     "countLineageClosingRules",
     "countLivePagesBySource",

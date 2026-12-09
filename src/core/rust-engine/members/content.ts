@@ -31,7 +31,6 @@ export const CONTENT_MEMBERS = {
   readExactSnippetChunks: 'keyword_search',
   listExactRescanChunks: 'keyword_search',
   countPendingProjectionPages: 'health',
-  countEmbeddingHeldPages: 'health',
   projectionRebuildProgress: 'health',
   readProjectionReadinessGeneration: 'health',
   readProjectionReadiness: 'health',

@@ -22,7 +22,9 @@
  * cannot find them). Held files are counted by persistence/held-reads.ts.
  */
 import type { BrainEngine } from '../engine.ts';
+import { countEmbeddingHeldPages } from '../engine-sql/retrieval-coverage.ts';
 import { embeddingsDisabled } from '../embedding-disabled.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import type { ProjectionReadinessScope } from './projection-readiness.ts';
 
 /** Counts stop here (one bounded scan per call); a capped count reports `capped`. */
@@ -105,9 +107,10 @@ export function countPendingProjections(engine: Pick<BrainEngine, 'countPendingP
 }
 
 /** Pages in scope held from embedding, or null when embeddings are disabled. */
-export async function countEmbeddingHeld(engine: Pick<BrainEngine, 'countEmbeddingHeldPages' | 'getConfig'>, scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null> {
+export async function countEmbeddingHeld(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>, scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null> {
   if (await embeddingsDisabled(engine)) return null;
-  return engine.countEmbeddingHeldPages(scope, relevance);
+  requireLegacyPart5Sql(engine, 'countEmbeddingHeldPages');
+  return countEmbeddingHeldPages(engine.executeRaw.bind(engine), scope, relevance);
 }
 
 /** Progress of the active projection rebuild, or null when no rebuild is running. */

@@ -1423,7 +1423,7 @@ rebuild counts and the retrieval coverage counts. Detail: `rust/docs/store/link_
 - **Files:** `gbrain-store/src/link_queries/link_temporal.rs`, `gbrain-store/src/link_queries/retrieval_coverage.rs`, `gbrain-napi/src/families/link_temporal.rs`, `store-members/link-temporal.ts`, `store-members/link-refresh.ts`.
 - **Tag:** `q` (`LINK_QUERIES`), sub-tags `R` and `T`, shared with link_queries. Cascade on page delete: yes (`remove_page_rows` drops the rows whose from, to or origin page it is).
 - **Keys:** `q <source> 0x00 R <from BE8> <to BE8> <link_type> 0x00 <scope>` (state row) and `q <source> 0x00 T <from BE8> <to BE8> <link_type> 0x00 <id BE8>` (transition); counter `M link_transition_id`.
-- **Members (21), capability:** `links` (12), `keyword_search` (4, a no-op under `english`), `health` (5: `countEmbeddingHeldPages`, `countPendingProjectionPages`, `projectionRebuildProgress`, `readProjectionReadinessGeneration`, `readProjectionReadiness`).
+- **Members (20), capability:** `links` (12), `keyword_search` (4, a no-op under `english`), `health` (4: `countPendingProjectionPages`, `projectionRebuildProgress`, `readProjectionReadinessGeneration`, `readProjectionReadiness`).
 - **Postgres tables:** `link_transitions`, `link_relationships`, `links.assertion_tense`; SQL in `src/core/engine-sql/link-temporal.ts`, `search-vector.ts`, `retrieval-coverage.ts`.
 - **Parity cases:** `test/engine-parity/link-temporal.test.ts`, `test/engine-parity/retrieval-coverage.test.ts`.
 - **Follow-ups:** When the transactions core item lands,

@@ -237,7 +237,6 @@ export const DOMAIN_OF: Record<string, string> = {
   'probeTargetRows': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',
   'resolveFrozenHits': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',
   'countPendingProjectionPages': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',
-  'countEmbeddingHeldPages': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',
   'projectionRebuildProgress': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',
   'readProjectionReadinessGeneration': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',
   'readProjectionReadiness': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',
