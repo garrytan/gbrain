@@ -739,7 +739,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     deleteOriginHoldRows(op: 'derived-origin-park' | 'owed-page-purge', pageIds: readonly number[]) { return originHoldDeleteImpl.deleteOriginHoldRows(this, op, pageIds); }
     deletePurgedPageHolds(sourceId: string, slug: string, pageId?: number | null) { return pagePurgeSweepImpl.deletePurgedPageHolds(this, sourceId, slug, pageId ?? null); }
     readSegmentedLivePage(pageId: number) { return segmentedWritesImpl.readSegmentedLivePage(this, pageId); }
-    readSegmentRegions(hits: readonly segmentedRegionsImpl.SegmentRegionHit[]) { return segmentedRegionsImpl.readSegmentRegions(this, hits); }
+    readSegmentRegions(hits: readonly segmentedRegionsImpl.SegmentRegionHit[]) { return this.keywordBoundedRead(db => segmentedRegionsImpl.readSegmentRegions(this, db, hits)); }
     readSegmentedRechunkPage(pageId: number) { return segmentedWritesImpl.readSegmentedRechunkPage(this, pageId); }
     readSegmentedRewritePage(pageId: number) { return segmentedWritesImpl.readSegmentedRewritePage(this, pageId); }
     hasLiveSegmentedPage(sourceId: string, slug: string) { return segmentedWritesImpl.hasLiveSegmentedPage(this, sourceId, slug); }
