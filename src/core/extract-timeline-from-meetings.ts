@@ -10,6 +10,8 @@
 // page would silently drop the second one.
 
 import type { BrainEngine } from './engine.ts';
+import { isRetiredPageFrontmatter, retiredPageSql } from './entities/resolve.ts';
+import { loadLiveMeetingTimelineEligibility } from './engine-sql/meeting-timeline-eligibility.ts';
 import type { TimelineBatchInput } from './engine.ts';
 import { buildGazetteer, findMentionedEntities, type Gazetteer } from './by-mention.ts';
 import { isCrossSourceLinksEnabled } from './link-extraction.ts';
@@ -73,6 +75,7 @@ interface MeetingTimelineRow { date: string; summary: string; source: string; me
 interface MeetingRow {
   id: number;
   trust_tier: string | null;
+  content_hash: string | null;
   slug: string;
   source_id: string;
   title: string;
@@ -115,12 +118,13 @@ export async function extractTimelineFromMeetings(
   const sourceFilter = opts.sourceIdFilter ? `AND source_id = $1` : '';
   const meetingParams = opts.sourceIdFilter ? [opts.sourceIdFilter] : [];
   const meetings = await engine.executeRaw<MeetingRow>(
-    `SELECT id, trust_tier, slug, source_id, title, effective_date, frontmatter, import_filename,
+    `SELECT id, trust_tier, content_hash, slug, source_id, title, effective_date, frontmatter, import_filename,
             created_at, updated_at, compiled_truth, COALESCE(timeline, '') AS timeline,
             ${folderRestrictedSql('pages')} AS folder_restricted
        FROM pages
       WHERE ${MEETING_PAGE_PREDICATE}
         AND deleted_at IS NULL
+        AND NOT ${retiredPageSql('pages')}
         AND ${quarantineFilterFragment('pages')}
         ${sourceFilter}
       ORDER BY effective_date DESC NULLS LAST, slug`,
@@ -146,7 +150,9 @@ export async function extractTimelineFromMeetings(
         AND ${MEETING_EDGE_PREDICATE}
         AND attendee.type = 'person'
         AND meeting.deleted_at IS NULL
-        AND attendee.deleted_at IS NULL`,
+        AND attendee.deleted_at IS NULL
+        AND NOT ${retiredPageSql('meeting')}
+        AND NOT ${retiredPageSql('attendee')}`,
   );
   const attendeesByMeeting = new Map<string, AttendedEdgeRow[]>();
   for (const e of attendedEdges) {
@@ -165,7 +171,7 @@ export async function extractTimelineFromMeetings(
   // timeline row on an open attendee page would carry the meeting's title and date to other callers (GST-3032).
   const ownerOnlySources = new Map<string, boolean>();
 
-  const batch: TimelineBatchInput[] = [];
+  const batch: Array<{ row: TimelineBatchInput; meetingId: number; meetingTitle: string; meetingTier: string | null; meetingContentHash: string | null }> = [];
   // #5575 I2: the rows restate their meeting (no model), so a batch holds one meeting tier and is stamped with it.
   const batchInputs: TaintInput[] = [];
   const gateCfg = await derivedGateConfig(engine);
@@ -185,13 +191,33 @@ export async function extractTimelineFromMeetings(
       try {
         const trust = derivedWriteTrust({ channel: 'derive:meeting_timeline', inputs: batchInputs, projection: true });
         // #5575 B3: the meeting title lands on other pages, so each row passes the write gate at the meeting's tier.
-        const kept = batch.map(row => ({ row, assessment: assessTimelineForGate(row, derivedGateInput(trust), gateCfg) })).filter(r => timelineRowAllowed(r.assessment));
+        const kept = batch.map(item => ({ ...item, assessment: assessTimelineForGate(item.row, derivedGateInput(trust), gateCfg) })).filter(r => timelineRowAllowed(r.assessment));
         gateSkipped += batch.length - kept.length;
-        entriesCreated += kept.length === 0 ? 0 : await maintenanceTransaction(engine, async tx => {
-          const count = await tx.addTimelineEntriesBatch(kept.map(r => r.row));
-          for (const r of kept) await recordTimelineFlag(tx, r.assessment, r.row);
-          return count;
+        const committed = kept.length === 0 ? { count: 0, touched: [] as string[] } : await maintenanceTransaction(engine, async tx => {
+          const elig = await loadLiveMeetingTimelineEligibility(
+            tx,
+            kept.map(r => r.meetingId),
+            kept.map(r => ({ sourceId: r.row.source_id ?? 'default', slug: r.row.slug })),
+          );
+          const liveKept = kept.filter(r => {
+            const meeting = elig.liveMeetings.get(r.meetingId);
+            return meeting !== undefined
+              && meeting.title === r.meetingTitle
+              && meeting.trustTier === r.meetingTier
+              && meeting.contentHash === r.meetingContentHash
+              && elig.liveTargetKeys.has(`${r.row.source_id ?? 'default'}::${r.row.slug}`);
+          });
+          if (liveKept.length === 0) return { count: 0, touched: [] as string[] };
+          const count = await tx.addTimelineEntriesBatch(liveKept.map(r => r.row));
+          const touched: string[] = [];
+          for (const r of liveKept) {
+            await recordTimelineFlag(tx, r.assessment, r.row);
+            touched.push(`${r.row.source_id ?? 'default'}::${r.row.slug}`);
+          }
+          return { count, touched };
         }, trust);
+        entriesCreated += committed.count;
+        for (const key of committed.touched) entitiesTouched.add(key);
       } catch (e) {
         // #2057: do NOT swallow. A bare `catch {}` here hid a brain-wide
         // timeline-write failure (the run reported 0 entries with no error).
@@ -203,6 +229,7 @@ export async function extractTimelineFromMeetings(
         console.error(`[extract timeline] batch insert failed (${batch.length} row(s)): ${msg}`);
       }
     } else {
+      for (const item of batch) entitiesTouched.add(`${item.row.source_id ?? 'default'}::${item.row.slug}`);
       entriesCreated += batch.length;
     }
     batch.length = 0;
@@ -307,13 +334,18 @@ export async function extractTimelineFromMeetings(
     if (targets.size) batchInputs.push(input);
     for (const t of targets.values()) {
       batch.push({
-        slug: t.slug,
-        source_id: t.source_id,
-        date,
-        source: sourceKey,
-        summary,
+        meetingId: Number(meeting.id),
+        meetingTitle: meeting.title,
+        meetingTier: meeting.trust_tier ?? null,
+        meetingContentHash: meeting.content_hash ?? null,
+        row: {
+          slug: t.slug,
+          source_id: t.source_id,
+          date,
+          source: sourceKey,
+          summary,
+        },
       });
-      entitiesTouched.add(`${t.source_id}::${t.slug}`);
       if (batch.length >= BATCH_SIZE) { await flush(); batchInputs.push(input); }
     }
   }
@@ -425,12 +457,12 @@ async function submitPageRows(engine: BrainEngine, authority: MaintenanceAuthori
   rows: MeetingTimelineRow[]): Promise<number | 'pending' | 'skipped' | Error> {
   for (let retry = 0; retry < 3; retry++) {
     const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
-    if (!snapshot) return 'skipped';
+    if (!snapshot || isRetiredPageFrontmatter(snapshot.page.frontmatter)) return 'skipped';
     for (let attempt = 0; ; attempt++) {
       const h = digest(['meeting-timeline-v1', page.source_id, page.slug, snapshot.revision, rows, attempt]);
       const requestId = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
       const prior = await getWriteRequest(engine, authority.writer.principal, requestId);
-      if (prior && isTerminal(prior) && prior.state !== 'committed') continue;
+      if (prior && isTerminal(prior) && (prior.state !== 'committed' || prior.compacted || Number((prior.outcome as { stale_rows?: unknown } | null)?.stale_rows ?? 0) > 0)) continue;
       try {
         const receipt = await submitDatabaseMaintenanceIntent(engine, authority, page.slug,
           { kind: MEETING_TIMELINE_INTENT, expected_revision: snapshot.revision, rows }, requestId);
@@ -472,8 +504,10 @@ export async function prepareMeetingTimeline(engine: BrainEngine, row: WriteRequ
   return { observedRevision: snapshot.revision, noop: true,
     validate: async tx => { await authorizeWrite(tx, row.authority, 'submit_job', row.slug); },
     apply: async tx => {
+      const targetElig = await loadLiveMeetingTimelineEligibility(tx, [], [{ sourceId: row.source_id, slug: row.slug }]);
+      if (!targetElig.liveTargetKeys.has(`${row.source_id}::${row.slug}`)) return { status: 'completed', added: 0, stale_rows: queued.length };
       const meetings = new Map((await tx.executeRaw<{ id: number; slug: string; title: string; trust_tier: string | null; frontmatter: unknown; folder_restricted: boolean }>(
-        `SELECT id, slug, title, trust_tier, frontmatter, ${folderRestrictedSql('pages')} AS folder_restricted FROM pages WHERE id = ANY($1::int[]) AND deleted_at IS NULL AND ${MEETING_PAGE_PREDICATE}`,
+        `SELECT id, slug, title, trust_tier, frontmatter, ${folderRestrictedSql('pages')} AS folder_restricted FROM pages WHERE id = ANY($1::int[]) AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')} AND ${MEETING_PAGE_PREDICATE} ORDER BY id FOR SHARE`,
         [[...new Set(queued.map(r => r.meeting_id))]])).map(m => [Number(m.id), m]));
       const current = queued.filter(r => {
         const meeting = meetings.get(r.meeting_id);
