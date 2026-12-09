@@ -17,6 +17,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { cliRenderContext, toAgentError } from '../core/agent-output.ts';
+import { rederiveHiddenSql } from '../core/eligibility/sql.ts';
 import { readExportPages, readExportWithdrawals, type ExportSnapshot, type ExportWithdrawal } from '../core/export-snapshot.ts';
 import { RestoreTargetError, restoreFilePath } from '../core/restore-target.ts';
 import { privacyPartSql, readHonorAliases } from '../core/search/private-visibility.ts';
@@ -71,6 +72,8 @@ export interface GitGapCensus {
   declared: Record<DeclaredClass, number>;
   /** Declared pages whose file is still committed at HEAD (for example a page that turned private). */
   declared_with_head_blob: number;
+  /** Live pages skipped because they carry an open needs_rederive mark. */
+  rederive_hidden: number;
   /**
    * Pages that differ from their committed file with no import record. Without `evidence` they are all database_ahead and
    * the side that moved is unknown; with it, `direction_evidence` splits them.
@@ -129,7 +132,7 @@ type Key = { id: string; slug: string; source_id: string; source_path: string | 
 const zeros = <K extends string>(keys: readonly K[]) => Object.fromEntries(keys.map(key => [key, 0])) as Record<K, number>;
 
 function emptyCensus(sourceId: string, root: string | null, head: HeadTree | null): GitGapCensus {
-  return { status: 'census', source_id: sourceId, checkout: root, head: head?.commit ?? null, complete: true, pages: 0, live_pages: 0, states: zeros(PAGE_STATES),
+  return { status: 'census', source_id: sourceId, checkout: root, head: head?.commit ?? null, complete: true, pages: 0, live_pages: 0, rederive_hidden: 0, states: zeros(PAGE_STATES),
     declared: zeros(DECLARED_CLASSES), declared_with_head_blob: 0, database_ahead_without_import_record: 0, direction_evidence: null, git_ahead_database_also_moved: 0, not_compared: 0,
     worktree: root ? zeros(WORKTREE_STATES) : null,
     rows_without_git_home: { facts_unfenced: 0, facts_fence_page_missing: 0, facts_on_pages_without_file: { undeclared: 0, declared: 0 },
@@ -164,19 +167,24 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
     checkout = { root, head, mode: await scannerSlugRootMode(engine, sourceId, root), scope };
   }
   const census = emptyCensus(sourceId, root, checkout?.head ?? null);
-  const [live] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL', [sourceId]);
+  const eligible = rederiveHiddenSql('pages', 'pages');
+  const [live] = await engine.executeRaw<{ n: number; hidden: number }>(
+    `SELECT count(*) FILTER (WHERE ${eligible})::int AS n, count(*) FILTER (WHERE NOT (${eligible}))::int AS hidden FROM pages WHERE source_id=$1 AND deleted_at IS NULL`,
+    [sourceId],
+  );
   census.live_pages = Number(live?.n ?? 0);
+  census.rederive_hidden = Number(live?.hidden ?? 0);
   const pending: Unrecorded[] = [];
   // G7a: a source with no checkout is a database-only source, one declared class for all its pages (outside strict mode).
   const policy = { mirror, databaseOnlySource: root === null, dbOnly: (slug: string) => root !== null && isSourceDbOnlySlug(root, slug, 'refuse'), ignored: new Set<string>() };
   let newest: string[] | null = null;
   if (opts.newest !== undefined) {
     const { rows, unread } = await engine.transaction(async tx => {
-      await tx.executeRaw('SET TRANSACTION READ ONLY');
+      await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const rows = await tx.executeRaw<{ id: string; updated_at: string }>(`SELECT id::text, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
-        FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT $2`, [sourceId, opts.newest]);
+        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${eligible} ORDER BY updated_at DESC, id DESC LIMIT $2`, [sourceId, opts.newest]);
       const [unread] = await tx.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM facts f
-        JOIN pages p ON p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL
+        JOIN pages p ON p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
         WHERE f.source_id=$1 AND f.row_num IS NOT NULL AND NOT (p.id = ANY($2::bigint[]))`, [sourceId, rows.map(row => row.id)]);
       return { rows, unread: Number(unread?.n ?? 0) };
     });
@@ -186,10 +194,10 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
   for (let cursor = '0', offset = 0; ;) {
     if (opts.deadlineAt !== undefined && Date.now() >= opts.deadlineAt) { census.complete = false; break; }
     const done = await engine.transaction(async tx => {
-      await tx.executeRaw('SET TRANSACTION READ ONLY');
+      await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const batch = await tx.executeRaw<Key>(`SELECT id::text, slug, source_id, source_path, octet_length(source_path) AS source_path_bytes, source_uri, withheld_source_path, type, frontmatter,
           database_only_reason, body_storage='segmented' AS segmented, knowledge_revision::text AS revision, NOT ${privacyPartSql('pages')} AS lineage_private
-        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${newest ? 'pages.id = ANY($2::bigint[])' : 'pages.id > $2::bigint'} ORDER BY pages.id LIMIT ${BATCH}`,
+        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${eligible} AND ${newest ? 'pages.id = ANY($2::bigint[])' : 'pages.id > $2::bigint'} ORDER BY pages.id LIMIT ${BATCH}`,
         [sourceId, newest ? newest.slice(offset, offset + BATCH) : cursor]);
       if (batch.length) {
         await censusBatch(tx, batch, census, { checkout, policy, incarnation: source!.incarnation, sample: opts.sample, collect: opts.collect, pending: opts.evidence ? pending : undefined });
@@ -202,7 +210,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
   }
   if (pending.length) await settleUnrecorded(engine, census, checkout!, pending, { sample: opts.sample, collect: opts.collect, read: census.complete });
   await engine.transaction(async tx => {
-    await tx.executeRaw('SET TRANSACTION READ ONLY');
+    await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await countSourceRows(tx, census);
   });
   return census;
