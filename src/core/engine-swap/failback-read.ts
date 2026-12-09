@@ -56,7 +56,8 @@ const CHUNK_FIELDS = ['chunk_index', 'chunk_text', 'chunk_source', 'model', 'tok
   'start_line', 'end_line', 'parent_symbol_path', 'doc_comment', 'symbol_name_qualified', 'modality'] as const;
 const LINK_FIELDS = ['to_slug', 'to_source_id', 'link_type', 'context', 'link_source', 'origin_slug', 'origin_source_id', 'origin_field'] as const;
 export const TAKE_FIELDS = ['id', 'row_num', 'claim', 'kind', 'holder', 'weight', 'since_date', 'until_date', 'source', 'superseded_by', 'active',
-  'resolved_at', 'resolved_outcome', 'resolved_quality', 'resolved_value', 'resolved_unit', 'resolved_source', 'resolved_by', 'created_at', 'updated_at'] as const;
+  'resolved_at', 'resolved_outcome', 'resolved_quality', 'resolved_value', 'resolved_unit', 'resolved_source', 'resolved_by', 'created_at', 'updated_at',
+  'trust_tier', 'write_origin'] as const;
 export const FILE_FIELDS = ['id', 'source_id', 'page_slug', 'filename', 'storage_path', 'mime_type', 'size_bytes', 'content_hash', 'metadata', 'created_at'] as const;
 export const FACT_FIELDS = ['id', 'source_id', 'entity_slug', 'fact', 'kind', 'visibility', 'notability', 'context', 'valid_from', 'valid_until',
   'expired_at', 'superseded_by', 'consolidated_at', 'consolidated_into', 'source', 'source_session', 'confidence', 'embedded_at', 'created_at',
@@ -195,7 +196,13 @@ async function takesOf(engine: BrainEngine, pageId: number): Promise<Plain[]> {
   for (const active of [true, false]) {
     for (let offset = 0; ; offset += PAGE_TAKES_LIMIT) {
       const rows = await engine.listTakes({ page_id: pageId, active, limit: PAGE_TAKES_LIMIT, offset });
-      out.push(...rows.map(t => pick(t, TAKE_FIELDS)));
+      for (const t of rows) {
+        // listTakes deliberately exposes only the public Take contract. The
+        // typed attribution read is the served path for a take's stored tier
+        // and origin, so failback can preserve them without raw Rust SQL.
+        const trust = await engine.readRowAttribution({ kind: 'take', pageId, rowNum: Number(t.row_num) });
+        out.push(pick({ ...t, trust_tier: trust?.trust_tier ?? 'unknown', write_origin: trust?.write_origin ?? null }, TAKE_FIELDS));
+      }
       if (rows.length < PAGE_TAKES_LIMIT) break;
     }
   }

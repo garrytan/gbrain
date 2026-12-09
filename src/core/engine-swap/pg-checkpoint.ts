@@ -62,7 +62,7 @@ export const SYSTEM_PG_TOOLS: PgTools = {
 };
 
 const TABLES_SQL = `SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') ORDER BY c.relname COLLATE "C"`;
+  WHERE n.nspname = current_schema() AND c.relkind = 'r' ORDER BY c.relname COLLATE "C"`;
 
 function gbrainRoot(home?: string): string {
   return resolve(home ? join(home, '.gbrain') : configDir());

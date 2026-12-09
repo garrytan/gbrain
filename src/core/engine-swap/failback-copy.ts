@@ -14,6 +14,7 @@ import { carryChunkMetadata } from '../embed-stale.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../chunkers/recursive.ts';
 import { normalizeAliasList } from '../search/alias-normalize.ts';
 import { withGraduationRun } from '../persistence/graduation-schema.ts';
+import { withTrustBackfill, withTrustKeep, withTrustPromotion } from '../persistence/context.ts';
 import {
   canonical, differingParts, embeddingsAgree, FACT_FIELDS, FILE_FIELDS, hashOf, readConfig, readFacts, readOpenLoops,
   PAGE_PARTS, readPageImage, readSources, refKey, TAKE_FIELDS, type FactImage, type PageImage, type PagePart, type PageRef,
@@ -180,7 +181,9 @@ async function writePage(tx: BrainEngine, d: PageDiff): Promise<void> {
     await tx.executeRaw('DELETE FROM takes WHERE page_id = $1 AND NOT (id = ANY($2::bigint[]))', [pageId, keep]);
     // created_at / updated_at travel when the read returned them for every row; otherwise the primary's defaults apply.
     const cols = ['page_id', ...TAKE_FIELDS].filter(c => !(c === 'created_at' || c === 'updated_at') || takes.every(t => t[c] != null));
-    await upsertById(tx, 'takes', cols, takes.map(t => cols.map(c => (c === 'page_id' ? pageId : c === 'superseded_by' ? null : t[c] ?? null))));
+    await upsertById(tx, 'takes', cols, takes.map(t => cols.map(c =>
+      c === 'page_id' ? pageId : c === 'superseded_by' ? null : c === 'write_origin' ? jsonText(t[c]) : t[c] ?? null)),
+    { write_origin: '::text::jsonb' });
     for (const t of takes) if (t.superseded_by != null) await tx.executeRaw('UPDATE takes SET superseded_by = $1 WHERE id = $2', [t.superseded_by, t.id]);
   }
   if (parts.has('files')) {
@@ -210,7 +213,11 @@ export interface CopyReport { pages: number; facts: number; open_loops: number; 
  * diff names only what is still different.
  */
 export async function copyBack(primary: BrainEngine, runId: string, diff: FailbackDiff, progress?: (line: string) => void): Promise<CopyReport> {
-  const run = <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => withGraduationRun(primary, runId, fn);
+  // These rows already passed the Rust writer's trust gate. Replaying them on the
+  // fenced primary must preserve that decision rather than restamping them as a
+  // new failback write; the trigger settings remain transaction-local.
+  const run = <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => withGraduationRun(primary, runId, tx =>
+    withTrustBackfill(tx, () => withTrustPromotion(tx, 'user_confirmed', () => withTrustKeep(tx, ['facts', 'takes'], () => fn(tx)))));
   const { sources: rSources, facts: rFacts, loops: rLoops, config: rConfig } = diff.rust;
   if (diff.sources.add.length || diff.sources.change.length) {
     await run(async tx => {
@@ -247,8 +254,8 @@ export async function copyBack(primary: BrainEngine, runId: string, diff: Failba
       const cols = [...FACT_FIELDS, 'embedding'];
       await upsertById(tx, 'facts', cols, ids.map(id => {
         const f = rFacts.get(id)!;
-        return cols.map(c => (c === 'embedding' ? vectorText(f.embedding) : c === 'superseded_by' ? null : f.row[c] ?? null));
-      }), { embedding: `::text::${vt}` });
+        return cols.map(c => c === 'embedding' ? vectorText(f.embedding) : c === 'superseded_by' ? null : c === 'write_origin' ? jsonText(f.row[c]) : f.row[c] ?? null);
+      }), { embedding: `::text::${vt}`, write_origin: '::text::jsonb' });
       for (const id of ids) {
         const sup = rFacts.get(id)!.row.superseded_by;
         if (sup != null) await tx.executeRaw('UPDATE facts SET superseded_by = $1 WHERE id = $2', [sup, id]);

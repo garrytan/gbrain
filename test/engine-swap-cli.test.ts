@@ -45,6 +45,19 @@ async function run(args: string[], extra: Partial<EngineSwapCliDeps> = {}) {
 }
 
 describe('engine swap --plan', () => {
+  test('a running swap refuses an ambient DATABASE_URL before opening any engine', async () => {
+    let opened = false;
+    let error = '';
+    const code = await runEngineSwap(['--to', 'rust', '--resume', '--json'], {
+      env: { DATABASE_URL: 'postgresql://ambient.example/prod', HOME: home }, home, resolveBrain: () => 'host',
+      openEngine: async () => { opened = true; return engine; },
+      writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? ''; return r.exitCode; },
+    });
+    expect(code).not.toBe(0);
+    expect(JSON.parse(error)).toMatchObject({ code: 'engine_swap_refused', reason: 'route_override' });
+    expect(opened).toBe(false);
+  });
+
   test('a service definition that cannot be read is marked unread, not listed as setting nothing', async () => {
     const fakeHome = mkdtempSync(join(tmpdir(), 'gbrain-swap-svc-'));
     try {
