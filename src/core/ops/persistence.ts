@@ -157,15 +157,23 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   };
   // Hidden blocks keep their bytes across edits, so the stored body's hidden lines are the lines the diff quotes.
   const hiddenLines = new Set<string>();
+  const collectLines = async (body: string): Promise<void> => {
+    for (const block of citationBlocks(body)) {
+      if (!block.source || !await isHidden(block.source)) continue;
+      for (const line of block.text.split('\n')) hiddenLines.add(line);
+    }
+  };
   try {
     const page = await ctx.engine.getPage(slug, { sourceId });
-    if (page && !page.deleted_at) {
-      for (const block of citationBlocks(`${page.compiled_truth ?? ''}\n${page.timeline ?? ''}`)) {
-        if (!block.source || !await isHidden(block.source)) continue;
-        for (const line of block.text.split('\n')) hiddenLines.add(line);
-      }
+    if (page && !page.deleted_at) await collectLines(`${page.compiled_truth ?? ''}\n${page.timeline ?? ''}`);
+  } catch { // silent-read-ok: a segmented page's whole-body read refuses (page_body_segmented); its segments are streamed below
+    const [snapshot, { segmentedHiddenCitationLines }] = await Promise.all([
+      ctx.engine.readPageSnapshot(slug, { sourceId }),
+      import('../persistence/page-edit.ts'),
+    ]);
+    if (snapshot && !snapshot.page.deleted_at && snapshot.page.id != null && snapshot.bodyGeneration != null) {
+      for (const line of await segmentedHiddenCitationLines(ctx.engine, sourceId, { id: snapshot.page.id, generation: snapshot.bodyGeneration }, isHidden)) hiddenLines.add(line);
     }
-  } catch { // silent-read-ok: the redaction is best-effort on the stored body; a segmented page's getter refuses (page_body_segmented) and keeps the diff's own block attribution
   }
   const out: string[] = [];
   let inHiddenBlock = false;

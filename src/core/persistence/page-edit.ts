@@ -1538,15 +1538,27 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
     if (cut !== null || carry.length <= CARRY_MAX_CHARS) return;
     const head = carry.slice(0, CARRY_MAX_CHARS);
     scan(head); // the head's finished lines, and the cut line too when its source ends inside the head
-    carry = '';
     const lines = head.split('\n');
     const line = lines[lines.length - 1]!;
     const en = TIMELINE_LINE_RE.exec(line), cn = en ? null : TIMELINE_LINE_RE_CN.exec(line);
     const rest = en ? (en[2]!.includes('|') ? en[3]! : '') : cn ? (cn[4]!.includes('|') ? cn[5]! : '') : '';
+    const remainder = carry.slice(CARRY_MAX_CHARS);
+    carry = '';
     if (rest === '' || findTimelineSourceDelimiter(rest) >= 0) return; // no bullet, no pipe, or the source is already named
+    // The line's bytes past the head belong to its rest: seed the source with them (capped), so a delimiter between
+    // the head and the row's end is still found and no window of the line is ever skipped.
     let depth = 0;
     for (let i = 0; i < rest.length; i++) { const c = rest[i]!; if (c === '[' || c === '(') depth++; else if (c === ']' || c === ')') { if (depth > 0) depth--; } }
-    cut = { source: rest, scanned: rest.length, depth };
+    const room = SOURCE_MAX_CHARS + 1 - rest.length;
+    cut = { source: rest + remainder.slice(0, room), scanned: rest.length, depth };
+    const walked = delimiterAt(cut.source, rest.length, depth);
+    if (walked.at >= 0) { const source = cut.source.slice(0, walked.at).trim(); if (source) sources.add(source); cut = null; return; }
+    cut.scanned = cut.source.length;
+    cut.depth = walked.depth;
+    if (remainder.length > room) {
+      throw editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
+        'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+    }
   };
   /** The cut line's next piece; a piece ending without a newline extends it, the newline closes it. */
   const extendCut = (piece: string, closed: boolean): void => {
@@ -1596,6 +1608,22 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
       'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
   }
   return sources;
+}
+
+/** The lines of a segmented page's citation blocks, for the receipt redactor: a diff line that quotes one must blank
+ * even when its hunk opens inside the block. Blocks come from the streamed segments; a block's lines are listed only
+ * when `hidden` (called with the block's raw source) reports the cited page unreadable to the receipt's reader. */
+export async function segmentedHiddenCitationLines(engine: BrainEngine, sourceId: string,
+  page: Pick<SplicePage, 'id' | 'generation'>, hidden: (source: string) => Promise<boolean>): Promise<string[]> {
+  const parts: Uint8Array[] = [];
+  for await (const [, bytes] of rowTexts(engine, sourceId, await engine.readManifest(page.id, { generation: page.generation }))) parts.push(bytes);
+  const body = Buffer.concat(parts).toString('utf8');
+  const out: string[] = [];
+  for (const block of citationBlocks(body)) {
+    if (!block.source || !await hidden(block.source)) continue;
+    for (const line of block.text.split('\n')) out.push(line);
+  }
+  return out;
 }
 
 export async function prepareSegmentedEditMutation(engine: BrainEngine, row: WriteRequest, stored: PageSnapshot): Promise<PreparedMutation | null> {

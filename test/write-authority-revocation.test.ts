@@ -47,6 +47,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { submissionAuthority, ownRequestAccessible } from '../src/core/persistence/authority.ts';
 import { admitWrite, claimNextWrite, getWriteRequestById } from '../src/core/persistence/journal.ts';
+import { createSegmentedPage } from './helpers/segmented-page.ts';
 import { preparePageMutation } from '../src/core/persistence/page-prepare.ts';
 import { publishMutation } from '../src/core/persistence/coordinator.ts';
 import { addMember, bindCredential, addGroup } from '../src/core/access/members.ts';
@@ -362,6 +363,45 @@ for (const kind of testBackends()) {
       // The reader's own read of the cited page is refused under the same floor (the auth snapshot carries it).
       const denied = await call({ ...auth, minTrust: 'user_confirmed' } as Auth, 'get_page', { slug: CITED });
       expect([denied.isError, denied.body.code]).toEqual([true, 'page_not_found']);
+    });
+  }, 180_000);
+
+  test(`a segmented receipt's diff blanks a hunk that opens inside a hidden citation (${kind})`, async () => {
+    await fixture(kind, async () => {
+      const CAROL = 'carol-seg-example';
+      await addMember(engine, CAROL);
+      const auth = await memberAuth(CAROL);
+      const CITED = 'notes/f-cited-secret';
+      const TARGET = 'notes/f-edit-target';
+      const citedBody = 'A substantive cited secret page body worth quoting.';
+      const citedPage = { type: 'note', title: 'F cited secret', timeline: '', compiled_truth: citedBody, frontmatter: { readable_by: [CAROL] } };
+      await engine.putPage(CITED, citedPage, { sourceId: 'default' });
+      // The block holds five indented lines: an edit of the last one leaves its hunk opening on the fourth, with the
+      // block's bullet in an earlier hunk, so the redactor needs the stored body, not the diff's own attribution.
+      const block = [`**2026-12-01** | ${CITED} — ${citedBody}`, '  continuation-one', '  continuation-two', '  continuation-three', '  continuation-four', '  continuation-five'].join('\n');
+      await createSegmentedPage(engine, { slug: TARGET, truth: `Intro.\n${block}\n${'filler line\n'.repeat(120_000)}End.` });
+      const remote = (a: Auth) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
+      const call = async (a: Auth, name: string, params: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, name, params, remote(a));
+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
+      };
+      // The edit commits while the citation is readable; the stored diff quotes the block's tail continuations.
+      const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+      const committed = await call(auth, 'edit_page', { slug: TARGET, expected_revision: revision, edits: [{ old_text: 'continuation-five', new_text: 'continuation-five edited' }], request_id: randomUUID() });
+      expect(committed.isError).toBe(false);
+      const requestId = String(committed.body.request_id);
+      const before = await call(auth, 'get_write_request', { request_id: requestId });
+      const beforeDiff = String((before.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+      expect(beforeDiff).toContain('continuation-four');
+      // The cited page is revoked after the commit: the same receipt blanks every line of the block.
+      const revoked = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
+      await engine.putPage(CITED, { ...citedPage, frontmatter: { readable_by: ['nobody-example'] } }, { sourceId: 'default', expectedRevision: revoked });
+      const after = await call(auth, 'get_write_request', { request_id: requestId });
+      expect(after.isError).toBe(false);
+      const diff = String((after.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+      expect(diff).not.toContain('continuation-four');
+      expect(diff).not.toContain(citedBody);
+      expect(diff).toContain('[hidden]');
     });
   }, 180_000);
 }
