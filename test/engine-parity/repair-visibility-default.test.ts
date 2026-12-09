@@ -9,7 +9,7 @@
  *   `gbrain repair visibility --apply --json` command and `gbrain repair --all --apply --json`; the printed JSON answers
  *   are byte-equal once ids, hashes and times are replaced by their shape.
  */
-import { describe, expect, spyOn, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,10 +27,10 @@ import postgres from '#postgres';
 import { deadlineBoundEngine, withStatementDeadline } from '../../src/core/statement-deadline.ts';
 import { readDeadline, readDeadlineSignal } from '../../src/core/read-deadline.ts';
 import { peoplePromotionsPendingCheck } from '../../src/commands/doctor/checks/people-promotions.ts';
+import { capabilityRefusal, capabilityUnknownCheck } from '../../src/commands/doctor/budget.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { openRustBrain, removeBrainDir, rustArmRequested } from './rust-arm.ts';
-import { STORE_ABSENT_PROBE_TABLES } from '../../src/core/rust-engine/store-members/purge-absent-stores.ts';
 
 const { parityTest } = parityArms(testBackends());
 const quiet = { info() {}, warn() {}, error() {} } as never;
@@ -197,7 +197,17 @@ const receiptOracle = (engine: BrainEngine, sourceIds: readonly string[] | null)
 for (const backend of receiptBackends) {
   test(`direct doctor receipt health succeeds without an accepted refusal (${backend})`, async () => {
     await withReceiptEngine(backend, async engine => {
-      // The actual doctor entry point must succeed: a thrown raw-SQL refusal is a test failure, never an accepted result.
+      // Rust reports the named loss, not a healthy zero. Owner: 9.4 -> 5b-07 (C1=false doctor).
+      // Engineering-only pin expires end of December 15, 2026 PST; no merge clearance.
+      if (backend === 'rust') {
+        let error: unknown;
+        try { await peoplePromotionsPendingCheck(engine); } catch (caught) { error = caught; }
+        const refusal = capabilityRefusal(error);
+        expect(refusal).not.toBeNull();
+        if (!refusal) throw new Error('missing native receipt storage must refuse');
+        expect(capabilityUnknownCheck('people_promotions_pending', refusal).details?.health).toBe('unknown');
+        return;
+      }
       const check = await peoplePromotionsPendingCheck(engine);
       expect([check.name, check.status, check.details?.pending]).toEqual(['people_promotions_pending', 'ok', 0]);
       expect(check.message).toBe(backend === 'rust' ? 'No people promote receipts.' : 'Every people promote settled.');
@@ -253,18 +263,12 @@ for (const backend of receiptBackends) {
       });
     }, 120_000);
   } else {
-    test('typed Rust receipts report genuine absence and fail closed if the storage invariant changes', async () => {
+    test('typed Rust receipts keep health unknown until native storage exists', async () => {
       await withReceiptEngine('rust', async engine => {
         for (const sourceIds of [null, [], ['default'], ['unknown']] as const) {
-          expect(await engine.listPendingPeoplePromotionReceipts(sourceIds)).toBeNull();
+          await expect(engine.listPendingPeoplePromotionReceipts(sourceIds)).rejects.toMatchObject({ code: 'engine_capability_missing' });
         }
-        const actualHas = STORE_ABSENT_PROBE_TABLES.has.bind(STORE_ABSENT_PROBE_TABLES);
-        const has = spyOn(STORE_ABSENT_PROBE_TABLES, 'has').mockImplementation(name => name === 'people_promotion_receipts' ? false : actualHas(name));
-        try {
-          await expect(engine.listPendingPeoplePromotionReceipts(null)).rejects.toMatchObject({ code: 'engine_capability_missing' });
-          await expect(peoplePromotionsPendingCheck(engine)).rejects.toMatchObject({ code: 'engine_capability_missing' });
-        } finally { has.mockRestore(); }
-        expect(await engine.listPendingPeoplePromotionReceipts(null)).toBeNull();
+        await expect(peoplePromotionsPendingCheck(engine)).rejects.toMatchObject({ code: 'engine_capability_missing' });
         await engine.disconnect();
         await expect(engine.listPendingPeoplePromotionReceipts(null)).rejects.toMatchObject({ code: 'engine_closed' });
       });

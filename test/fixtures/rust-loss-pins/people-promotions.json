@@ -1,0 +1,10 @@
+{
+  "loss": "people_promotions_pending health unknown: Rust has no native receipt storage",
+  "owner": "9.4 receipt storage -> 5b slice 5b-07 (C1=false doctor)",
+  "followUp": "Add native receipt storage and a populated typed reader, then match PGLite doctor output bytes or the reference typed refusal bytes and remove this pin.",
+  "expiresAt": "2026-12-16T07:59:59.999Z",
+  "expiresLocal": "End of December 15, 2026 PST",
+  "mergeBlockedUntilReferenceBytesMatch": true,
+  "engineeringTestOnly": true,
+  "autoExtend": false
+}
