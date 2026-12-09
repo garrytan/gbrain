@@ -1,9 +1,10 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import ts from 'typescript';
-import { canonicalTypeText, equivalentMethodContracts, preserveEquivalentSpellings, type TypeSurfaceEntry } from './helpers/export-surface.ts';
+import pkg from '../package.json';
+import { canonicalTypeText, equivalentMethodContracts, preserveEquivalentSpellings, stripImportQualifiers, typeSurface, type TypeSurfaceEntry } from './helpers/export-surface.ts';
 
 function surface(member: string, catalog: string): Record<string, TypeSurfaceEntry[]> {
   return {
@@ -82,6 +83,35 @@ test('export normalization preserves punctuation inside literal types', () => {
   for (const [left, right] of [['"{b;a}"', '"{a;b}"'], ['"Array<string>"', '"string[]"'], ['"b | a"', '"a | b"']]) {
     expect(canonicalTypeText(left!)).not.toBe(canonicalTypeText(right!));
   }
+});
+
+test('export capture preserves optional-union syntax inside literal types', () => {
+  const first = '"key?: string | undefined"';
+  const second = '"key?: string"';
+  const helperPreservesLiteral = stripImportQualifiers(first) !== stripImportQualifiers(second);
+
+  const subpath = './export-surface-literal-probe';
+  const file = join(import.meta.dir, '..', 'src', 'core', 'export-surface-literal-probe.ts');
+  const exports = pkg.exports as Record<string, string>;
+  try {
+    exports[subpath] = './src/core/export-surface-literal-probe.ts';
+    writeFileSync(file, `export type LiteralProbe = ${first};\n`);
+    const before = typeSurface()[subpath];
+    writeFileSync(file, `export type LiteralProbe = ${second};\n`);
+    const after = typeSurface()[subpath];
+    expect({ helperPreservesLiteral, capturePreservesLiteral: JSON.stringify(after) !== JSON.stringify(before) }).toEqual({ helperPreservesLiteral: true, capturePreservesLiteral: true });
+  } finally {
+    delete exports[subpath];
+    unlinkSync(file);
+  }
+}, 120_000);
+
+test('import qualifier normalization preserves literal contents and union spelling', () => {
+  expect(stripImportQualifiers('import("src/core/a.ts").Thing')).toBe('Thing');
+  expect(stripImportQualifiers('"import(\\"src/core/a.ts\\").Thing"')).toBe('"import(\\"src/core/a.ts\\").Thing"');
+  expect(stripImportQualifiers('__@Thing@7')).toBe('[Thing]');
+  expect(stripImportQualifiers('"__@Thing@7"')).toBe('"__@Thing@7"');
+  expect(stripImportQualifiers('"second" | "first"')).toBe('"first" | "second"');
 });
 
 test('canonical type spelling treats nested Array syntax as equivalent', () => {

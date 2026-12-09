@@ -60,11 +60,58 @@ const FLAGS =
  * pinned.
  */
 export function stripImportQualifiers(text: string): string {
-  return normalizeLiteralUnionOrder(canonicalOptionalUndefined(text.replace(/import\("[^"]*"\)\./g, '').replace(/__@([A-Za-z0-9_$]+)@\d+/g, '[$1]')));
+  const withoutImports = stripCheckerImportQualifiers(text);
+  return normalizeOutsideLiteralTokens(withoutImports, (safeText, literalToken) =>
+    normalizeLiteralUnionOrder(canonicalOptionalUndefined(safeText.replace(/__@([A-Za-z0-9_$]+)@\d+/g, '[$1]')), literalToken));
 }
 
-function normalizeLiteralUnionOrder(text: string): string {
-  return text.replace(/(?:"[^"]+"|'[^']+'|null|undefined)(?: \| (?:"[^"]+"|'[^']+'|null|undefined))+/g, (part) => part.split(' | ').sort().join(' | '));
+function stripCheckerImportQualifiers(text: string): string {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  const tokens: Array<{ kind: ts.SyntaxKind; start: number; end: number }> = [];
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    tokens.push({ kind, start: scanner.getTokenPos(), end: scanner.getTextPos() });
+  }
+  let out = '';
+  let cursor = 0;
+  for (let index = 0; index + 4 < tokens.length; index++) {
+    const [keyword, open, path, close, dot] = tokens.slice(index, index + 5);
+    if (keyword!.kind !== ts.SyntaxKind.ImportKeyword || open!.kind !== ts.SyntaxKind.OpenParenToken ||
+      path!.kind !== ts.SyntaxKind.StringLiteral || close!.kind !== ts.SyntaxKind.CloseParenToken || dot!.kind !== ts.SyntaxKind.DotToken) continue;
+    out += text.slice(cursor, keyword!.start);
+    cursor = dot!.end;
+    index += 4;
+  }
+  return out + text.slice(cursor);
+}
+
+function normalizeOutsideLiteralTokens(text: string, normalize: (safeText: string, literalToken: string) => string): string {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  const literals: string[] = [];
+  let prefix = '__gbrain_export_surface_literal_';
+  while (text.includes(prefix)) prefix += '_';
+  let safeText = '';
+  let cursor = 0;
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    if (kind !== ts.SyntaxKind.StringLiteral && kind !== ts.SyntaxKind.NoSubstitutionTemplateLiteral &&
+      kind !== ts.SyntaxKind.TemplateHead && kind !== ts.SyntaxKind.TemplateMiddle && kind !== ts.SyntaxKind.TemplateTail) continue;
+    const start = scanner.getTokenPos();
+    const end = scanner.getTextPos();
+    const literal = text.slice(start, end);
+    if (kind === ts.SyntaxKind.StringLiteral && !/[{};|<>()\[\]?&]/.test(scanner.getTokenValue()) &&
+      !/__@[A-Za-z0-9_$]+@\d+/.test(literal)) continue;
+    safeText += text.slice(cursor, start);
+    safeText += `${prefix}${literals.length}__`;
+    literals.push(literal);
+    cursor = end;
+  }
+  safeText += text.slice(cursor);
+  const literalToken = `${prefix}\\d+__`;
+  return literals.reduce((normalized, literal, index) => normalized.replaceAll(`${prefix}${index}__`, literal), normalize(safeText, literalToken));
+}
+
+function normalizeLiteralUnionOrder(text: string, literalToken: string): string {
+  const token = `(?:${literalToken}|"[^"]+"|'[^']+'|null|undefined)`;
+  return text.replace(new RegExp(`${token}(?: \\| ${token})+`, 'g'), (part) => part.split(' | ').sort().join(' | '));
 }
 
 function kindOf(sym: ts.Symbol): string {
