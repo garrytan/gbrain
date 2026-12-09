@@ -110,6 +110,25 @@ describe('engine parity: segmented projection claims and segmented import member
     return out;
   });
 
+  parityTest('renewSegmentedProjectionClaim refuses a non-holder on a populated queued page', {
+    methods: ['renewSegmentedProjectionClaim'], timeout: 60_000,
+  }, async (engine) => {
+    await publish(engine);
+    const result = await engine.renewSegmentedProjectionClaim(REF, claimOf(8));
+    expect(result).toBe(false);
+    return result;
+  });
+
+  parityTest('releaseSegmentedProjectionClaim leaves a populated queue ready for the next claimant', {
+    methods: ['releaseSegmentedProjectionClaim', 'claimSegmentedProjection'], timeout: 60_000,
+  }, async (engine) => {
+    await publish(engine);
+    await engine.releaseSegmentedProjectionClaim(REF, claimOf(8));
+    const result = await engine.claimSegmentedProjection(REF, claimOf(9));
+    expect(result).toBe('claimed');
+    return result;
+  });
+
   parityTest('readSegmentedProjectionPage answers the live segmented page and null for inline, deleted, missing and other-source pages', {
     methods: ['readSegmentedProjectionPage', 'createSegmentedPageShell', 'putPage', 'softDeletePage'],
   }, async (engine, backend) => {

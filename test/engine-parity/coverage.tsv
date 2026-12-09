@@ -514,9 +514,9 @@ readPageDateFieldsByIds	relational_page_reads	yes	1	no	yes	yes	serves
 readPageSynopses	relational_page_reads	yes	1	no	yes	yes	serves
 readSeedTitleSlugs	relational_page_reads	yes	1	no	yes	yes	serves
 listAttendanceMatches	attendance_matches	yes	1	no	yes	yes	serves
-claimSegmentedProjection	segmented_import	yes	1	no	yes	yes	serves
-renewSegmentedProjectionClaim	segmented_import	yes	1	no	yes	yes	serves
-releaseSegmentedProjectionClaim	segmented_import	yes	1	no	yes	yes	serves
+claimSegmentedProjection	segmented_import	yes	2	no	yes	yes	serves
+renewSegmentedProjectionClaim	segmented_import	yes	2	no	yes	yes	serves
+releaseSegmentedProjectionClaim	segmented_import	yes	2	no	yes	yes	serves
 readChunkInputHashes	segmented_import	yes	1	no	yes	yes	serves
 clearCodeEdgesLeavingChunks	segmented_import	yes	2	no	yes	yes	serves
 listGlobalPurgeWithdrawals	segmented_import	yes	2	no	yes	yes	serves
