@@ -25,7 +25,6 @@ import { scanCanonicalFences, targetFenceRefusal } from '../fence-repair/refusal
 import type { BrainEngine } from '../engine.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { ManifestRow } from '../page-body/types.ts';
-import type { StoredRegion } from '../page-body/segmenter.ts';
 import type { BodyReplacement, SplicePage } from '../page-body/splice.ts';
 import { spliceWork } from '../page-body/splice.ts';
 import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
@@ -83,7 +82,7 @@ export interface EditWorkLimits { maxScanBytes?: number; maxGrowthBytes?: number
 /** A stored-body byte range (truth bytes then timeline bytes, as get_page window reads return it in `edit_target`) that every match must lie in. */
 export interface EditWithin { byte_start: number; byte_end: number; }
 /** `hiddenSource`: a citation block whose cited page the writer cannot read. It renders as nothing and no edit reaches into or across it. */
-interface Segment { canonical: string; view: string; editable: boolean; hiddenSource?: boolean; }
+interface Segment { canonical: string; view: string; editable: boolean; hiddenSource?: boolean; guardedPrefix?: number; }
 
 const MARKERS = [FACTS_FENCE_BEGIN, FACTS_FENCE_END, TAKES_FENCE_BEGIN, TAKES_FENCE_END];
 const MARKER_PATTERN = new RegExp(MARKERS.map(m => m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
@@ -383,15 +382,22 @@ function bodySegments(body: string, remote: boolean, segmented: boolean, omitRow
 function hideCitations(body: string, hiddenSources: ReadonlySet<string>): Segment[] {
   const pieces: Segment[] = [];
   let sawVisible = false;
+  let previousHidden = false;
   citationBlocks(body).forEach((block, index) => {
     const lead = index > 0 ? '\n' : '';
     if (hiddenSources.has(block.source)) {
       pieces.push({ canonical: lead + block.text, view: '', editable: false, hiddenSource: true });
+      previousHidden = true;
       return;
     }
     if (lead && !sawVisible) pieces.push({ canonical: lead, view: '', editable: false, hiddenSource: true });
-    pieces.push(text((sawVisible ? lead : '') + block.text));
+    const visible = text((sawVisible ? lead : '') + block.text);
+    // Keep the canonical/view layout byte-identical while disallowing an edit
+    // from consuming the separator after a hidden citation.
+    if (previousHidden && lead) visible.guardedPrefix = lead.length;
+    pieces.push(visible);
     sawVisible = true;
+    previousHidden = false;
   });
   return pieces;
 }
@@ -497,7 +503,10 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
       ranges.push({ start: offset, end: offset + segment.view.length, index: i, canonical: canonicalOffset });
       offset += segment.view.length; canonicalOffset += segment.canonical.length;
     });
-    const inside = (at: number) => ranges.find(r => segments[r.index].editable && at >= r.start && at + edit.old_text.length <= r.end);
+    const inside = (at: number) => ranges.find(r => {
+      const segment = segments[r.index];
+      return segment.editable && at >= r.start + (segment.guardedPrefix ?? 0) && at + edit.old_text.length <= r.end;
+    });
     const expected = edit.expect_matches ?? 1;
     // Explicit expect_matches (1..100) uses non-overlapping counting; omitting expect_matches retains legacy uniqueness semantics.
     const nonOverlapping = edit.expect_matches !== undefined;
@@ -738,7 +747,6 @@ export function applyPageSectionEdit(
     if (!seg.editable) (seg.hiddenSource ? hiddenRanges : protectedRanges).push({ start: bytePos, end: bytePos + len });
     bytePos += len;
   }
-
   const rep = resolveSectionReplacement(page.slug, scan, section, protectedRanges, maxGrowthBytes, hiddenRanges);
   const newTruthBuf = Buffer.concat([truthBuf.subarray(0, rep.start), rep.bytes, truthBuf.subarray(rep.end)]);
   const newTruth = newTruthBuf.toString('utf8');
@@ -1345,10 +1353,19 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
  */
 async function assertSegmentedCitationsReadable(engine: BrainEngine, authority: WriteAuthority, page: Pick<SplicePage, 'id' | 'generation'>): Promise<void> {
   const sources = new Set<string>();
-  const decoder = new TextDecoder('utf-8');
+  let decoder = new TextDecoder('utf-8');
   let carry = '';
   const scan = (text: string) => { for (const block of citationBlocks(text)) if (block.source) sources.add(block.source); };
-  for await (const [, bytes] of rowTexts(engine, authority.sourceId, await engine.readManifest(page.id, { generation: page.generation }))) {
+  let region: 'truth' | 'timeline' | undefined;
+  for await (const [row, bytes] of rowTexts(engine, authority.sourceId, await engine.readManifest(page.id, { generation: page.generation }))) {
+    // Truth and timeline are separate physical regions; joining them can hide
+    // a timeline citation behind truth's final unterminated line.
+    if (region !== undefined && row.region !== region) {
+      scan(carry + decoder.decode());
+      carry = '';
+      decoder = new TextDecoder('utf-8');
+    }
+    region = row.region;
     const lines = (carry + decoder.decode(bytes, { stream: true })).split('\n');
     carry = lines.pop() ?? '';
     scan(lines.join('\n'));

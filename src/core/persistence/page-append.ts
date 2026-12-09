@@ -226,7 +226,11 @@ async function segmentedRegionTail(engine: BrainEngine, sourceId: string, page: 
     if (!text) throw new Error(`Segment text ${Buffer.from(r.sha256).toString('hex')} of page ${page.id} is missing.`);
     return text;
   }));
-  const guarded = tail.some(r => r.guarded) || (!!hidden && await tailCitesHidden(engine, sourceId, raw.toString('utf8'), true, hidden));
+  // A forced segment boundary may split one oversized citation line. Its tail
+  // has no reliable header or indentation to classify, so remote hash grading
+  // must fail closed rather than turn that hidden text into an oracle.
+  const continuation = tail.some(row => row.cutKind === 'forced');
+  const guarded = tail.some(r => r.guarded) || (!!hidden && (continuation || await tailCitesHidden(engine, sourceId, raw.toString('utf8'), true, hidden)));
   return { region, bytes: raw.subarray(Math.max(0, raw.length - APPEND_TAIL_BYTES)), guarded };
 }
 
