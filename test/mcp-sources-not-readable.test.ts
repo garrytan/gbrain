@@ -28,6 +28,7 @@ import { callTool, clientCredentialsToken, envelopeOf, legacyToken, ownerCookie,
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { noGrantFloorNext } from '../src/commands/sources-add-next.ts';
+import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 
 const HIDDEN = 'source-hidden';
 const CANARY = 'harbourcanary';
@@ -222,6 +223,19 @@ for (const kind of testBackends()) {
           const out = await dispatchToolCall(engine, 'list_pages', {}, { remote: true, transport: 'stdio', sourceId: 'default', takesHoldersAllowList: ['world'] });
           expect(out.isError).not.toBe(true);
           expect(JSON.parse(out.content[0]!.text)).toEqual([]);
+        } finally {
+          raw.mockRestore();
+        }
+      }, 60_000);
+
+      test('a refused typed refusal check propagates instead of becoming an empty successful read', async () => {
+        const raw = spyOn(engine, 'readSourcesNotReadable').mockImplementation((async () => {
+          throw capabilityMissing('sources', 'readSourcesNotReadable');
+        }) as never);
+        try {
+          const out = await dispatchToolCall(engine, 'list_pages', {}, { remote: true, transport: 'stdio', sourceId: 'default', takesHoldersAllowList: ['world'] });
+          expect(out.isError).toBe(true);
+          expect(envelopeOf(out).code).toBe('engine_capability_missing');
         } finally {
           raw.mockRestore();
         }

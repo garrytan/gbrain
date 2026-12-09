@@ -30,6 +30,7 @@ import { normalizeAlias } from './alias-normalize.ts';
 import { ALIAS_ORIGIN_RANK, titleName, type AliasOrigin } from '../mentions/aliases.ts';
 import { readIdentitySiblings } from '../mentions/siblings.ts';
 import { linkableTypesFor, loadSourcePack, readMentionPolicy } from '../mentions/policy.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 export const DEFAULT_ALIAS_FANOUT_MAX = 4;
 export const FANOUT_ROWS_PER_ALIAS = 5;
@@ -105,12 +106,21 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
   const titleRead = (async () => {
     const policy = await readMentionPolicy(engine);
     const types = [...new Set((await Promise.all(sources.map(async s => linkableTypesFor(await loadSourcePack(engine, s), policy)))).flat())];
-    return engine.findPagesByTitles(norms, sources, types, { excludePrivate: scope.excludePrivate }).catch(() => []);
+    return engine.findPagesByTitles(norms, sources, types, { excludePrivate: scope.excludePrivate }).catch(error => {
+      rethrowCapabilityRefusal(error);
+      return [];
+    });
   })();
   const [aliasHits, titleRows, caseRows] = await Promise.all([
-    engine.resolveAliases(norms, scope).catch(() => new Map<string, Array<{ slug: string; source_id: string }>>()),
+    engine.resolveAliases(norms, scope).catch(error => {
+      rethrowCapabilityRefusal(error);
+      return new Map<string, Array<{ slug: string; source_id: string }>>();
+    }),
     titleRead,
-    engine.resolveCaseSensitiveAliases(norms, sources).catch(() => []),
+    engine.resolveCaseSensitiveAliases(norms, sources).catch(error => {
+      rethrowCapabilityRefusal(error);
+      return [];
+    }),
   ]);
   const covered = new Set<number>();
   for (const g of grams) {
@@ -137,7 +147,10 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
 }
 
 async function titleOf(engine: BrainEngine, ref: { slug: string; source_id: string }): Promise<string | null> {
-  return engine.readPageTitle(ref.source_id, ref.slug).catch(() => null);
+  return engine.readPageTitle(ref.source_id, ref.slug).catch(error => {
+    rethrowCapabilityRefusal(error);
+    return null;
+  });
 }
 
 /** The names to fan out over: every alias of `pages` and their identity siblings, ordered by origin then length. */
@@ -150,7 +163,10 @@ async function namesOf(engine: BrainEngine, pages: Array<{ slug: string; source_
     for (const s of sib.pages) all.set(`${p.source_id}\0${s.slug}`, { slug: s.slug, source_id: p.source_id, title: s.title });
   }
   const refs = [...all.values()];
-  const rows = await engine.readPageAliasRows([...new Set(refs.map(r => r.source_id))], refs.map(r => r.slug)).catch(() => []);
+  const rows = await engine.readPageAliasRows([...new Set(refs.map(r => r.source_id))], refs.map(r => r.slug)).catch(error => {
+    rethrowCapabilityRefusal(error);
+    return [];
+  });
   const names = new Map<string, { alias: string; page: string; origin: string; rank: number }>();
   const add = (alias: string, page: string, origin: string) => {
     const norm = normalizeAlias(alias);
@@ -181,7 +197,10 @@ export async function wholeQueryEntityNames(engine: BrainEngine, query: string, 
 }
 
 export async function aliasFanoutMax(engine: BrainEngine): Promise<number> {
-  const raw = await engine.getConfig('search.alias_fanout_max').catch(() => null);
+  const raw = await engine.getConfig('search.alias_fanout_max').catch(error => {
+    rethrowCapabilityRefusal(error);
+    return null;
+  });
   const n = raw == null || raw === '' ? DEFAULT_ALIAS_FANOUT_MAX : Number(raw);
   return Number.isInteger(n) && n >= 0 ? Math.min(n, 16) : DEFAULT_ALIAS_FANOUT_MAX;
 }
@@ -198,7 +217,10 @@ export async function withAliasFanOut(engine: BrainEngine, results: SearchResult
   try {
     const max = await aliasFanoutMax(engine);
     if (max === 0) {
-      const entity = await (resolving ?? resolveQueryEntity(engine, queryText, scope)).catch(() => null);
+      const entity = await (resolving ?? resolveQueryEntity(engine, queryText, scope)).catch(error => {
+        rethrowCapabilityRefusal(error);
+        return null;
+      });
       return { results, ...(entity ? { entity } : {}) };
     }
     const words = (text: string) => normalizeAlias(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -226,7 +248,10 @@ export async function withAliasFanOut(engine: BrainEngine, results: SearchResult
     const searched = names.slice(0, max);
     const skipped = names.slice(max).map(n => n.alias);
     const found = await Promise.all(searched.map(n => searchAliasRequired(engine, n.alias, terms, { ...searchOpts, limit: FANOUT_ROWS_PER_ALIAS })
-      .catch(() => [] as SearchResult[])));
+      .catch(error => {
+        rethrowCapabilityRefusal(error);
+        return [] as SearchResult[];
+      })));
     const seen = new Set(results.map(r => `${r.source_id ?? ''}\0${r.slug}`));
     const fresh: SearchResult[] = [];
     searched.forEach((n, i) => {
@@ -245,7 +270,8 @@ export async function withAliasFanOut(engine: BrainEngine, results: SearchResult
     };
     if (!fresh.length) return { results, fanout, ...(entity ? { entity } : {}) };
     return { results: [...results.slice(0, 2), ...fresh, ...results.slice(2)], fanout, ...(entity ? { entity } : {}) };
-  } catch {
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
     return { results };
   }
 }
