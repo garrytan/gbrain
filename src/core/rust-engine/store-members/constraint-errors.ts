@@ -8,6 +8,7 @@ import { storeCall } from './common.ts';
 /** Which Postgres error a store message is: `new row for relation "t" violates check constraint "c"` and its siblings. */
 const PG_REFUSALS: ReadonlyArray<{ re: RegExp; code: string; names: (m: RegExpExecArray) => [table: string | undefined, constraint: string] }> = [
   { re: /^new row for relation "([^"]+)" violates check constraint "([^"]+)"$/, code: '23514', names: m => [m[1]!, m[2]!] },
+  { re: /^duplicate key value violates unique constraint "(sources_(?:pkey|name_key))"$/, code: '23505', names: m => ['sources', m[1]!] },
   { re: /^duplicate key value violates unique constraint "([^"]+)"$/, code: '23505', names: m => [undefined, m[1]!] },
   { re: /^insert or update on table "([^"]+)" violates foreign key constraint "([^"]+)"$/, code: '23503', names: m => [m[1]!, m[2]!] },
   // A delete of a referenced row: the error's table is the referencing one, as Postgres reports it.

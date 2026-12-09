@@ -44,7 +44,7 @@ export const holdPageEmbedding: StoreMember<[pageId: number, reason: string], vo
 };
 
 export const insertSource: StoreMember<[row: SourceInsert], void> = async (brain, row) => {
-  await storeCall({ member: 'insertSource', sourceId: row.id }, () => brain.insertSource(row.id, row.name, row.local_path, row.config));
+  await refusing('insertSource', () => storeCall({ member: 'insertSource', sourceId: row.id }, () => brain.insertSource(row.id, row.name, row.local_path, row.config)));
 };
 
 export const countSourcePages: StoreMember<[sourceId: string, opts?: { includeDeleted?: boolean }], number> = async (brain, sourceId, opts) =>

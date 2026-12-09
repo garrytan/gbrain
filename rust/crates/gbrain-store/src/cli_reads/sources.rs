@@ -538,7 +538,7 @@ impl Store {
     /// `insertSource(row)`: creates a source with this name, path and config. Like the SQL
     /// primary key and the unique name, a source that already has the id or the name refuses
     /// `constraint_violation` and nothing is written. Source ids are 1 to 32 characters of
-    /// `a-z`, `0-9` and `-` (`invalid_argument` otherwise).
+    /// `a-z`, `0-9` and `-` (the SQL-shaped check refusal otherwise).
     pub fn insert_source(
         &self,
         id: &str,
@@ -547,15 +547,16 @@ impl Store {
         config: &Map<String, Value>,
     ) -> Result<SourceRow> {
         if !valid_source_id(id) {
-            return Err(StoreError::invalid(
-                "a source id is 1 to 32 characters of a-z, 0-9 and -",
+            return Err(StoreError::new(
+                CONSTRAINT_VIOLATION,
+                "new row for relation \"sources\" violates check constraint \"sources_id_check\"",
             ));
         }
         self.write(|tx| {
             if read_source(&*tx, id)?.is_some() {
                 return Err(StoreError::new(
                     CONSTRAINT_VIOLATION,
-                    format!("source \"{id}\" already exists"),
+                    "duplicate key value violates unique constraint \"sources_pkey\"",
                 ));
             }
             if all_sources(&*tx)?
@@ -564,7 +565,7 @@ impl Store {
             {
                 return Err(StoreError::new(
                     CONSTRAINT_VIOLATION,
-                    format!("a source named \"{name}\" already exists"),
+                    "duplicate key value violates unique constraint \"sources_name_key\"",
                 ));
             }
             let record = SourceRecord {

@@ -14,6 +14,25 @@ parityTest('source creation preserves configuration and its exclusive lock has n
   await engine.lockSourceForUpdate('missing');
   return row;
 });
+parityTest('source creation reports duplicate id and name constraints without dropping their SQL fields', {
+  methods: ['insertSource'],
+}, async engine => {
+  await engine.insertSource({ id: 'source-error-a', name: 'Source error A', local_path: null, config: {} });
+  const refusal = async (row: { id: string; name: string }) => {
+    try {
+      await engine.insertSource({ ...row, local_path: null, config: {} });
+      return null;
+    } catch (error) {
+      const e = error as { code?: unknown; constraint?: unknown; constraint_name?: unknown; table?: unknown; table_name?: unknown };
+      return { code: e.code, constraint: e.constraint_name ?? e.constraint, table: e.table_name ?? e.table };
+    }
+  };
+  const duplicateId = await refusal({ id: 'source-error-a', name: 'Source error B' });
+  const duplicateName = await refusal({ id: 'source-error-b', name: 'Source error A' });
+  expect(duplicateId).toEqual({ code: '23505', constraint: 'sources_pkey', table: 'sources' });
+  expect(duplicateName).toEqual({ code: '23505', constraint: 'sources_name_key', table: 'sources' });
+  return { duplicateId, duplicateName };
+});
 parityTest('page embedding holds retain size source and slug filters', {
   methods: ['putPage', 'getPage', 'readPageSizeRows', 'holdPageEmbedding'],
 }, async engine => {
