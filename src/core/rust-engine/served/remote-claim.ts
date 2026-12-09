@@ -111,8 +111,9 @@ function narrows(c: CallerAccess, r: Partial<CallerAccess>): boolean {
     && canonical(c.audience ?? null) === canonical(r.audience ?? null)
     && canonical(c.audienceIdentities ?? []) === canonical(r.audienceIdentities ?? [])
     && canonical(c.actor ?? null) === canonical(r.actor ?? null)
-    && (!c.owner || !!r.owner) && (!c.ownerReads || !!r.ownerReads) && (!c.lineage || !!r.lineage)
-    && (!!c.hidePrivate || !r.hidePrivate)
+    && (c.ownerReads === undefined || !c.ownerReads || (!!c.ownerReads && !!r.ownerReads))
+    && (!c.owner || !!r.owner) && (!c.lineage || !!r.lineage)
+    && (c.hidePrivate === undefined || !!c.hidePrivate || !r.hidePrivate)
     && within(c.privateReadableSources, r.privateReadableSources) && within(c.privateFactSources, r.privateFactSources)
     && within(c.satisfiedRuleIds, r.satisfiedRuleIds) && within(c.audienceKindMembers, r.audienceKindMembers)
     && (r.folderCoverage ?? []).every(f => (c.folderCoverage ?? []).some(g => canonical(g) === canonical(f)))
@@ -155,7 +156,11 @@ export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: O
   // folderCoverage, hidePrivate); the member claim above was answered from the live binding, so nothing promotes a
   // frame to a binding the caller did not prove. A member-key session always carries its record (frame-access.ts,
   // session.ts), so a record-less frame is never a member-key session.
-  const own = await storedAccess();
+  const own = { ...(await storedAccess()) };
+  // Direct-owner reads belong to a direct call with no audience: an audience frame (even one of only the
+  // owner) never carries them, whatever its owner flag says. The store record itself never sets the flag,
+  // so it is derived here once and used on both sides of the comparison below.
+  own.ownerReads = claimed?.audience?.length ? false : !!own.owner;
   // (d) The binding above was read before the store record was built: a credential rebound to a wider member in
   // between must not hand an already-verified claim the new binding's wider record. Re-check the claim against a
   // fresh read, so a mid-call rebind answers member_mismatch instead of promoting the call.
