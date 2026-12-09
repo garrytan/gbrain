@@ -39,6 +39,29 @@ impl RefreshContext {
             _ => None,
         })
     }
+    pub(super) fn temporal_types(&self) -> Vec<String> {
+        let mut types: BTreeSet<String> = [
+            "works_at",
+            "advises",
+            "yc_partner",
+            "founded",
+            "invested_in",
+            "led_round",
+            "attended",
+            "discussed_in",
+            "cited",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        types.extend(
+            self.semantics
+                .keys()
+                .filter(|ty| self.semantics(ty).is_some())
+                .cloned(),
+        );
+        types.into_iter().collect()
+    }
     fn validate(&self) -> Result<()> {
         if self
             .semantics
@@ -327,6 +350,11 @@ pub(crate) fn refresh(
     ctx: &RefreshContext,
     now: i64,
 ) -> Result<()> {
+    // World is a write-side classification, never a caller-selectable privacy bypass.
+    let mut safe_context = ctx.clone();
+    safe_context.origin_policy.entity_privacy = true;
+    safe_context.origin_policy.provenance_only = false;
+    let ctx = &safe_context;
     ctx.validate()?;
     let keys: Vec<_> = keys
         .into_iter()

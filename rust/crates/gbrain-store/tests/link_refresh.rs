@@ -365,3 +365,24 @@ fn scoped_removal_preserves_temporal_keep_pairs_other_producers_and_sources() {
     assert_eq!(b.rows(ids[0], ids[1], "advises"), alt);
     assert_eq!(alt.as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn private_origin_cannot_disable_world_entity_privacy() {
+    let b = Brain::new();
+    b.s.put_page("notes/three",&de(json!({"type":"note","title":"private","compiled_truth":"body","frontmatter":{"visibility":"private"}})),&de(json!({"index":false}))).unwrap();
+    b.s.add_link("notes/one","notes/two",&de::<AddLinkOptions>(json!({"linkType":"advises","originSlug":"notes/three","refresh":{"originPolicy":{"honorAliases":true,"entityPrivacy":false}}}))).unwrap();
+    let rows = b.rows(b.f, b.t, "advises");
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["scope"], "all");
+}
+#[test]
+fn duplicate_batch_leaves_relationship_state_unchanged() {
+    let b = Brain::new();
+    b.seed();
+    let before = b.rows(b.f, b.t, "advises");
+    let rows: Vec<LinkBatchInput> = de(
+        json!([{"from_slug":"notes/one","to_slug":"notes/two","link_type":"advises","link_source":"markdown"}]),
+    );
+    assert_eq!(b.s.add_links_batch(&rows).unwrap(), 0);
+    assert_eq!(b.rows(b.f, b.t, "advises"), before);
+}

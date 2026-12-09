@@ -773,12 +773,12 @@ impl Store {
                     assertion_tense: None,
                 };
                 check_link(&record)?;
-                touched.push(relationship_refresh::key(&record));
                 if tx.get(&record.unique_key())?.is_some() {
                     continue;
                 }
                 record.id = next_id(tx, NEXT_LINK_ID)?;
                 put_link(tx, &record)?;
+                touched.push(relationship_refresh::key(&record));
                 inserted += 1;
             }
             relationship_refresh::refresh(tx, touched, ctx, now)?;

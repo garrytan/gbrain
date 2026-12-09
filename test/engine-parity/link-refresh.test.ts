@@ -118,3 +118,22 @@ parityTest('refresh: derived batch remove and recreate matches ordered history',
   for(const row of rows) expect(new Date(String(row.recorded_at)).getUTCFullYear()).toBeGreaterThan(2020);
   return rows.map(row=>({scope:row.scope,reset:new Date(String(row.recorded_at)).getUTCFullYear()>2020})).sort((a,b)=>a.scope.localeCompare(b.scope));
 });
+
+parityTest('refresh: duplicate batch does not rebuild untouched state',{methods:['addLinksBatch']},async(engine,backend)=>{
+ const f=await fixture(engine,backend);await f.seed();const evidence=await f.read();const state=buildRelationshipStateWrite([f.key],evidence);for(const row of state.upserts)row.evidence_hash='seed';
+ if(f.native)await f.native.writeLinkRelationshipState(state);else await writeLinkRelationshipState(engine,state);
+ const before=await f.read();expect(await engine.addLinksBatch([{from_slug:'notes/one',to_slug:'notes/two',link_type:'advises',link_source:'markdown'}])).toBe(0);
+ expect(await f.read()).toEqual(before);return {unchanged:true};
+});
+parityTest('refresh: derived origin clears orphan state and rebuilds transition-only state',{methods:['replaceDerivedLinks']},async(engine,backend)=>{
+ const f=await fixture(engine,backend);await f.seed();await engine.removeLink('notes/one','notes/two');
+ const orphan={...f.key,link_type:'works_at'};const transition={...f.key,from_page_id:f.pages[2]!.id};
+ const evidence:RelationshipEvidence={assertions:[{...orphan,source_id:'default',tense:'present',created_at:'2020-01-01T00:00:00.000Z',origin_id:f.key.from_page_id,origin_public:true}],transitions:[],existing:[]};
+ const state=buildRelationshipStateWrite([orphan],evidence);
+ if(f.native){await f.native.writeLinkRelationshipState(state);await f.native.applyLinkTemporalRows({pageId:f.key.from_page_id,sourceId:'default',tenseRows:[],transitions:[{from_slug:'notes/three',to_slug:'notes/two',link_type:'advises',kind:'start',occurred_on:'2020-01-01',date_precision:'day',producer:'manual',line_hash:'transition-fixture'}],explicitTargets:[],producers:[],linkTypes:['advises']});}
+ else {await writeLinkRelationshipState(engine,state);await engine.executeRaw("INSERT INTO link_transitions (source_id,from_page_id,to_page_id,link_type,kind,occurred_on,date_precision,producer,origin_page_id,line_hash) VALUES ('default',$1,$2,'advises','start','2020-01-01','day','manual',$3,'transition-fixture')",[transition.from_page_id,transition.to_page_id,f.key.from_page_id]);}
+ const item=f.item(0,1,'advises');await engine.replaceDerivedLinks(item.origin,[]);
+ expect((await f.read([orphan])).existing).toHaveLength(0);
+ const rows=(await f.read([transition])).existing;expect(rows).toHaveLength(2);
+ return rows.map(row=>({scope:row.scope})).sort((a,b)=>a.scope.localeCompare(b.scope));
+});

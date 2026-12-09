@@ -1256,7 +1256,7 @@ fn links_touching_page(
 }
 
 /// The keys `relationshipKeysForOrigin` reads, inside a read or a write.
-fn keys_for_origin(
+pub(super) fn keys_for_origin(
     read: &dyn KvRead,
     page_id: u64,
     link_types: &[String],

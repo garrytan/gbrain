@@ -452,7 +452,7 @@ test/setup-brain-layout-personal.test.ts	setup --shape personal	9	readFileSync
 test/setup-household.test.ts	setup --shape household	3	readFileSync
 test/setup-migrations.test.ts	gbrain setup: setup migrations on the brain it creates (Cat 41 run 4)	4	readFileSync
 test/setup-pi-skill-extension.test.ts	(file-level)	8	readFileSync
-test/shadow-adapter-identity.test.ts	parallel branches	5	readFileSync
+test/shadow-adapter-identity.test.ts	parallel branches	6	readFileSync
 test/shadow-drill.test.ts	the probe of the opened copy	7	readFileSync
 test/shadow-drill.test.ts	the stop word list is the Rust engine list (review round 2)	2	readFileSync
 test/shadow-follow-units.test.ts	follow child	16	readFileSync

@@ -1028,21 +1028,19 @@ impl Store {
                 // Match publication's canonical slug lookup before collecting affected keys.
                 let origin = derived_origin_page(&*tx, &item.origin)?;
                 if let Some(p) = &origin {
-                    touched.extend(out_links(&*tx, p.id)?.iter().map(relationship_refresh::key));
-                    touched.extend(
-                        origin_links(&*tx, p.id)?
-                            .iter()
-                            .map(relationship_refresh::key),
-                    );
+                    touched.extend(link_temporal::keys_for_origin(
+                        &*tx,
+                        p.id,
+                        &ctx.temporal_types(),
+                    )?);
                 }
                 out.push(publish(tx, i, item, now)?);
                 if let Some(p) = &origin {
-                    touched.extend(out_links(&*tx, p.id)?.iter().map(relationship_refresh::key));
-                    touched.extend(
-                        origin_links(&*tx, p.id)?
-                            .iter()
-                            .map(relationship_refresh::key),
-                    );
+                    touched.extend(link_temporal::keys_for_origin(
+                        &*tx,
+                        p.id,
+                        &ctx.temporal_types(),
+                    )?);
                 }
                 // SQL refreshes each origin in order, including remove/recreate history.
                 relationship_refresh::refresh(tx, touched, ctx, now)?;

@@ -173,7 +173,9 @@ pub struct PrivacyPolicy {
 impl PrivacyPolicy {
     /// Write-side world classification must not inherit caller or owner privileges.
     pub(crate) fn caller_independent_world(&self) -> bool {
-        self.identity.is_empty()
+        self.entity_privacy
+            && !self.provenance_only
+            && self.identity.is_empty()
             && self.member_page.is_none()
             && self.private_readable_sources.is_empty()
             && self.satisfied_rule_ids.is_empty()
