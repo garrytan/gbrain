@@ -54,7 +54,6 @@ import { factEntitySlugs } from '../mentions/siblings.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { withoutHiddenSourceBullets } from '../ops/timeline-quote.ts';
 
 const EDGE_CAP = 10;
 const OPEN_THREADS_CAP = 3;
@@ -726,9 +725,7 @@ async function assembleCard(
     ...[...outCandidates].sort((a, b) => rank(a) - rank(b)),
     ...[...inCandidates].sort((a, b) => rank(a) - rank(b)),
   ].slice(0, EDGE_CAP);
-  const summary = safeSynopsis(remote
-    ? { ...row, compiled_truth: await withoutHiddenSourceBullets({ engine }, row.source_id, row.compiled_truth ?? '') } // C3-4: drop citation text this remote caller cannot read
-    : row, { keepVisibility: remote ? ['world'] : ['private', 'world'] });
+  const summary = safeSynopsis(row, { keepVisibility: remote ? ['world'] : ['private', 'world'] });
   const relationshipNote = await loadRelationshipNotes(engine, [{ slug: pageSlug, source_id: sourceId, summary }], { excludePrivate })
     .then(m => m.get(relationshipNoteKey(sourceId, pageSlug))).catch(() => undefined);
 

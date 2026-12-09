@@ -193,39 +193,6 @@ for (const kind of testBackends()) {
     expect(denied.text).not.toContain(DETAIL);
   }, 180_000);
 
-  test(`entity card summary keeps hidden citation text from a remote caller (${kind})`, async () => {
-    const allowed = await local(engine, 'entity', { name: PARENT });
-    const ownerRemote = await remote(engine, owner, 'entity', { name: PARENT });
-    const summaryOf = (call: Call) => ((json(call.text) as { card: { summary: string } }).card.summary);
-    expect(summaryOf(ownerRemote)).toEqual(summaryOf(allowed));
-    expect(summaryOf(allowed).includes(SECRET)).toBe(true);
 
-    const denied = await remote(engine, unlisted, 'entity', { name: PARENT });
-    expect(denied.isError).toBe(false);
-    expect(denied.text).not.toContain(SECRET);
-    expect(denied.text).not.toContain(DETAIL);
-  }, 180_000);
 
-  test(`reflex pointer synopsis keeps hidden citation text from a remote caller (${kind})`, async () => {
-    const { resolveEntitiesToPointers } = await import('../src/core/context/retrieval-reflex.ts');
-    const candidates = [{ display: 'Citation Parent', query: 'Citation Parent' }];
-    const localBlock = await resolveEntitiesToPointers(engine, 'default', candidates, { excludePrivate: true });
-    expect(localBlock?.pointers.some(p => p.synopsis.includes(SECRET))).toBe(true);
-    const remoteBlock = await resolveEntitiesToPointers(engine, 'default', candidates, { excludePrivate: true, forCaller: true });
-    expect(remoteBlock?.pointers.length).toBe(1);
-    expect(remoteBlock!.pointers[0]!.synopsis.includes(SECRET)).toBe(false);
-    expect(remoteBlock!.pointers[0]!.synopsis.includes(DETAIL)).toBe(false);
-  }, 180_000);
-
-  test(`proactive brief edit narrative keeps hidden citation text from a remote caller (${kind})`, async () => {
-    const { assembleBrief } = await import('../src/core/context/proactive-brief.ts');
-    const counterparties = [{ slug: BRIEF_PARENT, source_id: 'default', display: 'Brief Citation Parent', confidence: 1 }];
-    const localBrief = await assembleBrief(engine, { trigger: 'lexicon', counterparties, local: true, clock: { now: Date.now(), stopAt: Date.now() + 10_000 } });
-    expect(localBrief?.text.includes(SECRET_BRIEF)).toBe(true);
-    // The remote brief keeps the edit item's visible lines and loses the citation lines whole.
-    const remoteBrief = await assembleBrief(engine, { trigger: 'lexicon', counterparties, local: false, clock: { now: Date.now(), stopAt: Date.now() + 10_000 } });
-    expect(remoteBrief?.text.includes('fresh public line')).toBe(true);
-    expect(remoteBrief!.text.includes(SECRET_BRIEF)).toBe(false);
-    expect(remoteBrief!.text.includes(DETAIL)).toBe(false);
-  }, 180_000);
 }

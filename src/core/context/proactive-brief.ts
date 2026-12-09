@@ -509,13 +509,13 @@ async function editItem(engine: BrainEngine, cp: BriefCounterparty, clock: Brief
       [pg.id, since, EDIT_MAX_PAGE_BYTES],
     ),
   ]);
-  const current = pg.compiled_truth === null ? [] : narrativeLines(...await briefVisibleBody(engine, opts, cp.source_id, [pg.compiled_truth, pg.timeline]));
+  const current = pg.compiled_truth === null ? [] : narrativeLines(pg.compiled_truth, pg.timeline);
   const still = new Set(current);
   let revision: { id: string; at: number; added: string[] } | null = null;
   let newer = current;
   for (const v of versions) {
     if (v.compiled_truth === null || v.is_deleted) break;
-    const older = narrativeLines(...await briefVisibleBody(engine, opts, cp.source_id, [v.compiled_truth, v.timeline]));
+    const older = narrativeLines(v.compiled_truth, v.timeline);
     const pool = new Map<string, number>();
     for (const l of older) pool.set(l, (pool.get(l) ?? 0) + 1);
     const added = newer.filter((l) => {
@@ -538,16 +538,6 @@ async function editItem(engine: BrainEngine, cp: BriefCounterparty, clock: Brief
 }
 
 const FENCE_PAIRS = [{ begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END }, { begin: TAKES_FENCE_BEGIN, end: TAKES_FENCE_END }] as const;
-
-/**
- * C3-4: a remote caller's edit narrative is read with citation blocks naming pages it cannot read dropped
- * (the same boundary get_page applies); a trusted-local brief keeps the exact stored bytes.
- */
-async function briefVisibleBody(engine: BrainEngine, opts: ArmOpts, sourceId: string, parts: Array<string | null>): Promise<[string, string | null]> {
-  if (!opts.forCaller) return parts as [string, string | null];
-  const { withoutHiddenSourceBullets } = await import('../ops/timeline-quote.ts');
-  return (await Promise.all(parts.map(async (part) => part === null ? null : await withoutHiddenSourceBullets({ engine }, sourceId, part)))) as [string, string | null];
-}
 
 /** A page's narrative lines: protected fences (and an unterminated tail) dropped whole, materialized markers and headings dropped, trimmed, non-empty. */
 function narrativeLines(compiled: string, timeline: string | null): string[] {

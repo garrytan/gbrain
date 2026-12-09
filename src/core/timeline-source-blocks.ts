@@ -86,3 +86,8 @@ export async function streamCitationSources(read: (bytes: number) => Promise<Uin
 export async function remoteHiddenSource(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugWithAlias'>, sourceId: string, slug: string): Promise<boolean> {
   return remoteTargetHidden(engine as BrainEngine, true, sourceId, await engine.resolveSlugWithAlias(slug, sourceId));
 }
+
+/** The citation-block filter as the context surfaces use it: drop hidden source blocks from one stored body. */
+export async function withoutHiddenSourceBullets(engine: BrainEngine, sourceId: string, body: string): Promise<string> {
+  return filterSourceBlocks(engine, sourceId, body, slug => remoteHiddenSource(engine, sourceId, slug));
+}
