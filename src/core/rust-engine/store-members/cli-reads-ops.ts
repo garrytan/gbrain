@@ -16,6 +16,7 @@ export const scanExactBatch: StoreMember<[opts: ExactScanOpts, afterPageId: numb
     if (words.length === 0) return null;
     const longest = words.reduce((a, b) => (b.length > a.length ? b : a));
     const excludePrivate = storePagePolicy('scanExactBatch', taken.excludePrivate, { callerReaders: true });
+    await refuseUnmodelledLineage(brain, 'scanExactBatch', excludePrivate);
     return storeCall({ member: 'scanExactBatch' }, () => brain.scanExactBatch({
       words, longest, caseSensitive: taken.caseSensitive === true,
       sourceId: taken.sourceId, sourceIds: taken.sourceIds, types: taken.types, slugPrefix: taken.slugPrefix,
@@ -26,9 +27,10 @@ export const scanExactBatch: StoreMember<[opts: ExactScanOpts, afterPageId: numb
 
 type WantedPagesOptions = { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number };
 
-export const listWantedPages: StoreMember<[opts: WantedPagesOptions], { total: number; rows: WantedPageRow[] }> = (brain, opts) => {
+export const listWantedPages: StoreMember<[opts: WantedPagesOptions], { total: number; rows: WantedPageRow[] }> = async (brain, opts) => {
   const query = takeOptions('listWantedPages', opts, ['sourceId', 'sourceIds', 'limit', 'offset', 'excludePrivate']);
   const excludePrivate = storePagePolicy('listWantedPages', query.excludePrivate, { callerReaders: true }) ?? null;
+  await refuseUnmodelledLineage(brain, 'listWantedPages', excludePrivate ?? undefined);
   return storeCall({ member: 'listWantedPages' }, () => brain.listWantedPages({ ...query, excludePrivate }));
 };
 
