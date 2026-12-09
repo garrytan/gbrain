@@ -123,21 +123,35 @@ async function sourcesSeen(tx: BrainEngine, sourceId?: string): Promise<string[]
     }
   });
 
-  test('page feedback weights bind the default source scope while the caller supplies source-local page ids', async () => {
+  test('page feedback weights bind the default scope on, and preserve the caller scope off, for source-local page ids', async () => {
     const pageA = await engine.getPage('originals/rls-src-a', { sourceId: 'src-a' });
-    const pageB = await engine.getPage('originals/rls-src-b', { sourceId: 'src-b' });
     expect(pageA).not.toBeNull();
-    expect(pageB).not.toBeNull();
     await engine.executeRaw(
       `INSERT INTO retrieval_weights (source_id, element_kind, element_key, weight)
        VALUES ('src-a', 'page', 'originals/rls-src-a', 0.8),
-              ('src-b', 'page', 'originals/rls-src-b', 0.2)`,
+              ('src-b', 'page', 'originals/rls-src-a', 0.2)`,
     );
 
-    const rows = await asRole(engine, (tx) => tx.readPageFeedbackWeights([Number(pageA!.id)]));
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ id: Number(pageA!.id), content_hash: pageA!.content_hash });
-    expect(rows[0]!.weight).toBeCloseTo(0.65);
+    const read = (scopes?: string) => asRole(engine, (tx) => tx.readPageFeedbackWeights([Number(pageA!.id)]), scopes);
+    const expectSourceAWeight = (rows: Awaited<ReturnType<typeof read>>) => {
+      // src-b deliberately shares src-a's element key. The single src-a row proves
+      // the SQL joins feedback weights on the page source as well as slug.
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ id: Number(pageA!.id), content_hash: pageA!.content_hash });
+      expect(rows[0]!.weight).toBeCloseTo(0.65);
+    };
+
+    expectSourceAWeight(await read());
+
+    process.env.GBRAIN_RLS_SCOPE_BINDING = '0';
+    try {
+      // Flag-off retains the raw transaction behavior: an unbound non-owner
+      // role is denied, while its caller-bound scope remains effective.
+      expect(await read()).toEqual([]);
+      expectSourceAWeight(await read('src-a'));
+    } finally {
+      process.env.GBRAIN_RLS_SCOPE_BINDING = '1';
+    }
   });
 
   test('concurrent-request isolation: interleaved reads for two sources stay separate', async () => {
