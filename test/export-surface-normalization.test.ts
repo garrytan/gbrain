@@ -135,10 +135,12 @@ test('compiler source overrides support virtual files without leaking to another
   const options = { target: ts.ScriptTarget.ESNext };
   const overridden = compilerHostWithSourceOverrides(options, { [relativeFile]: '' });
   expect(overridden.fileExists(file)).toBe(true);
+  // test-reads-source-ok[structural]: a virtual compiler-host file must shadow disk without creating a source file.
   expect(overridden.readFile(file)).toBe('');
   expect(overridden.getSourceFile(file, ts.ScriptTarget.ESNext)?.text).toBe('');
   const untouched = compilerHostWithSourceOverrides(options);
   expect(untouched.fileExists(file)).toBe(false);
+  // test-reads-source-ok[structural]: a separate compiler host must not inherit the virtual source override.
   expect(untouched.readFile(file)).toBeUndefined();
   expect(untouched.getSourceFile(file, ts.ScriptTarget.ESNext)).toBeUndefined();
   expect(existsSync(file)).toBe(false);
@@ -147,7 +149,9 @@ test('compiler source overrides support virtual files without leaking to another
 test('export capture sourceOverrides does not treat comments as the restored private helper', () => {
   const file = join(import.meta.dir, '..', 'src', 'core', 'postgres-engine.ts');
   const facadeFile = join(import.meta.dir, '..', 'src', 'core', 'postgres-engine', 'facade-members.ts');
+  // test-reads-source-ok[structural]: compiler export capture needs the real declaration to test a comment-only in-memory replacement.
   const original = readFileSync(file, 'utf8');
+  // test-reads-source-ok[structural]: the companion declaration must be replaced in memory, not changed on disk.
   const facadeOriginal = readFileSync(facadeFile, 'utf8');
   const privateHelper = '  private get chunkRead() { return unscopedExecutor(refuseAborted(this.engineSql), \'chunk reads: master engine.executeRaw, unscoped\'); }';
   const companionType = '  declare private readonly chunkRead: ReturnType<typeof unscopedExecutor>;';
@@ -166,7 +170,9 @@ test('export capture sourceOverrides does not treat comments as the restored pri
     expect(postgres).toBeDefined();
     expect(postgres?.members).not.toContain('private chunkRead');
   } finally {
+    // test-reads-source-ok[raw-bytes]: export capture must leave the engine source byte-identical for concurrent readers.
     expect(readFileSync(file, 'utf8')).toBe(original);
+    // test-reads-source-ok[raw-bytes]: export capture must leave the companion source byte-identical for concurrent readers.
     expect(readFileSync(facadeFile, 'utf8')).toBe(facadeOriginal);
   }
 }, 120_000);
