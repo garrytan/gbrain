@@ -54,6 +54,7 @@ import { admitsTrust, OWNER_TIER_FLOOR } from '../trust/tier.ts';
 import {
   canCorroborateCluster,
   canEnterRecencyHead,
+  DEFAULT_HOT_MEMORY_RANKING,
   DEFAULT_LOOKBACK_DAYS,
   effectiveRecencyAnchor,
   HOT_MEMORY_RANKING_KEY,
@@ -88,12 +89,22 @@ export async function readHotMemorySessionOnly(engine: Pick<BrainEngine, 'getCon
   return isConfigTruthy(await engine.getConfig(HOT_MEMORY_SESSION_ONLY_KEY).catch(() => null));
 }
 
-/** DB-plane reading of `context.hot_memory.ranking`; unset or unreadable values default safely to legacy 'recent'. */
-export async function readHotMemoryRanking(engine: Partial<Pick<BrainEngine, 'getConfig'>>): Promise<HotMemoryRankingMode> {
+/**
+ * DB-plane reading of `context.hot_memory.ranking`.
+ * - A successfully read missing/empty key resolves to `defaultMode` ('recency_head' by default;
+ *   passive MCP `_meta` passes 'recent' so unset brains keep legacy 24h wire payloads while explicit
+ *   'recency_head' / 'reinforced' configs are still honored).
+ * - Non-empty unrecognized values, missing `getConfig`, or read errors fail safe to 'recent' so a
+ *   mistyped opt-out or transient error never widens recall to 90d cross-session backfill.
+ */
+export async function readHotMemoryRanking(
+  engine: Partial<Pick<BrainEngine, 'getConfig'>>,
+  defaultMode: HotMemoryRankingMode = DEFAULT_HOT_MEMORY_RANKING,
+): Promise<HotMemoryRankingMode> {
   if (typeof engine.getConfig !== 'function') return 'recent';
   try {
-    return parseHotMemoryRanking(await engine.getConfig(HOT_MEMORY_RANKING_KEY));
-  } catch (err) { // silent-read-ok: unreadable runtime ranking switch defaults safely to legacy 'recent' mode
+    return parseHotMemoryRanking(await engine.getConfig(HOT_MEMORY_RANKING_KEY), defaultMode);
+  } catch (err) { // silent-read-ok: unreadable runtime ranking switch fails safe to legacy 'recent' so an explicit opt-out is never widened on error
     rethrowCapabilityRefusal(err);
     return 'recent';
   }
@@ -186,9 +197,9 @@ export interface GetBrainHotMemoryOpts {
   ttlMs?: number;
   sessionOnly?: boolean;
   untrusted?: boolean;
-  /** Override `context.hot_memory.ranking`; defaults to reading DB config ('recent' when unset). */
+  /** Override `context.hot_memory.ranking`; when omitted, reads DB config (defaulting to 'recency_head' on active surfaces and 'recent' on passive MCP `_meta` when unset). */
   ranking?: HotMemoryRankingMode;
-  /** Surface opt-in: allow widened 90d fallback & D1 session-fill when ranking !== 'recent'. False on passive MCP _meta. */
+  /** Surface opt-in (`turn_context`, `context_pack`): defaults unset ranking to 'recency_head', reads `session_only`, and allows widened 90d fallback & D1 session-fill. False on passive MCP `_meta`. */
   allowWidenedFallback?: boolean;
   /**
    * Ranked-mode pre-selection filter (e.g. turn-context cross-turn priorContextText dedupe).
@@ -264,7 +275,7 @@ async function selectRankedHotFacts(
     tailScoring: HotMemoryTailScoring;
     now: Date;
   },
-): Promise<{ rows: RankedHotRow[]; suppressed: SuppressionSummary | undefined; alreadyQuoted: boolean }> {
+): Promise<{ rows: RankedHotRow[]; suppressed: SuppressionSummary | undefined; alreadyQuoted: boolean; degradedBackfill: boolean }> {
   const {
     sourceId, sessionId, sessionOnly, allowWidenedFallback, untrusted, topK,
     visibility, excludePrivate, worldOnly, policy, eligibility, excludeFact, tailScoring, now,
@@ -272,11 +283,13 @@ async function selectRankedHotFacts(
 
   const sessionLimit = Math.min(topK * 3, MAX_SEARCH_LIMIT);
   let fetched: FactRow[] = [];
+  let degradedBackfill = false;
   if (!sessionOnly && allowWidenedFallback) {
     // Fetch current session rows and bounded 90d pool concurrently so raw duplicate/expired/withheld
     // session rows can never suppress 90d backfill or drop cross-day corroborations.
+    // Preserve a populated current-session read if the 90d backfill fails with an ordinary error.
     const since = new Date(now.getTime() - DEFAULT_LOOKBACK_DAYS * 86_400_000);
-    const [sessionRows, wideRows] = await Promise.all([
+    const [sessionRes, wideRes] = await Promise.allSettled([
       sessionId
         ? ctx.engine.listFactsBySession(sourceId, sessionId, {
             activeOnly: true, limit: sessionLimit, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true,
@@ -286,6 +299,17 @@ async function selectRankedHotFacts(
         activeOnly: true, limit: MAX_SEARCH_LIMIT, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true,
       }),
     ]);
+    if (sessionRes.status === 'rejected') throw sessionRes.reason;
+    const sessionRows = sessionRes.value;
+    let wideRows: FactRow[];
+    if (wideRes.status === 'rejected') {
+      rethrowCapabilityRefusal(wideRes.reason);
+      if (sessionRows.length === 0) throw wideRes.reason;
+      wideRows = [];
+      degradedBackfill = true;
+    } else {
+      wideRows = wideRes.value;
+    }
     if (sessionRows.length === 0) {
       fetched = wideRows;
     } else {
@@ -317,7 +341,7 @@ async function selectRankedHotFacts(
     fetched,
     { activeOnly: true },
   );
-  if (fetched.length === 0) return { rows: [], suppressed: undefined, alreadyQuoted: false };
+  if (fetched.length === 0) return { rows: [], suppressed: undefined, alreadyQuoted: false, degradedBackfill };
 
   // Astra High #8: per-raw-candidate activation BEFORE collapse so a withheld newer duplicate never hides an eligible older copy.
   const { kept: admitted, withheld } = await partitionForActivation(
@@ -327,7 +351,7 @@ async function selectRankedHotFacts(
     policy,
   );
   const suppressed = suppressionSummary(withheld);
-  if (admitted.length === 0) return { rows: [], suppressed, alreadyQuoted: false };
+  if (admitted.length === 0) return { rows: [], suppressed, alreadyQuoted: false, degradedBackfill };
 
   // Domain-partitioned collapse: private never pools with world; member-owned pages never pool with shared or other members.
   const admittedById = new Map<number, AdmittedFact>(admitted.map((m) => [m.item.id, m]));
@@ -356,7 +380,7 @@ async function selectRankedHotFacts(
       collapsedClusters.push({ rep, members });
     }
   }
-  if (collapsedClusters.length === 0) return { rows: [], suppressed, alreadyQuoted: false };
+  if (collapsedClusters.length === 0) return { rows: [], suppressed, alreadyQuoted: false, degradedBackfill };
 
   // Check third-party chat/transcript page provenance across all surviving cluster members.
   const idsForQuoteCheck: number[] = [];
@@ -496,7 +520,7 @@ async function selectRankedHotFacts(
         };
         return !excludeFact(preview);
       });
-    if (candidates.length === 0) return { rows: [], suppressed, alreadyQuoted: true };
+    if (candidates.length === 0) return { rows: [], suppressed, alreadyQuoted: true, degradedBackfill };
   }
 
   const selected = selectHotMemoryFacts(candidates, { topK, asOf: now, tailScoring });
@@ -505,7 +529,7 @@ async function selectRankedHotFacts(
     _lane: s.lane,
     _reinforcedDays: s.reinforcedDays,
   }));
-  return { rows, suppressed, alreadyQuoted };
+  return { rows, suppressed, alreadyQuoted, degradedBackfill };
 }
 
 export async function getBrainHotMemoryMeta(
@@ -566,7 +590,15 @@ export async function getBrainHotMemoryMeta(
   const generation = _generations.get(ctx.engine) ?? 0;
   const withdrawalsRead = withdrawalWatermark(ctx.engine, sourceId);
   const trustGenerationRead = readTrustGeneration(ctx.engine);
-  const rankingRead = opts.ranking !== undefined ? Promise.resolve(opts.ranking) : readHotMemoryRanking(ctx.engine);
+  // Active surfaces (`turn_context`, `context_pack`; `allowWidenedFallback === true`) default
+  // unset `context.hot_memory.ranking` to 'recency_head', whereas passive MCP `_meta`
+  // (`allowWidenedFallback === false`) defaults unset keys to 'recent' (preserving legacy 24h
+  // wire payloads and capture-dedup collapse) while still honoring explicit 'recency_head' /
+  // 'reinforced' configs (with widening still restricted to `allowWidenedFallback === true`).
+  const rankingRead =
+    opts.ranking !== undefined
+      ? Promise.resolve(opts.ranking)
+      : readHotMemoryRanking(ctx.engine, allowWidenedFallback ? DEFAULT_HOT_MEMORY_RANKING : 'recent');
   // On active surfaces where the caller omitted sessionOnly, read the DB key
   // strictly (without swallowing errors to false): a successfully read missing
   // key keeps the default false, whereas a failed config read fails closed and
@@ -641,12 +673,12 @@ export async function getBrainHotMemoryMeta(
   const now = opts.now ?? new Date();
 
   if (ranking !== 'recent') {
-    const { rows: rankedRows, suppressed, alreadyQuoted } = await selectRankedHotFacts(ctx, {
+    const { rows: rankedRows, suppressed, alreadyQuoted, degradedBackfill } = await selectRankedHotFacts(ctx, {
       sourceId, sessionId, sessionOnly, allowWidenedFallback, untrusted, topK,
       visibility, excludePrivate, worldOnly, policy, eligibility, excludeFact: opts.excludeFact, tailScoring, now,
     });
     if (rankedRows.length === 0 && !suppressed) {
-      store({ expiresAt: Date.now() + ttl, payload: undefined });
+      if (!degradedBackfill) store({ expiresAt: Date.now() + ttl, payload: undefined });
       return undefined;
     }
     const quotedRows = alreadyQuoted ? rankedRows : await quoteRankedRows(ctx.engine, rankedRows, untrusted);
@@ -680,11 +712,11 @@ export async function getBrainHotMemoryMeta(
       const vu = r.valid_until?.getTime();
       if (vu !== undefined && Number.isFinite(vu) && vu < expiresAt) expiresAt = vu;
     }
-    store({ expiresAt, payload });
+    if (!degradedBackfill) store({ expiresAt, payload });
     return payload;
   }
 
-  // Legacy 'recent' mode (default under sb2-03 B1): 100% byte-identical behavior, 0 extra reads.
+  // Legacy 'recent' mode (explicit opt-out via context.hot_memory.ranking = 'recent'): 24h-only fallback, no lane/reinforced_days.
   // #5888 V2: over-fetch so collapsing duplicates still fills topK.
   let fetched: FactRow[] = [];
   if (sessionId) {

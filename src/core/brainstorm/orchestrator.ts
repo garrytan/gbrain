@@ -36,6 +36,7 @@ import { chat as defaultChat, type ChatResult, type ChatOpts } from '../ai/gatew
 import { embedQueryWithPrefix } from '../search/query-prefix.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
 import { hybridSearch, hybridSearchCached } from '../search/hybrid.ts';
+import { LITERAL_QUERY_OPERATORS } from '../search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import { fetchFar, type CloseRef, type FarPage } from './domain-bank.ts';
 import { StructuredAgentError } from '../errors.ts';
@@ -735,6 +736,7 @@ async function _runBrainstormInner(
   // hybridSearch for close-set. Limit to profile.k_close. Source-scoped.
   let closeResults = await hybridSearch(engine, opts.question, {
     ...INTERNAL_BREADTH_SEARCH_OPTS,
+    ...LITERAL_QUERY_OPERATORS,
     limit: profile.k_close,
     sourceId: opts.sourceId,
     sourceIds: opts.sourceIds,

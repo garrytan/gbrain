@@ -260,6 +260,7 @@ export const GENERATED_PATHS = [
   'bun.lock',
   'plugin/',
   'plugin-variants/',
+  'plugins/gbrain-context-engine/',
   'templates/bootstrap/template-repo/',
 ];
 

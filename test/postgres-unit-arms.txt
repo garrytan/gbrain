@@ -361,6 +361,7 @@ test/keyword-statement-timeout-knob-6495.test.ts
 test/keyword-timeout-negative-cache-6495.test.ts
 test/keyword-timeout-rerun-7082.test.ts
 test/known-as-of-owner-r94.test.ts
+test/known-as-of-rederive-hiding-11212.test.ts
 test/label-only-repairs.test.ts
 test/label-repair-derived-stamps-gst2603.test.ts
 test/lane-apply-pipelining.test.ts
@@ -1007,6 +1008,7 @@ test/trust-held-removals.test.ts
 test/trust-keep-maintenance-reimport-8352.test.ts
 test/trust-owner-actions.test.ts
 test/trust-release-strict-home-gst2676.test.ts
+test/trust-relower-managed-sync-children.test.ts
 test/trust-relower-owner-decision-10178.test.ts
 test/unbound-source-6536.test.ts
 test/unindexed-files-convergence-7149.test.ts
