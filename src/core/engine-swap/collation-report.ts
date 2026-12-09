@@ -39,6 +39,8 @@ export const COLLATION_SITES: readonly CollationSite[] = [
     note: 'aliases with case, accents or punctuation change order' },
   { command: 'gbrain repair purged-page-facts (preview)', site: 'src/core/engine-sql/facts-repair.ts:435', key: 'source_id, page slug, fact id', class: 'reordered',
     note: 'the preview list order feeds its approval hash, so a preview made before the swap does not match after it' },
+  { command: 'gbrain repair lost-fence-rows (preview)', site: 'src/core/engine-sql/lost-fence-reads.ts:21', key: 'source_id, owner_key, id, item_key', class: 'reordered',
+    note: 'owner keys name page slugs; previews list rows in this order' },
   { command: 'gbrain doctor entity-duplicates', site: 'src/core/engine-sql/entity-keys.ts:77', key: 'source_id, slug (keyset pages of 5000)', class: 'capped',
     note: 'a page boundary can fall at another row; the whole scan still covers every row' },
   { command: 'entity resolution (fuzzy match, internal)', site: 'src/core/engine-sql/entity-reads.ts:257', key: 'score, then slug (LIMIT 5)', class: 'capped',

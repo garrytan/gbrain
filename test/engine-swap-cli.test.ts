@@ -117,14 +117,15 @@ describe('engine swap --plan', () => {
     expect(json.way_back.remote_limits.length).toBe(2);
   });
 
-  test('the human plan names the verdict, every criterion, the policy, the capability report and the write pause, and no value', async () => {
+  test('the human plan matches the master canonical form: no readiness policy line', async () => {
     const r = await run(['--to', 'rust', '--dry-run']);
     expect(r.code).toBe(0);
     expect(r.stdout).toContain('verdict: NOT READY (no_shadow)');
+    expect(r.stdout).toContain('Readiness:\n   1. [missing] shadow duration, follower lag and clean reconciles:');
     expect(r.stdout).toContain('8. [reported] speed (reported, not gating: D23)');
     expect(r.stdout).toContain('Capability report: ');
     expect(r.stdout).toContain('Expected write pause: about ');
-    expect(r.stdout).toMatch(/Readiness policy: minimum shadow duration (2 days until 2026-12-14T08:00:00\.000Z|14 days)/);
+    expect(r.stdout).not.toContain('Readiness policy:');
     expect(r.stdout).toContain('Nothing was written.');
     expect(r.stdout).not.toContain('VALUECANARY');
   });

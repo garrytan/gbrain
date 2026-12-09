@@ -58,6 +58,9 @@ describe('the collation_order_differs report', () => {
     }
     const r = collationReport('postgres', probe('en_US.UTF-8', 'c'));
     expect(r.sites.reordered.map(s => s.command)).toContain('gbrain repair purged-page-facts (preview)');
+    expect(r.sites.reordered).toContainEqual(expect.objectContaining({
+      command: 'gbrain repair lost-fence-rows (preview)', site: 'src/core/engine-sql/lost-fence-reads.ts:21',
+    }));
     expect(r.sites.capped.map(s => s.command)).toContain('gbrain doctor entity-duplicates');
   });
 });
