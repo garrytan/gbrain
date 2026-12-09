@@ -37,7 +37,8 @@ import { createHash } from 'node:crypto';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { PRIVATE_KEY_PROJECTION_TOKEN } from '../credential-projection.ts';
 import { isMaterializedMarkerLine, materializedMarkerSpans } from '../timeline-marker.ts';
-import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-citations.ts';
+import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, inlineCitationSourceEntries } from '../timeline-citations.ts';
+import { sourceBlocks } from '../timeline-source-blocks.ts';
 import { TIMELINE_HEADING_RE } from '../link-extraction.ts';
 import { DAY_HEADER_RE, matchAnchorLine } from '../conversation-parser/parse.ts';
 import { clip, DATE, HEADING, HEADING_MAX_CHARS } from '../page-window/window.ts';
@@ -160,6 +161,14 @@ export interface SegmentOut {
   outline: OutlineHeading[];
   dateMin: string | null;
   dateMax: string | null;
+  /**
+   * The citation source slugs this segment's own unprotected lines name (dated
+   * bullets and inline `[Source: …]` paragraphs, the read filters' grammar), so
+   * a visibility check reads bounded manifest metadata instead of streaming the
+   * body. `[]`: judged, no candidates. `null`: not judgeable — a long line's
+   * piece was emitted, so a citation's shape may sit past the cut.
+   */
+  cite: string[] | null;
 }
 
 /** Page flags only the region's end decides (body_flags). */
@@ -192,6 +201,8 @@ interface OpenSegment {
   parts: string[];
   removals: Removal[];
   projStart: number;
+  /** The candidate citation slugs of this segment's lines so far; null once a long-line piece makes them unjudgeable. */
+  cite: string[] | null;
 }
 
 interface ClosedSegment extends OpenSegment {
@@ -260,7 +271,7 @@ export class Segmenter {
   }
 
   private openSegment(entry: EntryState, byteStart: number, lineStart: number): OpenSegment {
-    return { entry, byteStart, lineStart, bytes: 0, lines: 0, parts: [], removals: [], projStart: this.proj };
+    return { entry, byteStart, lineStart, bytes: 0, lines: 0, parts: [], removals: [], projStart: this.proj, cite: [] };
   }
 
   private close(cutKind: SegmentCutKind): void {
@@ -339,8 +350,10 @@ export class Segmenter {
     const st = this.st;
     const outT: ScanOut = { regions: [], covers: [], coverTerm: false };
     const outU: ScanOut = { regions: [], covers: [], coverTerm: false };
+    const wasOpen = st.untrusted.open !== null;
     scanRegionLine(st.trusted, true, text, byteStart, term, outT);
     scanRegionLine(st.untrusted, false, text, byteStart, term, outU);
+    this.collectCitations(text, byteStart, wasOpen, st.untrusted.open !== null, outU);
     const whole = text + term;
     segmenterWork.chars += whole.length;
     const markers = whole.includes('gbrain:materialized') ? materializedMarkerSpans(whole) : [];
@@ -368,6 +381,7 @@ export class Segmenter {
     const st = this.st;
     const outT: ScanOut = { regions: [], covers: [], coverTerm: false };
     const outU: ScanOut = { regions: [], covers: [], coverTerm: false };
+    this.cur.cite = null; // a piece of a long line: a citation's shape may sit past the cut, so this segment is unjudgeable
     scanRegionPiece(st.trusted, true, text, byteStart, first, term, outT);
     scanRegionPiece(st.untrusted, false, text, byteStart, first, term, outU);
     const whole = text + (term ?? '');
@@ -389,6 +403,20 @@ export class Segmenter {
     this.cur.parts.push(whole);
     this.cur.bytes += utf8Len(whole);
     this.cur.lines += lines;
+  }
+
+  /**
+   * The candidate citation slugs of one whole line, under the same grammar and
+   * protection rule the read-side stream scan applies (streamCitationSources):
+   * a line scanned before no protected region was open, none still open after,
+   * and not inside a region this line closed. Over-collecting only widens the
+   * fail-closed net; missing a slug would leak, so any doubt (pieces above)
+   * marks the segment unjudgeable instead.
+   */
+  private collectCitations(text: string, byteStart: number, wasOpen: boolean, openNow: boolean, out: ScanOut): void {
+    if (this.cur.cite === null || wasOpen || openNow || out.regions.some(region => region.start <= byteStart && region.end > byteStart)) return;
+    for (const block of sourceBlocks(text)) if (block.source) this.cur.cite.push(block.source);
+    for (const entry of inlineCitationSourceEntries(text)) if (entry.source) this.cur.cite.push(entry.source);
   }
 
   /**
@@ -564,6 +592,7 @@ export class Segmenter {
       outline,
       dateMin,
       dateMax,
+      cite: seg.cite,
     };
   }
 

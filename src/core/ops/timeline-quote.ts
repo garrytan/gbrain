@@ -5,6 +5,8 @@ import { hasUnambiguousTranscriptLine, isOperatorMeetingRef } from '../search/op
 import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
 import { CHUNK_HEADER_RE } from '../chunkers/code.ts';
 import { EVIDENCE_CUT_MARKER, EVIDENCE_OMISSION } from '../search/evidence-delivery.ts';
+import type { SegmentedDocument } from '../page-window/segmented.ts';
+import { derivedCitationSources } from '../page-body/read-range.ts';
 
 /**
  * GST-687: an untrusted reader gets an entry of a chat page, or one below the owner's tier, quoted like get_page's timeline.
@@ -115,7 +117,21 @@ function stripProducerDecorations(text: string): string {
 const OMISSION_MARKER = '[\u2026]';
 
 /** Scan a segmented document's stream for citation sources hidden from this caller. */
-export async function segmentedDocHidden(ctx: Pick<OperationContext, 'engine'>, sourceId: string, doc: { stream(): AsyncIterable<Buffer> }): Promise<boolean> {
+export async function segmentedDocHidden(ctx: Pick<OperationContext, 'engine'>, sourceId: string,
+  doc: SegmentedDocument | { stream(): AsyncIterable<Buffer> }): Promise<boolean> {
+  // A current writer stores each segment's candidate citation slugs in its manifest row
+  // (page_body_manifest.entry_state.cite, page-body/segmenter.ts), so this check reads bounded
+  // metadata and resolves visibility for just those slugs — a page with no citations costs no
+  // segment reads. Any row an older build wrote (or could not judge) fails closed to the full
+  // stream scan below.
+  const body = (doc as Partial<SegmentedDocument>).body;
+  if (body && typeof body.pageId === 'number') {
+    const derived = derivedCitationSources(body);
+    if (derived) {
+      for (const slug of derived) if (await remoteHiddenSource(ctx.engine, sourceId, slug)) return true;
+      return false;
+    }
+  }
   const iter = doc.stream()[Symbol.asyncIterator]();
   let pending: Buffer | null = null;
   const read = async (bytes: number): Promise<Uint8Array | null> => {
