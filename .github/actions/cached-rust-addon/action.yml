@@ -28,8 +28,9 @@ runs:
         echo "rust/ tree: $tree; build scripts: $build ($recipe); rust-engine.yml: $engine; this workflow: $own"
         echo "engine=rust-addon-node-v1-linux-x64-glibc-${{ runner.os }}-${{ runner.arch }}-$tree-$recipe-$engine" >> "$GITHUB_OUTPUT"
         echo "own=rust-addon-required-v1-linux-x64-glibc-${{ runner.os }}-${{ runner.arch }}-$tree-$recipe-$own" >> "$GITHUB_OUTPUT"
-    # Every cache transfer is optional: each has its own deadline, and a failed or slow one is a warning
-    # (continue-on-error), so the job builds from scratch after a failed restore.
+    # Failed cache restores are warnings (continue-on-error), so the job can build from scratch.
+    # Composite steps do not support timeout-minutes; the caller bounds this whole action to 35 minutes.
+    # A slow restore can exhaust that action deadline; it has no separate per-step deadline.
     - name: Reuse the addon rust-engine.yml built from the same rust/ tree
       id: enginecache
       continue-on-error: true
