@@ -12,7 +12,7 @@ import { StatementDeadlineError, deadlineFailure } from './statement-deadline.ts
 import { withRequestConfigSnapshot } from './config-snapshot.ts';
 import { AGENT_TOOL_LIMIT_MS, type Action, type Decision } from './agent-output.ts';
 import { cliRouting, pinRouting, type FixRouting } from './fix-routing.ts';
-import { heldLinkExtractionStatement } from './engine-sql/pages.ts';
+import { extractionLagStatement, heldLinkExtractionStatement } from './engine-sql/pages.ts';
 import { effectiveLinkExtractorWatermark } from './link-extraction-watermark.ts';
 import { previewMentionPass } from './mentions/stale.ts';
 import { readMentionPolicy } from './mentions/policy.ts';
@@ -85,7 +85,9 @@ async function readLagRow(engine: BrainEngine, opts: { sourceId?: string; timeou
     const effectiveDeadlineAt = opts.deadlineAt !== undefined ? Math.min(opts.deadlineAt, callStartedAt + timeoutMs) : undefined;
     const slackMs = Math.min(100, Math.floor(timeoutMs / 2));
     try {
-      return await engine.readExtractionLagCounts({ sourceId: opts.sourceId, versionTs, attendance, held, guests, wantedProducers, timeoutMs });
+      if (engine.kind === 'rust') return await engine.readExtractionLagCounts({ sourceId: opts.sourceId, versionTs, attendance, held, guests, wantedProducers, timeoutMs });
+      const { text, params } = extractionLagStatement({ sourceId: opts.sourceId, versionTs, attendance, held, guests, wantedProducers });
+      return (await engine.executeRaw<{ total: number; stale: number; attendance_blocked: number; held: number }>(text, params, { timeoutMs, jitOff: true }))[0];
     } catch (error) {
       rethrowCapabilityRefusal(error);
       if (error instanceof StatementDeadlineError) throw error;
@@ -122,7 +124,7 @@ async function readLagRow(engine: BrainEngine, opts: { sourceId?: string; timeou
 export async function heldExtractionReport(engine: BrainEngine, held: number, sourceId?: string): Promise<{ note: string; fix?: Action }> {
   if (!held) return { note: '' };
   const { text, params } = heldLinkExtractionStatement({ sourceId, versionTs: await effectiveLinkExtractorWatermark(engine), limit: 5 });
-  const sample = (await engine.executeRaw<{ slug: string; source_id: string; code: string }>(text, params, { timeoutMs: 10_000 }))
+  const sample = (await engine.executeRaw<{ slug: string; source_id: string; code: string }>(text, params, { timeoutMs: 10_000, jitOff: true }))
     .map(row => `${row.source_id}:${row.slug} (${row.code})`);
   const fix = linkExtractionRetryFix(sourceId, true);
   return { fix, note: `. ${held} page(s) failed link extraction ${LINK_HOLD_THRESHOLD_RUNS} runs in a row and are held (${sample.join(', ')}${held > sample.length ? ', ...' : ''}); `
