@@ -6,7 +6,6 @@ import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transc
 import { CHUNK_HEADER_RE } from '../chunkers/code.ts';
 import { EVIDENCE_CUT_MARKER, EVIDENCE_OMISSION } from '../search/evidence-delivery.ts';
 import type { SegmentedDocument } from '../page-window/segmented.ts';
-import { derivedCitationSources } from '../page-body/read-range.ts';
 
 /**
  * GST-687: an untrusted reader gets an entry of a chat page, or one below the owner's tier, quoted like get_page's timeline.
@@ -126,6 +125,7 @@ export async function segmentedDocHidden(ctx: Pick<OperationContext, 'engine'>, 
   // stream scan below.
   const body = (doc as Partial<SegmentedDocument>).body;
   if (body && typeof body.pageId === 'number') {
+    const { derivedCitationSources } = await import('../page-body/read-range.ts');
     const derived = derivedCitationSources(body);
     if (derived) {
       for (const slug of derived) if (await remoteHiddenSource(ctx.engine, sourceId, slug)) return true;

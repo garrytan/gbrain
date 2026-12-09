@@ -37,8 +37,7 @@ import { createHash } from 'node:crypto';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { PRIVATE_KEY_PROJECTION_TOKEN } from '../credential-projection.ts';
 import { isMaterializedMarkerLine, materializedMarkerSpans } from '../timeline-marker.ts';
-import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, inlineCitationSourceEntries } from '../timeline-citations.ts';
-import { sourceBlocks } from '../timeline-source-blocks.ts';
+import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, bulletCitationSource, inlineCitationSourceEntries } from '../timeline-citations.ts';
 import { TIMELINE_HEADING_RE } from '../link-extraction.ts';
 import { DAY_HEADER_RE, matchAnchorLine } from '../conversation-parser/parse.ts';
 import { clip, DATE, HEADING, HEADING_MAX_CHARS } from '../page-window/window.ts';
@@ -415,7 +414,8 @@ export class Segmenter {
    */
   private collectCitations(text: string, byteStart: number, wasOpen: boolean, openNow: boolean, out: ScanOut): void {
     if (this.cur.cite === null || wasOpen || openNow || out.regions.some(region => region.start <= byteStart && region.end > byteStart)) return;
-    for (const block of sourceBlocks(text)) if (block.source) this.cur.cite.push(block.source);
+    const bullet = bulletCitationSource(text);
+    if (bullet) this.cur.cite.push(bullet);
     for (const entry of inlineCitationSourceEntries(text)) if (entry.source) this.cur.cite.push(entry.source);
   }
 

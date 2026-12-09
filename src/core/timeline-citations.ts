@@ -1,5 +1,6 @@
 import { inlineCodeSpans } from './fence-scan.ts';
 import { stripCodeBlocks } from './markdown-code.ts';
+import { findTimelineSourceDelimiter } from './link-extraction.ts';
 
 const CITATION_TIMELINE_RE = /\[Source:\s*([^\]]+?,\s*\d{4}-\d{2}-\d{2})\s*\]/g;
 /**
@@ -17,6 +18,24 @@ const LEGACY_CITATION_RE = /^(.+?),\s*(\d{4}-\d{2}-\d{2})$/s;
  */
 export const TIMELINE_LINE_RE = /^\s*(?:-\s*)?\*\*(\d{4}-\d{2}-\d{2})\*\*\s*([|\-–—]+)\s*(.+?)\s*$/;
 export const TIMELINE_LINE_RE_CN = /^\s*(?:-\s*)?(?:\*\*)?(\d{4})年(\d{1,2})月(\d{1,2})日?(?:\*\*)?\s*([|\-–—]+)\s*(.+?)\s*$/;
+/**
+ * The cited source slug of one dated-bullet line under the shared block grammar
+ * (timeline-source-blocks.sourceBlocks' per-line case, kept beside the regexes it reads):
+ * a TIMELINE_LINE_RE match whose text side names a source before the timeline delimiter,
+ * '' for a dated bullet without one, null for any other line. Line-by-line feeders
+ * (page-body/segmenter.ts) use it; block assembly and protected-region skipping stay in
+ * timeline-source-blocks.
+ */
+export function bulletCitationSource(line: string): string | null {
+  const en = TIMELINE_LINE_RE.exec(line);
+  const cn = en ? null : TIMELINE_LINE_RE_CN.exec(line);
+  if (!en && !cn) return null;
+  const at = en
+    ? (en[2]!.includes('|') ? findTimelineSourceDelimiter(en[3]!) : -1)
+    : (cn![4]!.includes('|') ? findTimelineSourceDelimiter(cn![5]!) : -1);
+  return at >= 0 ? (en ? en[3]! : cn![5]!).slice(0, at).trim() : '';
+}
+
 export const isDatedTimelineLine = (line: string): boolean => TIMELINE_LINE_RE.test(line) || TIMELINE_LINE_RE_CN.test(line);
 
 /**
