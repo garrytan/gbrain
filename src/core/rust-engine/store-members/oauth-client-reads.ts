@@ -4,7 +4,7 @@ import {refusing} from './constraint-errors.ts';
 import type {OauthClientGrantPersist} from '../../engine-sql/client-grants.ts';
 import type {ReceiptClientGrant} from '../../engine-sql/access-grants.ts';
 import {normalizeOauthClientRow,type OauthClientRow} from '../../engine-sql/oauth-clients.ts';
-import {refuseMember,storeCall,type StoreMember} from './common.ts';
+import {storeCall,type StoreMember} from './common.ts';
 export const listOauthClients: StoreMember<[], OauthClientRow[]> = async (brain) => {
   const raw = await storeCall({ member: 'listOauthClients' }, () => brain.listOauthClients()) as Record<string, unknown>[];
   return raw.map(normalizeOauthClientRow);
@@ -58,9 +58,6 @@ export const oauthClientLive: StoreMember<[clientId: string], boolean> = (brain,
 
 export const setOauthClientTokenTtl: StoreMember<[clientId: string, ttlSeconds: number], boolean> = (brain, clientId, ttlSeconds) =>
   refusing('setOauthClientTokenTtl', () => brain.setOauthClientTokenTtl(clientId, ttlSeconds)) as Promise<boolean>;
-
-export const readTokenLifetimeClampedClients: StoreMember<[], string[]> = async () =>
-  refuseMember('readTokenLifetimeClampedClients', 'migration clamp audit reads, which the Rust adapter does not yet expose');
 
 export const readLiveOauthClients: StoreMember<[], OauthClientRow[]> = async brain => {
   const raw = await storeCall({ member: 'readLiveOauthClients' }, () => brain.readLiveOauthClients()) as Record<string, unknown>[];

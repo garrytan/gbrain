@@ -16,9 +16,6 @@ export const deletePurgedSlugHolds: Member<'deletePurgedSlugHolds'> = (brain, so
   return storeCall({ member: 'deletePurgedSlugHolds', sourceId }, () => brain.deletePurgedSlugHolds(sourceId, pages.map(p => ({ slug: p.slug, deletedAt: p.deletedAt ?? null }))));
 };
 
-export const listPageSecretOccurrences: Member<'listPageSecretOccurrences'> = async () =>
-  refuseMember('listPageSecretOccurrences', 'page secret occurrence reads, which the Rust adapter does not yet expose');
-
 export const deletePurgedPageFacts: Member<'deletePurgedPageFacts'> = (brain, sourceId, slug) =>
   storeCall({ member: 'deletePurgedPageFacts', sourceId }, () => brain.deletePurgedPageFacts(sourceId, slug));
 

@@ -1,7 +1,7 @@
 import { GRADUATION_INVENTORY } from '../../persistence/graduation-inventory.ts';
 import { RECEIPT_ABSENT_SLUG_STORES, STORE_ABSENT_PROBE_TABLES } from './purge-absent-stores.ts';
 import type { BrainEngine } from '../../engine.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 export const readDerivationPurgeState: Member<'readDerivationPurgeState'> = (brain, requestId) =>
   storeCall({ member: 'readDerivationPurgeState' }, () => brain.readDerivationPurgeState({ requestId })) as ReturnType<Member<'readDerivationPurgeState'>>;
@@ -11,13 +11,16 @@ export const recordDerivationPurgeRow: Member<'recordDerivationPurgeRow'> = asyn
     requestId: row.requestId, sourceId: row.sourceId, needles: [...row.needles], patterns: [...row.patterns], pageIds: [...row.pageIds] }));
 };
 
-const ABSENT_REBUILDABLE_CACHES: ReadonlySet<string> = new Set(['page_view_digests']);
+const UNSUPPORTED_NATIVE_RELATIONS: ReadonlySet<string> = new Set([
+  ...STORE_ABSENT_PROBE_TABLES, ...RECEIPT_ABSENT_SLUG_STORES, 'page_view_digests',
+  'drift_decisions', 'query_cache',
+]);
 
 let relations: ReadonlySet<string> | null = null;
 
 function keptRelations(): ReadonlySet<string> {
   relations ??= new Set(GRADUATION_INVENTORY.entries.map(e => e.relation)
-    .filter(r => !STORE_ABSENT_PROBE_TABLES.has(r) && !RECEIPT_ABSENT_SLUG_STORES.has(r) && !ABSENT_REBUILDABLE_CACHES.has(r)));
+    .filter(r => !UNSUPPORTED_NATIVE_RELATIONS.has(r)));
   return relations;
 }
 
@@ -28,6 +31,9 @@ function foldRelationName(table: string): string | null {
 
 export const relationExists: Member<'relationExists'> = async (_brain, table) => {
   const name = foldRelationName(table);
+  if (name !== null && UNSUPPORTED_NATIVE_RELATIONS.has(name)) {
+    refuseMember('relationExists', `relation ${name} is not stored natively`);
+  }
   return name !== null && keptRelations().has(name);
 };
 

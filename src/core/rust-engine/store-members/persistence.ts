@@ -1,4 +1,3 @@
-import type { GraduationGateRow } from '../../engine-sql/connect-gate.ts';
 import type { RemirrorEffectState } from '../../engine-sql/segmented-mirror-effects.ts';
 import { withdrawalEffectsData, type WithdrawalEffectsSpec } from '../../engine-sql/persistence-journal.ts';
 import type { TopologyChangeInsert } from '../../engine-sql/persistence-claims.ts';
@@ -123,7 +122,7 @@ export const cancelWriteRow: StoreMember<[cancel: WriteCancellation], WriteCance
   return result ? { status: result.status, row: requestRow<CompletedWriteRow>(result.row)! } as WriteCancelResult : null;
 };
 
-import type { ClaimExpiry, ClaimHeadSpec, ConsumerRowRead } from '../../engine-sql/persistence-claims.ts';
+import type { ClaimExpiry, ClaimHeadSpec } from '../../engine-sql/persistence-claims.ts';
 export const expireStaleWriteClaims: StoreMember<[expiry: ClaimExpiry, opts?: { signal?: AbortSignal; direct?: boolean }], void> = async (brain, expiry) => {
   await storeCall({ member: 'expireStaleWriteClaims' }, () => brain.expireStaleWriteClaims(expiry));
 };
@@ -136,10 +135,6 @@ export const selectClaimableWrite: StoreMember<[spec: ClaimHeadSpec], WriteReque
   requestRow<WriteRequest>(await storeCall({ member: 'selectClaimableWrite' }, () => brain.selectClaimableWrite({
     hostId: spec.hostId, excludeRoots: spec.excludeRoots, fifoRoots: spec.fifoRoots, laneRoots: spec.laneRoots, nonce: spec.nonce,
     syncSeen: spec.syncSeen, priority: spec.priority, leaseHolder: spec.leaseHolder })));
-
-/** The store has no persistence-consumer lease rows, so it must not falsely report an idle host. */
-export const listHostConsumerRows: StoreMember<[hostId: string, opts?: { signal?: AbortSignal; direct?: boolean }], ConsumerRowRead[]> = async () =>
-  refuseMember('listHostConsumerRows', 'persistence consumer lease rows are not retained');
 
 export const stampWorktreeHeartbeats: StoreMember<[hostId: string, opts?: { signal?: AbortSignal }], void> = async (brain, hostId, opts) => {
   opts?.signal?.throwIfAborted();
@@ -211,6 +206,3 @@ export const insertRemirrorEffects: StoreMember<[requestId: string, sourceId: st
 
 export const readRemirrorEffects: StoreMember<[requestId: string], RemirrorEffectState[]> = (brain, requestId) =>
   storeCall({ member: 'readRemirrorEffects' }, () => brain.readRemirrorEffects(requestId)) as Promise<RemirrorEffectState[]>;
-
-export const readGraduationGateRow: StoreMember<[opts?: { withRunSetting?: boolean }], GraduationGateRow | null> = async () =>
-  refuseMember('readGraduationGateRow', 'graduation custody records, which the store does not retain');
