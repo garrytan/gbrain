@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
-import { withConnectorSync, pendingConnectorResult, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
+import { withConnectorSync, pendingConnectorResult, rethrowConnectorWriteError, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
@@ -99,7 +99,10 @@ export function imessageAuthRequired(sourceId: string, cfg: Pick<IMessageSourceC
 const stopsRun = (error: unknown) => runScoped(error) || (error instanceof OperationError && error.code.startsWith('apple_'));
 
 async function helperPort(engine: BrainEngine): Promise<number | null> {
-  const raw = (await engine.getConfig(IMESSAGE_HELPER_PORT_KEY).catch(() => null))?.trim();
+  const raw = (await engine.getConfig(IMESSAGE_HELPER_PORT_KEY).catch(error => {
+    rethrowConnectorWriteError(error);
+    return null;
+  }))?.trim();
   const port = raw ? Number(raw) : NaN;
   return Number.isSafeInteger(port) && port >= 1024 && port <= 65535 ? port : null;
 }
@@ -393,7 +396,9 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     await save(true);
     await holds.complete();
     if (!managed) {
-      await engine.markSourceSynced(sourceId, { newestContentAt: newest() }).catch(() => undefined);
+      await engine.markSourceSynced(sourceId, { newestContentAt: newest() }).catch(error => {
+        rethrowConnectorWriteError(error);
+      });
     }
   } catch (error) {
     if (stopsRun(error) && !(error as { name?: string }).name?.startsWith('Lock')) {

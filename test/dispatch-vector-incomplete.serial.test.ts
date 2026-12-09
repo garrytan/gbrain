@@ -35,6 +35,9 @@ const engine = {
   readProjectionReadinessGeneration: async () => null,
   readProjectionReadiness: async () => ({ pending: false }),
   countEmbeddingHeldPages: async () => null,
+  // The unscoped-read refusal guard runs before empty search rendering. This populated fake brain has no hidden source
+  // to report, so the guard must complete without changing vector-incompleteness metadata.
+  readSourcesNotReadable: async () => false,
 } as unknown as BrainEngine;
 
 describe('HTTP MCP dispatch preserves bounded-vector incompleteness', () => {

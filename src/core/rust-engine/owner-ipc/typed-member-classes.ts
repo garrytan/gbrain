@@ -443,6 +443,22 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   // `self.read`): a keyset SELECT with no credential hash. Local-only: it is not in routes.ts OWNER_IPC_REMOTE_READS,
   // because the writer list is administration output a remote caller never reads.
   'listLocalWriters',
+  // Source/file census and sync reads (8.3). A standalone transaction marker is a no-op on the owner:
+  // transactions do not cross the socket, so it cannot change another call's transaction settings.
+  'readGitGapSourceRow', 'countGitGapLivePages', 'markTransactionReadOnly', 'listGitGapNewestPages',
+  'countGitGapUnreadFacts', 'readGitGapPageBatch', 'countGitGapFactsOnPages', 'countGitGapTimelineOnPages',
+  'readGitGapSourceRows', 'readPlainSyncSource', 'readFirstSourceId', 'readSourcesNotReadable',
+  'listSourcePathPages', 'readSourceLocalPathForVerify', 'countTakes',
+  // Question, withdrawal and belief reads (8.5); row-lock lookups change no rows. A currently unserved
+  // member still meets the owner's capability refusal: classifying it here does not register an adapter.
+  'listQuestionCandidatePages', 'listPublishedQuestionAnswers', 'listQuestionEvidenceFacts',
+  'listQuestionEvidenceTimeline', 'listQuestionEvidenceTakes', 'readQuestionEvidenceClock',
+  'readQuestionPageRow', 'listQuestionEvidenceJoin', 'hasNewQuestionPages', 'hasNewQuestionFacts',
+  'lockQuestionEvidenceRows', 'listStandingPreferences', 'readPairFactRow', 'listSegmentedPagesBySlug',
+  'readFactWithdrawnRow', 'readFactWithdrawnBacking', 'readPinnedQuestion', 'listPinnedQuestions',
+  'readPageFeedbackWeights', 'listBeliefDriftCandidates', 'readNewestBeliefEvent', 'readMovedBeliefLifetimes',
+  // Shared-member migration and unslotted transition candidates: SELECTs only, never remote allowlist additions.
+  'listSharedMemberMigrationRows', 'readUnslottedTransitionRows',
 ];
 
 const nothingSetting = 'nothing: the setting lasts only for the call, so running it again repeats no write';
@@ -455,6 +471,21 @@ const nothingLock = 'nothing: the lock is released when the call ends, so runnin
 
 /** Typed writes and the read that confirms each. */
 export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  // Writes composed with the source/file, fact and belief callers. Name the actual changed table and
+  // columns, not a similarly named page-purge counter or a fact's partial activity projection.
+  writeSourceSyncHeartbeat: 'getSource for that source id (compare its last_sync_at)',
+  advanceSourcePurgeEpoch: 'readSourcePurgeEpoch for that source id',
+  insertReasonPurgeTombstones: 'readReasonPurgeTombstones for that source and each commit/path pair',
+  upsertCliFileRow: 'getFile for that storage path (compare the file fields)',
+  upsertRawFileRow: 'getFile for that storage path (compare the file fields)',
+  upsertSyncFileRow: 'getFile for that storage path (compare the file fields)',
+  expireSupersededFact: 'readPairFactRow for the old fact id without a row lock (compare expired_at, valid_until and superseded_by)',
+  restoreSupersededFact: 'readPairFactRow for the old fact id without a row lock (compare expired_at, valid_until and superseded_by)',
+  queueWithdrawalReview: 'listDueDecideReviewQueue for kind withdraw and that source (look for the fact reference)',
+  bumpWithdrawnPageRevisions: 'readPageRevisions for those page ids (compare their knowledge revisions)',
+  insertPinnedQuestion: 'readPinnedQuestion for that source and slug',
+  mintBeliefLifetime: 'readOpenBeliefLifetimes for that incarnation and slug',
+  renameBeliefLifetime: 'readOpenBeliefLifetimes for that incarnation and the old and new slugs',
   invalidateQueryCacheRows: 'nothing: the delete removes cached search results only, so running it again deletes none of what the first run removed',
   // repair-rust batches 6b and 6c: the twin merge's moves, the rename alias, the segmented chunk retire, the code edge clear, the secret store writes and
   // the secret-spans page rewrites. Each is one store write (`self.write`).
@@ -750,7 +781,6 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   insertRetrievalEvents: 'readRetrievalEvent for those events',
   insertVolunteerEvents: 'readVolunteerUsage for those sources (a rerun logs the events again, and the log is telemetry the 90-day purge trims)',
   deleteVolunteerEventsOlderThan: 'readVolunteerUsage for the sources (no row older than the window is left)',
-  insertPinnedQuestion: 'readPinnedQuestion for that source and slug',
   writeSyncAdmissionStamp: 'readOpCheckpointRecords for that fingerprint',
   purgeStaleCheckpoints: nothingPurge,
   purgeStaleAppliedCaptures: nothingPurge,

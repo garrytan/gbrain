@@ -106,7 +106,7 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'readEntityCardRows', 'readEntityInboundEdges', 'readEntityNewestFacts', 'readIdentitySiblingCandidates', 'readLinkContextMatches',
   'readLinkContextOriginPages', 'readMentionIndexStatus', 'readNotifierStatusRows', 'readOwnMemberFactIds', 'readPageAliasRows',
   'readPageTitle', 'readPageTrustRows', 'readRankCoverage', 'readReferrerGroupRows', 'readReferrerPageDetails', 'readReferrerRows',
-  'readReferrerTargetCounts', 'readScopeSourceConfigs', 'readVisibleVariantPages', 'wordLexemes',
+  'readReferrerTargetCounts', 'readScopeSourceConfigs', 'readSourcesNotReadable', 'readVisibleVariantPages', 'wordLexemes',
 ]);
 
 /** The capability family a member belongs to, for the refusal's `reason`. */

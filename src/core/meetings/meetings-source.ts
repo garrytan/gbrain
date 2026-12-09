@@ -28,7 +28,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
-import { withConnectorSync, pendingConnectorResult, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
+import { withConnectorSync, pendingConnectorResult, rethrowConnectorWriteError, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { connectorAccountChanged } from '../persistence/connector-errors.ts';
 import { sameConnectorAccount, type ConnectorAccount } from '../persistence/connector-state.ts';
@@ -247,7 +247,9 @@ async function runMeetingsSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     await holds.complete();
     // A finished run, partial included, sets the schedule's clock; held items wait for their own retry time, not the next tick.
     if (!managed) {
-      await engine.markSourceSynced(sourceId, { newestContentAt: state.committed_to }).catch(() => undefined);
+      await engine.markSourceSynced(sourceId, { newestContentAt: state.committed_to }).catch(error => {
+        rethrowConnectorWriteError(error);
+      });
     }
   } catch (error) {
     if (error instanceof ConnectorRateLimitedError && error.retryAt) await recordRateLimit(engine, sourceId, error.retryAt);

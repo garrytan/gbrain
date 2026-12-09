@@ -36,6 +36,7 @@ import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { bindOrigin } from '../../core/persistence/origin-guard.ts';
 import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, type ClassicFileHold } from '../../core/classic-file-holds.ts';
+import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
 
 /** The file at a repo-relative path from git or a hold row, or null when it is missing or resolves outside the source root. */
 function fileUnderRoot(root: string, path: string): string | null {
@@ -76,7 +77,10 @@ export type HoldScreen = { refusal: ContentRefusal | null; upstreamVersion: stri
 export async function openLegacyHolds(engine: BrainEngine, sourceId: string | undefined): Promise<LegacyHolds | null> {
   if (currentCompanyBrainSync(sourceId)) return null;
   const id = sourceId ?? DEFAULT_SOURCE_ID;
-  const row = await engine.readSourceIncarnation(id).catch(() => null);
+  const row = await engine.readSourceIncarnation(id).catch(error => {
+    rethrowCapabilityRefusal(error);
+    return null;
+  });
   if (!row?.incarnation) return null;
   const policy = await readSyncHoldPolicy(engine);
   const listed = await readGitSourceHolds(engine, { sourceIds: [id] });

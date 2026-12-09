@@ -21,6 +21,7 @@ import { deriveEntityAliases, type RejectedAlias } from '../core/mentions/aliase
 import { aliasOptsOf } from '../core/mentions/pass.ts';
 import { readIdentitySiblings } from '../core/mentions/siblings.ts';
 import { MENTION_EXTRACTOR_VERSION } from '../core/mentions/pass.ts';
+import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 
 export type ExplainReason = 'ambiguous_first_word' | 'below_min_length' | 'generic_token' | 'common_word' | 'alias_collision' | 'case_mismatch'
   | 'type_not_linkable' | 'linking_disabled' | 'pending' | 'ignored_by_page' | 'ignored_by_config' | 'excluded_by_config' | 'denied_by_config' | 'not_a_known_name';
@@ -128,7 +129,10 @@ async function pageNames(engine: BrainEngine, sourceId: string, slug: string, po
   const [p] = await engine.readPageNameText(sourceId, slug);
   if (!p) return {};
   const derived = deriveEntityAliases(p, aliasOptsOf(policy));
-  const fm = await engine.listFrontmatterAliasNorms(sourceId, slug).catch(() => []);
+  const fm = await engine.listFrontmatterAliasNorms(sourceId, slug).catch(error => {
+    rethrowCapabilityRefusal(error);
+    return [];
+  });
   const sib = await readIdentitySiblings(engine, sourceId, { slug, title: p.title }, { excludePrivate: false, policy });
   return {
     aliases: [...fm.map(r => ({ alias: r.alias_norm, origin: 'frontmatter' })),
