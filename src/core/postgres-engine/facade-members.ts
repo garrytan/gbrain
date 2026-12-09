@@ -627,7 +627,9 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readLinkRelationshipEvidence(keys: readonly RelationshipKey[]) { return linkTemporalImpl.readLinkRelationshipEvidence(this.engineSql,keys); }
     countUncomparableFacts(q: factsTrustImpl.UncomparableFactsQuery) { return factsTrustImpl.countUncomparableFacts(this.executeRaw.bind(this), this.rawTransaction, q); }
     matchSavedFacts(q: factsTrustImpl.SavedFactsMatchQuery) { return factsTrustImpl.matchSavedFacts(this.executeRaw.bind(this), q); }
-    issueOauthTokens(rows:readonly OauthTokenInsert[]) {return accessCredentials.issueOauthTokens(this,rows);}
+    issueOauthTokens(rows: readonly OauthTokenInsert[]) {
+      return this._pageTransaction ? accessCredentials.issueOauthTokens(this, rows) : this.transaction(tx => tx.issueOauthTokens(rows));
+    }
     deleteOauthClientCodes(clientId: string) { return oauthRevocation.deleteOauthClientCodes(this, clientId); }
     deleteOauthClientTokens(clientId: string) { return oauthRevocation.deleteOauthClientTokens(this, clientId); }
     deleteOauthTokenByHash(hash: string, clientId: string) { return oauthRevocation.deleteOauthTokenByHash(this, hash, clientId); }
@@ -661,10 +663,25 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     insertAccessPolicyRevision(row: accessPolicyImpl.AccessRevisionInsert) { return accessPolicyImpl.insertAccessPolicyRevision(this, row); }
     markAccessRevisionsApplied(sourceId: string, upTo?: number) { return accessPolicyImpl.markAccessRevisionsApplied(this, sourceId, upTo); }
     approveAccessPolicyRevision(sourceId: string, revision: number, actor: string) { return accessPolicyImpl.approveAccessPolicyRevision(this, sourceId, revision, actor); }
-    applyAccessRuleChanges(sourceId: string, changes: accessPolicyImpl.AccessRuleChanges) { return accessPolicyImpl.applyAccessRuleChanges(this, sourceId, changes); }
+    applyAccessRuleChanges(sourceId: string, changes: accessPolicyImpl.AccessRuleChanges) {
+      return this._pageTransaction ? accessPolicyImpl.applyAccessRuleChanges(this, sourceId, changes) : this.transaction(async tx => {
+        await tx.lockAccessPolicy(sourceId);
+        await tx.applyAccessRuleChanges(sourceId, changes);
+      });
+    }
     restampAccessWindow(sourceId: string, after: number, batch: number) { return accessPolicyImpl.restampAccessWindow(this, sourceId, after, batch); }
-    finishAccessRestamp(sourceId: string) { return accessPolicyImpl.finishAccessRestamp(this, sourceId); }
-    replaceAccessInvalidCoverage(sourceId: string, prefixes: readonly string[], detail: unknown) { return accessPolicyImpl.replaceAccessInvalidCoverage(this, sourceId, prefixes, detail); }
+    finishAccessRestamp(sourceId: string) {
+      return this._pageTransaction ? accessPolicyImpl.finishAccessRestamp(this, sourceId) : this.transaction(async tx => {
+        await tx.lockAccessPolicy(sourceId);
+        return tx.finishAccessRestamp(sourceId);
+      });
+    }
+    replaceAccessInvalidCoverage(sourceId: string, prefixes: readonly string[], detail: unknown) {
+      return this._pageTransaction ? accessPolicyImpl.replaceAccessInvalidCoverage(this, sourceId, prefixes, detail) : this.transaction(async tx => {
+        await tx.lockAccessPolicy(sourceId);
+        await tx.replaceAccessInvalidCoverage(sourceId, prefixes, detail);
+      });
+    }
     oauthClientLive(clientId: string) { return accessCredentials.oauthClientLive(this, clientId); }
     setOauthClientTokenTtl(clientId: string, ttlSeconds: number) { return accessCredentials.setOauthClientTokenTtl(this, clientId, ttlSeconds); }
     readTokenLifetimeClampedClients() { return accessCredentials.readTokenLifetimeClampedClients(this); }
