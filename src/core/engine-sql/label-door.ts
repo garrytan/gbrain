@@ -60,7 +60,7 @@ export async function readPageLabelRow(engine: RawSql, sourceId: string, slug: s
 }
 
 /** The tiers a label guard over a page raises to (trust/page-write.ts `labelGuardTier`). */
-export interface LabelGuardTiers { owner_set: string | null; priors: (string | null)[] | null }
+export interface LabelGuardTiers { owner_set: string | null; priors: (string | null)[] }
 
 /**
  * The page's label guard tier (`owner_set`, GST-2521) and the prior tier of every `lower_page` proposal of the page since
