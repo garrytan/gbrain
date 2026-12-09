@@ -1,3 +1,4 @@
+import * as questionReadsImpl from './engine-sql/question-reads.ts';
 
 import { tryAcquirePoolLongHold, PoolCapacityError } from './pool-budget.ts';
 import { capabilitiesForEngineKind, type EngineCapabilities } from './engine-capabilities.ts';
