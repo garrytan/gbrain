@@ -131,7 +131,10 @@ function stubEngine(opts: {
 } = {}): BrainEngine {
   return {
     kind: opts.kind ?? 'pglite',
-    countBrainLivePages: async () => opts.pages ?? 0,
+    countBrainLivePages: async () => {
+      opts.onCall?.();
+      return opts.pages ?? 0;
+    },
     executeRaw: async (sql: string, params: unknown[] = []) => {
       opts.onCall?.();
       if (sql.includes('FROM persistence_brain')) return [{ enabled: opts.managed === true }];
@@ -645,7 +648,7 @@ describe('maybeRefreshBackupStatusInProcess', () => {
 
     expect(await pollUntil(() => existsSync(statusPath))).toBe(true);
     await sleep(100); // let any (wrongly) duplicated compute land
-    // One compute = exactly two executeRaw calls (sources + pages), not four.
+    // One compute = one source query + one typed page count, not four reads.
     expect(calls).toBe(2);
   });
 
