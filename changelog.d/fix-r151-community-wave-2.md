@@ -1,0 +1,10 @@
+---
+important: regression
+---
+**Fixed four community-reported bugs across remote MCP transition-row Postgres timeouts, degraded `gbrain serve` startup crashes, `sources git-gap` and `doctor db_ahead_of_git` aborts on `needs_rederive` pages, and missing `--source` flags in advisor `chronicle_coverage_gap` fixes.**
+
+### Fixed
+- Narrowed and materialized index-backed entity and slot candidate rows ahead of privacy anti-joins in `readUnslottedTransitionRows`, `readSlotRows`, and `laterRetractions` (`src/core/search/fact-relevance.ts`) while keeping the full read policy and multi-source confinement intact so remote MCP `search` and `recall` no longer time out on large Postgres brains (#11283, supersedes #11287; reported by @PropFunderBrett, contributed by @Masashi-Ono0611).
+- Attached a rejection handler to the promise returned by dead-engine proxy methods in `src/core/degraded-engine.ts` so fire-and-forget synchronous callers such as `poolHealthSnapshot` / `getPoolDiagnostics` no longer trigger a process-killing `unhandledRejection` during degraded `gbrain serve` startup while awaiting callers keep the exact error and recovery-retry semantics (supersedes #11285; contributed by @sliday).
+- Applied `rederiveHiddenSql` consistently across `src/commands/sources-git-gap.ts`, `src/core/persistence/git-gap.ts`, and `src/core/persistence/rows-behind.ts` so live pages marked in `needs_rederive` are skipped cleanly instead of aborting `gbrain sources git-gap`, `doctor db_ahead_of_git`, and `scanRowsBehind` with `Export snapshot unexpectedly lost a selected page.` (#11284, supersedes #11288; reported by @thebergerking91, contributed by @Masashi-Ono0611).
+- Grouped `chronicle_coverage_gap` findings by active source in `src/core/advisor/collect-chronicle.ts`, emitting `chronicle_coverage_gap:<source>` with `--source <source>` for named sources, preserving `chronicle_coverage_gap` for `default`, and skipping archived sources (#11294, supersedes #11297; reported by @helsinglight, contributed by @Masashi-Ono0611).

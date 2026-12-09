@@ -33,6 +33,7 @@
 import { realpathSync } from 'node:fs';
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { readExportPages, readExportWithdrawals, type ExportWithdrawal } from '../export-snapshot.ts';
 import { canonicalPath, sourceContext } from '../ghost-pages.ts';
 import { privatePagesFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
@@ -160,7 +161,7 @@ export async function scanRowsBehind(engine: BrainEngine, sourceId: string,
       await tx.executeRaw('SET TRANSACTION READ ONLY');
       const batch = await tx.executeRaw<Key>(`SELECT id::text, slug, source_id, source_path, source_uri, withheld_source_path, type, frontmatter, database_only_reason,
           body_storage='segmented' AS segmented, knowledge_revision::text AS revision, NOT ${privatePagesFilterFragment('pages')} AS lineage_private
-        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL AND pages.id > $2::bigint ORDER BY pages.id LIMIT ${ROWS_BEHIND_BATCH}`, [sourceId, cursor]);
+        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} AND source_path IS NOT NULL AND pages.id > $2::bigint ORDER BY pages.id LIMIT ${ROWS_BEHIND_BATCH}`, [sourceId, cursor]);
       if (!batch.length) return true;
       cursor = batch[batch.length - 1]!.id;
       ids = batch.map(key => Number(key.id));
