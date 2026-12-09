@@ -281,6 +281,8 @@ command.
 | `revision_conflict` | no | The fact or the entity page changed while relink ran. Rerun. |
 | `owner_unproven` | yes | The fact is about you, the brain's owner, but nothing on its conversation page proves you said it, so relink never puts it on your page. If it is yours, remember it again with --entity. |
 
+When a reasoning or OpenAI-compatible endpoint truncates a batch (`stop_reason=length`), relink automatically retries once with expanded output headroom and prints `Model diagnostics` lines (stop reason, output and reasoning token counts, effective max tokens, and a secret-redacted snippet for non-private batches) whenever a batch still fails to parse.
+
 ## Doctor
 
 `gbrain doctor` reports `unlinked_facts`: the share of active facts with no
