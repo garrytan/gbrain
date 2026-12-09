@@ -19,6 +19,14 @@ pub const STORED_SPELLINGS_PAGE: usize = 200;
 /// dot, U+212A becomes `k`, ASCII capitals are lowered (no locale), the text is composed to NFC, and every character
 /// that is not `a-z` or `0-9` is removed.
 pub fn spelling_key(slug: &str) -> String {
+    stored_spelling_key(slug)
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        .collect()
+}
+
+/// The indexed spelling key (`SPELLING_KEY_SQL` before the scan strips non-ASCII letters and punctuation).
+pub fn stored_spelling_key(slug: &str) -> String {
     let mut lowered = String::with_capacity(slug.len());
     for c in slug.chars() {
         match c {
@@ -27,15 +35,13 @@ pub fn spelling_key(slug: &str) -> String {
             c => lowered.push(c.to_ascii_lowercase()),
         }
     }
-    lowered
-        .nfc()
-        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        .collect()
+    lowered.nfc().collect()
 }
 
 impl Store {
-    /// `readStoredSlugSpellings(key, { sourceId, sourceIds }, after)`: the distinct stored slugs whose spelling key is
-    /// `key` and that sort after `after` by bytes, in byte order, at most STORED_SPELLINGS_PAGE. The scope is
+    /// `readStoredSlugSpellings(key, sourceId, sourceIds, after, keys)`: the distinct stored slugs whose spelling key is
+    /// `key` (or one of the indexed `keys`) and that sort after `after` by bytes, in byte order, at most
+    /// STORED_SPELLINGS_PAGE. The scope is
     /// `source_ids` when given (an empty list matches nothing), else `source_id`, else every source.
     pub fn read_stored_slug_spellings(
         &self,
@@ -43,6 +49,7 @@ impl Store {
         source_id: Option<&str>,
         source_ids: Option<&[String]>,
         after: &str,
+        keys: Option<&[String]>,
     ) -> Result<Vec<String>> {
         let read = self.read()?;
         let mut pages = Vec::new();
@@ -58,7 +65,13 @@ impl Store {
         let found: BTreeSet<String> = pages
             .into_iter()
             .map(|page| page.slug)
-            .filter(|slug| slug.as_str() > after && spelling_key(slug) == key)
+            .filter(|slug| {
+                slug.as_str() > after
+                    && match keys {
+                        Some(keys) => keys.contains(&stored_spelling_key(slug)),
+                        None => spelling_key(slug) == key,
+                    }
+            })
             .collect();
         Ok(found.into_iter().take(STORED_SPELLINGS_PAGE).collect())
     }

@@ -55,6 +55,7 @@ Each answer below is what Postgres gives for a brain that never wrote the missin
   default gives.
 - **Sync routing row.** `brain.readSyncDispatchRow(sourceId)` returns the source's `{ id, archived, config, incarnation,
   local_path, claimed, company_receipt, modes }` routing row, or `null` when the source does not exist. The store composes
-  the same row from its source, binding and receipt reads; `claimed` is true only when the source's current incarnation
-  has a worktree binding. A single-source CLI sync reads it in `src/core/sync-dispatch-read.ts` and treats a failed read
-  as no row, so each reader then runs its own query.
+  the row from its source and binding reads; `company_receipt` is always `false` because the store does not keep
+  `source_ingestion_receipts`. `claimed` is true only when the source's current incarnation has a worktree binding. A
+  single-source CLI sync reads it in `src/core/sync-dispatch-read.ts` and treats a failed read as no row, so each reader
+  then runs its own query.

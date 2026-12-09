@@ -1,5 +1,5 @@
 
-import { SAFE_FENCE_CHUNKER_VERSION, chunkGenerationFilter, safeChunksFilter, servedTextProjectionFilter } from '../search/safe-chunks.ts';
+import { SAFE_FENCE_CHUNKER_VERSION, chunkGenerationFilter, requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from '../search/safe-chunks.ts';
 import { RETIRED_ATOMS_EXCLUDE_PREFIX } from '../search/source-boost.ts';
 import type { PageReadScope } from '../types.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
@@ -42,7 +42,7 @@ export interface FrozenHitRow {
 /** The visible, served row for each frozen evidence hit; callers restore input order from `ord`. */
 export async function resolveFrozenHits(exec: LegacyUnscopedRead, hits: FrozenHitKey[], scope: PageReadScope, manifest: boolean): Promise<FrozenHitRow[]> {
   if (hits.length === 0) return [];
-  const safe = scope.requireSafeChunks ? sqlFragment`AND ${trustedSql(safeChunksFilter('p'))}` : sqlFragment``;
+  const safe = requiresSafeChunks(scope) ? sqlFragment`AND ${trustedSql(safeChunksFilter('p'))}` : sqlFragment``;
   return rows<FrozenHitRow>(exec,
     sqlFragment`SELECT h.ord, p.id AS page_id, p.slug, p.source_id, p.title, p.type,
             p.effective_date, p.effective_date_source,

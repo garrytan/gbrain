@@ -17,7 +17,7 @@ import type {
   EmotionalWeightInputRow, EmotionalWeightWriteRow, PageReadPolicy, SalienceOpts, SalienceResult,
 } from '../../types.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { HYBRID_BAG_KEYS, storePagePolicy } from './private-provenance.ts';
+import { HYBRID_BAG_KEYS, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
 
 /** `pageReadFilter`'s source filter: a non-empty `sourceIds` wins over a truthy `sourceId`; neither is no scope. */
@@ -65,6 +65,7 @@ export const getRecentSalience: StoreMember<[opts: SalienceOpts], SalienceResult
     ['sourceId', 'sourceIds', 'days', 'limit', 'slugPrefix', 'recency_bias', 'takesHoldersAllowList', 'excludePrivate'],
     ['minTrust', 'suppressFlagged', 'requireSafeChunks']);
   const excludePrivate = storePagePolicy('getRecentSalience', o.excludePrivate);
+  await refuseUnmodelledLineage(brain, 'getRecentSalience', excludePrivate);
   const days = Math.max(0, (o.days as number | undefined) ?? 14);
   const limit = clampSearchLimit(o.limit as number | undefined, 20, 100);
   const slugPrefix = o.slugPrefix as string | undefined;
@@ -93,6 +94,7 @@ export const getSalienceScores: StoreMember<[refs: Array<{ slug: string; source_
     // graphSignalsEnabled, query, titleBoost...) to this read; readSalienceScores reads only the page policy out of it.
     ['requireSafeChunks', 'excludePrivate', ...HYBRID_BAG_KEYS]);
   const excludePrivate = storePagePolicy('getSalienceScores', opts?.excludePrivate);
+  await refuseUnmodelledLineage(brain, 'getSalienceScores', excludePrivate);
   const rows = (await storeCall({ member: 'getSalienceScores' }, () => brain.getSalienceScores({
     refs: refs.map((r) => ({ slug: r.slug, source_id: r.source_id })),
     source_ids: sourceScope(o),

@@ -10,7 +10,9 @@ import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusa
  */
 export async function peoplePromotionsPendingCheck(engine: BrainEngine, sourceIds?: string[]): Promise<Check> {
   try {
-    const rows = (await engine.listPendingPeoplePromotions(sourceIds)).map(({ id, source_id, candidate_id, digest, step, updated_at }) =>
+    const pending = await engine.listPendingPeoplePromotions(sourceIds);
+    if (pending === null) return { name: 'people_promotions_pending', status: 'ok', details: { pending: 0 }, message: 'No people promote receipts.' };
+    const rows = pending.map(({ id, source_id, candidate_id, digest, step, updated_at }) =>
       ({ id, source_id, candidate_id, digest, step, updated_at }));
     const details = { pending: rows.length, receipts: rows, docs: 'docs/guides/people-from-chats.md#unsettled-promotes' };
     if (!rows.length) return { name: 'people_promotions_pending', status: 'ok', details, message: 'Every people promote settled.' };

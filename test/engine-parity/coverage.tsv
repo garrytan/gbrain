@@ -262,11 +262,11 @@
 # sync_routing_notifier_direct: 2/2
 # sync_routing_job_admission_direct: 1/1
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
-resolveFrozenHits	c1a_page_delivery	yes	1	no	yes	yes	serves
-probeTargetRows	c1a_page_delivery	yes	1	no	yes	yes	serves
+resolveFrozenHits	c1a_page_delivery	yes	2	no	yes	yes	serves
+probeTargetRows	c1a_page_delivery	yes	2	no	yes	yes	serves
 readWindowChunk	c1a_page_delivery	yes	1	no	yes	yes	serves
 countPageChunks	c1a_page_delivery	yes	1	no	yes	yes	serves
-readStoredSlugSpellings	c1a_page_delivery	yes	1	no	yes	yes	serves
+readStoredSlugSpellings	c1a_page_delivery	yes	2	no	yes	yes	serves
 readRetirementHop	c1a_page_delivery	yes	1	no	yes	yes	serves
 countPendingProjectionPages	c1a_readiness	yes	2	no	yes	yes	serves
 projectionRebuildProgress	c1a_readiness	yes	1	no	yes	yes	serves
@@ -449,7 +449,7 @@ listTimelineVersionWitnesses	timeline_versions_direct	yes	2	no	yes	yes	serves
 deletePurgedSlugHolds	slug_purge_direct	yes	1	no	yes	yes	serves
 listPageSecretOccurrences	slug_purge_direct	yes	1	no	yes	yes	refuses:pages
 deletePurgedSlugStoreRows	slug_purge_direct	yes	1	no	yes	yes	serves
-deleteSourceRecord	source_delete_direct	yes	2	no	yes	yes	serves
+deleteSourceRecord	source_delete_direct	yes	3	no	yes	yes	serves
 readLatestCatalogProvenanceAudit	grant_persist_direct	yes	2	no	yes	yes	serves
 persistOauthClientGrant	grant_persist_direct	yes	2	no	yes	yes	serves
 listAccessTokenRows	token_rows_direct	yes	2	no	yes	yes	serves
@@ -498,9 +498,9 @@ listArchivedSourceRows	source_archive_direct	yes	2	no	yes	yes	serves
 archiveSource	source_archive_direct	yes	7	no	yes	yes	serves
 countSourcePages	source_page_count_direct	yes	2	no	yes	yes	serves
 listFactsForRelevance	fact_relevance_direct	yes	2	no	yes	yes	serves
-readPeoplePromotionReceipt	people_promotion_receipts	yes	2	no	yes	yes	serves
-listPendingPeoplePromotions	people_promotion_receipts	yes	2	no	yes	yes	serves
-insertPeoplePromotionReceipt	people_promotion_receipts	yes	2	no	yes	yes	serves
+readPeoplePromotionReceipt	people_promotion_receipts	yes	3	no	yes	yes	serves
+listPendingPeoplePromotions	people_promotion_receipts	yes	3	no	yes	yes	serves
+insertPeoplePromotionReceipt	people_promotion_receipts	yes	3	no	yes	yes	serves
 patchPeoplePromotionReceipt	people_promotion_receipts	yes	2	no	yes	yes	serves
 acquirePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
 releasePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
@@ -555,7 +555,7 @@ isFactWithdrawn	withdrawal_match_direct	yes	2	no	yes	yes	serves
 readPrivateOnlySlugs	private_only_slugs_direct	yes	2	no	yes	yes	serves
 continueDerivationSweep	derivation_sweep_direct	yes	2	no	yes	yes	serves
 listWantedPages	wanted_pages_direct	yes	3	no	yes	yes	serves
-relationExists	relation_probe_direct	yes	5	no	yes	yes	serves
+relationExists	relation_probe_direct	yes	6	no	yes	yes	serves
 probeIdleWork	idle_probe_direct	yes	1	no	yes	yes	serves
 stampEffectClaim	effect_claim_stamp_direct	yes	6	no	yes	yes	serves
 selectClaimableEffect	effect_settle_direct	yes	4	no	yes	yes	serves
@@ -586,9 +586,9 @@ listFenceRetireCandidates	fence_retire_direct	yes	2	no	yes	yes	serves
 listDerivationClaimForms	derivation_claim_forms_direct	yes	2	no	yes	yes	serves
 listLiveSlugSourceIds	live_slug_sources_direct	yes	2	no	yes	yes	serves
 readChunkVectorColumn	setup_identity	yes	1	no	yes	yes	serves
-readEmbeddingIdentity	setup_identity	yes	2	no	yes	yes	serves
-listEmbeddingStores	setup_identity	yes	3	no	yes	yes	serves
-hasStoredVectors	setup_identity	yes	2	no	yes	yes	serves
+readEmbeddingIdentity	setup_identity	yes	3	no	yes	yes	serves
+listEmbeddingStores	setup_identity	yes	4	no	yes	yes	serves
+hasStoredVectors	setup_identity	yes	3	no	yes	yes	serves
 readFreshContentDatabase	setup_identity	yes	1	no	yes	yes	serves
 readContentSetupSource	setup_identity	yes	3	no	yes	yes	serves
 readCurrentWriteTrust	current_write_trust_direct	yes	2	no	yes	yes	serves
@@ -921,9 +921,9 @@ hasGuestSource	cli_reads_import	yes	1	no	yes	yes	serves
 connect	lifecycle	yes	1	yes	yes	yes	serves
 disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
-initSchema	lifecycle	yes	3	yes	yes	yes	serves
+initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	37	no	yes	yes	serves
+transaction	lifecycle	yes	38	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -931,7 +931,7 @@ getPage	pages	yes	83	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	300	yes	yes	yes	serves
+putPage	pages	yes	304	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -992,9 +992,9 @@ slugsEndingIn	search_reads	yes	2	no	yes	yes	serves
 generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
-upsertChunks	chunks	yes	30	yes	yes	yes	serves
-sealChunks	chunks	yes	32	no	yes	yes	serves
-getChunks	chunks	yes	30	yes	yes	yes	serves
+upsertChunks	chunks	yes	32	yes	yes	yes	serves
+sealChunks	chunks	yes	33	no	yes	yes	serves
+getChunks	chunks	yes	31	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
 countStaleChunks	chunks	yes	7	no	yes	yes	serves
@@ -1166,8 +1166,8 @@ replaceDerivedAliases	sync_aliases	yes	6	no	yes	yes	refuses:pages
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	2	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
-getConfig	config	yes	6	no	yes	yes	serves
-setConfig	config	yes	20	no	yes	yes	serves
+getConfig	config	yes	7	no	yes	yes	serves
+setConfig	config	yes	22	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves

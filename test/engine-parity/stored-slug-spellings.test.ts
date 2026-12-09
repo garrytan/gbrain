@@ -47,6 +47,16 @@ describe('engine parity: the stored-spelling scan', () => {
       source: ['notes/a-b', 'notes/a.b', 'notes/ab'], after: ['notes/ab'], every: ['notes/a-b', 'notes/a.b', 'notes/a_b', 'notes/ab'],
       list: ['notes/a_b'], emptyList: [], accent: ['notes/caf\u00e9'], none: [],
     });
-    return answers;
+      return answers;
+    });
+
+  parityTest('readStoredSlugSpellings uses supplied indexed spelling keys instead of its scan key', {
+    methods: ['putPage', 'readStoredSlugSpellings'],
+  }, async (engine) => {
+    await put(engine, 'notes/café');
+    const indexed = await engine.readStoredSlugSpellings('not-the-scan-key', { sourceId: 'default' }, '', ['notes/café']);
+    const scanned = await engine.readStoredSlugSpellings('not-the-scan-key', { sourceId: 'default' }, '');
+    expect({ indexed, scanned }).toEqual({ indexed: ['notes/café'], scanned: [] });
+    return { indexed, scanned };
   });
 });

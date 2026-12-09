@@ -5,6 +5,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
+import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
 import { factsFenceEditor, factsFenceSection, parseFactsFenceFor, formatFenceDate, isHoldingSlug } from '../facts-fence.ts';
 import { getWorktreeBinding } from './ownership.ts';
@@ -257,6 +258,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     entries.push({ fact: filed, duplicateId: null, rowNum, supersedes, gate });
   }
   const next = fence.page();
+  const clearHold = snapshot !== null && readFenceBlocks(next, 'facts').state === 'parsed';
   const canonicalFacts = extractFactsFromFenceText(parseFactsFenceFor(next[section], { slug: row.slug }).facts, row.slug, row.source_id, { pageEffectiveDate: pageDate ?? undefined });
   for (const entry of entries) {
     if (entry.rowNum === undefined) continue;
@@ -308,7 +310,10 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       }
       await page?.validate?.(tx);
     }, apply: async tx => {
-      if (page) await withPageTierKept(tx, { sourceId: row.source_id, slug: row.slug }, () => page!.apply(tx));
+      if (page) {
+        await withPageTierKept(tx, { sourceId: row.source_id, slug: row.slug }, () => page!.apply(tx));
+        if (clearHold && !page.noop) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: row.source_id, ownerKey: fenceOwnerKey(row.slug) });
+      }
       const ids: number[] = [];
       let inserted = 0;
       let superseded = 0;

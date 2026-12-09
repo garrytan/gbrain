@@ -160,13 +160,19 @@ describe('engine parity: fresh setup and embedding identity', () => {
       if (backend === 'postgres') {
         // The arm's second engine points at the initialised database; a database before its schema is a new one.
         const empty = await encodedPostgres(process.env.DATABASE_URL!, 'UTF8');
-        try { before = await empty.engine.readFreshContentDatabase(); } finally { await empty.close(); }
+        try {
+          before = await empty.engine.readFreshContentDatabase();
+          expect(await empty.engine.listEmbeddingStores()).toEqual([]);
+        } finally { await empty.close(); }
       } else {
         const second = ctx.unconnectedEngine();
-        await second.engine.connect(second.config);
+        // This fixture must start without schema even when the parent arm uses a prepared snapshot.
+        await withEnv({ GBRAIN_PGLITE_SNAPSHOT: undefined }, () => second.engine.connect(second.config));
         before = await isNewContentDatabase(second.engine);
+        expect(await second.engine.listEmbeddingStores()).toEqual([]);
         await second.engine.initSchema();
         expect(await second.engine.readFreshContentDatabase()).toBe(false);
+        expect(await second.engine.listEmbeddingStores()).toEqual(['content_chunks', 'facts', 'query_cache', 'takes']);
       }
       // The harness reset emptied the identity config an initialised brain keeps; initSchema refuses a brain without it.
       await seedEmbeddingConfig(engine);
@@ -202,6 +208,50 @@ describe('engine parity: fresh setup and embedding identity', () => {
       expect(withVectors.check.status).toBe('warn');
       expect(withVectors.check.message).toContain(`vectors (content_chunks) from ${MODEL} (1536d)`);
       return { noVectors, withVectors: { ...withVectors, check: { name: withVectors.check.name, status: withVectors.check.status, message: withVectors.check.message } } };
+    },
+  );
+
+  parityTest(
+    'initialized embedding schema identity remains visible inside a transaction',
+    { methods: ['setConfig', 'initSchema', 'transaction'], timeout: 60_000 },
+    async (engine) => {
+      await seedEmbeddingConfig(engine);
+      await engine.initSchema();
+      const result = await engine.transaction(async tx => ({
+        stores: await tx.listEmbeddingStores(),
+        fresh: await tx.readFreshContentDatabase(),
+      }));
+      expect(result).toEqual({ stores: ['content_chunks', 'facts', 'query_cache', 'takes'], fresh: false });
+      return result;
+    },
+  );
+
+  parityTest(
+    'reopened brains retain embedding stores and warn about disabled file settings over stored vectors',
+    { methods: ['initSchema', 'setConfig', 'putPage', 'upsertChunks', 'listEmbeddingStores', 'getConfig', 'hasStoredVectors', 'readEmbeddingIdentity'], timeout: 60_000 },
+    async (_engine, backend, ctx) => {
+      const { engine, config } = ctx.unconnectedEngine();
+      const dir = backend === 'pglite' ? mkdtempSync(join(tmpdir(), 'gbrain-reopened-')) : null;
+      if (dir) config.database_path = join(dir, 'brain');
+      try {
+        await engine.connect(config);
+        if (backend === 'postgres') await seedEmbeddingConfig(engine);
+        await engine.initSchema();
+        await seedEmbeddingConfig(engine);
+        await engine.putPage('notes/reopened', PAGE('Reopened', 'Stored vectors survive a reopened brain.'));
+        await engine.upsertChunks('notes/reopened', [chunk(0, 'Stored vectors survive a reopened brain.', { embedding: basisEmbedding(7), model: MODEL })]);
+        await engine.disconnect();
+        await engine.connect(config);
+        const stores = await engine.listEmbeddingStores();
+        const check = await embeddingPlaneDisagreementCheck(engine, { engine: 'pglite', embedding_disabled: true } as GBrainConfig);
+        expect(stores).toEqual(['content_chunks', 'facts', 'query_cache', 'takes']);
+        expect(check.status).toBe('warn');
+        expect(check.message).toContain(`vectors (content_chunks) from ${MODEL} (1536d)`);
+        return { stores, status: check.status };
+      } finally {
+        await engine.disconnect();
+        if (dir) rmSync(dir, { recursive: true, force: true });
+      }
     },
   );
 

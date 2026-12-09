@@ -1,4 +1,5 @@
-//! People-promotion receipts, prefix `4`. Purge/source cleanup is an explicit integration gap.
+//! People-promotion receipts, prefix `4`. A source delete cascades matching receipts; page and
+//! purge deletion do not yet remove them.
 use crate::cli_reads::pg_text::timestamptz_text;
 use crate::error::{CONSTRAINT_VIOLATION, StoreError};
 use crate::kv::{KvRead, scan_prefix};
@@ -118,7 +119,7 @@ impl Store {
         ] {
             required(input, field)?;
         }
-        if input.get("plan").is_none() {
+        if input.get("plan").is_none_or(Value::is_null) {
             return Err(StoreError::invalid("receipt plan is required"));
         }
         check_enum(input, "mode", &["create", "into"])?;
@@ -274,6 +275,18 @@ mod tests {
                 .unwrap_err()
                 .code,
             crate::error::STORE_CORRUPT
+        );
+    }
+    #[test]
+    fn a_null_receipt_plan_is_refused() {
+        let store = crate::test_support::store();
+        let input = json!({"id":"null-plan", "source_id":"default", "source_incarnation":"inc", "candidate_id":"cand", "digest":"d", "mode":"create", "target_slug":"people/example", "plan":null});
+        assert_eq!(
+            store
+                .insert_people_promotion_receipt(&input)
+                .unwrap_err()
+                .code,
+            crate::error::INVALID_ARGUMENT
         );
     }
     #[test]

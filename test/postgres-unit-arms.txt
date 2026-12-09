@@ -362,6 +362,7 @@ test/engine-parity/source-checkpoint-direct.test.ts
 test/engine-parity/source-checkpoint-reads-direct.test.ts
 test/engine-parity/source-creation-holds-direct.test.ts
 test/engine-parity/source-delete-direct.test.ts
+test/engine-parity/source-delete-people-promotion-receipts.test.ts
 test/engine-parity/source-page-count-direct.test.ts
 test/engine-parity/source-share-direct.test.ts
 test/engine-parity/source-suggestion.test.ts
@@ -881,12 +882,14 @@ test/pathological/lp-g-file-digest-fence-bound.test.ts
 test/pathological/lp-h-purge-orphan-segment-text.test.ts
 test/pathological/w1-write-through-staging-window.serial.test.ts
 test/people-candidates-9906.test.ts
+test/people-promotion-receipts-pre-v347.test.ts
 test/people-synthesize-9906.test.ts
 test/persistence-background-pause.test.ts
 test/persistence-bounded-read-session.test.ts
 test/persistence-capacity-forecast.test.ts
 test/persistence-capacity-notices.test.ts
 test/persistence-commit-durability.test.ts
+test/persistence-crash-robot-seed-25913.test.ts
 test/persistence-deactivate.test.ts
 test/persistence-diagnostics.test.ts
 test/persistence-drift-classifier.test.ts

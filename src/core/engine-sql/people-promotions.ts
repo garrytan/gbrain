@@ -1,4 +1,5 @@
-/** People-promotion receipts. Purge and source-deletion cleanup belongs to the lifecycle owner. */
+/** People-promotion receipts. Purge cleanup belongs to the lifecycle owner; source deletion cascades receipts. */
+import { isMissingSchemaObject } from '../utils.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 
 export interface PeoplePromotionReceipt {
@@ -27,12 +28,20 @@ export async function readPeoplePromotionReceipt(raw: EngineRawRead, q: PeoplePr
     ORDER BY created_at DESC LIMIT 1`, [q.id ?? null, q.sourceId ?? null, q.candidateId ?? null, q.digest ?? null, q.pendingOnly ?? false, q.excludeInvalidated ?? false, q.activeOnly ?? false]);
   return row ?? null;
 }
-export async function listPendingPeoplePromotions(raw: EngineRawRead, sourceIds?: readonly string[]): Promise<PeoplePromotionReceipt[]> {
-  return raw<PeoplePromotionReceipt>(`SELECT id, source_id, candidate_id, digest, mode, target_slug, state, step, plan,
+export async function listPendingPeoplePromotions(raw: EngineRawRead, sourceIds?: readonly string[]): Promise<PeoplePromotionReceipt[] | null> {
+  try {
+    return await raw<PeoplePromotionReceipt>(`SELECT id, source_id, candidate_id, digest, mode, target_slug, state, step, plan,
   page_request_id, move_request_id, page_revision, outcome, invalidated_reason, created_at::text, updated_at::text FROM people_promotion_receipts
     WHERE state = 'pending' AND ($1::text[] IS NULL OR source_id = ANY($1::text[])) ORDER BY updated_at LIMIT 50`, [sourceIds ?? null]);
+  } catch (error) {
+    if (isMissingSchemaObject(error, 'table', 'people_promotion_receipts')) return null;
+    throw error;
+  }
 }
 export async function insertPeoplePromotionReceipt(raw: EngineRawRead, r: PeoplePromotionInsert): Promise<boolean> {
+  if (r.plan === null) {
+    throw Object.assign(new Error('People promotion receipt plan must be an object.'), { code: 'invalid_argument' });
+  }
   return (await raw(`INSERT INTO people_promotion_receipts (id, source_id, source_incarnation, candidate_id, digest, mode, target_slug, state, step, plan)
     VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', 'page', $8::text::jsonb) ON CONFLICT DO NOTHING RETURNING id`,
     [r.id, r.source_id, r.source_incarnation, r.candidate_id, r.digest, r.mode, r.target_slug, JSON.stringify(r.plan)])).length > 0;

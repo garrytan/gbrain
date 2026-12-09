@@ -533,7 +533,7 @@
           "listPagesByOriginPath: (sourceId: string) => Promise<OriginPathPageRow[]>",
           "listPagesForPurgeRewrite: (sourceId: string, pageIds: number[]) => Promise<Array<Record<string, unknown>>>",
           "listPendingCoreEditNotices: (sourceIds: readonly string[] | null) => Promise<CoreEditNoticeRow[]>",
-          "listPendingPeoplePromotions: (sourceIds?: readonly string[]) => Promise<PeoplePromotionReceipt[]>",
+          "listPendingPeoplePromotions: (sourceIds?: readonly string[]) => Promise<PeoplePromotionReceipt[] | null>",
           "listPoolEntityPairs: (scope: FactPoolScope, filters: FactPoolFilters) => Promise<Array<{ source_id: string; entity_slug: string; }>>",
           "listPoolUnbackedKeys: (scope: FactPoolScope, keys: readonly string[], limit: number) => Promise<Array<{ source_id: string; entity_slug: string; }>>",
           "listPooledFactRows: (scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]) => Promise<FactRowSqlShape[]>",
@@ -2479,7 +2479,7 @@
           "listPagesByOriginPath: (sourceId: string) => Promise<OriginPathPageRow[]>",
           "listPagesForPurgeRewrite: (sourceId: string, pageIds: number[]) => Promise<Record<string, unknown>[]>",
           "listPendingCoreEditNotices: (sourceIds: readonly string[] | null) => Promise<CoreEditNoticeRow[]>",
-          "listPendingPeoplePromotions: (sourceIds?: readonly string[]) => Promise<PeoplePromotionReceipt[]>",
+          "listPendingPeoplePromotions: (sourceIds?: readonly string[]) => Promise<PeoplePromotionReceipt[] | null>",
           "listPoolEntityPairs: (scope: FactPoolScope, filters: FactPoolFilters) => Promise<{ source_id: string; entity_slug: string; }[]>",
           "listPoolUnbackedKeys: (scope: FactPoolScope, keys: readonly string[], limit: number) => Promise<{ source_id: string; entity_slug: string; }[]>",
           "listPooledFactRows: (scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]) => Promise<FactRowSqlShape[]>",
@@ -5024,7 +5024,7 @@
         "kind": "variable",
         "name": "CANONICAL_PRICING_VERSION",
         "signature": [
-          "\"2026-12-07.v1\""
+          "\"2026-12-09.v1\""
         ]
       },
       {
@@ -6045,7 +6045,7 @@
           "listPagesByOriginPath: (sourceId: string) => Promise<OriginPathPageRow[]>",
           "listPagesForPurgeRewrite: (sourceId: string, pageIds: number[]) => Promise<Array<Record<string, unknown>>>",
           "listPendingCoreEditNotices: (sourceIds: readonly string[] | null) => Promise<CoreEditNoticeRow[]>",
-          "listPendingPeoplePromotions: (sourceIds?: readonly string[]) => Promise<PeoplePromotionReceipt[]>",
+          "listPendingPeoplePromotions: (sourceIds?: readonly string[]) => Promise<PeoplePromotionReceipt[] | null>",
           "listPoolEntityPairs: (scope: FactPoolScope, filters: FactPoolFilters) => Promise<Array<{ source_id: string; entity_slug: string; }>>",
           "listPoolUnbackedKeys: (scope: FactPoolScope, keys: readonly string[], limit: number) => Promise<Array<{ source_id: string; entity_slug: string; }>>",
           "listPooledFactRows: (scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]) => Promise<FactRowSqlShape[]>",
@@ -10716,7 +10716,7 @@
           "listPagesByOriginPath: (sourceId: string) => Promise<repairPlanScansImpl.OriginPathPageRow[]>",
           "listPagesForPurgeRewrite: (sourceId: string, pageIds: number[]) => Promise<Record<string, unknown>[]>",
           "listPendingCoreEditNotices: (sourceIds: readonly string[] | null) => Promise<trustTierReads.CoreEditNoticeRow[]>",
-          "listPendingPeoplePromotions: (sourceIds?: readonly string[]) => Promise<PeoplePromotionReceipt[]>",
+          "listPendingPeoplePromotions: (sourceIds?: readonly string[]) => Promise<PeoplePromotionReceipt[] | null>",
           "listPoolEntityPairs: (scope: factsTrustImpl.FactPoolScope, filters: factsTrustImpl.FactPoolFilters) => Promise<{ source_id: string; entity_slug: string; }[]>",
           "listPoolUnbackedKeys: (scope: factsTrustImpl.FactPoolScope, keys: readonly string[], limit: number) => Promise<{ source_id: string; entity_slug: string; }[]>",
           "listPooledFactRows: (scope: factsTrustImpl.FactPoolScope, filters: factsTrustImpl.FactPoolFilters | undefined, ids: readonly number[]) => Promise<factsImpl.FactRowSqlShape[]>",

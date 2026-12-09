@@ -219,7 +219,10 @@ mod tests {
         let host = "0f000000-0000-4000-8000-0000000000f1";
         let refusal = list_effect_recoveries(host, None, 10.0).unwrap_err();
         assert_eq!(refusal.code, UNMODELED_INPUT);
-        assert_eq!(refusal.message, "listEffectRecoveries: recovery worktree storage is not modeled");
+        assert_eq!(
+            refusal.message,
+            "listEffectRecoveries: recovery worktree storage is not modeled"
+        );
         let message = |after: Option<&str>, limit: f64| {
             list_effect_recoveries(host, after, limit)
                 .unwrap_err()

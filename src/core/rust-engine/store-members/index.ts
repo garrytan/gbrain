@@ -147,7 +147,7 @@ import * as contentSetup from './content-setup.ts';
 /** Schema is created when the store opens (rust/README.md, `brain.open`), so initSchema only records that setup has run on this handle (readFreshContentDatabase). */
 const initSchema: StoreMember<[], void> = async (brain) => markSchemaInitialised(brain);
 
-export const STORE_MEMBERS = {
+const BASE_STORE_MEMBERS = {
   ...segmentedReads,
   ...catalogHoldTriple,
   initSchema,
@@ -173,7 +173,6 @@ export const STORE_MEMBERS = {
   ...poolPairs, ...originPurgeReads, ...tokenGrantWrites, ...tokenLockTouch, ...tokenLiveGrants, ...accessPolicyMutations, ...accessPolicyRevisions, ...accessPolicyState, ...accessPolicyReads, ...accessSetupReads, ...linkEvidence, ...trustFence, ...quotedTakes, ...pageSpend, ...wakeReads, ...dreamConfig, ...timelineRepairReads, ...oauthClientReads, ...oauthCodes, ...jobsAccessTokens, ...c1Privacy, ...lexicalReads, ...repairPlanScans, ...handoverReads, ...sourceArchive, ...factsTrust, ...pagePurgeSweep, ...pagePurge, ...retentionPurge, ...pagePurgeHolds, ...ontologyRepair, ...doctorAcc, ...telemetry, ...retrievalFeedback, ...pageVisibility, ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...effectWorker, ...noopSettle, ...gitHolds, ...takesReads, ...writeMisc, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...relationalReads, ...segmentedImport, ...retrievalCoverage, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
-export type ServedMember = keyof typeof STORE_MEMBERS;
-
 import * as peoplePromotions from './people-promotions.ts';
-Object.assign(STORE_MEMBERS, peoplePromotions);
+export const STORE_MEMBERS = Object.assign(BASE_STORE_MEMBERS, peoplePromotions);
+export type ServedMember = keyof typeof STORE_MEMBERS;

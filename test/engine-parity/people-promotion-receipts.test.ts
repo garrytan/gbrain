@@ -16,7 +16,7 @@ parityTest('promotion receipts keep claims, conditional leases, patches and doct
   await engine.releasePeoplePromotionLease('one', 'holder');
   expect(await engine.acquirePeoplePromotionLease('one', 'second')).toBe(true);
   await engine.patchPeoplePromotionReceipt('one', { step: 'moves', page_request_id: 'page', move_request_id: 'move', page_revision: 'rev', outcome: { moved: [1] } });
-  expect((await engine.listPendingPeoplePromotions()).map(r => [r.id, r.step])).toEqual([['one', 'moves']]);
+  expect((await engine.listPendingPeoplePromotions() ?? []).map(r => [r.id, r.step])).toEqual([['one', 'moves']]);
   expect(await engine.listPendingPeoplePromotions([])).toEqual([]);
   const check = await peoplePromotionsPendingCheck(engine);
   expect([check.status, check.details?.pending]).toEqual(['warn', 1]);

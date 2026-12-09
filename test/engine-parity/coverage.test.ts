@@ -21,6 +21,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildCoverage, COVERAGE_FILE, FAMILIES, interfaceMethods, parityDeclarations } from './coverage.ts';
+import { DOCTOR_MEMBERS } from '../../src/core/rust-engine/members/doctor.ts';
 import { armCapabilities, isCapabilityRefusal, missingCapability, PARITY_ARMS } from './arm-capabilities.ts';
 
 describe('engine parity coverage list', () => {
@@ -36,23 +37,53 @@ describe('engine parity coverage list', () => {
     expect(new Set(assigned).size).toBe(assigned.length);
   });
 
-  test('an augmented method without implementation never becomes served coverage', () => {
+  test('receipt members live in the canonical doctor interface and member map', () => {
+    const methods = interfaceMethods();
+    for (const member of ['readPeoplePromotionReceipt', 'listPendingPeoplePromotions',
+      'insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt',
+      'acquirePeoplePromotionLease', 'releasePeoplePromotionLease'] as const) {
+      expect(methods).toContain(member);
+      expect(DOCTOR_MEMBERS[member as keyof typeof DOCTOR_MEMBERS]).toBe('persistence_journal');
+    }
+  });
+
+  test('external augmentation cannot enter the canonical census or become served coverage', () => {
     const dir = mkdtempSync(join('/var/tmp', 'receipt-census-'));
     try {
       const file = join(dir, 'augmentation.ts');
       const target = join(import.meta.dir, '../../src/core/engine-members/doctor.ts');
       writeFileSync(file, `declare module ${JSON.stringify(target)} { interface DoctorMembers { unimplementedReceiptProbe(): Promise<void>; } }`);
-      const methods = interfaceMethods([file]);
-      expect(methods).toContain('unimplementedReceiptProbe');
-      expect(() => buildCoverage(methods)).toThrow('Unassigned: unimplementedReceiptProbe');
+      const methods = Reflect.apply(interfaceMethods, undefined, [[file]]) as string[];
+      expect(methods).not.toContain('unimplementedReceiptProbe');
+      expect(() => buildCoverage([...methods, 'unimplementedReceiptProbe'])).toThrow('Unassigned: unimplementedReceiptProbe');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('a non-ambient module declaration cannot augment an engine interface', () => {
+    const dir = mkdtempSync(join('/var/tmp', 'receipt-census-'));
+    try {
+      const file = join(dir, 'non-ambient.ts');
+      const target = join(import.meta.dir, '../../src/core/engine-members/doctor.ts');
+      writeFileSync(file, `module ${JSON.stringify(target)} { interface DoctorMembers { nonAmbientReceiptProbe(): Promise<void>; } }`);
+      expect((Reflect.apply(interfaceMethods, undefined, [[file]]) as string[])).not.toContain('nonAmbientReceiptProbe');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('a declare module whose target is not an engine interface cannot augment coverage', () => {
+    const dir = mkdtempSync(join('/var/tmp', 'receipt-census-'));
+    try {
+      const target = join(dir, 'not-an-engine-interface.ts');
+      const file = join(dir, 'non-engine-target.ts');
+      writeFileSync(target, 'export interface DoctorMembers {}');
+      writeFileSync(file, `declare module ${JSON.stringify(target)} { interface DoctorMembers { nonEngineReceiptProbe(): Promise<void>; } }`);
+      expect((Reflect.apply(interfaceMethods, undefined, [[file]]) as string[])).not.toContain('nonEngineReceiptProbe');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   test('a truly missing method remains absent and fails the census', () => {
-    const methods = interfaceMethods([]);
+    const methods = interfaceMethods();
     expect(methods).not.toContain('trulyMissingReceiptProbe');
-    expect(methods).not.toContain('readPeoplePromotionReceipt');
-    expect(() => buildCoverage(methods)).toThrow('not in BrainEngine: readPeoplePromotionReceipt');
+    expect(() => buildCoverage(methods.filter(name => name !== 'readPeoplePromotionReceipt'))).toThrow('not in BrainEngine: readPeoplePromotionReceipt');
   });
 
   test('every parity case declares at least one method, with no duplicates', () => {

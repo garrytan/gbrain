@@ -764,7 +764,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readOpCheckpointRecords(op: string, fingerprints: readonly string[]) { return opCheckpointImpl.readOpCheckpointRecords(this, op, fingerprints); }
     writeOpCheckpointRecords(op: string, rows: ReadonlyArray<{ fingerprint: string; record: unknown }>) { return opCheckpointImpl.writeOpCheckpointRecords(this, op, rows); }
     readOpCheckpointRecord(op: string, fingerprint: string, opts?: { freshWithinDays?: number }) { return writeMiscImpl.readOpCheckpointRecord(this.writeMiscReads, op, fingerprint, opts); }
-    /** The attested-actor link read (access/actor.ts linkedMember): master sent it through executeRaw, so it ends at a read deadline. */
+  readPeoplePromotionReceipt(q: peoplePromotions.PeoplePromotionQuery) { return this.engineRead(exec => peoplePromotions.readPeoplePromotionReceipt((sql, params) => exec.executeRaw(sql, params), q)); }
+  listPendingPeoplePromotions(sourceIds?: readonly string[]) { return this.engineRead(exec => peoplePromotions.listPendingPeoplePromotions((sql, params) => exec.executeRaw(sql, params), sourceIds)); }
 }
 
 export interface PostgresFacadeMembers extends BrainEngine {}
@@ -772,8 +773,6 @@ export interface PostgresFacadeMembers extends BrainEngine {}
 // Receipt delegates are installed before the engine copies this facade's descriptors.
 import * as peoplePromotions from '../engine-sql/people-promotions.ts';
 Object.assign(PostgresFacadeMembers.prototype, {
-  readPeoplePromotionReceipt(this: BrainEngine, q: peoplePromotions.PeoplePromotionQuery) { return peoplePromotions.readPeoplePromotionReceipt(this.executeRaw.bind(this), q); },
-  listPendingPeoplePromotions(this: BrainEngine, sourceIds?: readonly string[]) { return peoplePromotions.listPendingPeoplePromotions(this.executeRaw.bind(this), sourceIds); },
   insertPeoplePromotionReceipt(this: BrainEngine, row: peoplePromotions.PeoplePromotionInsert) { return peoplePromotions.insertPeoplePromotionReceipt(this.executeRaw.bind(this), row); },
   patchPeoplePromotionReceipt(this: BrainEngine, id: string, patch: peoplePromotions.PeoplePromotionPatch) { return peoplePromotions.patchPeoplePromotionReceipt(this.executeRaw.bind(this), id, patch); },
   acquirePeoplePromotionLease(this: BrainEngine, id: string, holder: string) { return peoplePromotions.acquirePeoplePromotionLease(this.executeRaw.bind(this), id, holder); },
