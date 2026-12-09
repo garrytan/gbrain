@@ -33,6 +33,11 @@ const grantPersist = (clientId: string): OauthClientGrantPersist => ({
   audit: { actor: 'fixture', action: 'fixture', before_grant: '{}', after_grant: '{}' },
 });
 
+const oauthToken = (clientId: string, tokenHash: string, tokenType: 'access' | 'refresh') => ({
+  token_hash: tokenHash, token_type: tokenType, client_id: clientId, scopes: ['read'],
+  expires_at: 2_000_000_000, resource: null, created_at: 1_700_000_000,
+});
+
 async function policySource(sourceId: string): Promise<void> {
   await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [sourceId]);
   await engine.ensureAccessPolicyState(sourceId);
@@ -111,15 +116,114 @@ describe('direct auth members retain their compound-write contracts', () => {
   test('issueOauthTokens rolls back a prior token when a later token conflicts', async () => {
     const clientId = 'part5-oauth-tokens';
     await engine.insertOauthClient({ client_id: clientId, client_name: clientId });
-    const token = (tokenType: 'access' | 'refresh') => ({
-      token_hash: 'part5-oauth-duplicate', token_type: tokenType, client_id: clientId, scopes: ['read'],
-      expires_at: 2_000_000_000, resource: null, created_at: 1_700_000_000,
-    });
 
-    await expect(engine.issueOauthTokens([token('access'), token('refresh')])).rejects.toMatchObject({ code: '23505' });
+    await expect(engine.issueOauthTokens([
+      oauthToken(clientId, 'part5-oauth-duplicate', 'access'),
+      oauthToken(clientId, 'part5-oauth-duplicate', 'refresh'),
+    ])).rejects.toMatchObject({ code: '23505' });
 
     const rows = await engine.executeRaw<{ token_type: string }>('SELECT token_type FROM oauth_tokens WHERE token_hash = $1', ['part5-oauth-duplicate']);
     expect(rows).toEqual([]);
+  });
+
+  test('runs OAuth token and policy members inside an existing transaction', async () => {
+    const clientId = 'part5-nested-success-client';
+    const sourceId = 'part5-nested-success-policy';
+    await engine.insertOauthClient({ client_id: clientId, client_name: clientId });
+    await policySource(sourceId);
+
+    await engine.transaction(async tx => {
+      await tx.issueOauthTokens([
+        oauthToken(clientId, 'part5-nested-success-access', 'access'),
+        oauthToken(clientId, 'part5-nested-success-refresh', 'refresh'),
+      ]);
+      await tx.lockAccessPolicy(sourceId);
+      await tx.applyAccessRuleChanges(sourceId, policyChanges('nested', 'nested/', ['nested/']));
+    });
+
+    expect(await engine.executeRaw('SELECT token_type FROM oauth_tokens WHERE client_id = $1 ORDER BY token_type', [clientId])).toEqual([
+      { token_type: 'access' }, { token_type: 'refresh' },
+    ]);
+    expect((await engine.listAccessRules(sourceId)).map(row => row.rule_id)).toEqual(['nested']);
+  });
+
+  test('rolls back OAuth token and policy members when the caller aborts its transaction', async () => {
+    const clientId = 'part5-nested-abort-client';
+    const sourceId = 'part5-nested-abort-policy';
+    await engine.insertOauthClient({ client_id: clientId, client_name: clientId });
+    await policySource(sourceId);
+
+    await expect(engine.transaction(async tx => {
+      await tx.issueOauthTokens([
+        oauthToken(clientId, 'part5-nested-abort-access', 'access'),
+        oauthToken(clientId, 'part5-nested-abort-refresh', 'refresh'),
+      ]);
+      await tx.lockAccessPolicy(sourceId);
+      await tx.applyAccessRuleChanges(sourceId, policyChanges('nested', 'nested/', ['nested/']));
+      throw new Error('caller aborts outer transaction');
+    })).rejects.toThrow('caller aborts outer transaction');
+
+    expect(await engine.executeRaw('SELECT 1 FROM oauth_tokens WHERE client_id = $1', [clientId])).toEqual([]);
+    expect(await engine.listAccessRules(sourceId)).toEqual([]);
+    expect(await coverage(sourceId)).toEqual([]);
+  });
+
+  test('aborts its outer PGLite transaction when a direct-member constraint error is caught', async () => {
+    const clientId = 'part5-nested-caught-client';
+    await engine.insertOauthClient({ client_id: clientId, client_name: clientId });
+
+    await engine.transaction(async tx => {
+      try {
+        await tx.issueOauthTokens([
+          oauthToken(clientId, 'part5-nested-caught-inline', 'access'),
+          oauthToken(clientId, 'part5-nested-caught-inline', 'refresh'),
+        ]);
+      } catch (error) {
+        expect(error).toMatchObject({ code: '23505' });
+      }
+    });
+    expect(await engine.executeRaw('SELECT 1 FROM oauth_tokens WHERE token_hash = $1', ['part5-nested-caught-inline'])).toEqual([]);
+  });
+
+  test('lets a caller savepoint contain caught OAuth and policy member errors', async () => {
+    const clientId = 'part5-nested-caught-savepoint-client';
+    const sourceId = 'part5-nested-caught-savepoint-policy';
+    await engine.insertOauthClient({ client_id: clientId, client_name: clientId });
+    await policySource(sourceId);
+
+    await engine.transaction(async tx => {
+      try {
+        await tx.transaction(inner => inner.issueOauthTokens([
+          oauthToken(clientId, 'part5-nested-caught-savepoint', 'access'),
+          oauthToken(clientId, 'part5-nested-caught-savepoint', 'refresh'),
+        ]));
+      } catch (error) {
+        expect(error).toMatchObject({ code: '23505' });
+      }
+      await tx.issueOauthTokens([oauthToken(clientId, 'part5-nested-caught-survives', 'access')]);
+      await tx.lockAccessPolicy(sourceId);
+      try {
+        await tx.transaction(inner => inner.applyAccessRuleChanges(sourceId, {
+          remove: [],
+          insert: [
+            { rule_id: 'rejected', prefix: 'rejected/', readable_by: ['world'], covers_derived: true },
+            { rule_id: 'rejected', prefix: 'other/', readable_by: ['world'], covers_derived: true },
+          ],
+          pending: ['rejected/'],
+          revision: 1,
+          actor: 'fixture',
+        }));
+      } catch (error) {
+        expect(error).toMatchObject({ code: '23505' });
+      }
+      await tx.applyAccessRuleChanges(sourceId, policyChanges('survives', 'survives/', ['survives/']));
+    });
+    expect(await engine.executeRaw('SELECT 1 FROM oauth_tokens WHERE token_hash = $1', ['part5-nested-caught-savepoint'])).toEqual([]);
+    expect(await engine.executeRaw<{ token_type: string }>('SELECT token_type FROM oauth_tokens WHERE token_hash = $1', ['part5-nested-caught-survives'])).toEqual([
+      { token_type: 'access' },
+    ]);
+    expect((await engine.listAccessRules(sourceId)).map(row => row.rule_id)).toEqual(['survives']);
+    expect(await coverage(sourceId)).toEqual([{ prefix: 'survives/', reason: 'pending', detail: null, revision: 1 }]);
   });
 
   test('persistOauthClientGrant rolls back its grant and audit when a private-axis write is interrupted', async () => {
@@ -139,6 +243,48 @@ describe('direct auth members retain their compound-write contracts', () => {
       'SELECT grant_revision, private_pages, private_facts FROM oauth_clients WHERE client_id = $1', [clientId]);
     expect(client).toEqual({ grant_revision: 0, private_pages: 'none', private_facts: 'none' });
     expect(await engine.executeRaw('SELECT 1 FROM oauth_grant_audit WHERE client_id = $1', [clientId])).toEqual([]);
+  });
+
+  test('leaves caught non-SQL direct-member failures to the caller transaction boundary', async () => {
+    const inlineClientId = 'part5-grant-caught-inline';
+    const savepointClientId = 'part5-grant-caught-savepoint';
+    await engine.insertOauthClient({ client_id: inlineClientId, client_name: inlineClientId });
+    await engine.insertOauthClient({ client_id: savepointClientId, client_name: savepointClientId });
+    const executeRaw = engine.executeRaw;
+    engine.executeRaw = async function(this: BrainEngine, sql, params) {
+      if (/UPDATE oauth_clients SET private_pages/.test(sql)) throw new Error('simulated caught private-axis failure');
+      return executeRaw.call(this, sql, params);
+    } as BrainEngine['executeRaw'];
+    try {
+      await engine.transaction(async tx => {
+        try {
+          await tx.persistOauthClientGrant(grantPersist(inlineClientId));
+        } catch (error) {
+          expect(error).toBeInstanceOf(Error);
+          expect((error as Error).message).toBe('simulated caught private-axis failure');
+        }
+      });
+      await engine.transaction(async tx => {
+        try {
+          await tx.transaction(inner => inner.persistOauthClientGrant(grantPersist(savepointClientId)));
+        } catch (error) {
+          expect(error).toBeInstanceOf(Error);
+          expect((error as Error).message).toBe('simulated caught private-axis failure');
+        }
+      });
+    } finally {
+      engine.executeRaw = executeRaw;
+    }
+
+    const rows = await engine.executeRaw<{ client_id: string; grant_revision: number; private_pages: string; private_facts: string }>(
+      'SELECT client_id, grant_revision, private_pages, private_facts FROM oauth_clients WHERE client_id IN ($1, $2) ORDER BY client_id', [inlineClientId, savepointClientId]);
+    expect(rows).toEqual([
+      { client_id: inlineClientId, grant_revision: 1, private_pages: 'none', private_facts: 'none' },
+      { client_id: savepointClientId, grant_revision: 0, private_pages: 'none', private_facts: 'none' },
+    ]);
+    expect(await engine.executeRaw<{ client_id: string }>('SELECT client_id FROM oauth_grant_audit WHERE client_id IN ($1, $2)', [inlineClientId, savepointClientId])).toEqual([
+      { client_id: inlineClientId },
+    ]);
   });
 
   test('insertOauthClient preserves supplied read-shared revision while null and omitted stamps stay off', async () => {
