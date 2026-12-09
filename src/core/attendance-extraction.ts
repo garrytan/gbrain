@@ -756,7 +756,11 @@ export interface RetirablePersonAttendanceRecord extends PersonAttendanceRecord,
 export function collapseRetiredAttendancePeople<T extends RetirablePersonAttendanceRecord>(
   people: readonly T[],
   allPagesBySlug?: ReadonlyMap<string, RetirementMetadata & { slug: string; type?: string }>,
-): { people: PersonAttendanceRecord[]; retiredToLive: Map<string, string | null> } {
+): {
+  people: PersonAttendanceRecord[];
+  retiredToLive: Map<string, string | null>;
+  retiredContributorsByLive: Map<string, string[]>;
+} {
   const lookup = allPagesBySlug ?? new Map(people.map(p => [p.slug, p]));
   const liveBySlug = new Map<string, {
     id?: number;
@@ -769,6 +773,7 @@ export function collapseRetiredAttendancePeople<T extends RetirablePersonAttenda
     extraTitles: string[];
   }>();
   const retiredToLive = new Map<string, string | null>();
+  const retiredContributorsByLive = new Map<string, string[]>();
   for (const p of people) {
     if (isRetiredPageFrontmatter(p as unknown as Record<string, unknown>)) continue;
     retiredToLive.set(p.slug, p.slug);
@@ -789,6 +794,9 @@ export function collapseRetiredAttendancePeople<T extends RetirablePersonAttenda
     const live = target && (target.type === undefined || target.type === 'person') ? liveBySlug.get(target.slug) : undefined;
     retiredToLive.set(p.slug, live?.slug ?? null);
     if (!live) continue;
+    const contributors = retiredContributorsByLive.get(live.slug) ?? [];
+    contributors.push(p.slug);
+    retiredContributorsByLive.set(live.slug, contributors);
     live.aliasSlugs.push(p.slug);
     if (p.title) {
       live.extraAliases.push(p.title);
@@ -810,6 +818,7 @@ export function collapseRetiredAttendancePeople<T extends RetirablePersonAttenda
       extraTitles: acc.extraTitles,
     })),
     retiredToLive,
+    retiredContributorsByLive,
   };
 }
 

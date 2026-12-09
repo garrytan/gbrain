@@ -29,7 +29,7 @@ export { EXACT_SLUG_SHAPE_RE, exactSlugCandidates } from './exact-slug-candidate
 import { SLUG_WORD_CHARS, SLUG_VARIATION_SELECTORS_RE } from './cjk.ts';
 import { foldNonDecomposingLatin } from './latin-fold.ts';
 import { normalizeSlug } from './utils.ts';
-import { collapseSqlAttendanceMatches, isGlobalBasenameResolver, isIdentityEntity, isRetiredPageFrontmatter, markGlobalBasenameResolver, resolveLivePageSlug, retiredPageSql, sameEntityName } from './entities/resolve.ts';
+import { attachCanonicalTargetResolver, collapseSqlAttendanceMatches, getCanonicalTargetResolver, isGlobalBasenameResolver, isIdentityEntity, isRetiredPageFrontmatter, markGlobalBasenameResolver, resolveLivePageSlug, resolveLiveSlugsBatch, retiredPageSql, sameEntityName } from './entities/resolve.ts';
 // #3190: pack-aware link typing. link-inference imports only manifest-v1
 // (zod) + redos-guard (node:vm) — no cycle back into this module.
 import type { SchemaPackManifest } from './schema-pack/manifest-v1.ts';
@@ -1795,21 +1795,7 @@ export function makeResolver(
   }
 
   const pageOpts = opts.sourceId ? { sourceId: opts.sourceId } : undefined;
-  const canonicalBasenameMatches = async (name: string): Promise<string[]> => {
-    if (!basenameMatches.has(name)) {
-      const raw = queryBasenameIndex(await ensureBasenameIndex(), name);
-      const out = new Set<string>();
-      for (const s of raw) {
-        const page = await engine.getPage(s, pageOpts); // gbrain-allow-unscoped-getpage: read-only retirement check on basename index hit
-        const live = page ? await resolveLivePageSlug(engine, s, page, opts.sourceId) : s;
-        if (live) out.add(live);
-      }
-      basenameMatches.set(name, [...out]);
-    }
-    return [...basenameMatches.get(name)!];
-  };
-
-  return markGlobalBasenameResolver({
+  return attachCanonicalTargetResolver(markGlobalBasenameResolver({
     async resolveAttendance(name: string, dirHint?: string | string[]): Promise<string | null> {
       const sourceId = opts.sourceId ?? 'default';
       const parsed = parseAttendanceEntry(name);
@@ -1841,16 +1827,19 @@ export function makeResolver(
       [sourceId, slugs, lookupName, email, firstPrefix, foldedName]);
       const matches = await collapseSqlAttendanceMatches(engine, sourceId, rawMatches, email);
       const emailHits = matches.filter(r => r.by_email === true);
+      const truncated = rawMatches.length >= rawLimit;
+      const emailTruncated = truncated && rawMatches[rawMatches.length - 1]?.by_email === true;
       let resolved: string | null = null;
-      if (rawMatches.length < rawLimit) {
-        if (emailHits.length === 1) resolved = emailHits[0].slug;
-        else if (emailHits.length === 0 && lookupName && matches.length === 1 && matches[0].exact !== false && (!email || matches[0].has_email !== true)) resolved = matches[0].slug;
-      }
+      if (emailHits.length === 1 && !emailTruncated) resolved = emailHits[0].slug;
+      else if (!truncated && emailHits.length === 0 && lookupName && matches.length === 1 && matches[0].exact !== false && (!email || matches[0].has_email !== true)) resolved = matches[0].slug;
       if (attendanceCache.size >= attendanceCacheLimit) attendanceCache.clear();
       attendanceCache.set(cacheKey, resolved);
       return resolved;
     },
-    resolveBasenameMatches: canonicalBasenameMatches,
+    async resolveBasenameMatches(name: string): Promise<string[]> {
+      if (!basenameMatches.has(name)) basenameMatches.set(name, queryBasenameIndex(await ensureBasenameIndex(), name));
+      return [...basenameMatches.get(name)!];
+    },
     resolveQualified(targetSourceId: string, targetSlug: string): Promise<string | null> {
       return resolveQualifiedSlug(engine, cache, exactSlugCandidates, targetSourceId, targetSlug);
     },
@@ -1911,7 +1900,7 @@ export function makeResolver(
       // evidence about some other page (exact-name-first precedence, #5769).
       if (resolveOpts?.globalBasename) {
         const rawMatches = queryBasenameIndex(await ensureBasenameIndex(), trimmed).filter(s => s !== resolveOpts.selfSlug);
-        const matches = (await canonicalBasenameMatches(trimmed)).filter(s => s !== resolveOpts.selfSlug);
+        const matches = (await resolveLiveSlugsBatch(engine, opts.sourceId, rawMatches)).filter(s => s !== resolveOpts.selfSlug);
         if (matches.length === 1) { cache.set(cacheKey, matches[0]); return matches[0]; }
         if (rawMatches.length > 0 && matches.length === 0) { cache.set(cacheKey, null); return null; }
       }
@@ -1951,7 +1940,7 @@ export function makeResolver(
       cache.set(cacheKey, null);
       return null;
     },
-  });
+  }), (slugs) => resolveLiveSlugsBatch(engine, opts.sourceId, slugs));
 }
 
 // ─── Frontmatter extractor ──────────────────────────────────────
@@ -2099,7 +2088,9 @@ export async function extractFrontmatterLinks(
             && ((canonicalAttendance && resolver.resolveAttendance)
               ? (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/'))
               : !isGlobalBasenameResolver(resolver))) {
-            const rawMatches = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
+            const canonFn = getCanonicalTargetResolver(resolver);
+            const rawHits = await resolver.resolveBasenameMatches(linkTarget);
+            const rawMatches = (canonFn ? await canonFn(rawHits) : rawHits).filter((s) => s !== slug);
             if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);
             const matches = canonicalAttendance && targetType ? rawMatches.filter(s => targetType(s) === 'person') : rawMatches;
             if (matches.length === 1) resolved = matches[0];

@@ -91,8 +91,10 @@ export function loadFsPageTypesWithRetirement(
           superseded_by: parsed.frontmatter.superseded_by,
           merged_into: parsed.frontmatter.merged_into,
         });
+      } else {
+        retired.delete(slug);
       }
-    } catch { types.set(slug, 'unknown'); }
+    } catch { types.set(slug, 'unknown'); retired.delete(slug); }
   }
   if (retired.size > 0) {
     attachPageTargetResolver(types, (startSlug) => {

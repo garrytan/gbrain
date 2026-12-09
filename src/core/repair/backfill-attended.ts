@@ -37,6 +37,7 @@ import { buildSourceLocalReferenceIndex } from '../source-local-reference-index.
 import { withoutGuestSources } from '../guests/derived.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { isValidSourceId } from '../source-id.ts';
+import { attachCanonicalTargetResolver } from '../entities/resolve.ts';
 import {
   listBackfillSources,
   loadAttendanceOriginBatch,
@@ -44,6 +45,7 @@ import {
   loadLivePersonEndpointKeys,
   loadSourcePeopleForBackfill,
   loadUnchangedOriginKeys,
+  loadUnchangedRetiredPersonKeys,
   type BackfillOriginRow,
 } from '../engine-sql/attendance-backfill.ts';
 
@@ -103,6 +105,8 @@ interface SourceBackfillContext {
   sourceId: string;
   index: PersonAttendanceIndex;
   basenameMatches: (name: string) => string[];
+  retiredToLive: Map<string, string | null>;
+  retiredContributorsByLive: Map<string, Array<{ sourceId: string; slug: string; revision: string | null }>>;
   personSlugs: Set<string>;
   personRevisions: Map<string, string | null>;
   pack: LinkExtractionPack | null;
@@ -120,7 +124,7 @@ interface ResolutionTelemetry {
 }
 
 function makeBackfillResolver(ctx: SourceBackfillContext, telemetry: ResolutionTelemetry): SlugResolver {
-  return {
+  return attachCanonicalTargetResolver({
     async resolveAttendance(name: string, dirHint?: string | string[]): Promise<string | null> {
       const res = ctx.index.resolve(name, dirHint, ctx.sourceId);
       if (res.status === 'matched') return res.slug;
@@ -154,7 +158,9 @@ function makeBackfillResolver(ctx: SourceBackfillContext, telemetry: ResolutionT
     async resolveBasenameMatches(name: string): Promise<string[]> {
       return ctx.basenameMatches(name);
     },
-  };
+  }, async (slugs) => [...new Set(
+    slugs.map(s => ctx.retiredToLive.get(s) ?? null).filter((s): s is string => s !== null),
+  )]);
 }
 
 async function loadSourceContext(engine: BrainEngine, sourceId: string): Promise<SourceBackfillContext> {
@@ -179,7 +185,15 @@ async function loadSourceContext(engine: BrainEngine, sourceId: string): Promise
   })));
   const liveRows = peopleRows.filter(p => collapsed.retiredToLive.get(p.slug) === p.slug);
   const personSlugs = new Set(liveRows.map(p => p.slug));
+  const allRevisions = new Map(peopleRows.map(p => [p.slug, p.knowledge_revision ?? null]));
   const personRevisions = new Map(liveRows.map(p => [p.slug, p.knowledge_revision ?? null]));
+  const retiredContributorsByLive = new Map<string, Array<{ sourceId: string; slug: string; revision: string | null }>>();
+  for (const [liveSlug, retiredSlugs] of collapsed.retiredContributorsByLive) {
+    retiredContributorsByLive.set(
+      liveSlug,
+      retiredSlugs.map(slug => ({ sourceId, slug, revision: allRevisions.get(slug) ?? null })),
+    );
+  }
   const localRefIndex = buildSourceLocalReferenceIndex(peopleRows.map(p => ({
     slug: p.slug,
     source_id: sourceId,
@@ -192,11 +206,9 @@ async function loadSourceContext(engine: BrainEngine, sourceId: string): Promise
   return {
     sourceId,
     index,
-    basenameMatches: name => [...new Set(
-      localRefIndex.basenameMatches(name)
-        .map(s => collapsed.retiredToLive.get(s) ?? null)
-        .filter((s): s is string => s !== null),
-    )],
+    basenameMatches: name => localRefIndex.basenameMatches(name),
+    retiredToLive: collapsed.retiredToLive,
+    retiredContributorsByLive,
     personSlugs,
     personRevisions,
     pack,
@@ -409,6 +421,7 @@ export async function runBackfillAttended(
     const batchInserts: LinkBatchInput[] = [];
     const batchOrigins = new Map<string, { sourceId: string; slug: string; revision: string | null }>();
     const batchPeople = new Map<string, { sourceId: string; slug: string; revision: string | null }>();
+    const batchRedirectRefs = new Map<string, { sourceId: string; slug: string; revision: string | null }>();
 
     for (const row of batch) {
       pagesScanned++;
@@ -451,6 +464,9 @@ export async function runBackfillAttended(
           slug: personSlug,
           revision: ctx.personRevisions.get(personSlug) ?? null,
         });
+        for (const contrib of ctx.retiredContributorsByLive.get(personSlug) ?? []) {
+          batchRedirectRefs.set(`${contrib.sourceId}\0${contrib.slug}`, contrib);
+        }
         if (sampleEdges.length < MAX_SAMPLES) {
           sampleEdges.push({
             source_id: row.source_id,
@@ -481,13 +497,21 @@ export async function runBackfillAttended(
           const rowsForSource = bySource.get(sid)!;
           const originsForSource = [...batchOrigins.values()].filter(o => o.sourceId === sid);
           const peopleForSource = [...batchPeople.values()].filter(p => p.sourceId === sid);
+          const redirectRefsForSource = [...batchRedirectRefs.values()].filter(r => r.sourceId === sid);
+          const ctxForSource = await getContext(sid);
           const validateAndInsert = async () => {
             const unchangedOrigins = await loadUnchangedOriginKeys(tx, originsForSource);
             const livePeople = await loadLivePersonEndpointKeys(tx, peopleForSource);
-            const verified = rowsForSource.filter(r =>
-              unchangedOrigins.has(`${r.origin_source_id ?? 'default'}\0${r.origin_slug ?? r.to_slug}`)
-              && livePeople.has(`${r.from_source_id ?? 'default'}\0${r.from_slug}`),
-            );
+            const unchangedRedirects = redirectRefsForSource.length > 0
+              ? await loadUnchangedRetiredPersonKeys(tx, redirectRefsForSource)
+              : null;
+            const verified = rowsForSource.filter(r => {
+              const fromSid = r.from_source_id ?? 'default';
+              const contribs = ctxForSource.retiredContributorsByLive.get(r.from_slug);
+              return unchangedOrigins.has(`${r.origin_source_id ?? 'default'}\0${r.origin_slug ?? r.to_slug}`)
+                && livePeople.has(`${fromSid}\0${r.from_slug}`)
+                && (!contribs || contribs.every(c => unchangedRedirects?.has(`${c.sourceId}\0${c.slug}`)));
+            });
             if (verified.length === 0) return 0;
             return tx.addLinksBatch(verified, { auditSite: 'addLinksBatch' });
           };

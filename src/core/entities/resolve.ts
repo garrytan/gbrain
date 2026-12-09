@@ -281,6 +281,9 @@ function redirectSlug(value: string): string | null {
  * fact-entity check to the page it lands on.
  */
 const GLOBAL_BASENAME_AWARE = Symbol('gbrain.globalBasenameAware');
+const CANONICAL_TARGET_RESOLVER = Symbol('gbrain.canonicalTargetResolver');
+
+export type CanonicalTargetBatchResolver = (slugs: readonly string[]) => Promise<string[]>;
 
 export function markGlobalBasenameResolver<T extends object>(resolver: T): T {
   Object.defineProperty(resolver, GLOBAL_BASENAME_AWARE, { value: true });
@@ -289,6 +292,16 @@ export function markGlobalBasenameResolver<T extends object>(resolver: T): T {
 
 export function isGlobalBasenameResolver(resolver: object): boolean {
   return (resolver as Record<symbol, unknown>)[GLOBAL_BASENAME_AWARE] === true;
+}
+
+export function attachCanonicalTargetResolver<T extends object>(resolver: T, fn: CanonicalTargetBatchResolver): T {
+  Object.defineProperty(resolver, CANONICAL_TARGET_RESOLVER, { value: fn });
+  return resolver;
+}
+
+export function getCanonicalTargetResolver(resolver: object): CanonicalTargetBatchResolver | undefined {
+  const fn = (resolver as Record<symbol, unknown>)[CANONICAL_TARGET_RESOLVER];
+  return typeof fn === 'function' ? (fn as CanonicalTargetBatchResolver) : undefined;
 }
 
 export interface RetirementMetadata {
@@ -382,23 +395,26 @@ export async function collapseSqlAttendanceMatches(
 
 export async function followRetirement(
   engine: BrainEngine,
-  source_id: string,
+  source_id: string | undefined,
   slug: string,
   privacy = '',
 ): Promise<{ slug: string; type: string | null; frontmatter?: Record<string, unknown> | null } | null> {
   const seen = new Set<string>();
+  let scope: string | undefined = source_id;
   let current: string | null = slug;
   while (current && !seen.has(current) && seen.size <= MAX_RETIREMENT_HOPS) {
     seen.add(current);
-    const [row]: Array<{ slug: string; type: string | null; frontmatter?: Record<string, unknown> | null; retired: boolean; target: string | null }> = await engine.executeRaw(
-      `SELECT p.slug, p.type, p.frontmatter, ${retiredPageSql('p')} AS retired,
+    const [row]: Array<{ slug: string; source_id?: string; type: string | null; frontmatter?: Record<string, unknown> | null; retired: boolean; target: string | null }> = await engine.executeRaw(
+      `SELECT p.slug, p.source_id, p.type, p.frontmatter, ${retiredPageSql('p')} AS retired,
               COALESCE(NULLIF(btrim(p.frontmatter->>'superseded_by'), ''), NULLIF(btrim(p.frontmatter->>'merged_into'), '')) AS target
          FROM pages p
-        WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL ${privacy}
+        WHERE ($1::text IS NULL OR p.source_id = $1) AND p.slug = $2 AND p.deleted_at IS NULL ${privacy}
+        ORDER BY (${retiredPageSql('p')}) ASC, p.source_id ASC
         LIMIT 1`,
-      [source_id, current],
+      [scope ?? null, current],
     );
     if (!row) return null;
+    scope ??= row.source_id;
     if (!row.retired) return { slug: row.slug, type: row.type, frontmatter: row.frontmatter };
     current = row.target ? redirectSlug(row.target) : null;
   }
@@ -440,6 +456,36 @@ export async function resolveLivePageSlug(
     current = nextPage;
   }
   return null;
+}
+
+/**
+ * Resolve a small list of candidate slugs to their distinct live canonical slugs
+ * without fetching full page snapshots (body/timeline). Falls back to `getPage`
+ * only for minimal test doubles lacking `executeRaw`.
+ */
+export async function resolveLiveSlugsBatch(
+  engine: Pick<BrainEngine, 'getPage'> & Partial<Pick<BrainEngine, 'executeRaw'>>,
+  sourceId: string | undefined,
+  slugs: readonly string[],
+): Promise<string[]> {
+  if (slugs.length === 0) return [];
+  const unique = [...new Set(slugs)];
+  if (typeof engine.executeRaw === 'function') {
+    const out = new Set<string>();
+    for (const s of unique) {
+      const live = await followRetirement(engine as BrainEngine, sourceId, s);
+      if (live) out.add(live.slug);
+    }
+    return [...out];
+  }
+  const pageOpts = sourceId ? { sourceId } : undefined;
+  const out = new Set<string>();
+  for (const s of unique) {
+    const page = await engine.getPage(s, pageOpts); // gbrain-allow-unscoped-getpage: fallback for minimal mock engine without executeRaw
+    const live = page ? await resolveLivePageSlug(engine, s, page, sourceId) : s;
+    if (live) out.add(live);
+  }
+  return [...out];
 }
 
 /** #6898: the distinct live pages that answer for `slugs` (see followRetirement); unfollowable ones drop out. */

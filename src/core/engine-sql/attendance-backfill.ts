@@ -227,6 +227,33 @@ export async function loadLivePersonEndpointKeys(
      AND p.slug = v.slug
     WHERE p.deleted_at IS NULL
       AND p.type = 'person'
+      AND NOT ${trustedSql(retiredPageSql('p'))}
+      AND p.knowledge_revision::text IS NOT DISTINCT FROM v.expected_rev
+    ORDER BY p.source_id, p.slug
+    FOR SHARE OF p
+  `);
+  const rows = await tx.executeRaw<{ source_id: string; slug: string }>(q.text, q.params);
+  return new Set(rows.map(row => `${row.source_id}\0${row.slug}`));
+}
+
+/** Inside the apply transaction, lock (FOR SHARE) and confirm retired person redirect contributors still hold their revision. */
+export async function loadUnchangedRetiredPersonKeys(
+  tx: Pick<BrainEngine, 'executeRaw'>,
+  people: ReadonlyArray<{ sourceId: string; slug: string; revision: string | null }>,
+): Promise<Set<string>> {
+  if (people.length === 0) return new Set();
+  const sourceIds = people.map(p => p.sourceId);
+  const slugs = people.map(p => p.slug);
+  const revisions = people.map(p => p.revision);
+  const q = renderFragment(sqlFragment`
+    SELECT p.source_id, p.slug
+    FROM unnest(${sourceIds}::text[], ${slugs}::text[], ${revisions}::text[]) AS v(source_id, slug, expected_rev)
+    JOIN pages p
+      ON p.source_id = v.source_id
+     AND p.slug = v.slug
+    WHERE p.deleted_at IS NULL
+      AND p.type = 'person'
+      AND ${trustedSql(retiredPageSql('p'))}
       AND p.knowledge_revision::text IS NOT DISTINCT FROM v.expected_rev
     ORDER BY p.source_id, p.slug
     FOR SHARE OF p

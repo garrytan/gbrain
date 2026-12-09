@@ -13,7 +13,7 @@ import { isSegmentedPage } from './page-body/page-shape.ts';
 import { extractSegmentedPageLinks } from './page-body/segment-links.ts';
 import type { TemporalBody } from './link-temporal-apply.ts';
 import { buildPersonAttendanceIndex, collapseRetiredAttendancePeople, isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extraction.ts';
-import { isRetiredPageFrontmatter, markGlobalBasenameResolver, resolveRetiredTargetFromMap } from './entities/resolve.ts';
+import { attachCanonicalTargetResolver, markGlobalBasenameResolver, resolveRetiredTargetFromMap } from './entities/resolve.ts';
 
 export interface LinkPageMetadata {
   slug: string;
@@ -100,7 +100,7 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
     inSourceBySlug,
   );
   const attendanceIndex = buildPersonAttendanceIndex(collapsed.people);
-  return markGlobalBasenameResolver({
+  return attachCanonicalTargetResolver(markGlobalBasenameResolver({
     async resolveAttendance(name, dirHint) {
       if (!name) return null;
       const res = attendanceIndex.resolve(name, dirHint, sourceId);
@@ -123,16 +123,14 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
       }
       const rawMatches = index.resolveMatches(value, dirHint);
       if (rawMatches.length > 0) {
+        if (rawMatches.some(m => canonicalize(sourceId, m) === null)) return null;
         const liveMatches = canonicalizeAll(rawMatches);
-        if (liveMatches.length === 1) return liveMatches[0];
-        if (rawMatches.some(m => {
-          const meta = inSourceBySlug.get(m);
-          return meta && isRetiredPageFrontmatter(meta as unknown as Record<string, unknown>);
-        })) return null;
-        return null;
+        return liveMatches.length === 1 ? liveMatches[0] : null;
       }
       if (resolveOpts?.globalBasename) {
-        const bm = canonicalizeAll(index.basenameMatches(value)).filter(s => s !== resolveOpts.selfSlug);
+        const bmRaw = index.basenameMatches(value).filter(s => s !== resolveOpts.selfSlug);
+        if (bmRaw.some(m => canonicalize(sourceId, m) === null)) return null;
+        const bm = canonicalizeAll(bmRaw).filter(s => s !== resolveOpts.selfSlug);
         if (bm.length === 1) return bm[0];
       }
       return null;
@@ -145,8 +143,8 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
       const slugified = slugifyPath(trimmed);
       return map.has(slugified) ? canonicalize(targetSourceId, slugified) : null;
     },
-    async resolveBasenameMatches(name) { return canonicalizeAll(index.basenameMatches(name)); },
-  });
+    async resolveBasenameMatches(name) { return index.basenameMatches(name); },
+  }), async (slugs) => canonicalizeAll(slugs));
 }
 
 export interface SourceLinkReconciliationResult {

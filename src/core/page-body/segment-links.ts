@@ -268,7 +268,8 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
 
   // The chain: each run's chars, role phrases, headings and context digests, read only where no stored output holds
   // for the headings open before it.
-  const attendanceOrigin = !isRetiredPageFrontmatter(page.frontmatter) && isAttendanceOriginPage({ type: page.type, slug: page.slug, frontmatter: page.frontmatter });
+  const retiredOrigin = isRetiredPageFrontmatter(page.frontmatter);
+  const attendanceOrigin = !retiredOrigin && isAttendanceOriginPage({ type: page.type, slug: page.slug, frontmatter: page.frontmatter });
   const transcriptLike = isTranscriptLikeOrigin({ type: page.type, slug: page.slug, frontmatter: page.frontmatter });
   const info = new Map<number, RunInfo>();
   let open: Array<string | null> = [];
@@ -335,7 +336,7 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
   for (const run of scope.runs) for (const s of info.get(run.index)!.plainSpeakers ?? []) allPlainSpeakers.add(s);
   const sessionPlainColonMinSpeakers = attendanceOrigin && allPlainSpeakers.size >= 2 ? 1 : 2;
   const pageInputs = { extractor: LINK_EXTRACTOR_VERSION_TS, slug: page.slug, type: page.type,
-    attendanceOrigin, transcriptLike, plainColonMinSpeakers: sessionPlainColonMinSpeakers,
+    attendanceOrigin, retiredOrigin, transcriptLike, plainColonMinSpeakers: sessionPlainColonMinSpeakers,
     pack: base.pack ? keyDigest(canonicalJson(base.pack)) : null,
     globalBasename: !!base.globalBasename, lineGrammar: base.lineGrammar ?? null, roleText, separator };
   // A run's windows read the last blocks of the first run in its range (with the headings open before them), every run

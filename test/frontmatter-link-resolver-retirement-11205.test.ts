@@ -176,11 +176,10 @@ describe('#11205 — frontmatter link resolver retirement redirect following', (
     expect(await resolver.resolve('noncanonical-only', 'teams')).toBeNull();
   });
 
-  test('globalBasename never revives a dead-end or cyclic retired page after resolver refusal', async () => {
+  test('globalBasename never revives a dead-end or cyclic retired page while preserving raw basename matches for body links', async () => {
     const resolver = makeResolver(engine, { mode: 'batch', sourceId: 'default' });
-    expect(await resolver.resolveBasenameMatches!('dead-end')).toEqual([]);
-    expect(await resolver.resolveBasenameMatches!('cycle-a')).toEqual([]);
-    expect(await resolver.resolveBasenameMatches!('alpha')).toEqual(['teams/alpha-canonical']);
+    // Raw basename lookup preserves authored slugs for body-link path-suffix checks
+    expect(await resolver.resolveBasenameMatches!('alpha')).toEqual(['teams/alpha']);
 
     const pack: LinkExtractionPack = {
       link_types: [{ name: 'related_to', inference: { target_type: 'concept' } }],
@@ -207,6 +206,19 @@ describe('#11205 — frontmatter link resolver retirement redirect following', (
     // Alias has no email, canonical target has real@example.com => wrong email must be refused, matching email succeeds
     expect(await resolver.resolveAttendance!('Email Alias <wrong@example.com>', 'people')).toBeNull();
     expect(await resolver.resolveAttendance!('Email Alias <real@example.com>', 'people')).toBe('people/email-live');
+
+    // Unique email hit among 50+ first-name prefix rows still resolves (truncation only blocks ambiguous/name-only branch)
+    for (let i = 0; i < 55; i++) {
+      await engine.putPage(`people/pat-prefix-${i}`, {
+        type: 'person',
+        title: `Pat Prefix${i}`,
+        compiled_truth: 'profile',
+        timeline: '',
+        frontmatter: i === 7 ? { email: 'pat7@example.com' } : {},
+      });
+    }
+    const resolver55 = makeResolver(engine, { mode: 'batch', sourceId: 'default' });
+    expect(await resolver55.resolveAttendance!('Pat <pat7@example.com>', 'people')).toBe('people/pat-prefix-7');
   });
 
   test('indexed reconciliation, backfill-attended, and FS extraction agree on live canonical targets', async () => {
@@ -222,7 +234,21 @@ describe('#11205 — frontmatter link resolver retirement redirect following', (
     expect(await indexed.resolveAttendance!('people/alice-old', 'people')).toBe('people/alice-example');
     expect(await indexed.resolveAttendance!('Email Alias <wrong@example.com>', 'people')).toBeNull();
     expect(await indexed.resolveAttendance!('Email Alias <real@example.com>', 'people')).toBe('people/email-live');
-    expect(await indexed.resolveBasenameMatches!('dead-end')).toEqual([]);
+    // Frontmatter globalBasename through indexed resolver also refuses dead-end retired pages
+    const indexedFm = await extractFrontmatterLinks(
+      'teams/beta-live',
+      'concept',
+      { related: ['[[dead-end]]', '[[alpha]]'] },
+      indexed,
+      true,
+      {
+        link_types: [{ name: 'related_to', inference: { target_type: 'concept' } }],
+        frontmatter_links: [{ fields: ['related'], link_type: 'related_to', page_type: 'concept' }],
+      },
+      () => 'concept',
+    );
+    expect(indexedFm.candidates.map(c => c.targetSlug)).toEqual(['teams/alpha-canonical']);
+    expect(indexedFm.unresolved.map(u => u.name)).toEqual(['[[dead-end]]']);
 
     // 2. repair backfill-attended resolves retired person alias to live canonical person
     await importFromContent(
