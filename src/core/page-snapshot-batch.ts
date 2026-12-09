@@ -27,7 +27,6 @@
  * Postgres can bind the batch's sources for RLS (`engine.readPageSnapshotsBatch`).
  */
 import { overlayWithdrawalBody, withLegacyLedgerRows } from './facts/withdrawal-overlay.ts';
-import { FACT_SPACE_CLASS } from './facts/withdrawal-schema.ts';
 import { readPageSnapshot, resolveGlobalPurges } from './page-state/snapshot.ts';
 import type { GlobalPurgeMarker, PageSnapshot, PageWithdrawal } from './page-state/types.ts';
 import { REVISION_BACKFILL_PENDING } from './page-state/types.ts';
@@ -84,23 +83,23 @@ export async function readPageSnapshotsBatch(
     WHERE subject='*' AND source_id IN (SELECT source_id FROM chosen WHERE id IS NOT NULL) GROUP BY source_id, visibility, fact_hash
   ) SELECT p.*,
     (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation,
-    COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag COLLATE "C") FROM tags t WHERE t.page_id=p.id), '[]'::jsonb) AS snapshot_tags,
+    COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id=p.id), '[]'::jsonb) AS snapshot_tags,
     wd.snapshot_withdrawals, wd.snapshot_global_purges,
     CASE WHEN p.batch_n=(SELECT min(c.batch_n) FROM chosen c WHERE c.source_id=p.source_id) THEN (SELECT jsonb_agg(jsonb_build_object(
-      'visibility',g.visibility,'fact_hash',g.fact_hash,'withdrawn_at',g.withdrawn_at) ORDER BY g.visibility COLLATE "C",g.fact_hash COLLATE "C") FROM source_wide g
+      'visibility',g.visibility,'fact_hash',g.fact_hash,'withdrawn_at',g.withdrawn_at) ORDER BY g.visibility,g.fact_hash) FROM source_wide g
       WHERE g.source_id=p.source_id) END AS snapshot_source_withdrawals,
-    CASE WHEN wd.snapshot_withdrawals <> '[]'::jsonb OR (wd.snapshot_global_purges->>'count')::int > 0 OR wd.source_wide THEN (SELECT string_agg(regexp_replace(lower(line), '${FACT_SPACE_CLASS}+', ' ', 'g'), chr(10) ORDER BY ord)
+    CASE WHEN wd.snapshot_withdrawals <> '[]'::jsonb OR (wd.snapshot_global_purges->>'count')::int > 0 OR wd.source_wide THEN (SELECT string_agg(regexp_replace(lower(line), '[[:space:]]+', ' ', 'g'), chr(10) ORDER BY ord)
       FROM unnest(string_to_array(p.compiled_truth,chr(10))) WITH ORDINALITY AS lines(line,ord)) END AS fingerprint_body,
-    CASE WHEN wd.snapshot_withdrawals <> '[]'::jsonb OR (wd.snapshot_global_purges->>'count')::int > 0 OR wd.source_wide THEN (SELECT string_agg(regexp_replace(lower(line), '${FACT_SPACE_CLASS}+', ' ', 'g'), chr(10) ORDER BY ord)
+    CASE WHEN wd.snapshot_withdrawals <> '[]'::jsonb OR (wd.snapshot_global_purges->>'count')::int > 0 OR wd.source_wide THEN (SELECT string_agg(regexp_replace(lower(line), '[[:space:]]+', ' ', 'g'), chr(10) ORDER BY ord)
       FROM unnest(string_to_array(p.timeline,chr(10))) WITH ORDINALITY AS lines(line,ord)) END AS fingerprint_timeline
     FROM chosen p
     CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM source_wide g WHERE g.source_id=p.source_id) AS source_wide,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',w.visibility,'fact_hash',w.fact_hash,'withdrawn_at',LEAST(w.withdrawn_at,g.withdrawn_at))
-      ORDER BY w.visibility COLLATE "C",w.fact_hash COLLATE "C") FROM (SELECT visibility,fact_hash,min(withdrawn_at) AS withdrawn_at
+      ORDER BY w.visibility,w.fact_hash) FROM (SELECT visibility,fact_hash,min(withdrawn_at) AS withdrawn_at
         FROM fact_withdrawals WHERE source_id=p.source_id AND visibility IN ('private','world') AND subject=p.slug
         GROUP BY visibility,fact_hash) w LEFT JOIN source_wide g ON g.source_id=p.source_id AND g.visibility=w.visibility AND g.fact_hash=w.fact_hash), '[]'::jsonb)
       || COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',x.visibility,'fact_hash',x.fact_hash,'withdrawn_at',x.purged_at,'purged',true)
-        ORDER BY x.visibility COLLATE "C",x.fact_hash COLLATE "C") FROM (SELECT visibility,fact_hash,min(purged_at) AS purged_at
+        ORDER BY x.visibility,x.fact_hash) FROM (SELECT visibility,fact_hash,min(purged_at) AS purged_at
           FROM fact_purges WHERE source_id=p.source_id AND subject=p.slug
           GROUP BY visibility,fact_hash) x), '[]'::jsonb) AS snapshot_withdrawals,
       (SELECT jsonb_build_object('count',count(*),'latest',max(g.purged_at)) FROM fact_purges g

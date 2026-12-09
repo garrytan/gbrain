@@ -35,7 +35,7 @@ export async function readPageOrigin(exec: LegacyUnscopedRead, target: PageOrigi
 export interface RevivalPageRow { id: number; source_id: string }
 
 // moved from persistence/origin-guard.ts assertRevivalUnclaimed unchanged
-const REVIVAL_PAGES_SQL = 'SELECT id, source_id FROM pages WHERE slug=$1 AND deleted_at IS NOT NULL AND ($2::text IS NULL OR source_id=$2) ORDER BY source_id COLLATE "C"';
+const REVIVAL_PAGES_SQL = 'SELECT id, source_id FROM pages WHERE slug=$1 AND deleted_at IS NOT NULL AND ($2::text IS NULL OR source_id=$2) ORDER BY source_id';
 
 /** The soft-deleted pages with `slug` (of `sourceId` only, when given), by source id in byte order. */
 export async function listRevivalPages(exec: LegacyUnscopedRead, slug: string, sourceId: string | null): Promise<RevivalPageRow[]> {

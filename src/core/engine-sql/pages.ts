@@ -384,7 +384,7 @@ export async function purgeDeletedPages(
           AND ${trustedSql(atomRetirementPurgeHold('pages'))}
           AND ${trustedSql(derivedRetirementPurgeHold('pages'))}
           AND ${trustedSql(derivedOriginPurgeHold('pages'))}${excluded}
-        ORDER BY deleted_at ASC, slug COLLATE "C" ASC
+        ORDER BY deleted_at ASC, slug ASC
       `);
       const pages = rows.map((r) => ({
         slug: r.slug,
@@ -536,7 +536,7 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       // postgres.js driver, which serializes strings through a JS Date and
       // truncates the cursor to milliseconds (re-selecting the whole
       // millisecond; a >limit cluster inside one millisecond never drains).
-      ? sqlFragment`AND (p.updated_at > ${keyset.updatedAt}::text::timestamptz OR (p.updated_at = ${keyset.updatedAt}::text::timestamptz AND p.slug COLLATE "C" > ${keyset.slug}))`
+      ? sqlFragment`AND (p.updated_at > ${keyset.updatedAt}::text::timestamptz OR (p.updated_at = ${keyset.updatedAt}::text::timestamptz AND p.slug > ${keyset.slug}))`
       : updatedAfter
         ? sqlFragment`AND p.updated_at > ${updatedAfter}::text::timestamptz`
         : sqlFragment``;
@@ -556,7 +556,7 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       : sqlFragment``;
     // #6500 slug keyset (single-source contract, see PageFilters.slugAfter).
     const slugAfterCondition = filters?.slugAfter !== undefined
-      ? sqlFragment`AND p.slug COLLATE "C" > ${filters.slugAfter}`
+      ? sqlFragment`AND p.slug > ${filters.slugAfter}`
       : sqlFragment``;
     // v0.31.12 + v0.34.1 (#876, D9): scope to a single source OR an array
     // of sources. When BOTH are set, the array wins (federated semantics
@@ -640,7 +640,7 @@ export async function listAllPageRefs(exec: LegacyUnscopedRead): Promise<Array<{
     const { rows } = await exec.run<{ slug: string; source_id: string; updated_at: string | Date }>(sqlFragment`
       SELECT slug, source_id, updated_at FROM pages
       WHERE deleted_at IS NULL
-      ORDER BY source_id COLLATE "C", slug COLLATE "C"
+      ORDER BY source_id, slug
     `);
     return rows.map((r) => ({
       slug: r.slug,
@@ -733,8 +733,7 @@ export async function listPrefixSampledPages(scoped: ScopedReadRunner, opts: Dom
               ELSE 0
               END) DESC,
               pp.connection_count DESC,
-              pp.slug COLLATE "C" ASC,
-              pp.source_id COLLATE "C" ASC
+              pp.slug ASC
           ) AS rn
         FROM prefix_pages pp
       ),
@@ -753,7 +752,7 @@ export async function listPrefixSampledPages(scoped: ScopedReadRunner, opts: Dom
       SELECT page_id, slug, source_id, title, compiled_truth, last_retrieved_at,
              prefix, connection_count, representative_chunk_id
       FROM with_chunk
-      ORDER BY prefix COLLATE "C"
+      ORDER BY prefix
     `);
       return rows.map(toDomainBankRow);
     });
@@ -842,7 +841,7 @@ export async function resolveSlugs(
       SELECT slug, similarity(title, ${partial}) AS sim
       FROM pages
       WHERE deleted_at IS NULL AND ${visible} AND (title % ${partial} OR slug ILIKE ${'%' + partial + '%'})${scopeFragment}${privacy}
-      ORDER BY sim DESC, slug COLLATE "C", source_id COLLATE "C"
+      ORDER BY sim DESC
       LIMIT 5
     `);
     return fuzzy.rows.map((r) => r.slug);
@@ -1021,7 +1020,7 @@ export async function countStaleFrontmatterKeyPages(exec: ScopedRead, opts: { so
     const { rows } = await exec.run<{ source_id: string; n: number | string }>(sqlFragment`
       SELECT source_id, count(*)::bigint AS n FROM pages
       WHERE source_id = ANY(${opts.sourceIds}::text[]) AND deleted_at IS NULL AND frontmatter ?| ${RESERVED_FRONTMATTER_KEYS_SQL}::text[]
-      GROUP BY source_id ORDER BY source_id COLLATE "C"
+      GROUP BY source_id ORDER BY source_id
     `);
     return rows.map(row => normalizeStaleKeyCount(row));
   }
@@ -1083,7 +1082,7 @@ export async function findByTitleFuzzy(
             AND slug LIKE ${prefixPattern}
             AND source_id = ${sourceId}
             AND deleted_at IS NULL
-          ORDER BY sim DESC, slug COLLATE "C" ASC
+          ORDER BY sim DESC, slug ASC
           LIMIT 1
         `)
       : await exec.run<{ slug: string; sim: number }>(sqlFragment`
@@ -1091,7 +1090,7 @@ export async function findByTitleFuzzy(
           FROM pages
           WHERE ${trgmPrefilter} similarity(title, ${name}) >= ${minSimilarity}
             AND slug LIKE ${prefixPattern}
-          ORDER BY sim DESC, slug COLLATE "C" ASC
+          ORDER BY sim DESC, slug ASC
           LIMIT 1
         `);
     if (rows.length === 0) return null;

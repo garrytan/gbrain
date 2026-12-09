@@ -38,7 +38,7 @@ export async function listAllSources(exec: LegacyUnscopedRead, opts?: {
         FROM sources
        WHERE (${includeArchived} OR archived IS NOT TRUE)
          AND (${!localPathOnly} OR (local_path IS NOT NULL AND config->>'role' IS DISTINCT FROM 'storage_manifest'))
-       ORDER BY (id = 'default') DESC, id COLLATE "C"
+       ORDER BY (id = 'default') DESC, id
     `);
     return rows.map((r) => ({
         id: r.id as string,
@@ -526,7 +526,7 @@ export async function readPlainSyncSource(exec: LegacyUnscopedRead, sourceId: st
  * config snapshot's `sources` read, #7147). Unscoped on master.
  */
 export async function listSourceRoutingRows(exec: RawQuery): Promise<SourceRoutingRow[]> {
-    return exec.executeRaw<SourceRoutingRow>(`SELECT id, local_path, archived, config, EXISTS (SELECT 1 FROM pages WHERE source_id = 'default' AND deleted_at IS NULL) AS default_has_pages FROM sources ORDER BY id COLLATE "C"`);
+    return exec.executeRaw<SourceRoutingRow>(`SELECT id, local_path, archived, config, EXISTS (SELECT 1 FROM pages WHERE source_id = 'default' AND deleted_at IS NULL) AS default_has_pages FROM sources ORDER BY id`);
 }
 /**
  * Live pages in `default`, live pages elsewhere, and the number of non-default sources holding a live page (the
