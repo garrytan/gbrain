@@ -26,19 +26,15 @@ export interface DoctorMembers {
   listFenceCensusPagesById(sourceId: string, afterId: number, limit: number): Promise<FenceCensusSql.FenceCensusPage[]>;
   listFenceCensusPagesUpdated(sourceId: string, lower: string, after: { at: string; id: number } | null, limit: number): Promise<FenceCensusSql.FenceCensusPage[]>;
   listLiveFencePageIds(pageIds: readonly number[]): Promise<number[]>;
-  readFenceScanRecord(op: string, fingerprint: string): Promise<ScanRecord | null>;
-  writeFenceScanRecord(op: string, fingerprint: string, record: ScanRecord): Promise<void>;
-  upsertFenceCandidatePart(op: string, fingerprint: string, ids: { sourceId: string; incarnation: string; key: string }, part: 'page' | 'file', finding: PageFinding | FileFinding): Promise<void>;
-  clearFenceCandidateParts(op: string, fingerprints: readonly string[], part: 'page' | 'file'): Promise<void>;
-  readFenceTrendRecords(op: string, sourceIds: readonly string[], fromDay: string): Promise<FenceCensusSql.FenceTrendRecord[]>;
-}
-
-export interface DoctorMembers {
   readPeoplePromotionReceipt(q: import('../engine-sql/people-promotions.ts').PeoplePromotionQuery): Promise<import('../engine-sql/people-promotions.ts').PeoplePromotionReceipt | null>;
   listPendingPeoplePromotions(sourceIds?: readonly string[]): Promise<import('../engine-sql/people-promotions.ts').PeoplePromotionReceipt[]>;
   insertPeoplePromotionReceipt(row: import('../engine-sql/people-promotions.ts').PeoplePromotionInsert): Promise<boolean>;
   patchPeoplePromotionReceipt(id: string, patch: import('../engine-sql/people-promotions.ts').PeoplePromotionPatch): Promise<void>;
   acquirePeoplePromotionLease(id: string, holder: string): Promise<boolean>;
   releasePeoplePromotionLease(id: string, holder: string): Promise<void>;
-
+  readFenceScanRecord(op: string, fingerprint: string): Promise<ScanRecord | null>;
+  writeFenceScanRecord(op: string, fingerprint: string, record: ScanRecord): Promise<void>;
+  upsertFenceCandidatePart(op: string, fingerprint: string, ids: { sourceId: string; incarnation: string; key: string }, part: 'page' | 'file', finding: PageFinding | FileFinding): Promise<void>;
+  clearFenceCandidateParts(op: string, fingerprints: readonly string[], part: 'page' | 'file'): Promise<void>;
+  readFenceTrendRecords(op: string, sourceIds: readonly string[], fromDay: string): Promise<FenceCensusSql.FenceTrendRecord[]>;
 }
