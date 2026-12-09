@@ -594,7 +594,7 @@ describe('Approvals, compact message.in_progress upsert, RBAC, and AGENT_OPERATO
     const { store } = makeStore(dir);
     const pubsub = new RelayV2PubSub();
     const openDriver = new MockDriver({
-      scenario: { deltaChunks: () => ['Hello ', 'streaming ', 'world'], leaveTurnOpen: true },
+      scenario: { deltaChunks: () => [], leaveTurnOpen: true },
     });
     const bridge = await createLocalDriverBridge({ store, driver: openDriver, notifySession: (sid) => pubsub.notifySession(sid) });
     cleanupFns.push(() => bridge.close());
@@ -604,6 +604,13 @@ describe('Approvals, compact message.in_progress upsert, RBAC, and AGENT_OPERATO
 
     const started = await callRelayV2McpTool(cfg, 'session_start', { harness: 'mock', prompt: 'stream', idempotency_key: 'idem_c1' });
     const sid = String(started.structuredContent!.session_id);
+    // Commit sanitized in-progress deltas directly (modeling chunks already past the 16 KiB hold-back window)
+    const nowTs = new Date().toISOString();
+    store.appendEvents(sid, 1, [
+      { event_id: 'ev_open_1', ts: nowTs, kind: 'message.delta', turn_id: 'turn_1', item_id: 'item_1', payload_json: JSON.stringify({ delta: 'Hello ' }) },
+      { event_id: 'ev_open_2', ts: nowTs, kind: 'message.delta', turn_id: 'turn_1', item_id: 'item_1', payload_json: JSON.stringify({ delta: 'streaming ' }) },
+      { event_id: 'ev_open_3', ts: nowTs, kind: 'message.delta', turn_id: 'turn_1', item_id: 'item_1', payload_json: JSON.stringify({ delta: 'world' }) },
+    ]);
 
     const tail1 = await callRelayV2McpTool(cfg, 'session_tail', { session_id: sid, after_seq: 0, view: 'compact' });
     const evs1 = tail1.structuredContent!.events as Array<{ kind: string; item_id: string | null; synthetic?: boolean; upsert?: boolean; payload: { text?: string } }>;

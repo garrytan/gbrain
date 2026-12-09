@@ -447,6 +447,9 @@ export function steerSessionInStore(
       throw new Error('taint_policy_violation');
     }
 
+    if (sess.status === 'handing_off') {
+      reconcileExpiredHandoffInTx(store, sess, nowIso);
+    }
     if (RELAY_V2_TERMINAL_SESSION_STATUSES.includes(sess.status)) throw new Error('session_terminal');
     if (sess.status === 'stopping') throw new Error('session_stopping');
     if (sess.status === 'handing_off') throw new Error('handoff_in_progress');
@@ -575,6 +578,18 @@ export function stopSessionInStore(
     if (existingCmdRow) {
       const existingCmd = mapCommandRow(existingCmdRow);
       if (existingCmd.request_hash !== requestHash) throw relayIdempotencyConflictError(input.idempotency_key);
+      const replayNoOp = typeof existingCmd.payload.no_op_reason === 'string' ? existingCmd.payload.no_op_reason : undefined;
+      if (replayNoOp) {
+        return {
+          session: root,
+          command: existingCmd,
+          stopped_session_ids: [],
+          stopped_commands: [],
+          revoked_grant_ids: [],
+          no_op_reason: replayNoOp,
+          idempotent_replay: true,
+        };
+      }
       return {
         session: root,
         command: existingCmd,
@@ -592,6 +607,11 @@ export function stopSessionInStore(
     if (mode === 'interrupt_turn') {
       if (root.status === 'starting') throw new Error('no_active_turn');
       if (root.status === 'idle') {
+        // Persist the no-op idempotency key so retrying the same interrupt after a later turn starts cannot interrupt the new turn.
+        const noOpCmdId = 'cmd_' + randomUUID().replace(/-/g, '');
+        store
+          .prepareStatement("INSERT OR IGNORE INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'stop', ?, ?, ?, ?, 'applied', ?, ?, ?)")
+          .run(noOpCmdId, root.session_id, input.grant.principal_id, input.grant.grant_id, root.lease_owner_target_id, input.idempotency_key, requestHash, root.lease_epoch, JSON.stringify({ mode: 'interrupt_turn', reason: cleanReason, no_op_reason: 'already_idle' }), nowIso, nowIso, new Date(now.getTime() + 60_000).toISOString());
         return { session: root, command: null, stopped_session_ids: [], stopped_commands: [], revoked_grant_ids: [], no_op_reason: 'already_idle', idempotent_replay: false };
       }
       if (root.status !== 'running') throw new Error('cannot_interrupt_in_status:' + root.status);
@@ -613,8 +633,9 @@ export function stopSessionInStore(
       };
     }
 
+    // Include sessions in 'stopping' as well so an admin/caller can dispatch a durable stop for sessions marked stopping by grant revocation.
     const targetsToStop: RelayV2SessionRecord[] = [];
-    if (!RELAY_V2_TERMINAL_SESSION_STATUSES.includes(root.status) && root.status !== 'stopping') {
+    if (!RELAY_V2_TERMINAL_SESSION_STATUSES.includes(root.status)) {
       targetsToStop.push(root);
     }
     if (cascadeTree) {
@@ -626,9 +647,10 @@ export function stopSessionInStore(
         for (const r of childRows) {
           const child = mapSessionRow(r);
           if (seen.has(child.session_id)) continue;
-          if (input.grant.role !== 'admin' && child.owner_principal_id !== input.grant.principal_id) continue;
           seen.add(child.session_id);
+          // Traverse grandchildren before filtering on intermediate child ownership/authz.
           queue.push(child.session_id);
+          if (input.grant.role !== 'admin' && child.owner_principal_id !== input.grant.principal_id) continue;
           const childAuth = authorizeRelayV2Grant(
             input.grant,
             {
@@ -640,7 +662,7 @@ export function stopSessionInStore(
             nowMs,
           );
           if (!childAuth.allowed) continue;
-          if (!RELAY_V2_TERMINAL_SESSION_STATUSES.includes(child.status) && child.status !== 'stopping') {
+          if (!RELAY_V2_TERMINAL_SESSION_STATUSES.includes(child.status)) {
             targetsToStop.push(child);
           }
         }
@@ -648,10 +670,7 @@ export function stopSessionInStore(
     }
 
     if (targetsToStop.length === 0) {
-      if (RELAY_V2_TERMINAL_SESSION_STATUSES.includes(root.status)) {
-        return { session: root, command: null, stopped_session_ids: [], stopped_commands: [], revoked_grant_ids: [], no_op_reason: 'already_terminal', idempotent_replay: false };
-      }
-      return { session: root, command: null, stopped_session_ids: [root.session_id], stopped_commands: [], revoked_grant_ids: [], no_op_reason: 'already_stopping', idempotent_replay: false };
+      return { session: root, command: null, stopped_session_ids: [], stopped_commands: [], revoked_grant_ids: [], no_op_reason: 'already_terminal', idempotent_replay: false };
     }
 
     const deadlineIso = new Date(now.getTime() + 30_000).toISOString();
@@ -752,6 +771,7 @@ export interface StartHandoffInput {
   allow_unverified_fork?: boolean;
   expected_epoch: number;
   idempotency_key: string;
+  fork_prompt?: string;
   now?: Date;
 }
 
@@ -905,10 +925,14 @@ export function startSessionHandoffInStore(
         .prepareStatement("INSERT INTO relay_v2_sessions (session_id, owner_principal_id, grant_id, parent_session_id, forked_from_session_id, source_quiescence, title, harness_id, driver_id, lease_owner_target_id, lease_epoch, lease_expires_at, lane, status, approval_policy, require_enforced_approvals, auto_deny_tainted_high_risk, workspace_handle, workspace_meta_json, latest_plan_json, rolling_snapshot_json, last_seq, min_retained_seq, taint_flags_json, idempotency_key, request_hash, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'unverified_timeout', ?, ?, ?, ?, 1, ?, ?, 'starting', ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?)")
         .run(newSessionId, sess.owner_principal_id, input.grant.grant_id, sess.parent_session_id, sess.session_id, sess.title, dstHarness, dstDriver, dst.target_id, new Date(nowMs + 30_000).toISOString(), sess.lane, forkApprovalPolicy, forkRequireEnforced ? 1 : 0, sess.auto_deny_tainted_high_risk ? 1 : 0, sess.workspace_handle, JSON.stringify(sess.workspace_meta), sess.latest_plan !== null ? JSON.stringify(sess.latest_plan) : null, JSON.stringify(sess.rolling_snapshot), JSON.stringify(effectiveTaint), forkIdemKey, requestHash, nowIso, nowIso, new Date(nowMs + 7 * 86_400_000).toISOString());
       const forkedSession = store.getSession(newSessionId)!;
+      const forkPrompt =
+        typeof input.fork_prompt === 'string' && input.fork_prompt.trim().length > 0
+          ? input.fork_prompt
+          : 'Continue forked session from ' + sess.session_id;
       const forkStartCmd = enqueueStartCommandInStore(store, {
         session: forkedSession,
         grant: input.grant,
-        prompt: 'Continue forked session from ' + sess.session_id,
+        prompt: forkPrompt,
         idempotency_key: forkIdemKey,
         now,
       });
@@ -921,6 +945,9 @@ export function startSessionHandoffInStore(
       };
     }
 
+    if (sess.status === 'handing_off') {
+      reconcileExpiredHandoffInTx(store, sess, nowIso);
+    }
     if (sess.status === 'starting') throw new Error('session_starting');
     if (sess.status === 'stopping') throw new Error('session_stopping');
     if (sess.status === 'handing_off') throw new Error('handoff_in_progress');
@@ -1049,6 +1076,39 @@ export function mintBoundSessionObserverGrant(
   return { grant, token: minted.token };
 }
 
+export function reconcileExpiredHandoffInTx(
+  store: RelayV2Store,
+  sess: RelayV2SessionRecord,
+  nowIso: string = new Date().toISOString(),
+): boolean {
+  if (sess.status !== 'handing_off') return false;
+  const active = getActiveHandoffForSession(store, sess.session_id);
+  if (!active || Date.parse(active.export_deadline_at) > Date.parse(nowIso)) return false;
+  store
+    .prepareStatement("UPDATE relay_v2_handoffs SET phase = 'rolled_back', error_code = 'export_deadline_exceeded', updated_at = ? WHERE handoff_id = ?")
+    .run(nowIso, active.handoff_id);
+  store
+    .prepareStatement("UPDATE relay_v2_commands SET status = 'expired', error_code = 'export_deadline_exceeded', updated_at = ? WHERE session_id = ? AND kind = 'handoff_export' AND status IN ('queued', 'leased')")
+    .run(nowIso, sess.session_id);
+  store
+    .prepareStatement("UPDATE relay_v2_sessions SET status = 'idle', updated_at = ? WHERE session_id = ? AND status = 'handing_off'")
+    .run(nowIso, sess.session_id);
+  sess.status = 'idle';
+  return true;
+}
+
+export function reconcileExpiredHandoff(
+  store: RelayV2Store,
+  sessionId: string,
+  nowIso: string = new Date().toISOString(),
+): boolean {
+  return store.runInImmediateTx(() => {
+    const sess = store.getSession(sessionId);
+    if (!sess) return false;
+    return reconcileExpiredHandoffInTx(store, sess, nowIso);
+  });
+}
+
 export function enqueueStartCommandInStore(
   store: RelayV2Store,
   input: {
@@ -1057,6 +1117,7 @@ export function enqueueStartCommandInStore(
     prompt: string;
     idempotency_key: string;
     injected_relay_grant_token?: string;
+    injected_grant_id?: string;
     mcp_passthrough_profile?: string;
     now?: Date;
   },
@@ -1065,11 +1126,12 @@ export function enqueueStartCommandInStore(
   const nowIso = now.toISOString();
   const commandId = 'cmd_' + randomUUID().replace(/-/g, '');
   const cmdIdem = 'start:' + input.idempotency_key;
-  // Never persist raw bearer tokens in SQLite payload_json; pass ephemeral token in-memory to the bridge only.
+  // Never persist raw bearer tokens in SQLite payload_json; store only the non-secret grant_id for targeted retry revocation.
   const payload: Record<string, unknown> = {
     prompt: input.prompt,
     ...(input.mcp_passthrough_profile ? { mcp_passthrough_profile: input.mcp_passthrough_profile } : {}),
     ...(input.injected_relay_grant_token ? { has_injected_observer_grant: true } : {}),
+    ...(input.injected_grant_id ? { injected_grant_id: input.injected_grant_id } : {}),
   };
   const reqHash = sha256Hex(canonicalizeJcs({ kind: 'start', session_id: input.session.session_id, prompt: input.prompt }));
   store

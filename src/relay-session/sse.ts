@@ -553,20 +553,20 @@ async function handleLongPollEvents(opts: HandleSessionEventsOpts & {
     const snapSan = relayV2Sanitize(page.raw.snapshot, sanitizeOpts);
     safeSnapshot = snapSan.ok ? snapSan.value : { as_of_seq: page.raw.snapshot_seq, redacted: true };
   }
-  const body = {
+  // Events are already individually sanitized by projectEventsForTail; sanitize metadata separately so 200-event pages never trip MAX_WALK_NODES.
+  const metaBody = {
     session_id: page.sess.session_id,
     effective_status: page.effective_status,
     lease_epoch: page.sess.lease_epoch,
-    events: page.events,
     next_after_seq: page.raw.next_after_seq,
     ...(page.raw.truncated ? { snapshot_seq: page.raw.snapshot_seq, snapshot: safeSnapshot } : {}),
     min_retained_seq: page.raw.min_retained_seq,
     truncated: page.raw.truncated,
     has_more: page.raw.next_after_seq < page.raw.last_seq,
   };
-  const san = relayV2Sanitize(body, opts.store.getSanitizeOptsForSession(page.sess.session_id));
+  const san = relayV2Sanitize(metaBody, sanitizeOpts);
   if (!san.ok) {
     return jsonResponse(422, { error: 'relay_secret_blocked', code: 'relay_secret_blocked' });
   }
-  return jsonResponse(200, san.value);
+  return jsonResponse(200, { ...(san.value as Record<string, unknown>), events: page.events });
 }

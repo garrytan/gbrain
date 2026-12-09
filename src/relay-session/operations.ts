@@ -28,6 +28,7 @@ import {
   listSessionsFromStore,
   mintBoundSessionObserverGrant,
   readVerifiedArtifactPartFromStore,
+  reconcileExpiredHandoff,
   resolveSessionApprovalInStore,
   startSessionHandoffInStore,
   steerSessionInStore,
@@ -54,254 +55,24 @@ export const RELAY_V2_MCP_WAIT_CAP_MS = 10_000;
 export const RELAY_V2_CLI_WAIT_CAP_MS = 25_000;
 export const RELAY_V2_DEFAULT_DATA_VERSION_POLL_MS = 2_000;
 
-export type RelayV2ToolName =
-  | 'session_capabilities'
-  | 'session_start'
-  | 'session_list'
-  | 'session_status'
-  | 'session_tail'
-  | 'session_steer'
-  | 'session_approve'
-  | 'session_stop'
-  | 'session_handoff'
-  | 'session_artifact';
-
-export const RELAY_V2_SESSIONLESS_TOOLS: ReadonlySet<string> = new Set([
-  'session_capabilities',
-  'session_start',
-  'session_list',
-]);
-
-export const RELAY_V2_SESSION_SCOPED_TOOLS: ReadonlySet<string> = new Set([
-  'session_status',
-  'session_tail',
-  'session_steer',
-  'session_approve',
-  'session_stop',
-  'session_handoff',
-  'session_artifact',
-]);
-
-export interface RelayV2ToolAnnotations {
-  readOnlyHint: boolean;
-  idempotentHint: boolean;
-  destructiveHint: boolean;
-  openWorldHint: boolean;
-}
-
-export interface RelayV2ToolDefinition {
-  name: RelayV2ToolName;
-  description: string;
-  annotations: RelayV2ToolAnnotations;
-  sessionScoped: boolean;
-  inputSchema: {
-    type: 'object';
-    properties: Record<string, Record<string, unknown>>;
-    required?: string[];
-    additionalProperties?: boolean;
-  };
-}
-
-export const RELAY_V2_TOOL_DEFINITIONS: readonly RelayV2ToolDefinition[] = Object.freeze<RelayV2ToolDefinition[]>([
-  {
-    name: 'session_capabilities',
-    description: 'Return caller principal, scopes, filtered online execution targets, protocol versions, and limits.',
-    annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false },
-    sessionScoped: false,
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-  {
-    name: 'session_start',
-    description: 'Start a durable, replayable coding harness session on an authorized target.',
-    annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint: false, openWorldHint: true },
-    sessionScoped: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        harness: { type: 'string', minLength: 1 },
-        prompt: { type: 'string', minLength: 1 },
-        target_id: { type: 'string' },
-        driver_id: { type: 'string' },
-        parent_session_id: { type: 'string' },
-        title: { type: 'string' },
-        lane: { type: 'string' },
-        workspace: {
-          type: 'object',
-          properties: {
-            repo_handle: { type: 'string' },
-            branch: { type: 'string' },
-            rel_subdir: { type: 'string' },
-            worktree: { type: 'boolean' },
-          },
-          additionalProperties: false,
-        },
-        approval_policy: { type: 'string', enum: ['harness_default', 'ask_high_risk', 'ask_all', 'read_only'] },
-        require_enforced_approvals: { type: 'boolean' },
-        auto_deny_tainted_high_risk: { type: 'boolean' },
-        mcp_passthrough_profile: { type: 'string' },
-        idempotency_key: { type: 'string', minLength: 1 },
-        wait_ms: { type: 'integer', minimum: 0, maximum: 25000 },
-      },
-      required: ['harness', 'prompt', 'idempotency_key'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'session_list',
-    description: 'List authorized coding sessions with cursor pagination and derived effective_status.',
-    annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false },
-    sessionScoped: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        status: { type: 'string' },
-        target_id: { type: 'string' },
-        harness: { type: 'string' },
-        lane: { type: 'string' },
-        cursor: { type: 'string' },
-        limit: { type: 'integer', minimum: 1, maximum: 50 },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'session_status',
-    description: 'Read a re-scanned status snapshot including pending approvals, plan, taint, and active handoff.',
-    annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false },
-    sessionScoped: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        session_id: { type: 'string', minLength: 1 },
-      },
-      required: ['session_id'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'session_tail',
-    description: 'Cursor-resumable event tail with long-poll wake, compaction snapshot resync, and lossless compact view.',
-    annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false },
-    sessionScoped: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        session_id: { type: 'string', minLength: 1 },
-        after_seq: { type: 'integer', minimum: 0 },
-        from: { type: 'string', enum: ['latest', 'min_retained'] },
-        limit: { type: 'integer', minimum: 1, maximum: 200 },
-        wait_ms: { type: 'integer', minimum: 0, maximum: 25000 },
-        kinds: { type: 'array', items: { type: 'string' } },
-        view: { type: 'string', enum: ['events', 'compact'] },
-      },
-      required: ['session_id'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'session_steer',
-    description: 'Send follow-up steering input to an active or idle session with taint and epoch enforcement.',
-    annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint: false, openWorldHint: true },
-    sessionScoped: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        session_id: { type: 'string', minLength: 1 },
-        text: { type: 'string', minLength: 1 },
-        mode: { type: 'string', enum: ['auto', 'steer_now', 'queue', 'interrupt_and_steer'] },
-        expected_epoch: { type: 'integer', minimum: 1 },
-        force_resume_from_reconcile: { type: 'boolean' },
-        ttl_seconds: { type: 'integer', minimum: 10, maximum: 86400 },
-        idempotency_key: { type: 'string', minLength: 1 },
-      },
-      required: ['session_id', 'text', 'idempotency_key'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'session_approve',
-    description: 'Resolve a pending call-bound approval once-only by verifying its canonical_action_sha256.',
-    annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint: true, openWorldHint: false },
-    sessionScoped: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        session_id: { type: 'string', minLength: 1 },
-        approval_id: { type: 'string', minLength: 1 },
-        decision: { type: 'string', enum: ['approve', 'deny'] },
-        expected_canonical_sha256: { type: 'string', minLength: 64, maxLength: 64 },
-        form_values: { type: 'object' },
-        note: { type: 'string' },
-        idempotency_key: { type: 'string', minLength: 1 },
-      },
-      required: ['session_id', 'approval_id', 'decision', 'expected_canonical_sha256', 'idempotency_key'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'session_stop',
-    description: 'Interrupt the active turn or stop the session (optionally cascading across child sessions).',
-    annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint: true, openWorldHint: false },
-    sessionScoped: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        session_id: { type: 'string', minLength: 1 },
-        mode: { type: 'string', enum: ['interrupt_turn', 'stop_session'] },
-        tree: { type: 'boolean' },
-        reason: { type: 'string' },
-        expected_epoch: { type: 'integer', minimum: 1 },
-        idempotency_key: { type: 'string', minLength: 1 },
-      },
-      required: ['session_id', 'idempotency_key'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'session_handoff',
-    description: 'Initiate a quiescence-verified cross-target handoff or unverified lid-closed transcript fork.',
-    annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint: true, openWorldHint: true },
-    sessionScoped: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        session_id: { type: 'string', minLength: 1 },
-        destination_target_id: { type: 'string', minLength: 1 },
-        destination_harness: { type: 'string' },
-        destination_driver: { type: 'string' },
-        strategy: { type: 'string', enum: ['auto', 'git_ref', 'patch_bundle', 'transcript_only'] },
-        include_uncommitted: { type: 'boolean' },
-        force_interrupt: { type: 'boolean' },
-        allow_unverified_fork: { type: 'boolean' },
-        expected_epoch: { type: 'integer', minimum: 1 },
-        wait_ms: { type: 'integer', minimum: 0, maximum: 25000 },
-        idempotency_key: { type: 'string', minLength: 1 },
-      },
-      required: ['session_id', 'destination_target_id', 'expected_epoch', 'idempotency_key'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'session_artifact',
-    description: 'Read a verified, outbound-scanned immutable artifact part stored for a session.',
-    annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false },
-    sessionScoped: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        session_id: { type: 'string', minLength: 1 },
-        artifact_ref: { type: 'string', minLength: 1 },
-        part: { type: 'integer', minimum: 1 },
-      },
-      required: ['session_id', 'artifact_ref'],
-      additionalProperties: false,
-    },
-  },
-]);
-
-export function isRelayV2ToolName(name: string): name is RelayV2ToolName {
-  return RELAY_V2_SESSIONLESS_TOOLS.has(name) || RELAY_V2_SESSION_SCOPED_TOOLS.has(name);
-}
+import {
+  RELAY_V2_SESSION_SCOPED_TOOLS,
+  RELAY_V2_SESSIONLESS_TOOLS,
+  RELAY_V2_TOOL_DEFINITIONS,
+  isRelayV2ToolName,
+  type RelayV2ToolAnnotations,
+  type RelayV2ToolDefinition,
+  type RelayV2ToolName,
+} from './tool-definitions.ts';
+export {
+  RELAY_V2_SESSION_SCOPED_TOOLS,
+  RELAY_V2_SESSIONLESS_TOOLS,
+  RELAY_V2_TOOL_DEFINITIONS,
+  isRelayV2ToolName,
+  type RelayV2ToolAnnotations,
+  type RelayV2ToolDefinition,
+  type RelayV2ToolName,
+};
 
 /** Render the 10 tool schemas for Era 1 (no x-mcp-header) or Era 2 (x-mcp-header on the 7 session-scoped tools only). */
 export function buildRelayV2ToolListForEra(era: '2025' | '2026-07-28'): Array<Record<string, unknown>> {
@@ -528,17 +299,111 @@ const VALID_APPROVAL_POLICIES = new Set<string>(['harness_default', 'ask_high_ri
 const VALID_STEER_MODES = new Set<string>(['auto', 'steer_now', 'queue', 'interrupt_and_steer']);
 const VALID_HANDOFF_STRATEGIES = new Set<string>(['auto', 'git_ref', 'patch_bundle', 'transcript_only']);
 
-function claimQueuedStartCommand(store: RelayV2Store, commandId: string, nowIso: string): boolean {
+const COMMAND_LEASE_STALE_MS = 60_000;
+const TARGET_STALE_HEARTBEAT_MS = 60_000;
+
+function claimQueuedCommand(store: RelayV2Store, commandId: string, nowMs: number): boolean {
+  const nowIso = new Date(nowMs).toISOString();
+  const staleIso = new Date(nowMs - COMMAND_LEASE_STALE_MS).toISOString();
   const res = store
-    .prepareStatement("UPDATE relay_v2_commands SET status = 'leased', updated_at = ? WHERE command_id = ? AND status = 'queued'")
-    .run(nowIso, commandId);
+    .prepareStatement(
+      "UPDATE relay_v2_commands SET status = 'leased', updated_at = ? WHERE command_id = ? AND (status = 'queued' OR (status = 'leased' AND updated_at <= ?))",
+    )
+    .run(nowIso, commandId, staleIso);
   return res.changes === 1;
 }
 
-function releaseLeasedStartCommand(store: RelayV2Store, commandId: string, nowIso: string): void {
+function releaseLeasedCommand(store: RelayV2Store, commandId: string, nowIso: string): void {
   store
     .prepareStatement("UPDATE relay_v2_commands SET status = 'queued', updated_at = ? WHERE command_id = ? AND status = 'leased'")
     .run(nowIso, commandId);
+}
+
+function isTargetFreshForRouting(
+  target: RelayV2TargetRecord,
+  nowMs: number,
+  driverBridges?: ReadonlyMap<string, RelayV2DriverExecutionBridge>,
+): boolean {
+  if (driverBridges?.has(target.target_id)) return true;
+  const seenMs = Date.parse(target.last_seen_at);
+  return Number.isFinite(seenMs) && nowMs - seenMs <= TARGET_STALE_HEARTBEAT_MS;
+}
+
+function extractCommandInjectedGrantId(payloadJson: string | null | undefined): string | null {
+  if (!payloadJson) return null;
+  try {
+    const parsed = JSON.parse(payloadJson) as { injected_grant_id?: unknown };
+    return typeof parsed.injected_grant_id === 'string' && parsed.injected_grant_id.length > 0
+      ? parsed.injected_grant_id
+      : null;
+  } catch { // silent-read-ok: malformed payload falls back to null
+    return null;
+  }
+}
+
+function setCommandInjectedGrantId(store: RelayV2Store, commandId: string, grantId: string, nowIso: string): void {
+  const row = store
+    .prepareStatement('SELECT payload_json FROM relay_v2_commands WHERE command_id = ?')
+    .get(commandId) as { payload_json: string } | null;
+  if (!row) return;
+  let payload: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(row.payload_json);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      payload = parsed as Record<string, unknown>;
+    }
+  } catch { // silent-read-ok: overwrite malformed JSON safely
+  }
+  payload.injected_grant_id = grantId;
+  payload.has_injected_observer_grant = true;
+  store
+    .prepareStatement('UPDATE relay_v2_commands SET payload_json = ?, updated_at = ? WHERE command_id = ?')
+    .run(JSON.stringify(payload), nowIso, commandId);
+}
+
+function buildSanitizedForkTranscriptPrompt(store: RelayV2Store, sourceSessionId: string): string {
+  const page = store.readSessionEvents(sourceSessionId, { afterSeq: 0, limit: 100, from: 'min_retained' });
+  const sanOpts = store.getSanitizeOptsForSession(sourceSessionId);
+  const lines: string[] = [];
+  let charBudget = 0;
+  for (const ev of page.events) {
+    if (ev.redacted || ev.payload_json === null) continue;
+    let payload: Record<string, unknown> | null = null;
+    try {
+      const parsed = JSON.parse(ev.payload_json);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        payload = parsed as Record<string, unknown>;
+      }
+    } catch { // silent-read-ok: skip unparseable event payload
+    }
+    if (!payload) continue;
+    let snippet: string | null = null;
+    if (ev.kind === 'message.complete' && typeof payload.text === 'string') {
+      snippet = '[message] ' + payload.text;
+    } else if (ev.kind === 'message.delta' && (typeof payload.delta === 'string' || typeof payload.text === 'string')) {
+      snippet = '[delta] ' + String(payload.delta ?? payload.text);
+    } else if (ev.kind === 'plan.update') {
+      snippet = '[plan] ' + JSON.stringify(payload);
+    } else if (ev.kind === 'notice' && typeof payload.message === 'string') {
+      snippet = '[notice] ' + payload.message;
+    }
+    if (!snippet) continue;
+    const san = relayV2Sanitize(snippet, sanOpts);
+    if (!san.ok || typeof san.value !== 'string') continue;
+    const trimmed = san.value.slice(0, 1024);
+    if (charBudget + trimmed.length > 8192) break;
+    lines.push(trimmed);
+    charBudget += trimmed.length;
+  }
+  if (lines.length === 0) {
+    return 'Continue forked session from ' + sourceSessionId + ' (no prior transcript events)';
+  }
+  return (
+    'Continue forked session from ' +
+    sourceSessionId +
+    '. Sanitized transcript excerpt:\n' +
+    lines.join('\n')
+  );
 }
 
 function handleCapabilities(opts: ExecuteRelayV2ToolOpts): RelayV2ToolCallResult {
@@ -680,16 +545,30 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
     }
     let retryGrantId: string | undefined;
     if (existingSess.status === 'starting') {
-      const cmdRow = store
-        .prepareStatement('SELECT command_id, status FROM relay_v2_commands WHERE session_id = ? AND idempotency_key = ?')
-        .get(existingSess.session_id, 'start:' + idempotencyKey) as { command_id: string; status: string } | null;
+      let cmdRow = store
+        .prepareStatement('SELECT command_id, status, payload_json FROM relay_v2_commands WHERE session_id = ? AND idempotency_key = ?')
+        .get(existingSess.session_id, 'start:' + idempotencyKey) as { command_id: string; status: string; payload_json: string } | null;
+      if (!cmdRow) {
+        const recovered = enqueueStartCommandInStore(store, {
+          session: existingSess,
+          grant,
+          prompt: cleanPrompt,
+          idempotency_key: idempotencyKey,
+          mcp_passthrough_profile: mcpProfile,
+          now,
+        });
+        cmdRow = { command_id: recovered.command_id, status: recovered.status, payload_json: JSON.stringify(recovered.payload) };
+      }
       const bridge = opts.driverBridges?.get(existingSess.lease_owner_target_id);
-      if (cmdRow && cmdRow.status === 'queued' && bridge && claimQueuedStartCommand(store, cmdRow.command_id, nowIso)) {
+      if (cmdRow && bridge && claimQueuedCommand(store, cmdRow.command_id, nowMs)) {
         let retryToken: string | undefined;
         if (mcpProfile) {
-          store
-            .prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE bound_session_id = ? AND revoked_at IS NULL')
-            .run(nowIso, existingSess.session_id);
+          const prevInjectedId = extractCommandInjectedGrantId(cmdRow.payload_json);
+          if (prevInjectedId) {
+            store
+              .prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL')
+              .run(nowIso, prevInjectedId);
+          }
           const minted = mintBoundSessionObserverGrant(store, {
             session_id: existingSess.session_id,
             owner_principal_id: grant.principal_id,
@@ -699,6 +578,7 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
           });
           retryGrantId = minted.grant.grant_id;
           retryToken = minted.token;
+          setCommandInjectedGrantId(store, cmdRow.command_id, retryGrantId, nowIso);
         }
         try {
           await bridge.onSessionStarted(existingSess, cmdRow.command_id, cleanPrompt, idempotencyKey, {
@@ -706,7 +586,12 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
             injected_relay_grant_token: retryToken,
           });
         } catch (err) {
-          releaseLeasedStartCommand(store, cmdRow.command_id, new Date().toISOString());
+          if (retryGrantId) {
+            store
+              .prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL')
+              .run(new Date().toISOString(), retryGrantId);
+          }
+          releaseLeasedCommand(store, cmdRow.command_id, new Date().toISOString());
           throw err;
         }
         opts.pubsub?.notifySession(existingSess.session_id);
@@ -744,6 +629,7 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
     }
   } else {
     const eligible = online.filter((t) => {
+      if (!isTargetFreshForRouting(t, nowMs, opts.driverBridges)) return false;
       const tOk = grant.role === 'admin' || grant.allowed_targets.includes('*') || grant.allowed_targets.includes(t.target_id);
       const hOk = t.harnesses.some((h) => extractAdvertisedCapabilityId(h, ['harness_id', 'id', 'name']) === harness);
       const dOk =
@@ -800,9 +686,15 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
     now,
   });
 
+  if (created.idempotent_replay) {
+    const concurrentReplayAuth = authorizeSessionAccess(store, grant, created.session.session_id, 'control', nowMs);
+    if (!concurrentReplayAuth.ok) return concurrentReplayAuth.result;
+  }
+
+  const bridge = opts.driverBridges?.get(created.session.lease_owner_target_id);
   let injectedGrantId: string | undefined;
   let injectedToken: string | undefined;
-  if (!created.idempotent_replay && mcpProfile) {
+  if (!created.idempotent_replay && mcpProfile && bridge) {
     const minted = mintBoundSessionObserverGrant(store, {
       session_id: created.session.session_id,
       owner_principal_id: grant.principal_id,
@@ -820,22 +712,25 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
     prompt: cleanPrompt,
     idempotency_key: idempotencyKey,
     injected_relay_grant_token: injectedToken,
+    injected_grant_id: injectedGrantId,
     mcp_passthrough_profile: mcpProfile,
     now,
   });
 
-  if (!created.idempotent_replay) {
-    const bridge = opts.driverBridges?.get(target.target_id);
-    if (bridge && claimQueuedStartCommand(store, startCmd.command_id, nowIso)) {
-      try {
-        await bridge.onSessionStarted(created.session, startCmd.command_id, cleanPrompt, idempotencyKey, {
-          mcp_passthrough_profile: mcpProfile,
-          injected_relay_grant_token: injectedToken,
-        });
-      } catch (err) {
-        releaseLeasedStartCommand(store, startCmd.command_id, new Date().toISOString());
-        throw err;
+  if (!created.idempotent_replay && bridge && claimQueuedCommand(store, startCmd.command_id, nowMs)) {
+    try {
+      await bridge.onSessionStarted(created.session, startCmd.command_id, cleanPrompt, idempotencyKey, {
+        mcp_passthrough_profile: mcpProfile,
+        injected_relay_grant_token: injectedToken,
+      });
+    } catch (err) {
+      if (injectedGrantId) {
+        store
+          .prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL')
+          .run(new Date().toISOString(), injectedGrantId);
       }
+      releaseLeasedCommand(store, startCmd.command_id, new Date().toISOString());
+      throw err;
     }
   }
   opts.pubsub?.notifySession(created.session.session_id);
@@ -904,7 +799,10 @@ function handleSessionStatus(opts: ExecuteRelayV2ToolOpts): RelayV2ToolCallResul
   const sessionId = typeof args.session_id === 'string' ? args.session_id : '';
   const auth = authorizeSessionAccess(store, grant, sessionId, 'read', nowMs);
   if (!auth.ok) return auth.result;
-  const sess = auth.session;
+  if (auth.session.status === 'handing_off') {
+    reconcileExpiredHandoff(store, auth.session.session_id, nowIso);
+  }
+  const sess = store.getSession(auth.session.session_id) ?? auth.session;
   const pending = getPendingApprovalRecords(store, sess.session_id, nowIso);
   const activeHandoff = getActiveHandoffForSession(store, sess.session_id);
   return sanitizeToolOutput(store, {
@@ -1062,14 +960,20 @@ async function handleSessionSteer(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
   });
 
   let driverOutcome: unknown = null;
-  if (!res.idempotent_replay && !res.held_until_idle) {
+  const steerNowMs = (opts.now ?? Date.now)();
+  if (!res.held_until_idle) {
     const bridge = opts.driverBridges?.get(res.session.lease_owner_target_id);
-    if (bridge) {
-      driverOutcome = await bridge.onSessionSteered(res.session, res.command.command_id, {
-        text: String(res.command.payload.text ?? text),
-        mode,
-        idempotency_key: idempotencyKey,
-      });
+    if (bridge && claimQueuedCommand(store, res.command.command_id, steerNowMs)) {
+      try {
+        driverOutcome = await bridge.onSessionSteered(res.session, res.command.command_id, {
+          text: String(res.command.payload.text ?? text),
+          mode,
+          idempotency_key: idempotencyKey,
+        });
+      } catch (err) {
+        releaseLeasedCommand(store, res.command.command_id, new Date().toISOString());
+        throw err;
+      }
     }
   }
   opts.pubsub?.notifySession(sess.session_id);
@@ -1119,10 +1023,10 @@ async function handleSessionApprove(opts: ExecuteRelayV2ToolOpts): Promise<Relay
     now: new Date((opts.now ?? Date.now)()),
   });
 
-  if (!resolved.idempotent_replay) {
-    const bridge = opts.driverBridges?.get(sess.lease_owner_target_id);
-    if (bridge) {
-      await bridge.onApprovalResolved(sess, resolved.command.command_id, {
+  const approveBridge = opts.driverBridges?.get(sess.lease_owner_target_id);
+  if (approveBridge && claimQueuedCommand(store, resolved.command.command_id, nowMs)) {
+    try {
+      await approveBridge.onApprovalResolved(sess, resolved.command.command_id, {
         approval_id: resolved.approval.approval_id,
         native_request_id: resolved.approval.native_request_id,
         decision: resolved.approval.status === 'approved' ? 'approve' : 'deny',
@@ -1130,6 +1034,9 @@ async function handleSessionApprove(opts: ExecuteRelayV2ToolOpts): Promise<Relay
         form_values: resolved.approval.form_values ?? undefined,
         note: resolved.approval.decision_note ?? undefined,
       });
+    } catch (err) {
+      releaseLeasedCommand(store, resolved.command.command_id, new Date().toISOString());
+      throw err;
     }
   }
   opts.pubsub?.notifySession(sess.session_id);
@@ -1182,18 +1089,23 @@ async function handleSessionStop(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2T
   for (const revId of stopped.revoked_grant_ids) {
     opts.pubsub?.notifyGrantRevoked(revId);
   }
-  if (!stopped.idempotent_replay && stopped.stopped_commands.length > 0) {
+  if (stopped.stopped_commands.length > 0) {
     for (const item of stopped.stopped_commands) {
       const targetSess = store.getSession(item.session_id);
       if (!targetSess) continue;
       const bridge = opts.driverBridges?.get(targetSess.lease_owner_target_id);
-      if (bridge) {
-        await bridge.onSessionStopped(
-          targetSess,
-          item.command_id,
-          mode,
-          typeof args.reason === 'string' ? args.reason : undefined,
-        );
+      if (bridge && claimQueuedCommand(store, item.command_id, nowMs)) {
+        try {
+          await bridge.onSessionStopped(
+            targetSess,
+            item.command_id,
+            mode,
+            typeof args.reason === 'string' ? args.reason : undefined,
+          );
+        } catch (err) {
+          releaseLeasedCommand(store, item.command_id, new Date().toISOString());
+          throw err;
+        }
       }
       opts.pubsub?.notifySession(item.session_id);
     }
@@ -1231,6 +1143,10 @@ async function handleSessionHandoff(opts: ExecuteRelayV2ToolOpts): Promise<Relay
   if (args.strategy !== undefined && args.strategy !== null && (typeof args.strategy !== 'string' || !VALID_HANDOFF_STRATEGIES.has(args.strategy))) {
     return errResult(400, 'invalid_params', 'session_handoff strategy must be auto, git_ref, patch_bundle, or transcript_only');
   }
+  const forkPrompt =
+    args.allow_unverified_fork === true && args.strategy === 'transcript_only'
+      ? buildSanitizedForkTranscriptPrompt(store, sess.session_id)
+      : undefined;
   const started = startSessionHandoffInStore(store, {
     session_id: sess.session_id,
     grant,
@@ -1243,22 +1159,31 @@ async function handleSessionHandoff(opts: ExecuteRelayV2ToolOpts): Promise<Relay
     allow_unverified_fork: args.allow_unverified_fork === true,
     expected_epoch: expectedEpoch,
     idempotency_key: idempotencyKey,
+    fork_prompt: forkPrompt,
     now: new Date(nowMs),
   });
   if (
     started.kind === 'unverified_fork' &&
-    !started.idempotent_replay &&
     started.forked_session &&
     started.fork_start_command
   ) {
     const dstBridge = opts.driverBridges?.get(started.forked_session.lease_owner_target_id);
-    if (dstBridge) {
-      await dstBridge.onSessionStarted(
-        started.forked_session,
-        started.fork_start_command.command_id,
-        'Continue forked session from ' + sess.session_id,
-        started.fork_start_command.idempotency_key,
-      );
+    if (dstBridge && claimQueuedCommand(store, started.fork_start_command.command_id, nowMs)) {
+      const promptToSend =
+        typeof started.fork_start_command.payload.prompt === 'string' && started.fork_start_command.payload.prompt.length > 0
+          ? started.fork_start_command.payload.prompt
+          : forkPrompt ?? 'Continue forked session from ' + sess.session_id;
+      try {
+        await dstBridge.onSessionStarted(
+          started.forked_session,
+          started.fork_start_command.command_id,
+          promptToSend,
+          started.fork_start_command.idempotency_key,
+        );
+      } catch (err) {
+        releaseLeasedCommand(store, started.fork_start_command.command_id, new Date().toISOString());
+        throw err;
+      }
     }
   }
   opts.pubsub?.notifySession(sess.session_id);

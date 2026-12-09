@@ -790,4 +790,333 @@ describe('Agent Relay v2 Pass 1 review hardening regressions', () => {
       .get(srcBoundGrantId) as { revoked_at: string | null } | null;
     expect(srcBoundGrant?.revoked_at).not.toBeNull();
   });
+
+  test('Pass 2 outside-voice & red-team hardening: stop-during-start race, revoke stop dispatch, split-secret holdback, approval retry redelivery, independent observer preservation, handoff expiry rollback, fork transcript, idle interrupt idempotency, bridge incarnation fence, poll 200-events, invalidated approval guard', async () => {
+    const dir = makeTempDir('relay-v2-p3-');
+    const store = makeStore(dir);
+    const pubsub = new RelayV2PubSub();
+
+    let releaseStart!: () => void;
+    const startGate = new Promise<void>((r) => {
+      releaseStart = r;
+    });
+    let enteredStart = false;
+    let quiesceCalled = 0;
+    const raceInner = new MockDriver({
+      driver_id: 'mock_race',
+      harness_id: 'mock',
+      scenario: { deltaChunks: () => ['late-delta-1', 'late-delta-2'] },
+    });
+    const raceDriver: SessionDriverAdapter = {
+      driver_id: raceInner.driver_id,
+      harness_id: raceInner.harness_id,
+      probe: () => raceInner.probe(),
+      startSession: async (req, sink) => {
+        enteredStart = true;
+        await startGate;
+        return await raceInner.startSession(req, sink);
+      },
+      resumeSession: (req, sink) => raceInner.resumeSession(req, sink),
+      reconcileSession: (n, k) => raceInner.reconcileSession(n, k),
+      steer: (h, r) => raceInner.steer(h, r),
+      resolveApproval: (h, r) => raceInner.resolveApproval(h, r),
+      interruptTurn: (h) => raceInner.interruptTurn(h),
+      quiesceAndStop: async (h, o) => {
+        quiesceCalled += 1;
+        return await raceInner.quiesceAndStop(h, o);
+      },
+      exportCheckpoint: (h) => raceInner.exportCheckpoint(h),
+      close: () => raceInner.close(),
+    };
+
+    let failApprovalOnce = true;
+    const receivedForkPrompts: string[] = [];
+    const mainInner = new MockDriver({
+      driver_id: 'mock_main',
+      harness_id: 'mock',
+      capabilities: { can_enforce_approvals: true },
+      scenario: {
+        deltaChunks: (p) =>
+          p === 'split-secret'
+            ? ['safe prefix ', 'gbrain_rs_', 'deadbeef'.repeat(6), ' trailing']
+            : ['reply-for-', p],
+        approvalOnStart: (req) =>
+          req.prompt === 'needs-appr'
+            ? {
+                native_request_id: 'nat-retry-appr',
+                action_kind: 'command',
+                action: { argv: ['echo', 'ok'], cwd_rel: '.', env_keys: [] },
+              }
+            : null,
+      },
+    });
+    const mainDriver: SessionDriverAdapter = {
+      driver_id: mainInner.driver_id,
+      harness_id: mainInner.harness_id,
+      probe: () => mainInner.probe(),
+      startSession: async (req, sink) => {
+        if (req.prompt.includes('Continue forked session')) {
+          receivedForkPrompts.push(req.prompt);
+        }
+        return await mainInner.startSession(req, sink);
+      },
+      resumeSession: (req, sink) => mainInner.resumeSession(req, sink),
+      reconcileSession: (n, k) => mainInner.reconcileSession(n, k),
+      steer: (h, r) => mainInner.steer(h, r),
+      resolveApproval: async (h, r) => {
+        if (failApprovalOnce) {
+          failApprovalOnce = false;
+          throw new Error('transient_approval_delivery_error');
+        }
+        return await mainInner.resolveApproval(h, r);
+      },
+      interruptTurn: (h) => mainInner.interruptTurn(h),
+      quiesceAndStop: (h, o) => mainInner.quiesceAndStop(h, o),
+      exportCheckpoint: (h) => mainInner.exportCheckpoint(h),
+      close: () => mainInner.close(),
+    };
+
+    const bridgeRace = await createLocalDriverBridge({
+      store,
+      driver: raceDriver,
+      target_id: 'target-race',
+      harnesses: ['mock'],
+      notifySession: (sid) => pubsub.notifySession(sid),
+    });
+    const bridgeMain = await createLocalDriverBridge({
+      store,
+      driver: mainDriver,
+      target_id: 'target-main',
+      harnesses: ['mock'],
+      notifySession: (sid) => pubsub.notifySession(sid),
+    });
+    cleanups.push(() => bridgeRace.close());
+    cleanups.push(() => bridgeMain.close());
+
+    const srv = startSrv(store, {
+      pubsub,
+      driverBridges: new Map([
+        ['target-race', bridgeRace],
+        ['target-main', bridgeMain],
+      ]),
+    });
+    const baseUrl = srv.mcpUrl.replace(/\/relay\/v2\/mcp$/, '');
+
+    const admin = issueRelayV2Grant(store, {
+      principal_id: 'op-p3',
+      role: 'admin',
+      require_route: 'loopback',
+    });
+    const userGrant = issueRelayV2Grant(store, {
+      principal_id: 'op-p3',
+      role: 'controller',
+      scopes: ['session:read', 'session:control'],
+      allowed_targets: ['target-main'],
+      allowed_harnesses: ['mock'],
+      require_route: 'loopback',
+    });
+    const adminCfg = { coreUrl: baseUrl, token: admin.token! };
+    const userCfg = { coreUrl: baseUrl, token: userGrant.token! };
+
+    // 1. Stop racing an in-flight startSession waits for quiescence and admits zero late running/delta/idle events
+    const pStart = callRelayV2McpTool(adminCfg, 'session_start', {
+      target_id: 'target-race',
+      harness: 'mock',
+      prompt: 'race-prompt',
+      idempotency_key: 'rk-race-s',
+    });
+    for (let i = 0; i < 40 && !enteredStart; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(enteredStart).toBe(true);
+    const raceRow = store
+      .prepareStatement("SELECT session_id FROM relay_v2_sessions WHERE idempotency_key = 'rk-race-s'")
+      .get() as { session_id: string };
+    const pStop = callRelayV2McpTool(adminCfg, 'session_stop', {
+      session_id: raceRow.session_id,
+      idempotency_key: 'rk-race-stop',
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    releaseStart();
+    const [rStart, rStop] = await Promise.all([pStart, pStop]);
+    expect(rStart.ok).toBe(true);
+    expect(rStop.ok).toBe(true);
+    expect(store.getSession(raceRow.session_id)?.status).toBe('cancelled');
+    expect(quiesceCalled).toBeGreaterThanOrEqual(1);
+    const raceEvs = store.readSessionEvents(raceRow.session_id, { afterSeq: 0, limit: 50 }).events;
+    expect(raceEvs.some((e) => e.kind === 'message.delta' || e.kind === 'message.complete')).toBe(false);
+
+    // 2. Grant revocation with --stop-sessions enqueues a durable stop command and admin stop dispatches it to the driver
+    const revSess = await callRelayV2McpTool(userCfg, 'session_start', {
+      target_id: 'target-main',
+      harness: 'mock',
+      prompt: 'rev-target',
+      idempotency_key: 'rk-rev-s',
+    });
+    expect(revSess.ok).toBe(true);
+    const revSid = String(revSess.structuredContent!.session_id);
+    const revOut = store.revokeGrant(userGrant.grant.grant_id, { stopSessions: true });
+    expect(revOut.stopped_sessions).toBe(1);
+    const revokeCmds = store
+      .prepareStatement("SELECT command_id, status FROM relay_v2_commands WHERE session_id = ? AND kind = 'stop'")
+      .all(revSid) as Array<{ command_id: string; status: string }>;
+    expect(revokeCmds.length).toBeGreaterThanOrEqual(1);
+    const adminFinishStop = await callRelayV2McpTool(adminCfg, 'session_stop', {
+      session_id: revSid,
+      idempotency_key: 'rk-rev-finish',
+    });
+    expect(adminFinishStop.ok).toBe(true);
+    expect(store.getSession(revSid)?.status).toBe('cancelled');
+
+    // 3. Split credential across live MockDriver deltas is held back & redacted before entering SQLite/SSE
+    const secSess = await callRelayV2McpTool(adminCfg, 'session_start', {
+      target_id: 'target-main',
+      harness: 'mock',
+      prompt: 'split-secret',
+      idempotency_key: 'rk-split-sec',
+    });
+    expect(secSess.ok).toBe(true);
+    const secSid = String(secSess.structuredContent!.session_id);
+    const secEvs = store.readSessionEvents(secSid, { afterSeq: 0, limit: 50 }).events;
+    const rawPayloads = secEvs.map((e) => e.payload_json ?? '').join('\n');
+    expect(rawPayloads).not.toContain('gbrain_rs_');
+    expect(rawPayloads).not.toContain('deadbeefdeadbeef');
+    expect(secEvs.some((e) => e.redacted)).toBe(true);
+
+    // 4. Transient approval delivery error redelivers cleanly on identical idempotency_key retry
+    const apprSess = await callRelayV2McpTool(adminCfg, 'session_start', {
+      target_id: 'target-main',
+      harness: 'mock',
+      prompt: 'needs-appr',
+      idempotency_key: 'rk-appr-s',
+    });
+    expect(apprSess.ok).toBe(true);
+    const apprSid = String(apprSess.structuredContent!.session_id);
+    const pending1 = (apprSess.structuredContent!.pending_approvals as Array<{ approval_id: string; canonical_action_sha256: string }>)[0]!;
+    const firstTry = await callRelayV2McpTool(adminCfg, 'session_approve', {
+      session_id: apprSid,
+      approval_id: pending1.approval_id,
+      decision: 'approve',
+      expected_canonical_sha256: pending1.canonical_action_sha256,
+      idempotency_key: 'rk-appr-retry',
+    });
+    expect(firstTry.ok).toBe(false);
+    expect(getApprovalById(store, pending1.approval_id)?.delivery_status).toBe('queued');
+    const secondTry = await callRelayV2McpTool(adminCfg, 'session_approve', {
+      session_id: apprSid,
+      approval_id: pending1.approval_id,
+      decision: 'approve',
+      expected_canonical_sha256: pending1.canonical_action_sha256,
+      idempotency_key: 'rk-appr-retry',
+    });
+    expect(secondTry.ok).toBe(true);
+    expect(getApprovalById(store, pending1.approval_id)?.delivery_status).toBe('delivered');
+
+    // 5. Expired planned handoff rolls back cleanly to idle so steering is unblocked
+    const hoSess = await callRelayV2McpTool(adminCfg, 'session_start', {
+      target_id: 'target-main',
+      harness: 'mock',
+      prompt: 'handoff-rollback-src',
+      idempotency_key: 'rk-ho-rb',
+    });
+    const hoSid = String(hoSess.structuredContent!.session_id);
+    const hoRes = await callRelayV2McpTool(adminCfg, 'session_handoff', {
+      session_id: hoSid,
+      destination_target_id: 'target-main',
+      strategy: 'patch_bundle',
+      expected_epoch: 1,
+      idempotency_key: 'rk-ho-go',
+    });
+    expect(hoRes.ok).toBe(true);
+    expect(store.getSession(hoSid)?.status).toBe('handing_off');
+    store
+      .prepareStatement('UPDATE relay_v2_handoffs SET export_deadline_at = ? WHERE session_id = ?')
+      .run(new Date(Date.now() - 10_000).toISOString(), hoSid);
+    const steerAfterExp = await callRelayV2McpTool(adminCfg, 'session_steer', {
+      session_id: hoSid,
+      text: 'recovered after export expiry',
+      mode: 'auto',
+      idempotency_key: 'rk-ho-steer',
+    });
+    expect(steerAfterExp.ok).toBe(true);
+
+    // 6. transcript_only unverified fork materializes sanitized source transcript into destination start prompt
+    store
+      .prepareStatement("UPDATE relay_v2_sessions SET status = 'reconciling', lease_expires_at = ? WHERE session_id = ?")
+      .run(new Date(Date.now() - 60_000).toISOString(), hoSid);
+    const forkWithTx = await callRelayV2McpTool(adminCfg, 'session_handoff', {
+      session_id: hoSid,
+      destination_target_id: 'target-main',
+      strategy: 'transcript_only',
+      allow_unverified_fork: true,
+      expected_epoch: 1,
+      idempotency_key: 'rk-ho-txfork',
+    });
+    expect(forkWithTx.ok).toBe(true);
+    expect(receivedForkPrompts.some((p) => p.includes('handoff-rollback-src'))).toBe(true);
+
+    // 7. Idle interrupt_turn persists idempotency key so retry during a later running turn returns already_idle without interrupting
+    const intSess = await callRelayV2McpTool(adminCfg, 'session_start', {
+      target_id: 'target-main',
+      harness: 'mock',
+      prompt: 'idle-int-test',
+      idempotency_key: 'rk-int-s',
+    });
+    const intSid = String(intSess.structuredContent!.session_id);
+    const int1 = await callRelayV2McpTool(adminCfg, 'session_stop', {
+      session_id: intSid,
+      mode: 'interrupt_turn',
+      idempotency_key: 'rk-int-idem',
+    });
+    expect(int1.ok).toBe(true);
+    expect(int1.structuredContent!.no_op_reason).toBe('already_idle');
+    store.updateSessionStatus(intSid, 'running');
+    const int2 = await callRelayV2McpTool(adminCfg, 'session_stop', {
+      session_id: intSid,
+      mode: 'interrupt_turn',
+      idempotency_key: 'rk-int-idem',
+    });
+    expect(int2.ok).toBe(true);
+    expect(int2.structuredContent!.idempotent_replay).toBe(true);
+    expect(int2.structuredContent!.no_op_reason).toBe('already_idle');
+    expect(store.getSession(intSid)?.status).toBe('running');
+
+    // 8. Closing an older bridge incarnation does not mark a newer incarnation offline
+    const oldBridge = await createLocalDriverBridge({
+      store,
+      driver: new MockDriver({ driver_id: 'mock_inc', harness_id: 'mock' }),
+      target_id: 'target-inc',
+      harnesses: ['mock'],
+    });
+    const newBridge = await createLocalDriverBridge({
+      store,
+      driver: new MockDriver({ driver_id: 'mock_inc', harness_id: 'mock' }),
+      target_id: 'target-inc',
+      harnesses: ['mock'],
+    });
+    cleanups.push(() => newBridge.close());
+    await oldBridge.close();
+    expect(store.getTarget('target-inc')?.status).toBe('online');
+
+    // 9. HTTP poll mode (?mode=poll&limit=200) succeeds on 200 complex events without tripping MAX_WALK_NODES
+    const tsBatch = new Date().toISOString();
+    store.appendEvents(
+      intSid,
+      1,
+      Array.from({ length: 200 }, (_, i) => ({
+        event_id: `poll-big-${i}`,
+        ts: tsBatch,
+        kind: 'plan.update' as const,
+        payload_json: JSON.stringify({
+          steps: Array.from({ length: 12 }, (_, j) => ({ idx: j, title: `step-${i}-${j}`, status: 'done' })),
+        }),
+      })),
+    );
+    const pollRes = await fetch(`${baseUrl}/relay/v2/sessions/${intSid}/events?mode=poll&after_seq=0&limit=200`, {
+      headers: { authorization: 'Bearer ' + admin.token!, accept: 'application/json' },
+    });
+    expect(pollRes.status).toBe(200);
+    const pollJson = (await pollRes.json()) as { events: unknown[] };
+    expect(pollJson.events.length).toBe(200);
+  });
 });

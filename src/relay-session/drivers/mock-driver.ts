@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import { safeHexEqual } from '../../core/timing-safe.ts';
 import { mintRelayV2BearerToken } from '../grants.ts';
+import { RelayV2StreamSanitizer } from '../sanitize.ts';
 import type { RelayV2Store } from '../store.ts';
 import {
   ackStartCommandAndScrubToken,
@@ -514,7 +515,69 @@ export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): 
   });
 
   const handles = new Map<string, DriverSessionHandle>();
+  const inFlightStarts = new Map<string, Promise<void>>();
+  const stopRequested = new Set<string>();
+  interface PendingDeltaStream {
+    sanitizer: RelayV2StreamSanitizer;
+    turnId: string | null;
+    itemId: string | null;
+    textKey: 'delta' | 'text';
+    emittedBytes: number;
+    lastEventId: string;
+    emittedAny: boolean;
+    emittedRedacted: boolean;
+  }
+  const deltaStreams = new Map<string, PendingDeltaStream>();
   let bridgeClosed = false;
+
+  const streamKey = (sessionId: string, itemId: string | null): string => sessionId + '::' + (itemId ?? '__default__');
+
+  const isSessionStoppedOrCancelled = (sessionId: string): boolean => {
+    if (stopRequested.has(sessionId)) return true;
+    const row = opts.store.getSession(sessionId);
+    return !row || row.status === 'stopping' || row.status === 'cancelled';
+  };
+
+  const flushDeltaStreamsForSession = (session: RelayV2SessionRecord, onlyItemId?: string | null): void => {
+    const prefix = session.session_id + '::';
+    for (const [key, entry] of Array.from(deltaStreams.entries())) {
+      if (!key.startsWith(prefix)) continue;
+      if (onlyItemId !== undefined && entry.itemId !== onlyItemId) continue;
+      deltaStreams.delete(key);
+      const fin = entry.sanitizer.finish();
+      if (fin.redacted) {
+        if (!entry.emittedRedacted) {
+          opts.store.appendEvents(session.session_id, session.lease_epoch, [
+            {
+              event_id: entry.lastEventId + ':redacted',
+              ts: new Date().toISOString(),
+              kind: 'message.delta',
+              turn_id: entry.turnId,
+              item_id: entry.itemId,
+              payload_json: null,
+              redacted: true,
+            },
+          ]);
+        }
+      } else if (fin.emit.length > 0) {
+        const outPayload =
+          entry.textKey === 'delta'
+            ? { delta: fin.emit, delta_offset: entry.emittedBytes, turn_id: entry.turnId, item_id: entry.itemId }
+            : { text: fin.emit };
+        entry.emittedBytes += Buffer.byteLength(fin.emit, 'utf8');
+        opts.store.appendEvents(session.session_id, session.lease_epoch, [
+          {
+            event_id: entry.emittedAny ? entry.lastEventId + ':tail' : entry.lastEventId,
+            ts: new Date().toISOString(),
+            kind: 'message.delta',
+            turn_id: entry.turnId,
+            item_id: entry.itemId,
+            payload_json: JSON.stringify(outPayload),
+          },
+        ]);
+      }
+    }
+  };
 
   const renewLeaseIfOwned = (sessionId: string, leaseEpoch: number): void => {
     if (bridgeClosed) return;
@@ -538,8 +601,8 @@ export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): 
     }
     try {
       opts.store
-        .prepareStatement("UPDATE relay_v2_targets SET last_seen_at = ? WHERE target_id = ? AND status = 'online'")
-        .run(new Date().toISOString(), targetId);
+        .prepareStatement("UPDATE relay_v2_targets SET last_seen_at = ? WHERE target_id = ? AND worker_incarnation_id = ? AND status = 'online'")
+        .run(new Date().toISOString(), targetId, workerIncarnationId);
     } catch { // silent-read-ok: store may already be closed during teardown
     }
   }, 10_000);
@@ -547,9 +610,96 @@ export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): 
 
   const buildSink = (session: RelayV2SessionRecord): NormalizedEventSink => ({
     emit: async (ev) => {
+      if (isSessionStoppedOrCancelled(session.session_id)) {
+        return;
+      }
       if (handles.has(session.session_id)) {
         renewLeaseIfOwned(session.session_id, session.lease_epoch);
       }
+      const deltaTextKey =
+        ev.kind === 'message.delta' && !ev.redacted && ev.payload
+          ? typeof ev.payload.delta === 'string'
+            ? 'delta'
+            : typeof ev.payload.text === 'string'
+              ? 'text'
+              : null
+          : null;
+      if (deltaTextKey && ev.payload) {
+        const chunkText = String(ev.payload[deltaTextKey]);
+        const key = streamKey(session.session_id, ev.item_id ?? null);
+        let entry = deltaStreams.get(key);
+        if (!entry) {
+          const sanOpts = opts.store.getSanitizeOptsForSession(session.session_id);
+          entry = {
+            sanitizer: new RelayV2StreamSanitizer({
+              env: sanOpts.env,
+              extraNeedles: sanOpts.extraNeedles,
+              gbrainHome: sanOpts.gbrainHome,
+              homeDir: sanOpts.homeDir,
+              allowedWorkspaceRoots: sanOpts.allowedWorkspaceRoots,
+            }),
+            turnId: ev.turn_id ?? null,
+            itemId: ev.item_id ?? null,
+            textKey: deltaTextKey,
+            emittedBytes: 0,
+            lastEventId: ev.event_id,
+            emittedAny: false,
+            emittedRedacted: false,
+          };
+          deltaStreams.set(key, entry);
+        }
+        entry.lastEventId = ev.event_id;
+        entry.turnId = ev.turn_id ?? entry.turnId;
+        const pushed = entry.sanitizer.push(chunkText);
+        if (pushed.redacted) {
+          if (!entry.emittedRedacted) {
+            entry.emittedRedacted = true;
+            opts.store.appendEvents(session.session_id, session.lease_epoch, [
+              {
+                event_id: ev.event_id,
+                ts: ev.ts ?? new Date().toISOString(),
+                kind: 'message.delta',
+                turn_id: ev.turn_id ?? null,
+                item_id: ev.item_id ?? null,
+                payload_json: null,
+                redacted: true,
+              },
+            ]);
+            opts.notifySession?.(session.session_id);
+          }
+          return;
+        }
+        if (pushed.emit.length > 0) {
+          entry.emittedAny = true;
+          const outPayload =
+            deltaTextKey === 'delta'
+              ? { ...ev.payload, delta: pushed.emit, delta_offset: entry.emittedBytes }
+              : { ...ev.payload, text: pushed.emit };
+          entry.emittedBytes += Buffer.byteLength(pushed.emit, 'utf8');
+          opts.store.appendEvents(session.session_id, session.lease_epoch, [
+            {
+              event_id: ev.event_id,
+              ts: ev.ts ?? new Date().toISOString(),
+              kind: 'message.delta',
+              turn_id: ev.turn_id ?? null,
+              item_id: ev.item_id ?? null,
+              payload_json: JSON.stringify(outPayload),
+            },
+          ]);
+          opts.notifySession?.(session.session_id);
+        }
+        return;
+      }
+
+      if (ev.kind === 'message.complete') {
+        flushDeltaStreamsForSession(session, ev.item_id ?? null);
+      } else if (ev.kind === 'session.state' && ev.payload && typeof ev.payload.status === 'string') {
+        const st = ev.payload.status;
+        if (st === 'idle' || st === 'completed' || st === 'failed' || st === 'cancelled') {
+          flushDeltaStreamsForSession(session);
+        }
+      }
+
       const payloadJson = ev.payload === null ? null : JSON.stringify(ev.payload);
       opts.store.appendEvents(session.session_id, session.lease_epoch, [
         {
@@ -612,36 +762,59 @@ export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): 
     target_id: targetId,
     driver: opts.driver,
     async onSessionStarted(session, commandId, prompt, idempotencyKey, execOpts) {
+      if (isSessionStoppedOrCancelled(session.session_id)) {
+        return;
+      }
       const wsMeta = session.workspace_meta ?? {};
       const branch = typeof wsMeta.branch === 'string' && wsMeta.branch.trim() ? wsMeta.branch.trim() : undefined;
       const relSubdirRaw = wsMeta.rel_subdir ?? wsMeta.relative_subdir;
       const relSubdir = typeof relSubdirRaw === 'string' && relSubdirRaw.trim() ? relSubdirRaw.trim() : undefined;
-      const handle = await opts.driver.startSession(
-        {
-          session_id: session.session_id,
-          lease_epoch: session.lease_epoch,
-          worker_incarnation_id: workerIncarnationId,
-          harness_id: session.harness_id,
-          prompt,
-          title: session.title,
-          workspace_handle: session.workspace_handle,
-          branch,
-          rel_subdir: relSubdir,
-          approval_policy: session.approval_policy,
-          require_enforced_approvals: session.require_enforced_approvals,
-          mcp_passthrough_profile: execOpts?.mcp_passthrough_profile,
-          injected_relay_grant_token: execOpts?.injected_relay_grant_token,
-          idempotency_key: idempotencyKey,
-        },
-        buildSink(session),
-      );
-      handles.set(session.session_id, handle);
-      ackStartCommandAndScrubToken(opts.store, commandId, handle.native_session_id);
-      opts.notifySession?.(session.session_id);
+      let startDoneResolve!: () => void;
+      const startDonePromise = new Promise<void>((resolve) => {
+        startDoneResolve = resolve;
+      });
+      inFlightStarts.set(session.session_id, startDonePromise);
+      try {
+        const handle = await opts.driver.startSession(
+          {
+            session_id: session.session_id,
+            lease_epoch: session.lease_epoch,
+            worker_incarnation_id: workerIncarnationId,
+            harness_id: session.harness_id,
+            prompt,
+            title: session.title,
+            workspace_handle: session.workspace_handle,
+            branch,
+            rel_subdir: relSubdir,
+            approval_policy: session.approval_policy,
+            require_enforced_approvals: session.require_enforced_approvals,
+            mcp_passthrough_profile: execOpts?.mcp_passthrough_profile,
+            injected_relay_grant_token: execOpts?.injected_relay_grant_token,
+            idempotency_key: idempotencyKey,
+          },
+          buildSink(session),
+        );
+        if (isSessionStoppedOrCancelled(session.session_id)) {
+          await opts.driver.quiesceAndStop(handle, { tree: false, reason: 'stopped_during_start' }).catch(() => undefined);
+          handles.delete(session.session_id);
+          deltaStreams.forEach((_, k) => {
+            if (k.startsWith(session.session_id + '::')) deltaStreams.delete(k);
+          });
+          return;
+        }
+        handles.set(session.session_id, handle);
+        ackStartCommandAndScrubToken(opts.store, commandId, handle.native_session_id);
+        opts.notifySession?.(session.session_id);
+      } finally {
+        inFlightStarts.delete(session.session_id);
+        startDoneResolve();
+      }
     },
     async onSessionSteered(session, commandId, req) {
       const handle = handles.get(session.session_id);
-      if (!handle) return null;
+      if (!handle) {
+        throw new Error('driver_session_handle_unavailable');
+      }
       renewLeaseIfOwned(session.session_id, session.lease_epoch);
       const res = await opts.driver.steer(handle, req);
       opts.store
@@ -652,22 +825,34 @@ export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): 
     },
     async onApprovalResolved(session, commandId, res) {
       const handle = handles.get(session.session_id);
-      if (!handle) return;
+      if (!handle) {
+        throw new Error('driver_session_handle_unavailable');
+      }
       renewLeaseIfOwned(session.session_id, session.lease_epoch);
       await opts.driver.resolveApproval(handle, res);
       markApprovalDelivered(opts.store, res.approval_id, commandId);
       opts.notifySession?.(session.session_id);
     },
     async onSessionStopped(session, commandId, mode, reason) {
-      const handle = handles.get(session.session_id);
       if (mode === 'interrupt_turn') {
+        const handle = handles.get(session.session_id);
         if (!handle) return;
         renewLeaseIfOwned(session.session_id, session.lease_epoch);
         await opts.driver.interruptTurn(handle);
+        flushDeltaStreamsForSession(session);
         opts.store
           .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', updated_at = ? WHERE command_id = ?")
           .run(new Date().toISOString(), commandId);
       } else {
+        stopRequested.add(session.session_id);
+        const pendingStart = inFlightStarts.get(session.session_id);
+        if (pendingStart) {
+          await pendingStart;
+        }
+        deltaStreams.forEach((_, k) => {
+          if (k.startsWith(session.session_id + '::')) deltaStreams.delete(k);
+        });
+        const handle = handles.get(session.session_id);
         let confirmedQuiesced = false;
         if (handle) {
           const stopRes = await opts.driver.quiesceAndStop(handle, { tree: false, reason });
@@ -676,7 +861,8 @@ export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): 
             confirmedQuiesced = true;
           }
         } else {
-          const rec = await opts.driver.reconcileSession(session.native_session_id, null);
+          const freshSess = opts.store.getSession(session.session_id) ?? session;
+          const rec = await opts.driver.reconcileSession(freshSess.native_session_id, null);
           if (rec.outcome === 'native_not_found') {
             confirmedQuiesced = true;
           }
@@ -700,10 +886,11 @@ export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): 
       bridgeClosed = true;
       clearInterval(leaseTimer);
       handles.clear();
+      deltaStreams.clear();
       try {
         opts.store
-          .prepareStatement("UPDATE relay_v2_targets SET status = 'offline', last_seen_at = ? WHERE target_id = ?")
-          .run(new Date().toISOString(), targetId);
+          .prepareStatement("UPDATE relay_v2_targets SET status = 'offline', last_seen_at = ? WHERE target_id = ? AND worker_incarnation_id = ?")
+          .run(new Date().toISOString(), targetId, workerIncarnationId);
       } catch { // silent-read-ok: store may already be closed
       }
       await opts.driver.close();

@@ -1079,11 +1079,24 @@ export async function runRelayV2Attach(args: string[]): Promise<void> {
       from,
       kinds,
       signal: ac.signal,
-      onEvent: (ev) => {
-        if (jsonMode) {
-          process.stdout.write(JSON.stringify({ id: ev.id, event: ev.event, data: ev.data }) + '\n');
-        } else {
-          process.stdout.write('[' + (ev.id ?? '-') + '] ' + (ev.event ?? 'message') + ' ' + ev.data + '\n');
+      onEvent: async (ev) => {
+        const line = jsonMode
+          ? JSON.stringify({ id: ev.id, event: ev.event, data: ev.data }) + '\n'
+          : '[' + (ev.id ?? '-') + '] ' + (ev.event ?? 'message') + ' ' + ev.data + '\n';
+        if (!process.stdout.write(line)) {
+          await new Promise<void>((resolve) => {
+            const onDone = () => {
+              process.stdout.off('drain', onDone);
+              process.stdout.off('close', onDone);
+              process.stdout.off('error', onDone);
+              ac.signal.removeEventListener('abort', onDone);
+              resolve();
+            };
+            process.stdout.once('drain', onDone);
+            process.stdout.once('close', onDone);
+            process.stdout.once('error', onDone);
+            ac.signal.addEventListener('abort', onDone, { once: true });
+          });
         }
         if (ev.event === 'revoked') return false;
         if (untilTerminal && (ev.event === 'session.state' || ev.event === 'snapshot')) {

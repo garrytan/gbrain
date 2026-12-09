@@ -51,11 +51,11 @@ gbrain relay canary --v2 --host 127.0.0.1 --port 8720 --json
 gbrain relay serve --surface both --host 127.0.0.1 --port 8720 --json
 ```
 
-`--surface both` refuses ambiguous implicit host defaults and enforces `/relay/mcp`'s strict 32,768-byte pre-auth body cap before reading `req.body`.
+`--surface both` refuses ambiguous implicit host defaults, rejects `--behind-serve` and `--funnel` (Relay v1 forbids proxied internet exposure; run `--surface v2` separately for proxied listeners), and enforces `/relay/mcp`'s strict 32,768-byte pre-auth body cap before reading `req.body`.
 
 ## Security & Isolation Invariants
 
 - **Separate tokens:** Relay v2 accepts only `gbrain_rs_` Bearer tokens and registered Ed25519 grants; Relay v1 `gbrain_rl_` tokens always receive `401`.
 - **Session-bound observer grants:** Grants with `bound_session_id` see only that session and receive `session_not_found` for any other `session_id`.
-- **Explicit approval scope:** `session_approve` requires explicit `session:approve` scope on an unbound non-agent grant and verifies RFC 8785 JCS `canonical_action_sha256` once-only.
+- **Explicit approval scope:** `session_approve` requires explicit `session:approve` scope on an unbound non-agent grant and verifies RFC 8785 JCS `canonical_action_sha256` once-only; `pending_approvals` exposes the domain-separated `canonical_action` envelope alongside `canonical_action_sha256` for independent verification.
 - **Non-loopback canary gate:** Starting on any non-loopback listener or with `--require-canary` requires a fresh passing `gbrain relay canary --v2` receipt matching the active release digest and listener configuration.

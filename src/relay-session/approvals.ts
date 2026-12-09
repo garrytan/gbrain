@@ -686,7 +686,7 @@ export function markApprovalDelivered(
 ): void {
   store.runInImmediateTx(() => {
     store
-      .prepareStatement("UPDATE relay_v2_approvals SET delivery_status = 'delivered' WHERE approval_id = ? AND delivery_command_id = ?")
+      .prepareStatement("UPDATE relay_v2_approvals SET delivery_status = 'delivered' WHERE approval_id = ? AND delivery_command_id = ? AND delivery_status = 'queued'")
       .run(approvalId, commandId);
     store
       .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', updated_at = ? WHERE command_id = ? AND status IN ('queued', 'leased')")
