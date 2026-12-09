@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2004/2629
+# covered: 2009/2629
 # facts_second: 12/32
 # repair_followup: 14/28
 # repair_foundations: 13/54
@@ -25,7 +25,7 @@
 # timeline: 24/28
 # ontology: 8/8
 # raw_files: 25/25
-# takes: 56/67
+# takes: 61/67
 # dream: 37/37
 # contradictions: 17/28
 # facts: 94/117
@@ -268,7 +268,7 @@ getPage	pages	yes	240	yes	yes	yes	serves
 readPageSnapshot	pages	yes	116	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	10	no	yes	yes	serves
 lockPageKeys	pages	yes	11	no	yes	yes	serves
-putPage	pages	yes	1104	yes	yes	yes	serves
+putPage	pages	yes	1105	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	56	yes	yes	yes	serves
@@ -648,9 +648,9 @@ countFilesRegisteredElsewhere	raw_files	yes	1	no	yes	yes	serves
 registerFileRow	raw_files	yes	2	no	yes	yes	serves
 readReadableFileForVerify	raw_files	yes	2	no	yes	yes	serves
 listReadableFilePaths	raw_files	yes	3	no	yes	yes	serves
-addTakesBatch	takes	yes	110	yes	yes	yes	serves
+addTakesBatch	takes	yes	111	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	9	no	yes	yes	serves
-listTakes	takes	yes	54	no	yes	yes	serves
+listTakes	takes	yes	55	no	yes	yes	serves
 searchTakes	takes	yes	7	no	yes	yes	serves
 searchTakesVector	takes	yes	7	no	yes	yes	serves
 getTakeEmbeddings	takes	yes	1	no	yes	yes	serves
@@ -658,7 +658,7 @@ countStaleTakes	takes	yes	1	no	yes	yes	serves
 listStaleTakes	takes	yes	1	no	yes	yes	serves
 updateTake	takes	yes	5	no	yes	yes	serves
 supersedeTake	takes	yes	8	no	yes	yes	serves
-resolveTake	takes	yes	20	no	yes	yes	serves
+resolveTake	takes	yes	21	no	yes	yes	serves
 getScorecard	takes	yes	4	no	yes	yes	serves
 getCalibrationCurve	takes	yes	4	no	yes	yes	serves
 addSynthesisEvidence	takes	yes	3	no	yes	yes	serves
@@ -672,19 +672,19 @@ countTakes	takes	yes	1	no	yes	yes	serves
 planFactPurgeTakes	takes	yes	3	no	yes	yes	serves
 listTakeRowsForPage	takes	yes	1	no	yes	yes	serves
 readTakePreimages	takes	yes	1	no	yes	yes	serves
-listLatestTakeGrades	takes	no	0	no	-	-	-
+listLatestTakeGrades	takes	yes	1	no	yes	yes	serves
 readTakeGrade	takes	no	0	no	-	-	-
-insertTakeGrade	takes	yes	1	no	yes	yes	serves
+insertTakeGrade	takes	yes	2	no	yes	yes	serves
 deleteTakeGrade	takes	no	0	no	-	-	-
-readLiveTakePage	takes	no	0	no	-	-	-
+readLiveTakePage	takes	yes	1	no	yes	yes	serves
 readTakeClaim	takes	yes	3	no	yes	yes	serves
 upsertTakeHorizon	takes	yes	3	no	yes	yes	serves
 deleteTakeHorizon	takes	yes	2	no	yes	yes	serves
 listTakeHorizons	takes	yes	3	no	yes	yes	serves
 listHorizonScanRows	takes	yes	2	no	yes	yes	serves
-listWaveAppliedTakeIds	takes	no	0	no	-	-	-
-revertWaveTakeResolutions	takes	no	0	no	-	-	-
-unapplyWaveTakeGrades	takes	no	0	no	-	-	-
+listWaveAppliedTakeIds	takes	yes	1	no	yes	yes	serves
+revertWaveTakeResolutions	takes	yes	1	no	yes	yes	serves
+unapplyWaveTakeGrades	takes	yes	1	no	yes	yes	serves
 purgeTakeNudgesByWave	takes	yes	1	no	yes	yes	serves
 insertTakeNudge	takes	yes	1	no	yes	yes	serves
 listTakeNudges	takes	no	0	no	-	-	-
