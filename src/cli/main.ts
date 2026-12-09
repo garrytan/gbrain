@@ -380,7 +380,7 @@ async function main() {
   // (the `pipeline_error: [chat(...)] The operation was aborted.` class in
   // ingest_log). Daemons keep the in-process queue: their event loop
   // outlives the work. See src/core/facts/cli-process-mode.ts.
-  if (!['serve', 'jobs', 'autopilot'].includes(command)) {
+  if (!['serve', 'jobs', 'autopilot', 'relay'].includes(command)) {
     const { markShortLivedCliProcess } = await import('../core/facts/cli-process-mode.ts');
     markShortLivedCliProcess();
   }
@@ -743,7 +743,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
         throw e;
       }
     } else {
-      rawResult = await withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params)));
+      rawResult = await (await import('../core/persistence/write-wait.ts')).runDirectOpWithWriteWait(op, params, () => withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params))));
       if (op.mutating) await captureCapacityNotices(engine); // #6696 (A4)
       if (enforced && enforcedClass === 'write') await enforced.recordEnforcedReceipts(op.name, rawResult, params);
     }

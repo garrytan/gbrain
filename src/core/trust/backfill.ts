@@ -156,9 +156,16 @@ const projectionSlugSql = (cols: Columns, table: TrustTable) => table === 'pages
 
 /**
  * A row classified by the deterministic backfill, a source claim, or a prior relower that no owner
- * decision (`trust confirm`) has settled since: only these are relowered (#10178, #11106).
+ * decision (`trust confirm`) has settled since (#10178, #11106). Child rows (`facts`, `takes`,
+ * `timeline_entries`) imported via `managed_sync_import` without an `owner_decision` are also
+ * eligible to follow a lowered page (#11217); page selection semantics stay unchanged.
  */
-const relowerableSql = (row: string) => `${row}.write_origin->>'channel' IN ('trust_claim', 'trust_backfill', 'trust_relower') AND ${row}.write_origin->'owner_decision' IS NULL`;
+const RELOWERABLE_PAGE_CHANNELS = "'trust_claim', 'trust_backfill', 'trust_relower'";
+const RELOWERABLE_CHILD_CHANNELS = `${RELOWERABLE_PAGE_CHANNELS}, 'managed_sync_import'`;
+const relowerableSql = (row: string) => `${row}.write_origin->>'channel' IN (${RELOWERABLE_PAGE_CHANNELS}) AND ${row}.write_origin->'owner_decision' IS NULL`;
+const relowerableRowSql = (table: TrustTable, row: string) => table === 'pages'
+  ? relowerableSql(row)
+  : `${row}.write_origin->>'channel' IN (${RELOWERABLE_CHILD_CHANNELS}) AND ${row}.write_origin->'owner_decision' IS NULL`;
 
 /** Translates the tier trigger's database refusal into the registered `trust_raise_refused` consent error (#11023). */
 async function runTrustWrite<T>(fn: () => Promise<T>): Promise<T> {
@@ -256,7 +263,7 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
     const d = 'chronicle_depth', dr = 'chronicle_depth_r';
     const depthCaps = least(frontmatterTrustCapsSql(`${d}.frontmatter`));
     const projected = least([...frontmatterTrustCapsSql(`${d}.frontmatter`), ...pageTerms(d, s, dr)]);
-    const recorded = cols.has('pages', 'write_origin') ? `(${d}.trust_tier <> 'unknown' OR ${explicitlyLoweredOriginSql(d)})` : `${d}.trust_tier <> 'unknown'`;
+    const recorded = cols.has('pages', 'write_origin') ? `(${d}.trust_tier <> 'unknown' OR ${explicitlyLoweredOriginSql(d)}${relower ? ` OR ${d}.write_origin->>'channel' = 'managed_sync_import'` : ''})` : `${d}.trust_tier <> 'unknown'`;
     const storedCap = `LEAST(${trustRankSql(`${d}.trust_tier`)}, ${depthCaps})`;
     const classified = relower
       ? `CASE WHEN ${relowerableSql(d)} THEN LEAST(${storedCap}, COALESCE(${projected}, ${trustRankSql(`${d}.trust_tier`)})) ELSE ${storedCap} END`
@@ -295,7 +302,7 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
     const classified = relower ? `CASE WHEN ${relowerableSql(p)} THEN LEAST(${stored}, COALESCE(${rule}, ${stored})) ELSE ${stored} END` : stored;
     const inherited = `LEAST(${rank('operator_curated')}, ${classified})`;
     if (!hasTrust) return rule;
-    const recorded = cols.has('pages', 'write_origin') ? `(${p}.trust_tier <> 'unknown' OR ${explicitlyLoweredOriginSql(p)})` : `${p}.trust_tier <> 'unknown'`;
+    const recorded = cols.has('pages', 'write_origin') ? `(${p}.trust_tier <> 'unknown' OR ${explicitlyLoweredOriginSql(p)}${relower ? ` OR ${p}.write_origin->>'channel' = 'managed_sync_import'` : ''})` : `${p}.trust_tier <> 'unknown'`;
     return `CASE WHEN ${p}.id IS NULL THEN NULL WHEN ${recorded} THEN ${inherited} ELSE ${rule} END`;
   };
   const pageJoins = (p: string, s: string, r: string, on: string) =>
@@ -628,7 +635,7 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
     return `SELECT x.id, ${src} AS source_id, ${table === 'pages' ? 'x.slug' : 'NULL::text'} AS slug, ${projectionSlugSql(cols, table)} AS proj_slug,
         x.trust_tier AS from_tier, ${trustTierFromRankSql(rule)} AS to_tier
       FROM ${from}
-     WHERE ${relowerableSql('x')} AND ${src} = ANY($1::text[])
+     WHERE ${relowerableRowSql(table, 'x')} AND ${src} = ANY($1::text[])
        AND (${rule}) IS NOT NULL AND (${rule}) < ${trustRankSql('x.trust_tier')}`;
   };
 
@@ -679,7 +686,7 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
           FROM ${from}
           LEFT JOIN jsonb_to_recordset($2::text::jsonb) AS lp(page_id bigint, page_rank int) ON lp.page_id = pg.id
           ${evCap ? 'LEFT JOIN jsonb_to_recordset($2::text::jsonb) AS ev_lp(page_id bigint, page_rank int) ON ev_lp.page_id = ev.id' : ''}
-         WHERE ${relowerableSql('x')} AND ${src} = ANY($1::text[])
+         WHERE ${relowerableRowSql(table, 'x')} AND ${src} = ANY($1::text[])
            AND (lp.page_id IS NOT NULL${evCap ? ' OR ev_lp.page_id IS NOT NULL' : ''})
            AND (${effRule}) IS NOT NULL
          ORDER BY x.id`;
@@ -739,8 +746,8 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
         if (pass > 0 && table === 'pages' && !hasChronicle) continue;
         const changed = await withTrustBackfill(tx, () => tx.executeRaw<{ id: number | string; source_id: string; slug: string | null; proj_slug: string | null; from_tier: string; to_tier: string }>(
           `WITH b AS (${candidatesSql(table)})
-           UPDATE ${table} t SET trust_tier = b.to_tier, write_origin = $2::text::jsonb FROM b
-            WHERE t.id = b.id AND ${relowerableSql('t')} AND t.trust_tier = b.from_tier
+           UPDATE ${table} t SET trust_tier = b.to_tier, write_origin = COALESCE(t.write_origin, '{}'::jsonb) || $2::text::jsonb FROM b
+            WHERE t.id = b.id AND ${relowerableRowSql(table, 't')} AND t.trust_tier = b.from_tier
            RETURNING t.id, b.source_id, b.slug, b.proj_slug, b.from_tier, b.to_tier`, [claimed, origin]));
         if (!changed.length) continue;
         for (const row of changed) {

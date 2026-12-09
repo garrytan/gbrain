@@ -309,6 +309,48 @@ test('the maintenance phase stores the result and schedules the paths; a dry run
   expect((await engine.getPage('notes/b', { sourceId: s.id }))?.title).toBe('B');
 }), 240_000);
 
+test('plain-directory source is skipped as sync_not_applicable without warning or error in unindexed_files phase', () => each(async engine => {
+  const id = `unidx-plain-${randomUUID().replace(/-/g, '').slice(0, 12)}`, root = join(home, id);
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, 'note.md'), note('Plain Dir Note'));
+  await unmanaged(engine, async () => {
+    await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [id, root, '{}']);
+    await claimWorktree(engine, id, root);
+  });
+  try {
+    await expect(resolveManagedSyncContext(engine, { sourceId: id, noPull: true } as SyncOpts)).rejects.toMatchObject({ code: 'sync_not_applicable' });
+    const phase = await runUnindexedFilesPhase(engine, { dryRun: false });
+    expect(phase.details.skipped).toContainEqual({ source_id: id, reason: 'sync_not_applicable' });
+    expect(phase.details.errors).toEqual([]);
+    expect(phase.details.complete).toBe(true);
+    expect(phase.status).toBe('ok');
+  } finally {
+    await unmanaged(engine, async () => {
+      await engine.executeRaw('DELETE FROM persistence_source_bindings WHERE source_id=$1', [id]);
+      await engine.executeRaw('DELETE FROM sources WHERE id=$1', [id]);
+    });
+  }
+}), 240_000);
+
+test('a previously synced Git source that lost its .git directory still reports an error and warn status in unindexed_files phase', () => each(async engine => {
+  const s = await source(engine, { 'notes/a.md': note('Lost Git') });
+  try {
+    await s.sync();
+    rmSync(join(s.repo, '.git'), { recursive: true, force: true });
+    const phase = await runUnindexedFilesPhase(engine, { dryRun: false });
+    expect(phase.status).toBe('warn');
+    expect(phase.details.complete).toBe(false);
+    expect(phase.details.errors).toContainEqual({ source_id: s.id, code: 'sync_not_applicable' });
+    expect(phase.details.skipped).not.toContainEqual({ source_id: s.id, reason: 'sync_not_applicable' });
+  } finally {
+    await unmanaged(engine, async () => {
+      await engine.executeRaw('DELETE FROM persistence_source_bindings WHERE source_id=$1', [s.id]);
+      await engine.executeRaw('DELETE FROM pages WHERE source_id=$1', [s.id]);
+      await engine.executeRaw('DELETE FROM sources WHERE id=$1', [s.id]);
+    });
+  }
+}), 240_000);
+
 test('retry-held --unindexed refuses a connector source with invalid_params', () => each(async engine => {
   const id = `unidx-conn-${randomUUID().slice(0, 8)}`;
   await unmanaged(engine, () => engine.executeRaw(`INSERT INTO sources(id,name,config) VALUES($1,$1,'{"kind":"github"}'::jsonb)`, [id]));

@@ -591,6 +591,76 @@
     {
       "handlers": [
         "requireAdmin",
+        "requireLoopback",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/usage/summary",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "requireLoopback",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/usage/sessions",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "requireLoopback",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/usage/sessions/:id/timeseries",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "requireLoopback",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/usage/sessions/:id",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "requireLoopback",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/usage/cache-health",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "requireLoopback",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/usage/runs",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "requireLoopback",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/api/usage/status",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
         "express.json()",
         "<inline>"
       ],

@@ -11,6 +11,10 @@
  *    Regression: a new failure deduped into, or adopted by, an older issue.
  * 3. Protects: nightly-watch does not watch this workflow and the shared known-red file has no pre-gate row, so the
  *    shared nightly-red script behaves as on master for every other nightly.
+ * 4. Protects: a Rust entity seed refused on one of the four known missing capabilities (raw_sql, facts, pages,
+ *    access_control) updates the standing issue and its body names the capability; a seed refused on any other
+ *    capability, or with no capability named, opens a new issue.
+ *    Regression: the real CI seed refusals (raw_sql on CLI, access_control on MCP) opening a new issue every night.
  * Existing coverage: none; the script is new.
  */
 import { describe, expect, test } from 'bun:test';
@@ -49,6 +53,12 @@ const rustCases = (n: number) => [
 /** The known gap's seed: the Rust engine refuses the conformance put_page because it lacks the pages capability. */
 const SEED_REFUSAL = "engine_capability_missing: This brain's engine does not support putPage yet (it needs the pages capability), so nothing ran.";
 const rustVerbs = () => ({ cli: { seeded: false, seed_error: SEED_REFUSAL, ms: 1, cases: rustCases(16) }, mcp: { seeded: false, seed_error: SEED_REFUSAL, ms: 1, cases: rustCases(8) } });
+/** A seed error shaped like the ones CI records today: the CLI's JSON error output, as one string. */
+const seedJson = (member: string, capability: string) => JSON.stringify({
+  error: 'engine_capability_missing', code: 'engine_capability_missing',
+  message: `This brain's engine does not support ${member} yet (it needs the ${capability} capability), so nothing ran.`,
+  detail: `member=${member} capability=${capability} outcome=none written=nothing`,
+}, null, 2);
 
 /** The report of a run that failed only on the known gap, shaped like master's run 47457037333. */
 const knownReport = () => ({
@@ -151,17 +161,64 @@ describe('engine pre-gate issue routing', () => {
     await expectNewIssueEachTime('rust mcp one pass fewer', knownRun(withRust(v => { v.mcp.cases.shift(); })), /rust mcp verb suite passed 7 check\(s\), fewer than the 8 it passes today/);
   });
 
-  test('a Rust entity seed that failed for any reason but the pages refusal opens a new issue', async () => {
+  test('a Rust entity seed that failed for any reason but a known-capability refusal opens a new issue', async () => {
     const withRust = (change: (v: ReturnType<typeof rustVerbs>) => void) => {
       const r = knownReport();
       return { ...r, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, verbs: (() => { const v = rustVerbs(); change(v); return v; })() } : e)) };
     };
     // The seed's skips (entity checks) look the same whatever made the seed fail, so the seed's own error decides.
-    await expectNewIssueEachTime('rust cli seed internal error', knownRun(withRust(v => { v.cli.seed_error = 'internal_error: put_page threw TypeError'; })), /rust cli entity seed failed for a reason outside the known gap \(pages\): internal_error/);
-    await expectNewIssueEachTime('rust mcp seed refused for another capability', knownRun(withRust(v => { v.mcp.seed_error = "engine_capability_missing: This brain's engine does not support putPage yet (it needs the raw_sql capability), so nothing ran."; })), /rust mcp entity seed failed for a reason outside the known gap/);
-    await expectNewIssueEachTime('rust cli seed failed with no recorded error', knownRun(withRust(v => { delete (v.cli as { seed_error?: string }).seed_error; })), /rust cli entity seed failed for a reason outside the known gap \(pages\): no seed error recorded/);
+    await expectNewIssueEachTime('rust cli seed internal error', knownRun(withRust(v => { v.cli.seed_error = 'internal_error: put_page threw TypeError'; })), /rust cli entity seed failed for a reason outside the known gap \(raw_sql, facts, pages, access_control\); capability named: none: internal_error/);
+    await expectNewIssueEachTime('rust cli seed failed with no recorded error', knownRun(withRust(v => { delete (v.cli as { seed_error?: string }).seed_error; })), /rust cli entity seed failed for a reason outside the known gap \(raw_sql, facts, pages, access_control\); capability named: none: no seed error recorded/);
     // A seed that did not fail yet left the entity checks skipped (pending or not committed) is not the known gap either.
     await expectNewIssueEachTime('rust mcp seed ok but entity skipped', knownRun(withRust(v => { v.mcp.seeded = true; delete (v.mcp as { seed_error?: string }).seed_error; })), /rust mcp verb suite skipped its entity checks although its seed did not fail/);
+  });
+
+  /** The known report with each Rust suite's seed error replaced (undefined keeps the default pages refusal). */
+  const withSeeds = (cli?: string, mcp?: string) => {
+    const r = knownReport();
+    return { ...r, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, verbs: (() => { const v = rustVerbs(); if (cli !== undefined) v.cli.seed_error = cli; if (mcp !== undefined) v.mcp.seed_error = mcp; return v; })() } : e)) };
+  };
+  /** Files one run against the standing issue; returns what it did and the body it sent. */
+  async function fileAgainstStanding(report: unknown) {
+    const f = fakeClient([standing]);
+    const filed = await fileIssue(f.client, knownRun(report), 7, REPO);
+    const sent = f.calls.find(c => c.method === 'PATCH' || (c.method === 'POST' && c.path === 'repos/{repo}/issues'));
+    return { filed, created: f.created(), patched: f.patched(), body: String(sent?.body?.body ?? '') };
+  }
+
+  test('a Rust CLI entity seed refused on the raw_sql capability updates the standing known-red issue, and the body names raw_sql', async () => {
+    const got = await fileAgainstStanding(withSeeds(seedJson('executeRaw', 'raw_sql')));
+    expect(got.filed).toMatchObject({ action: 'update', issue: 41, reasons: [] });
+    expect({ created: got.created, patched: got.patched }).toEqual({ created: [], patched: ['repos/{repo}/issues/41'] });
+    expect(got.body).toContain('- Rust cli entity seed refused: it needs the raw_sql capability.');
+    expect(got.body).toContain('- Rust mcp entity seed refused: it needs the pages capability.');
+  });
+
+  test('a Rust MCP entity seed refused on the access_control capability updates the standing known-red issue, and the body names access_control', async () => {
+    const got = await fileAgainstStanding(withSeeds(undefined, seedJson('put_page for a remote caller', 'access_control')));
+    expect(got.filed).toMatchObject({ action: 'update', issue: 41, reasons: [] });
+    expect({ created: got.created, patched: got.patched }).toEqual({ created: [], patched: ['repos/{repo}/issues/41'] });
+    expect(got.body).toContain('- Rust mcp entity seed refused: it needs the access_control capability.');
+    // Both refusals together, as the scheduled runs report them today.
+    const both = await fileAgainstStanding(withSeeds(seedJson('executeRaw', 'raw_sql'), seedJson('put_page for a remote caller', 'access_control')));
+    expect(both.filed).toMatchObject({ action: 'update', issue: 41, reasons: [] });
+    expect(both.body).toContain('- Rust cli entity seed refused: it needs the raw_sql capability.');
+    expect(both.body).toContain('- Rust mcp entity seed refused: it needs the access_control capability.');
+  });
+
+  test('a Rust entity seed refused on a capability outside the known four opens a new issue whose body names that capability', async () => {
+    await expectNewIssueEachTime('rust cli seed refused on an unknown capability', knownRun(withSeeds(seedJson('putPage', 'example_widgets'))),
+      /rust cli entity seed failed for a reason outside the known gap \(raw_sql, facts, pages, access_control\); capability named: example_widgets: /);
+    // A known capability next to an unknown one is still not the known gap.
+    const mixed = `${seedJson('executeRaw', 'raw_sql')}\n${seedJson('putPage', 'example_widgets')}`;
+    await expectNewIssueEachTime('rust mcp seed names a known and an unknown capability', knownRun(withSeeds(undefined, mixed)),
+      /rust mcp entity seed failed for a reason outside the known gap \(raw_sql, facts, pages, access_control\); capability named: raw_sql, example_widgets: /);
+  });
+
+  test('a Rust entity seed refusal that names no capability opens a new issue', async () => {
+    const none = JSON.stringify({ error: 'engine_capability_missing', code: 'engine_capability_missing', message: "This brain's engine refused put_page, so nothing ran." }, null, 2);
+    await expectNewIssueEachTime('rust cli seed refusal with no capability', knownRun(withSeeds(none)),
+      /rust cli entity seed failed for a reason outside the known gap \(raw_sql, facts, pages, access_control\); capability named: none: .*refused put_page/);
   });
 
   test('a verb check whose status is not a string opens a new issue instead of stopping the job', async () => {

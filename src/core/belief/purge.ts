@@ -35,7 +35,7 @@ import { readBeliefState } from './state.ts';
 import { keyedSubjects, pageNeeds } from './subjects.ts';
 import { resolveLifetimes } from './lifetimes.ts';
 import { appendBeliefEvents, type BeliefEventDraft, type RedactionRelease } from './append.ts';
-import { coverageActive, noteBelief, readLedgerSource } from './ledger.ts';
+import { coverageActive, currentStateHash, noteBelief, readLedgerSource } from './ledger.ts';
 import { bodySubjects } from './backfill.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 
@@ -275,67 +275,102 @@ export async function pagePurgeClaims(tx: Pick<BrainEngine, 'executeRaw'>, input
   return { claims: [...claims].filter(c => c.trim()), fps: [...fps] };
 }
 
-/** The stream slug of each derived row (fact: its fence page or entity; take: its page; page: itself). */
-export async function derivedStreamSlugs(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, rows: readonly DerivedRow[]): Promise<Map<string, string>> {
+/** The owning source and stream slug of each derived row (fact: its fence page or entity; take: its page; page: itself). */
+export async function derivedStreamRows(tx: Pick<BrainEngine, 'executeRaw'>, rows: readonly DerivedRow[], sourceId?: string): Promise<Array<{ ref: string; sourceId: string; slug: string }>> {
+  if (!rows.length) return [];
   const ids = (table: string) => rows.filter(r => r.table === table && /^\d+$/.test(r.id)).map(r => Number(r.id));
-  const found = await tx.executeRaw<{ ref: string; slug: string }>(`SELECT 'facts:' || id AS ref, COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts
-      WHERE source_id = $1 AND id = ANY($2::bigint[]) AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL
-    UNION ALL SELECT 'takes:' || k.id, p.slug FROM takes k JOIN pages p ON p.id = k.page_id WHERE p.source_id = $1 AND k.id = ANY($3::bigint[])
-    UNION ALL SELECT 'pages:' || id, slug FROM pages WHERE source_id = $1 AND id = ANY($4::int[])`, [sourceId, ids('facts'), ids('takes'), ids('pages')]);
-  return new Map(found.map(r => [r.ref, r.slug]));
+  const found = await tx.executeRaw<{ ref: string; source_id: string; slug: string }>(`SELECT 'facts:' || id AS ref, source_id, COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts
+      WHERE ($1::text IS NULL OR source_id = $1) AND id = ANY($2::bigint[]) AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL
+    UNION ALL SELECT 'takes:' || k.id, p.source_id, p.slug FROM takes k JOIN pages p ON p.id = k.page_id WHERE ($1::text IS NULL OR p.source_id = $1) AND k.id = ANY($3::bigint[])
+    UNION ALL SELECT 'pages:' || id, source_id, slug FROM pages WHERE ($1::text IS NULL OR source_id = $1) AND id = ANY($4::int[])`, [sourceId ?? null, ids('facts'), ids('takes'), ids('pages')]);
+  return found.map(r => ({ ref: r.ref, sourceId: r.source_id, slug: r.slug }));
+}
+
+/** The stream slug of each derived row in `sourceId` (fact: its fence page or entity; take: its page; page: itself). */
+export async function derivedStreamSlugs(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, rows: readonly DerivedRow[]): Promise<Map<string, string>> {
+  return new Map((await derivedStreamRows(tx, rows, sourceId)).map(r => [r.ref, r.slug]));
 }
 
 export interface DerivedTarget { ref: string; slug: string; draft: Omit<BeliefEventDraft, 'eventType' | 'cause' | 'value'> }
 
-/** Maps each derived row to its logical key, before the walk hides it (an expired fact leaves the stream's state). */
-export async function derivedBeliefTargets(tx: BrainEngine, sourceId: string, rows: readonly DerivedRow[]): Promise<DerivedTarget[]> {
-  const source = await readLedgerSource(tx, sourceId);
-  if (!rows.length || !source) return [];
-  const slugs = await derivedStreamSlugs(tx, sourceId, rows);
-  const streams = [...new Set(slugs.values())];
-  if (!streams.length) return [];
-  const state = await readBeliefState(tx, sourceId, streams);
-  const lifetimes = await resolveLifetimes(tx, pageNeeds(sourceId, source.incarnation, state));
-  const subjects = keyedSubjects({ incarnation: source.incarnation, lifetimes, pagesBySlug: new Map(state.pages.map(p => [p.slug, p])) }, state,
-    id => state.pages.find(p => p.id === id)?.visible === false ? 'private' : 'world');
+/** Maps each derived row to its logical key, before the walk hides it (an expired fact leaves the stream's state). With `allSources`, resolves cross-source derived rows in every owning source that has belief events. */
+export async function derivedBeliefTargets(tx: BrainEngine, sourceId: string, rows: readonly DerivedRow[], opts: { allSources?: boolean } = {}): Promise<DerivedTarget[]> {
+  if (!rows.length) return [];
+  const located = await derivedStreamRows(tx, rows, opts.allSources ? undefined : sourceId);
+  if (!located.length) return [];
+  const bySource = new Map<string, Map<string, string>>();
+  for (const r of located) {
+    let m = bySource.get(r.sourceId);
+    if (!m) { m = new Map(); bySource.set(r.sourceId, m); }
+    m.set(r.ref, r.slug);
+  }
   const out: DerivedTarget[] = [];
-  for (const row of rows) {
-    const ref = `${row.table}:${row.id}`, slug = slugs.get(ref);
-    if (!slug) continue;
-    const page = state.pages.find(p => p.slug === slug) ?? null;
-    const lifetime = page ? lifetimes.get(page.id) ?? null : null;
-    const base = { sourceId, incarnation: source.incarnation, lifetime, slug, stream: slug, stateHash: '', tierBasis: 'row' as const };
-    if (row.table === 'pages' && page && lifetime) {
-      out.push({ ref, slug, draft: { ...base, subjectKind: 'page', subjectKey: pageKey(lifetime), trustTier: page.tier, visibility: page.visible ? 'world' : 'private' } });
-      continue;
+  for (const targetSource of [...bySource.keys()].sort()) {
+    if (opts.allSources && !(await sourceHasBeliefEvents(tx, targetSource))) continue;
+    const source = await readLedgerSource(tx, targetSource);
+    if (!source) continue;
+    const slugs = bySource.get(targetSource)!;
+    const streams = [...new Set(slugs.values())];
+    const state = await readBeliefState(tx, targetSource, streams);
+    const lifetimes = await resolveLifetimes(tx, pageNeeds(targetSource, source.incarnation, state));
+    const subjects = keyedSubjects({ incarnation: source.incarnation, lifetimes, pagesBySlug: new Map(state.pages.map(p => [p.slug, p])) }, state,
+      id => state.pages.find(p => p.id === id)?.visible === false ? 'private' : 'world');
+    for (const row of rows) {
+      const ref = `${row.table}:${row.id}`, slug = slugs.get(ref);
+      if (!slug) continue;
+      const page = state.pages.find(p => p.slug === slug) ?? null;
+      const lifetime = page ? lifetimes.get(page.id) ?? null : null;
+      const base = { sourceId: targetSource, incarnation: source.incarnation, lifetime, slug, stream: slug, stateHash: '', tierBasis: 'row' as const };
+      if (row.table === 'pages' && page && lifetime) {
+        out.push({ ref, slug, draft: { ...base, subjectKind: 'page', subjectKey: pageKey(lifetime), trustTier: page.tier, visibility: page.visible ? 'world' : 'private' } });
+        continue;
+      }
+      const kind = row.table === 'facts' ? 'fact' : row.table === 'takes' ? 'take' : null;
+      const subject = kind ? subjects.find(s => s.kind === kind && s.rowIds.includes(Number(row.id))) : undefined;
+      if (subject) out.push({ ref, slug, draft: { ...base, subjectKind: subject.kind, subjectKey: subject.key, trustTier: subject.tier || 'unknown',
+        visibility: subject.visibility, claimFp: subject.claimFp } });
     }
-    const kind = row.table === 'facts' ? 'fact' : row.table === 'takes' ? 'take' : null;
-    const subject = kind ? subjects.find(s => s.kind === kind && s.rowIds.includes(Number(row.id))) : undefined;
-    if (subject) out.push({ ref, slug, draft: { ...base, subjectKind: subject.kind, subjectKey: subject.key, trustTier: subject.tier || 'unknown',
-      visibility: subject.visibility, claimFp: subject.claimFp } });
   }
   return out;
 }
 
-/** Pass 3: one `derived.hidden` per hidden key, appended when coverage is active or the key already has events. */
+/** Pass 3: one `derived.hidden` per hidden key in each owning source, stamped with the post-hide stream `state_hash` so drift scans stay clean. */
 export async function appendDerivedHidden(tx: BrainEngine, input: { sourceId: string; request: string; publicationId: string; op: string;
   targets: readonly DerivedTarget[]; truncated: boolean; cause?: Record<string, unknown> }): Promise<number> {
   if (!input.targets.length || redactionFault === 'skip_derived_hidden') return 0;
-  const source = await readLedgerSource(tx, input.sourceId);
-  if (!source) return 0;
-  const keys = [...new Set(input.targets.map(t => t.draft.subjectKey))];
-  const known = new Set((await tx.executeRaw<{ subject_key: string }>(`SELECT DISTINCT subject_key FROM belief_events WHERE source_id = $1 AND subject_key = ANY($2::text[])`,
-    [input.sourceId, keys])).map(r => r.subject_key));
-  const active = coverageActive(source.coverage);
-  const seen = new Set<string>();
-  const drafts: BeliefEventDraft[] = [];
+  const bySource = new Map<string, DerivedTarget[]>();
   for (const t of input.targets) {
-    if (seen.has(t.draft.subjectKey) || (!active && !known.has(t.draft.subjectKey))) continue;
-    seen.add(t.draft.subjectKey);
-    drafts.push({ ...t.draft, eventType: 'derived.hidden', value: null, cause: { op: input.op, purge_request: input.request, row: t.ref,
-      ...(input.truncated ? { derived_walk: 'truncated' } : {}), ...input.cause } });
+    const list = bySource.get(t.draft.sourceId);
+    if (list) list.push(t);
+    else bySource.set(t.draft.sourceId, [t]);
   }
-  return appendBeliefEvents(tx, drafts, { publicationId: input.publicationId, origin: await readManagedMode(tx) ? 'live' : 'unmanaged', purgesPossible: true });
+  const origin = await readManagedMode(tx) ? 'live' : 'unmanaged';
+  let total = 0;
+  for (const targetSource of [...bySource.keys()].sort()) {
+    const source = await readLedgerSource(tx, targetSource);
+    if (!source) continue;
+    const group = bySource.get(targetSource)!;
+    const keys = [...new Set(group.map(t => t.draft.subjectKey))];
+    const known = new Set((await tx.executeRaw<{ subject_key: string }>(`SELECT DISTINCT subject_key FROM belief_events WHERE source_id = $1 AND subject_key = ANY($2::text[])`,
+      [targetSource, keys])).map(r => r.subject_key));
+    const active = coverageActive(source.coverage);
+    const seen = new Set<string>();
+    const kept: DerivedTarget[] = [];
+    for (const t of group) {
+      if (seen.has(t.draft.subjectKey) || (!active && !known.has(t.draft.subjectKey))) continue;
+      seen.add(t.draft.subjectKey);
+      kept.push(t);
+    }
+    if (!kept.length) continue;
+    const hashes = new Map<string, string>();
+    for (const slug of new Set(kept.map(t => t.slug))) {
+      hashes.set(slug, (await currentStateHash(tx, targetSource, source.incarnation, slug, { readOnly: true })).hash);
+    }
+    const drafts: BeliefEventDraft[] = kept.map(t => ({ ...t.draft, stateHash: hashes.get(t.slug) ?? '', eventType: 'derived.hidden', value: null,
+      cause: { op: input.op, purge_request: input.request, row: t.ref, ...(input.truncated ? { derived_walk: 'truncated' } : {}), ...input.cause } }));
+    total += await appendBeliefEvents(tx, drafts, { publicationId: input.publicationId, origin, purgesPossible: true });
+  }
+  return total;
 }
 
 export interface LedgerPurgeReport { purged_events: number; redacted_fields: RedactedField[]; live_carriers: RedactedField[]; version_carriers?: RedactedField[]; derived_hidden: number; derived_walk: 'complete' | 'truncated' }
