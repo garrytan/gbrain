@@ -17,7 +17,7 @@ export interface SegmentDerivationStoreRow {
  * SHARE); returns how many were written (none when the page moved).
  */
 export async function storeSegmentDerivationsIfLive(raw: MentionRaw, pageId: number, generation: number, rows: readonly SegmentDerivationStoreRow[]): Promise<number> {
-  const written = await raw.executeRaw(`WITH live AS (SELECT id FROM pages WHERE id=$1 AND body_storage='segmented' AND body_generation=$2 FOR SHARE)
+  const written = await raw.executeRaw(`WITH live AS (SELECT id FROM pages WHERE id=$1 AND deleted_at IS NULL AND body_storage='segmented' AND body_generation=$2 FOR SHARE)
       INSERT INTO page_segment_derivations (page_id, pipeline, occurrence_id, pipeline_version, segment_sha256, context_hash, state, output, receipt)
       SELECT live.id, d.pipeline, d.occurrence_id, d.pipeline_version, decode(d.segment_sha256, 'hex'), decode(d.context_hash, 'hex'), 'done', d.output, NULL
       FROM live, jsonb_to_recordset($3::text::jsonb) AS d(pipeline text, occurrence_id bigint, pipeline_version int, segment_sha256 text, context_hash text, output jsonb)

@@ -46,6 +46,20 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  link_temporal_members: ['applyLinkTemporalRows', 'writeLinkRelationshipState', 'writeManualLinkTransitions',
+    'removeManualLinkTransitions', 'linkRelationshipKeysForOrigin'],
+  mention_coverage_members: ['countLivePagesInSource', 'countMentionDueSince', 'countPagesDueForMentions',
+    'countPagesDueForMentionsAt', 'readMentionIndexStatus', 'recountMentionIndexStatus'],
+  link_read_members: ['countReferrerRows', 'readReferrerRows', 'readReferrerTypes', 'listReferrerTargetSources',
+    'readReferrerPageDetails', 'listPageStatusByRef', 'listRecordMetadataRows', 'listLinkEndpointPages'],
+  link_preparation_members: ['readLiveSlugAliases', 'readSourceSlugProbe'],
+  manual_link_store: ['manualLinkStore'],
+  source_id_reads: ['listSourceIds'],
+  wanted_page_reads: ['listWantedPages'],
+  database_clock_reads: ['readDatabaseClock'],
+  relationship_evidence_reads: ['readLinkRelationshipEvidence'],
+  page_privacy_guards: ['readPageHiddenFromCaller'],
+  chain_anchor_reads: ['resolveChainAnchorRows'],
   mention_pass: ['storeSegmentDerivationsIfLive'],
   belief_purge: ['hasBeliefEvents', 'bumpSourcePurgeEpoch'],
   connect_gate: ['listManagedRootBindings', 'hasPersistenceTable'],
