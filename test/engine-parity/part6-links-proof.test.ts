@@ -105,7 +105,7 @@ describe('Part 6a links capability proof', () => {
       expect(probe.available).toEqual(expect.arrayContaining(['alpha', 'zebra']));
       if (arm.backend !== 'rust') sqlAvailable.push(probe.available!);
     }
-    expect(sqlAvailable).toHaveLength(2);
+    expect(sqlAvailable).toHaveLength(arms().filter(arm => arm.backend !== 'rust').length);
   });
 
   parityTest(

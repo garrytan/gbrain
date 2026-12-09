@@ -184,16 +184,19 @@ describe('a client of the owner, for a local caller', () => {
   });
 });
 
+const nativeAddonTarget = detectAddonTarget();
+const nativeAddonPath = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${nativeAddonTarget ?? 'unsupported'}.node`);
+const nativeAddonRequired = process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || process.env.GBRAIN_TEST_RUST_ARM === '1';
+if (nativeAddonRequired && !existsSync(nativeAddonPath)) throw new Error(`required Rust addon missing at ${nativeAddonPath}`);
+
 describe('a real Rust owner and client', () => {
   // Value: protects=the actual Rust owner election, store members, socket codec and remote-call gate carry each of the
   // six Part 6 reads end to end; fails_when=a route only works against a recording fake or a native member is absent;
   // why_new=the unit socket test intentionally uses a fake to observe non-delivery; seam=none beyond the public addon
   // and engine APIs; no_claim=the SQL/Rust result parity (the three-arm Part 6 proofs cover that separately)
-  test('a remote client transports every permitted Part 6 read through a live owner store', async () => {
-    const target = detectAddonTarget();
-    const addonPath = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${target ?? 'unsupported'}.node`);
-    expect(existsSync(addonPath)).toBe(true);
-    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: addonPath } });
+  test.skipIf(!existsSync(nativeAddonPath))('a remote client transports every permitted Part 6 read through a live owner store', async () => {
+    expect(existsSync(nativeAddonPath)).toBe(true);
+    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: nativeAddonPath } });
     const databasePath = mkdtempSync(join(tmpdir(), 'gbrain-owner-live-part6-'));
     const owner = openRustEngine({ addon, databasePath });
     const client = openRustEngine({ addon, databasePath });

@@ -255,6 +255,7 @@ test/extract-stale-managed-signal-gbra438.test.ts
 test/extract-timeline-from-meetings-managed.test.ts
 test/extraction-pending-privacy.test.ts
 test/extraction-watermark-atoms.test.ts
+test/facade-member-atomic.test.ts
 test/fact-embedding-oversized-7211.test.ts
 test/fact-fence-adoption-exits.test.ts
 test/fact-fingerprint-corpus.test.ts

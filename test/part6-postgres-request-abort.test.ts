@@ -11,6 +11,9 @@ const calls = {
   listPageStatusByRef: (e: PostgresEngine) => e.listPageStatusByRef([{ source_id: 'default', slug: 'notes/a' }], { excludePrivate: false }),
   readPageReferenceDate: (e: PostgresEngine) => e.readPageReferenceDate('default', 'notes/a'),
   renameSource: (e: PostgresEngine) => e.renameSource('default', 'New name'),
+  setSourceChunkerVersion: (e: PostgresEngine) => e.setSourceChunkerVersion('default', 'v1'),
+  writeSourceUpstreamObservation: (e: PostgresEngine) => e.writeSourceUpstreamObservation('default', { commit: 'commit-1', checkedAt: '2026-12-09T00:00:00Z', behind: 0 }),
+  advanceSourceCommit: (e: PostgresEngine) => e.advanceSourceCommit('default', 'commit-1'),
 };
 
 for (const [name, call] of Object.entries(calls)) {
