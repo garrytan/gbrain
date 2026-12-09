@@ -256,6 +256,7 @@ test/engine-parity/take-proposals.test.ts	9	0
 test/engine-parity/take-purge-ledger.test.ts	4	0
 test/engine-parity/take-purge-loop-mute-keys.test.ts	2	0
 test/engine-parity/take-purge-overlay.test.ts	2	0
+test/engine-parity/take-trust-checkpoints.test.ts	2	0
 test/engine-parity/take-trust-fields.test.ts	7	0
 test/engine-parity/take-trust-reads.test.ts	3	0
 test/engine-parity/take-vector-search.test.ts	3	0
