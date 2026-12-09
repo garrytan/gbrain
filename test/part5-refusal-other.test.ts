@@ -8,7 +8,7 @@ import { readSynopsisTierConfig } from '../src/core/synopsis-sweep.ts';
 import { closedLoopWithActiveFact } from '../src/core/persistence/loop-fact-retirement.ts';
 import { expandAnchors, hydrateChunks } from '../src/core/search/two-pass.ts';
 import { openTwins } from '../src/core/access/open-twins.ts';
-import { listLivePagesByFileName, listLivePagesSharingFrontmatterId } from '../src/core/persistence/moved-pages.ts';
+import { hasSegmentedHistory, listLivePagesByFileName, listLivePagesBySourcePaths, listLivePagesSharingFrontmatterId } from '../src/core/persistence/moved-pages.ts';
 import { readConceptInputRows, readAtomLineageRows } from '../src/core/repair/visibility.ts';
 import { listUnembeddedChunkPages } from '../src/core/repair/private-labels.ts';
 import { restorableAtoms, keptCounts } from '../src/core/repair/atoms-restore.ts';
@@ -18,6 +18,11 @@ import { planEvents, planAliases, planNamed } from '../src/core/repair/visibilit
 import { countReasons } from '../src/core/repair/open-facts.ts';
 import { planWindow } from '../src/core/repair/open-facts.ts';
 import { probePrefix } from '../src/core/schema-pack/sync.ts';
+import { countLivePagesAtPathPrefix } from '../src/core/schema-pack/lint-rules.ts';
+import { runSetCrMode } from '../src/commands/sources.ts';
+import { pairLocked } from '../src/core/repair/moved-pages.ts';
+import { planRestore } from '../src/core/repair/private-labels.ts';
+import { restoreConsolidationTie } from '../src/core/repair/consolidate-ties.ts';
 import { planLineage } from '../src/core/repair/visibility.ts';
 import { scanLabelled, windowDependents, reembedding } from '../src/core/repair/private-labels.ts';
 import { tightenDatabaseFacts } from '../src/core/repair/visibility.ts';
@@ -166,6 +171,31 @@ describe('Part 5 legacy refusal product paths', () => {
     expectRawSqlMember(await refusalOf(() => scanLabelled(rust.engine, ['default'], () => {})), 'listLabelledPages');
     expectRawSqlMember(await refusalOf(() => windowDependents(rust.engine, [])), 'listClearDependents');
     expectRawSqlMember(await refusalOf(() => reembedding(rust.engine, [{ entry: { page_id: 1 } }] as never)), 'listContextualRetrievalModes');
+  });
+
+  test('final real helpers retain SQL results and exact named Rust losses', async () => {
+    const scope = { brain_id: 'host', source_ids: ['default'] };
+    const ledger = { path: '', lines: [], unreadable: 0, record() {} };
+    const pair = { source_id: 'default', old: { page_id: 1, slug: 'old', revision: '1', path: 'old.md' }, survivor: { page_id: 2, slug: 'new', revision: '1', path: 'new.md' }, old_blob: '', move_commit: '', evidence: 'same_commit' as const, evidence_commit: '', observed_at: '' };
+    const tie = { source_id: 'default', id: 1, entity_slug: 'missing', take_id: 1, valid_from: '2020-01-01T00:00:00Z', partners: [] };
+    for (const engine of [sql, postgres]) {
+      expect(await countLivePagesAtPathPrefix(engine, 'missing/')).toBe(0);
+      expect(await hasSegmentedHistory(engine, 1)).toBe(false);
+      expect(await listLivePagesBySourcePaths(engine, 'default', ['missing.md'], 1)).toEqual([]);
+      expect(await pairLocked(engine, pair)).toBe('old changed');
+      expect((await planRestore(engine, scope, { source_ids: ['default'], class: 'restore' }, ledger)).entries).toEqual([]);
+      expect(await restoreConsolidationTie(engine, tie)).toBe(false);
+      await engine.executeRaw("INSERT INTO sources(id,name) VALUES('part5-mode','part5-mode') ON CONFLICT (id) DO NOTHING");
+      await runSetCrMode(engine, ['part5-mode', 'title']);
+      expect(await engine.executeRaw<{ contextual_retrieval_mode: string | null }>("SELECT contextual_retrieval_mode FROM sources WHERE id='part5-mode'")).toEqual([{ contextual_retrieval_mode: 'title' }]);
+    }
+    expectRawSqlMember(await refusalOf(() => countLivePagesAtPathPrefix(rust.engine, 'missing/')), 'countLivePagesAtPathPrefix');
+    expectRawSqlMember(await refusalOf(() => hasSegmentedHistory(rust.engine, 1)), 'hasSegmentedHistory');
+    expectRawSqlMember(await refusalOf(() => listLivePagesBySourcePaths(rust.engine, 'default', ['missing.md'], 1)), 'listLivePagesBySourcePaths');
+    expectRawSqlMember(await refusalOf(() => pairLocked(rust.engine, pair)), 'readLivePagesByIds');
+    expectRawSqlMember(await refusalOf(() => planRestore(rust.engine, scope, { source_ids: ['default'], class: 'restore' }, ledger)), 'listLiveLabelRows');
+    expectRawSqlMember(await refusalOf(() => restoreConsolidationTie(rust.engine, tie)), 'restoreConsolidationTie');
+    expectRawSqlMember(await refusalOf(() => runSetCrMode(rust.engine, ['missing', 'title'])), 'setSourceContextualMode');
   });
 
   test('operation-level guards retain SQL results and named Rust losses', async () => {

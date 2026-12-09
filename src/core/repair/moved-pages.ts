@@ -191,7 +191,7 @@ export async function movedPairNow(engine: BrainEngine, pair: MovedPair, owner: 
 }
 
 /** Under both page keys: why the locked pair is no longer the approved one, or null; the old file must still be gone. */
-async function pairLocked(tx: BrainEngine, pair: MovedPair): Promise<string | null> {
+export async function pairLocked(tx: BrainEngine, pair: MovedPair): Promise<string | null> {
   requireLegacyPart5Sql(tx, 'readLivePagesByIds');
   const rows = await tx.executeRaw<{ id: number; slug: string; revision: string; source_path: string | null }>(`SELECT id, slug, knowledge_revision::text AS revision, source_path FROM pages
     WHERE source_id=$1 AND id=ANY($2::int[]) AND deleted_at IS NULL`, [pair.source_id, [pair.old.page_id, pair.survivor.page_id]]);

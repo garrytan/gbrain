@@ -891,7 +891,7 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
 // run; future fields may need bespoke prompts). The generic mutator is
 // filed as a v0.41+ TODO when 3+ writable fields exist.
 
-async function runSetCrMode(engine: BrainEngine, args: string[]): Promise<void> {
+export async function runSetCrMode(engine: BrainEngine, args: string[]): Promise<void> {
   const { isCRMode, CR_MODES } = await import('../core/types.ts');
   const id = args[0];
   const mode = args[1];

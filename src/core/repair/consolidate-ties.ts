@@ -77,6 +77,15 @@ function item(tie: ClosedTie, index: number, hash: string, last: boolean): Resto
   return { cursor: { phase: 1, id: index }, source_id: tie.source_id, slug: tie.entity_slug, chars: 0, action: 'restore', tie, hash, last };
 }
 
+export async function restoreConsolidationTie(engine: BrainEngine, tie: ClosedTie): Promise<boolean> {
+  requireLegacyPart5Sql(engine, 'restoreConsolidationTie');
+  return (await engine.executeRaw<{ id: number }>(
+    `UPDATE facts SET valid_until = NULL
+      WHERE source_id = $1 AND id = $2 AND entity_slug = $3 AND consolidated_into = $4 AND expired_at IS NULL
+        AND valid_until = valid_from AND valid_from = $5::timestamptz
+      RETURNING id`, [tie.source_id, tie.id, tie.entity_slug, tie.take_id, tie.valid_from])).length === 1;
+}
+
 export const consolidateTiesRepair: RepairHandler = {
   kind: 'consolidate-ties',
   publication: 'projection',
@@ -105,14 +114,7 @@ export const consolidateTiesRepair: RepairHandler = {
   },
   async apply(ctx, entry): Promise<RepairItemOutcome> {
     const { tie, hash, last } = entry as RestoreItem;
-    const restore = async (tx: BrainEngine): Promise<boolean> => {
-      requireLegacyPart5Sql(tx, 'restoreConsolidationTie');
-      return (await tx.executeRaw<{ id: number }>(
-      `UPDATE facts SET valid_until = NULL
-        WHERE source_id = $1 AND id = $2 AND entity_slug = $3 AND consolidated_into = $4 AND expired_at IS NULL
-          AND valid_until = valid_from AND valid_from = $5::timestamptz
-        RETURNING id`, [tie.source_id, tie.id, tie.entity_slug, tie.take_id, tie.valid_from])).length === 1;
-    };
+    const restore = (tx: BrainEngine): Promise<boolean> => restoreConsolidationTie(tx, tie);
     const managed = await coordinatedDatabaseWrite({ ...ctx, sourceId: tie.source_id }, RELINK_OPERATION, tie.entity_slug, [tie.entity_slug], tx => restore(tx));
     const restored = managed ? managed.value : await maintenanceTransaction(ctx.engine, restore);
     if (last) await clearApprovedSet(ctx.engine, { command: 'consolidate-ties', hash });

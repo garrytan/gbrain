@@ -196,7 +196,7 @@ async function planClear(engine: BrainEngine, scope: RepairScope, selection: Sel
  * page stays restorable. A line restore cannot trust (not an object, a page id that is not a positive integer, a key
  * other than access or visibility: private, a value that is not a string) is counted unreadable and never planned.
  */
-async function planRestore(engine: BrainEngine, scope: RepairScope, selection: Selection, ledger: PrivateLabelsLedger) {
+export async function planRestore(engine: BrainEngine, scope: RepairScope, selection: Selection, ledger: PrivateLabelsLedger) {
   requireLegacyPart5Sql(engine, 'listLiveLabelRows');
   let unreadable = ledger.unreadable;
   const pages = new Set<string>();
