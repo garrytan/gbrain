@@ -1,3 +1,4 @@
+import { throwIfRequestAborted } from '../request-signal.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 
 /**
@@ -70,6 +71,7 @@ const num = (value: unknown): number => Number(value ?? 0);
  * formerly unspecified SQL ties deterministic and match the Rust store.
  */
 export async function readChatUsage(exec: LegacyUnscopedRead, days: number): Promise<ChatUsageWindow> {
+  throwIfRequestAborted();
   const rows = await exec.executeRaw<Record<string, unknown>>(READ_CHAT_USAGE_SQL, [days]);
   const [since] = await exec.executeRaw<{ since: string | null }>('SELECT min(created_at)::text AS since FROM chat_usage_log');
   return {

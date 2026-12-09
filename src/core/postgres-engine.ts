@@ -3980,10 +3980,10 @@ moveTwinRelationships(ids: twinMergeMoves.TwinMergeIds) { return twinMergeMoves.
 insertVolunteerEvents(rows: readonly VolunteerEventInsert[]) { return volunteerEventsImpl.insertVolunteerEvents(this, rows); }
 readVolunteerUsage(sourceIds: readonly string[], days: number) { return volunteerEventsImpl.readVolunteerUsage(this, sourceIds, days); }
 deleteVolunteerEventsOlderThan(ttlDays: number) { return volunteerEventsImpl.deleteVolunteerEventsOlderThan(this, ttlDays); }
-listStaleSyncSourceIds() { return sourcesImpl.listStaleSyncSourceIds(unscopedExecutor(this.engineSql, 'sources: the advisor read it unscoped through executeRaw')); }
+listStaleSyncSourceIds() { return sourcesImpl.listStaleSyncSourceIds(unscopedExecutor(refuseAborted(this.engineSql), 'sources: the advisor read it unscoped through executeRaw')); }
 readSoleSourceId() { return this.engineSqlRead(exec => sourcesImpl.readSoleSourceId(unscopedExecutor(exec, 'sources: the corpus source check read it unscoped through executeRaw'))); }
 lockAllSourceRows(mode: 'update' | 'share') { return sourcesImpl.lockAllSourceRows(this.autocommitSql, mode); }
-readSourceChunkerVersion(sourceId: string) { return sourcesImpl.readSourceChunkerVersion(unscopedExecutor(this.engineSql, 'sources: sync preflight read it unscoped through executeRaw'), sourceId); }
+readSourceChunkerVersion(sourceId: string) { return sourcesImpl.readSourceChunkerVersion(unscopedExecutor(refuseAborted(this.engineSql), 'sources: sync preflight read it unscoped through executeRaw'), sourceId); }
 setSourceChunkerVersion(sourceId: string, version: string) { return sourcesImpl.setSourceChunkerVersion(this.autocommitSql, sourceId, version); }
 writeSourceUpstreamObservation(sourceId: string, observed: sourcesImpl.SourceUpstreamObservation) { return sourcesImpl.writeSourceUpstreamObservation(this.autocommitSql, sourceId, observed); }
 hasOAuthBoundSourceColumn() { return graduationDrainImpl.hasOAuthBoundSourceColumn(this.executeRaw.bind(this)); }
@@ -3993,8 +3993,8 @@ linkRelationshipKeysForPages(pageIds: readonly number[]) { return linkTemporalIm
 staleLinkRelationshipKeys(limit: number) { return this.preparationRead(exec => linkTemporalImpl.staleLinkRelationshipKeys(unscopedExecutor(exec, 'link temporal: master engine.executeRaw, unscoped'), limit)); }
 removeManualLinkTransitions(rel: { from: string; to: string; linkType?: string; sourceId: string; databaseOnly?: boolean }) { return linkTemporalImpl.removeManualLinkTransitions(unscopedExecutor(this.autocommitSql, 'link temporal: master engine.executeRaw, unscoped'), rel); }
 edgeValidityCounts(opts: { sourceIds?: readonly string[]; staleLimit: number }) { return linkTemporalImpl.edgeValidityCounts(unscopedExecutor(this.autocommitSql, 'link temporal: master engine.executeRaw, unscoped'), opts); }
-listPageStatusByRef(refs: ReadonlyArray<{ source_id: string; slug: string }>, scope: { excludePrivate: boolean; includeQuarantined?: boolean }) { return linkTemporalImpl.listPageStatusByRef(unscopedExecutor(this.autocommitSql, 'link temporal: master engine.executeRaw, unscoped'), refs, scope); }
-readPageReferenceDate(sourceId: string, slug: string) { return linkTemporalImpl.readPageReferenceDate(unscopedExecutor(this.autocommitSql, 'link temporal: master engine.executeRaw, unscoped'), sourceId, slug); }
+listPageStatusByRef(refs: ReadonlyArray<{ source_id: string; slug: string }>, scope: { excludePrivate: boolean; includeQuarantined?: boolean }) { return linkTemporalImpl.listPageStatusByRef(unscopedExecutor(refuseAborted(this.autocommitSql), 'link temporal: master engine.executeRaw, unscoped'), refs, scope); }
+readPageReferenceDate(sourceId: string, slug: string) { return linkTemporalImpl.readPageReferenceDate(unscopedExecutor(refuseAborted(this.autocommitSql), 'link temporal: master engine.executeRaw, unscoped'), sourceId, slug); }
 replaceSearchVectorTriggerFunction(target: 'pages' | 'chunks', lang: string) { return searchVectorImpl.replaceSearchVectorTriggerFunction(unscopedExecutor(this.autocommitSql, 'link temporal: master engine.executeRaw, unscoped'), target, lang); }
 backfillSearchVectors(target: 'pages' | 'chunks', opts: Pick<VectorBackfillOpts, 'lang' | 'checkpoint' | 'tick'>) { return target === 'pages' ? backfillPageVectors(this, opts) : backfillChunkVectors(this, opts); }
 ensureFactsKeywordIndex(lang: string, notice?: (line: string) => void) { return ensureFactsFtsIndex(this, { lang, version: 0, notice }); }
@@ -4007,7 +4007,7 @@ listCatalogForeignKeys() { return graduationCatalog.listCatalogForeignKeys(this)
 async countZeroWeightWithTakes() { return takesReads.countZeroWeightWithTakes(this); }
 readDoctorSources<V extends doctorSourcesImpl.DoctorSourceVariant>(variant: V, scope?: doctorSourcesImpl.DoctorSourceScope) { return doctorSourcesImpl.readDoctorSources(this.executeRaw.bind(this), variant, scope); }
 recordHeldGenerationRow(key: generationsImpl.GenerationRowKey, row: generationsImpl.HeldGenerationRow) { return generationsImpl.recordHeldGenerationRow(this.executeRaw.bind(this), key, row); }
-renameSource(sourceId: string, name: string) { return sourcesImpl.renameSource(this.autocommitSql, sourceId, name); }
+renameSource(sourceId: string, name: string) { return sourcesImpl.renameSource(refuseAborted(this.autocommitSql), sourceId, name); }
 advanceSourceCommit(sourceId: string, commit: string, newestContentAt?: string | null) { return sourcesImpl.advanceSourceCommit(this.autocommitSql, sourceId, commit, newestContentAt); }
 writeLinkRelationshipState(write: RelationshipStateWrite) { return linkTemporalImpl.writeLinkRelationshipState(unscopedExecutor(this.autocommitSql, 'link temporal: inherited executor'), write); }
 writeManualLinkTransitions(rel: linkTemporalImpl.ManualLinkRelationship, rows: ReadonlyArray<{ kind: 'start' | 'end'; occurred_on: string }>) { return linkTemporalImpl.writeManualLinkTransitions(unscopedExecutor(this.autocommitSql, 'link temporal: inherited executor'), rel, rows); }

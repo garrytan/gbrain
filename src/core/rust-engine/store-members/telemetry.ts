@@ -1,3 +1,4 @@
+import { throwIfRequestAborted } from '../../request-signal.ts';
 import type { ChatUsageAggregateRow, ChatUsageLogRow, ChatUsageWindow } from '../../engine-sql/chat-usage.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
@@ -8,6 +9,7 @@ export const logChatUsage: StoreMember<[row: ChatUsageLogRow], void> = async (br
 };
 
 export const readChatUsage: StoreMember<[days: number], ChatUsageWindow> = async (brain, days) => {
+  throwIfRequestAborted();
   const out: { rows: Array<Record<string, unknown>>; logged_since: string | null } =
     await storeCall({ member: 'readChatUsage' }, () => brain.readChatUsage(days ?? null));
   const rows: ChatUsageAggregateRow[] = out.rows.map((row) => ({
