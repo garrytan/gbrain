@@ -1,6 +1,0 @@
-test/engine-parity/part6-telemetry-proof.test.ts(39,16): error TS2339: Property 'bumpPageRetrievals' does not exist on type 'BrainEngine'.
-test/helpers/postgres-engine-sql-cases.ts(261,3): error TS1117: An object literal cannot have multiple properties with the same name.
-test/helpers/postgres-engine-sql-cases.ts(262,3): error TS1117: An object literal cannot have multiple properties with the same name.
-test/helpers/postgres-engine-sql-cases.ts(263,3): error TS1117: An object literal cannot have multiple properties with the same name.
-test/helpers/postgres-engine-sql-cases.ts(264,3): error TS1117: An object literal cannot have multiple properties with the same name.
-test/helpers/postgres-engine-sql-cases.ts(265,3): error TS1117: An object literal cannot have multiple properties with the same name.
