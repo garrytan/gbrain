@@ -238,7 +238,7 @@
   "skillpack-check/SKILL.md": "0d2d2d201ed72e19b47d7e3743b5bbdfb5c2655d1f34d29447c601fca3908f9e",
   "skillpack-harvest/SKILL.md": "787cabe94aa40e693c700b38190072f97a33a28f55283963deed0391d717a25b",
   "skillpack-harvest/routing-eval.jsonl": "cb4783288e95af3132b32ecb40a54cffc095f57b36240f96a25c2d2adf5e68c6",
-  "skills.lock.history.json": "81dcb7d22319a7ab2a1963c65b0e1775369b2c07f79204ef93c5895fd3d1f584",
+  "skills.lock.history.json": "55948861d31b342cb31674146c1dc91037d549910e44aae7343359cc4312ebd2",
   "smoke-test/SKILL.md": "f5099e1d2ab9dc6827096249e68414f7ae357c29b39fb069a54bb7fb74f414a5",
   "soul-audit/SKILL.md": "7a48e180849f7502d332878c443397f90a3756f45caa94f76bcfcc7c997469c8",
   "storage-manifest/SKILL.md": "1debbefba61007a17cda1525496875d1edfde90642adf3ec031f25a71724807e",
@@ -253,5 +253,5 @@
   "voice-note-ingest/routing-eval.jsonl": "374aaec16fbde336d1e376edce89e51adc4ecaa93c13fb4a69b967ba299b8742",
   "webhook-transforms/RUNNER.md": "3b7e206d04e3669b03949c62461df6c57a8dd71d65dd2bc89360400e0d62878a",
   "webhook-transforms/SKILL.md": "41dd76d245a4fde09eec06beac52cc49f588564cd35445c2679e774a4b620393",
-  "webhook-transforms/hardening.md": "cc6b391e6827db8ad2dfd6d62f8379e11f9a5dfbe9ae9afec45849543d5aed88"
+  "webhook-transforms/hardening.md": "2a3db79bd0d111ae6a9a1dc1ee53e135354aef50942a61128b3fcf1de7444b39"
 }
