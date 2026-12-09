@@ -324,6 +324,7 @@ export function hasPrivateClassMemberDeclaration(source: ts.SourceFile | undefin
   if (!source) return false;
   return source.statements.some((statement) => ts.isClassDeclaration(statement) && statement.name?.text === className &&
     statement.members.some((member) => Boolean(ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Private) &&
+      !(ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Ambient) &&
       member.name !== undefined && ts.isIdentifier(member.name) && member.name.text === memberName));
 }
 

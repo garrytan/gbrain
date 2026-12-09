@@ -40,15 +40,16 @@ import { EXTRA_READ_CASES, SQL_CASES, runCase, withPinnedSqlEnvironment, type Sq
 import type { RecordedStatement } from './helpers/fake-postgres-sql.ts';
 
 const ENGINE_FILE = join(import.meta.dir, '..', 'src', 'core', 'postgres-engine.ts');
-const FACADE_FILE = join(import.meta.dir, '..', 'src', 'core', 'postgres-engine', 'facade-members.ts');
 const HELPER = 'withScopedReadTransaction';
 
 interface AstMember { directCallSites: number; calls: string[] }
 
 function scanEngineAst(): Record<string, AstMember> {
   // test-reads-source-ok[structural]: EO4 pins master's per-method RLS scoping by AST call-site scan of the engine class
+  const text = readFileSync(ENGINE_FILE, 'utf8');
+  const sf = ts.createSourceFile(ENGINE_FILE, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const out: Record<string, AstMember> = {};
-  const visitClass = (sf: ts.SourceFile, cls: ts.ClassDeclaration) => {
+  const visitClass = (cls: ts.ClassDeclaration) => {
     for (const m of cls.members) {
       if (!(ts.isMethodDeclaration(m) || ts.isGetAccessorDeclaration(m)) || !m.name || !m.body) continue;
       const name = m.name.getText(sf);
@@ -66,10 +67,7 @@ function scanEngineAst(): Record<string, AstMember> {
       out[name] = entry;
     }
   };
-  for (const [path, className] of [[ENGINE_FILE, 'PostgresEngine'], [FACADE_FILE, 'PostgresFacadeMembers']] as const) {
-    const sf = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-    ts.forEachChild(sf, (n) => { if (ts.isClassDeclaration(n) && n.name?.text === className) visitClass(sf, n); });
-  }
+  ts.forEachChild(sf, (n) => { if (ts.isClassDeclaration(n) && n.name?.text === 'PostgresEngine') visitClass(n); });
   return out;
 }
 

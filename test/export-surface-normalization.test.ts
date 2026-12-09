@@ -120,18 +120,34 @@ test('private move verification rejects comment-only facade helpers', () => {
   expect(hasPrivateClassMemberDeclaration(source, 'PostgresFacadeMembers', 'chunkRead')).toBe(false);
 });
 
-test('export capture does not treat a comment as a moved private helper', () => {
-  const file = join(import.meta.dir, '..', 'src', 'core', 'postgres-engine', 'facade-members.ts');
+test('private move verification rejects type-only facade helpers', () => {
+  const source = ts.createSourceFile('facade.ts', `
+    class PostgresFacadeMembers {
+      declare private readonly chunkRead: unknown;
+    }
+  `, ts.ScriptTarget.Latest, true);
+
+  expect(hasPrivateClassMemberDeclaration(source, 'PostgresFacadeMembers', 'chunkRead')).toBe(false);
+});
+
+test('export capture does not treat comments as the restored private helper', () => {
+  const file = join(import.meta.dir, '..', 'src', 'core', 'postgres-engine.ts');
+  const facadeFile = join(import.meta.dir, '..', 'src', 'core', 'postgres-engine', 'facade-members.ts');
   const original = readFileSync(file, 'utf8');
-  const privateHelper = '    private get chunkRead() { return unscopedExecutor(refuseAborted(this.engineSql), \'chunk reads: master engine.executeRaw, unscoped\'); }';
+  const facadeOriginal = readFileSync(facadeFile, 'utf8');
+  const privateHelper = '  private get chunkRead() { return unscopedExecutor(refuseAborted(this.engineSql), \'chunk reads: master engine.executeRaw, unscoped\'); }';
+  const companionType = '  declare private readonly chunkRead: ReturnType<typeof unscopedExecutor>;';
   expect(original).toContain(privateHelper);
+  expect(facadeOriginal).toContain(companionType);
   try {
-    writeFileSync(file, original.replace(privateHelper, '    // private chunkRead'));
+    writeFileSync(file, original.replace(privateHelper, '  // private chunkRead'));
+    writeFileSync(facadeFile, facadeOriginal.replace(companionType, '  // private chunkRead'));
     const prior = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'goldens', 'exports', 'types.json'), 'utf8')) as { golden: Record<string, TypeSurfaceEntry[]> };
     const postgres = typeSurface({ preserveSpellingFrom: prior.golden })['.']?.find((entry) => entry.name === 'PostgresEngine');
     expect(postgres?.members).not.toContain('private chunkRead');
   } finally {
     writeFileSync(file, original);
+    writeFileSync(facadeFile, facadeOriginal);
   }
 }, 120_000);
 
