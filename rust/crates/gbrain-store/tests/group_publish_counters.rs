@@ -70,6 +70,16 @@ fn a_counter_key_named_twice_reserves_the_recovery_bytes_once() {
 }
 
 #[test]
+fn missing_or_empty_counter_keys_do_not_record_a_recovery() {
+    let dir = TempDir::new("group-recovery-counter-set");
+    let store = open(&dir);
+    let id = running_request(&store);
+    assert_eq!(record(&store, &id, &["brain", "missing"]), json!([]));
+    assert_eq!(record(&store, &id, &[]), json!([]));
+    assert_eq!(recovery_bytes(&store), 0);
+}
+
+#[test]
 fn a_counter_key_named_twice_frees_the_recovery_bytes_once() {
     let dir = TempDir::new("group-recovery-clear");
     let store = open(&dir);

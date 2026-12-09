@@ -4,6 +4,7 @@ import { existingHostIdFor, hostIdFor } from './identity.ts';
 import type { SqlEngine } from './model.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import type { BrainEngine } from '../engine.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 /** Writers older than this may still delete database-only timeline rows during publication. */
 export const WRITER_VERSION_FLOOR = '0.60.5.0';
@@ -50,6 +51,7 @@ const iso = (value: unknown) => value === null || value === undefined ? null : n
 
 /** Latest admitter and consumer version per host and principal across all retained requests, newest first. */
 export async function listWriterVersions(engine: SqlEngine, limit = 50): Promise<ObservedWriterVersion[]> {
+  requireLegacyPart5Sql(engine, 'listWriterVersions');
   const rows = await engine.executeRaw<{ role: 'admitter' | 'consumer'; host_id: string | null; principal: string; version: string | null; last_seen: unknown }>(
     `SELECT * FROM (
       SELECT DISTINCT ON (admitter_host_id,principal_kind,principal_id) 'admitter' AS role,admitter_host_id::text AS host_id,
@@ -74,6 +76,7 @@ export interface RecentWriterVersion extends ObservedWriterVersion { requests: n
  * host falls back to the worktree owner, the only host that can publish a filesystem request.
  */
 export async function recentWriterVersions(engine: SqlEngine, days = 7): Promise<RecentWriterVersion[]> {
+  requireLegacyPart5Sql(engine, 'recentWriterVersions');
   const rows = await engine.executeRaw<{ role: 'admitter' | 'consumer'; host_id: string | null; principal: string; version: string | null; last_seen: unknown; requests: number }>(
     `WITH cutoff AS (SELECT writer_version_cutoff AS at FROM persistence_brain WHERE singleton=1 AND writer_version_cutoff IS NOT NULL),
     recent AS (SELECT r.*,COALESCE(r.published_at,r.completed_at) AS publication FROM persistence_requests r

@@ -9,12 +9,17 @@ import {
   REQUIRED_CAPABILITIES,
   capabilitiesForEngineKind,
   hasCapability,
+  lacksRawSql,
   missingCapabilities,
   requiredCapabilities,
   type Capability,
 } from '../src/core/engine-capabilities.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { PGlite } from '@electric-sql/pglite';
+import { pgliteExecutor } from '../src/core/engine-sql/dialect-pglite.ts';
+import { POSTGRES_CAPABILITIES } from '../src/core/engine-sql/dialect-postgres.ts';
+import { requireLegacyPart5Sql } from '../src/core/legacy-part5-surface.ts';
 
 const shared = ENGINE_CAPABILITIES.filter(c => c !== 'single_owner' && c !== 'postgres_admin');
 
@@ -89,5 +94,30 @@ describe('engine capabilities', () => {
   test('an engine without raw SQL is refused an unlisted operation, naming raw_sql', () => {
     const typedOnly = { capabilities: new Set<Capability>(['pages', 'chunks']) as ReadonlySet<Capability> };
     expect(missingCapabilities(typedOnly, 'operation', 'put_page')).toEqual(['raw_sql']);
+  });
+
+  test('lacksRawSql distinguishes engine sets from dialect flags and callable SQL proxy properties', () => {
+    expect(lacksRawSql(pglite)).toBe(false);
+    expect(lacksRawSql(postgres)).toBe(false);
+    const typedOnly = { capabilities: new Set<Capability>(['pages']) };
+    expect(lacksRawSql(typedOnly)).toBe(true);
+    expect(() => requireLegacyPart5Sql(typedOnly, 'purgeSecretsForSlugs')).toThrow('raw_sql');
+    expect(lacksRawSql({ capabilities: { has: (cap: Capability) => cap === 'pages' } })).toBe(true);
+    expect(lacksRawSql({ capabilities: POSTGRES_CAPABILITIES })).toBe(false);
+    expect(lacksRawSql({})).toBe(false);
+    const callable = Object.assign(() => {}, { has: () => { throw new Error('not a capability set'); } });
+    expect(lacksRawSql(new Proxy({}, { get: () => callable }))).toBe(false);
+  });
+
+  test('lacksRawSql permits guarded SQL on a real PGLite executor transaction', async () => {
+    const db = new PGlite();
+    try {
+      await pgliteExecutor(db).transaction(async tx => {
+        expect(tx.capabilities).toEqual({ maxBindParamsPerStatement: 30_000, transactionAdvisoryLocks: false, probesEmbeddingCast: false });
+        expect(lacksRawSql(tx)).toBe(false);
+        requireLegacyPart5Sql(tx, 'purgeSecretsForSlugs');
+        expect(await tx.executeRaw('SELECT 1::int AS allowed')).toEqual([{ allowed: 1 }]);
+      });
+    } finally { await db.close(); }
   });
 });
