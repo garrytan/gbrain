@@ -161,6 +161,28 @@ on:
       - 'test/shadow-follow*.test.ts'
       - 'test/shadow-reseed-process.test.ts'
       - 'test/shadow-store-admission.test.ts'
+      - 'test/bench-rust-owner-cleanup.test.ts'
+      - 'test/engine-swap-store-fence-owner.test.ts'
+      - 'test/minions/refusal-swallow-oneshot.test.ts'
+      - 'test/minions/refusal-swallow-worker.test.ts'
+      - 'test/refusal-swallow-autopilot.test.ts'
+      - 'test/refusal-swallow-ops.test.ts'
+      - 'test/rust-brain-migrate-commands.serial.test.ts'
+      - 'test/rust-cli-put.test.ts'
+      - 'test/rust-cli-register-client.serial.test.ts'
+      - 'test/rust-doctor-people-loss.test.ts'
+      - 'test/rust-engine-snapshot-overlay.test.ts'
+      - 'test/rust-export.serial.test.ts'
+      - 'test/rust-init-db-only.serial.test.ts'
+      - 'test/rust-owned-content-counts.test.ts'
+      - 'test/rust-owner-clients.test.ts'
+      - 'test/rust-owner-failover.test.ts'
+      - 'test/rust-raw-read-refusal.serial.test.ts'
+      - 'test/rust-seed-gap-gate-rederive-guest.test.ts'
+      - 'test/rust-store-newer-format-refusal.test.ts'
+      - 'test/serve-transport-application-name.test.ts'
+      - 'test/shadow-rechunk-chunk-ids.test.ts'
+      - 'test/engine-swap-run-postgres.serial.test.ts'
       - 'test/e2e/shadow-seed*.test.ts'
       - 'test/e2e/shadow-follow*.test.ts'
       - 'test/e2e/shadow-reseed.test.ts'
@@ -1029,9 +1051,9 @@ jobs:
           lane apply-migrations-rust-client-conflict "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-client-conflict -- bun test --timeout=900000 test/apply-migrations-rust-client-conflict.serial.test.ts"
           lane apply-migrations-rust-skill-adoption "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-skill-adoption -- bun test --timeout=900000 test/apply-migrations-rust-skill-adoption.serial.test.ts"
           lane engine-swap-kill "env $nosnap $arm bun test --timeout=300000 test/engine-swap-kill.serial.test.ts"
-          lane engine-swap-run-1of3 "env $nosnap $arm bun test --timeout=120000 test/engine-swap-run.serial.test.ts --test-name-pattern='1/3'"
-          lane engine-swap-run-2of3 "env $nosnap $arm bun test --timeout=120000 test/engine-swap-run.serial.test.ts --test-name-pattern='2/3'"
-          lane engine-swap-run-3of3 "env $nosnap $arm bun test --timeout=120000 test/engine-swap-run.serial.test.ts --test-name-pattern='3/3'"
+          lane engine-swap-run-1of3 "env $nosnap $arm GBRAIN_TEST_PART=1/3 $req bash scripts/run-with-receipt.sh rust-store engine-swap-run-1of3 -- bun test --timeout=120000 test/engine-swap-run.serial.test.ts"
+          lane engine-swap-run-2of3 "env $nosnap $arm GBRAIN_TEST_PART=2/3 $req bash scripts/run-with-receipt.sh rust-store engine-swap-run-2of3 -- bun test --timeout=120000 test/engine-swap-run.serial.test.ts"
+          lane engine-swap-run-3of3 "env $nosnap $arm GBRAIN_TEST_PART=3/3 $req bash scripts/run-with-receipt.sh rust-store engine-swap-run-3of3 -- bun test --timeout=120000 test/engine-swap-run.serial.test.ts"
           lane mcp-receipts "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=150000 test/rust-mcp-receipts.serial.test.ts"
           lane managed-holds "env $nosnap $arm bun test --timeout=120000 test/rust-managed-hold.test.ts test/rust-managed-recovery-hold.test.ts test/rust-skill-activation-serialized.test.ts"
           lane addon-history-guards "env $arm $req bash scripts/run-with-receipt.sh rust-store addon-history-guards -- bun test --timeout=120000 test/belief-history-master-oracle.test.ts test/facts-slot-history-gbra574.test.ts test/git-gap-provider-three-engine.test.ts test/questions-rust-stops.test.ts test/rust-engine-chronicle-master-guards.test.ts test/rust-engine-fact-entity-first-guards.test.ts test/rust-engine-fact-entity-first-standalone-guards.test.ts"
@@ -1041,6 +1063,11 @@ jobs:
           lane addon-rust-serial "env $nosnap $arm $req bash scripts/run-with-receipt.sh rust-store addon-rust-serial -- bun test --timeout=900000 test/extract-mentions-engines.serial.test.ts test/managed-commands-over-owner-socket.serial.test.ts test/rust-init-embedding-width.serial.test.ts test/rust-init-first-run-migrations.serial.test.ts test/rust-jsonb-key-order.serial.test.ts test/rust-remember-embedding-config.serial.test.ts test/rust-vector-search-cli.serial.test.ts test/rust-writer-failures-source-check.serial.test.ts test/single-consumer-second-process.serial.test.ts"
           lane addon-managed-refresh "env $nosnap $arm $req bash scripts/run-with-receipt.sh rust-store addon-managed-refresh -- bun test --timeout=120000 test/rust-managed-refresh-hold.test.ts"
           lane addon-page-purge "env $arm $req bash scripts/run-with-receipt.sh rust-store addon-page-purge -- bun test --timeout=120000 test/page-purge-rust-refusal.test.ts test/rust-write-gate-hold-codec.test.ts"
+          lane part9-addon-contracts-1 "env $nosnap $arm $req bash scripts/run-with-receipt.sh rust-store part9-addon-contracts-1 -- bun test --timeout=300000 test/bench-rust-owner-cleanup.test.ts test/engine-swap-store-fence-owner.test.ts test/minions/refusal-swallow-oneshot.test.ts test/minions/refusal-swallow-worker.test.ts test/refusal-swallow-autopilot.test.ts"
+          lane part9-addon-contracts-2 "env $nosnap $arm $req bash scripts/run-with-receipt.sh rust-store part9-addon-contracts-2 -- bun test --timeout=300000 test/refusal-swallow-ops.test.ts test/rust-brain-migrate-commands.serial.test.ts test/rust-cli-put.test.ts test/rust-cli-register-client.serial.test.ts test/rust-doctor-people-loss.test.ts"
+          lane part9-addon-contracts-3 "env $nosnap $arm $req bash scripts/run-with-receipt.sh rust-store part9-addon-contracts-3 -- bun test --timeout=300000 test/rust-engine-snapshot-overlay.test.ts test/rust-export.serial.test.ts test/rust-init-db-only.serial.test.ts test/rust-owned-content-counts.test.ts test/rust-owner-clients.test.ts"
+          lane part9-addon-contracts-4 "env $nosnap $arm $req bash scripts/run-with-receipt.sh rust-store part9-addon-contracts-4 -- bun test --timeout=300000 test/rust-owner-failover.test.ts test/rust-raw-read-refusal.serial.test.ts test/rust-seed-gap-gate-rederive-guest.test.ts test/rust-store-newer-format-refusal.test.ts test/serve-transport-application-name.test.ts"
+          lane part9-addon-contracts-5 "env $nosnap $arm $req bash scripts/run-with-receipt.sh rust-store part9-addon-contracts-5 -- bun test --timeout=300000 test/shadow-rechunk-chunk-ids.test.ts"
           lane write-compare "env $req bash scripts/run-with-receipt.sh rust-store write-compare -- $t test/shadow-write-compare.test.ts"   # 182
           lane cli-parity "env $req bash scripts/run-with-receipt.sh rust-cli parity -- $t test/rust-cli-parity.serial.test.ts"   # 147
           lane private-reads "env $req bash scripts/run-with-receipt.sh rust-private-reads private-reads -- $t test/rust-engine-private-reads.test.ts"
@@ -1405,7 +1432,7 @@ jobs:
           GBRAIN_TEST_SEED_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
-          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=240000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts test/e2e/shadow-seed-converge.test.ts test/e2e/shadow-seed-pieces.test.ts test/e2e/shadow-seed-pg17.test.ts test/e2e/shadow-reseed.test.ts test/e2e/shadow-owner-only-marks-lock.test.ts test/e2e/shadow-write-compare.test.ts test/e2e/shadow-follow-limited-reads.test.ts test/e2e/legacy-v353-seed-export.test.ts
+          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=240000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts test/e2e/shadow-seed-converge.test.ts test/e2e/shadow-seed-pieces.test.ts test/e2e/shadow-seed-pg17.test.ts test/e2e/shadow-reseed.test.ts test/e2e/shadow-owner-only-marks-lock.test.ts test/e2e/shadow-write-compare.test.ts test/e2e/shadow-follow-limited-reads.test.ts test/e2e/legacy-v353-seed-export.test.ts test/engine-swap-run-postgres.serial.test.ts
       # gbrain sources restore on a managed brain, through writer administration, on all three engines: the restore
       # commits, federates the source again and names the remote-written pages it exposes. The parity job above has no
       # database, so the PostgreSQL arm runs here. Its own receipt lane, checked in the same step.
