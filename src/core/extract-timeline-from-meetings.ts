@@ -75,6 +75,7 @@ interface MeetingTimelineRow { date: string; summary: string; source: string; me
 interface MeetingRow {
   id: number;
   trust_tier: string | null;
+  content_hash: string | null;
   slug: string;
   source_id: string;
   title: string;
@@ -117,7 +118,7 @@ export async function extractTimelineFromMeetings(
   const sourceFilter = opts.sourceIdFilter ? `AND source_id = $1` : '';
   const meetingParams = opts.sourceIdFilter ? [opts.sourceIdFilter] : [];
   const meetings = await engine.executeRaw<MeetingRow>(
-    `SELECT id, trust_tier, slug, source_id, title, effective_date, frontmatter, import_filename,
+    `SELECT id, trust_tier, content_hash, slug, source_id, title, effective_date, frontmatter, import_filename,
             created_at, updated_at, compiled_truth, COALESCE(timeline, '') AS timeline,
             ${folderRestrictedSql('pages')} AS folder_restricted
        FROM pages
@@ -170,7 +171,7 @@ export async function extractTimelineFromMeetings(
   // timeline row on an open attendee page would carry the meeting's title and date to other callers (GST-3032).
   const ownerOnlySources = new Map<string, boolean>();
 
-  const batch: Array<{ row: TimelineBatchInput; meetingId: number }> = [];
+  const batch: Array<{ row: TimelineBatchInput; meetingId: number; meetingTitle: string; meetingTier: string | null; meetingContentHash: string | null }> = [];
   // #5575 I2: the rows restate their meeting (no model), so a batch holds one meeting tier and is stamped with it.
   const batchInputs: TaintInput[] = [];
   const gateCfg = await derivedGateConfig(engine);
@@ -192,24 +193,31 @@ export async function extractTimelineFromMeetings(
         // #5575 B3: the meeting title lands on other pages, so each row passes the write gate at the meeting's tier.
         const kept = batch.map(item => ({ ...item, assessment: assessTimelineForGate(item.row, derivedGateInput(trust), gateCfg) })).filter(r => timelineRowAllowed(r.assessment));
         gateSkipped += batch.length - kept.length;
-        entriesCreated += kept.length === 0 ? 0 : await maintenanceTransaction(engine, async tx => {
+        const committed = kept.length === 0 ? { count: 0, touched: [] as string[] } : await maintenanceTransaction(engine, async tx => {
           const elig = await loadLiveMeetingTimelineEligibility(
             tx,
             kept.map(r => r.meetingId),
             kept.map(r => ({ sourceId: r.row.source_id ?? 'default', slug: r.row.slug })),
           );
-          const liveKept = kept.filter(r =>
-            elig.liveMeetingIds.has(r.meetingId)
-            && elig.liveTargetKeys.has(`${r.row.source_id ?? 'default'}::${r.row.slug}`),
-          );
-          if (liveKept.length === 0) return 0;
+          const liveKept = kept.filter(r => {
+            const meeting = elig.liveMeetings.get(r.meetingId);
+            return meeting !== undefined
+              && meeting.title === r.meetingTitle
+              && meeting.trustTier === r.meetingTier
+              && meeting.contentHash === r.meetingContentHash
+              && elig.liveTargetKeys.has(`${r.row.source_id ?? 'default'}::${r.row.slug}`);
+          });
+          if (liveKept.length === 0) return { count: 0, touched: [] as string[] };
           const count = await tx.addTimelineEntriesBatch(liveKept.map(r => r.row));
+          const touched: string[] = [];
           for (const r of liveKept) {
             await recordTimelineFlag(tx, r.assessment, r.row);
-            entitiesTouched.add(`${r.row.source_id ?? 'default'}::${r.row.slug}`);
+            touched.push(`${r.row.source_id ?? 'default'}::${r.row.slug}`);
           }
-          return count;
+          return { count, touched };
         }, trust);
+        entriesCreated += committed.count;
+        for (const key of committed.touched) entitiesTouched.add(key);
       } catch (e) {
         // #2057: do NOT swallow. A bare `catch {}` here hid a brain-wide
         // timeline-write failure (the run reported 0 entries with no error).
@@ -327,6 +335,9 @@ export async function extractTimelineFromMeetings(
     for (const t of targets.values()) {
       batch.push({
         meetingId: Number(meeting.id),
+        meetingTitle: meeting.title,
+        meetingTier: meeting.trust_tier ?? null,
+        meetingContentHash: meeting.content_hash ?? null,
         row: {
           slug: t.slug,
           source_id: t.source_id,

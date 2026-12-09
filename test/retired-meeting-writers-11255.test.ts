@@ -711,4 +711,135 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
       },
     });
   }, 120_000);
+
+  test('p8 #1 (resolve): isRetiredPageFrontmatter stays linear on long space-padded metadata', () => {
+    const start = performance.now();
+    expect(isRetiredPageFrontmatter({ merged_into: ' '.repeat(100_000) })).toBe(false);
+    expect(isRetiredPageFrontmatter({ merged_into: ' '.repeat(100_000) + 'a' })).toBe(true);
+    expect(isRetiredPageFrontmatter({ superseded_by: '\t' })).toBe(true);
+    expect(performance.now() - start).toBeLessThan(200);
+  });
+
+  test('p8 #2 (timeline flush): unmanaged flush drops rows whose meeting title/tier changed before lock and avoids OR Seq Scan', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-tl-drift', 'src-tl-drift', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await importFromContent(engine, 'people/alice-drift', '---\ntype: person\ntitle: Alice Drift\n---\n', { noEmbed: true, sourceId: 'src-tl-drift' });
+    await importFromContent(engine, 'meetings/drift-m', '---\ntype: meeting\ntitle: Original Title\ndate: 2026-06-10\n---\n\nDiscussed with Alice Drift.\n', { noEmbed: true, sourceId: 'src-tl-drift' });
+
+    let drifted = false;
+    const origExec = engine.executeRaw.bind(engine);
+    (engine as any).executeRaw = async (...args: any[]) => {
+      const res = await (origExec as any)(...args);
+      if (!drifted && typeof args[0] === 'string' && args[0].includes("l.link_type = 'attended'")) {
+        drifted = true;
+        delete (engine as any).executeRaw;
+        await origExec(
+          "UPDATE pages SET title = 'Corrected Title', trust_tier = 'external_untrusted' WHERE source_id = 'src-tl-drift' AND slug = 'meetings/drift-m'",
+        );
+      }
+      return res;
+    };
+    try {
+      const res = await extractTimelineFromMeetings(engine, { sourceIdFilter: 'src-tl-drift' });
+      expect(res.entries_created).toBe(0);
+    } finally {
+      delete (engine as any).executeRaw;
+    }
+    const written = await engine.executeRaw<{ summary: string }>(
+      "SELECT t.summary FROM timeline_entries t JOIN pages p ON p.id = t.page_id WHERE p.source_id = 'src-tl-drift'",
+    );
+    expect(written).toEqual([]);
+  });
+
+  test('p8 #3 (chronicle): restoring a skipped/judge_input_unchanged revision after retirement reopens it for discovery', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-unchanged', 'src-unchanged', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await engine.setConfig('auto_chronicle', 'true');
+    await engine.executeRaw(
+      "INSERT INTO config (key, value) VALUES ('chronicle.activated_at', (now() - interval '1 day')::text) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    );
+    const bodyB = `---\ntype: meeting\ntitle: Tail Edit Meeting\ndate: ${TODAY}\n---\n\n` + 'Substantive product milestone review discussion with concrete dates and owners. '.repeat(5);
+    const bodyC = `---\ntype: meeting\ntitle: Tail Edit Meeting\ndate: ${TODAY}\nmerged_into: meetings/other\n---\n\n` + 'Substantive product milestone review discussion with concrete dates and owners. '.repeat(5);
+
+    await importFromContent(engine, 'meetings/unchanged-reopen', bodyC, { noEmbed: true, sourceId: 'src-unchanged' });
+    const [pC] = await engine.executeRaw<{ id: number; content_hash: string }>(
+      "SELECT id, content_hash FROM pages WHERE source_id = 'src-unchanged' AND slug = 'meetings/unchanged-reopen'",
+    );
+    await importFromContent(engine, 'meetings/unchanged-reopen', bodyB, { noEmbed: true, sourceId: 'src-unchanged' });
+    const [pB] = await engine.executeRaw<{ content_hash: string }>(
+      "SELECT content_hash FROM pages WHERE source_id = 'src-unchanged' AND slug = 'meetings/unchanged-reopen'",
+    );
+
+    // 1. B was earlier skipped as judge_input_unchanged (t-10m)
+    await engine.executeRaw(
+      "INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, reason, trigger, next_attempt_at, updated_at) VALUES ('src-unchanged', $1, $2, $3, 'meetings/unchanged-reopen', 'skipped', 'judge_input_unchanged', 'auto', NULL, now() - interval '10 minutes')",
+      [pC.id, pB.content_hash, CHRONICLE_EXTRACTOR_VERSION],
+    );
+    // 2. Later retirement C completed (t-1m), removing the prior events
+    await engine.executeRaw(
+      "INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, reason, trigger, next_attempt_at, updated_at) VALUES ('src-unchanged', $1, $2, $3, 'meetings/unchanged-reopen', 'skipped', 'retired_page', 'auto', NULL, now() - interval '1 minute')",
+      [pC.id, pC.content_hash, CHRONICLE_EXTRACTOR_VERSION],
+    );
+
+    // 3. Page is now restored to B -> discovery must reopen B to pending
+    await runPhaseChronicle(engine, { dryRun: false, maxItems: 0 });
+    const [rowB] = await engine.executeRaw<{ state: string; reason: string | null }>(
+      "SELECT state, reason FROM chronicle_page_state WHERE source_id = 'src-unchanged' AND page_id = $1 AND content_hash = $2 AND extractor_version = $3",
+      [pC.id, pB.content_hash, CHRONICLE_EXTRACTOR_VERSION],
+    );
+    expect(rowB.state).toBe('pending');
+    expect(rowB.reason).toBeNull();
+  });
+
+  test('p8 #4 (chronicle): queued retirement drains even when no chat provider is configured', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-nochat', 'src-nochat', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await engine.setConfig('auto_chronicle', 'true');
+    await engine.executeRaw(
+      "INSERT INTO config (key, value) VALUES ('chronicle.activated_at', (now() - interval '1 day')::text) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    );
+    const bodyRetired = '---\ntype: meeting\ntitle: NoChat Retired\ndate: 2026-06-12\nmerged_into: meetings/other\n---\n\n' + 'Substantive discussion content. '.repeat(5);
+    await importFromContent(engine, 'meetings/nochat-retire', bodyRetired, { noEmbed: true, sourceId: 'src-nochat' });
+    const [pR] = await engine.executeRaw<{ id: number; content_hash: string }>(
+      "SELECT id, content_hash FROM pages WHERE source_id = 'src-nochat' AND slug = 'meetings/nochat-retire'",
+    );
+    await importFromContent(
+      engine,
+      'life/2026/06/nochat-evt',
+      '---\ntype: event\ntitle: Old Event\ncaptured_via: life-chronicle:auto\nevent:\n  depth: meetings/nochat-retire\n---\n\nEvent body.\n',
+      { noEmbed: true, sourceId: 'src-nochat' },
+    );
+    const [evtPage] = await engine.executeRaw<{ content_hash: string }>(
+      "SELECT content_hash FROM pages WHERE source_id = 'src-nochat' AND slug = 'life/2026/06/nochat-evt'",
+    );
+    await engine.executeRaw(
+      "INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, reason, trigger, event_slugs, event_hashes, updated_at) VALUES ('src-nochat', $1, 'old-live-hash', $2, 'meetings/nochat-retire', 'extracted', NULL, 'auto', ARRAY['life/2026/06/nochat-evt'], ARRAY[$3], now() - interval '10 minutes')",
+      [pR.id, CHRONICLE_EXTRACTOR_VERSION, evtPage.content_hash],
+    );
+    await engine.executeRaw(
+      "INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, reason, trigger, next_attempt_at, updated_at) VALUES ('src-nochat', $1, $2, $3, 'meetings/nochat-retire', 'skipped', 'retired_page', 'auto', now() - interval '1 minute', now() - interval '1 minute')",
+      [pR.id, pR.content_hash, CHRONICLE_EXTRACTOR_VERSION],
+    );
+
+    const savedEnv: Record<string, string | undefined> = {};
+    const keys = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENROUTER_API_KEY', 'XAI_API_KEY', 'GROQ_API_KEY', 'DEEPSEEK_API_KEY', 'MISTRAL_API_KEY', 'TOGETHER_API_KEY', 'FIREWORKS_API_KEY', 'GBRAIN_CHAT_MODEL'];
+    for (const k of keys) { savedEnv[k] = process.env[k]; delete process.env[k]; }
+    try {
+      const res = await runPhaseChronicle(engine, { dryRun: false });
+      expect(res.status).toBe('ok');
+      expect((res.details as any).events_retired).toBeGreaterThanOrEqual(1);
+    } finally {
+      for (const k of keys) {
+        if (savedEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = savedEnv[k];
+      }
+    }
+    const [evtAfter] = await engine.executeRaw<{ deleted_at: string | null }>(
+      "SELECT deleted_at::text AS deleted_at FROM pages WHERE source_id = 'src-nochat' AND slug = 'life/2026/06/nochat-evt'",
+    );
+    expect(evtAfter.deleted_at).not.toBeNull();
+  });
 });

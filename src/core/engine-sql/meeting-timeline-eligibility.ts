@@ -9,15 +9,21 @@ import { retiredPageSql } from '../entities/resolve.ts';
 import { isDerivationPrivate } from '../search/private-visibility.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
+export interface LiveMeetingSnapshot {
+  title: string;
+  trustTier: string | null;
+  contentHash: string | null;
+}
+
 export async function loadLiveMeetingTimelineEligibility(
   tx: Pick<BrainEngine, 'executeRaw'>,
   meetingIds: readonly number[],
   targets: ReadonlyArray<{ sourceId: string; slug: string }>,
-): Promise<{ liveMeetingIds: Set<number>; liveTargetKeys: Set<string> }> {
+): Promise<{ liveMeetings: Map<number, LiveMeetingSnapshot>; liveTargetKeys: Set<string> }> {
   const uniqueIds = [...new Set(meetingIds.filter(id => Number.isInteger(id) && id > 0))];
   const uniqueTargets = [...new Map(targets.map(t => [`${t.sourceId}::${t.slug}`, t])).values()];
   if (uniqueIds.length === 0 && uniqueTargets.length === 0) {
-    return { liveMeetingIds: new Set(), liveTargetKeys: new Set() };
+    return { liveMeetings: new Map(), liveTargetKeys: new Set() };
   }
   const sourceIds = uniqueTargets.map(t => t.sourceId);
   const slugs = uniqueTargets.map(t => t.slug);
@@ -25,32 +31,35 @@ export async function loadLiveMeetingTimelineEligibility(
     SELECT p.id::int AS id,
            p.source_id,
            p.slug,
+           p.title,
+           p.trust_tier,
+           p.content_hash,
            p.frontmatter,
            (p.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(p.source_id, p.slug) OR (SELECT gbrain_access_state_unreadable())) AS folder_restricted,
            (p.type = 'meeting' OR (p.type = 'note' AND p.frontmatter ->> 'legacy_type' = 'meeting')) AS is_meeting
     FROM pages p
-    WHERE p.deleted_at IS NULL
+    WHERE p.id IN (
+      SELECT id FROM pages WHERE id = ANY(${uniqueIds}::int[])
+      UNION
+      SELECT p2.id
+      FROM unnest(${sourceIds}::text[], ${slugs}::text[]) AS v(source_id, slug)
+      JOIN pages p2 ON p2.source_id = v.source_id AND p2.slug = v.slug
+    )
+      AND p.deleted_at IS NULL
       AND NOT ${trustedSql(retiredPageSql('p'))}
-      AND (
-        p.id = ANY(${uniqueIds}::int[])
-        OR (p.source_id, p.slug) IN (
-          SELECT v.source_id, v.slug
-          FROM unnest(${sourceIds}::text[], ${slugs}::text[]) AS v(source_id, slug)
-        )
-      )
     ORDER BY p.id ASC
     FOR SHARE
   `);
-  const rows = await tx.executeRaw<{ id: number; source_id: string; slug: string; frontmatter: unknown; folder_restricted: boolean; is_meeting: boolean }>(q.text, q.params);
-  const liveMeetingIds = new Set<number>();
+  const rows = await tx.executeRaw<{ id: number; source_id: string; slug: string; title: string; trust_tier: string | null; content_hash: string | null; frontmatter: unknown; folder_restricted: boolean; is_meeting: boolean }>(q.text, q.params);
+  const liveMeetings = new Map<number, LiveMeetingSnapshot>();
   const liveTargetKeys = new Set<string>();
   for (const r of rows) {
     if (r.is_meeting && !isDerivationPrivate({ frontmatter: parseFrontmatter(r.frontmatter), folder_restricted: Boolean(r.folder_restricted) })) {
-      liveMeetingIds.add(Number(r.id));
+      liveMeetings.set(Number(r.id), { title: r.title, trustTier: r.trust_tier ?? null, contentHash: r.content_hash ?? null });
     }
     liveTargetKeys.add(`${r.source_id}::${r.slug}`);
   }
-  return { liveMeetingIds, liveTargetKeys };
+  return { liveMeetings, liveTargetKeys };
 }
 
 /** Evaluate retired-page status in SQL without materializing the frontmatter JSONB payload. */

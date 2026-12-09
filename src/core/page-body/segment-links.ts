@@ -336,7 +336,7 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
   for (const run of scope.runs) for (const s of info.get(run.index)!.plainSpeakers ?? []) allPlainSpeakers.add(s);
   const sessionPlainColonMinSpeakers = attendanceOrigin && allPlainSpeakers.size >= 2 ? 1 : 2;
   const pageInputs = { extractor: LINK_EXTRACTOR_VERSION_TS, slug: page.slug, type: page.type,
-    attendanceOrigin, retiredOrigin, transcriptLike, plainColonMinSpeakers: sessionPlainColonMinSpeakers,
+    attendanceOrigin, ...(retiredOrigin ? { retiredOrigin } : {}), transcriptLike, plainColonMinSpeakers: sessionPlainColonMinSpeakers,
     pack: base.pack ? keyDigest(canonicalJson(base.pack)) : null,
     globalBasename: !!base.globalBasename, lineGrammar: base.lineGrammar ?? null, roleText, separator };
   // A run's windows read the last blocks of the first run in its range (with the headings open before them), every run

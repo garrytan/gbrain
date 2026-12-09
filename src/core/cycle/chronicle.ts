@@ -25,10 +25,10 @@ import type { BrainEngine } from '../engine.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import type { PhaseResult, PhaseStatus } from '../cycle.ts';
 import { getChatModel, isAvailable } from '../ai/gateway.ts';
-import { loadPricingOverrides } from '../budget/budget-tracker.ts';
+import { loadPricingOverrides, type PricingOverrides } from '../budget/budget-tracker.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { maintenancePreflight, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
-import { resolveExtractAtomsCostGate, settleExtractAtomsCostGate } from './extract-atoms-cost-gate.ts';
+import { resolveExtractAtomsCostGate, settleExtractAtomsCostGate, type ExtractAtomsCostGate } from './extract-atoms-cost-gate.ts';
 import { CHRONICLE_ACTIVATED_AT_KEY, chronicleSettings, chronicleTz, isAutoChronicleEnabled } from '../chronicle/config.ts';
 import {
   CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, RUN_NOW_COMMAND,
@@ -79,7 +79,7 @@ async function discover(engine: BrainEngine, sourceId: string, ctx: {
             WHERE e.page_id=p.id AND e.state='extracted' AND cardinality(e.event_hashes) > 0))
         AND NOT EXISTS (SELECT 1 FROM chronicle_page_state c
           WHERE c.page_id=p.id AND c.content_hash=p.content_hash AND c.extractor_version=$5
-            AND NOT (c.state='extracted' AND EXISTS (SELECT 1 FROM chronicle_page_state newer
+            AND NOT ((c.state='extracted' OR (c.state='skipped' AND c.reason='judge_input_unchanged')) AND EXISTS (SELECT 1 FROM chronicle_page_state newer
               WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
                 AND ${SUPERSEDED_EXTRACTION_SQL} AND newer.updated_at > c.updated_at))
             AND NOT (c.state='skipped' AND c.next_attempt_at IS NULL AND c.reason = ANY($7::text[]) AND EXISTS (SELECT 1 FROM chronicle_page_state newer
@@ -194,70 +194,97 @@ export async function runPhaseChronicle(engine: BrainEngine, opts: ChroniclePhas
   }
   if (dryRun) return finishResult('ok', `chronicle (dry run): ${details.candidates} item(s) ready across ${queues.size} source(s)`);
 
-  const judge = opts.judge ?? (isAvailable('chat') ? defaultJudge(engine) : null);
-  if (!judge) {
-    details.reason = 'no_chat_provider';
-    details.fix = CHRONICLE_REASONS.no_chat_provider.fix();
-    return result('skipped', `chronicle: no chat provider is configured; ${details.candidates} page(s) wait. ${details.fix.why}`, details);
-  }
-  const model = getChatModel();
-  const pricingOverrides = await loadPricingOverrides(engine);
-  const gate = resolveExtractAtomsCostGate(model, null, pricingOverrides, { explicitBudget: settings.explicitBudget });
-  const refused = await settleExtractAtomsCostGate(engine, 'brain', gate, { budgetCap: settings.jobBudgetUsd, extractModel: model, dryRun },
-    { phase: 'chronicle', keyPrefix: CHRONICLE_NO_PRICING_KEY_PREFIX, rollup: false });
-  if (refused) return { ...refused, details: { ...details, ...refused.details } };
-
-  const tz = await chronicleTz(engine);
   const maintenance = new Map<string, MaintenanceAuthority | null>();
   const sourceErrors: Record<string, string> = {};
   let items = 0;
-  let limitHit = false;
   let lastYield = Date.now();
-  while (queues.size > 0 && items < maxItems && Date.now() - started < maxRunMs) {
+  const runRow = async (sourceId: string, next: ChronicleLedgerRow, exec: { judge: ChronicleJudge | null; gate: ExtractAtomsCostGate | null; pricingOverrides?: PricingOverrides; tz: string }) => {
+    if (!maintenance.has(sourceId)) {
+      try { maintenance.set(sourceId, await maintenancePreflight(engine, sourceId)); }
+      catch (error) {
+        sourceErrors[sourceId] = error instanceof Error ? error.message : String(error);
+        queues.delete(sourceId);
+        return 'source_error' as const;
+      }
+    }
+    const claimed = await claimChronicleRow(engine, next);
+    if (!claimed) return 'unclaimed' as const;
+    const outcome = await executeChronicleRow({ engine, settings, judge: exec.judge, gate: exec.gate, pricingOverrides: exec.pricingOverrides, tz: exec.tz, now, signal: opts.signal,
+      maintenance: maintenance.get(sourceId) ?? null }, claimed);
+    if (outcome.kind === 'deferred') return 'deferred' as const;
+    if (outcome.kind === 'waiting') return 'waiting' as const;
+    if (outcome.judged) { items++; details.judged++; details.per_source[sourceId].judged++; }
+    if (outcome.state === 'extracted') {
+      if (outcome.reason) details.no_events++; else details.extracted++;
+    }
+    if (outcome.state === 'failed') details.failed++;
+    if (outcome.state !== 'extracted' || outcome.reason) count(outcome.reason);
+    details.events_written += outcome.written;
+    details.events_retired += outcome.retired;
+    for (const [reason, n] of Object.entries(outcome.dropped) as Array<[ChronicleDropReason, number]>) {
+      details.events_dropped[reason] = (details.events_dropped[reason] ?? 0) + n;
+    }
+    details.spent_usd += outcome.costUsd ?? 0;
+    if (outcome.unpriced) details.unpriced_calls++;
+    return 'done' as const;
+  };
+  while (items < maxItems && Date.now() - started < maxRunMs) {
+    let progressed = false;
     for (const [sourceId, queue] of [...queues]) {
       if (items >= maxItems || Date.now() - started >= maxRunMs) break;
       if (opts.signal?.aborted) { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }
-      const next = queue.shift();
-      if (!next || queue.length === 0) queues.delete(sourceId);
-      if (!next) continue;
-      if (limitHit && next.trigger === 'auto' && next.state !== 'skipped') { details.deferred_daily_limit++; continue; }
-      if (!maintenance.has(sourceId)) {
-        try { maintenance.set(sourceId, await maintenancePreflight(engine, sourceId)); }
-        catch (error) {
-          sourceErrors[sourceId] = error instanceof Error ? error.message : String(error);
-          queues.delete(sourceId);
-          continue;
-        }
-      }
-      const claimed = await claimChronicleRow(engine, next);
-      if (!claimed) continue;
-      const outcome = await executeChronicleRow({ engine, settings, judge, gate, pricingOverrides, tz, now, signal: opts.signal,
-        maintenance: maintenance.get(sourceId) ?? null }, claimed);
-      if (outcome.kind === 'deferred') {
-        // The limit is brain-wide: every remaining automatic row waits for a free slot.
-        limitHit = true;
-        details.deferred_daily_limit++;
-        count('daily_limit');
-        continue;
-      }
-      if (outcome.kind === 'waiting') continue;
-      if (outcome.judged) { items++; details.judged++; details.per_source[sourceId].judged++; }
-      if (outcome.state === 'extracted') {
-        if (outcome.reason) details.no_events++; else details.extracted++;
-      }
-      if (outcome.state === 'failed') details.failed++;
-      if (outcome.state !== 'extracted' || outcome.reason) count(outcome.reason);
-      details.events_written += outcome.written;
-      details.events_retired += outcome.retired;
-      for (const [reason, n] of Object.entries(outcome.dropped) as Array<[ChronicleDropReason, number]>) {
-        details.events_dropped[reason] = (details.events_dropped[reason] ?? 0) + n;
-      }
-      details.spent_usd += outcome.costUsd ?? 0;
-      if (outcome.unpriced) details.unpriced_calls++;
+      if (queue[0]?.state !== 'skipped') continue;
+      progressed = true;
+      const next = queue.shift()!;
+      if (queue.length === 0) queues.delete(sourceId);
+      await runRow(sourceId, next, { judge: null, gate: null, tz: '' });
     }
+    if (!progressed) break;
     if (opts.yieldDuringPhase && Date.now() - lastYield > 30_000) {
       lastYield = Date.now();
       await opts.yieldDuringPhase().catch(() => undefined);
+    }
+  }
+  const remainingCount = [...queues.values()].reduce((n, rows) => n + rows.length, 0);
+  if (remainingCount > 0) {
+    const judge = opts.judge ?? (isAvailable('chat') ? defaultJudge(engine) : null);
+    if (!judge) {
+      if (Object.keys(sourceErrors).length) details.source_errors = sourceErrors;
+      details.reason = 'no_chat_provider';
+      details.fix = CHRONICLE_REASONS.no_chat_provider.fix();
+      return result('skipped', `chronicle: no chat provider is configured; ${remainingCount} page(s) wait. ${details.fix.why}`, details);
+    }
+    const model = getChatModel();
+    const pricingOverrides = await loadPricingOverrides(engine);
+    const gate = resolveExtractAtomsCostGate(model, null, pricingOverrides, { explicitBudget: settings.explicitBudget });
+    const refused = await settleExtractAtomsCostGate(engine, 'brain', gate, { budgetCap: settings.jobBudgetUsd, extractModel: model, dryRun },
+      { phase: 'chronicle', keyPrefix: CHRONICLE_NO_PRICING_KEY_PREFIX, rollup: false });
+    if (refused) {
+      if (Object.keys(sourceErrors).length) details.source_errors = sourceErrors;
+      return { ...refused, details: { ...details, ...refused.details } };
+    }
+    const tz = await chronicleTz(engine);
+    let limitHit = false;
+    while (queues.size > 0 && items < maxItems && Date.now() - started < maxRunMs) {
+      for (const [sourceId, queue] of [...queues]) {
+        if (items >= maxItems || Date.now() - started >= maxRunMs) break;
+        if (opts.signal?.aborted) { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }
+        const next = queue.shift();
+        if (!next || queue.length === 0) queues.delete(sourceId);
+        if (!next) continue;
+        if (limitHit && next.trigger === 'auto' && next.state !== 'skipped') { details.deferred_daily_limit++; continue; }
+        const step = await runRow(sourceId, next, { judge, gate, pricingOverrides, tz });
+        if (step === 'deferred') {
+          // The limit is brain-wide: every remaining automatic row waits for a free slot.
+          limitHit = true;
+          details.deferred_daily_limit++;
+          count('daily_limit');
+        }
+      }
+      if (opts.yieldDuringPhase && Date.now() - lastYield > 30_000) {
+        lastYield = Date.now();
+        await opts.yieldDuringPhase().catch(() => undefined);
+      }
     }
   }
   details.daily_remaining = await chronicleDailyRemaining(engine, settings.dailyLimit);

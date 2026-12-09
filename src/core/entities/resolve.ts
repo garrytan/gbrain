@@ -239,10 +239,6 @@ export function sameEntityName(reference: string, candidateTitle: string | null 
  */
 const RETIRED_STATUS_RE = /(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)/i;
 
-function trimSpaces(value: string): string {
-  return value.replace(/^ +| +$/g, '');
-}
-
 function jsonbText(value: unknown): string {
   if (value === null || value === undefined) return '';
   return typeof value === 'string' ? value : JSON.stringify(value);
@@ -253,8 +249,8 @@ export function isRetiredPageFrontmatter(frontmatter: Record<string, unknown> | 
   if (!frontmatter || typeof frontmatter !== 'object') return false;
   const canonical = jsonbText(frontmatter.canonical).toLowerCase();
   if (canonical === 'false' || canonical === 'no') return true;
-  if (trimSpaces(jsonbText(frontmatter.superseded_by)) !== '') return true;
-  if (trimSpaces(jsonbText(frontmatter.merged_into)) !== '') return true;
+  if (/[^ ]/.test(jsonbText(frontmatter.superseded_by))) return true;
+  if (/[^ ]/.test(jsonbText(frontmatter.merged_into))) return true;
   if (RETIRED_STATUS_RE.test(jsonbText(frontmatter.status))) return true;
   return false;
 }
