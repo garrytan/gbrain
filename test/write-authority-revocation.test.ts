@@ -439,4 +439,41 @@ for (const kind of testBackends()) {
       expect(diff).toContain('[hidden]');
     });
   }, 180_000);
+
+  test(`an inline receipt's diff blanks a hunk that opens below a hidden citation's bullet (${kind})`, async () => {
+    await fixture(kind, async () => {
+      const CAROL = 'carol-inline-example';
+      await addMember(engine, CAROL);
+      const auth = await memberAuth(CAROL);
+      const CITED = 'notes/g-cited-secret';
+      const TARGET = 'notes/g-edit-target';
+      const citedBody = 'A substantive cited secret page body worth quoting.';
+      const citedPage = { type: 'note', title: 'G cited secret', timeline: '', compiled_truth: citedBody, frontmatter: { readable_by: [CAROL] } };
+      await engine.putPage(CITED, citedPage, { sourceId: 'default' });
+      // Five indented lines: an edit of the last one leaves its hunk opening on the fourth, with the block's bullet
+      // in no hunk, so only the stored body's line ranges can blank the quoted lines.
+      const block = [`**2026-12-01** | ${CITED} — ${citedBody}`, '  continuation-one', '  continuation-two', '  continuation-three', '  continuation-four', '  continuation-five'].join('\n');
+      await engine.putPage(TARGET, { type: 'note', title: 'G edit target', timeline: '', compiled_truth: `Intro.\n${block}\nAfter line.`, frontmatter: {} }, { sourceId: 'default' });
+      const remote = (a: Auth) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
+      const call = async (a: Auth, name: string, params: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, name, params, remote(a));
+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
+      };
+      const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+      const committed = await call(auth, 'edit_page', { slug: TARGET, expected_revision: revision, edits: [{ old_text: 'continuation-five', new_text: 'continuation-five edited' }], request_id: randomUUID() });
+      expect(committed.isError).toBe(false);
+      const requestId = String(committed.body.request_id);
+      const before = await call(auth, 'get_write_request', { request_id: requestId });
+      expect(String((before.body.outcome as Record<string, unknown> | undefined)?.diff ?? '')).toContain('continuation-four');
+      const revoked = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
+      await engine.putPage(CITED, { ...citedPage, frontmatter: { readable_by: ['nobody-example'] } }, { sourceId: 'default', expectedRevision: revoked });
+      const after = await call(auth, 'get_write_request', { request_id: requestId });
+      expect(after.isError).toBe(false);
+      const diff = String((after.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+      expect(diff).not.toContain('continuation-four');
+      expect(diff).not.toContain('continuation-five');
+      expect(diff).not.toContain(citedBody);
+      expect(diff).toContain('[hidden]');
+    });
+  }, 180_000);
 }

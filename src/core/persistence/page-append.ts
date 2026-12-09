@@ -561,9 +561,11 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
     const { flipRetireMaxRows } = policy;
     let applied: { complete: boolean } | null = null;
     return { observedRevision: stored.revision, file,
-      // Publication re-runs the citation scan on the locked snapshot: a page the edit cites that was revoked while the
-      // request waited refuses the edit whole, as admission did (live authorization inside the publication transaction).
-      ...(row.authority.remote ? { validate: async (tx: BrainEngine) => {
+      // Publication re-runs the citation scan on the locked snapshot for an edit: a page the edit cites that was
+      // revoked while the request waited refuses the edit whole, as admission did (live authorization inside the
+      // publication transaction). An append is not gated by it: admission's tail guard is its citation check, the
+      // same one the inline path keeps, and the refusal codes are edit_page's.
+      ...(row.authority.remote && row.operation === 'edit_page' ? { validate: async (tx: BrainEngine) => {
         const locked = await splicePage(tx, pageId);
         if (locked) await assertSegmentedCitationsReadable(tx, row.authority, locked, row.slug);
       } } : {}),

@@ -819,4 +819,4 @@ src/eval/chronicle/harness.ts	seedChronicleEvalCorpus	call:putPage	SEGW
 src/eval/longmemeval/call-plan.ts	planPages	call:prepareMarkdownChunks	INLINE	
 src/eval/longmemeval/call-plan.ts	planPages	field	INLINE	
 src/shadow/seed-pieces.ts	PieceRunner.record	field	NONE	not the page body: the primary's Postgres timeline id in the seed binding (restore detection)
-src/core/ops/persistence.ts	redactHiddenCitationDiff	field	INLINE	reads the stored body of a non-segmented page to find the hidden citation lines the receipt diff must blank; a segmented page is refused by the engine getter (page_body_segmented) and the catch keeps the diff's own block attribution
+src/core/ops/persistence.ts	redactHiddenCitationDiff	call:serializePageToMarkdown	INLINE	serializes the stored non-segmented page (head included) to compute the hidden citation line ranges the receipt diff blanks; a segmented page is detected by isSegmentedPage and its hidden ranges stream from its segments; a page that cannot be read back blanks the whole diff (fail closed)
