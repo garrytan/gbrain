@@ -215,29 +215,37 @@ describe('remote Postgres hook budgets (#11278)', () => {
     });
   }, 10_000);
 
-  test('context_pack backstop: when IPC backstop fires before assembly finishes, lastWakeAt cursor is NOT advanced', async () => {
+  test('context_pack backstop: pre-pack timeout skips stale session-state upsert and preserves newer compact-bank entities and null cursor', async () => {
     const { PGLiteEngine } = await import('../src/core/pglite-engine.ts');
     const { makeContextPackIpcHandler } = await import('../src/mcp/context-pack-handler.ts');
-    const { getSessionContextState } = await import('../src/core/context/session-state.ts');
+    const { getSessionContextState, upsertSessionContextState } = await import('../src/core/context/session-state.ts');
     const { requestContextPack } = await import('../src/core/context/resolve-ipc.ts');
     const dbDir = join(tmp, 'cursor-db');
     const engine = new PGLiteEngine();
     await engine.connect({ database_path: dbDir });
     await engine.initSchema();
     try {
-      // Wrap getConfig to simulate a 350ms cold-reconnect delay inside setup, past a 50ms budget (+200ms backstop = 250ms).
+      // Generous handler deadline (5000ms) vs short IPC backstop (50ms + 200ms = 250ms), with a single 350ms
+      // delay on the first query so the backstop fires while assembly is still in-flight (not degraded by deadlineMs).
+      let delayedOnce = false;
       const delayedEngine = new Proxy(engine, {
         get(target, prop, receiver) {
-          if (prop === 'getConfig') {
-            return async (k: string) => {
-              await new Promise((r) => setTimeout(r, 350));
-              return target.getConfig(k);
+          if (prop === 'executeRaw' && !delayedOnce) {
+            return async (...args: unknown[]) => {
+              if (!delayedOnce) {
+                delayedOnce = true;
+                await new Promise((r) => setTimeout(r, 350));
+              }
+              return (target.executeRaw as (...a: unknown[]) => unknown)(...args);
             };
           }
           const v = Reflect.get(target, prop, receiver);
           return typeof v === 'function' ? v.bind(target) : v;
         },
       });
+      const baseHandler = makeContextPackIpcHandler(delayedEngine, 'default', { deadlineMs: 5000 });
+      let handlerSettled!: () => void;
+      const handlerDone = new Promise<void>((r) => { handlerSettled = r; });
       const cfg: IpcPathConfig = { engine: 'pglite', database_path: dbDir };
       const socket = resolveSocketPathForConfig(cfg)!;
       const secret = ensureIpcSecretForConfig(cfg)!;
@@ -245,7 +253,9 @@ describe('remote Postgres hook budgets (#11278)', () => {
         socket,
         {
           resolve: async () => ({ text: '', pointers: [], factsCount: 0 }),
-          context_pack: makeContextPackIpcHandler(delayedEngine, 'default', { deadlineMs: 50 }),
+          context_pack: async (req, progress) => {
+            try { return await baseHandler(req, progress); } finally { handlerSettled(); }
+          },
         },
         { secret, contextPackBudgetMs: 50 },
       );
@@ -254,16 +264,38 @@ describe('remote Postgres hook budgets (#11278)', () => {
 
       const res = await requestContextPack(socket, { secret, sessionId: 'sess-timeout-cursor', trigger: 'session-start' }, { timeoutMs: 2000 });
       expect(typeof res === 'object' && res !== null && 'degradedReason' in res ? res.degradedReason : null).toBe('server_budget');
-      // Wait for the in-flight handler to finish its trailing upsertSessionContextState call.
-      await new Promise((r) => setTimeout(r, 500));
+      // Simulate a newer compact-bank write landing while the abandoned handler finishes.
+      await upsertSessionContextState(engine, 'default', null, 'sess-timeout-cursor', { standingEntities: ['fresh-banked-entity'] });
+      await handlerDone;
       const state = await getSessionContextState(engine, 'default', null, 'sess-timeout-cursor');
+      expect(state?.standing_entities).toEqual(['fresh-banked-entity']);
       expect(state?.last_wake_at ?? null).toBeNull();
     } finally {
       await engine.disconnect();
     }
   }, 10_000);
 
-  test('clean shutdown: resolve IPC server with remote budgets and pool with GBRAIN_POOL_IDLE_TIMEOUT_S=0 leave no lingering timers/sockets blocking process exit', async () => {
+  test('assembleContextPack cooperative deadline cutoff marks degradedReason deadline so partial packs never advance lastWakeAt', async () => {
+    const { PGLiteEngine } = await import('../src/core/pglite-engine.ts');
+    const { assembleContextPack } = await import('../src/core/context/turn-context.ts');
+    const dbDir = join(tmp, 'coop-db');
+    const engine = new PGLiteEngine();
+    await engine.connect({ database_path: dbDir });
+    await engine.initSchema();
+    try {
+      // Already-expired absolute deadlineAt triggers the cooperative cutoff branch directly.
+      const res = await assembleContextPack(engine, {
+        sourceId: 'default',
+        entities: ['acme-example'],
+        deadlineAt: Date.now() - 10,
+      });
+      expect(res.degradedReason).toBe('deadline');
+    } finally {
+      await engine.disconnect();
+    }
+  }, 10_000);
+
+  test('clean shutdown: resolve IPC server with remote budgets and pool with GBRAIN_POOL_IDLE_TIMEOUT_S=0 exit promptly with no lingering handles', async () => {
     const proc = Bun.spawn({
       cmd: [
         'bun', '-e',
@@ -298,23 +330,32 @@ describe('remote Postgres hook budgets (#11278)', () => {
         );
         const res = await requestTurnContext(socket, { secret, window: [{ role: 'user', text: 'hi' }] });
         if (typeof res !== 'object' || !('ok' in res) || !res.ok) throw new Error('unexpected ipc result');
-        await new Promise<void>((r) => srv!.close(() => r()));
         const cm = new ConnectionManager({ url: 'postgresql://user@127.0.0.1:5/never-connected' });
         const pool = await cm.getReadPool();
-        const tTeardown = Date.now();
+        console.log('READY');
+        await new Promise<void>((r) => srv!.close(() => r()));
         await endPoolBounded(pool);
         rmSync(dir, { recursive: true, force: true });
-        process.stdout.write(String(Date.now() - tTeardown));
         `,
       ],
       cwd: process.cwd(),
       stdout: 'pipe',
       stderr: 'pipe',
     });
+    const reader = proc.stdout.getReader();
+    let seenReadyAt = 0;
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += new TextDecoder().decode(value);
+      if (!seenReadyAt && buf.includes('READY')) seenReadyAt = Date.now();
+    }
     const exit = await proc.exited;
-    const stdout = await new Response(proc.stdout).text();
+    const shutdownMs = Date.now() - seenReadyAt;
     const stderr = await new Response(proc.stderr).text();
     expect({ exit, stderr }).toEqual({ exit: 0, stderr: '' });
-    expect(Number(stdout)).toBeLessThan(200);
+    expect(seenReadyAt).toBeGreaterThan(0);
+    expect(shutdownMs).toBeLessThan(400);
   }, 10_000);
 });

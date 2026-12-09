@@ -1485,6 +1485,7 @@ async function hookCompact(io: HookIo): Promise<number> {
     if ('degraded' in res && res.degraded === 'stale_serve') { outcome = 'degraded'; reason = 'stale_serve'; return; }
     const resp = res as ContextPackResponse;
     if (!resp.ok) { outcome = 'degraded'; reason = reasonCode(resp.error ?? 'server_error'); return; }
+    if (resp.degradedReason === 'server_budget') { outcome = 'degraded'; reason = 'server_budget'; return; }
     // Fold the harvest-schedule ack into the heartbeat (adversarial review):
     // a persistently full queue, bad basename, or split-corpus-dir not_found
     // was previously observable NOWHERE — the ack was dropped on the floor
