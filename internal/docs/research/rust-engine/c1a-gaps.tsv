@@ -4,4 +4,4 @@ renewConsumerRow	consumer registry: later 5b slice, not C1a	Rust has no consumer
 deleteConsumerRow	consumer registry: later 5b slice, not C1a	Rust has no consumer registry; refuse rather than report an unrecorded deletion.
 countEmbeddingHeldPages	embedding-held pages: later 5b slice, not C1a	Rust has no page_embedding_budget storage; refuse rather than report an invented empty held-page count.
 listEffectRecoveries	effect recovery worktree: later 5b slice, not C1a	Rust has no recovery-worktree records; refuse rather than report an invented empty recovery scan.
-people-promotion receipts: purge and source-deletion cleanup not wired; lands with the part that owns the purge lifecycle (part 7 purge cut or parts 8/9 purge-path members)
+people-promotion receipts	part 7 purge cut or parts 8/9 purge-path members	purge cleanup not wired; lands with the part that owns the purge lifecycle.
