@@ -28,6 +28,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { SearchResult, PageType, RelationalFanoutRow, PageReadPolicy } from '../types.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
 import { listSources } from '../sources-ops.ts';
+import { truncateUtf8 } from '../text-safe.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { resolveEntitySlugWithSource, retiredPageSql } from '../entities/resolve.ts';
 import { buildHardExcludeClause, buildVisibilityClause } from './sql-ranking.ts';
@@ -223,7 +224,7 @@ async function hydrate(
       page_id: pr.page_id,
       title: pr.title,
       type: pr.type as PageType,
-      chunk_text: boundedProjectedPrefix(pr.synopsis ?? r.slug).slice(0, 240),
+      chunk_text: truncateUtf8(boundedProjectedPrefix(pr.synopsis ?? r.slug), 240),
       chunk_source: 'compiled_truth',
       // E1: reinforce the page's REAL canonical chunk; F3: chunkless entity
       // pages key page-level (chunk_id 0 → rrfKey `source:slug:0`, stable and

@@ -655,6 +655,21 @@ export function parseQueryOperators(raw: string, opts?: ParseQueryOperatorsOpts)
 }
 
 /** Return a zero-operator literal AST for free-text internal callers (never throws, never mutates raw text). */
+/**
+ * GST-5929: Neutralize PostgreSQL websearch_to_tsquery operators (quotes and any
+ * dash not strictly interior to a compound word like `per-tenant`) so literal
+ * natural-language questions (e.g. `compiler (-verbose) switch`, `-"phrase"`)
+ * never trigger FTS negation or phrase syntax while keeping compound hyphens.
+ */
+export function sanitizeLiteralWebsearchQuery(raw: string): string {
+  return raw
+    .replace(/["\u201C\u201D\uFF02]/g, ' ')
+    .replace(/(?<![\p{L}\p{N}])[-\uFF0D]+|[-\uFF0D]+(?![\p{L}\p{N}])/gu, ' ')
+    .replace(/(?<![\p{L}\p{N}_-])or(?![\p{L}\p{N}_-])/giu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function literalQueryOperators(raw: string): ParsedQueryOperators {
   const trimmed = raw.trim();
   const node: QueryPositiveNode[] = trimmed ? [{ kind: 'term', text: trimmed, needsQuoteInWebsearch: false, pureDashRun: false }] : [];
@@ -663,7 +678,7 @@ export function literalQueryOperators(raw: string): ParsedQueryOperators {
     normalized: raw,
     alternatives: node.length > 0 ? [node] : [],
     cleanQuery: trimmed,
-    compiledWebsearchQuery: trimmed,
+    compiledWebsearchQuery: sanitizeLiteralWebsearchQuery(trimmed),
     compiledOrFallbackQuery: null,
     excludeTerms: [],
     excludePhrases: [],

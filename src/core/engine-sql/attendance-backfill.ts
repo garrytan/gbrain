@@ -8,7 +8,8 @@
 import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { BodyStorage } from '../page-body/types.ts';
-import { renderFragment, sqlFragment } from './fragment.ts';
+import { retiredPageSql } from '../entities/resolve.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 export interface BackfillPersonRow {
   id: number;
@@ -119,6 +120,7 @@ export async function loadAttendanceOriginBatch(
     WHERE p.deleted_at IS NULL
       AND p.source_id = ANY(${opts.sourceIds}::text[])
       AND p.id > ${opts.afterId}
+      AND NOT ${trustedSql(retiredPageSql('p'))}
       AND (p.frontmatter IS NULL OR NOT (p.frontmatter ? 'quarantine'))
       AND COALESCE(p.links_extract_failure->>'state', '') <> 'held'
       AND (
@@ -189,6 +191,7 @@ export async function loadUnchangedOriginKeys(
       ON p.source_id = v.source_id
      AND p.slug = v.slug
     WHERE p.deleted_at IS NULL
+      AND NOT ${trustedSql(retiredPageSql('p'))}
       AND p.knowledge_revision::text IS NOT DISTINCT FROM v.expected_rev
       AND (p.frontmatter IS NULL OR NOT (p.frontmatter ? 'quarantine'))
       AND COALESCE(p.links_extract_failure->>'state', '') <> 'held'

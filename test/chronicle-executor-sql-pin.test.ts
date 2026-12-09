@@ -2,10 +2,11 @@
  * The chronicle executor statements moved into `chronicleStore()` (engine-sql/chronicle-executor.ts) keep the SQL text
  * their callers ran through `executeRaw` at rust-engine/chronicle-decision-rust 2d1ee9e0d2 (chronicle/execute.ts,
  * campaign.ts, publish.ts, event-identity.ts and cycle/chronicle.ts), byte for byte, so PGLite and Postgres run the
- * same statements as before.
+ * same statements as before, except the #11323 retirement policy (8b5bce24d40bac71b29835c872f3c9ad873e6fa9;
+ * chronicle/campaign.ts:55-72 and cycle/chronicle.ts:68-89).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: each of the 20 store methods sends exactly one statement, and its text is the pinned caller text.
+ *  - Contract: each of the 20 store methods sends exactly one statement and the pinned text and bound values.
  *  - Regression: a moved statement that changed text would change PGLite/Postgres behavior unnoticed.
  *  - Why existing coverage misses it: the SQL-text goldens cover engine members built from fragments, not this store.
  *  - Seam: a recording executor in place of the database.
@@ -13,12 +14,12 @@
 import { describe, expect, test } from 'bun:test';
 import { chronicleStore, type ChronicleStore } from '../src/core/engine-sql/chronicle-executor.ts';
 
-/** Each caller's statement at 2d1ee9e0d2, copied verbatim. */
+/** Each caller's statement at 2d1ee9e0d2, with only #11323's retirement bytes rebased. */
 const PINNED = {
-  queueCampaignRow: "INSERT INTO chronicle_page_state AS c (source_id, page_id, content_hash, extractor_version, slug, state, reason, trigger,\n       campaign_id, attempt_cap_usd, max_attempts, pricing_policy, campaign_max_usd)\n     VALUES ($1, $2, $3, $4, $5, 'pending', NULL, 'backfill', $6, $7::numeric, $8, $9, $10::numeric)\n     ON CONFLICT (source_id, page_id, content_hash, extractor_version) DO UPDATE SET\n       slug=EXCLUDED.slug, state='pending', reason=NULL, trigger='backfill', principal_kind=NULL, principal_id=NULL,\n       request_id=NULL, no_extract=false, next_attempt_at=NULL, attempts=0, cost_attempts='{}',\n       campaign_id=EXCLUDED.campaign_id, attempt_cap_usd=EXCLUDED.attempt_cap_usd, max_attempts=EXCLUDED.max_attempts,\n       pricing_policy=EXCLUDED.pricing_policy, campaign_max_usd=EXCLUDED.campaign_max_usd, decided_at=now(), updated_at=now()\n     WHERE NOT (c.trigger='backfill' AND c.state IN ('pending','failed') AND c.attempts < COALESCE(c.max_attempts, $11))\n       AND NOT (c.state IN ('pending','failed') AND c.attempts > 0 AND c.next_attempt_at IS NOT NULL AND c.next_attempt_at > now())\n       AND (c.state <> 'extracted' OR EXISTS (SELECT 1 FROM chronicle_page_state newer\n         WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash\n           AND newer.state='extracted' AND newer.updated_at > c.updated_at))\n     RETURNING page_id",
+  queueCampaignRow: "INSERT INTO chronicle_page_state AS c (source_id, page_id, content_hash, extractor_version, slug, state, reason, trigger,\n       campaign_id, attempt_cap_usd, max_attempts, pricing_policy, campaign_max_usd)\n     VALUES ($1, $2, $3, $4, $5, 'pending', NULL, 'backfill', $6, $7::numeric, $8, $9, $10::numeric)\n     ON CONFLICT (source_id, page_id, content_hash, extractor_version) DO UPDATE SET\n       slug=EXCLUDED.slug, state='pending', reason=NULL, trigger='backfill', principal_kind=NULL, principal_id=NULL,\n       request_id=NULL, no_extract=false, next_attempt_at=NULL, attempts=0, cost_attempts='{}',\n       campaign_id=EXCLUDED.campaign_id, attempt_cap_usd=EXCLUDED.attempt_cap_usd, max_attempts=EXCLUDED.max_attempts,\n       pricing_policy=EXCLUDED.pricing_policy, campaign_max_usd=EXCLUDED.campaign_max_usd, decided_at=now(), updated_at=now()\n     WHERE NOT (c.trigger='backfill' AND c.state IN ('pending','failed') AND c.attempts < COALESCE(c.max_attempts, $11))\n       AND NOT (c.state IN ('pending','failed') AND c.attempts > 0 AND c.next_attempt_at IS NOT NULL AND c.next_attempt_at > now())\n       AND (c.state <> 'extracted' OR EXISTS (SELECT 1 FROM chronicle_page_state newer\n         WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash\n           AND (newer.state='extracted' OR (newer.state='skipped' AND newer.next_attempt_at IS NULL AND newer.reason IN ('not_chronicle_shaped','dream_generated','too_short','retired_page'))) AND newer.updated_at > c.updated_at))\n     RETURNING page_id",
   campaignSpent: "SELECT COALESCE(sum(cost_usd), 0)::float8 AS usd FROM chronicle_page_state WHERE campaign_id=$1",
   failExhaustedCampaign: "UPDATE chronicle_page_state SET state='failed', reason='campaign_exhausted', next_attempt_at=NULL, updated_at=now()\n      WHERE campaign_id IS NOT NULL AND state='pending' AND attempts >= COALESCE(max_attempts, $1)\n        AND (next_attempt_at IS NULL OR next_attempt_at <= now())",
-  discoveryPages: "SELECT p.id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.body_storage, p.body_bytes, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash, p.updated_at\n       FROM pages p\n      WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.content_hash IS NOT NULL AND p.updated_at >= $2::timestamptz\n        AND p.type <> 'event' AND p.slug NOT LIKE 'life/%'\n        AND (p.type = ANY($3::text[]) OR p.slug LIKE ANY($4::text[]) OR EXISTS (SELECT 1 FROM chronicle_page_state e\n          WHERE e.page_id=p.id AND e.state='extracted' AND cardinality(e.event_hashes) > 0))\n        AND NOT EXISTS (SELECT 1 FROM chronicle_page_state c\n          WHERE c.page_id=p.id AND c.content_hash=p.content_hash AND c.extractor_version=$5)\n      ORDER BY p.updated_at, p.id LIMIT $6",
+  discoveryPages: "SELECT p.id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.body_storage, p.body_bytes, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash, p.updated_at\n       FROM pages p\n      WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.content_hash IS NOT NULL AND p.updated_at >= $2::timestamptz\n        AND p.type <> 'event' AND p.slug NOT LIKE 'life/%'\n        AND ((NOT (lower(COALESCE(p.frontmatter->>'canonical', '')) IN ('false', 'no')\n    OR btrim(COALESCE(p.frontmatter->>'superseded_by', '')) <> ''\n    OR btrim(COALESCE(p.frontmatter->>'merged_into', '')) <> ''\n    OR lower(COALESCE(p.frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)') AND (p.type = ANY($3::text[]) OR p.slug LIKE ANY($4::text[])))\n          OR EXISTS (SELECT 1 FROM chronicle_page_state e\n            WHERE e.page_id=p.id AND e.state='extracted' AND cardinality(e.event_hashes) > 0))\n        AND NOT EXISTS (SELECT 1 FROM chronicle_page_state c\n          WHERE c.page_id=p.id AND c.content_hash=p.content_hash AND c.extractor_version=$5\n            AND NOT ((c.state='extracted' OR (c.state='skipped' AND c.reason='judge_input_unchanged')) AND EXISTS (SELECT 1 FROM chronicle_page_state newer\n              WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash\n                AND (newer.state='extracted' OR (newer.state='skipped' AND newer.next_attempt_at IS NULL AND newer.reason IN ('not_chronicle_shaped','dream_generated','too_short','retired_page'))) AND newer.updated_at > c.updated_at))\n            AND NOT (c.state='skipped' AND c.next_attempt_at IS NULL AND c.reason = ANY($7::text[]) AND EXISTS (SELECT 1 FROM chronicle_page_state newer\n              WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash\n                AND newer.state='extracted' AND cardinality(newer.event_hashes) > 0 AND newer.updated_at > c.updated_at)))\n      ORDER BY p.updated_at, p.id LIMIT $6",
   candidates: "SELECT c.* FROM chronicle_page_state c\n       JOIN pages p ON p.id=c.page_id AND p.source_id=c.source_id AND p.content_hash=c.content_hash AND p.deleted_at IS NULL\n      WHERE c.source_id=$1 AND c.extractor_version=$2\n        AND (c.next_attempt_at IS NULL OR c.next_attempt_at <= now())\n        AND ((c.state='pending' AND ($3 OR c.trigger='backfill') AND (c.max_attempts IS NULL OR c.attempts < c.max_attempts))\n          OR (c.state='failed' AND c.attempts < COALESCE(c.max_attempts, $4) AND ($3 OR c.trigger='backfill')\n            AND (c.next_attempt_at IS NOT NULL OR c.reason IN ('judge_llm_unavailable','no_pricing')))\n          OR (c.state='skipped' AND c.next_attempt_at IS NOT NULL AND c.reason = ANY($5::text[])))\n      ORDER BY (c.state='skipped') DESC, (c.trigger='auto') DESC, c.decided_at, c.page_id\n      LIMIT $6",
   supersede: "UPDATE chronicle_page_state c SET state='skipped', reason='superseded', next_attempt_at=NULL, updated_at=now()\n        WHERE c.state IN ('pending','failed') AND NOT EXISTS (SELECT 1 FROM pages p\n          WHERE p.id=c.page_id AND p.content_hash=c.content_hash AND p.deleted_at IS NULL)",
   claim: "UPDATE chronicle_page_state SET next_attempt_at = now() + ($5::int * interval '1 millisecond'),\n       attempts = attempts + CASE WHEN campaign_id IS NOT NULL AND state IN ('pending','failed') THEN 1 ELSE 0 END\n      WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND state=$6\n        AND (next_attempt_at IS NULL OR next_attempt_at <= now())\n        AND NOT (campaign_id IS NOT NULL AND state IN ('pending','failed') AND attempts >= COALESCE(max_attempts, $7))\n      RETURNING *",
@@ -43,7 +44,7 @@ const CASES: Array<[keyof typeof PINNED, (s: ChronicleStore) => Promise<unknown>
   ["queueCampaignRow", s => s.queueCampaignRow({ sourceId: 'default', pageId: 1, contentHash: 'h', extractorVersion: 2, slug: 'meetings/a', campaignId: 'c', attemptCapUsd: 0.5, maxAttempts: 2, pricingPolicy: 'enforced', maxUsd: 5, defaultMaxAttempts: 3 })],
   ["campaignSpent", s => s.campaignSpentUsd('c')],
   ["failExhaustedCampaign", s => s.failExhaustedCampaignRows(3)],
-  ["discoveryPages", s => s.discoveryPages('default', '2026-01-01T00:00:00.000Z', ['meeting'], ['meetings/%'], 2, 200)],
+  ["discoveryPages", s => s.discoveryPages('default', '2026-01-01T00:00:00.000Z', ['meeting'], ['meetings/%'], 2, 200, ['not_chronicle_shaped', 'dream_generated', 'too_short', 'retired_page'])],
   ["candidates", s => s.candidates('default', 2, true, 3, ['retired'], 50)],
   ["supersede", s => s.supersedeStaleRows()],
   ["claim", s => s.claim(KEY, 600000, 'pending', 3)],
@@ -74,5 +75,21 @@ describe('chronicle executor SQL pins', () => {
 
   test('every statement is pinned', () => {
     expect(CASES.map(([name]) => name as string).sort()).toEqual(Object.keys(PINNED).sort());
+  });
+
+  test('the #11323 queue and discovery statements preserve master bind order', async () => {
+    const calls: Array<{ text: string; params: unknown[] }> = [];
+    const store = await chronicleStore({ executeRaw: async (text: string, params: unknown[] = []) => {
+      calls.push({ text, params });
+      return [];
+    } } as never);
+    await store.queueCampaignRow({ sourceId: 'default', pageId: 1, contentHash: 'h', extractorVersion: 2, slug: 'meetings/a', campaignId: 'c', attemptCapUsd: 0.5, maxAttempts: 2, pricingPolicy: 'enforced', maxUsd: 5, defaultMaxAttempts: 3 });
+    await store.discoveryPages('default', '2026-01-01T00:00:00.000Z', ['meeting'], ['meetings/%'], 2, 200,
+      ['not_chronicle_shaped', 'dream_generated', 'too_short', 'retired_page']);
+    expect(calls).toEqual([
+      { text: PINNED.queueCampaignRow, params: ['default', 1, 'h', 2, 'meetings/a', 'c', 0.5, 2, 'enforced', 5, 3] },
+      { text: PINNED.discoveryPages, params: ['default', '2026-01-01T00:00:00.000Z', ['meeting'], ['meetings/%'], 2, 200,
+        ['not_chronicle_shaped', 'dream_generated', 'too_short', 'retired_page']] },
+    ]);
   });
 });

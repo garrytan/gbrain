@@ -7,6 +7,16 @@ import { quarantineFilterFragment } from '../src/core/quarantine.ts';
 import { CHRONICLE_BACKFILL_BATCH_SQL, readChronicleBackfillBatch } from '../src/core/engine-sql/chronicle-reads.ts';
 import { listLinkPageMetadataForSlugs } from '../src/core/engine-sql/cli-reads-import.ts';
 
+const MASTER_CHRONICLE_RETIREMENT = `AND NOT (lower(COALESCE(p.frontmatter->>'canonical', '')) IN ('false', 'no')
+    OR btrim(COALESCE(p.frontmatter->>'superseded_by', '')) <> ''
+    OR btrim(COALESCE(p.frontmatter->>'merged_into', '')) <> ''
+    OR lower(COALESCE(p.frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)')`;
+const MASTER_CHRONICLE_DONE = `AND c.extractor_version=$3 AND (
+                  (c.state='extracted' AND NOT EXISTS (SELECT 1 FROM chronicle_page_state newer
+                    WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
+                      AND (newer.state='extracted' OR (newer.state='skipped' AND newer.next_attempt_at IS NULL AND newer.reason IN ('not_chronicle_shaped','dream_generated','too_short','retired_page'))) AND newer.updated_at > c.updated_at))
+                  OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < 5)
+                )) AS done`;
 const root = mkdtempSync(join(tmpdir(), 'part7-meta-guard-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 const guard = (file: string) => {
@@ -41,9 +51,10 @@ describe('part7 metadata and chronicle representation', () => {
     test(`${key} preserves canonical helpers, exact SQL and binds`, async () => {
       const expected = `SELECT p.id, p.source_id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash,
               EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.page_id=p.id AND c.content_hash=p.content_hash
-                AND c.extractor_version=$3 AND (c.state='extracted' OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < 5))) AS done
+                ${MASTER_CHRONICLE_DONE}
          FROM pages p
         WHERE p.deleted_at IS NULL
+          ${MASTER_CHRONICLE_RETIREMENT}
           AND ${rederiveHiddenSql('pages', 'p')} AND ${quarantineFilterFragment('p')}
           AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)
           AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[]))${suffix}

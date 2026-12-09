@@ -40,6 +40,7 @@
  */
 
 import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
+import { truncateUtf8 } from '../text-safe.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SearchResult, PageReadPolicy, DegradedStageEntry } from '../types.ts';
@@ -175,7 +176,7 @@ export async function structuralExactLookup(
           type: page.type,
           source_id: page.source_id ?? scope ?? 'default',
           // Large pages: a bounded, withdrawal-overlaid prefix is sanitized, never the whole body.
-          chunk_text: (await projectedLead(engine, { slug: page.slug, source_id: page.source_id ?? scope ?? 'default', compiled_truth: await pageLeadSource(engine, page) })).slice(0, 200),
+          chunk_text: truncateUtf8(await projectedLead(engine, { slug: page.slug, source_id: page.source_id ?? scope ?? 'default', compiled_truth: await pageLeadSource(engine, page) }), 200),
           chunk_index: 0,
           chunk_id: 0,
           score: 0, // caller assigns the injection score

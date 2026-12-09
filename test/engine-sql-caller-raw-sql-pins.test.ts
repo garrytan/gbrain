@@ -3995,7 +3995,7 @@ const PINS: Pin[] = [
      WHERE NOT (EXCLUDED.trigger='auto' AND c.trigger='backfill' AND c.state IN ('pending','failed'))
        AND (c.state <> 'extracted' OR EXISTS (SELECT 1 FROM chronicle_page_state newer
          WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
-           AND newer.state='extracted' AND newer.updated_at > c.updated_at))
+           AND (newer.state='extracted' OR (newer.state='skipped' AND newer.next_attempt_at IS NULL AND newer.reason IN ('not_chronicle_shaped','dream_generated','too_short','retired_page'))) AND newer.updated_at > c.updated_at))
      RETURNING page_id`],
   },
   // The write-time chronicle decision's other statements (engine-sql/chronicle-ledger.ts), from ledger.ts at ac7d551949.
@@ -4417,32 +4417,17 @@ const PINS: Pin[] = [
   {
     from: 'src/core/chronicle/backfill.ts:139 runChronicleBackfill (no scope, no since; the literals 5 and 500 spelled in), at 3ac6224f3b',
     case: { method: 'readChronicleBackfillBatch', variant: 'default', run: e => e.readChronicleBackfillBatch({ types: ['meeting'], slugPatterns: ['meetings/%'], extractorVersion: 2, afterId: 0 }) },
-    texts: [`SELECT p.id, p.source_id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash,
-              EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.page_id=p.id AND c.content_hash=p.content_hash
-                AND c.extractor_version=$3 AND (c.state='extracted' OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < 5))) AS done
-         FROM pages p
-        WHERE p.deleted_at IS NULL AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[])) AND p.id > $4
-        ORDER BY p.id LIMIT 500`],
+    texts: ["SELECT p.id, p.source_id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash,\n              EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.page_id=p.id AND c.content_hash=p.content_hash\n                AND c.extractor_version=$3 AND (\n                  (c.state='extracted' AND NOT EXISTS (SELECT 1 FROM chronicle_page_state newer\n                    WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash\n                      AND (newer.state='extracted' OR (newer.state='skipped' AND newer.next_attempt_at IS NULL AND newer.reason IN ('not_chronicle_shaped','dream_generated','too_short','retired_page'))) AND newer.updated_at > c.updated_at))\n                  OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < 5)\n                )) AS done\n         FROM pages p\n        WHERE p.deleted_at IS NULL\n          AND NOT (lower(COALESCE(p.frontmatter->>'canonical', '')) IN ('false', 'no')\n    OR btrim(COALESCE(p.frontmatter->>'superseded_by', '')) <> ''\n    OR btrim(COALESCE(p.frontmatter->>'merged_into', '')) <> ''\n    OR lower(COALESCE(p.frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)')\n          AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine')\n          AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)\n          AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[])) AND p.id > $4\n        ORDER BY p.id LIMIT 500"],
   },
   {
     from: 'src/core/chronicle/backfill.ts:139 runChronicleBackfill (a source list and since), at 3ac6224f3b',
     case: { method: 'readChronicleBackfillBatch', variant: 'sources-since', run: e => e.readChronicleBackfillBatch({ types: ['meeting'], slugPatterns: ['meetings/%'], extractorVersion: 2, sourceIds: ['default'], since: '2026-01-01', afterId: 0 }) },
-    texts: [`SELECT p.id, p.source_id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash,
-              EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.page_id=p.id AND c.content_hash=p.content_hash
-                AND c.extractor_version=$3 AND (c.state='extracted' OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < 5))) AS done
-         FROM pages p
-        WHERE p.deleted_at IS NULL AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[])) AND p.source_id = ANY($4::text[]) AND p.updated_at >= $5::date AND p.id > $6
-        ORDER BY p.id LIMIT 500`],
+    texts: ["SELECT p.id, p.source_id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash,\n              EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.page_id=p.id AND c.content_hash=p.content_hash\n                AND c.extractor_version=$3 AND (\n                  (c.state='extracted' AND NOT EXISTS (SELECT 1 FROM chronicle_page_state newer\n                    WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash\n                      AND (newer.state='extracted' OR (newer.state='skipped' AND newer.next_attempt_at IS NULL AND newer.reason IN ('not_chronicle_shaped','dream_generated','too_short','retired_page'))) AND newer.updated_at > c.updated_at))\n                  OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < 5)\n                )) AS done\n         FROM pages p\n        WHERE p.deleted_at IS NULL\n          AND NOT (lower(COALESCE(p.frontmatter->>'canonical', '')) IN ('false', 'no')\n    OR btrim(COALESCE(p.frontmatter->>'superseded_by', '')) <> ''\n    OR btrim(COALESCE(p.frontmatter->>'merged_into', '')) <> ''\n    OR lower(COALESCE(p.frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)')\n          AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine')\n          AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)\n          AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[])) AND p.source_id = ANY($4::text[]) AND p.updated_at >= $5::date AND p.id > $6\n        ORDER BY p.id LIMIT 500"],
   },
   {
     from: 'src/core/chronicle/backfill.ts:139 runChronicleBackfill (one source), at 3ac6224f3b',
     case: { method: 'readChronicleBackfillBatch', variant: 'source', run: e => e.readChronicleBackfillBatch({ types: ['meeting'], slugPatterns: ['meetings/%'], extractorVersion: 2, sourceId: 'default', afterId: 0 }) },
-    texts: [`SELECT p.id, p.source_id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash,
-              EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.page_id=p.id AND c.content_hash=p.content_hash
-                AND c.extractor_version=$3 AND (c.state='extracted' OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < 5))) AS done
-         FROM pages p
-        WHERE p.deleted_at IS NULL AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[])) AND p.source_id = $4 AND p.id > $5
-        ORDER BY p.id LIMIT 500`],
+    texts: ["SELECT p.id, p.source_id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash,\n              EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.page_id=p.id AND c.content_hash=p.content_hash\n                AND c.extractor_version=$3 AND (\n                  (c.state='extracted' AND NOT EXISTS (SELECT 1 FROM chronicle_page_state newer\n                    WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash\n                      AND (newer.state='extracted' OR (newer.state='skipped' AND newer.next_attempt_at IS NULL AND newer.reason IN ('not_chronicle_shaped','dream_generated','too_short','retired_page'))) AND newer.updated_at > c.updated_at))\n                  OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < 5)\n                )) AS done\n         FROM pages p\n        WHERE p.deleted_at IS NULL\n          AND NOT (lower(COALESCE(p.frontmatter->>'canonical', '')) IN ('false', 'no')\n    OR btrim(COALESCE(p.frontmatter->>'superseded_by', '')) <> ''\n    OR btrim(COALESCE(p.frontmatter->>'merged_into', '')) <> ''\n    OR lower(COALESCE(p.frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)')\n          AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine')\n          AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)\n          AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[])) AND p.source_id = $4 AND p.id > $5\n        ORDER BY p.id LIMIT 500"],
   },
   // The facts arm's superseded-claim read, copied verbatim from its caller.
   {
@@ -4897,6 +4882,19 @@ describe('caller raw SQL moved into typed members keeps its Postgres text byte f
       expect(sent).toEqual(expected);
     });
   }
+
+  test('#11323 chronicle upsert preserves its caller bind order', async () => {
+    const capture = await withPinnedSqlEnvironment(undefined, () => runCase({
+      method: 'upsertChronicleRow', variant: 'retirement-binds', run: e => e.upsertChronicleRow({
+        sourceId: 'default', pageId: 1, contentHash: 'h', extractorVersion: 2, slug: 'p', state: 'skipped', reason: 'retired_page',
+        trigger: 'auto', principalKind: null, principalId: null, requestId: null, noExtract: false, nextAttemptAt: null,
+      }),
+    }));
+    expect(capture.error).toBeUndefined();
+    expect(capture.trace.filter(s => s.kind === 'query').map(s => s.params)).toEqual([
+      ['default', 1, 'h', 2, 'p', 'skipped', 'retired_page', 'auto', null, null, null, false, null],
+    ]);
+  });
 });
 
 describe('the reflex and brief members keep the request-abort check of executeRaw', () => {

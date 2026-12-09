@@ -8,14 +8,15 @@
 //! and flags `done` from the chronicle ledger (`chronicle_page_state`, `chronicle_ledger.rs`): the row at the
 //! page's content hash and extractor version is extracted, or is a pending or failed backfill row with attempts left.
 
-use crate::Store;
+use crate::cli_reads::entities::is_retired;
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::kv::KvRead;
-use crate::pages::{PageRecord, all_pages};
+use crate::pages::{all_pages, PageRecord};
 use crate::timeline::parse_date;
+use crate::Store;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const OP_BATCH: &str = "readChronicleBackfillBatch";
 
@@ -68,9 +69,11 @@ impl Store {
             if out.len() >= q.page_batch {
                 break;
             }
-            if page.frontmatter.contains_key("quarantine")
+            if is_retired(&page)
+                || page.frontmatter.contains_key("quarantine")
                 || crate::generations::needs_rederive::is_marked(&*read, "pages", page.id)?
-                || crate::sources::read_source(&*read, &page.source_id)?.is_some_and(|s| s.archived) {
+                || crate::sources::read_source(&*read, &page.source_id)?.is_some_and(|s| s.archived)
+            {
                 continue;
             }
             let mut shaped = q.types.contains(&page.page_type);
@@ -124,7 +127,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pages::{PageInput, PutPageOptions, read_page};
+    use crate::pages::{read_page, PageInput, PutPageOptions};
 
     fn put(store: &Store, slug: &str, page_type: &str) -> i64 {
         let input = PageInput {

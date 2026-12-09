@@ -136,11 +136,17 @@ Retrieve saved facts and (with `query`) budget-packed page snippets.
   first: cosine to the question's embedding plus whole-word term share, plus
   0.1 when the fact carries a writer-supplied date. Facts below the admission
   rule are not returned, so an empty `facts[]` is a valid answer. `entity`,
-  `session_id`, `since` and `grep` filter before ranking. `question` does not
-  search pages; `query` does, and both may be passed. `supersessions: true`
+  `session_id`, `since` and `grep` filter before ranking. When `query` is omitted
+  and no fact-only selector (`entity`, `session_id`, `since`, `grep`,
+  `supersessions`) is passed, `question` also runs the page-search arm as literal
+  prose (no query operators) and adds `results` when pages match while keeping
+  `facts_first` budget packing; pass `query` for explicit page queries, query
+  operators, or `query_first` budget packing, and both may be passed. `supersessions: true`
   with `question` is `invalid_params` (the supersession log is not ranked); the
-  error's `fix.mcp` is the call without it. One query
-  embedding per call, no model call. Without an embedding provider, with
+  error's `fix.mcp` is the call without it. For fact ranking: one query
+  embedding per call, no model call (when the additive page-search arm also runs
+  on a provider-backed brain, it uses the brain's configured hybrid search
+  pipeline). Without an embedding provider, with
   embeddings turned off, or when the embed fails, facts rank by term share and
   `facts_degraded.reason` says why. A question over 12 content words is searched
   on its last 24 and scored on the 12 of those the fewest candidate facts hold,

@@ -95,8 +95,8 @@ export const chronicleStore: Member<'chronicleStore'> = async (brain) => {
     queueCampaignRow: (q) => call('queueCampaignRow', q),
     campaignSpentUsd: async (campaignId) => opt(await call<{ usd: number } | null>('campaignSpentUsd', campaignId)),
     failExhaustedCampaignRows: async (defaultMaxAttempts) => { await call('failExhaustedCampaignRows', defaultMaxAttempts); },
-    discoveryPages: async (sourceId, activatedAt, types, slugPatterns, extractorVersion, limit) =>
-      (await call<Array<Record<string, unknown>>>('discoveryPages', { sourceId, activatedAt, types, slugPatterns, extractorVersion, limit }))
+    discoveryPages: async (sourceId, activatedAt, types, slugPatterns, extractorVersion, limit, retireReasons) =>
+      (await call<Array<Record<string, unknown>>>('discoveryPages', { sourceId, activatedAt, types, slugPatterns, extractorVersion, limit, retireReasons }))
         .map(page => ({ ...page, effective_date: page.effective_date == null ? null : new Date(String(page.effective_date)),
           updated_at: new Date(String(page.updated_at)) })) as never,
     candidates: async (sourceId, extractorVersion, enabled, defaultMaxAttempts, retireReasons, limit) =>

@@ -66,7 +66,7 @@ async function discover(engine: BrainEngine, sourceId: string, ctx: {
 }): Promise<number> {
   const prefixes = RESCUE_SLUG_PREFIXES.map((p) => `${p}%`);
   const pages = await (await engine.chronicleStore()).discoveryPages(sourceId, ctx.activatedAt.toISOString(), [...CHRONICLE_TYPES], prefixes,
-    CHRONICLE_EXTRACTOR_VERSION, DISCOVERY_PER_SOURCE);
+    CHRONICLE_EXTRACTOR_VERSION, DISCOVERY_PER_SOURCE, [...RETIRE_REASONS]);
   if (ctx.dryRun) return pages.length;
   for (const page of pages) {
     const base = { sourceId, pageId: Number(page.id), contentHash: page.content_hash, slug: page.slug, trigger: 'auto' as const };

@@ -39,6 +39,7 @@ async function seedPages(engine: BrainEngine): Promise<void> {
     engine.putPage(slug, { type: type as never, title: slug, compiled_truth: BODY, timeline: '', frontmatter });
   await page('cal/standup-example', 'calendar-event', { start: `${yesterday}T09:00:00Z` });
   await page('meetings/rescued-note', 'note', { date: today });
+  await page('meetings/retired-example', 'meeting', { date: today, merged_into: 'meetings/rescued-note' });
   await page('meetings/old-note', 'note', { date: '2020-01-02' });
   await page('notes/plain-example', 'note');
 }

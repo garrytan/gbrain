@@ -40,7 +40,7 @@ export interface ChronicleStore {
   campaignSpentUsd(campaignId: string): Promise<{ usd: number | string | null } | undefined>;
   failExhaustedCampaignRows(defaultMaxAttempts: number): Promise<void>;
   discoveryPages(sourceId: string, activatedAt: string, types: string[], slugPatterns: string[], extractorVersion: number,
-    limit: number): Promise<ChronicleDiscoveryPage[]>;
+    limit: number, retireReasons: string[]): Promise<ChronicleDiscoveryPage[]>;
   candidates(sourceId: string, extractorVersion: number, enabled: boolean, defaultMaxAttempts: number, retireReasons: string[],
     limit: number): Promise<ChronicleLedgerRow[]>;
   supersedeStaleRows(): Promise<void>;
@@ -78,7 +78,7 @@ export const CHRONICLE_EXECUTOR_SQL = {
        AND NOT (c.state IN ('pending','failed') AND c.attempts > 0 AND c.next_attempt_at IS NOT NULL AND c.next_attempt_at > now())
        AND (c.state <> 'extracted' OR EXISTS (SELECT 1 FROM chronicle_page_state newer
          WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
-           AND newer.state='extracted' AND newer.updated_at > c.updated_at))
+           AND (newer.state='extracted' OR (newer.state='skipped' AND newer.next_attempt_at IS NULL AND newer.reason IN ('not_chronicle_shaped','dream_generated','too_short','retired_page'))) AND newer.updated_at > c.updated_at))
      RETURNING page_id`,
   campaignSpent: `SELECT COALESCE(sum(cost_usd), 0)::float8 AS usd FROM chronicle_page_state WHERE campaign_id=$1`,
   failExhaustedCampaign: `UPDATE chronicle_page_state SET state='failed', reason='campaign_exhausted', next_attempt_at=NULL, updated_at=now()
@@ -88,10 +88,20 @@ export const CHRONICLE_EXECUTOR_SQL = {
        FROM pages p
       WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.content_hash IS NOT NULL AND p.updated_at >= $2::timestamptz
         AND p.type <> 'event' AND p.slug NOT LIKE 'life/%'
-        AND (p.type = ANY($3::text[]) OR p.slug LIKE ANY($4::text[]) OR EXISTS (SELECT 1 FROM chronicle_page_state e
-          WHERE e.page_id=p.id AND e.state='extracted' AND cardinality(e.event_hashes) > 0))
+        AND ((NOT (lower(COALESCE(p.frontmatter->>'canonical', '')) IN ('false', 'no')
+    OR btrim(COALESCE(p.frontmatter->>'superseded_by', '')) <> ''
+    OR btrim(COALESCE(p.frontmatter->>'merged_into', '')) <> ''
+    OR lower(COALESCE(p.frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)') AND (p.type = ANY($3::text[]) OR p.slug LIKE ANY($4::text[])))
+          OR EXISTS (SELECT 1 FROM chronicle_page_state e
+            WHERE e.page_id=p.id AND e.state='extracted' AND cardinality(e.event_hashes) > 0))
         AND NOT EXISTS (SELECT 1 FROM chronicle_page_state c
-          WHERE c.page_id=p.id AND c.content_hash=p.content_hash AND c.extractor_version=$5)
+          WHERE c.page_id=p.id AND c.content_hash=p.content_hash AND c.extractor_version=$5
+            AND NOT ((c.state='extracted' OR (c.state='skipped' AND c.reason='judge_input_unchanged')) AND EXISTS (SELECT 1 FROM chronicle_page_state newer
+              WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
+                AND (newer.state='extracted' OR (newer.state='skipped' AND newer.next_attempt_at IS NULL AND newer.reason IN ('not_chronicle_shaped','dream_generated','too_short','retired_page'))) AND newer.updated_at > c.updated_at))
+            AND NOT (c.state='skipped' AND c.next_attempt_at IS NULL AND c.reason = ANY($7::text[]) AND EXISTS (SELECT 1 FROM chronicle_page_state newer
+              WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
+                AND newer.state='extracted' AND cardinality(newer.event_hashes) > 0 AND newer.updated_at > c.updated_at)))
       ORDER BY p.updated_at, p.id LIMIT $6`,
   candidates: `SELECT c.* FROM chronicle_page_state c
        JOIN pages p ON p.id=c.page_id AND p.source_id=c.source_id AND p.content_hash=c.content_hash AND p.deleted_at IS NULL
@@ -158,8 +168,8 @@ export async function chronicleStore(exec: Raw): Promise<ChronicleStore> {
       return row;
     },
     async failExhaustedCampaignRows(defaultMaxAttempts) { await exec.executeRaw(S.failExhaustedCampaign, [defaultMaxAttempts]); },
-    discoveryPages: (sourceId, activatedAt, types, slugPatterns, extractorVersion, limit) =>
-      exec.executeRaw<ChronicleDiscoveryPage>(S.discoveryPages, [sourceId, activatedAt, types, slugPatterns, extractorVersion, limit]),
+    discoveryPages: (sourceId, activatedAt, types, slugPatterns, extractorVersion, limit, retireReasons) =>
+      exec.executeRaw<ChronicleDiscoveryPage>(S.discoveryPages, [sourceId, activatedAt, types, slugPatterns, extractorVersion, limit, retireReasons]),
     candidates: (sourceId, extractorVersion, enabled, defaultMaxAttempts, retireReasons, limit) =>
       exec.executeRaw<ChronicleLedgerRow>(S.candidates, [sourceId, extractorVersion, enabled, defaultMaxAttempts, retireReasons, limit]),
     async supersedeStaleRows() { await exec.executeRaw(S.supersede); },
