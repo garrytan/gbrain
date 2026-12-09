@@ -6,8 +6,8 @@
  * `listFactsReconcileBacklog`, `settleFactsReconcile` and `selectFactsReconcileDrain` read and write the store's
  * `page_facts_reconcile` watermark (facts/reconcile.rs). `lockReconcileRevision` reads the page inside the caller's store
  * transaction, whose single writer is the lock, so the extract_facts commit step (lock, then 'complete' settle) runs whole.
- * `listSingleFactMetadata` is served by facts-trust-reads.ts. `readPurgeSourceLocalPath` and `lockPurgeSource` read the
- * source record, as memory-mutation-reads.ts's `readSourceLocalPath` and `readSourceWriteRow` do.
+ * `listSingleFactMetadata` is served by facts-trust-reads.ts. `lockPurgeSource` reads the source record, as
+ * memory-mutation-reads.ts's `readSourceWriteRow` does.
  * `recordDerivationEdges` and `listDerivedRows` (src/core/engine-sql/facts-trust.ts) write and walk one hop of the store's
  * `derivation_inputs` rows (generations/derivation_inputs.rs, keys `h 0x0A` and `h 0x0B`); the store calls the write
  * `recordDerivationInputs`. `countLegacyDerivedPages` (purge-plan.ts) reads the same rows (facts/purge_plan.rs).
@@ -89,10 +89,6 @@ export const upsertPagePurges: Member<'upsertPagePurges'> = async (brain, row) =
 
 export const insertTakePurge: Member<'insertTakePurge'> = (brain, row) =>
   storeCall({ member: 'insertTakePurge', sourceId: row.sourceId }, () => brain.insertTakePurge(row));
-
-/** `readPurgeSourceLocalPath`: the source's checkout from the source record, as `readSourceLocalPath` reads it. */
-export const readPurgeSourceLocalPath: Member<'readPurgeSourceLocalPath'> = (brain, sourceId) =>
-  storeCall({ member: 'readPurgeSourceLocalPath' }, () => brain.readSourceLocalPath(sourceId));
 
 /**
  * `lockPurgeSource`: the source's incarnation and archived flag from the source record. FOR UPDATE changes nothing

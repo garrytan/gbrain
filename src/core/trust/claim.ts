@@ -37,6 +37,7 @@ import {
 } from './claim-state.ts';
 import { OWNER_TIER_FLOOR, TRUST_TIERS, isTrustTier } from './tier.ts';
 import { readDoctorSources } from '../engine-sql/doctor-sources.ts';
+import { countLegacyUnknownBySource } from '../engine-sql/doctor-facts-trust.ts';
 
 export type ClaimBlocker = 'connector' | 'archived' | 'claimed' | 'no_legacy_rows';
 
@@ -184,7 +185,7 @@ export interface UnclaimedLegacySources {
  * would help. A brain before the trust migration throws (callers report it
  * as pre-trust); a fresh or empty brain has none.
  */
-export async function readUnclaimedLegacySources(engine: ConfigReader & Pick<BrainEngine, 'countLegacyUnknownBySource' | 'readDoctorSources'>): Promise<UnclaimedLegacySources> {
+export async function readUnclaimedLegacySources(engine: ConfigReader & Pick<BrainEngine, 'executeRaw' | 'capabilities' | 'readDoctorSources'>): Promise<UnclaimedLegacySources> {
   const { candidates, pending } = await claimCandidates(engine);
   const legacy = candidates.length ? await legacyUnknownBySource(engine, candidates) : new Map<string, number>();
   return {
@@ -221,8 +222,8 @@ async function claimCandidates(engine: Pick<BrainEngine, 'executeRaw'> & Partial
 }
 
 /** Legacy rows (claim-state.ts) still at `unknown`, per source, across pages, facts, takes and timeline entries; only `sourceIds` when given. */
-async function legacyUnknownBySource(engine: ConfigReader & Pick<BrainEngine, 'countLegacyUnknownBySource'>, sourceIds?: string[]): Promise<Map<string, number>> {
-  const rows = await engine.countLegacyUnknownBySource(await readLegacyCeilings(engine), sourceIds);
+async function legacyUnknownBySource(engine: ConfigReader & Pick<BrainEngine, 'executeRaw' | 'capabilities'>, sourceIds?: string[]): Promise<Map<string, number>> {
+  const rows = await countLegacyUnknownBySource(engine, await readLegacyCeilings(engine), sourceIds);
   return new Map(rows.map(r => [r.source_id, Number(r.n)]));
 }
 

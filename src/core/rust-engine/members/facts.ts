@@ -259,8 +259,6 @@ export const FACTS_MEMBERS = {
   listHeldFenceFactRows: 'facts',
   listWithdrawalSlugs: 'facts',
   expireFactsByWithdrawal: 'facts',
-  readPurgeSourceLocalPath: 'facts',
-  listGitEffectsCarryingReason: 'facts',
   listPagePurgeTombstones: 'facts',
   listPagePurgeRows: 'facts',
   deletePagePurgeTombstones: 'facts',

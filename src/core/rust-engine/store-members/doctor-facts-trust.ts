@@ -15,10 +15,6 @@ import { storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
-export const countConversationPipelinePages: Member<'countConversationPipelinePages'> = (brain, types, slugPatterns) =>
-  storeCall({ member: 'countConversationPipelinePages' }, async () =>
-    Number(await brain.countConversationPipelinePages({ types: [...types], slug_patterns: [...slugPatterns] })));
-
 export const listPersistentWriterContention: Member<'listPersistentWriterContention'> = (brain, reason) =>
   storeCall({ member: 'listPersistentWriterContention' }, () => brain.listPersistentWriterContention(reason));
 
@@ -26,16 +22,6 @@ export const listPersistentWriterContention: Member<'listPersistentWriterContent
 export const countRowTrustTiers: Member<'countRowTrustTiers'> = (brain, table) =>
   storeCall({ member: 'countRowTrustTiers' }, async () =>
     (await brain.countRowTrustTiers({ table })).map((row: { tier: string | null; n: number | string }) => ({ tier: row.tier, n: Number(row.n) })));
-
-/** Legacy rows still at `unknown` per source; the store reads every table's rows, so no ceiling means every row is legacy. */
-export const countLegacyUnknownBySource: Member<'countLegacyUnknownBySource'> = (brain, ceilings, sourceIds) =>
-  storeCall({ member: 'countLegacyUnknownBySource' }, async () => {
-    const wire = ceilings && {
-      pages: ceilings.pages ?? 0, facts: ceilings.facts ?? 0, takes: ceilings.takes ?? 0, timeline_entries: ceilings.timeline_entries ?? 0,
-    };
-    const rows = await brain.countLegacyUnknownBySource({ ceilings: wire, sourceIds: sourceIds ? [...sourceIds] : null });
-    return rows.map((row: { source_id: string; n: number | string }) => ({ source_id: row.source_id, n: Number(row.n) }));
-  });
 
 /**
  * The trust columns the store keeps: `trust_tier` and `write_origin` on pages, facts, takes and timeline entries, and

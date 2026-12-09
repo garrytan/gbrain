@@ -13,7 +13,7 @@ import { isHumanStdout } from '../interaction.ts';
 import { CLAIM_USER_MESSAGE, readUnclaimedLegacySources } from './claim.ts';
 import { TRUST_CLAIM_COMMAND, TRUST_CLAIM_RESUME_COMMAND } from './claim-state.ts';
 
-export async function trustClaimUpgradeNotice(engine: Pick<BrainEngine, 'executeRaw' | 'readDoctorSources' | 'countLegacyUnknownBySource'>, opts: { human?: boolean } = {}): Promise<string[] | null> {
+export async function trustClaimUpgradeNotice(engine: Pick<BrainEngine, 'executeRaw' | 'capabilities' | 'readDoctorSources'>, opts: { human?: boolean } = {}): Promise<string[] | null> {
   const { unclaimed, pending } = await readUnclaimedLegacySources(engine);
   const verify = 'gbrain doctor --only trust_sources_unclaimed --json';
   if (pending.length) {
@@ -34,7 +34,7 @@ export async function trustClaimUpgradeNotice(engine: Pick<BrainEngine, 'execute
   }, { showUser: CLAIM_USER_MESSAGE, human: opts.human }).trimEnd().split('\n'), ''];
 }
 
-export async function printTrustClaimUpgradeNotice(engine: Pick<BrainEngine, 'executeRaw' | 'readDoctorSources' | 'countLegacyUnknownBySource'>, log: (line: string) => void = console.log): Promise<boolean> {
+export async function printTrustClaimUpgradeNotice(engine: Pick<BrainEngine, 'executeRaw' | 'capabilities' | 'readDoctorSources'>, log: (line: string) => void = console.log): Promise<boolean> {
   try {
     const lines = await trustClaimUpgradeNotice(engine, { human: isHumanStdout() });
     if (!lines) return false;

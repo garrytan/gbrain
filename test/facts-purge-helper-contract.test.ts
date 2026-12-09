@@ -1,20 +1,19 @@
 import { expect, test } from 'bun:test';
+import type { BrainEngine } from '../src/core/engine.ts';
 import type { EngineRawRead } from '../src/core/engine-sql/cli-reads-ops.ts';
 import { listGitEffectsCarryingReason, readPurgeSourceLocalPath } from '../src/core/engine-sql/facts-purge.ts';
 
-test('purge helpers dispatch engine inputs to the named typed members', async () => {
-  const calls: unknown[][] = [];
-  const effect = { id: '7', state: 'pending', request_id: 'request-example', data: {} };
-  const engine = {
-    async readPurgeSourceLocalPath(sourceId: string) { calls.push(['path', sourceId]); return '/checkout-example'; },
-    async listGitEffectsCarryingReason(...args: [string, string, string, string]) { calls.push(['effects', ...args]); return [effect]; },
-  };
-  expect(await readPurgeSourceLocalPath(engine, 'source-example')).toBe('/checkout-example');
-  expect(await listGitEffectsCarryingReason(engine, 'source-example', 'needle', 'escaped', 'folded')).toEqual([effect]);
-  expect(calls).toEqual([
-    ['path', 'source-example'],
-    ['effects', 'source-example', 'needle', 'escaped', 'folded'],
-  ]);
+test('purge helpers refuse a non-SQL engine by exact member before issuing SQL', async () => {
+  const noRawSql = { capabilities: new Set() } as unknown as Pick<BrainEngine, 'executeRaw' | 'capabilities'>;
+  for (const [member, call] of [
+    ['readPurgeSourceLocalPath', () => readPurgeSourceLocalPath(noRawSql, 'source-example')],
+    ['listGitEffectsCarryingReason', () => listGitEffectsCarryingReason(noRawSql, 'source-example', 'needle', 'escaped', 'folded')],
+  ] as const) {
+    await expect(call()).rejects.toMatchObject({
+      code: 'engine_capability_missing',
+      detail: `member=${member} capability=raw_sql outcome=none written=nothing`,
+    });
+  }
 });
 
 test('purge helpers preserve raw callback SQL and parameter binding', async () => {

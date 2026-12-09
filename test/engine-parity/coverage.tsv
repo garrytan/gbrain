@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 1288/2253
+# covered: 1288/2249
 # part5_prerequisite_dream_config_direct: 4/4
 # part5_prerequisite_wake_forget_direct: 5/5
 # part5_prerequisite_access_credentials_direct: 9/9
@@ -177,11 +177,11 @@
 # part5_prerequisite_chunks: 0/1
 # part6_cycle_read: 2/3
 # part6_decide: 0/2
-# part6_doctor: 81/185
+# part6_doctor: 81/183
 # part6_doctor_tally: 0/3
 # part6_embed_stale: 0/8
 # part6_engine_surface: 147/337
-# part6_facts_statement: 6/131
+# part6_facts_statement: 6/129
 # part6_fence_projection: 0/2
 # part6_governance: 11/30
 # part6_jobs: 64/135
@@ -877,10 +877,8 @@ listCheckoutRoots	part6_doctor	no	0	no	-	-	-
 listPendingRoster	part6_doctor	no	0	no	-	-	-
 countDefaultSourceFiles	part6_doctor	no	0	no	-	-	-
 listAdoptedSkillPackSourceIds	part6_doctor	no	0	no	-	-	-
-countConversationPipelinePages	part6_doctor	no	0	no	-	-	-
 listPersistentWriterContention	part6_doctor	no	0	no	-	-	-
 countRowTrustTiers	part6_doctor	no	0	no	-	-	-
-countLegacyUnknownBySource	part6_doctor	no	0	no	-	-	-
 listTrustColumns	part6_doctor	no	0	no	-	-	-
 listTrustClaimTargets	part6_doctor	no	0	no	-	-	-
 countClaimLiftedRows	part6_doctor	no	0	no	-	-	-
@@ -1279,8 +1277,6 @@ listUnfencedFactRows	part6_facts_statement	no	0	no	-	-	-
 listHeldFenceFactRows	part6_facts_statement	no	0	no	-	-	-
 listWithdrawalSlugs	part6_facts_statement	no	0	no	-	-	-
 expireFactsByWithdrawal	part6_facts_statement	no	0	no	-	-	-
-readPurgeSourceLocalPath	part6_facts_statement	no	0	no	-	-	-
-listGitEffectsCarryingReason	part6_facts_statement	no	0	no	-	-	-
 listPagePurgeTombstones	part6_facts_statement	no	0	no	-	-	-
 listPagePurgeRows	part6_facts_statement	no	0	no	-	-	-
 deletePagePurgeTombstones	part6_facts_statement	no	0	no	-	-	-

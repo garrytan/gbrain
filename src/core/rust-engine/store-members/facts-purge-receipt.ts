@@ -2,8 +2,8 @@
  * Group 5 facts members, the plain reads of a purge's scan and receipt (src/core/engine-sql/facts-purge.ts), served from
  * the facts store (rust/crates/gbrain-store/src/facts/purge_receipt.rs).
  *
- * `readPurgeSourceLocalPath` and `readPurgeReceiptSourcePath` read the source's checkout through the store's
- * `readSourceLocalPath`. `vacuumPurgedTables` has nothing to compact in a store and resolves once the store is open. A
+ * `readPurgeReceiptSourcePath` reads the source's checkout through the store's `readSourceLocalPath`.
+ * `vacuumPurgedTables` has nothing to compact in a store and resolves once the store is open. A
  * number that PGLite binds as `LIMIT` or `int[]` and the store cannot read the same way (a fraction, a negative limit)
  * refuses rather than guess at PGLite's cast error. `listNearestFactsForPurge` is the probe's vector read.
  * `listBeliefEventsForPurgeProbe` is served by belief-purge.ts, as a keyset read of the store's `belief_events`.
@@ -33,4 +33,3 @@ export const listPageProseHits: Member<'listPageProseHits'> = (brain, store, sou
 
 export const countPurgeFingerprintResidue: Member<'countPurgeFingerprintResidue'> = (brain, sourceId, factHash, subject) =>
   storeCall({ member: 'countPurgeFingerprintResidue' }, () => brain.countPurgeFingerprintResidue({ sourceId, factHash, subject }));
-

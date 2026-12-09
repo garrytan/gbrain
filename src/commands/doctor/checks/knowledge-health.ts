@@ -386,7 +386,8 @@ async function conversationPipelineNote(engine: ReturnType<typeof connectedEngin
   const { loadCfg } = await import('../../../core/cycle/conversation-facts-backfill.ts');
   const cfg = await loadCfg(engine);
   if (cfg.enabled) return null;
-  const pages = await engine.countConversationPipelinePages(CONVERSATION_PIPELINE_TYPES, BACKSTOP_RESCUE_SLUG_PREFIXES.map(p => `${p}%`));
+  const { countConversationPipelinePages } = await import('../../../core/engine-sql/doctor-facts-trust.ts');
+  const pages = await countConversationPipelinePages(engine, CONVERSATION_PIPELINE_TYPES, BACKSTOP_RESCUE_SLUG_PREFIXES.map(p => `${p}%`));
   if (pages === 0) return null;
   const caps = `$${cfg.maxCostUsd.toFixed(2)} per source and $${cfg.maxTotalCostUsd.toFixed(2)} per cycle, ` +
     `${cfg.maxWalltimeMin} min per source and ${cfg.maxTotalWalltimeMin} min per cycle`;

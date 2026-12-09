@@ -9,7 +9,9 @@
  */
 import { CONNECTOR_KIND_LIST_SQL } from '../persistence/connector-kinds.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import type { BrainEngine } from '../engine.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export type { EngineRawRead } from './cli-reads-ops.ts';
 
@@ -32,8 +34,10 @@ const COUNT_CONVERSATION_PIPELINE_PAGES_SQL = `SELECT count(*)::int AS n FROM pa
       WHERE deleted_at IS NULL AND type = ANY($1::text[]) AND NOT (slug LIKE ANY($2::text[]))`;
 
 /** Live pages of the conversation-pipeline `types` whose slug matches none of the `slugPatterns` (LIKE patterns). */
-export async function countConversationPipelinePages(raw: EngineRawRead, types: readonly string[], slugPatterns: readonly string[]): Promise<number> {
-  const [row] = await raw<{ n: number }>(COUNT_CONVERSATION_PIPELINE_PAGES_SQL, [types, slugPatterns]);
+export async function countConversationPipelinePages(raw: EngineRawRead | Pick<BrainEngine, 'executeRaw' | 'capabilities'>, types: readonly string[], slugPatterns: readonly string[]): Promise<number> {
+  if (typeof raw !== 'function') requireLegacyPart5Sql(raw, 'countConversationPipelinePages');
+  const query: EngineRawRead = typeof raw === 'function' ? raw : raw.executeRaw.bind(raw);
+  const [row] = await query<{ n: number }>(COUNT_CONVERSATION_PIPELINE_PAGES_SQL, [types, slugPatterns]);
   return Number(row?.n ?? 0);
 }
 
@@ -92,9 +96,11 @@ const COUNT_LEGACY_UNKNOWN_BY_SOURCE_SQL = `SELECT source_id, sum(n)::bigint AS 
      ) u GROUP BY source_id`;
 
 /** Per source, the legacy rows (id at or below the table's ceiling; every row without ceilings) still at `unknown`, across live pages, facts, takes and timeline entries; only `sourceIds` when given. */
-export async function countLegacyUnknownBySource(raw: EngineRawRead, ceilings: LegacyIdCeilings, sourceIds?: readonly string[]): Promise<LegacyUnknownRow[]> {
+export async function countLegacyUnknownBySource(raw: EngineRawRead | Pick<BrainEngine, 'executeRaw' | 'capabilities'>, ceilings: LegacyIdCeilings, sourceIds?: readonly string[]): Promise<LegacyUnknownRow[]> {
+  if (typeof raw !== 'function') requireLegacyPart5Sql(raw, 'countLegacyUnknownBySource');
+  const query: EngineRawRead = typeof raw === 'function' ? raw : raw.executeRaw.bind(raw);
   const ceiling = (table: 'pages' | 'facts' | 'takes' | 'timeline_entries'): number => (ceilings ? Math.trunc(ceilings[table] ?? 0) : NO_CEILING);
-  const rows = await raw<{ source_id: string; n: number | string }>(COUNT_LEGACY_UNKNOWN_BY_SOURCE_SQL,
+  const rows = await query<{ source_id: string; n: number | string }>(COUNT_LEGACY_UNKNOWN_BY_SOURCE_SQL,
     [ceiling('pages'), ceiling('facts'), ceiling('takes'), ceiling('timeline_entries'), sourceIds ? [...sourceIds] : null]);
   return rows.map((row) => ({ source_id: row.source_id, n: Number(row.n) }));
 }

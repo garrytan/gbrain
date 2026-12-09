@@ -15,6 +15,7 @@ import {
 } from '../src/core/engine-sql/doctor-facts-trust.ts';
 import { claimedSourceSql, legacyRowSql, notConnectorSourceSql } from '../src/core/trust/claim-state.ts';
 import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 
 const squash = (sql: string): string => sql.replace(/\s+/g, ' ').trim();
 
@@ -30,6 +31,19 @@ describe('doctor facts, fence and trust SQL text', () => {
     expect(await countConversationPipelinePages(raw, ['chat'], ['meetings/%'])).toBe(3);
     expect(calls).toEqual([{ sql: `SELECT count(*)::int AS n FROM pages
       WHERE deleted_at IS NULL AND type = ANY($1::text[]) AND NOT (slug LIKE ANY($2::text[]))`, params: [['chat'], ['meetings/%']] }]);
+  });
+
+  test('named callback helpers refuse a non-SQL engine before issuing SQL', async () => {
+    const noRawSql = { capabilities: new Set() } as unknown as Pick<BrainEngine, 'executeRaw' | 'capabilities'>;
+    for (const [member, call] of [
+      ['countConversationPipelinePages', () => countConversationPipelinePages(noRawSql, [], [])],
+      ['countLegacyUnknownBySource', () => countLegacyUnknownBySource(noRawSql, null)],
+    ] as const) {
+      await expect(call()).rejects.toMatchObject({
+        code: 'engine_capability_missing',
+        detail: `member=${member} capability=raw_sql outcome=none written=nothing`,
+      });
+    }
   });
 
   test('persistent writer contention: the statement persistentWriterContention ran', async () => {
@@ -106,8 +120,14 @@ describe('doctor facts, fence and trust SQL text', () => {
     expect(claimed.calls).toEqual([{ sql: `SELECT s.id, true AS claimed FROM sources s WHERE ${claimedSourceSql('s')} ORDER BY s.id COLLATE "C"`, params: undefined }]);
   });
 
-  test('every listed member is a classified engine member, once', () => {
+  test('only the remaining listed members are classified; named Part 5 helpers are absent', () => {
     expect(new Set(DOCTOR_FACTS_TRUST_MEMBERS).size).toBe(DOCTOR_FACTS_TRUST_MEMBERS.length);
-    for (const member of DOCTOR_FACTS_TRUST_MEMBERS) expect(Object.keys(RUST_ENGINE_MEMBERS)).toContain(member);
+    for (const member of DOCTOR_FACTS_TRUST_MEMBERS) {
+      if (member === 'countConversationPipelinePages' || member === 'countLegacyUnknownBySource') {
+        expect(Object.keys(RUST_ENGINE_MEMBERS)).not.toContain(member);
+      } else {
+        expect(Object.keys(RUST_ENGINE_MEMBERS)).toContain(member);
+      }
+    }
   });
 });
