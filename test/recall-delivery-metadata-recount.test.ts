@@ -5,7 +5,7 @@
  * changed, the metadata stays byte-identical to what delivery computed.
  */
 import { describe, expect, test } from 'bun:test';
-import { recountDeliveryAfterSafetyFilter } from '../src/core/ops/facts.ts';
+import { recountDeliveryAfterSafetyFilter } from '../src/core/ops/recall-citation.ts';
 import type { DeliveryMeta } from '../src/core/search/evidence-delivery.ts';
 import type { SearchResult } from '../src/core/types.ts';
 
