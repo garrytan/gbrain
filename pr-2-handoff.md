@@ -1,0 +1,18 @@
+```gstack-budget
+run=ship-20261209T102916-2dab45 ledger=/home/ubuntu/.gstack/ship-runs/ship-20261209T102916-2dab45/budget.json role=parent cap=50000000 tail=2000000 unit=capy-tokens meter=capy epoch=1 baseline=0 used=0 credits=0 reserved=0 unknown=0 stop=none handoff=none mode=observe
+```
+
+## Reviews
+- specialist-batched (pass 1): 1 CRITICAL (evidence.ts mixed-row raw delivery) + 2 fail-open/withhold findings; CRITICAL and fail-open FIXED at 3495a6967b (commit "Deliver the filtered text on every mixed search and recall row"), two new fail-first surfaces added (search keyword public term, search hybrid public term), suite green 32 PGLite + 64 Postgres, 69-case wire replay byte-identical on both engines. Named losses kept: tail-digest over-withholds on regions starting with an indented line; keyword oracle can over-drop frontmatter-matched rows.
+- red-team + adversarial voices (combined reader, pass 1): ended without a final report; verdict requested again (review_iterations 2).
+
+## Reviews (final)
+- red-team/voices reader verdict: PASS, risk 3/10, no new blocking findings. Its medium-confidence item (segmented scan UTF-8 split) verified real and fixed at 321aec1fb9 "Decode the segmented citation scan as a stream"; segmented + read-surfaces suites green on both engines after the fix. Low-confidence items recorded as notes: hiddenCitationPresent compares bytes (the filter reconstructs text identically, so no false positive observed); quoteTimelineRows drops rows whose page ref is missing (fail-closed direction).
+- Named losses for Blast radius: the tail digest withholds on pages whose region starts with an indented line; the keyword oracle can drop a row matched only through frontmatter; every segmented partial read pays one bounded stream scan.
+
+## PR (ii) handoff (write surfaces)
+Scope: the stale-snapshot add_tag guard (submissionAuthority refuses a caller snapshot whose member claim no longer matches the live credential binding — reference trunk 4dedd7392c) plus edit_page hidden-citation zero-view segments (page-edit.ts bodySegments/pageSegments gain a hiddenSources set; a hidden citation block becomes a non-editable zero-view segment, so old_text never matches inside it and before/after views never echo it — reference vorflux/mu10-delta-review page-edit.ts).
+Branch: off current origin/master, NO dependency on PR (i) (do not branch from vorflux/master-privacy-reads). Shared-helper choice: carry a MINIMAL LOCAL GUARD in PR (ii) (a small local citation-source scanner over the edit admission's page body; do NOT import PR (i)'s timeline-source-blocks until it lands).
+Files: src/core/persistence/authority.ts, src/core/persistence/page-edit.ts, src/core/persistence/page-mutations.ts (admission wiring), src/core/persistence/page-prepare.ts, src/core/error-registry.ts (only if a new code is needed), tests: stale-member-rebind-writes.test.ts (exists in the regression worktree: real other-member receipt BEFORE the stale checks, exact refusal codes for get_write_request/list_write_requests/edit_page/delete_page kept as master's baseline, add_tag red) plus new edit-boundary tests (edit_protected_span across a hidden block, no extra newline before/after when a hidden block ends the body or precedes the timeline marker, within offsets after a hidden block, edit view equals get_page bytes).
+Fail-first: red on origin/master, green on head, PGLite AND real Postgres (container master-privacy-postgres on 127.0.0.1:5549 as set up; synthetic fixtures only). Byte-identity: owner, local CLI and a member who can read the cited page byte-identical per surface (extend the wire replay in /var/tmp/privacy-wire-replay.ts).
+Ship: same /ship path, owner same-day review, never merge.
