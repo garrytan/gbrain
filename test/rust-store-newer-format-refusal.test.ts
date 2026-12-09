@@ -22,7 +22,8 @@ import { openRustEngine } from '../src/core/rust-engine.ts';
 import type { OperationError } from '../src/core/ops/contract.ts';
 
 const TARGET = detectAddonTarget();
-const BUILT = process.env.GBRAIN_RUST_ENGINE_ADDON
+const BUILT = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON
+  ?? process.env.GBRAIN_RUST_ENGINE_ADDON
   ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {

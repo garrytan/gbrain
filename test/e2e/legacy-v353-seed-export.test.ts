@@ -36,9 +36,10 @@ const T1 = '2026-01-03T04:05:06.000Z';
 const TARGET = detectAddonTarget();
 const BUILT = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON ?? join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
+const ADDON_REQUIRED = process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' || process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1';
 
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+if (!HAVE_ADDON && ADDON_REQUIRED) {
+  throw new Error(`the Rust addon is required but ${BUILT} does not exist; run bun run rust:build`);
 }
 
 const d = hasDatabase() ? describe : describe.skip;

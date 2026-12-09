@@ -167,6 +167,7 @@ on:
       - 'test/e2e/shadow-owner-only-marks-lock.test.ts'
       - 'test/e2e/shadow-serve*.test.ts'
       - 'test/e2e/shadow-write*.test.ts'
+      - 'test/e2e/legacy-v353-seed-export.test.ts'
       - 'test/helpers/shadow-*.ts'
       - 'test/helpers/follow-*.ts'
       - 'docs/designs/RUST_STORE_CRATE_BOUNDARIES.md'
@@ -1397,7 +1398,7 @@ jobs:
           GBRAIN_TEST_SEED_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
-          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=240000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts test/e2e/shadow-seed-converge.test.ts test/e2e/shadow-seed-pieces.test.ts test/e2e/shadow-seed-pg17.test.ts test/e2e/shadow-reseed.test.ts test/e2e/shadow-owner-only-marks-lock.test.ts test/e2e/shadow-write-compare.test.ts test/e2e/shadow-follow-limited-reads.test.ts
+          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=240000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts test/e2e/shadow-seed-converge.test.ts test/e2e/shadow-seed-pieces.test.ts test/e2e/shadow-seed-pg17.test.ts test/e2e/shadow-reseed.test.ts test/e2e/shadow-owner-only-marks-lock.test.ts test/e2e/shadow-write-compare.test.ts test/e2e/shadow-follow-limited-reads.test.ts test/e2e/legacy-v353-seed-export.test.ts
       # gbrain sources restore on a managed brain, through writer administration, on all three engines: the restore
       # commits, federates the source again and names the remote-written pages it exposes. The parity job above has no
       # database, so the PostgreSQL arm runs here. Its own receipt lane, checked in the same step.
@@ -1524,4 +1525,3 @@ jobs:
             exit 1
           fi
           grep -q 'cargo was not found' rust-build.log
-
