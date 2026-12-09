@@ -13,6 +13,13 @@ export interface RepairBusyCursorRow { run_id: string | null; index: string | nu
 export interface RepairBusyRows { pending: RepairBusyPendingRow[]; cursors: RepairBusyCursorRow[]; held: string[] }
 export interface RepairBusyQuery { excludeIds?: readonly string[]; ignoreNonSyncQueued?: boolean }
 
+const PENDING_REPAIR_BUSY_SQL = `SELECT slug, intent->>'path' AS path, intent->>'sourcePath' AS source_path,
+        intent->'renameFrom'->>'slug' AS rename_slug, intent->'renameFrom'->>'sourcePath' AS rename_source_path
+      FROM persistence_requests WHERE source_id=$1 AND NOT (id = ANY($2::uuid[])) AND (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL) ORDER BY sequence`;
+const PENDING_REPAIR_BUSY_IGNORE_QUEUED_SQL = `SELECT slug, intent->>'path' AS path, intent->>'sourcePath' AS source_path,
+        intent->'renameFrom'->>'slug' AS rename_slug, intent->'renameFrom'->>'sourcePath' AS rename_source_path
+      FROM persistence_requests WHERE source_id=$1 AND NOT (id = ANY($2::uuid[])) AND (state IN ('deferred','running','recovering') OR recovery IS NOT NULL OR (state='queued' AND (operation='submit_job' OR COALESCE(intent->>'kind','') LIKE 'managed_sync_%' OR intent ? 'renameFrom'))) ORDER BY sequence`;
+
 /**
  * Requests of `sourceId` that are queued, deferred, running or recovering, or carry a recovery, by sequence (with
  * `excludeIds` omitted and non-sync queued work ignored when asked); the unfinished `managed-sync` cursors of `sourceId`
@@ -21,12 +28,7 @@ export interface RepairBusyQuery { excludeIds?: readonly string[]; ignoreNonSync
  */
 export async function readRepairBusyRows(exec: LegacyUnscopedRead, sourceId: string, incarnation: string, opts: RepairBusyQuery = {}): Promise<RepairBusyRows> {
   const exclude = opts.excludeIds?.length ? [...new Set(opts.excludeIds)] : [];
-  const stateFilter = opts.ignoreNonSyncQueued
-    ? `(state IN ('deferred','running','recovering') OR recovery IS NOT NULL OR (state='queued' AND (operation='submit_job' OR COALESCE(intent->>'kind','') LIKE 'managed_sync_%' OR intent ? 'renameFrom')))`
-    : `(state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL)`;
-  const pending = await exec.executeRaw<RepairBusyPendingRow>(`SELECT slug, intent->>'path' AS path, intent->>'sourcePath' AS source_path,
-        intent->'renameFrom'->>'slug' AS rename_slug, intent->'renameFrom'->>'sourcePath' AS rename_source_path
-      FROM persistence_requests WHERE source_id=$1 AND NOT (id = ANY($2::uuid[])) AND ${stateFilter} ORDER BY sequence`, [sourceId, exclude]);
+  const pending = await exec.executeRaw<RepairBusyPendingRow>(opts.ignoreNonSyncQueued ? PENDING_REPAIR_BUSY_IGNORE_QUEUED_SQL : PENDING_REPAIR_BUSY_SQL, [sourceId, exclude]);
   const cursors = await exec.executeRaw<RepairBusyCursorRow>(`SELECT completed_keys->0->>'runId' AS run_id, completed_keys->0->>'index' AS index
       FROM op_checkpoints WHERE op='managed-sync' AND COALESCE(completed_keys->0->>'done','false')<>'true'
         AND completed_keys->0->>'sourceId'=$1 AND completed_keys->0->>'incarnation'=$2 ORDER BY fingerprint COLLATE "C"`, [sourceId, incarnation]);
