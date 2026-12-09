@@ -54,20 +54,27 @@ export const replaceSearchVectorTriggerFunction: StoreMember<[target: 'pages' | 
   storeLanguage('replaceSearchVectorTriggerFunction', lang);
 };
 
-export const backfillSearchVectors: StoreMember<[target: 'pages' | 'chunks', opts: Pick<VectorBackfillOpts, 'lang' | 'checkpoint' | 'tick'>], number> =
+export const backfillSearchVectors: StoreMember<[target: 'pages' | 'chunks', opts: Pick<VectorBackfillOpts, 'lang' | 'checkpoint' | 'range' | 'tick'>], number> =
   async (brain, target, opts) => {
     storeLanguage('backfillSearchVectors', opts.lang);
-    // The native index already reflects every stored row, but the caller still
-    // needs the SQL backfill's durable cursor: reruns must not report the same
-    // rows again. Its next empty keyset range advances the cursor too.
+    // The native index already reflects every stored row, but it keeps the
+    // SQL loop's bounded keyset cursor so a resumed pass sees only later ids.
     const key = checkpointKey(opts.checkpoint);
     const saved = Number(await brain.getConfig(key));
-    const cursor = Number.isFinite(saved) && saved > 0 ? saved : 0;
-    const counts = await countSearchVectorRows(brain);
-    const count = cursor === 0 ? counts[target] : 0;
-    if (count > 0) opts.tick?.(count);
-    await storeCall({ member: 'backfillSearchVectors' }, () => brain.setConfig(key, String(cursor + BACKFILL_RANGE)));
-    return count;
+    let cursor = Number.isFinite(saved) && saved > 0 ? saved : 0;
+    const range = opts.range ?? BACKFILL_RANGE;
+    let hi: number | undefined;
+    let total = 0;
+    for (;;) {
+      const end = cursor + range;
+      const batch = await storeCall({ member: 'backfillSearchVectors' }, () => brain.searchVectorBackfillBatch(target, cursor, end));
+      hi ??= batch.hi;
+      total += batch.n;
+      if (batch.n > 0) opts.tick?.(batch.n);
+      cursor = batch.n >= 5_000 ? batch.last : end;
+      await storeCall({ member: 'backfillSearchVectors' }, () => brain.setConfig(key, String(cursor)));
+      if (cursor >= hi) return total;
+    }
   };
 
 export const ensureFactsKeywordIndex: StoreMember<[lang: string, notice?: (line: string) => void], 'present' | 'swapped'> = async (_brain, lang) => {
