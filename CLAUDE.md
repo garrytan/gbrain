@@ -67,7 +67,7 @@ Per-file detail loads on demand from [KEY_FILES.md](docs/architecture/KEY_FILES.
 | `BOOTSTRAP_FOR_AGENTS.md` | `<!-- gbrain-runbook-stamp: X.Y.Z.W -->` (`scripts/check-bootstrap-tag.sh`). |
 | `templates/bootstrap/template-repo/` | Regenerate via `bun run scripts/generate-template-repo.ts --out templates/bootstrap/template-repo` (`scripts/check-bootstrap-templates.sh`). |
 
-**Auto-derived (refresh with their generators):** `plugin/` + `plugin-variants/` (`scripts/check-plugin-tree.sh`), `bun.lock` (`bun install`), and `llms.txt` / `llms-full.txt` (`bun run build:llms`).
+**Auto-derived (refresh with their generators):** `plugin/` + `plugin-variants/` (`scripts/check-plugin-tree.sh`), `plugins/gbrain-context-engine/` (`bun run build:openclaw-plugin`), `bun.lock` (`bun install`), and `llms.txt` / `llms-full.txt` (`bun run build:llms`).
 
 ## Ship and safety IRON RULES
 
