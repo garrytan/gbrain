@@ -476,4 +476,92 @@ for (const kind of testBackends()) {
       expect(diff).toContain('[hidden]');
     });
   }, 180_000);
+
+  test(`an inline receipt's diff blanks a hunk that opens inside a block after an earlier hunk shrank the body (${kind})`, async () => {
+    await fixture(kind, async () => {
+      const CAROL = 'carol-multihunk-example';
+      await addMember(engine, CAROL);
+      const auth = await memberAuth(CAROL);
+      const CITED = 'notes/h-cited-secret';
+      const TARGET = 'notes/h-edit-target';
+      const citedBody = 'A substantive cited secret page body worth quoting.';
+      const citedPage = { type: 'note', title: 'H cited secret', timeline: '', compiled_truth: citedBody, frontmatter: { readable_by: [CAROL] } };
+      await engine.putPage(CITED, citedPage, { sourceId: 'default' });
+      // Five visible filler lines above the block: one edit_page call with two edits leaves a two-hunk diff whose
+      // second hunk opens inside the block while the first hunk shifted the body's lines.
+      const block = [`**2026-12-01** | ${CITED} — ${citedBody}`, '  continuation-one', '  continuation-two', '  continuation-three', '  continuation-four', '  continuation-five'].join('\n');
+      await engine.putPage(TARGET, { type: 'note', title: 'H edit target', timeline: '', compiled_truth: `Intro.\n${'filler line\n'.repeat(5)}${block}\nAfter line.`, frontmatter: {} }, { sourceId: 'default' });
+      const remote = (a: Auth) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
+      const call = async (a: Auth, name: string, params: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, name, params, remote(a));
+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
+      };
+      const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+      const committed = await call(auth, 'edit_page', { slug: TARGET, expected_revision: revision, edits: [
+        { old_text: 'filler line\nfiller line\nfiller line\nfiller line\nfiller line', new_text: 'filler line' },
+        { old_text: 'continuation-five', new_text: 'continuation-five edited' },
+      ], request_id: randomUUID() });
+      expect(committed.isError).toBe(false);
+      const requestId = String(committed.body.request_id);
+      const before = await call(auth, 'get_write_request', { request_id: requestId });
+      const beforeDiff = String((before.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+      expect(beforeDiff).toContain('continuation-four');
+      expect(beforeDiff.match(/^@@ /gm)?.length).toBeGreaterThanOrEqual(2);
+      const revoked = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
+      await engine.putPage(CITED, { ...citedPage, frontmatter: { readable_by: ['nobody-example'] } }, { sourceId: 'default', expectedRevision: revoked });
+      const after = await call(auth, 'get_write_request', { request_id: requestId });
+      expect(after.isError).toBe(false);
+      const diff = String((after.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+      // The receipt's own edit produced the page's current revision, so its coordinates still map: the readable
+      // lines stay visible and only the block's lines blank.
+      expect(diff).toContain('filler line');
+      expect(diff).not.toContain('continuation-four');
+      expect(diff).not.toContain('continuation-three');
+      expect(diff).not.toContain(citedBody);
+      expect(diff).toContain('[hidden]');
+    });
+  }, 180_000);
+
+  test(`an earlier receipt's diff still blanks after a later edit moved the block's lines (${kind})`, async () => {
+    await fixture(kind, async () => {
+      const CAROL = 'carol-drift-example';
+      await addMember(engine, CAROL);
+      const auth = await memberAuth(CAROL);
+      const CITED = 'notes/i-cited-secret';
+      const TARGET = 'notes/i-edit-target';
+      const citedBody = 'A substantive cited secret page body worth quoting.';
+      const citedPage = { type: 'note', title: 'I cited secret', timeline: '', compiled_truth: citedBody, frontmatter: { readable_by: [CAROL] } };
+      await engine.putPage(CITED, citedPage, { sourceId: 'default' });
+      const block = [`**2026-12-01** | ${CITED} — ${citedBody}`, '  continuation-one', '  continuation-two', '  continuation-three', '  continuation-four', '  continuation-five'].join('\n');
+      await engine.putPage(TARGET, { type: 'note', title: 'I edit target', timeline: '', compiled_truth: `Intro.\n${block}\nAfter line.`, frontmatter: {} }, { sourceId: 'default' });
+      const remote = (a: Auth) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
+      const call = async (a: Auth, name: string, params: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, name, params, remote(a));
+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
+      };
+      // Receipt 1: the edit commits while the citation is readable; its stored diff quotes the block's tail.
+      const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+      const committed = await call(auth, 'edit_page', { slug: TARGET, expected_revision: revision, edits: [{ old_text: 'continuation-five', new_text: 'continuation-five edited' }], request_id: randomUUID() });
+      expect(committed.isError).toBe(false);
+      const requestId = String(committed.body.request_id);
+      // A later edit (the same reader still reads the citation) inserts lines above the block, moving every line below.
+      const moved = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+      const later = await call(auth, 'edit_page', { slug: TARGET, expected_revision: moved, edits: [{ old_text: 'Intro.', new_text: 'Intro.\ninserted-one\ninserted-two\ninserted-three\ninserted-four\ninserted-five' }], request_id: randomUUID() });
+      expect(later.isError).toBe(false);
+      // The cited page is revoked: receipt 1's diff must still blank the block's lines, whose indexes the later
+      // edit shifted.
+      const revoked = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
+      await engine.putPage(CITED, { ...citedPage, frontmatter: { readable_by: ['nobody-example'] } }, { sourceId: 'default', expectedRevision: revoked });
+      const after = await call(auth, 'get_write_request', { request_id: requestId });
+      expect(after.isError).toBe(false);
+      const diff = String((after.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+      // Fail closed: the page moved on after this receipt's diff was made, so none of the diff's stored coordinates
+      // can be trusted — every content line is withheld, the readable ones included.
+      expect(diff).not.toContain('continuation-four');
+      expect(diff).not.toContain('continuation-two');
+      expect(diff).not.toContain('continuation-five edited');
+      expect(diff).not.toContain(citedBody);
+      expect(diff).toContain('[hidden]');
+    });
+  }, 180_000);
 }

@@ -131,6 +131,8 @@ async function visible(ctx: OperationContext, row: WriteRequest): Promise<boolea
  * re-derivation hold or the filter policy) is blanked, keeping the diff's structure; the receipt itself stays
  * readable. Indented lines continue the block above them. The stored body's own hidden lines decide as well, so a
  * hunk that starts inside a hidden block (its bullet sits in a previous hunk) still blanks its continuation lines.
+ * The body's line ranges are the diff's own coordinates only while the page still sits at the revision the receipt's
+ * edit produced; once anything else has written the page, the whole diff's content is withheld instead of mapped.
  */
 async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest, diff: string): Promise<string> {
   const sourceId = row.source_id;
@@ -161,6 +163,23 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   // one whose hunk opens below its block's bullet, is blanked too. A segmented page's diff carries segment-relative
   // numbers no header maps, so any hidden range withholds the whole diff's content (the receipt itself stays
   // readable).
+  const blankContent = (text: string) => text.split('\n').map(line => (content(line) !== null ? `${line.slice(0, 1)}[hidden]` : line)).join('\n');
+  // The ranges are the diff's new side only while the page still sits at the revision this request produced: any
+  // later write (another edit, a tag change, a deletion) shifts the lines below it, so a stored hunk that opens
+  // inside a hidden block would then check positions the block no longer occupies and quote its continuation text.
+  // The page row records the request that wrote its current revision; when that is not this request — a later edit,
+  // a write the journal did not stamp, or a body this read cannot attribute at all — the mapping is untrustworthy,
+  // so the whole diff's content is withheld (fail closed; the receipt itself stays readable).
+  const sameRevision = await (async (): Promise<'same' | 'changed'> => {
+    try {
+      const [page] = await ctx.engine.executeRaw<{ writer: string | null }>(
+        'SELECT revision_write_request_id::text AS writer FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, slug]);
+      return page?.writer === String(row.id) ? 'same' : 'changed';
+    } catch { // capability-refusal-ok: on every engine the fallback is the same fail-closed blank — a body whose writer cannot be read back is all unknown
+      return 'changed';
+    }
+  })();
+  if (sameRevision !== 'same') return blankContent(diff);
   let segmented = false;
   const hiddenRanges = await (async (): Promise<Array<{ start: number; end: number }>> => {
     const { hiddenCitationRanges, segmentedHiddenCitationRanges } = await import('../persistence/page-edit.ts');
@@ -182,27 +201,29 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   })();
   const inHiddenRanges = (at: number) => hiddenRanges.some(range => at >= range.start && at < range.end);
   if (segmented && hiddenRanges.length > 0) {
-    return diff.split('\n').map(line => (content(line) !== null ? `${line.slice(0, 1)}[hidden]` : line)).join('\n');
+    return blankContent(diff);
   }
   const out: string[] = [];
   let inHiddenBlock = false;
-  let hunk: { old: number; delta: number } | null = null;
+  let hunk: { old: number } | null = null;
   let newLine = 0;
+  let shift = 0; // lines the diff has added minus removed so far: an old-side line's position in the stored body
   for (const line of diff.split('\n')) {
     const text = content(line);
     if (text === null) { // hunk headers pass through; other markers ('\ No newline at end of file') keep the hunk state
       const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
       if (header) {
-        hunk = { old: Number(header[1]), delta: Number(header[2]) - Number(header[1]) };
+        hunk = { old: Number(header[1]) };
         newLine = Number(header[2]);
         inHiddenBlock = false;
       }
       out.push(line);
       continue;
     }
-    // The stored page's lines the hunk line lands on: the old-side position shifted by the hunk's delta, and the
-    // new-side position itself (a removed line's old text can sit in a range the edit shifted).
-    const oldLine = hunk ? hunk.old - 1 + hunk.delta : -1;
+    // The stored page's lines the hunk line lands on: the old-side position carried by the shift so far (exact for
+    // every line, not just a hunk's first), and the new-side position itself (a removed line's old text can sit in
+    // a range the edit shifted).
+    const oldLine = hunk ? hunk.old - 1 + shift : -1;
     const hit = hunk !== null && (inHiddenRanges(oldLine) || inHiddenRanges(newLine - 1));
     const block = citationBlocks(text)[0];
     if (block?.source) inHiddenBlock = await isHidden(block.source);
@@ -210,8 +231,8 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
     else inHiddenBlock = false;
     out.push(inHiddenBlock || hit ? `${line.slice(0, 1)}[hidden]` : line);
     if (hunk !== null) {
-      if (line.startsWith('-')) hunk.old++;
-      else if (line.startsWith('+')) newLine++;
+      if (line.startsWith('-')) { hunk.old++; shift--; }
+      else if (line.startsWith('+')) { newLine++; shift++; }
       else { hunk.old++; newLine++; }
     }
   }
