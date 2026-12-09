@@ -473,7 +473,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/take-proposals.ts", "2ff989260d076a9673677046cee2cfe848d01c4581c961a895818684e95e925e"],
 
-  ["store-members/takes-reads.ts", "8c59098e2b196d73e7345ad26bc7add988f5d2d8bd80c7380fa79850d51497d3"],
+  ["store-members/takes-reads.ts", "26470953070e19939e271a88e67d7ef8842671d696d7d8186c2a3f26da4bc9bd"],
 
   ["store-members/takes.ts", "e868262cf339a2ad9105beb8826feed9b19d9c19bc016c22154adf373397fa61"],
 

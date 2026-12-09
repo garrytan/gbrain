@@ -6,11 +6,18 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
+<<<<<<< HEAD
 # covered: 2263/2630
 # doctor_people_promotions: 1/1
 # facts_second: 17/32
 # repair_followup: 28/28
 # repair_foundations: 34/54
+=======
+# covered: 2013/2629
+# facts_second: 12/32
+# repair_followup: 14/28
+# repair_foundations: 13/54
+>>>>>>> vorflux/parts89-successor-86
 # lifecycle: 21/22
 # pages: 131/156
 # search: 7/8
@@ -26,7 +33,11 @@
 # timeline: 27/28
 # ontology: 8/8
 # raw_files: 25/25
+<<<<<<< HEAD
 # takes: 67/67
+=======
+# takes: 62/67
+>>>>>>> vorflux/parts89-successor-86
 # dream: 37/37
 # contradictions: 17/28
 # facts: 107/117
@@ -674,6 +685,7 @@ countTakes	takes	yes	3	no	yes	yes	serves
 planFactPurgeTakes	takes	yes	3	no	yes	yes	serves
 listTakeRowsForPage	takes	yes	1	no	yes	yes	serves
 readTakePreimages	takes	yes	1	no	yes	yes	serves
+<<<<<<< HEAD
 listLatestTakeGrades	takes	yes	3	no	yes	yes	serves
 readTakeGrade	takes	yes	1	no	yes	yes	serves
 insertTakeGrade	takes	yes	4	no	yes	yes	serves
@@ -691,6 +703,25 @@ purgeTakeNudgesByWave	takes	yes	2	no	yes	yes	serves
 insertTakeNudge	takes	yes	2	no	yes	yes	serves
 listTakeNudges	takes	yes	1	no	yes	yes	serves
 listPendingTakeProposals	takes	yes	12	no	yes	yes	serves
+=======
+listLatestTakeGrades	takes	yes	1	no	yes	yes	serves
+readTakeGrade	takes	no	0	no	-	-	-
+insertTakeGrade	takes	yes	2	no	yes	yes	serves
+deleteTakeGrade	takes	no	0	no	-	-	-
+readLiveTakePage	takes	yes	1	no	yes	yes	serves
+readTakeClaim	takes	yes	3	no	yes	yes	serves
+upsertTakeHorizon	takes	yes	3	no	yes	yes	serves
+deleteTakeHorizon	takes	yes	2	no	yes	yes	serves
+listTakeHorizons	takes	yes	3	no	yes	yes	serves
+listHorizonScanRows	takes	yes	2	no	yes	yes	serves
+listWaveAppliedTakeIds	takes	yes	1	no	yes	yes	serves
+revertWaveTakeResolutions	takes	yes	1	no	yes	yes	serves
+unapplyWaveTakeGrades	takes	yes	1	no	yes	yes	serves
+purgeTakeNudgesByWave	takes	yes	1	no	yes	yes	serves
+insertTakeNudge	takes	yes	3	no	yes	yes	serves
+listTakeNudges	takes	yes	2	no	yes	yes	serves
+listPendingTakeProposals	takes	yes	11	no	yes	yes	serves
+>>>>>>> vorflux/parts89-successor-86
 readTakeProposal	takes	yes	5	no	yes	yes	serves
 claimTakeProposal	takes	yes	4	no	yes	yes	serves
 readStrandedTakeProposalClaim	takes	yes	2	no	yes	yes	serves
