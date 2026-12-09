@@ -25,6 +25,7 @@ import { scanCanonicalFences, targetFenceRefusal } from '../fence-repair/refusal
 import type { BrainEngine } from '../engine.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { ManifestRow } from '../page-body/types.ts';
+import type { StoredRegion } from '../page-body/segmenter.ts';
 import type { BodyReplacement, SplicePage } from '../page-body/splice.ts';
 import { spliceWork } from '../page-body/splice.ts';
 import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
