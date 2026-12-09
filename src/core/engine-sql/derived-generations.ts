@@ -17,7 +17,7 @@ const LIVE_ITEMS_SQL = `SELECT item_key, identity_hash FROM derived_generation_i
 const RESTORED_SQL = `SELECT restore_of IS NOT NULL AS restored FROM derived_generations
     WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='live'`;
 
-const CLEAR_TIES_SQL = `DELETE FROM derived_generations WHERE source_id=$1 AND kind=$2 AND state='held' AND held_reason='tie' AND left(owner_key, $3)=$4`;
+const CLEAR_TIES_SQL = `DELETE FROM derived_generations WHERE source_id=$1 AND kind=$2 AND state='held' AND held_reason='tie' AND starts_with(owner_key, $3)`;
 
 export async function readLiveGenerationRow(raw: EngineRawRead, key: GenerationRowKey): Promise<LiveGenerationRow | null> {
   const [row] = await raw<{ id: number; generation: number; input_pin: string | null; input_size: number | null; locator: string | null }>(
@@ -34,5 +34,5 @@ export async function readGenerationRestored(raw: EngineRawRead, key: Generation
 }
 
 export async function clearTieHeldGenerationRows(raw: EngineRawRead, sourceId: string, kind: string, ownerPrefix: string): Promise<void> {
-  await raw(CLEAR_TIES_SQL, [sourceId, kind, ownerPrefix.length, ownerPrefix]);
+  await raw(CLEAR_TIES_SQL, [sourceId, kind, ownerPrefix]);
 }
