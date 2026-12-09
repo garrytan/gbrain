@@ -112,7 +112,8 @@ export function stripHtmlComments(text: string): string {
   return (out + text.slice(at)).replace(/<!--|-->/g, ' ');
 }
 
-function startsMarkdownBlock(line: string): boolean {
+/** A line the paragraph splitter starts a new paragraph at (a heading or a list item). */
+export function startsMarkdownBlock(line: string): boolean {
   return /^#{1,6}\s/.test(line) || /^\s*(?:[-*+]|\d+\.)\s+/.test(line);
 }
 
@@ -360,6 +361,34 @@ export function supersededInlineCitationEntries(content: string, opts: CitationO
     seen.add(key);
     return true;
   });
+}
+
+/**
+ * Every dated source (`source`, `date`) any `[Source: …, YYYY-MM-DD]` citation
+ * in `content` names, under the same grammar `parseInlineCitationTimelineEntries`
+ * reads (#6226 multi-source, #8893 code masking, #6184 comments), except it also
+ * reports citation-only paragraphs: they store no summary row, but a reader
+ * without access to the cited page must never see the source or the date.
+ * The read filters share this one grammar instead of re-parsing citations.
+ */
+export function inlineCitationSourceEntries(content: string): Array<{ date: string; source: string }> {
+  const result: Array<{ date: string; source: string }> = [];
+  if (!content.includes('[Source:')) return result;
+  const seen = new Set<string>();
+  for (const paragraph of citationParagraphs(content)) {
+    for (const match of paragraph.text.matchAll(CITATION_TIMELINE_RE)) {
+      for (const segment of [...match[1].matchAll(CITATION_SEGMENT_RE)]) {
+        const source = segment[1].trim().slice(0, 200);
+        const date = segment[2];
+        if (!isValidDate(date) || !source) continue;
+        const key = `${date}\0${source}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        result.push({ date, source });
+      }
+    }
+  }
+  return result;
 }
 
 export function isValidDate(s: string): boolean {
