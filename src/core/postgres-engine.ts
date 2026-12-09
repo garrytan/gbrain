@@ -1648,9 +1648,9 @@ export class PostgresEngine implements BrainEngine {
     return keywordArmRows<Record<string, unknown>>({ query, strict, orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult, onIncomplete: opts?.onKeywordIncomplete,
       runProbe: (match, rank) => runKeyword(match, true, rank),
       runHandles: handles => keywordPagesImpl.searchHandlePages((read, settings) => runScoped(tx => read(scopedRead(this.engineSqlOn(tx))), settings), query, handles, opts, limit, { statementTimeout, statementSettings: KEYWORD_STATEMENT_SETTINGS }),
-      runRelaxed: async (orQuery) => {
+      runRelaxed: async (orQuery, onMatchQuery) => {
         const shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p), query, ftsLang);
-        const narrowed = narrowedOrFallbackText(shares), common = commonOrTokens(shares, RARE_TERM_CHUNK_CAP);
+        const narrowed = narrowedOrFallbackText(shares), common = commonOrTokens(shares, RARE_TERM_CHUNK_CAP); onMatchQuery?.(narrowed ?? orQuery);
         const rareTerms = this._pageTransaction ? null : rareTermsToRead(query, offset, common);
         let rarityRows: RareTermPages[] | undefined;
         const rows = await runKeyword(narrowed ?? orQuery, true, orQuery, rareTerms ? async (tx) => {

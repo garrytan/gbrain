@@ -109,16 +109,20 @@ async function withoutHiddenExactSnippets(ctx: OperationContext, matches: ExactM
       state = { canon, hasHidden: !!snap?.page && (canon[0] !== truth || canon[1] !== timeline) };
       canons.set(match.page_id, state);
     }
+    if (!state.hasHidden) { out.push(match); continue; }
+    const all = await ctx.engine.executeRaw<ExactMatch['snippets'][number]>(
+      `SELECT cc.chunk_index, cc.chunk_source, cc.chunk_text AS text FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+        WHERE cc.page_id = $1 AND ${chunkVisibleFilter('p', 'cc')} AND ${rederiveHiddenSql('pages', 'p')}
+        ORDER BY cc.chunk_index`, [match.page_id]);
     const snippets: ExactMatch['snippets'] = [];
-    for (const s of match.snippets) {
+    for (const s of all) {
       const text = await visibleChunkTextFor(ctx, ref.source_id, s.text, state.canon);
       // The match is the phrase: a snippet whose visible text no longer contains it (its only occurrence sat
       // inside the dropped citation block) would confirm the phrase without showing it, so it goes too.
       if (text && find(text)) snippets.push(text === s.text ? s : { ...s, text });
     }
-    const dropped = match.snippets.length - snippets.length;
     if (!snippets.length) continue;
-    out.push(dropped > 0 ? { ...match, matching_chunks: Math.max(snippets.length, match.matching_chunks - dropped), snippets } : { ...match, snippets });
+    out.push({ ...match, matching_chunks: snippets.length, snippets: snippets.slice(0, EXACT_SNIPPETS_PER_PAGE) });
   }
   return out;
 }

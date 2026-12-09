@@ -1,17 +1,22 @@
 /** A remote tail digest cannot reveal a private citation continued across segments. */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
-import { addMember } from '../src/core/access/members.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { tailDigest } from '../src/core/page-window/segmented.ts';
 import { hiddenCitationTailGuarded } from '../src/core/page-body/tail-digest.ts';
+import { streamCitationSources } from '../src/core/timeline-source-blocks.ts';
 import { openSegmentedBody } from '../src/core/page-body/read-range.ts';
-import { withCallerAccess, __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { remoteTargetHidden } from '../src/core/persistence/page-visibility.ts';
+import { storedWriterCallerAccess } from '../src/core/persistence/page-visibility.ts';
+import { prepareAppendMutation } from '../src/core/persistence/page-append.ts';
 import { createSegmentedPage } from './helpers/segmented-page.ts';
 
 const OWNER = 'tail-owner', READER = 'tail-reader', UNLISTED = 'tail-unlisted';
@@ -68,6 +73,36 @@ for (const kind of testBackends()) {
     expect(publicContinuation).toBe(false);
   }, 180_000);
 
+  test(`restores an owner writer's citation visibility during persistence preparation (${kind})`, async () => {
+    const writer = await mintLegacyToken(engine, { name: 'tail owner writer', scopes: ['write'], takesHolders: ['world'] });
+    await bindCredential(engine, { kind: 'token', id: writer.id }, { member: OWNER });
+    const authority = { version: 1 as const, principal: { kind: 'legacy_token' as const, id: writer.id }, remote: true,
+      sourceId: 'default', sourceIncarnation: 'test', scopes: ['write'], operations: null, slugPrefixes: null, ownerWrite: `member:${OWNER}` };
+    const access = await storedWriterCallerAccess(engine, authority);
+    const guarded = await withCallerAccess(access, () => hiddenCitationTailGuarded(engine, 'default', `- **2026-12-01** | ${HIDDEN} — hidden\n`));
+    expect(guarded).toBe(false);
+  }, 180_000);
+
+  test(`accepts an owner append precondition after a hidden citation begins before the segmented tail (${kind})`, async () => {
+    const writer = await mintLegacyToken(engine, { name: 'tail append owner', scopes: ['write'], takesHolders: ['world'] });
+    await bindCredential(engine, { kind: 'token', id: writer.id }, { member: OWNER });
+    const snapshot = await engine.readPageSnapshot(PARENT, { sourceId: 'default' });
+    expect(snapshot).not.toBeNull();
+    const body = await openSegmentedBody(engine, { pageId: Number(snapshot!.page.id) });
+    const digest = await tailDigest(engine, body, false) as { tail_sha256: string };
+    const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', ['default']);
+    const authority = { version: 1 as const, principal: { kind: 'legacy_token' as const, id: writer.id }, remote: true,
+      sourceId: 'default', sourceIncarnation: source!.incarnation, scopes: ['write'], operations: null, slugPrefixes: null, ownerWrite: `member:${OWNER}` };
+    const row = { id: randomUUID(), principal_kind: 'legacy_token', principal_id: writer.id, request_id: randomUUID(), operation: 'append_page',
+      source_id: 'default', source_incarnation: source!.incarnation, page_id: Number(snapshot!.page.id), slug: PARENT, worktree_id: null,
+      topology_generation: null, digest: 'tail-test', intent: { kind: 'append_page', text: 'owner continuation', region: 'truth', separator: 'auto',
+        preconditions: { expected_tail_sha256: digest.tail_sha256 } }, authority, sequence: 1, state: 'preparing', execution_token: null };
+    await expect(prepareAppendMutation(engine, row as never, { engine: kind, embedding_disabled: true } as never)).resolves.toBeDefined();
+    const unlisted = { ...row, id: randomUUID(), request_id: randomUUID(), principal_id: `unlisted-${writer.id}`,
+      authority: { ...authority, principal: { kind: 'legacy_token' as const, id: `unlisted-${writer.id}` }, ownerWrite: undefined } };
+    await expect(prepareAppendMutation(engine, unlisted as never, { engine: kind, embedding_disabled: true } as never)).rejects.toMatchObject({ code: 'tail_changed' });
+  }, 180_000);
+
   test(`ignores a hidden-looking citation inside a multiline protected region (${kind})`, async () => {
     const unlisted = { identity: [`member:${UNLISTED}`], hidePrivate: true, applyRemoteReadPolicy: true, restricted: true };
     const guarded = await withCallerAccess(unlisted, () => hiddenCitationTailGuarded(engine, 'default', '  public continuation\n', (async function* () {
@@ -77,5 +112,16 @@ for (const kind of testBackends()) {
       yield Buffer.from(`- **2026-12-02** | ${PUBLIC} — public\n`);
     })()));
     expect(guarded).toBe(false);
+  }, 180_000);
+
+  test(`does not hide citations after an unmatched markdown fence (${kind})`, async () => {
+    const body = `\`\`\`\n- **2026-12-01** | ${HIDDEN} — still a citation\n`;
+    let sent = false;
+    const sources = await streamCitationSources(async () => {
+      if (sent) return null;
+      sent = true;
+      return Buffer.from(body);
+    });
+    expect(sources).toEqual([HIDDEN]);
   }, 180_000);
 }

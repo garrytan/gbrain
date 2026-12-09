@@ -1492,7 +1492,7 @@ async function recallPageRows(
     : await keylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators);
   // Recall's page rows answer through the same hidden-citation filter as search: a cited page this caller cannot
   // read never reaches it through recall's snippet either.
-  const safeRows = ctx.remote === false ? rows : await (await import('../search/evidence.ts')).withoutHiddenCitationHits(ctx, { query: queryText }, rows);
+  const safeRows = await (await import('./recall-citation.ts')).visibleRecallPageRows(ctx, queryText, rows, searched, { excludePrivate, requireSafeChunks: true, ...searchScope }, operators);
   const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
   if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
   return { rows: safeRows, searched, ...(keywordOnly ? { keywordOnly } : {}) };

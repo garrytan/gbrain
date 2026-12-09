@@ -710,7 +710,8 @@ src/core/ops/put-page-revision-source.ts	execute_raw	1
 src/core/ops/qm-memory.ts	execute_raw	2
 src/core/ops/request-tools.ts	execute_raw	2
 src/core/ops/scoped-raw-read.ts	execute_raw	3	GST-4938: RLS-scoped read-only raw query helper (current_setting + set_config app.scopes when GBRAIN_RLS_SCOPE_BINDING is on, plus the query) shared by ops-layer privacy/soft-delete filters in admin.ts, chronicle.ts, and links.ts without altering BrainEngine or Rust store parity
-src/core/ops/search-exact.ts	execute_raw	3	hidden-citation read guard: per-match page refs/body_storage read to build each exact-snippet page visible canon (SQL shared with the keyword arm)
+src/core/ops/search-citation.ts	execute_raw	1	no-vector lexical rows retain independent readable title membership after citation redaction
+src/core/ops/search-exact.ts	execute_raw	4	hidden-citation read guard: page refs and all eligible chunk witnesses before visible exact-match count and snippet cap
 src/core/ops/search-type-filter.ts	execute_raw	1
 src/core/ops/search.ts	execute_raw	1
 src/core/ops/skills-catalog.ts	execute_raw	2
@@ -1143,7 +1144,7 @@ src/core/search/entity-anchor.ts	execute_raw	5
 src/core/search/entity-facts.ts	execute_raw	1
 src/core/search/evidence-date.ts	execute_raw	3
 src/core/search/evidence-delivery.ts	execute_raw	2
-src/core/search/evidence.ts	execute_raw	2	hidden-citation read guard: page refs/body_storage read and the FTS visible-text oracle for keyword rows
+src/core/search/evidence.ts	execute_raw	5	hidden-citation guard: page refs, segmented matches, eligible chunk witness, visible FTS/CJK witness, and handle witness preserve strict keyword membership
 src/core/search/exact-scan.ts	execute_raw	2
 src/core/search/fact-relevance.ts	execute_raw	18	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut; GBRA-574 F #9674 (opened before this ratchet): +1 poolUnbackedKeys, the name-tag lookup for the slot-history arm; GST-4039: +1 readPooledFacts, ranked recall's second read moved here from question-recall.ts (which drops to 0) so it reuses the pool's read-policy predicate; GST-4534: +1 readEntityDatedFacts, general temporal-history arm read reusing poolPredicate/ENDED_FACT_SQL until fact-relevance.ts converts as one unit; GST-5166: +1 readUnslottedTransitionRows and +1 readMentionedEntityDatedFacts, slot-transition and cross-entity mention reads reusing poolPredicate/ENDED_FACT_SQL until fact-relevance.ts converts as one unit
 src/core/search/facts-arm.ts	execute_raw	3

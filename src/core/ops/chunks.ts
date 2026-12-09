@@ -86,27 +86,32 @@ const get_chunks: Operation = {
     // citation never slips through as standalone text.
     const visible = ctx.remote === false ? stamped : await (async () => {
       const { visibleCanon, visibleChunkTextFor, segmentedDocHidden } = await import('./timeline-quote.ts');
-      const states = new Map<number, { canon: string[] | null }>();
+      const states = new Map<number, { canon: string[] | null; hasHidden: boolean }>();
       for (const pageId of [...new Set(stamped.map(c => Number(c.page_id)))]) {
         const ref = refs.get(pageId);
-        if (!ref) { states.set(pageId, { canon: [] }); continue; }
+        if (!ref) { states.set(pageId, { canon: [], hasHidden: true }); continue; }
         const [meta] = await ctx.engine.executeRaw<{ body_storage: string | null }>('SELECT body_storage FROM pages WHERE id=$1', [pageId]);
         if (meta?.body_storage === 'segmented') {
           const body = await (await import('../page-body/read-range.ts')).openSegmentedBody(ctx.engine, { pageId });
           const seg = await (await import('../page-window/segmented.ts')).segmentedReadDocument(ctx.engine, body);
           if (await segmentedDocHidden(ctx, ref.source_id, seg))
             throw opError('body_hidden_citation', `The chunks of page ${p.slug} are not readable through this connection.`, 'This page cites a page this connection cannot read, so its chunk text stays withheld. Read the page with get_page instead.');
-          states.set(pageId, { canon: null });
+          states.set(pageId, { canon: null, hasHidden: false });
           continue;
         }
         const snap = await ctx.engine.readPageSnapshot(ref.slug, { sourceId: ref.source_id });
-        states.set(pageId, { canon: snap?.page ? await visibleCanon(ctx, ref.source_id, snap.page.compiled_truth ?? '', snap.page.timeline ?? '') : [] });
+        const truth = snap?.page?.compiled_truth ?? '';
+        const timeline = snap?.page?.timeline ?? '';
+        const canon = snap?.page ? await visibleCanon(ctx, ref.source_id, truth, timeline) : [];
+        states.set(pageId, { canon, hasHidden: !snap?.page || canon[0] !== truth || canon[1] !== timeline });
       }
       const keptChunks: typeof stamped = [];
       for (const c of stamped) {
         if (typeof c.chunk_text !== 'string' || !c.chunk_text) { keptChunks.push(c); continue; }
         const state = states.get(Number(c.page_id));
-        const shown = state?.canon ? await visibleChunkTextFor(ctx, String(refs.get(Number(c.page_id))?.source_id ?? 'default'), c.chunk_text, state.canon) : c.chunk_text;
+        const shown = state?.hasHidden && state.canon
+          ? await visibleChunkTextFor(ctx, String(refs.get(Number(c.page_id))?.source_id ?? 'default'), c.chunk_text, state.canon)
+          : c.chunk_text;
         if (!shown) continue; // a chunk whose whole text is a hidden citation's continuation is not this caller's to read
         keptChunks.push(shown === c.chunk_text ? c : { ...c, chunk_text: shown });
       }

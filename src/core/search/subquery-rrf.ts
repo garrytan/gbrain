@@ -26,6 +26,7 @@
  *   result-time collapse, offset slicing, or token-budget trimming.
  */
 
+import { markLexicalRetrieval, mergePageRetrieval } from './retrieval-provenance.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { RrfAttribution, SearchOpts, SearchResult } from '../types.ts';
 import { decideKeywordArmWeight, type KeywordArmConfidenceDecision } from './arm-confidence.ts';
@@ -475,6 +476,7 @@ export function subqueryMaxRrfFusion(input: SubqueryFusionInput): SubqueryFusion
         : { ...e.result, score: e.score, ...rrf };
     });
 
+  mergePageRetrieval(results, [...orderedBuckets.flatMap(bucket => bucket.lists.flatMap(list => list.list)), ...globalLists.flatMap(list => list.list)]);
   return { results, subqueryCandidates, fusedArmCount: orderedBuckets.length };
 }
 
@@ -641,6 +643,7 @@ export async function runSubqueryLexicalArms(
           list = [];
         }
       }
+      markLexicalRetrieval(list, spec.query, 'body', searchOpts);
       markKeywordHits(list);
       results[idx] = { subqueryId: spec.subqueryId, query: spec.query, role: 'variant', list };
     }

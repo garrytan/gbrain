@@ -3,6 +3,7 @@
  * (hybrid.ts). Pure: no engine, no I/O.
  */
 
+import { mergePageRetrieval } from './retrieval-provenance.ts';
 import type { SearchResult } from '../types.ts';
 
 /**
@@ -128,6 +129,7 @@ export function accumulateRrf(lists: ReadonlyArray<{ list: SearchResult[]; k: nu
     lead.score = pages.get(page) ?? lead.own;
     lead.arms = pageVotes.get(page) ?? lead.arms;
   }
+  mergePageRetrieval(entries.map(entry => entry.result), lists.flatMap(list => list.list));
   return entries;
 }
 

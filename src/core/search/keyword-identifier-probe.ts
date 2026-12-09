@@ -26,6 +26,7 @@
  * candidates incomplete (`onIncomplete`: timeout or provider_error), so a
  * failure is never a silent miss.
  */
+import { markLexicalRetrieval } from './retrieval-provenance.ts';
 import type { SearchResult } from '../types.ts';
 import { parseIdentifier } from './identifier-query.ts';
 import { buildOrFallbackWebsearchQuery, orFallbackTokens } from './sql-ranking.ts';
@@ -95,7 +96,7 @@ export async function keywordArmRows<R>(a: {
   offset: number;
   toResult: (row: R) => SearchResult;
   runProbe: (matchQuery: string, rankQuery: string) => Promise<R[]>;
-  runRelaxed: (orQuery: string) => Promise<R[]>;
+  runRelaxed: (orQuery: string, onMatchQuery?: (query: string) => void) => Promise<R[]>;
   /** GBRA-108: the pages the query's slug handles name (search/keyword-handles.ts); they lead the rows, untagged. */
   runHandles?: (handles: string[]) => Promise<SearchResult[]>;
   /** A probe or handle read failed: its rows are missing (SearchOpts.onKeywordIncomplete). */
@@ -104,13 +105,18 @@ export async function keywordArmRows<R>(a: {
   const failed = <T>(err: unknown): T[] => { a.onIncomplete?.(isTimeoutError(err) ? 'timeout' : 'provider_error'); return []; };
   const rankOrQuery = buildOrFallbackWebsearchQuery(a.query);
   const orQuery = a.orFallback ? rankOrQuery : null;
-  if (a.orFill) return orQuery && a.offset === 0 ? (await a.runRelaxed(orQuery)).map(r => ({ ...a.toResult(r), keyword_relaxed: true as const, keyword_fill: true as const })) : [];
+  const relaxedRows = async (query: string) => {
+    let actual = query; const rows = await a.runRelaxed(query, match => { actual = match; });
+    return markLexicalRetrieval(rows.map(a.toResult), actual, 'body');
+  };
+  if (a.orFill) return orQuery && a.offset === 0 ? (await relaxedRows(orQuery)).map(r => ({ ...r, keyword_relaxed: true as const, keyword_fill: true as const })) : [];
   const enableProbes = a.recallProbes ?? Boolean(a.orFallback);
   const handles = enableProbes && a.offset === 0 && a.runHandles ? slugHandles(a.query) : null;
   const named = handles ? await a.runHandles!(handles).catch(failed<SearchResult>) : [];
+  for (const row of named) markLexicalRetrieval([row], row.slug.split('/').at(-1)!, 'body');
   const probeQuery = enableProbes && rankOrQuery && a.offset === 0 ? identifierProbeQuery(a.query) : null;
-  const probe = probeQuery ? (await a.runProbe(probeQuery, rankOrQuery!).catch(failed<R>)).map(a.toResult) : [];
+  const probe = probeQuery ? markLexicalRetrieval((await a.runProbe(probeQuery, rankOrQuery!).catch(failed<R>)).map(a.toResult), probeQuery, 'body') : [];
   if (a.strict.length > 0 || !orQuery) return appendPages(named, appendPages(a.strict.map(a.toResult), probe, a.limit), a.limit);
-  const relaxed = (await a.runRelaxed(orQuery)).map(r => ({ ...a.toResult(r), keyword_relaxed: true as const }));
+  const relaxed = (await relaxedRows(orQuery)).map(r => ({ ...r, keyword_relaxed: true as const }));
   return appendPages(named, appendPages(probe, relaxed, a.limit), a.limit);
 }

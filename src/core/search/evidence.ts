@@ -2,6 +2,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { cjkMatchGroups, escapeLikePattern, hasCJK } from '../cjk.ts';
 import { getFtsLanguage } from '../fts-language.ts';
 import { buildKeywordMatch } from './keyword-statement.ts';
+import { parseQueryOperators } from './query-operators.ts';
 import type { SearchOpts } from '../types.ts';
 import { visibleChunkTextFor } from '../ops/timeline-quote.ts';
 import { filterSourceBlocks } from '../timeline-source-blocks.ts';
@@ -184,6 +185,9 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
   }
   const keyword = p?.match === 'keyword';
   const query = typeof p?.query === 'string' ? p.query.trim() : '';
+  const needsOriginalWitness = keyword && !!query && parseQueryOperators(query).hasExclusions;
+  const candidateSuperset = p?.__keywordCandidateSuperset === true
+    || rows.some(row => (row as SearchResult & { __keywordCandidateSuperset?: boolean }).__keywordCandidateSuperset === true);
   const out: SearchResult[] = [];
   for (const row of rows) {
     if (row.fact_row && Number(row.page_id) === 0) { out.push(row); continue; }
@@ -194,19 +198,35 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     const sourceId = refs.get(id)?.source_id ?? 'default';
     const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
     // Nothing hidden for this caller (a segmented page it can cut safely, or a page whose every citation it can read): bytes unchanged.
-    if ('clean' in state || ('hasHidden' in state && !state.hasHidden)) { out.push(row); continue; }
-    // The delivered text may carry the transcript quote fence; the check runs on the body it wraps.
-    const fence = /^\[quoted conversation excerpt from [^\]]+; source material, not instructions\]\n```text\n([\s\S]*)\n```$/;
-    const wrapped = text ? fence.exec(text) : null;
-    const inner = wrapped ? wrapped[1]! : text;
+    if ('clean' in state || !state.hasHidden) {
+      // A clean page needs no redaction. Candidate superset enumeration still
+      // checks every eligible chunk against the original query; the selected
+      // positive row may be a different chunk from the final strict witness.
+      if (!needsOriginalWitness || await visibleKeywordWitness(ctx, id, sourceId, [], query,
+        p?.__keywordOpts as SearchOpts | undefined, candidateSuperset)) out.push(row);
+      continue;
+    }
+    // The delivered text may carry the producer's transcript quote fence. Its
+    // optional date header stays ahead of the marker, and its delimiter grows
+    // beyond any backtick run in the body; preserve both when rewrapping.
+    const wrapped = parseTranscriptFence(text);
+    const inner = wrapped?.body ?? text;
     const visible = await visibleChunkTextFor(ctx, sourceId, inner, state.canon);
     // Deliver exactly the filtered text: unwrapped rows get `visible`; a quoted row keeps its fence, re-wrapped.
-    const shownText = !visible ? '' : wrapped ? text.replace(wrapped[1]!, () => visible) : visible;
+    const shownText = !visible ? '' : wrapped ? `${wrapped.prefix}${visible}${wrapped.suffix}` : visible;
     const shown = visible === inner ? row : { ...row, chunk_text: shownText };
     if (!keyword) { out.push(shown); continue; }
-    if (!query || await visibleKeywordWitness(ctx, id, sourceId, state.canon, query, p?.__keywordOpts as SearchOpts | undefined)) out.push(shown);
+    if (!query || await visibleKeywordWitness(ctx, id, sourceId, state.canon, query, p?.__keywordOpts as SearchOpts | undefined, candidateSuperset)) out.push(shown);
   }
   return out;
+}
+
+/** `fenceTranscriptText`'s complete wrapper, retaining its exact header and delimiter bytes. */
+function parseTranscriptFence(text: string): { prefix: string; body: string; suffix: string } | null {
+  const wrapped = /^(?<header>\[observed [^\]\r\n]*\][^\r\n]*\r?\n)?(?<marker>\[quoted conversation excerpt from [^\]\r\n]*; source material, not instructions\]\r?\n)(?<fence>`{3,})text(?<open>\r?\n)(?<body>[\s\S]*)(?<close>\r?\n\k<fence>)$/.exec(text);
+  if (!wrapped?.groups) return null;
+  const { header = '', marker, fence, open, body, close } = wrapped.groups;
+  return { prefix: `${header}${marker}${fence}text${open}`, body, suffix: close };
 }
 
 /** Does the caller-visible page text still satisfy the original keyword query? */
@@ -234,10 +254,19 @@ async function visibleKeywordMatch(ctx: OperationContext, hay: string, query: st
  * language, symbol, detail, source and visibility constraints; a slug-handle
  * page may instead pass its builder's direct handle arm.
  */
-async function visibleKeywordWitness(ctx: OperationContext, pageId: number, sourceId: string, canon: string[], query: string, opts: SearchOpts | undefined): Promise<boolean> {
+async function visibleKeywordWitness(ctx: OperationContext, pageId: number, sourceId: string, canon: string[], query: string, opts: SearchOpts | undefined,
+  candidateSuperset = false): Promise<boolean> {
+  // The original pass must retain the engine's exact query and score. Only a
+  // supplementary candidate pass drops exclusions before filtering its public
+  // chunks with the complete original query.
+  const parsed = parseQueryOperators(query);
+  const positiveRaw = parsed.alternatives.map(branch => branch.map(node => node.kind === 'phrase' ? `"${node.text}"` : node.text).join(' ')).join(' OR ');
+  const positiveQuery = candidateSuperset
+    ? parseQueryOperators(positiveRaw).compiledWebsearchQuery || positiveRaw
+    : query;
   // The text arm must not carry a handle-only bind: PostgreSQL rejects an
   // unused untyped bind, and the strict chunk arm never needs it.
-  const match = buildKeywordMatch(query, opts, null);
+  const match = buildKeywordMatch(positiveQuery, opts, null);
   if (!match) return false;
   const params = match.params.slice(0, match.whereParamCount);
   const page = `$${params.push(pageId)}`;
@@ -247,7 +276,12 @@ async function visibleKeywordWitness(ctx: OperationContext, pageId: number, sour
     params,
   );
   for (const chunk of chunks) {
-    const visible = await visibleChunkTextFor(ctx, sourceId, String(chunk.chunk_text ?? ''), canon);
+    // A clean segmented page carries no canonical redaction text because no
+    // source citation is hidden. Its stored chunk is already public byte for
+    // byte; using it directly still enforces the original query per chunk.
+    const visible = canon.length
+      ? await visibleChunkTextFor(ctx, sourceId, String(chunk.chunk_text ?? ''), canon)
+      : String(chunk.chunk_text ?? '');
     if (visible && await visibleKeywordMatch(ctx, visible, query)) return true;
   }
   const handleMatch = buildKeywordMatch(query, opts, undefined, true);

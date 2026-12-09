@@ -32,6 +32,7 @@ import { expandEngineTypeFilters } from '../schema-pack/query-types.ts';
 import { KEYWORD_COUNT_CAP, type KeywordPageAfter } from './keyword-statement.ts';
 import { countUnavailableReason, countWords } from './keyword-count-text.ts';
 import { hasCJK } from '../cjk.ts';
+import { parseQueryOperators } from './query-operators.ts';
 import { loadConfigWithEngine } from '../config.ts';
 import { resolveCjkKeywordDeadlineMs } from './cjk-keyword-deadline.ts';
 import { resolveSearchDateBounds } from './date-bounds.ts';
@@ -127,7 +128,7 @@ let countErrorLogged = false;
  * unavailable, never a number. The deadline is `floorMs`, or `searchDone`
  * settling plus KEYWORD_COUNT_GRACE_MS when that is later.
  */
-export async function countKeywordMatches(engine: BrainEngine, query: string, opts: SearchOpts & { timeoutMs?: number }, floorMs = KEYWORD_COUNT_TIMEOUT_MS, searchDone?: Promise<unknown>): Promise<KeywordCount> {
+export async function countKeywordMatches(engine: BrainEngine, query: string, opts: SearchOpts & { timeoutMs?: number }, floorMs = KEYWORD_COUNT_TIMEOUT_MS, searchDone?: Promise<unknown>, countVisible?: () => Promise<number>): Promise<KeywordCount> {
   const timers: Array<ReturnType<typeof setTimeout>> = [];
   let settled = false;
   const sleep = (ms: number) => new Promise<void>(resolve => {
@@ -142,7 +143,7 @@ export async function countKeywordMatches(engine: BrainEngine, query: string, op
     if (!settled) cancel.abort(new Error('keyword count deadline'));
     return { unavailable: 'timeout' };
   });
-  const count = withRequestSignal(countSignal, () => engine.countKeywordPages(query, opts))
+  const count = withRequestSignal(countSignal, () => countVisible ? countVisible() : engine.countKeywordPages(query, opts))
     .then((n): KeywordCount => ({ total: Math.min(n, KEYWORD_COUNT_CAP), capped: n > KEYWORD_COUNT_CAP }))
     .catch((e): KeywordCount => {
       if (countSignal.aborted || isTimeout(e)) return { unavailable: 'timeout' };
@@ -268,7 +269,10 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
 async function readVisibleKeywordPage(engine: BrainEngine, p: Record<string, unknown>, opts: SearchOpts, paging: SearchPaging, limit: number,
   names: string[] | null, visible: (rows: SearchResult[]) => Promise<SearchResult[]>): Promise<KeywordPage> {
   const start = paging.cursor ? paging.cursor.shown : paging.offset;
-  const all = await visibleKeywordRows(engine, String(p.query), opts, visible);
+  const all = await visibleKeywordRows(engine, String(p.query), opts,
+    (rows, candidateSuperset) => candidateSuperset
+      ? visible(rows.map(row => ({ ...row, __keywordCandidateSuperset: true })))
+      : visible(rows));
   const remaining = paging.cursor ? all.filter(r => r.score < paging.cursor!.score || (r.score === paging.cursor!.score && r.page_id > paging.cursor!.page_id)) : all.slice(paging.offset);
   const rows = remaining.slice(0, limit);
   const truncated = remaining.length > limit;
@@ -285,27 +289,65 @@ async function readVisibleKeywordPage(engine: BrainEngine, p: Record<string, unk
 
 /** Bounded statements, exhaustive population: neither a top-K nor a post-filter subtraction can give an exact visible count. */
 export async function visibleKeywordRows(engine: BrainEngine, query: string, opts: SearchOpts,
-  visible: (rows: SearchResult[]) => Promise<SearchResult[]>): Promise<SearchResult[]> {
-  const out: SearchResult[] = [];
-  let after: KeywordPageAfter | undefined;
-  for (;;) {
-    const batch = await engine.searchKeywordPages(query, opts, { limit: 256, ...(after ? { after } : {}) });
-    out.push(...await visible(batch));
-    if (batch.length < 256) return out;
-    const last = batch.at(-1)!;
-    after = { score: last.score, page_id: last.page_id };
-  }
+  visible: (rows: SearchResult[], candidateSuperset?: boolean) => Promise<SearchResult[]>): Promise<SearchResult[]> {
+  const filter = (rows: SearchResult[], candidateSuperset = false) => visible(rows, candidateSuperset);
+  const readAll = async (searchQuery: string) => {
+    const rows: SearchResult[] = [];
+    let after: KeywordPageAfter | undefined;
+    for (;;) {
+      requestSignal()?.throwIfAborted();
+      const batch = await engine.searchKeywordPages(searchQuery, opts, { limit: 256, ...(after ? { after } : {}) });
+      rows.push(...batch);
+      if (batch.length < 256) return rows;
+      const last = batch.at(-1)!;
+      after = { score: last.score, page_id: last.page_id };
+    }
+  };
+
+  // First retain the original statement's rows. This is the only population
+  // an all-readable caller observes, so its raw row bytes, scores and cursor
+  // stay identical to the engine result. A second positive-only pass merely
+  // recovers redacted pages that an excluded hidden word suppressed.
+  const original = await filter(await readAll(query));
+  const parsed = parseQueryOperators(query);
+  if (!parsed.hasExclusions) return original;
+  // `cleanQuery` keeps AST phrase/OR structure, but it is presentation text;
+  // compile it again so candidate FTS has the same quoted phrase semantics as
+  // the strict keyword statement.
+  const positiveQuery = compilePositiveKeywordQuery(parsed);
+  if (!positiveQuery || positiveQuery === query) return original;
+  const seen = new Set(original.map(row => row.page_id));
+  const recovered = await filter(await readAll(positiveQuery), true);
+  const additions = recovered.filter(row => !seen.has(row.page_id));
+  if (!additions.length) return original;
+  return [...original, ...additions].sort((a, b) => b.score - a.score || a.page_id - b.page_id);
 }
 
-/** The count's population is strict lexical membership, independent of vector, relaxed and fill rows. */
+/** Recompile AST positives without the original negative operator suffix. */
+function compilePositiveKeywordQuery(parsed: ReturnType<typeof parseQueryOperators>): string {
+  const positiveRaw = parsed.alternatives.map(branch => branch.map(node => node.kind === 'phrase' ? `"${node.text}"` : node.text).join(' ')).join(' OR ');
+  return parseQueryOperators(positiveRaw).compiledWebsearchQuery || positiveRaw;
+}
+
+/** Bounded statements, exhaustive population: neither a top-K nor a post-filter subtraction can give an exact visible count. */
 export async function visibleKeywordCount(ctx: OperationContext, query: string, types: string[] | undefined, opts: SearchOpts,
   searchDone?: Promise<unknown>): Promise<KeywordCount> {
   if (ctx.remote === false) return startKeywordCount(ctx.engine, query, types, opts, searchDone);
-  const expanded = types ? (await expandEngineTypeFilters(ctx.engine, { types, ...opts })).types : undefined;
-  if (expanded?.length === 0) return { total: 0, capped: false };
-  const rows = await visibleKeywordRows(ctx.engine, query, { ...opts, ...(expanded ? { types: expanded } : {}) },
-    rows => withoutHiddenCitationHits(ctx, { query, match: 'keyword', __keywordOpts: { ...opts, ...(expanded ? { types: expanded } : {}) } }, rows));
-  return { total: Math.min(rows.length, KEYWORD_COUNT_CAP), capped: rows.length > KEYWORD_COUNT_CAP };
+  try {
+    const expanded = types ? (await expandEngineTypeFilters(ctx.engine, { types, ...opts })).types : undefined;
+    if (expanded?.length === 0) return { total: 0, capped: false };
+    const countOpts = { ...opts, ...(expanded ? { types: expanded } : {}) };
+    const started = performance.now();
+    if (searchDone && hasCJK(query)) await searchDone.then(() => {}, () => {});
+    const waitMs = Math.max(KEYWORD_COUNT_TIMEOUT_MS - (performance.now() - started), KEYWORD_COUNT_GRACE_MS);
+    return await countKeywordMatches(ctx.engine, query, countOpts, waitMs, searchDone, async () => {
+      const rows = await visibleKeywordRows(ctx.engine, query, countOpts,
+        (rows, candidateSuperset) => withoutHiddenCitationHits(ctx, { query, match: 'keyword', __keywordOpts: countOpts, ...(candidateSuperset ? { __keywordCandidateSuperset: true } : {}) }, rows));
+      return rows.length;
+    });
+  } catch (error) {
+    return { unavailable: requestSignal()?.aborted || isTimeout(error) ? 'timeout' : 'error' };
+  }
 }
 
 /**

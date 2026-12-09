@@ -3,6 +3,7 @@ import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from './timeline-citations.ts';
 import { findTimelineSourceDelimiter } from './link-extraction.ts';
 import { protectedRegions } from './fence-scan.ts';
 import { StringDecoder } from 'node:string_decoder';
+import { initialRegionScan, protectedRegionScan } from './page-body/region-scan.ts';
 import { remoteTargetHidden } from './persistence/page-visibility.ts';
 import { PROTECTED_PAIRS } from './remote-body.ts';
 
@@ -56,20 +57,18 @@ export function citationCandidatePresent(body: string): boolean {
   return false;
 }
 
-/** Every citation source slug a stream of body bytes names. A fenced code block is skipped, like sourceBlocks does. */
+/** Every citation source slug a stream of body bytes names, under sourceBlocks' protected-region grammar. */
 export async function streamCitationSources(read: (bytes: number) => Promise<Uint8Array | null>): Promise<string[]> {
   const sources = new Set<string>();
   const utf8 = new StringDecoder('utf8'); // a multibyte character split across reads never corrupts a line
+  const regions = initialRegionScan(false);
   let carry = '';
-  let fence = false;
   const line = (text: string) => {
-    if (fence) { if (/^```/.test(text)) fence = false; return; }
-    if (/^```/.test(text)) { fence = true; return; }
-    const en = TIMELINE_LINE_RE.exec(text), cn = en ? null : TIMELINE_LINE_RE_CN.exec(text);
-    const rest = en ? en[3] : cn ? cn[5] : null; // the bullet text after the date
-    if (!rest) return;
-    const at = findTimelineSourceDelimiter(rest);
-    if (at > 0) sources.add(rest.slice(0, at).trim());
+    const start = regions.split.pos;
+    const wasProtected = regions.track.open !== null;
+    const scanned = protectedRegionScan(regions, `${text}\n`);
+    if (wasProtected || regions.track.open !== null || scanned.regions.some(region => region.start <= start && region.end > start)) return;
+    for (const block of sourceBlocks(text)) if (block.source) sources.add(block.source);
   };
   for (let chunk: Uint8Array | null; (chunk = await read(1 << 20)) !== null;) {
     carry += utf8.write(Buffer.from(chunk));

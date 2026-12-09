@@ -22,6 +22,7 @@ const READER = 'reader-example';
 const UNLISTED = 'unlisted-example';
 const HIDDEN = 'notes/citation-private';
 const PARENT = 'people/citation-parent';
+const OVERFLOW_PARENT = 'people/citation-exact-overflow-parent';
 const BRIEF_PARENT = 'people/citation-brief-parent';
 const REFLEX_PARENT = 'people/citation-reflex-parent';
 const IMAGE_PARENT = 'photos/citation-image';
@@ -102,6 +103,14 @@ for (const kind of testBackends()) {
       { chunk_index: 0, chunk_text: `# Public heading\n\n${CITATION}`, chunk_source: 'compiled_truth', token_count: 40 },
       { chunk_index: 1, chunk_text: `public lead line with ${PHRASE} here. ${CONTROL}`, chunk_source: 'compiled_truth', token_count: 40 },
     ]);
+    const hiddenSnippets = [1, 2, 3].map(n => `- **2025-06-18** | ${HIDDEN} — ${SECRET} overflow-${n} ${PHRASE}`);
+    await engine.putPage(OVERFLOW_PARENT, {
+      type: 'person', title: 'Exact overflow parent', compiled_truth: `${hiddenSnippets.join('\n\n')}\n\npublic overflow ${PHRASE} witness`, timeline: '', frontmatter: {},
+    }, { sourceId: 'default' });
+    await installFixtureChunks(engine, OVERFLOW_PARENT, [
+      ...hiddenSnippets.map((text, chunk_index) => ({ chunk_index, chunk_text: text, chunk_source: 'compiled_truth' as const, token_count: 40 })),
+      { chunk_index: 3, chunk_text: `public overflow ${PHRASE} witness`, chunk_source: 'compiled_truth', token_count: 40 },
+    ]);
 
     // The brief's edit arm reports the narrative lines a newest revision added: a revision that adds the
     // citation bullet is the leak, so this page gains it in its second version.
@@ -161,6 +170,22 @@ for (const kind of testBackends()) {
     expect(denied.isError).toBe(false);
     expect(denied.text).not.toContain(DETAIL); // DETAIL only exists inside the hidden citation; the phrase itself is the caller's echoed input
     expect((json(denied.text) as { matches: ExactResponse[] }).matches.some(m => m.slug === PARENT)).toBe(false);
+  }, 180_000);
+
+  test(`search_exact rescans hidden snippets past its three-snippet response cap (${kind})`, async () => {
+    const ownerLocal = await local(engine, 'search_exact', { phrase: PHRASE });
+    const ownerMatch = (json(ownerLocal.text) as { matches: ExactResponse[] }).matches.find(m => m.slug === OVERFLOW_PARENT)!;
+    expect(ownerMatch.matching_chunks).toBe(4);
+    expect(ownerMatch.snippets).toHaveLength(3);
+    expect(ownerMatch.snippets.every(sn => sn.text.includes(SECRET))).toBe(true);
+
+    const denied = await remote(engine, unlisted, 'search_exact', { phrase: PHRASE });
+    const match = (json(denied.text) as { matches: ExactResponse[] }).matches.find(m => m.slug === OVERFLOW_PARENT)!;
+    const unwrap = (text: string) => text
+      .replace(/^\[quoted conversation excerpt from [^\]]+; source material, not instructions\]\n```text\n/, '')
+      .replace(/\n```$/, '');
+    expect({ matching_chunks: match.matching_chunks, snippets: match.snippets.map(sn => unwrap(sn.text)), leaked: denied.text.includes(SECRET) })
+      .toEqual({ matching_chunks: 1, snippets: [`public overflow ${PHRASE} witness`], leaked: false });
   }, 180_000);
 
   test(`keyword-mode search count does not count a hidden-only match for a remote caller (${kind})`, async () => {

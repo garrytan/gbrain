@@ -54,6 +54,7 @@ import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { APPEND_TAIL_BYTES, inlineRegions, inlineRegionTail, type RegionTail } from '../page-body/tail-digest.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { pageIdentityError } from './page-identity.ts';
+import { storedWriterCallerAccess } from './page-visibility.ts';
 import { remoteLinkHint } from './page-advisories.ts';
 import { applySegmentedBody, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
 import { StreamedFileContent } from './large-file.ts';
@@ -196,9 +197,9 @@ async function segmentedRegionTail(engine: BrainEngine, sourceId: string, page: 
   const rows = await engine.executeRaw<{ sha256: Uint8Array; byte_len: number; guarded: boolean }>(`SELECT sha256, byte_len,
       (protected_regions <> '[]'::jsonb OR facts_slots <> '[]'::jsonb) AS guarded FROM page_body_manifest
     WHERE page_id=$1 AND staging_id IS NULL AND gen_from<=$2 AND (gen_to IS NULL OR gen_to>$2) AND region=$3 AND byte_len > 0
-    ORDER BY seq DESC LIMIT 8`, [page.id, page.generation, region]);
+    ORDER BY seq ASC`, [page.id, page.generation, region]);
   const tail: typeof rows = [];
-  for (let i = 0, bytes = 0; i < rows.length && bytes < APPEND_TAIL_BYTES; i++) { tail.unshift(rows[i]!); bytes += Number(rows[i]!.byte_len); }
+  for (let i = rows.length - 1, bytes = 0; i >= 0 && bytes < APPEND_TAIL_BYTES; i--) { tail.unshift(rows[i]!); bytes += Number(rows[i]!.byte_len); }
   if (!tail.length) return { region, bytes: new Uint8Array(), guarded: false };
   const texts = await engine.readSegmentTexts(sourceId, tail.map(r => r.sha256));
   const raw = Buffer.concat(tail.map(r => {
@@ -207,7 +208,13 @@ async function segmentedRegionTail(engine: BrainEngine, sourceId: string, page: 
     return text;
   }));
   return { region, bytes: raw.subarray(Math.max(0, raw.length - APPEND_TAIL_BYTES)),
-    guarded: tail.some(r => r.guarded) || await (await import('../page-body/tail-digest.ts')).hiddenCitationTailGuarded(engine, sourceId, raw.toString('utf8')) };
+    guarded: tail.some(r => r.guarded) || await (await import('../page-body/tail-digest.ts')).hiddenCitationTailGuarded(engine, sourceId, raw, (async function* () {
+      for (const row of rows.slice(0, rows.length - tail.length)) {
+        const texts = await engine.readSegmentTexts(sourceId, [row.sha256]);
+        const bytes = texts.get(Buffer.from(row.sha256).toString('hex'));
+        if (bytes) yield bytes;
+      }
+    })()) };
 }
 
 /** The tail an append to `region` of the page in `snapshot` extends, raw; null for a segmented page that stopped being one. */
@@ -527,6 +534,11 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
 
 /** The preparer of an append_page request (service.ts dispatch). */
 export async function prepareAppendMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
+  const { withCallerAccess } = await import('../search/private-visibility.ts');
+  return withCallerAccess(await storedWriterCallerAccess(engine, row.authority), () => prepareAppendMutationAsWriter(engine, row, config, signal, clock));
+}
+
+async function prepareAppendMutationAsWriter(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
   signal?.throwIfAborted();
   const intent = row.intent as unknown as AppendIntent;
   const stored = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });

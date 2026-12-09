@@ -3,11 +3,11 @@ import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelled
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
-import { folderAccessForAll, memberIdentityFor, resolveAudienceIdentities } from '../access/caller.ts';
+import { folderAccessForAll, memberIdentityFor, remoteCallerAccess, resolveAudienceIdentities } from '../access/caller.ts';
 import { appliedRules } from '../access/policy.ts';
 import { folderRulesAllow, ruleCovers } from '../access/folder-rules.ts';
 import type { AudiencePrincipal } from '../access/audience.ts';
-import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
+import { attestedCallerAccess, parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts';
@@ -355,6 +355,27 @@ export async function storedWriterReadsHeld(engine: MemberEngine, authority: Wri
   if (audience !== undefined && !(Array.isArray(audience) && audience.length === 1)) return false;
   const bound = (await memberIdentityFor(engine, authority)).find(p => p.startsWith('member:')) ?? null;
   return (audience === undefined || audience[0] === bound) && await defaultSourceWriterIsOwner(engine, bound);
+}
+
+/**
+ * The current caller-access record of a queued remote write, reconstructed from
+ * its durable authority. Preparation runs outside the request's AsyncLocalStorage
+ * scope, but tail and citation guards must make the same visibility decision the
+ * accepted writer made. Stored grants can only narrow through live resolution.
+ */
+export async function storedWriterCallerAccess(engine: BrainEngine, authority: WriteAuthority) {
+  if (!authority.remote) return {};
+  if (authority.actingFor && !Array.isArray(authority.actingFor)) {
+    const actor = parseStoredActor(authority.actingFor);
+    if (!actor) return {};
+    const identity = await storedActorIdentity(engine, authority.principal, actor, authority.attestedOp);
+    return attestedCallerAccess(engine, actor, identity);
+  }
+  const principal = authority.principal.kind === 'oauth_client' || authority.principal.kind === 'legacy_token'
+    ? { kind: authority.principal.kind, id: authority.principal.id } : undefined;
+  return remoteCallerAccess(engine, principal ? { token: '', clientId: principal.id, principal, scopes: [] } : undefined, [],
+    authority.principal.kind === 'local_stdio' ? 'stdio' : 'http', authority.actingFor as AudiencePrincipal[] | undefined,
+    authority.stdioMember);
 }
 
 /**

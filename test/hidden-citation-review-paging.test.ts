@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { visibleKeywordCount } from '../src/core/search/keyword-paging.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -31,6 +32,12 @@ for (const backend of testBackends()) {
       await engine.putPage(slug, { type: 'note', title: `Paging ${i}`, compiled_truth: body, timeline: '', frontmatter: {} }, { sourceId: 'default' });
       await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_text: body, chunk_source: 'compiled_truth', token_count: 20 }]);
     }
+    const negativeBody = `visible phrase witness\n\n- **2026-12-01** | notes/private — hidden exclusion phrase\n\nvisible phrase witness second eligible chunk\n\n- **2026-12-01** | notes/private — hidden exclusion phrase`;
+    await engine.putPage('notes/paging-negative-witness', { type: 'note', title: 'Negative witness', compiled_truth: negativeBody, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await installFixtureChunks(engine, 'notes/paging-negative-witness', [
+      { chunk_index: 0, chunk_text: negativeBody, chunk_source: 'compiled_truth', token_count: 20 },
+      { chunk_index: 1, chunk_text: 'visible phrase witness second eligible chunk\n\n- **2026-12-01** | notes/private — hidden exclusion phrase', chunk_source: 'compiled_truth', token_count: 20 },
+    ]);
   }, 180000);
   afterAll(async () => { await close(); });
   async function search(auth: Record<string, unknown>, params: Record<string, unknown>) {
@@ -62,4 +69,40 @@ for (const backend of testBackends()) {
     const out = await search(owner, {});
     for (const key of ['total', 'shown_from', 'shown_to', 'truncated', 'next']) expect(out.meta[key]).toEqual(raw.meta[key]);
   }, 180000);
+
+  test(`all-readable exclusion pages retain original rows, scores and cursor bytes (${backend})`, async () => {
+    const { readKeywordPage, parseSearchPaging } = await import('../src/core/search/keyword-paging.ts');
+    const p = { query: 'visible phrase witness -absent-exclusion', match: 'keyword', limit: 2, include_meta: true };
+    const opts = { excludePrivate: false, requireSafeChunks: true, sourceId: 'default' };
+    const raw = await readKeywordPage(engine, p, opts, parseSearchPaging({ remote: true } as never, p), 2);
+    const filtered = await readKeywordPage(engine, p, opts, parseSearchPaging({ remote: true } as never, p), 2, null, async rows => rows);
+    expect(filtered).toEqual(raw);
+  }, 180000);
+
+  test(`hidden negative terms do not suppress exact visible keyword enumeration (${backend})`, async () => {
+    const params = {
+      query: '"visible phrase witness" OR "alternate public phrase" -"hidden exclusion phrase"', match: 'keyword', include_meta: true, limit: 2,
+    };
+    const response = await dispatchToolCall(engine, 'search', params, { remote: true, transport: 'http', auth: reader, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+    expect(response.isError).not.toBe(true);
+    const text = response.content.map(c => c.text).join('\n');
+    const meta = (response as unknown as { _meta: { retrieval: Record<string, unknown> } })._meta.retrieval;
+    expect({ total: meta.total, truncated: meta.truncated, visible: text.includes('visible phrase witness'), hidden: text.includes('hidden exclusion phrase') })
+      .toEqual({ total: 1, truncated: false, visible: true, hidden: false });
+    expect(text).not.toContain('__keywordCandidateSuperset');
+    const ownerResponse = await dispatchToolCall(engine, 'search', params, { remote: true, transport: 'http', auth: owner, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+    expect(ownerResponse.isError).not.toBe(true);
+    const ownerMeta = (ownerResponse as unknown as { _meta: { retrieval: Record<string, unknown> } })._meta.retrieval;
+    expect({ total: ownerMeta.total, visible: ownerResponse.content.map(c => c.text).join('\n').includes('notes/paging-negative-witness') })
+      .toEqual({ total: 0, visible: false });
+  }, 180000);
+}
+
+for (const kind of testBackends()) {
+  test(`optional visible count failure never aborts retrieval (${kind})`, async () => {
+    for (const [error, reason] of [[Object.assign(new Error('statement timeout'), { code: '57014' }), 'timeout'], [new Error('store read failed'), 'error']] as const) {
+      const engine = { searchKeywordPages: async () => { throw error; } } as unknown as BrainEngine;
+      expect(await visibleKeywordCount({ engine, remote: true } as never, 'birch', undefined, {})).toEqual({ unavailable: reason });
+    }
+  });
 }

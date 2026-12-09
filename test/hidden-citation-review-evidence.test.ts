@@ -18,6 +18,7 @@ const VISIBLE = 'notes/evidence-public-source';
 const SEGMENTED = 'notes/evidence-segmented-parent';
 const SEGMENTED_VISIBLE = 'notes/evidence-segmented-visible-parent';
 const INLINE = 'notes/evidence-inline-parent';
+const NEGATIVE_WITNESS = 'notes/evidence-negative-witness';
 const TITLE_ONLY = 'notes/evidence-title-only-parent';
 const CROSS = 'notes/evidence-cross-chunk';
 const LANGUAGE = 'notes/evidence-language';
@@ -69,6 +70,12 @@ for (const kind of testBackends()) {
     await installFixtureChunks(engine, INLINE, [
       { chunk_index: 0, chunk_text: PUBLIC, chunk_source: 'compiled_truth' },
       { chunk_index: 1, chunk_text: `${SECRET} ${DETAIL}`, chunk_source: 'compiled_truth' },
+    ]);
+    await engine.putPage(NEGATIVE_WITNESS, {
+      type: 'note', title: 'Negative witness', compiled_truth: `# Negative witness\n\n${PUBLIC}\n\n${citation}`, timeline: '', frontmatter: {},
+    }, { sourceId: 'default' });
+    await installFixtureChunks(engine, NEGATIVE_WITNESS, [
+      { chunk_index: 0, chunk_text: `${PUBLIC}\n\n${citation}`, chunk_source: 'compiled_truth' },
     ]);
     await engine.putPage(TITLE_ONLY, {
       type: 'note', title: 'visible title-only witness', compiled_truth: `# No body witness\n\n${citation}`, timeline: '', frontmatter: {},
@@ -149,6 +156,19 @@ for (const kind of testBackends()) {
       selectedHidden(inline, INLINE, 'Inline parent'));
     expect({ rows: alternateWitness.length, text: alternateWitness[0]?.chunk_text, leak: JSON.stringify(alternateWitness).includes(SECRET) })
       .toEqual({ rows: 1, text: '', leak: false });
+  }, 180_000);
+
+  test(`keyword evidence finds a visible witness when only the hidden citation matches an exclusion (${kind})`, async () => {
+    const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [NEGATIVE_WITNESS]);
+    const raw = `${PUBLIC}\n\n- **2026-12-09** | ${HIDDEN} — ${SECRET}\n  ${DETAIL}`;
+    const candidateRows = [{ slug: NEGATIVE_WITNESS, page_id: page!.id, title: 'Negative witness', chunk_text: raw, score: 1 } as SearchResult];
+    Object.defineProperty(candidateRows, '__keywordCandidateSuperset', { value: true });
+    const visible = await withoutHiddenCitationHits(remote(engine) as never,
+      { match: 'keyword', query: `${PUBLIC} -${SECRET}`, __keywordCandidateSuperset: true },
+      candidateRows);
+
+    expect({ rows: visible.length, text: visible[0]?.chunk_text, leak: JSON.stringify(visible).includes(SECRET) })
+      .toEqual({ rows: 1, text: `${PUBLIC}\n`, leak: false });
   }, 180_000);
 
   test(`keyword evidence requires a visible matching projected chunk for segmented pages (${kind})`, async () => {

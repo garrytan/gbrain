@@ -453,7 +453,12 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
   const shownChunkText = ctx.remote === false ? chunkText
     : await (async () => {
       const { visibleCanon, visibleChunkTextFor } = await import('./timeline-quote.ts');
-      return await visibleChunkTextFor(ctx, page.source_id, chunkText, await visibleCanon(ctx, page.source_id, page.compiled_truth ?? '', page.timeline ?? ''));
+      const truth = page.compiled_truth ?? '';
+      const timeline = page.timeline ?? '';
+      const canon = await visibleCanon(ctx, page.source_id, truth, timeline);
+      return canon[0] === truth && canon[1] === timeline
+        ? chunkText
+        : await visibleChunkTextFor(ctx, page.source_id, chunkText, canon);
     })();
   const chunk = { chunk_source: row.chunk_source,
     projected_byte_start: row.projected_byte_start == null ? null : Number(row.projected_byte_start),

@@ -29,6 +29,7 @@ import { dedupResults } from '../search/dedup.ts';
 import { markKeywordHits, withoutHiddenCitationHits } from '../search/evidence.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { DegradedStageEntry, HybridSearchMeta, SearchResult } from '../types.ts';
+import { visibleOpHits, carryDeliveredRetrieval } from './search-citation.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
 import { applySnippetCap, DEFAULT_AGENT_SNIPPET_CHARS, resultChunkCap } from '../search/snippet-cap.ts';
 import { fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, quoteFacts, quoteLabel, type OperatorMeetingSet } from '../search/transcript-quote.ts';
@@ -122,6 +123,10 @@ function thinkScopeFromQueryScope(scope: SourceScope): { sourceId?: string; allo
  */
 function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results: SearchResult[], meta: Record<string, unknown>, snippetCap: number,
   timings: SearchTimings, evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean }, operatorMeetings?: OperatorMeetingSet): SearchResult[] {
+  // Paging's positive-only recovery marker is internal. It survives the
+  // filtering passes so evidence can apply the original query, then leaves at
+  // the last row boundary before projection or serialization.
+  results = results.map(({ __keywordCandidateSuperset: _candidate, ...row }: SearchResult & { __keywordCandidateSuperset?: boolean }) => row);
   const rows = resultRowsFor(ctx, p.fields);
   const lean = { keepId: leanRowsKeepId(ctx) };
   // `explain: true` — every row carries its score breakdown (kept in lean rows).
@@ -218,14 +223,14 @@ async function evidencePlanFor(ctx: OperationContext, p: Record<string, unknown>
 async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, results: SearchResult[], plan: EvidencePlan | null,
   scope: DeliveryScope, meta: HybridSearchMeta | null, operators?: ParsedQueryOperators, citationParams = p): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean } }> {
   const deliveryScope = { ...scope, requireSafeChunks: ctx.remote !== false };
-  if (ctx.remote !== false) results = await withoutHiddenCitationHits(ctx, citationParams, results);
+  if (ctx.remote !== false) results = await visibleOpHits(ctx, citationParams, results, deliveryScope, meta, operators);
   const { plan: applied, longPages } = await selectLongPages(ctx.engine, plan, results, deliveryScope);
   if (!applied) return { rows: results };
   const q = operators ? operators.cleanQuery : (typeof p.query === 'string' ? p.query : undefined);
   const d = await deliverEvidence(ctx.engine, results, applied, deliveryScope, { liveHits: meta?.cache?.status !== 'hit', ...(longPages ? { longPages } : {}), ...(q ? { query: q } : {}) });
   // When keepEnumerated is true (match:"keyword"), dropping an excluded expanded row here causes
   // keepEnumeratedRows() to preserve the enumerated hit with chunk_text='' and evidence_omitted:true.
-  const rows = operators?.hasExclusions ? filterExcludedRows(d.results, operators) : d.results;
+  const rows = operators?.hasExclusions ? filterExcludedRows(d.results, operators) : d.results; carryDeliveredRetrieval(rows, results);
   return { rows, evidence: { delivery: d.delivery, explicitSnippet: typeof p.snippet_chars === 'number' && Number.isFinite(p.snippet_chars) } };
 }
 
@@ -236,9 +241,9 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
     const pageTrust = loadPageTrust(ctx.engine, results.filter(r => typeof r.fact_row?.id !== 'number'));
     pageTrust.catch(() => {});
     const own = loadOperatorMeetings(ctx.engine, results);
-    const hits = await withoutHiddenCitationHits(ctx, citationParams, results);
+    const hits = await visibleOpHits(ctx, citationParams, results, scope, meta, operators);
     const ev = delivered ?? await timings.part('response', 'evidence', () => withEvidence(ctx, p, hits, plan, scope, meta, operators, citationParams));
-    const stamped = await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(hits, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote))), rows = await withoutHiddenCitationHits(ctx, citationParams, stamped);
+    const stamped = await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(hits, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote))), rows = await visibleOpHits(ctx, citationParams, stamped, scope, meta, operators);
     const responseMeta = await timings.part('response', 'meta', async () => buildMeta(rows, await own));
     return searchOutput(ctx, p, rows, responseMeta, snippetCap, timings, ev.evidence, await own);
   });
@@ -813,7 +818,7 @@ const search: Operation = {
       const enumerated = await keepFrontmatterMatches(ctx.engine, rawKw.map(r => ({ ...r })), where);
       // The hidden-citation filter runs before enumeration and before the keyword count: a row that matched
       // only citation text this caller cannot read leaves neither a row nor a count that says it exists.
-      const citationParams = { ...pageParams, __keywordOpts: keywordOpts };
+      const citationParams = { ...pageParams, match: 'keyword', __keywordOpts: keywordOpts };
       const results = ctx.remote === false ? enumerated : await withoutHiddenCitationHits(ctx, citationParams, enumerated);
       await stampKeywordRows(ctx, results, { ...scope, excludePrivate }, queryText, startedAt, timings, paging.match === 'keyword' && !names);
       return evidenceOutput(ctx, p, results, plan, { ...scope, excludePrivate }, null, snippetCap, timings,

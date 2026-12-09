@@ -21,10 +21,13 @@ const READER = 'reader-example';
 const UNLISTED = 'unlisted-example';
 const HIDDEN = 'notes/citation-private';
 const PARENT = 'people/citation-parent';
+const CLEAN_CODE = 'notes/citation-clean-code';
 const SECRET = 'canary-hidden-citation-text';
 const DETAIL = 'canary-hidden-citation-detail';
 const CONTROL = 'canary-public-citation-control';
 const CONTINUATION = 'canary-split-continuation';
+const CLEAN_CODE_BODY = '```ts\nconst cleanCodeChunk = true;\n```';
+const CLEAN_CODE_CHUNK = '[TypeScript] fixture.ts:1-1 cleanCodeChunk\n\nconst cleanCodeChunk = true;';
 const ALL_SURFACES: Array<[string, Record<string, unknown>, string[]]> = [
   ['get_page full', { slug: PARENT, include_content: true }, [SECRET, DETAIL]],
   ['get_page window', { slug: PARENT, lines: { from: 1, count: 80 } }, [SECRET, DETAIL]],
@@ -67,12 +70,20 @@ async function local(engine: BrainEngine, name: string, params: Record<string, u
   return { isError: out.isError === true, text: out.content.map(part => part.text).join('\n') };
 }
 
+/** The payload JSON without the notice lines dispatch appends after it. */
+const json = (text: string): unknown => {
+  const lines = text.trimEnd().split('\n');
+  const at = lines.findIndex(line => line.trimStart().startsWith('[gbrain'));
+  return JSON.parse((at === -1 ? lines : lines.slice(0, at)).join('\n'));
+};
+
 for (const kind of testBackends()) {
   let engine: BrainEngine;
   let close: () => Promise<void>;
   let owner: Auth;
   let unlisted: Auth;
   let aroundChunkId: number;
+  let cleanCodeChunkId: number;
 
   beforeAll(async () => {
     if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
@@ -131,6 +142,17 @@ for (const kind of testBackends()) {
     const splitChunks = await engine.getChunkPage('people/citation-split-parent', { sourceId: 'default', fromIndex: 0, limit: 50 });
     expect(splitChunks.chunks.some(c => c.chunk_text.includes(CONTINUATION) && !c.chunk_text.includes(SECRET))).toBe(true);
     aroundChunkId = splitChunks.chunks.find(c => c.chunk_text.includes(CONTINUATION))!.id;
+
+    // Fenced-code chunks carry a generated header that is deliberately absent
+    // from the page body. A reader with no hidden citation must still receive
+    // those stored bytes through both explicit chunk surfaces.
+    await engine.putPage(CLEAN_CODE, {
+      type: 'note', title: 'Clean code chunk', compiled_truth: CLEAN_CODE_BODY, timeline: '', frontmatter: {},
+    }, { sourceId: 'default' });
+    await installFixtureChunks(engine, CLEAN_CODE, [{
+      chunk_index: 0, chunk_text: CLEAN_CODE_CHUNK, chunk_source: 'fenced_code', token_count: 40,
+    }]);
+    cleanCodeChunkId = (await engine.getChunkPage(CLEAN_CODE, { sourceId: 'default', fromIndex: 0, limit: 1 })).chunks[0]!.id;
   }, 180_000);
   afterAll(async () => { await close(); });
 
@@ -141,6 +163,22 @@ for (const kind of testBackends()) {
     expect(filtered.length).toBe(1);
     expect({ text: (filtered[0] as { chunk_text?: string }).chunk_text, leak: JSON.stringify(filtered).includes('canary orphan chunk text') })
       .toEqual({ text: '', leak: false });
+  }, 180_000);
+
+  test(`clean fenced-code chunk bytes survive remote chunk and around fallback reads (${kind})`, async () => {
+    const chunkResponse = await remote(engine, unlisted, 'get_chunks', { slug: CLEAN_CODE });
+    const aroundResponse = await remote(engine, unlisted, 'get_page', {
+      slug: CLEAN_CODE, body: 'window', around_chunk_id: cleanCodeChunkId,
+    });
+    expect({ chunkError: chunkResponse.isError, aroundError: aroundResponse.isError }).toEqual({ chunkError: false, aroundError: false });
+    const chunks = json(chunkResponse.text) as Array<{ chunk_text: string }>;
+    const around = json(aroundResponse.text) as { anchor: string; window: { text: string } };
+    const unwrap = (text: string) => text
+      .replace(/^\[quoted conversation excerpt from [^\]]+; source material, not instructions\]\n```text\n/, '')
+      .replace(/\n```$/, '');
+
+    expect({ chunk: unwrap(chunks[0]?.chunk_text ?? ''), anchor: around.anchor, fallback: unwrap(around.window.text) })
+      .toEqual({ chunk: CLEAN_CODE_CHUNK, anchor: 'chunk_only', fallback: CLEAN_CODE_CHUNK });
   }, 180_000);
 
   for (const [surface, surfaceParams, redactions] of ALL_SURFACES) test(`hidden citation text is filtered from ${surface} (${kind})`, async () => {
