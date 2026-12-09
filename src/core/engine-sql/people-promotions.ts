@@ -1,4 +1,4 @@
-/** People-promotion receipts. Purge and source-deletion cleanup belongs to the lifecycle owner. */
+/** People-promotion receipts. Purge cleanup belongs to the lifecycle owner; source deletion cascades receipts. */
 import { isMissingSchemaObject } from '../utils.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 
@@ -39,6 +39,9 @@ export async function listPendingPeoplePromotions(raw: EngineRawRead, sourceIds?
   }
 }
 export async function insertPeoplePromotionReceipt(raw: EngineRawRead, r: PeoplePromotionInsert): Promise<boolean> {
+  if (r.plan === null) {
+    throw Object.assign(new Error('People promotion receipt plan must be an object.'), { code: 'invalid_argument' });
+  }
   return (await raw(`INSERT INTO people_promotion_receipts (id, source_id, source_incarnation, candidate_id, digest, mode, target_slug, state, step, plan)
     VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', 'page', $8::text::jsonb) ON CONFLICT DO NOTHING RETURNING id`,
     [r.id, r.source_id, r.source_incarnation, r.candidate_id, r.digest, r.mode, r.target_slug, JSON.stringify(r.plan)])).length > 0;

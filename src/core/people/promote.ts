@@ -385,7 +385,7 @@ async function undoLeased(ctx: OperationContext, r: PromotionReceipt): Promise<U
 
 /** Receipts not settled: pending promotes (doctor people_promotions_pending). */
 export async function pendingReceipts(engine: BrainEngine): Promise<Array<Pick<PromotionReceipt, 'id' | 'source_id' | 'candidate_id' | 'digest' | 'step' | 'updated_at'>>> {
-  return engine.listPendingPeoplePromotions();
+  return (await engine.listPendingPeoplePromotions()) ?? [];
 }
 
 export const isWritePending = (e: unknown) => e instanceof OperationError && e.code === 'write_pending';

@@ -5,6 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { insertPeoplePromotionReceipt } from '../src/core/engine-sql/people-promotions.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { peoplePromotionsPendingCheck } from '../src/commands/doctor/checks/people-promotions.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -42,4 +43,12 @@ test('an unreadable receipt member remains unknown rather than healthy', async (
   const check = await peoplePromotionsPendingCheck(engine);
   expect(check.status).not.toBe('ok');
   expect(check.details?.pending).toBe('unknown');
+});
+
+test('SQL refuses a null receipt plan before writing', async () => {
+  let called = false;
+  await expect(insertPeoplePromotionReceipt(async () => { called = true; return []; }, {
+    id: 'id', source_id: 'default', source_incarnation: 'inc', candidate_id: 'candidate', digest: 'digest', mode: 'create', target_slug: 'people/example', plan: null as never,
+  })).rejects.toMatchObject({ code: 'invalid_argument' });
+  expect(called).toBeFalse();
 });
