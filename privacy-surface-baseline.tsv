@@ -1,0 +1,27 @@
+pglite	get_page full	1	label": "get_page full" leaked": false leaked": true 
+pglite	get_page window	1	label": "get_page window" leaked": false leaked": true 
+pglite	get_page section	1	label": "get_page section" leaked": false leaked": true 
+pglite	get_page grep	1	label": "get_page grep" leaked": false leaked": true 
+pglite	get_page line anchor	1	label": "get_page line anchor" leaked": false leaked": true 
+pglite	get_page as_of	1	allowed: resultBytes(currentAllowed) }).toEqual error: label": "get_page as_of" 
+pglite	get_versions include_body	1	label": "get_versions include_body" leaked": false leaked": true 
+pglite	get_chunks	1	allowed: resultBytes(currentAllowed) }).toEqual error: label": "get_chunks" 
+pglite	search keyword	1	label": "search keyword" leaked": false leaked": true 
+postgres	get_page full	1	error: 
+postgres	get_page window	1	error: 
+postgres	get_page section	1	error: 
+postgres	get_page grep	1	error: 
+postgres	get_page line anchor	1	error: 
+postgres	get_page as_of	1	error: 
+postgres	get_versions include_body	1	error: 
+postgres	get_chunks	1	error: 
+postgres	search keyword	1	error: 
+postgres	get_page full	1	label": "get_page full" leaked": false leaked": true 
+postgres	get_page window	1	label": "get_page window" leaked": false leaked": true 
+postgres	get_page section	1	label": "get_page section" leaked": false leaked": true 
+postgres	get_page grep	1	label": "get_page grep" leaked": false leaked": true 
+postgres	get_page line anchor	1	label": "get_page line anchor" leaked": false leaked": true 
+postgres	get_page as_of	1	allowed: resultBytes(currentAllowed) }).toEqual error: expect(received).toEqual(expected) label": "get_page as_of" 
+postgres	get_versions include_body	1	label": "get_versions include_body" leaked": false leaked": true 
+postgres	get_chunks	1	allowed: resultBytes(currentAllowed) }).toEqual error: expect(received).toEqual(expected) label": "get_chunks" 
+postgres	search keyword	1	label": "search keyword" leaked": false leaked": true 

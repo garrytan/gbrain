@@ -1,0 +1,31 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-read-surfaces.test.ts:
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+131 |       // CLI is separately pinned to keep its full source citation below.
+132 |       // Ignore the remote-only quote-origin notice; the serialized result remains byte-identical.
+133 |       const resultBytes = (reply: typeof currentOwner) => reply.text.split('\n[gbrain notice', 1)[0]!;
+134 |       expect({ label, allowed: resultBytes(currentAllowed) }).toEqual({ label, allowed: resultBytes(currentOwner) });
+135 |       expect({ label, localLeaked: currentLocal.text.includes(SECRET) && currentLocal.text.includes(DETAIL) })
+136 |         .toEqual({ label, localLeaked: true });
+               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "label": "get_page as_of",
+-   "localLeaked": true,
++   "localLeaked": false,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-privacy-regression-tests/test/hidden-citation-read-surfaces.test.ts:136:10)
+(fail) hidden citation text is filtered from get_page as_of (postgres) [2153.69ms]
+
+ 0 pass
+ 17 filtered out
+ 1 fail
+ 3 expect() calls
+Ran 1 test across 1 file. [2.58s]

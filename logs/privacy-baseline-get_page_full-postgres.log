@@ -1,0 +1,32 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-read-surfaces.test.ts:
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+133 |       const resultBytes = (reply: typeof currentOwner) => reply.text.split('\n[gbrain notice', 1)[0]!;
+134 |       expect({ label, allowed: resultBytes(currentAllowed) }).toEqual({ label, allowed: resultBytes(currentOwner) });
+135 |       expect({ label, localLeaked: currentLocal.text.includes(SECRET) && currentLocal.text.includes(DETAIL) })
+136 |         .toEqual({ label, localLeaked: true });
+137 |       expect({ label, deniedError: denied.isError, leaked: denied.text.includes(SECRET) || denied.text.includes(DETAIL) })
+138 |         .toEqual({ label, deniedError: false, leaked: false });
+               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "deniedError": false,
+    "label": "get_page full",
+-   "leaked": false,
++   "leaked": true,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-privacy-regression-tests/test/hidden-citation-read-surfaces.test.ts:138:10)
+(fail) hidden citation text is filtered from get_page full (postgres) [1837.31ms]
+
+ 0 pass
+ 17 filtered out
+ 1 fail
+ 4 expect() calls
+Ran 1 test across 1 file. [2.27s]

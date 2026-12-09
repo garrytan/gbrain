@@ -1,0 +1,276 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-keyword-recall.test.ts:
+  Setting up brain schema (v349)...
+(pass) keyword ignores hidden citation terms (pglite) [2276.05ms]
+  Setting up brain schema (v349)...
+(pass) recall hidden ignores hidden citation terms (pglite) [1611.49ms]
+  Setting up brain schema (v349)...
+(pass) recall public ignores hidden citation terms (pglite) [1513.94ms]
+  Setting up brain schema (v349)...
+43 |     if (mode === 'oracle' || mode === 'short oracle') {
+44 |       const prefix = mode === 'oracle' ? PUBLIC_WORD : 'xy';
+45 |       const a = await search(engine, unlisted, `${prefix} ${HIDDEN_WORD}`);
+46 |       const b = await search(engine, unlisted, `${prefix} ${ABSENT_WORD}`);
+47 |       expect(a.error).toBe(false); expect(b.error).toBe(false);
+48 |       expect(JSON.parse(a.text).map((r: {slug: string}) => r.slug)).toEqual(JSON.parse(b.text).map((r: {slug: string}) => r.slug));
+                       ^
+SyntaxError: JSON Parse error: Unable to parse JSON string
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/hidden-citation-keyword-recall.test.ts:48:19)
+(fail) oracle ignores hidden citation terms (pglite) [1671.77ms]
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+  Setting up brain schema (v349)...
+43 |     if (mode === 'oracle' || mode === 'short oracle') {
+44 |       const prefix = mode === 'oracle' ? PUBLIC_WORD : 'xy';
+45 |       const a = await search(engine, unlisted, `${prefix} ${HIDDEN_WORD}`);
+46 |       const b = await search(engine, unlisted, `${prefix} ${ABSENT_WORD}`);
+47 |       expect(a.error).toBe(false); expect(b.error).toBe(false);
+48 |       expect(JSON.parse(a.text).map((r: {slug: string}) => r.slug)).toEqual(JSON.parse(b.text).map((r: {slug: string}) => r.slug));
+                       ^
+SyntaxError: JSON Parse error: Unable to parse JSON string
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/hidden-citation-keyword-recall.test.ts:48:19)
+(fail) short oracle ignores hidden citation terms (pglite) [1609.05ms]
+
+test/hidden-citation-segmented-read.test.ts:
+  Setting up brain schema (v349)...
+52 |     if (params.__edit === true) {
+53 |       const u = await call(engine, unlisted, 'edit_page', { slug: PARENT, expected_revision: (await engine.readPageSnapshot(PARENT, { sourceId: 'default' }))!.revision, edits: [{ old_text: '## Timeline', new_text: '## Updated Timeline' }] });
+54 |       expect(u.error).toBe(false); expect(u.text).not.toContain(SECRET); expect(u.text).not.toContain(DETAIL);
+55 |     } else {
+56 |       const u = await call(engine, unlisted, 'get_page', params);
+57 |       expect({ error: u.error, leak: u.text.includes(SECRET) || u.text.includes(DETAIL) }).toEqual({ error: false, leak: false });
+                                                                                                ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "error": false,
++   "error": true,
+    "leak": false,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/hidden-citation-segmented-read.test.ts:57:92)
+(fail) segmented read window filters a cited private continuation (pglite) [1566.60ms]
+  Setting up brain schema (v349)...
+52 |     if (params.__edit === true) {
+53 |       const u = await call(engine, unlisted, 'edit_page', { slug: PARENT, expected_revision: (await engine.readPageSnapshot(PARENT, { sourceId: 'default' }))!.revision, edits: [{ old_text: '## Timeline', new_text: '## Updated Timeline' }] });
+54 |       expect(u.error).toBe(false); expect(u.text).not.toContain(SECRET); expect(u.text).not.toContain(DETAIL);
+55 |     } else {
+56 |       const u = await call(engine, unlisted, 'get_page', params);
+57 |       expect({ error: u.error, leak: u.text.includes(SECRET) || u.text.includes(DETAIL) }).toEqual({ error: false, leak: false });
+                                                                                                ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "error": false,
++   "error": true,
+    "leak": false,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/hidden-citation-segmented-read.test.ts:57:92)
+(fail) segmented read markdown window filters a cited private continuation (pglite) [1529.50ms]
+  Setting up brain schema (v349)...
+52 |     if (params.__edit === true) {
+53 |       const u = await call(engine, unlisted, 'edit_page', { slug: PARENT, expected_revision: (await engine.readPageSnapshot(PARENT, { sourceId: 'default' }))!.revision, edits: [{ old_text: '## Timeline', new_text: '## Updated Timeline' }] });
+54 |       expect(u.error).toBe(false); expect(u.text).not.toContain(SECRET); expect(u.text).not.toContain(DETAIL);
+55 |     } else {
+56 |       const u = await call(engine, unlisted, 'get_page', params);
+57 |       expect({ error: u.error, leak: u.text.includes(SECRET) || u.text.includes(DETAIL) }).toEqual({ error: false, leak: false });
+                                                                                                ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "error": false,
++   "error": true,
+    "leak": false,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/hidden-citation-segmented-read.test.ts:57:92)
+(fail) segmented read section filters a cited private continuation (pglite) [1514.00ms]
+  Setting up brain schema (v349)...
+52 |     if (params.__edit === true) {
+53 |       const u = await call(engine, unlisted, 'edit_page', { slug: PARENT, expected_revision: (await engine.readPageSnapshot(PARENT, { sourceId: 'default' }))!.revision, edits: [{ old_text: '## Timeline', new_text: '## Updated Timeline' }] });
+54 |       expect(u.error).toBe(false); expect(u.text).not.toContain(SECRET); expect(u.text).not.toContain(DETAIL);
+55 |     } else {
+56 |       const u = await call(engine, unlisted, 'get_page', params);
+57 |       expect({ error: u.error, leak: u.text.includes(SECRET) || u.text.includes(DETAIL) }).toEqual({ error: false, leak: false });
+                                                                                                ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "error": false,
++   "error": true,
+    "leak": false,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/hidden-citation-segmented-read.test.ts:57:92)
+(fail) segmented read grep filters a cited private continuation (pglite) [1526.77ms]
+  Setting up brain schema (v349)...
+52 |     if (params.__edit === true) {
+53 |       const u = await call(engine, unlisted, 'edit_page', { slug: PARENT, expected_revision: (await engine.readPageSnapshot(PARENT, { sourceId: 'default' }))!.revision, edits: [{ old_text: '## Timeline', new_text: '## Updated Timeline' }] });
+54 |       expect(u.error).toBe(false); expect(u.text).not.toContain(SECRET); expect(u.text).not.toContain(DETAIL);
+55 |     } else {
+56 |       const u = await call(engine, unlisted, 'get_page', params);
+57 |       expect({ error: u.error, leak: u.text.includes(SECRET) || u.text.includes(DETAIL) }).toEqual({ error: false, leak: false });
+                                                                                                ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "error": false,
++   "error": true,
+    "leak": false,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/hidden-citation-segmented-read.test.ts:57:92)
+(fail) segmented as_of filters a cited private continuation (pglite) [1525.00ms]
+  Setting up brain schema (v349)...
+[gbrain] content-sanity warn: people/segmented-citation-parent (1520158 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) segmented edit_page filters a cited private continuation (pglite) [2934.19ms]
+
+test/hidden-citation-known-as-of.test.ts:
+  Setting up brain schema (v349)...
+(pass) known_as_of get_page filters a citation whose source the caller cannot read (pglite) [1963.54ms]
+  Setting up brain schema (v349)...
+(pass) known_as_of get_versions filters a citation whose source the caller cannot read (pglite) [1906.36ms]
+
+test/stale-member-rebind-writes.test.ts:
+  Setting up brain schema (v349)...
+72 |       const edit = await call(engine, stale, 'edit_page', { slug: TARGET, expected_revision: revision, edits: [{ old_text: 'Bob only body.', new_text: 'Changed.' }] });
+73 |       const remove = await call(engine, stale, 'delete_page', { slug: TARGET, expected_revision: revision });
+74 |       // Existing surfaces retain their baseline behavior; only add_tag below
+75 |       // accepts the stale member snapshot on master.
+76 |       expect({ request: [readRequest.isError, readRequest.body.code], list: [listRequests.isError, listRequests.body.code], edit: [edit.isError, edit.body.code], delete: [remove.isError, remove.body.code] })
+77 |         .toEqual({ request: [true, 'not_found'], list: [false, undefined], edit: [false, undefined], delete: [true, 'revision_conflict'] });
+              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "delete": [
+      true,
+-     "revision_conflict",
++     "permission_denied",
+    ],
+    "edit": [
+-     false,
+-     undefined,
++     true,
++     "permission_denied",
+    ],
+    "list": [
+      false,
+      undefined,
+    ],
+    "request": [
+      true,
+      "not_found",
+    ],
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/stale-member-rebind-writes.test.ts:77:10)
+(fail) stale member snapshot cannot add tags after a credential rebind (pglite) [1931.97ms]
+
+test/hidden-citation-read-surfaces.test.ts:
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page full (pglite) [1563.71ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page window (pglite) [1553.48ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page section (pglite) [1551.60ms]
+  Setting up brain schema (v349)...
+142 |       const denied = await remote(engine, unlisted, op, params);
+143 | 
+144 |       // Authorized caller full-wire identity is compared to its own master replay
+145 |       // baseline; callers cannot be compared to each other because metadata differs.
+146 |       expect({ label, deniedError: denied.isError, leaked: redactions.some(token => denied.text.includes(token)) })
+147 |         .toEqual({ label, deniedError: false, leaked: false });
+               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "deniedError": false,
+    "label": "get_page grep",
+-   "leaked": false,
++   "leaked": true,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/hidden-citation-read-surfaces.test.ts:147:10)
+(fail) hidden citation text is filtered from get_page grep (pglite) [1552.82ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page line anchor (pglite) [1589.92ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page as_of (pglite) [1590.86ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_versions include_body (pglite) [1557.62ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_chunks (pglite) [1609.75ms]
+  Setting up brain schema (v349)...
+142 |       const denied = await remote(engine, unlisted, op, params);
+143 | 
+144 |       // Authorized caller full-wire identity is compared to its own master replay
+145 |       // baseline; callers cannot be compared to each other because metadata differs.
+146 |       expect({ label, deniedError: denied.isError, leaked: redactions.some(token => denied.text.includes(token)) })
+147 |         .toEqual({ label, deniedError: false, leaked: false });
+               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "deniedError": false,
+    "label": "get_chunks split continuation",
+-   "leaked": false,
++   "leaked": true,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/hidden-citation-read-surfaces.test.ts:147:10)
+(fail) hidden citation text is filtered from get_chunks split continuation (pglite) [1645.85ms]
+  Setting up brain schema (v349)...
+142 |       const denied = await remote(engine, unlisted, op, params);
+143 | 
+144 |       // Authorized caller full-wire identity is compared to its own master replay
+145 |       // baseline; callers cannot be compared to each other because metadata differs.
+146 |       expect({ label, deniedError: denied.isError, leaked: redactions.some(token => denied.text.includes(token)) })
+147 |         .toEqual({ label, deniedError: false, leaked: false });
+               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "deniedError": false,
+    "label": "get_page around split continuation",
+-   "leaked": false,
++   "leaked": true,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/hidden-citation-read-surfaces.test.ts:147:10)
+(fail) hidden citation text is filtered from get_page around split continuation (pglite) [1587.12ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from search keyword (pglite) [1895.56ms]
+
+ 14 pass
+ 11 fail
+ 65 expect() calls
+Ran 25 tests across 5 files. [44.70s]

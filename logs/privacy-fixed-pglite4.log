@@ -1,0 +1,69 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-keyword-recall.test.ts:
+  Setting up brain schema (v349)...
+(pass) keyword ignores hidden citation terms (pglite) [2177.47ms]
+  Setting up brain schema (v349)...
+47 |       expect(a.error).toBe(false); expect(b.error).toBe(false);
+48 |       expect(a.text).toBe(b.text);
+49 |     } else {
+50 |       const out = await search(engine, unlisted, mode === 'recall public' ? PUBLIC_WORD : HIDDEN_WORD, mode.startsWith('recall') ? 'recall' : 'keyword');
+51 |       expect(out.error).toBe(false);
+52 |       expect(out.text.includes(HIDDEN_WORD)).toBe(false);
+                                                  ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/hidden-citation-keyword-recall.test.ts:52:46)
+(fail) recall hidden ignores hidden citation terms (pglite) [1676.97ms]
+  Setting up brain schema (v349)...
+47 |       expect(a.error).toBe(false); expect(b.error).toBe(false);
+48 |       expect(a.text).toBe(b.text);
+49 |     } else {
+50 |       const out = await search(engine, unlisted, mode === 'recall public' ? PUBLIC_WORD : HIDDEN_WORD, mode.startsWith('recall') ? 'recall' : 'keyword');
+51 |       expect(out.error).toBe(false);
+52 |       expect(out.text.includes(HIDDEN_WORD)).toBe(false);
+                                                  ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/hidden-citation-keyword-recall.test.ts:52:46)
+(fail) recall public ignores hidden citation terms (pglite) [1595.03ms]
+  Setting up brain schema (v349)...
+(pass) oracle ignores hidden citation terms (pglite) [1659.32ms]
+  Setting up brain schema (v349)...
+(pass) short oracle ignores hidden citation terms (pglite) [1623.03ms]
+
+test/hidden-citation-read-surfaces.test.ts:
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page full (pglite) [1643.42ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page window (pglite) [1608.74ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page section (pglite) [1597.87ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page grep (pglite) [1574.44ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page line anchor (pglite) [1580.15ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page as_of (pglite) [1614.72ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_versions include_body (pglite) [1577.28ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_chunks (pglite) [1589.37ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_chunks split continuation (pglite) [1623.32ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page around split continuation (pglite) [1594.76ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from search keyword (pglite) [1886.52ms]
+
+ 14 pass
+ 2 fail
+ 45 expect() calls
+Ran 16 tests across 2 files. [27.07s]

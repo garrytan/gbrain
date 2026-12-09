@@ -1,0 +1,74 @@
+PASS postgres full/owner
+PASS postgres full/local
+PASS postgres full/allowed
+PASS postgres window/owner
+PASS postgres window/local
+PASS postgres window/allowed
+PASS postgres section/owner
+PASS postgres section/local
+PASS postgres section/allowed
+PASS postgres grep/owner
+PASS postgres grep/local
+PASS postgres grep/allowed
+PASS postgres anchor/owner
+PASS postgres anchor/local
+PASS postgres anchor/allowed
+PASS postgres as_of/owner
+PASS postgres as_of/local
+PASS postgres as_of/allowed
+PASS postgres versions/owner
+PASS postgres versions/local
+PASS postgres versions/allowed
+PASS postgres chunks/owner
+PASS postgres chunks/local
+PASS postgres chunks/allowed
+PASS postgres split_chunks/owner
+PASS postgres split_chunks/local
+PASS postgres split_chunks/allowed
+PASS postgres around/owner
+PASS postgres around/local
+PASS postgres around/allowed
+PASS postgres keyword/owner
+FAIL postgres keyword/local
+PASS postgres keyword/allowed
+PASS postgres keyword_multi/owner
+FAIL postgres keyword_multi/local
+PASS postgres keyword_multi/allowed
+PASS postgres keyword_short/owner
+FAIL postgres keyword_short/local
+PASS postgres keyword_short/allowed
+PASS postgres recall_hidden/owner
+PASS postgres recall_hidden/local
+PASS postgres recall_hidden/allowed
+PASS postgres recall_public/owner
+PASS postgres recall_public/local
+PASS postgres recall_public/allowed
+PASS postgres known_as_of/owner
+PASS postgres known_as_of/local
+PASS postgres known_as_of/allowed
+PASS postgres known_versions/owner
+PASS postgres known_versions/local
+PASS postgres known_versions/allowed
+PASS postgres segmented/owner
+PASS postgres segmented/local
+PASS postgres segmented/allowed
+PASS postgres segmented_markdown/owner
+PASS postgres segmented_markdown/local
+PASS postgres segmented_markdown/allowed
+PASS postgres segmented_as_of/owner
+PASS postgres segmented_as_of/local
+PASS postgres segmented_as_of/allowed
+PASS postgres facts_window/owner
+PASS postgres facts_window/local
+PASS postgres facts_window/allowed
+100 |     for (const key of Object.keys(before)) {
+101 |       const same = stripTimings(before[key]) === stripTimings(outputs[key]);
+102 |       if (!same) { changed++; writeFileSync(`${root}/${key.replace('/', '-')}-after.txt`, outputs[key]); }
+103 |       console.log(`${same ? 'PASS' : 'FAIL'} ${backend} ${key}`);
+104 |     }
+105 |     if (changed) throw Error(`${changed} authorized wire outputs changed`);
+                             ^
+error: 3 authorized wire outputs changed
+      at /var/tmp/privacy-wire-replay.ts:105:24
+
+Bun v1.4.5 (Linux x64)

@@ -1,0 +1,74 @@
+PASS pglite full/owner
+PASS pglite full/local
+PASS pglite full/allowed
+PASS pglite window/owner
+PASS pglite window/local
+PASS pglite window/allowed
+PASS pglite section/owner
+PASS pglite section/local
+PASS pglite section/allowed
+PASS pglite grep/owner
+PASS pglite grep/local
+PASS pglite grep/allowed
+PASS pglite anchor/owner
+PASS pglite anchor/local
+PASS pglite anchor/allowed
+PASS pglite as_of/owner
+PASS pglite as_of/local
+PASS pglite as_of/allowed
+PASS pglite versions/owner
+PASS pglite versions/local
+PASS pglite versions/allowed
+PASS pglite chunks/owner
+PASS pglite chunks/local
+PASS pglite chunks/allowed
+PASS pglite split_chunks/owner
+PASS pglite split_chunks/local
+PASS pglite split_chunks/allowed
+PASS pglite around/owner
+PASS pglite around/local
+PASS pglite around/allowed
+FAIL pglite keyword/owner
+FAIL pglite keyword/local
+FAIL pglite keyword/allowed
+FAIL pglite keyword_multi/owner
+FAIL pglite keyword_multi/local
+FAIL pglite keyword_multi/allowed
+FAIL pglite keyword_short/owner
+FAIL pglite keyword_short/local
+FAIL pglite keyword_short/allowed
+FAIL pglite recall_hidden/owner
+PASS pglite recall_hidden/local
+FAIL pglite recall_hidden/allowed
+FAIL pglite recall_public/owner
+PASS pglite recall_public/local
+FAIL pglite recall_public/allowed
+PASS pglite known_as_of/owner
+PASS pglite known_as_of/local
+PASS pglite known_as_of/allowed
+PASS pglite known_versions/owner
+PASS pglite known_versions/local
+PASS pglite known_versions/allowed
+PASS pglite segmented/owner
+PASS pglite segmented/local
+PASS pglite segmented/allowed
+PASS pglite segmented_markdown/owner
+PASS pglite segmented_markdown/local
+PASS pglite segmented_markdown/allowed
+PASS pglite segmented_as_of/owner
+PASS pglite segmented_as_of/local
+PASS pglite segmented_as_of/allowed
+PASS pglite facts_window/owner
+PASS pglite facts_window/local
+PASS pglite facts_window/allowed
+ 99 |     for (const key of Object.keys(before)) {
+100 |       const same = before[key] === outputs[key];
+101 |       if (!same) { changed++; writeFileSync(`${root}/${key.replace('/', '-')}-after.txt`, outputs[key]); }
+102 |       console.log(`${same ? 'PASS' : 'FAIL'} ${backend} ${key}`);
+103 |     }
+104 |     if (changed) throw Error(`${changed} authorized wire outputs changed`);
+                             ^
+error: 13 authorized wire outputs changed
+      at /var/tmp/privacy-wire-replay.ts:104:24
+
+Bun v1.4.5 (Linux x64)

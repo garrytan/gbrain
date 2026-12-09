@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-keyword-recall.test.ts:
+  Setting up brain schema (v349)...
+(pass) keyword ignores hidden citation terms (pglite) [2178.16ms]
+  Setting up brain schema (v349)...
+(pass) recall hidden ignores hidden citation terms (pglite) [1683.23ms]
+  Setting up brain schema (v349)...
+(pass) recall public ignores hidden citation terms (pglite) [1534.70ms]
+  Setting up brain schema (v349)...
+(pass) oracle ignores hidden citation terms (pglite) [1653.65ms]
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+  Setting up brain schema (v349)...
+(pass) short oracle ignores hidden citation terms (pglite) [1649.58ms]
+
+ 5 pass
+ 0 fail
+ 13 expect() calls
+Ran 5 tests across 1 file. [9.13s]

@@ -1,0 +1,106 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-keyword-recall.test.ts:
+  Setting up brain schema (v349)...
+(pass) keyword ignores hidden citation terms (pglite) [2141.36ms]
+  Setting up brain schema (v349)...
+(pass) recall hidden ignores hidden citation terms (pglite) [1626.90ms]
+  Setting up brain schema (v349)...
+(pass) recall public ignores hidden citation terms (pglite) [1545.47ms]
+  Setting up brain schema (v349)...
+43 |     if (mode === 'oracle' || mode === 'short oracle') {
+44 |       const prefix = mode === 'oracle' ? PUBLIC_WORD : 'xy';
+45 |       const a = await search(engine, unlisted, `${prefix} ${HIDDEN_WORD}`);
+46 |       const b = await search(engine, unlisted, `${prefix} ${ABSENT_WORD}`);
+47 |       expect(a.error).toBe(false); expect(b.error).toBe(false);
+48 |       expect(a.text).toBe(b.text);
+                          ^
+error: expect(received).toBe(expected)
+
+  "[]
+- [gbrain search] Keyword matches: 0 pages; none on this page. No more keyword matches.
++ [gbrain search] Keyword matches: 1 page; showing 1-1, keyword-score order. No more keyword matches.
+  [gbrain notice empty_retrieval kind=info]
+  why: 0 results. retrieved 0 before trimming. retrieval healthy (no recall-impairing stage). Try the display name, a synonym or hybrid match (the default) before concluding the brain has nothing."
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/hidden-citation-keyword-recall.test.ts:48:22)
+(fail) oracle ignores hidden citation terms (pglite) [1666.77ms]
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+  Setting up brain schema (v349)...
+43 |     if (mode === 'oracle' || mode === 'short oracle') {
+44 |       const prefix = mode === 'oracle' ? PUBLIC_WORD : 'xy';
+45 |       const a = await search(engine, unlisted, `${prefix} ${HIDDEN_WORD}`);
+46 |       const b = await search(engine, unlisted, `${prefix} ${ABSENT_WORD}`);
+47 |       expect(a.error).toBe(false); expect(b.error).toBe(false);
+48 |       expect(a.text).toBe(b.text);
+                          ^
+error: expect(received).toBe(expected)
+
+  "[]
+- [gbrain search] Keyword matches: 0 pages; none on this page. No more keyword matches.
++ [gbrain search] Keyword matches: 1 page; showing 1-1, keyword-score order. No more keyword matches.
+  [gbrain notice empty_retrieval kind=info]
+  why: 0 results. retrieved 0 before trimming. retrieval healthy (no recall-impairing stage). Try the display name, a synonym or hybrid match (the default) before concluding the brain has nothing."
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-master-privacy/test/hidden-citation-keyword-recall.test.ts:48:22)
+(fail) short oracle ignores hidden citation terms (pglite) [1611.89ms]
+
+test/hidden-citation-segmented-read.test.ts:
+  Setting up brain schema (v349)...
+(pass) segmented read window filters a cited private continuation (pglite) [1544.50ms]
+  Setting up brain schema (v349)...
+(pass) segmented read markdown window filters a cited private continuation (pglite) [1521.28ms]
+  Setting up brain schema (v349)...
+(pass) segmented read section filters a cited private continuation (pglite) [1538.81ms]
+  Setting up brain schema (v349)...
+(pass) segmented read grep filters a cited private continuation (pglite) [1544.76ms]
+  Setting up brain schema (v349)...
+(pass) segmented as_of filters a cited private continuation (pglite) [1547.17ms]
+  Setting up brain schema (v349)...
+[gbrain] content-sanity warn: people/segmented-citation-parent (1520158 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) segmented edit_page filters a cited private continuation (pglite) [2930.78ms]
+
+test/hidden-citation-known-as-of.test.ts:
+  Setting up brain schema (v349)...
+(pass) known_as_of get_page filters a citation whose source the caller cannot read (pglite) [1978.94ms]
+  Setting up brain schema (v349)...
+(pass) known_as_of get_versions filters a citation whose source the caller cannot read (pglite) [1890.52ms]
+
+test/hidden-citation-read-surfaces.test.ts:
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page full (pglite) [1561.22ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page window (pglite) [1548.22ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page section (pglite) [1576.97ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page grep (pglite) [1576.72ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page line anchor (pglite) [1596.02ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page as_of (pglite) [1602.00ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_versions include_body (pglite) [1558.52ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_chunks (pglite) [1587.98ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_chunks split continuation (pglite) [1637.70ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page around split continuation (pglite) [1643.98ms]
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from search keyword (pglite) [1901.28ms]
+
+2 tests failed:
+(fail) oracle ignores hidden citation terms (pglite) [1666.77ms]
+(fail) short oracle ignores hidden citation terms (pglite) [1611.89ms]
+
+ 22 pass
+ 2 fail
+ 64 expect() calls
+Ran 24 tests across 4 files. [41.32s]

@@ -1,0 +1,42 @@
+# master-privacy-reads evidence (PR i)
+
+Fail-first proof for the hidden-citation read leak on garrytan/gbrain master (05ec8436a9bde6ae72a18e6aea8e06f931b1a721).
+
+## Fail-first table (red on origin/master, green on the fix head; PGLite and real Postgres)
+
+| Surface | origin/master | fix head |
+|---|---|---|
+| get_page full | red: hidden citation text returned | green: filtered |
+| get_page window | red | green: filtered |
+| get_page section | red | green: filtered |
+| get_page grep | red | green: no hidden match (the grep term itself stays the caller's echoed input) |
+| get_page #line= anchor | red | green: filtered |
+| get_page as_of (valid time) | red | green: filtered |
+| get_versions include_body (real two-version page) | red | green: filtered, array non-empty, public control text kept |
+| get_chunks | red | green: fully hidden chunks dropped |
+| get_chunks split continuation chunks | red: continuation chunk leaked (no dated header) | green: dropped |
+| get_page around_chunk_id chunk_only fallback | red: raw stored chunk text | green: no hidden text |
+| keyword search (hidden word) | red | green: no hidden word |
+| keyword multi-term oracle ('public hidden' vs 'public absent') | red: different answers | green: identical answers, FTS (stemmed and 1-2 char terms) semantics |
+| recall hidden word / public word | red | green: no hidden word; public word still finds the page |
+| assemble_evidence delivered windows | red | green: filtered |
+| segmented get_page window/markdown/section/grep/as_of | red: citation and continuation leaked | green: typed refusal body_hidden_citation, no leak |
+| segmented get_page body:'none' tail digest | hash oracle over hidden text | green: digest withheld |
+| append_page expected_tail_sha256 with hidden citation in tail | hash oracle | green: refused |
+| Facts fence rows before world rows (overlay alignment) | byte-compare | green: byte-identical for authorized callers |
+
+Guard surfaces that already refuse on master (stale-member writes) live in PR (ii).
+
+## Byte-identity proof for callers who may read the cited page
+
+`wire-replay.ts` replays 21 surfaces (full/wire/section/grep/#line=/as_of/versions/chunks/split chunks/around/keyword/keyword-multi/short-keyword/recall hidden/recall public/known_as_of/known versions diff/segmented window/segmented markdown/segmented as_of/Facts-fence window) for three callers (owner, trusted local CLI, allowed member) against ONE persistent synthetic fixture database per backend, captured on origin/master (`pglite/`, `postgres/` baseline.json) and compared on the fix head.
+
+Result on the fix head: `WIRE_IDENTICAL backend=pglite cases=63` and `WIRE_IDENTICAL backend=postgres cases=63`. The only normalization removes elapsed-timing fields (ms numbers); every content byte matches.
+
+Notes:
+- The cited page in the fixture names readers (`readable_by`) without `visibility: private`: on master, `visibility: private` hides a page from every member, even one listed in `readable_by` (observed fact, unchanged by the fix).
+- Baselines are synthetic only (owner-example / reader-example / unlisted-example members).
+
+## Logs
+
+`logs/` holds the independent per-surface baseline runs (red) and the fixed-code runs plus the wire compares.
