@@ -8,6 +8,7 @@ import { ALL_SOURCES } from '../source-id.ts';
 import { fenceTranscriptText, quotesStored } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
 import { historyQuarantine } from './get-page-projection.ts';
+import { withoutHiddenSourceBullets } from './timeline-quote.ts';
 /**
  * Admin operation cluster — pure move from operations.ts (v0.46.x tranche 2).
  * Op consts stay module-private; `adminOperations` below lists them in
@@ -346,9 +347,15 @@ const get_versions: Operation = {
       const omitRows = sourceId !== undefined
         ? await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId, slug: live?.slug ?? String(p.slug), compiled_truth: v.compiled_truth, timeline: v.timeline })
         : worldOnlyFacts(ctx.remote) ? new Set([...worldFenceRows(v.compiled_truth), ...worldFenceRows(v.timeline)].map(row => row.rowNum)) : undefined;
-      const body = (text: string) => { const clean = sanitizeRemoteBody(text, { omitRows }); return quote && clean ? fenceTranscriptText(clean, String(p.slug)) : clean; };
-      out.push({ ...v, compiled_truth: body(v.compiled_truth), ...reason(v),
-        ...(typeof v.timeline === 'string' ? { timeline: body(v.timeline) } : {}), ...(quote ? { quoted: 'transcript' } : {}) });
+      const body = async (text: string) => {
+        const clean = sanitizeRemoteBody(text, { omitRows });
+        // The version body answers through the same hidden-source filter as the live page (ops/pages.ts): a public
+        // parent's citation of a page this caller cannot read never reaches a remote reader through history either.
+        const visible = typeof sourceId === 'string' ? await withoutHiddenSourceBullets(ctx, sourceId, clean) : clean;
+        return quote && visible ? fenceTranscriptText(visible, String(p.slug)) : visible;
+      };
+      out.push({ ...v, compiled_truth: await body(v.compiled_truth), ...reason(v),
+        ...(typeof v.timeline === 'string' ? { timeline: await body(v.timeline) } : {}), ...(quote ? { quoted: 'transcript' } : {}) });
     }
     return out;
   },

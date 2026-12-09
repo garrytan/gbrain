@@ -384,6 +384,7 @@ export async function tailDigest(engine: BrainEngine, body: SegmentedBody, remot
   const texts = await engine.readSegmentTexts(body.sourceId, tail.map(r => r.sha256));
   const raw = Buffer.concat(tail.map(r => texts.get(Buffer.from(r.sha256).toString('hex')) ?? new Uint8Array()));
   segmentedReadWork.bytes += raw.length;
+  if (remote && await (await import('../page-body/tail-digest.ts')).hiddenCitationTailGuarded(engine, body.sourceId, raw.toString('utf8'))) return {};
   return { tail_sha256: createHash('sha256').update(raw.subarray(Math.max(0, raw.length - TAIL_BYTES))).digest('hex'), tail_region: region };
 }
 

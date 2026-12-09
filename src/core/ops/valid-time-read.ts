@@ -16,6 +16,7 @@ import { hostFix, opTransport, readFix } from './op-fix.ts';
 import { renderAction, type Action } from '../agent-output.ts';
 import { assertExplicitSourceLive, federatedSearchScope, pageNotFoundError, parseSourceIdParam, readHolders, validatePageSlug } from './context.ts';
 import { inlineBodyBytes } from './get-page-body.ts';
+import { withoutHiddenSourceBullets } from './timeline-quote.ts';
 import { pageTrustForRead, readQuarantined } from './get-page-projection.ts';
 import { admitsTrust, type TrustTier } from '../trust/tier.ts';
 import { isCalendarDate } from '../link-validity.ts';
@@ -260,25 +261,34 @@ async function loadEdition(tx: BrainEngine, identity: Identity, row: PickRow): P
 async function editionView(ctx: OperationContext, identity: Identity, e: Edition, asOf: string, offset: number | null, maxBytes: number, quote: boolean): Promise<Record<string, unknown> | 'gone'> {
   const neutralize = quote && ctx.thinClient !== true && isQuotedPageType(e.type);
   const omitRows = e.segmented ? undefined : await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId: identity.source_id, slug: identity.slug, compiled_truth: e.compiled_truth, timeline: e.timeline });
-  const clean = (s: string) => {
+  const clean = async (s: string) => {
     if (ctx.remote === false) return s;
     const safe = sanitizeRemoteBody(s, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: ownerFenceView(readHolders(ctx)) });
-    return neutralize ? neutralizeToolCalls(safe) : safe;
+    // The historical edition answers through the same hidden-source filter as the live page: a citation of a page
+    // this caller cannot read never reaches a remote reader through as_of either.
+    const visible = await withoutHiddenSourceBullets(ctx, identity.source_id, neutralize ? neutralizeToolCalls(safe) : safe);
+    return visible;
   };
   const fence = (s: string) => quote && s ? fenceTranscriptText(s, identity.slug) : s;
   const { title, frontmatter, tags } = quotedPageMeta({ slug: identity.slug, title: e.title, frontmatter: e.frontmatter }, quote, e.tags);
   const meta = { ...(e.versionId === null ? { revision: e.revision } : { version_id: e.versionId }), title, type: e.type, tags, frontmatter, ...(quote ? { quoted: 'transcript' } : {}) };
-  const truth = e.segmented ? '' : clean(e.compiled_truth), timeline = e.segmented ? '' : clean(e.timeline);
+  const truth = e.segmented ? '' : await clean(e.compiled_truth), timeline = e.segmented ? '' : await clean(e.timeline);
   const bytes = Buffer.byteLength(truth, 'utf8') + Buffer.byteLength(timeline, 'utf8');
   if (!e.segmented && offset === null && (ctx.remote === false || bytes <= await inlineBodyBytes(ctx))) return { ...meta, compiled_truth: fence(truth), timeline: fence(timeline) };
   let total: number, slice: WindowSlice, lines: number | undefined;
   if (e.segmented) {
+    let seg: Awaited<ReturnType<typeof segmentedReadDocument>>;
     try {
       const body = await openSegmentedBody(ctx.engine, { pageId: identity.id, ...(e.generation !== undefined ? { generation: e.generation } : {}), hideHeld: worldOnlyFacts(ctx.remote) });
-      const seg = await segmentedReadDocument(ctx.engine, body);
-      total = seg.total;
-      slice = await seg.from(offset ?? 0, maxBytes);
+      seg = await segmentedReadDocument(ctx.engine, body);
     } catch { return 'gone'; }
+    // A segmented historical edition with a citation this caller cannot read is refused like the live one.
+    if (ctx.remote !== false && await (await import('./timeline-quote.ts')).segmentedDocHidden(ctx, identity.source_id, seg)) {
+      throw opError('body_hidden_citation', `The body of page ${identity.slug} at ${asOf} is not readable through this connection.`,
+        'This page cites a page this connection cannot read, so its partial reads stay withheld. Ask the owner to share the cited page.');
+    }
+    total = seg.total;
+    slice = await seg.from(offset ?? 0, maxBytes);
   } else {
     const doc = pageDocument({ compiled_truth: truth, timeline });
     total = doc.bytes.length; lines = totalLines(doc.bytes);

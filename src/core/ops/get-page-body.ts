@@ -448,6 +448,13 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
   const chunkText = worldOnlyFacts(ctx.remote)
     ? (await dropHeldFenceRows(ctx.engine, [{ source_id: page.source_id, slug: page.slug, chunk_text: row.chunk_text }]))[0]?.chunk_text ?? ''
     : row.chunk_text;
+  // The chunk-centered fallback answers through the same hidden-citation filter: a chunk that no longer matches the
+  // caller's visible document (its text was a hidden citation) never returns its raw stored text.
+  const shownChunkText = ctx.remote === false ? chunkText
+    : await (async () => {
+      const { visibleCanon, visibleChunkTextFor } = await import('./timeline-quote.ts');
+      return await visibleChunkTextFor(ctx, page.source_id, chunkText, await visibleCanon(ctx, page.source_id, page.compiled_truth ?? '', page.timeline ?? ''));
+    })();
   const chunk = { chunk_source: row.chunk_source,
     projected_byte_start: row.projected_byte_start == null ? null : Number(row.projected_byte_start),
     projected_byte_end: row.projected_byte_end == null ? null : Number(row.projected_byte_end) };
@@ -455,7 +462,7 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
     const found = await doc.segments.aroundChunk({ ...chunk, occurrence_id: Number(row.occurrence_id), chunk_text: row.chunk_text }, contextLines, maxBytes);
     return found
       ? { window: found.window, chunkText, anchor: 'stored_span', span: { byte_start: found.span.start, byte_end: found.span.end } }
-      : { window: null, chunkText, anchor: 'chunk_only' };
+      : { window: null, chunkText: shownChunkText, anchor: 'chunk_only' };
   }
   const inline = doc.inline!;
   const stored = chunkDocumentSpan(inline, chunk);
@@ -471,7 +478,7 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
       return { window: windowAround(inline.bytes, span, contextLines, maxBytes), chunkText, anchor: 'located', span: { byte_start: span.start, byte_end: span.end } };
     }
   }
-  return { window: null, chunkText, anchor: 'chunk_only' };
+  return { window: null, chunkText: shownChunkText, anchor: 'chunk_only' };
 }
 
 /** What a partial read cuts: an inline page's document bytes, or a segmented page's stored sums and segments. */
@@ -533,6 +540,13 @@ export function partialBodyStrips(ctx: OperationContext, input: Pick<PartialRead
 async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, req: BodyRequest, mode: BodyMode): Promise<{ doc: WindowDocument; size: Record<string, unknown> }> {
   const { page, revision, tags } = input;
   const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...input.pin, revision }, hideHeld: worldOnlyFacts(ctx.remote) });
+  // A segmented page's citation blocks cannot be carried safely across segment cuts for a caller who cannot read
+  // them, so its partial reads are refused (body_hidden_citation) and its tail digest withheld, never leaked.
+  const citationHidden = ctx.remote !== false
+    ? await (await import('./timeline-quote.ts')).segmentedDocHidden(ctx, page.source_id, await segmentedReadDocument(ctx.engine, body)) : false;
+  if (citationHidden && mode !== 'none') {
+    throw opError('body_hidden_citation', `The body of page ${page.slug} is not readable through this connection.`, 'This page cites a page this connection cannot read, so its partial reads stay withheld. Ask the owner to share the cited page, or read the pages you can.');
+  }
   const audience = ctx.remote === false ? 'trusted' : 'remote';
   const stored = audience === 'trusted' ? { body_bytes: body.bodyBytes, body_lines: body.bodyLines } : {};
   let seg: SegmentedDocument;
@@ -544,7 +558,7 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, 
   } else {
     seg = await segmentedReadDocument(ctx.engine, body);
     size = { total_bytes: seg.total, total_lines: await readViewLines(seg, revision), ...(seg.timelineByte >= 0 ? { timeline_byte_start: seg.timelineByte } : {}),
-      ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, ctx.remote !== false) : {}) };
+      ...stored, ...(!citationHidden && mode === 'none' ? await tailDigest(ctx.engine, body, ctx.remote !== false) : {}) };
   }
   return { size, doc: {
     total: seg.total, segmented: true, segments: seg,
@@ -729,12 +743,12 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
   else {
     const whole: PageDocument = markdown
       ? { bytes: Buffer.from(serializePageToMarkdown(input.visibleBody, tags), 'utf8'), timelineByte: -1 }
-      : await readPageDocument(ctx.engine, page, { hideHeld: worldOnlyFacts(ctx.remote) });
+      : await readPageDocument(ctx.engine, input.visibleBody, { hideHeld: worldOnlyFacts(ctx.remote) });
     size = {
       total_bytes: whole.bytes.length, total_lines: totalLines(whole.bytes),
       ...(whole.timelineByte >= 0 ? { timeline_byte_start: whole.timelineByte } : {}),
       ...(markdown ? { sha256: sha256Hex(whole.bytes) } : {}),
-      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, ctx.remote !== false) : {}),
+      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, page.source_id, ctx.remote !== false) : {}),
     };
     doc = inlineDocument(whole);
   }

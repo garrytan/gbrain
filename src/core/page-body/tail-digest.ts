@@ -36,9 +36,23 @@ export async function inlineRegions(engine: Pick<BrainEngine, 'executeRaw'>, pag
   return { truth: row?.compiled_truth ?? '', timeline: row?.timeline ?? '' };
 }
 
+/**
+ * A tail (or the region holding it) names a cited page the current remote caller cannot read: its hash would be a
+ * guessing oracle over hidden citation text, so the tail is guarded exactly like protected or facts text.
+ */
+export async function hiddenCitationTailGuarded(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugWithAlias'>, sourceId: string, tailText: string): Promise<boolean> {
+  if (!tailText.includes('|')) return false;
+  const { sourceBlocks, remoteHiddenSource } = await import('../timeline-source-blocks.ts');
+  const blocks = sourceBlocks(tailText);
+  if (blocks.length && blocks[0]!.source === '' && /^\s+\S/.test(blocks[0]!.text)) return true; // a block continues into this tail
+  for (const block of blocks) if (block.source && await remoteHiddenSource(engine, sourceId, block.source)) return true;
+  return false;
+}
+
 /** get_page body:'none' for an inline page: the digest of its last non-empty region's tail, as tailDigest reports a segmented page's. */
-export async function inlineTailDigest(engine: Pick<BrainEngine, 'executeRaw'>, pageId: number, remote: boolean): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
+export async function inlineTailDigest(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugWithAlias'>, pageId: number, sourceId: string, remote: boolean): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
   const { truth, timeline } = await inlineRegions(engine, pageId);
   const tail = timeline ? inlineRegionTail(timeline, 'timeline') : inlineRegionTail(truth, 'truth');
-  return remote && tail.guarded ? {} : { tail_sha256: tailSha256(tail), tail_region: tail.region };
+  if (remote && (tail.guarded || await hiddenCitationTailGuarded(engine, sourceId, timeline ? timeline : truth))) return {};
+  return { tail_sha256: tailSha256(tail), tail_region: tail.region };
 }

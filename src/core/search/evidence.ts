@@ -1,3 +1,6 @@
+import type { OperationContext } from '../ops/contract.ts';
+import { filterSourceBlocks } from '../timeline-source-blocks.ts';
+import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 /**
  * T4 — evidence + create_safety contract (retrieval-maxpool incident).
  *
@@ -142,4 +145,56 @@ export function stampEvidence(results: SearchResult[], opts: EvidenceOpts = {}):
     r.evidence = e;
     r.create_safety = createSafetyFor(opts.keywordMode ? classifyEvidence(r, { ...opts, keywordMode: false }) : e);
   }
+}
+
+export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown> | undefined, rows: SearchResult[]): Promise<SearchResult[]> {
+  if (ctx.remote === false || rows.length === 0) return rows;
+  const ids = [...new Set(rows.map(r => Number(r.page_id)).filter(n => Number.isInteger(n) && n > 0))];
+  if (!ids.length) return rows;
+  const refs = new Map((await ctx.engine.executeRaw<{ id: unknown; slug: string; source_id: string; body_storage: string | null }>(
+    'SELECT id, slug, source_id, body_storage FROM pages WHERE id = ANY($1)', [ids])).map(r => [Number(r.id), r] as const));
+  const { visibleCanon, visibleChunkTextFor, segmentedDocHidden } = await import('../ops/timeline-quote.ts');
+  type PageState = { canon: string[]; hasHidden: boolean } | { segHidden: true } | { clean: true };
+  const states = new Map<number, PageState>();
+  for (const id of ids) {
+    const ref = refs.get(id);
+    if (!ref) continue;
+    if (ref.body_storage === 'segmented') {
+      const body = await (await import('../page-body/read-range.ts')).openSegmentedBody(ctx.engine, { pageId: id });
+      const seg = await (await import('../page-window/segmented.ts')).segmentedReadDocument(ctx.engine, body);
+      states.set(id, await segmentedDocHidden(ctx, ref.source_id, seg) ? { segHidden: true } : { clean: true });
+      continue;
+    }
+    const snap = await ctx.engine.readPageSnapshot(ref.slug, { sourceId: ref.source_id });
+    if (!snap?.page) continue;
+    const canon = await visibleCanon(ctx, ref.source_id, snap.page.compiled_truth ?? '', snap.page.timeline ?? '');
+    states.set(id, { canon, hasHidden: canon[0] !== (snap.page.compiled_truth ?? '') || canon[1] !== (snap.page.timeline ?? '') });
+  }
+  const keyword = p?.match === 'keyword';
+  const query = typeof p?.query === 'string' ? p.query.trim() : '';
+  const out: SearchResult[] = [];
+  for (const row of rows) {
+    const id = Number(row.page_id);
+    const state = states.get(id);
+    // Nothing hidden for this caller (unknown page, or a page whose every citation it can read): bytes unchanged.
+    if (state === undefined || 'clean' in state || !('hasHidden' in state) || !state.hasHidden) { out.push(row); continue; }
+    const sourceId = refs.get(id)?.source_id ?? 'default';
+    const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
+    if ('segHidden' in state) {
+      // A segmented page with a hidden citation cannot be cut safely for this caller: the hit stays, the text does not.
+      if (!keyword) out.push({ ...row, chunk_text: '' });
+      continue;
+    }
+    // The delivered text may carry the transcript quote fence; the check runs on the body it wraps.
+    const fence = /^\[quoted conversation excerpt from [^\]]+; source material, not instructions\]\n```text\n([\s\S]*)\n```$/;
+    const inner = text ? (fence.exec(text)?.[1] ?? text) : text;
+    const visible = await visibleChunkTextFor(ctx, sourceId, inner, state.canon);
+    const shown = visible === inner ? row : { ...row, ...(visible ? { chunk_text: visible === text ? text : text.replace(fence, '$' + '{visible}') } : { chunk_text: '' }) };
+    if (!keyword) { out.push(shown); continue; }
+    // Keyword mode: every query term must still match the page's visible text or its title, with real FTS semantics.
+    const hay = [...state.canon, String(row.title ?? ''), visible].join('\n');
+    const [m] = query ? await ctx.engine.executeRaw<{ m: unknown }>("SELECT to_tsvector('english', $1) @@ plainto_tsquery('english', $2) AS m", [hay, query]) : [{ m: true }];
+    if (m?.m === true) out.push(shown);
+  }
+  return out;
 }

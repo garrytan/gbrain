@@ -419,8 +419,10 @@ src/core/minions/handlers/subagent-oneshot.ts	planOneshotWrites	call:serializeMa
 src/core/ops/admin.ts	get_versions	field	SEGW	lane 1e: segmented versions return metadata only
 src/core/ops/attribution.ts	get_write_attribution	field	NONE	not the page body: timeline entry id param
 src/core/ops/attribution.ts	rowTarget	field	NONE	not the page body: timeline entry id param
+src/core/ops/chunks.ts	get_chunks	field	INLINE	chunk visibility reads the inline body once per page for a remote caller; a segmented page is scanned through its segment stream (segmentedDocHidden) or refused (body_hidden_citation)
 src/core/ops/claims.ts	check_claims	field	STREAM	skips a segmented page (allowed-claims facts pages are small and inline); a segmented one moves to the segment reader
 src/core/ops/extraction.ts	reviewDecision	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body (withoutBody) for an edit_page head edit; the body is never read
+src/core/ops/get-page-body.ts	aroundChunk	field	INLINE	the around-chunk fallback checks the chunk against the caller-visible inline body only after the stored span and unique-text match fail; segmented pages were refused earlier with body_hidden_citation
 src/core/ops/get-page-body.ts	bodyBytes	field	META	
 src/core/ops/get-page-body.ts	bodyStripsFor	field	INLINE	GST-3058 room mark: inline pages only (get_page refuses a segmented page whole; a segmented markdown view goes through segmentedBodyStrips)
 src/core/ops/get-page-body.ts	editTarget	field	INLINE	inline branch only (a segmented page maps through the window's segment units); regions read whole within the segmented threshold
@@ -751,6 +753,7 @@ src/core/search/chunk-windows.ts	mapChunkWindowRows	field	STREAM
 src/core/search/entity-anchor.ts	entityAnchoredPages	sql	STREAM	
 src/core/search/evidence-delivery.ts	deliverEvidence	field	STREAM	inline pages: the fence overlay over the whole body; a segmented page (no body) skips it and is planned from windows (search/segmented-evidence.ts)
 src/core/search/evidence-delivery.ts	selectLongPages	sql	META	sizes a segmented page from its NULL body (0), so it is never selected as a long page; moves to body_bytes
+src/core/search/evidence.ts	withoutHiddenCitationHits	field	INLINE	row visibility reads the inline body once per page (visible canon) for a remote caller; a segmented page is answered from its segment-stream scan (segmentedDocHidden) without a body string
 src/core/search/exact-scan.ts	buildExactBatchStatement	sql	META	#7191: octet_length of the body columns (stored size, never the body) decides an unreadable page
 src/core/search/operator-meetings.ts	meetingBody	field	INLINE	GST-4961: the operator-authored meeting check reads an inline body only; a segmented or unread body (body_storage, bodyUnread) answers null before any field is read, so that page stays quoted
 src/core/search/provenance-demotion.ts	applyGeneratedDemotion	field	LEAD	

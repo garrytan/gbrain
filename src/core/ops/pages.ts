@@ -1,3 +1,4 @@
+import { withoutHiddenSourceBullets } from './timeline-quote.ts';
 import { alsoPrefixes } from './slug-params.ts';
 import { funnelPassThrough } from '../funnel.ts';
 import { suffixedSlugDryRun } from '../persistence/suffixed-slug.ts';
@@ -101,7 +102,7 @@ async function dropPrivateSlugs(
 export async function stripPrivacyFencesForRemoteReader(ctx: OperationContext, page: Page): Promise<Page> {
   const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId: page.source_id, slug: page.slug, compiled_truth: page.compiled_truth, timeline: page.timeline });
   const opts = { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: ownerFenceView(readHolders(ctx)) }; // #5567: markers round-trip remote edits
-  return { ...page, compiled_truth: sanitizeRemoteBody(page.compiled_truth, opts), timeline: sanitizeRemoteBody(page.timeline ?? '', opts) };
+  return { ...page, compiled_truth: await withoutHiddenSourceBullets(ctx, page.source_id, sanitizeRemoteBody(page.compiled_truth, opts)), timeline: await withoutHiddenSourceBullets(ctx, page.source_id, sanitizeRemoteBody(page.timeline ?? '', opts)) };
 }
 
 const get_page: Operation = {

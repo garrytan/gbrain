@@ -1,3 +1,5 @@
+import { citationCandidatePresent, filterSourceBlocks, remoteHiddenSource, streamCitationSources } from '../timeline-source-blocks.ts';
+import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import type { OperationContext } from './contract.ts';
 import { hasUnambiguousTranscriptLine, isOperatorMeetingRef } from '../search/operator-meetings.ts';
 import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
@@ -19,4 +21,50 @@ export async function quoteTimelineRows<T extends { page_id: number; summary: st
     const quote = (text: string) => quotePageText(text, typeof slug === 'string' ? slug : slug(e), type, own);
     return { ...e, summary: quote(e.summary), ...(e.detail ? { detail: quote(e.detail) } : {}), ...(e.source ? { source: quote(e.source) } : {}), quoted: 'transcript' as const };
   });
+}
+
+/** Drop citation blocks only when the current caller cannot read their source page. */
+export async function withoutHiddenSourceBullets(ctx: Pick<OperationContext, 'engine'>, sourceId: string, body: string): Promise<string> {
+  return filterSourceBlocks(ctx.engine, sourceId, body, source => remoteTargetHidden(ctx.engine, true, sourceId, source));
+}
+
+/** True when the body holds at least one citation block this remote caller cannot read. */
+export async function hiddenCitationPresent(ctx: Pick<OperationContext, 'engine'>, sourceId: string, body: string): Promise<boolean> {
+  if (!citationCandidatePresent(body)) return false;
+  return (await filterSourceBlocks(ctx.engine, sourceId, body, slug => remoteHiddenSource(ctx.engine, sourceId, slug))) !== body;
+}
+
+/** The stored fields with hidden citation blocks dropped, for containment checks against chunk text. */
+export async function visibleCanon(ctx: Pick<OperationContext, 'engine'>, sourceId: string, truth: string, timeline: string): Promise<string[]> {
+  return [await withoutHiddenSourceBullets(ctx, sourceId, truth), await withoutHiddenSourceBullets(ctx, sourceId, timeline)];
+}
+
+/**
+ * The text of one chunk (or delivered window) as this caller may read it: unchanged bytes when the whole text is
+ * visible against the page's canonical visible body; the grammar-filtered text when only whole bullets drop; and
+ * empty (never a partial continuation) when the text cannot be proven visible. Callers who can read every cited
+ * page get their original bytes back.
+ */
+export async function visibleChunkTextFor(ctx: Pick<OperationContext, 'engine'>, sourceId: string, text: string, canon: string[]): Promise<string> {
+  if (!text) return text;
+  const norm = (v: string) => v.replace(/\s+/g, ' ').trim();
+  const inCanon = (v: string) => !!v && canon.some(c => norm(c).includes(v));
+  if (inCanon(norm(text))) return text;
+  const filtered = await withoutHiddenSourceBullets(ctx, sourceId, text);
+  return inCanon(norm(filtered)) ? filtered : '';
+}
+
+/** Scan a segmented document's stream for citation sources hidden from this caller. */
+export async function segmentedDocHidden(ctx: Pick<OperationContext, 'engine'>, sourceId: string, doc: { stream(): AsyncIterable<Buffer> }): Promise<boolean> {
+  const iter = doc.stream()[Symbol.asyncIterator]();
+  let pending: Buffer | null = null;
+  const read = async (bytes: number): Promise<Uint8Array | null> => {
+    if (pending && pending.length) { const out = pending.subarray(0, bytes); pending = pending.length > bytes ? pending.subarray(bytes) : null; return out; }
+    const next = await iter.next();
+    if (next.done) return null;
+    const buf = Buffer.from(next.value);
+    return buf.length > bytes ? (pending = buf.subarray(bytes), buf.subarray(0, bytes)) : buf;
+  };
+  for (const slug of await streamCitationSources(read)) if (await remoteHiddenSource(ctx.engine, sourceId, slug)) return true;
+  return false;
 }

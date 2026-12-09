@@ -1,0 +1,7 @@
+important: security
+**Remote readers no longer see text of a page they cannot read when another page cites it.**
+
+### Fixed
+- Every remote read surface (get_page full and partial reads, windows, sections, grep, line anchors, as_of and known_as_of history, get_versions bodies, chunks, keyword search, recall and assemble_evidence) now drops citation blocks whose source page the caller cannot read; callers who can read the cited page keep their exact previous output.
+- Keyword search answers only from text the caller may read, with the same answer for a query word that is hidden and one that does not exist.
+- A segmented page with a hidden citation refuses its remote partial and fetch reads with `body_hidden_citation` instead of leaking cited text across segment cuts, and its tail digest is withheld, as is any page's tail when its region holds a hidden citation (also for append_page expected_tail_sha256).

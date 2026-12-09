@@ -338,6 +338,10 @@ test/held-row-page-reads-2891.test.ts
 test/held-row-review-2891.test.ts
 test/held-row-writeback-2891.test.ts
 test/hermes-clarify-transcripts-7396.test.ts
+test/hidden-citation-keyword-recall.test.ts
+test/hidden-citation-known-as-of.test.ts
+test/hidden-citation-read-surfaces.test.ts
+test/hidden-citation-segmented-read.test.ts
 test/hold-action-chain-6712.test.ts
 test/hold-page-id-bind-in-insert.test.ts
 test/hold-page-id-lifecycle.test.ts

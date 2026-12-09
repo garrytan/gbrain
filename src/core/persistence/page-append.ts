@@ -206,7 +206,8 @@ async function segmentedRegionTail(engine: BrainEngine, sourceId: string, page: 
     if (!text) throw new Error(`Segment text ${Buffer.from(r.sha256).toString('hex')} of page ${page.id} is missing.`);
     return text;
   }));
-  return { region, bytes: raw.subarray(Math.max(0, raw.length - APPEND_TAIL_BYTES)), guarded: tail.some(r => r.guarded) };
+  return { region, bytes: raw.subarray(Math.max(0, raw.length - APPEND_TAIL_BYTES)),
+    guarded: tail.some(r => r.guarded) || await (await import('../page-body/tail-digest.ts')).hiddenCitationTailGuarded(engine, sourceId, raw.toString('utf8')) };
 }
 
 /** The tail an append to `region` of the page in `snapshot` extends, raw; null for a segmented page that stopped being one. */
@@ -217,7 +218,8 @@ async function regionTail(engine: BrainEngine, snapshot: PageSnapshot, region: A
   }
   const { truth, timeline } = await inlineRegions(engine, Number(snapshot.page.id));
   const target = targetRegion(region, !!timeline);
-  return inlineRegionTail(target === 'timeline' ? timeline : truth, target);
+  const tail = inlineRegionTail(target === 'timeline' ? timeline : truth, target);
+  return { ...tail, guarded: tail.guarded || await (await import('../page-body/tail-digest.ts')).hiddenCitationTailGuarded(engine, snapshot.page.source_id, target === 'timeline' ? timeline : truth) };
 }
 
 function tailChangedError(sourceId: string, slug: string, tail: RegionTail | null): { fix: ReturnType<typeof readFix>; detail: string } {

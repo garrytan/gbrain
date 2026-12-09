@@ -26,7 +26,7 @@ import { compileAliasOrWebsearchQuery, filterExcludedRows, type ParsedQueryOpera
 import { emitQueryOperatorNotices, parseAndValidateQueryOperators, refuseCjkKeywordExclusions, safeOperatorsMeta } from '../search/operator-errors.ts';
 import { expandQuery } from '../search/expansion.ts';
 import { dedupResults } from '../search/dedup.ts';
-import { markKeywordHits } from '../search/evidence.ts';
+import { markKeywordHits, withoutHiddenCitationHits } from '../search/evidence.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { DegradedStageEntry, HybridSearchMeta, SearchResult } from '../types.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
@@ -218,6 +218,7 @@ async function evidencePlanFor(ctx: OperationContext, p: Record<string, unknown>
 async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, results: SearchResult[], plan: EvidencePlan | null,
   scope: DeliveryScope, meta: HybridSearchMeta | null, operators?: ParsedQueryOperators): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean } }> {
   const deliveryScope = { ...scope, requireSafeChunks: ctx.remote !== false };
+  if (ctx.remote !== false) results = await withoutHiddenCitationHits(ctx, p, results);
   const { plan: applied, longPages } = await selectLongPages(ctx.engine, plan, results, deliveryScope);
   if (!applied) return { rows: results };
   const q = operators ? operators.cleanQuery : (typeof p.query === 'string' ? p.query : undefined);
@@ -235,8 +236,9 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
     const pageTrust = loadPageTrust(ctx.engine, results.filter(r => typeof r.fact_row?.id !== 'number'));
     pageTrust.catch(() => {});
     const own = loadOperatorMeetings(ctx.engine, results);
-    const ev = delivered ?? await timings.part('response', 'evidence', () => withEvidence(ctx, p, results, plan, scope, meta, operators));
-    const rows = await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(results, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote)));
+    const hits = await withoutHiddenCitationHits(ctx, p, results);
+    const ev = delivered ?? await timings.part('response', 'evidence', () => withEvidence(ctx, p, hits, plan, scope, meta, operators));
+    const rows = await withoutHiddenCitationHits(ctx, p, await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(hits, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote))));
     const responseMeta = await timings.part('response', 'meta', async () => buildMeta(rows, await own));
     return searchOutput(ctx, p, rows, responseMeta, snippetCap, timings, ev.evidence, await own);
   });
@@ -808,7 +810,15 @@ const search: Operation = {
       const bounds = page ? {} : await keywordOnlyBounds(ctx.engine, ops.compiledWebsearchQuery, bound => { keywordBound = bound; }, setup);
       const kwLimit = !page && ops.hasExclusions ? Math.min(limit * 2, searchLimitCap()) : limit;
       const rawKw = page ? page.rows : filterExcludedRows(dedupResults(await timings.stage('lexical', () => ctx.engine.searchKeyword(ops.compiledWebsearchQuery, { limit: kwLimit, offset, ...keywordOpts, ...bounds })).finally(lexicalDone.resolve)), ops).slice(0, limit);
-      const results = await keepFrontmatterMatches(ctx.engine, rawKw.map(r => ({ ...r })), where);
+      const enumerated = await keepFrontmatterMatches(ctx.engine, rawKw.map(r => ({ ...r })), where);
+      // The hidden-citation filter runs before enumeration and before the keyword count: a row that matched
+      // only citation text this caller cannot read leaves neither a row nor a count that says it exists.
+      const results = ctx.remote === false ? enumerated : await withoutHiddenCitationHits(ctx, p, enumerated);
+      const dropped = enumerated.length - results.length;
+      if (dropped > 0 && page) {
+        const total = typeof page.meta.total === 'number' ? Math.max(0, page.meta.total - dropped) : page.meta.total;
+        page.meta = { ...page.meta, total, shown_to: Number(page.meta.shown_from) + results.length - 1 };
+      }
       await stampKeywordRows(ctx, results, { ...scope, excludePrivate }, queryText, startedAt, timings, paging.match === 'keyword' && !names);
       return evidenceOutput(ctx, p, results, plan, { ...scope, excludePrivate }, null, snippetCap, timings,
         async (rows, operatorMeetings) => withCountMeta(withCountMeta(await buildRetrievalResponseMeta(ctx, scope, ops.cleanQuery, rows, null, { conceptHint: true, types, typeFilterNotice: typeFilter.notice, filterHintFor: { op: 'search', p }, timings, operatorMeetings, operators: ops }),
@@ -1327,6 +1337,8 @@ const assemble_evidence: Operation = {
       detail: p.detail as 'low' | 'medium' | 'high' | undefined,
       caller: { remote: ctx.remote !== false, ...scope, excludePrivate },
     });
+    // Every delivered window answers through the same hidden-citation filter as the search rows.
+    if (ctx.remote !== false) out.results = await withoutHiddenCitationHits(ctx, undefined, out.results);
     return ctx.remote !== false ? out : { ...out, results: await stampPageTrust(ctx.engine, out.results, scope.minTrust) };
   },
 };

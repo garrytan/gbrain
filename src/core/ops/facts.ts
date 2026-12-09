@@ -577,6 +577,9 @@ const recall: Operation = {
     const view = redactRetrievalOutput([{ facts: rows.map(r => ({ fact: r.fact, context: r.context, source: r.source })), results: searchResults }], {}).results[0];
     searchResults = view.results;
     const quoted = await quoteRecall(ctx, rows, view.facts, searchResults, delivery); rows = quoted.facts; searchResults = quoted.results;
+    // The delivered (expanded, quoted) rows answer through the same filter again: a window read around a
+    // hit on the stored body never widens back into a citation this caller cannot read.
+    if (ctx.remote !== false) searchResults = await (await import('../search/evidence.ts')).withoutHiddenCitationHits(ctx, { query: queryText }, searchResults);
 
     let packedFacts = rows;
     let packedResults = searchResults;
@@ -1487,9 +1490,12 @@ async function recallPageRows(
       onMeta: m => { stages.push(...(m.degraded ?? [])); },
     })
     : await keylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators);
+  // Recall's page rows answer through the same hidden-citation filter as search: a cited page this caller cannot
+  // read never reaches it through recall's snippet either.
+  const safeRows = ctx.remote === false ? rows : await (await import('../search/evidence.ts')).withoutHiddenCitationHits(ctx, { query: queryText }, rows);
   const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
   if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
-  return { rows, searched, ...(keywordOnly ? { keywordOnly } : {}) };
+  return { rows: safeRows, searched, ...(keywordOnly ? { keywordOnly } : {}) };
 }
 
 async function keylessKeywordRows(

@@ -1,0 +1,85 @@
+import type { BrainEngine } from './engine.ts';
+import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from './timeline-citations.ts';
+import { findTimelineSourceDelimiter } from './link-extraction.ts';
+import { protectedRegions } from './fence-scan.ts';
+import { remoteTargetHidden } from './persistence/page-visibility.ts';
+import { PROTECTED_PAIRS } from './remote-body.ts';
+
+/** The read and save paths use the same dated-bullet and indented-detail boundaries. */
+export function sourceBlocks(body: string): Array<{ source: string; text: string }> {
+  const blocks: Array<{ source: string; text: string }> = [];
+  const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
+  let offset = 0;
+  for (const line of body.split('\n')) {
+    const protectedLine = (truncatedAt >= 0 && offset >= truncatedAt) || regions.some(region => offset >= region.start && offset < region.end);
+    offset += line.length + 1;
+    const en = protectedLine ? null : TIMELINE_LINE_RE.exec(line);
+    const cn = protectedLine || en ? null : TIMELINE_LINE_RE_CN.exec(line);
+    const bullet = en ?? cn;
+    const at = en ? (en[2]!.includes('|') ? findTimelineSourceDelimiter(en[3]!) : -1)
+      : cn ? (cn[4]!.includes('|') ? findTimelineSourceDelimiter(cn[5]!) : -1) : -1;
+    const source = at >= 0 ? (en ? en[3]! : cn![5]!).slice(0, at).trim() : '';
+    const prior = blocks.at(-1);
+    if (!protectedLine && !bullet && prior?.source && /^\s+\S/.test(line)) prior.text += `\n${line}`;
+    else blocks.push({ source, text: line });
+  }
+  return blocks;
+}
+
+/** Resolve each source once, under the caller's own visibility policy. */
+async function hiddenBlocks(engine: BrainEngine, sourceId: string, body: string, hidden: (slug: string) => Promise<boolean>) {
+  const seen = new Map<string, boolean>();
+  const blocks = sourceBlocks(body);
+  for (const block of blocks) {
+    if (block.source && !seen.has(block.source)) seen.set(block.source, await hidden(await engine.resolveSlugWithAlias(block.source, sourceId)));
+  }
+  return blocks.map(block => ({ ...block, hidden: seen.get(block.source) === true }));
+}
+
+export async function filterSourceBlocks(engine: BrainEngine, sourceId: string, body: string, hidden: (slug: string) => Promise<boolean>): Promise<string> {
+  if (!body.includes('|')) return body;
+  return (await hiddenBlocks(engine, sourceId, body, hidden)).filter(block => !block.hidden).map(block => block.text).join('\n');
+}
+
+/** True when the text holds any dated citation bullet (the read and save paths share this grammar). */
+export function citationCandidatePresent(body: string): boolean {
+  if (!body.includes('|')) return false;
+  const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
+  let offset = 0;
+  for (const line of body.split('\n')) {
+    const protectedLine = (truncatedAt >= 0 && offset >= truncatedAt) || regions.some(region => offset >= region.start && offset < region.end);
+    offset += line.length + 1;
+    if (protectedLine) continue;
+    if (TIMELINE_LINE_RE.test(line) || TIMELINE_LINE_RE_CN.test(line)) return true;
+  }
+  return false;
+}
+
+/** Every citation source slug a stream of body bytes names. A fenced code block is skipped, like sourceBlocks does. */
+export async function streamCitationSources(read: (bytes: number) => Promise<Uint8Array | null>): Promise<string[]> {
+  const sources = new Set<string>();
+  let carry = '';
+  let fence = false;
+  const line = (text: string) => {
+    if (fence) { if (/^```/.test(text)) fence = false; return; }
+    if (/^```/.test(text)) { fence = true; return; }
+    const en = TIMELINE_LINE_RE.exec(text), cn = en ? null : TIMELINE_LINE_RE_CN.exec(text);
+    const rest = en ? en[3] : cn ? cn[5] : null; // the bullet text after the date
+    if (!rest) return;
+    const at = findTimelineSourceDelimiter(rest);
+    if (at > 0) sources.add(rest.slice(0, at).trim());
+  };
+  for (let chunk: Uint8Array | null; (chunk = await read(1 << 20)) !== null;) {
+    carry += Buffer.from(chunk).toString('utf8');
+    const lines = carry.split('\n');
+    carry = lines.pop() ?? '';
+    for (const text of lines) line(text);
+  }
+  if (carry) line(carry);
+  return [...sources];
+}
+
+/** The save and read paths ask the same question: is this citation source hidden from the current remote caller? */
+export async function remoteHiddenSource(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugWithAlias'>, sourceId: string, slug: string): Promise<boolean> {
+  return remoteTargetHidden(engine as BrainEngine, true, sourceId, await engine.resolveSlugWithAlias(slug, sourceId));
+}
