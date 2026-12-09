@@ -5,6 +5,7 @@ import type { MemberClass } from '../members.ts';
 export const LEDGER_MEMBERS = {
   // Group D (takes, salience and code-edge reads)
   countOffGridTakeWeights: 'takes',
+  countTakes: 'takes',
   planFactPurgeTakes: 'takes',
   listTakeRowsForPage: 'takes',
   readTakePreimages: 'takes',
@@ -94,6 +95,17 @@ export const LEDGER_MEMBERS = {
   listForeignHostBindings: 'persistence_journal',
   hasOAuthBoundSourceColumn: 'access_control',
   listDanglingOAuthClients: 'access_control',
+  // the memory-trust evals' harness reads (engine-sql/eval-harness-reads.ts)
+  getFactsByIds: 'facts',
+  findLiveFactsByText: 'facts',
+  listPageIdSlugs: 'pages',
+  hasTable: 'schema',
+  hasColumn: 'schema',
+  listTextBearingColumns: 'schema',
+  scanTextColumns: 'schema',
+  pauseManagedPersistence: 'persistence_journal',
+  restoreManagedPersistence: 'persistence_journal',
+  withManagedPersistencePaused: 'implemented',
   insertImpactLogRow: 'raw_sql',
   countMcpResolvedTakes: 'takes',
   listTopResolvedTakesForHolder: 'takes',

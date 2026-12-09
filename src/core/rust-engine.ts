@@ -1,45 +1,34 @@
-/**
- * The optional Rust engine shell (docs/designs/RUST_ENGINE.md, plan PR 8).
- *
- * `openRustEngine` is the one seam: `constructEngine` calls it after the addon loader has loaded and verified the
- * native addon, and gets back the engine. It has every BrainEngine member; its `kind` is `'rust'`, which
- * `BrainEngine.kind` admits. Selecting the engine, loading the addon and refusing a missing or mismatched addon live in
- * the loader, not here. The members the store answers exactly are served from it (rust-engine/store-members/). Every
- * other BrainEngine member rejects with a typed `engine_capability_missing` naming the capability it needs
- * (rust-engine/members.ts), before any work. The engine reports a capability only when it serves every member of it
- * (rust-engine/store-capabilities.ts).
- *
- * One process owns a Rust brain at a time (rust-engine/owner-ipc/). `connect` takes the brain's owner lock, opens the
- * brain store (rust-engine/store.ts) and serves this engine on the owner socket, or, when another process holds the
- * lock, makes this engine a client of that owner: its data members then run on the owner, and the members that need a
- * transaction refuse (owner-ipc/routes.ts). A client never opens the store. When the owner goes away, the calls it
- * had not answered end with `owner_unavailable` (`outcome_unknown`, never sent again), and the next call runs the
- * election again: this process becomes the owner or a client of the new one, and the call runs there.
- */
-import { AsyncLocalStorage } from 'node:async_hooks';
+
 import type { BrainEngine, TransactionOptions } from './engine.ts';
 import type { Capability, EngineCapabilities } from './engine-capabilities.ts';
 import type { EngineConfig } from './types.ts';
-import type { GBrainConfig } from './config.ts';
 import { capabilityMissing } from './rust-engine/errors.ts';
 import { opError } from './ops/contract.ts';
 import { transactionAborted } from './postgres-engine/transaction-abort.ts';
 import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
-import { openRustStore, seedEmbeddingIdentity, storedSeedIdAt, type RustStore, type StoreBrain } from './rust-engine/store.ts';
+import { openRustStore, storedSeedIdAt } from './rust-engine/store.ts';
+import type { RustStore, StoreBrain } from './rust-engine/store.ts';
+import { withManagedPersistencePaused as withManagedPersistencePausedOver, type ManagedPauseOutcome } from './engine-sql/eval-harness-reads.ts';
 import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-engine/member-access.ts';
-import { isAbortedTransaction, mapStoreError, storeErrorCode } from './rust-engine/store-errors.ts';
+import { mapStoreError } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
-import { seededStoreBrain, withSeededStore } from './rust-engine/seeded-store.ts';
+import { withSeededStore } from './rust-engine/seeded-store.ts';
 import { servedCapabilities } from './rust-engine/store-capabilities.ts';
 import { RECEIPT_STOP_OWNERS } from './rust-engine/receipt-stops.ts';
 import { QUESTION_STOP_OWNERS } from './rust-engine/question-stops.ts';
-import { electOwner, type OwnerRole } from './rust-engine/owner-ipc/election.ts';
-import { callEndCheck, installOwnerClient, untilCallEnds } from './rust-engine/owner-ipc/client.ts';
-import { snapshotArrayArgs } from './rust-engine/call-snapshot.ts';
 import { ownerWholeOperations } from './rust-engine/owner-ipc/owner-ops.ts';
-import { OWNER_FORWARDED_OPERATIONS } from './rust-engine/owner-ipc/whole-op.ts';
+import { electOwner } from './rust-engine/owner-ipc/election.ts';
+import type { OwnerRole } from './rust-engine/owner-ipc/election.ts';
+import { callEndCheck, installOwnerClient, untilCallEnds } from './rust-engine/owner-ipc/client.ts';
 import type { OwnerServerStats } from './rust-engine/owner-ipc/server.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { GBrainConfig } from './config.ts';
+import { seedEmbeddingIdentity } from './rust-engine/store.ts';
+import { isAbortedTransaction, storeErrorCode } from './rust-engine/store-errors.ts';
+import { seededStoreBrain } from './rust-engine/seeded-store.ts';
+import { snapshotArrayArgs } from './rust-engine/call-snapshot.ts';
+import { OWNER_FORWARDED_OPERATIONS } from './rust-engine/owner-ipc/whole-op.ts';
 
 /**
  * The empty async context: no request, job, deadline, signal or caller mark. The engine runs its election, and the
@@ -143,6 +132,8 @@ export interface RustTransactionScope {
   pendingChildren: number;
   /** The attribution and source-scope settings applied in it (store-members/transactions.ts); trust ones live in the store. */
   readonly settings: Map<string, string>;
+  /** Successful statements the transaction has already run; `SET TRANSACTION` only admits its first statement. */
+  statements: number;
   /** Settles once every settings call made on it so far has (store-members/transactions.ts), so they take effect in order. */
   settingsTail?: Promise<unknown>;
 }
@@ -467,15 +458,11 @@ export class RustEngine implements BrainEngine {
   /**
    * Opens the store, and with a store hook shows it is the right one BEFORE anything is written to it: a store that holds a seed
    * record is moved to the seeded-store number by a writable open. The hook first asks a read-only open which seed the store
-   * holds (`storedSeedIdAt`, which writes no record; a record file a crash left open gets redb's own recovery first), so a
-   * refused store keeps every record and its format. Only when that read-only open cannot run (an addon without it, a store
-   * another handle holds, a short I/O error) does the first ask go through a writable open that keeps the format number
-   * (`keepSeedFormat`): it is `rust_store_locked` while the other handle holds the store, and it refuses a store of an older build
-   * (`format_upgrade_refused`) rather than upgrade it. When the read-only open failed for a reason that may pass (the store was
-   * held, or a short I/O error), that refusal becomes `rust_store_locked`: the store is not shown to be the wrong one, and the next
-   * ask reads the seed read-only. A read-only open that failed on the store itself (damaged, an unknown format) and an addon
-   * without the read-only open leave `format_upgrade_refused` a refusal, so a damaged store is not retried on every heartbeat. A store that is accepted is opened the usual way
-   * (which makes the move) and asked once more, since the same admission still holds the lock and the store directory.
+   * holds (`storedSeedIdAt`, which writes nothing), so a refused store stays byte for byte as it was. Only when that read-only
+   * open cannot run (an addon without it, a record file left open by a crash, a store another handle holds) does the first ask
+   * go through a writable open that keeps the format number (`keepSeedFormat`): the store's records may then be touched, but
+   * its format stays. A store that is accepted is opened the usual way (which makes the move) and asked once more, since the
+   * same admission still holds the lock and the store directory.
    */
   private async _openVerified(embedding: { model: string; dimensions: number }, createMissing: boolean): Promise<RustStore> {
     const usual = { embedding, createMissing };
@@ -776,7 +763,7 @@ export class RustEngine implements BrainEngine {
     const { Pool, Brain } = this.addon as { Pool: new (threads: number) => { shutdown(waitMs: number): Promise<unknown> }; Brain: new (pool: unknown) => StoreBrain };
     this._txPool ??= new Pool(TRANSACTION_POOL_THREADS);
     const brain = new Brain(this._txPool);
-    const scope: RustTransactionScope = { root: this, brain, live: true, ended: false, pendingChildren: 0, settings: new Map() };
+    const scope: RustTransactionScope = { root: this, brain, live: true, ended: false, pendingChildren: 0, settings: new Map(), statements: 0 };
     const release = (): void => {
       if (this._writer?.scope === scope) this._writer = null;
       resolveDone();
@@ -925,6 +912,11 @@ export class RustEngine implements BrainEngine {
     await this.connect(config);
   }
 
+  /** The evals' harness pause around fn, over the two typed store members (engine-sql/eval-harness-reads.ts). */
+  withManagedPersistencePaused<T>(fn: () => Promise<T>): Promise<ManagedPauseOutcome<T>> {
+    return withManagedPersistencePausedOver(this, fn);
+  }
+
   registerBeforeDisconnect(stop: () => Promise<void>): () => void {
     this._beforeDisconnect.add(stop);
     return () => { this._beforeDisconnect.delete(stop); };
@@ -959,7 +951,9 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
         // name there (seeded-store.ts seededStoreBrain), as the seed holds none of the primary's write-gate receipts.
         const brain = this.seeded ? seededStoreBrain(store.brain) : store.brain;
         const call = () => (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, brain, ...args);
-        return this._runAdmitted(member, this.seeded ? () => withSeededStore(call, member) : call);
+        const result = await this._runAdmitted(member, this.seeded ? () => withSeededStore(call, member) : call);
+        if (this._txScope && member !== 'transaction' && member !== 'transactionDirect') this._txScope.statements++;
+        return result;
       });
       // A root transaction is counted here, before any await: `disconnect` bounds the ones called before it began.
       return !this._txScope && (member === 'transaction' || member === 'transactionDirect')

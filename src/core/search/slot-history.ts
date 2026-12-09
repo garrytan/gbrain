@@ -23,7 +23,6 @@
  * (deriveSlotEnds) group every key of one entity as that entity.
  */
 import type { BrainEngine } from '../engine.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { PageReadScope } from '../types.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
@@ -32,7 +31,6 @@ import { factEntitySlugs } from '../mentions/siblings.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
-import { pageReadFilter } from './read-policy-sql.ts';
 import { factRecency, poolUnbackedKeys, queryTerms, readEntityDatedFacts, readMentionedEntityDatedFacts, readSlotRows, readUnslottedTransitionRows, type FactCandidate, type FactPoolScope } from './fact-relevance.ts';
 import { extractTemporalWindows, hasHistoryCue, isCurrentValueQuery } from './facts-arm.ts';
 import type { DayRange } from '../temporal-grammar.ts';
@@ -996,12 +994,10 @@ export interface EntityKeys { source_id: string; canonical: string; slugs: strin
 export async function entityKeys(engine: BrainEngine, sourceId: string, slug: string, readScope: PageReadScope): Promise<EntityKeys> {
   const excludePrivate = readScope.excludePrivate ?? false;
   if (!slug.includes('/')) {
-    const params: unknown[] = [sourceId, NAME_KEY_PAGE_DIRS.map(dir => dir + '/' + slug)];
-    const filter = pageReadFilter('p', { ...readScope, sourceId: undefined, sourceIds: undefined }, params, true);
-    const pages = await engine.executeRaw<{ slug: string }>('SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ' + filter + ' LIMIT 2', params);
+    const pages = await engine.listReadablePageSlugs(sourceId, NAME_KEY_PAGE_DIRS.map(dir => dir + '/' + slug), readScope, 2);
     if (pages.length === 1) {
-      const slugs = await factEntitySlugs(engine, sourceId, pages[0]!.slug, { excludePrivate });
-      if (slugs.includes(slug)) return { source_id: sourceId, canonical: pages[0]!.slug, slugs };
+      const slugs = await factEntitySlugs(engine, sourceId, pages[0]!, { excludePrivate });
+      if (slugs.includes(slug)) return { source_id: sourceId, canonical: pages[0]!, slugs };
     }
   }
   return { source_id: sourceId, canonical: slug, slugs: await factEntitySlugs(engine, sourceId, slug, { excludePrivate }) };
@@ -1255,7 +1251,6 @@ export async function readSlotHistory(
  * readable unslotted conversation transitions on the same entity (plus shown cross-entity mentions for scoped lead/vendor).
  */
 export async function slotWindows(engine: BrainEngine, scope: FactPoolScope, readScope: PageReadScope, facts: readonly FactCandidate[], known: EntityKeys | null): Promise<Map<number, Date>> {
-  if (lacksRawSql(engine)) return new Map();
   const slotted = facts.filter(f => f.entity_slug && f.dimension && f.value_hash && isSlotDimension(f.dimension));
   if (!slotted.length) return new Map();
   const entities = [...new Map(slotted.map(f => [f.source_id + '\u0000' + f.entity_slug, f])).values()];

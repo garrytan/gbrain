@@ -1,27 +1,4 @@
-/**
- * BrainEngine parity: the private-page rule on the reads and embeddings members the Rust store serves under
- * `excludePrivate`, with the owner-only rule.
- *
- * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: for each of searchVector, getBacklinkCounts, getAdjacencyBoosts, supersedingPageSlugs, resolveAliases,
- *    aliasCanonicalRefs, getSalienceScores, getContentFlagsByPageIds, getUnverifiedExtractionPageIds, getEffectiveDates,
- *    getLinks, getBacklinks, getTimeline, getPage and listPages, a brain that holds a private page, a page of an owner-only source, a concept synthesized from an owner-only page, pages
- *    of another source and pages a rename moved answers the same on every arm. PGLite's answer is asserted in the case, so a
- *    Rust refusal never stands in for an answer nobody checked.
- *  - Regression: a Rust arm that returns a page the SQL policy hides. These members called the store's page policy with no
- *    owner-only sources, so `excludePrivate` returned the page of an owner-only source, and a concept derived from it, on the
- *    Rust arm only (keyword search had the same leak until the owner-only rule reached the store's copy of the policy).
- *    The Rust page, link and timeline reads refused `excludePrivate` (capability_missing in shadow mode), so they were
- *    never compared; they refuse on master and answer with the fix.
- *  - Contract (unread options): `requireSafeChunks` and an empty `takesHoldersAllowList` change nothing on getLinks,
- *    getBacklinks, getTimeline, getPage and listPages on any arm, while the same values do change listTakes and keyword
- *    search, so the case would fail if one of the five reads started to read them.
- *  - Why existing coverage misses it: the excludePrivate cases of search-reads.test.ts and links.test.ts seed no owner-only
- *    source, and search-privacy.test.ts reads only the keyword and chunk members.
- *  - Seam: none for the cases (typed methods only). Page ids are engine-dependent, so every case maps them back to slugs.
- *    One further test reads the Rust arm's own engine, because a parity case counts a refusal as a pass.
- */
-import { describe, expect, test } from 'bun:test';
+
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
 import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
@@ -36,6 +13,7 @@ import { openPages } from '../../src/core/access/open-pages.ts';
 import { addMember } from '../../src/core/access/members.ts';
 import { setOwner } from '../../src/core/access/owner.ts';
 import { removeSource } from '../../src/core/sources-ops.ts';
+import { describe, expect, test } from 'bun:test';
 
 const { parityTest, arms } = parityArms(testBackends());
 

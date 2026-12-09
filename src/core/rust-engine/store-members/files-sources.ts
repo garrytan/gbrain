@@ -17,3 +17,9 @@ async function sourceRecord(brain: StoreBrain, member: string, sourceId: string)
 
 export const sourceIdExists: StoreMember<[sourceId: string], boolean> = async (brain, sourceId) =>
   (await sourceRecord(brain, 'sourceIdExists', sourceId)) !== undefined;
+
+/** The checkout path, null when the source has none (or an empty one) or does not exist. */
+export const readSourceLocalPathForVerify: StoreMember<[sourceId: string], string | null> = async (brain, sourceId) => {
+  const row = await sourceRecord(brain, 'readSourceLocalPathForVerify', sourceId);
+  return row?.local_path ? String(row.local_path) : null;
+};

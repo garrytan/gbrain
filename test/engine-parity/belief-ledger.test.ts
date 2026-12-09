@@ -130,6 +130,30 @@ describe('engine parity: belief ledger writes', () => {
   );
 
   parityTest(
+    'readBeliefHistoryRows hides a marked page history through typed ledger writes',
+    { methods: ['putPage', 'readLedgerSource', 'mintBeliefLifetime', 'insertBeliefEvents', 'markNeedsRederive', 'readBeliefHistoryRows'] },
+    async (engine) => {
+      const sourceId = 'default';
+      const slug = 'notes/private-history';
+      const page = await engine.putPage(slug, {
+        type: 'note', title: 'Private history', compiled_truth: 'private history canary', timeline: '',
+      });
+      const incarnation = (await engine.readLedgerSource(sourceId))!.incarnation;
+      const lifetime = '00000000-0000-4000-8000-0000000000d1';
+      await engine.mintBeliefLifetime({ lifetime, sourceId, incarnation, slug, pageId: page.id });
+      await engine.insertBeliefEvents([event(incarnation, 'a0b1c2d3', 0, {
+        page_lifetime: lifetime, slug, subject_kind: 'page', subject_key: '["page"]', event_type: 'page.published',
+        visibility: 'private', value: JSON.stringify({ deleted: false }), claim_fp: null,
+      })]);
+      await engine.markNeedsRederive('pages', [String(page.id)], sourceId, null, 'input_purged', []);
+      const rows = await engine.readBeliefHistoryRows({ sourceId, slug, subjectKey: null, afterId: 0, limit: 100,
+        recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false });
+      expect(rows).toEqual([]);
+      return rows;
+    },
+  );
+
+  parityTest(
     'a failed insertBeliefEvents keeps the ids its rows took, as a sequence does, so the next insert ids match',
     { methods: ['readLedgerSource', 'insertBeliefEvents', 'readBeliefHistoryRows'] },
     async (engine) => {
