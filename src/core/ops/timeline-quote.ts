@@ -1,6 +1,6 @@
-import type { OperationContext } from './contract.ts';
+import { opError, type OperationContext } from './contract.ts';
 import { remoteReadPolicyPart, remoteTargetHidden } from '../persistence/page-visibility.ts';
-import { filterSourceBlocks } from '../timeline-source-blocks.ts';
+import { filterSourceBlocks, hiddenSourceSlugs } from '../timeline-source-blocks.ts';
 import { hasUnambiguousTranscriptLine, isOperatorMeetingRef } from '../search/operator-meetings.ts';
 import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
 
@@ -57,4 +57,19 @@ export async function quoteTimelineRows<T extends { page_id: number; summary: st
  */
 export async function withoutHiddenSourceBullets(ctx: Pick<OperationContext, 'engine'>, sourceId: string, body: string): Promise<string> {
   return filterSourceBlocks(ctx.engine, sourceId, body, source => remoteTargetHidden(ctx.engine, true, sourceId, source));
+}
+
+/**
+ * D3 (carbon NEW-3): a segmented page's remote window, grep and fetch reads cannot splice around a hidden citation
+ * block without leaking its bytes, so they refuse instead, with a named reason, whenever one exists for this caller.
+ */
+export async function assertNoHiddenSourceBlocks(ctx: Pick<OperationContext, 'engine' | 'remote'>, sourceId: string,
+  bodies: readonly string[], what: string): Promise<void> {
+  if (ctx.remote === false) return;
+  const hidden = await hiddenSourceSlugs(ctx.engine, sourceId, bodies, at => remoteTargetHidden(ctx.engine, true, sourceId, at));
+  if (hidden.size > 0) {
+    throw opError('permission_denied', `${what} cites a page this reader cannot read, so no window read ran.`,
+      'Read the page whole (get_page include_content), or ask a reader of the cited page for the text you need.',
+      { reason: 'hidden_source_blocks', retryable: false });
+  }
 }

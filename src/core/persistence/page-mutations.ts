@@ -35,7 +35,7 @@ import { contentSizeHold, frontmatterBodyOffset, parseMarkdownHead } from '../ma
 import { dataFrontmatter, dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { admitWrite, assertPageRequestIdentity, assertReplayIntent, getWriteRequest, intentDigest, type WriteAdmission } from './journal.ts';
-import { submissionAuthority, authorizeStoredRequest, sharedWriterRow } from './authority.ts';
+import { assertCallerSnapshotLive, submissionAuthority, authorizeStoredRequest, sharedWriterRow } from './authority.ts';
 import { currentVerifiedLocalWriter, hostIdFor, readLocalWriter, registerLocalWriter, withVerifiedLocalRegistration } from './identity.ts';
 import type { BrainEngine } from '../engine.ts';
 import { requirePurgePathServed } from './purge-path-members.ts';
@@ -434,6 +434,8 @@ export async function preparePageAdmission(ctx: OperationContext,
     serverComposed?: true }
 ): Promise<{ prior: WriteRequest; admission?: undefined; typeWarning?: undefined; slugAdvisory?: undefined; secretsRedacted?: undefined }
   | { prior?: undefined; admission: WriteAdmission; typeWarning: PageTypeWarning | null; slugAdvisory: string | null; secretsRedacted: SecretsRedacted | null }> {
+  // D1(d): a stale caller snapshot (a rebind or a revoked group) refuses before reader validation answers first.
+  await assertCallerSnapshotLive(ctx);
   // A body over the page ceiling can never be admitted: refuse it as a caller error before the journal
   // reserves intent bytes, so an oversized write never reads as retryable queue_capacity.
   const body = input.params.content;
@@ -634,6 +636,9 @@ export async function preparePageAdmission(ctx: OperationContext,
       if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, ctx.remote !== false, target.edits, target.within, undefined, undefined, hiddenSources);
       else applyPageSectionEdit(snapshot.page, snapshot.tags, ctx.remote !== false, target.section, undefined, undefined, hiddenSources);
     } else {
+      // D3/D7: a segmented body's citation blocks can cross segment boundaries, so a remote edit refuses (named
+      // reason) while any hidden one exists for this caller, instead of splicing raw segment bytes around it.
+      if (ctx.remote !== false) await (await import('../ops/get-page-body.ts')).assertSegmentedReadsPermitted(ctx, snapshot.page, undefined, snapshot.revision);
       await assertSegmentedEditFences(ctx.engine, snapshot.page, target.kind === 'edits' ? target.within : undefined, ctx.remote !== false);
     }
   }

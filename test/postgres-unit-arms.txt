@@ -398,6 +398,7 @@ test/engine-parity/harness-consumer-stop.test.ts
 test/engine-parity/held-fact-folder-rule.test.ts
 test/engine-parity/held-fence-cells.test.ts
 test/engine-parity/hidden-exact-identity.test.ts
+test/engine-parity/hidden-edit-boundaries.test.ts
 test/engine-parity/hidden-refusals-2.test.ts
 test/engine-parity/hidden-refusals.test.ts
 test/engine-parity/holding-page-purges.test.ts
@@ -970,6 +971,7 @@ test/keep-checkout-publish-stderr.test.ts
 test/keyword-statement-timeout-knob-6495.test.ts
 test/keyword-timeout-negative-cache-6495.test.ts
 test/keyword-timeout-rerun-7082.test.ts
+test/known-as-of-hidden-citation.test.ts
 test/known-as-of-owner-r94.test.ts
 test/label-only-repairs.test.ts
 test/label-repair-derived-stamps-gst2603.test.ts

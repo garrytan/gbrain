@@ -64,6 +64,9 @@ import { normalizeSectionHeading, scanMarkdownSectionsStream } from '../markdown
 import { renderTrustedText, type TrustFields } from '../eligibility/labels.ts';
 import { fenceTranscriptText, neutralizeToolCalls } from '../search/transcript-quote.ts';
 import { pageTrustForRead, quotedPageMeta, type QuarantinedView } from './get-page-projection.ts';
+import { assertNoHiddenSourceBlocks, withoutHiddenSourceBullets } from './timeline-quote.ts';
+import { hiddenSourceSlugs } from '../timeline-source-blocks.ts';
+import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { chunkGenerationProbe, chunkManifestReads } from '../search/safe-chunks.ts';
 import { GET_PAGE_SLICE_PARAMS, parseSliceRequest, readGrep, readSectionWithSpan, sliceCharBudget, type SliceRequest } from './get-page-slice.ts';
 import { inspectSlugLineAnchor, LINE_ANCHOR_CONTEXT, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor, type SlugLineAnchorResult } from '../line-anchors.ts';
@@ -440,25 +443,27 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
         fix: sizeFix(page.slug, page.source_id, "Returns the current revision and outline; search again for a current chunk_id.") });
   }
   // GST-2891: a caller whose fact reads are world-only reads the chunk without the fence rows held from it.
-  const chunkText = worldOnlyFacts(ctx.remote)
+  let chunkText = worldOnlyFacts(ctx.remote)
     ? (await dropHeldFenceRows(ctx.engine, [{ source_id: page.source_id, slug: page.slug, chunk_text: row.chunk_text }]))[0]?.chunk_text ?? ''
     : row.chunk_text;
+  // D2: the chunk itself answers through the same hidden-citation filter as the page body.
+  if (ctx.remote !== false) chunkText = await withoutHiddenSourceBullets(ctx, page.source_id, chunkText);
   const chunk = { chunk_source: row.chunk_source,
     projected_byte_start: row.projected_byte_start == null ? null : Number(row.projected_byte_start),
     projected_byte_end: row.projected_byte_end == null ? null : Number(row.projected_byte_end) };
   if (doc.segments) {
-    const found = await doc.segments.aroundChunk({ ...chunk, occurrence_id: Number(row.occurrence_id), chunk_text: row.chunk_text }, contextLines, maxBytes);
+    const found = await doc.segments.aroundChunk({ ...chunk, occurrence_id: Number(row.occurrence_id), chunk_text: chunkText }, contextLines, maxBytes);
     return found
       ? { window: found.window, chunkText, anchor: 'stored_span', span: { byte_start: found.span.start, byte_end: found.span.end } }
       : { window: null, chunkText, anchor: 'chunk_only' };
   }
   const inline = doc.inline!;
   const stored = chunkDocumentSpan(inline, chunk);
-  if (stored && spanHoldsChunk(inline, stored, row.chunk_text)) {
+  if (stored && spanHoldsChunk(inline, stored, chunkText)) {
     return { window: windowAround(inline.bytes, stored, contextLines, maxBytes), chunkText, anchor: 'stored_span', span: { byte_start: stored.start, byte_end: stored.end } };
   }
   // No stored span (a chunk written before spans were recorded) or a stale one: accept a text match only when it is unique.
-  const needle = Buffer.from(row.chunk_text.trim(), 'utf8');
+  const needle = Buffer.from(chunkText.trim(), 'utf8');
   if (needle.length >= 16) {
     const at = inline.bytes.indexOf(needle);
     if (at !== -1 && inline.bytes.indexOf(needle, at + 1) === -1) {
@@ -539,7 +544,8 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, 
   } else {
     seg = await segmentedReadDocument(ctx.engine, body);
     size = { total_bytes: seg.total, total_lines: await readViewLines(seg, revision), ...(seg.timelineByte >= 0 ? { timeline_byte_start: seg.timelineByte } : {}),
-      ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, ctx.remote !== false) : {}) };
+      ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, ctx.remote !== false,
+        ctx.remote === false ? undefined : async text => await containsHiddenSourceBlock(ctx, page.source_id, text)) : {}) };
   }
   return { size, doc: {
     total: seg.total, segmented: true, segments: seg,
@@ -702,6 +708,20 @@ async function noneResult(ctx: OperationContext, page: Page, out: Record<string,
  * The partial (none / outline / window / auto-above-threshold) response. Never
  * carries compiled_truth, timeline or content.
  */
+/** D8: does this text hold a citation bullet of a page this caller cannot read? (Tail digests stay withheld when so.) */
+async function containsHiddenSourceBlock(ctx: OperationContext, sourceId: string, text: string): Promise<boolean> {
+  return (await hiddenSourceSlugs(ctx.engine, sourceId, [text], at => remoteTargetHidden(ctx.engine, true, sourceId, at))).size > 0;
+}
+
+/** D3: a segmented body's citation blocks can cross segment boundaries, so a remote partial or fetch read refuses
+ * (named reason) while any hidden one exists for this caller, instead of splicing raw segment bytes around it. */
+export async function assertSegmentedReadsPermitted(ctx: OperationContext, page: Page, pin: PartialReadInput['pin'], revision: string): Promise<void> {
+  if (ctx.remote === false) return;
+  const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...pin, revision } });
+  const texts = await ctx.engine.readSegmentTexts(page.source_id, body.rows.map(r => r.sha256));
+  await assertNoHiddenSourceBlocks(ctx, page.source_id, [...texts.values()].map(t => Buffer.from(t).toString('utf8')), 'This page');
+}
+
 export async function readPartialBody(ctx: OperationContext, input: PartialReadInput, req: BodyRequest): Promise<Record<string, unknown>> {
   const { page, revision, tags, quarantined, trust, extras } = input;
   const neutralize = input.neutralize === true && req.view !== 'markdown';
@@ -718,7 +738,12 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
   const markdown = req.view === 'markdown';
   let doc: WindowDocument;
   let size: Record<string, unknown>;
-  if (isSegmentedPage(page)) ({ doc, size } = await segmentedWindows(ctx, input, req, mode));
+  if (isSegmentedPage(page)) {
+    // D3: a segmented body's citation blocks can cross segment boundaries, so a remote window, grep or fetch read
+    // refuses (named reason) while any hidden one exists, instead of splicing raw segment bytes around it.
+    await assertSegmentedReadsPermitted(ctx, page, input.pin, revision);
+    ({ doc, size } = await segmentedWindows(ctx, input, req, mode));
+  }
   else {
     const whole: PageDocument = markdown
       ? { bytes: Buffer.from(serializePageToMarkdown(input.visibleBody, tags), 'utf8'), timelineByte: -1 }
@@ -727,7 +752,8 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
       total_bytes: whole.bytes.length, total_lines: totalLines(whole.bytes),
       ...(whole.timelineByte >= 0 ? { timeline_byte_start: whole.timelineByte } : {}),
       ...(markdown ? { sha256: sha256Hex(whole.bytes) } : {}),
-      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, ctx.remote !== false) : {}),
+      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, ctx.remote !== false,
+        ctx.remote === false ? undefined : async text => await containsHiddenSourceBlock(ctx, page.source_id, text)) : {}),
     };
     doc = inlineDocument(whole);
   }

@@ -15,7 +15,7 @@ import { opError } from './contract.ts';
 import { hostFix, opTransport, readFix } from './op-fix.ts';
 import { renderAction, type Action } from '../agent-output.ts';
 import { assertExplicitSourceLive, federatedSearchScope, pageNotFoundError, parseSourceIdParam, readHolders, validatePageSlug } from './context.ts';
-import { inlineBodyBytes } from './get-page-body.ts';
+import { assertSegmentedReadsPermitted, inlineBodyBytes } from './get-page-body.ts';
 import { withoutHiddenSourceBullets } from './timeline-quote.ts';
 import { pageTrustForRead, readQuarantined } from './get-page-projection.ts';
 import { admitsTrust, type TrustTier } from '../trust/tier.ts';
@@ -226,6 +226,8 @@ async function editionView(ctx: OperationContext, identity: Identity, e: Edition
   let total: number, slice: WindowSlice, lines: number | undefined;
   if (e.segmented) {
     try {
+      // D11/D3: a segmented edition's remote window read refuses while a hidden citation block exists in its body.
+      await assertSegmentedReadsPermitted(ctx, { id: identity.id, source_id: identity.source_id } as never, undefined, (meta as { revision: string }).revision);
       const body = await openSegmentedBody(ctx.engine, { pageId: identity.id, ...(e.generation !== undefined ? { generation: e.generation } : {}), hideHeld: worldOnlyFacts(ctx.remote) });
       const seg = await segmentedReadDocument(ctx.engine, body);
       total = seg.total;

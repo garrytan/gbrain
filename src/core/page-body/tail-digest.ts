@@ -37,8 +37,11 @@ export async function inlineRegions(engine: Pick<BrainEngine, 'readInlinePageReg
 }
 
 /** get_page body:'none' for an inline page: the digest of its last non-empty region's tail, as tailDigest reports a segmented page's. */
-export async function inlineTailDigest(engine: Pick<BrainEngine, 'readInlinePageRegions'>, pageId: number, remote: boolean): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
+export async function inlineTailDigest(engine: Pick<BrainEngine, 'readInlinePageRegions'>, pageId: number, remote: boolean,
+  hiddenIn?: (text: string) => Promise<boolean>): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
   const { truth, timeline } = await inlineRegions(engine, pageId);
   const tail = timeline ? inlineRegionTail(timeline, 'timeline') : inlineRegionTail(truth, 'truth');
-  return remote && tail.guarded ? {} : { tail_sha256: tailSha256(tail), tail_region: tail.region };
+  // D8: a tail whose region holds a hidden citation block is a hash oracle on hidden text, so it stays withheld too.
+  if (remote && (tail.guarded || (hiddenIn && await hiddenIn(timeline || truth)))) return {};
+  return { tail_sha256: tailSha256(tail), tail_region: tail.region };
 }

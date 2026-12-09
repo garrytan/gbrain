@@ -81,7 +81,9 @@ export type ParsedEditTarget =
 export interface EditWorkLimits { maxScanBytes?: number; maxGrowthBytes?: number; }
 /** A stored-body byte range (truth bytes then timeline bytes, as get_page window reads return it in `edit_target`) that every match must lie in. */
 export interface EditWithin { byte_start: number; byte_end: number; }
-interface Segment { canonical: string; view: string; editable: boolean; }
+interface Segment { canonical: string; view: string; editable: boolean; /** A citation block the reader cannot see (zero view): a match may run across it, never into it. */ hiddenSource?: boolean; }
+/** Where one segment sits in the view (`start`..`end`) and canonical (`canonical`) text while matching an edit. */
+type EditRange = { start: number; end: number; index: number; canonical: number };
 
 const MARKERS = [FACTS_FENCE_BEGIN, FACTS_FENCE_END, TAKES_FENCE_BEGIN, TAKES_FENCE_END];
 const MARKER_PATTERN = new RegExp(MARKERS.map(m => m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
@@ -327,14 +329,26 @@ function bodySegments(body: string, remote: boolean, segmented: boolean, omitRow
   }
   if (open) throw unrepairedFence();
   if (cursor < body.length) segments.push(text(body.slice(cursor)));
-  return hiddenSources?.size ? segments.flatMap(segment => {
+  if (!hiddenSources?.size) return segments;
+  // The block separator newline rides on the FOLLOWING block (canonical_i = (i > 0 ? '\n' : '') + block.text), so a
+  // hidden block renders as nothing and the visible view keeps filterSourceBlocks' exact join. When a run of hidden
+  // blocks opens the region, the run absorbs that boundary too and the first visible block after it follows a
+  // zero-view separator piece, so the view starts at its own text with no leading newline.
+  return segments.flatMap(segment => {
     if (!segment.editable) return [segment];
-    const blocks = sourceBlocks(segment.canonical);
-    return blocks.map((block, index) => {
-      const canonical = block.text + (index < blocks.length - 1 ? '\n' : '');
-      return hiddenSources.has(block.source) ? { canonical, view: '', editable: false } : text(canonical);
+    const pieces: Segment[] = [];
+    let sawVisible = false;
+    sourceBlocks(segment.canonical).forEach((block, index) => {
+      if (hiddenSources.has(block.source)) {
+        pieces.push({ canonical: (index > 0 ? '\n' : '') + block.text, view: '', editable: false, hiddenSource: true });
+        return;
+      }
+      if (index > 0 && !sawVisible) pieces.push({ canonical: '\n', view: '', editable: false, hiddenSource: true });
+      pieces.push(text((index > 0 && sawVisible ? '\n' : '') + block.text));
+      sawVisible = true;
     });
-  }) : segments;
+    return pieces;
+  });
 }
 
 function text(value: string): Segment { return { canonical: value, view: value, editable: true }; }
@@ -372,8 +386,8 @@ const join = (segments: Segment[], key: 'canonical' | 'view') => segments.map(se
  * (GST-3058) reads its fences as stored in get_page but still matches against the remote fence view here; fences are
  * never editable, so only text inside a fence differs.
  */
-export function editableView(page: Page, tags: string[], remote: boolean): string {
-  return join(pageSegments(page, tags, remote), 'view');
+export function editableView(page: Page, tags: string[], remote: boolean, omitRows?: ReadonlySet<number>, hiddenSources?: ReadonlySet<string>): string {
+  return join(pageSegments(page, tags, remote, omitRows, hiddenSources), 'view');
 }
 
 function growthCeilingError(growthBytes: number, maxGrowthBytes: number): OperationError {
@@ -416,40 +430,69 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
   };
   const storedByte = (pos: number) => pos >= head && pos <= head + truth.length ? Buffer.byteLength(truth.slice(0, pos - head), 'utf8')
     : page.timeline && pos >= timelineAt && pos <= timelineAt + timeline.length ? Buffer.byteLength(truth, 'utf8') + Buffer.byteLength(timeline.slice(0, pos - timelineAt), 'utf8') : -1;
+  // Stored-byte spans of the hidden citation blocks (from the segments as read), and a stored -> visible byte map:
+  // a position at or inside a hidden block sits on the boundary after it (the block renders as nothing), so a
+  // `within` range over visible text measures the same whether or not hidden blocks exist elsewhere in the page.
+  const hiddenSpans: Array<{ start: number; end: number }> = [];
+  let scanAt = 0;
+  for (const segment of segments) {
+    const byteAt = storedByte(scanAt);
+    if (segment.hiddenSource && byteAt >= 0) hiddenSpans.push({ start: byteAt, end: byteAt + Buffer.byteLength(segment.canonical, 'utf8') });
+    scanAt += segment.canonical.length;
+  }
+  const visibleByte = (p: number) => p < 0 ? -1 : hiddenSpans.reduce((v, span) => v - Math.max(0, Math.min(p, span.end) - span.start), p);
   if (remote && within) {
     let at = 0;
     for (const segment of segments) {
-      if (segment.view !== segment.canonical && Math.max(0, storedByte(at)) < within.byte_end) throw hiddenWithinError();
+      // A hidden citation block never refuses (its zero view maps inside a `within` to the boundary after it);
+      // any other differing segment (fence text the view rewrites) still does.
+      if (segment.view !== segment.canonical && !segment.hiddenSource && Math.max(0, storedByte(at)) < within.byte_end) throw hiddenWithinError();
       at += segment.canonical.length;
     }
   }
   const inRange = (start: number, end: number) => {
     if (!within) return true;
     const s = storedByte(original(start, 'start')), e = storedByte(original(end, 'end'));
-    return s >= 0 && e >= 0 && s >= within.byte_start && e <= within.byte_end;
+    if (s < 0 || e < 0) return false;
+    const vs = visibleByte(s), ve = visibleByte(e), ws = visibleByte(within.byte_start), we = visibleByte(within.byte_end);
+    return vs >= ws && ve <= we;
   };
   let netGrowth = 0;
   edits.forEach((edit, index) => {
     const view = join(segments, 'view');
-    const ranges: Array<{ start: number; end: number; index: number; canonical: number }> = [];
+    const ranges: EditRange[] = [];
     let offset = 0, canonicalOffset = 0;
     segments.forEach((segment, i) => {
       ranges.push({ start: offset, end: offset + segment.view.length, index: i, canonical: canonicalOffset });
       offset += segment.view.length; canonicalOffset += segment.canonical.length;
     });
     const inside = (at: number) => ranges.find(r => segments[r.index].editable && at >= r.start && at + edit.old_text.length <= r.end);
+    // A match may start in one editable piece, run across adjacent zero-view hidden citation blocks, and continue in
+    // the next editable piece (the caller's view removed the hidden text between them). A match touching a hidden
+    // block only at its boundary stays an ordinary in-piece match; anything else across non-editable text refuses.
+    const across = (at: number) => {
+      const end = at + edit.old_text.length;
+      const touched = ranges.filter(r => (r.start < end && r.end > at) || (r.start === r.end && r.start > at && r.start < end));
+      const first = touched[0], last = touched[touched.length - 1];
+      if (!first || !last || first === last || !segments[first.index].editable || !segments[last.index].editable) return undefined;
+      if (!touched.slice(1, -1).every(r => segments[r.index].hiddenSource === true)) return undefined;
+      return { first, last };
+    };
     const expected = edit.expect_matches ?? 1;
     // Explicit expect_matches (1..100) uses non-overlapping counting; omitting expect_matches retains legacy uniqueness semantics.
     const nonOverlapping = edit.expect_matches !== undefined;
     const cap = edit.expect_matches !== undefined ? expected + 1 : Number.POSITIVE_INFINITY;
-    const allowed: Array<{ at: number; range: { start: number; end: number; index: number; canonical: number } }> = [];
+    const allowed: Array<{ at: number; range: EditRange; cross?: { first: EditRange; last: EditRange } }> = [];
     let protectedHit = false;
     for (let at = view.indexOf(edit.old_text); at !== -1 && allowed.length < cap; ) {
       const hitRange = inside(at);
-      if (hitRange) {
-        const cStart = hitRange.canonical + at - hitRange.start;
-        if (!within || inRange(cStart, cStart + edit.old_text.length)) {
-          allowed.push({ at, range: hitRange });
+      const cross = hitRange ? undefined : across(at);
+      if (hitRange || cross) {
+        const cStart = hitRange ? hitRange.canonical + at - hitRange.start : cross!.first.canonical + at - cross!.first.start;
+        const cEnd = hitRange ? cStart + edit.old_text.length
+          : cross!.last.canonical + (at + edit.old_text.length - cross!.last.start);
+        if (!within || inRange(cStart, cEnd)) {
+          allowed.push({ at, range: hitRange ?? cross!.first, cross });
           at = view.indexOf(edit.old_text, at + (nonOverlapping ? edit.old_text.length : 1));
           continue;
         }
@@ -488,12 +531,25 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
     // Apply right-to-left so earlier matches keep exact canonical/segment offsets and original() maps cleanly.
     const nextSegments = segments.slice();
     for (let k = allowed.length - 1; k >= 0; k--) {
-      const { at, range } = allowed[k]!;
+      const { at, range, cross } = allowed[k]!;
       const seg = nextSegments[range.index]!;
-      const local = at - range.start;
-      const replaced = seg.canonical.slice(0, local) + edit.new_text + seg.canonical.slice(local + edit.old_text.length);
-      applied.push({ start: range.canonical + local, oldLen: edit.old_text.length, newLen: edit.new_text.length });
-      nextSegments[range.index] = text(replaced);
+      if (!cross) {
+        const local = at - range.start;
+        const replaced = seg.canonical.slice(0, local) + edit.new_text + seg.canonical.slice(local + edit.old_text.length);
+        applied.push({ start: range.canonical + local, oldLen: edit.old_text.length, newLen: edit.new_text.length });
+        nextSegments[range.index] = text(replaced);
+        continue;
+      }
+      // A match across zero-view hidden blocks rewrites only the visible view: the right piece drops the matched head
+      // of its canonical, the left piece's matched tail becomes the replacement, and the hidden blocks' canonical text
+      // between them is re-inserted unchanged in the resulting canonical content.
+      const firstSeg = nextSegments[cross.first.index]!, lastSeg = nextSegments[cross.last.index]!;
+      const localA = at - cross.first.start;
+      const localB = at + edit.old_text.length - cross.last.start;
+      applied.push({ start: cross.last.canonical, oldLen: localB, newLen: 0 });
+      nextSegments[cross.last.index] = text(lastSeg.canonical.slice(localB));
+      applied.push({ start: cross.first.canonical + localA, oldLen: firstSeg.canonical.length - localA, newLen: edit.new_text.length });
+      nextSegments[cross.first.index] = text(firstSeg.canonical.slice(0, localA) + edit.new_text);
     }
     segments = nextSegments;
   });

@@ -1247,9 +1247,9 @@ const query: Operation = {
     const latency_ms = Date.now() - startedAt;
 
     const queryScope = { ...querySourceScope, excludePrivate, detail };
-    const page = await queryFillPage(ctx.engine, where, found, reference, results, crag.escalated, () => resolveEffectiveLimit(ctx, p), hits => opStages(hits, false),
+    const page = await queryFillPage(ctx.engine, where, found, reference, await withoutHiddenCitationHits(ctx, p, results), crag.escalated, () => resolveEffectiveLimit(ctx, p), hits => opStages(hits, false),
       t => [t.results, t.fanned.fanout, t.fanned.entity, t.pageCapMeta, t.grade], rows => withEvidence(ctx, p, rows, plan, queryScope, capturedMeta));
-    results = page.results;
+    results = await withoutHiddenCitationHits(ctx, p, page.results);
     const { declarations, fanned } = page;
 
     // v0.37.0 (D11): op-layer last_retrieved_at write-back. Same shape as the
@@ -1338,7 +1338,8 @@ const assemble_evidence: Operation = {
       detail: p.detail as 'low' | 'medium' | 'high' | undefined,
       caller: { remote: ctx.remote !== false, ...scope, excludePrivate },
     });
-    return ctx.remote !== false ? out : { ...out, results: await stampPageTrust(ctx.engine, out.results, scope.minTrust) };
+    const filtered = await withoutHiddenCitationHits(ctx, p, out.results);
+    return ctx.remote !== false ? { ...out, results: filtered } : { ...out, results: await stampPageTrust(ctx.engine, filtered, scope.minTrust) };
   },
 };
 

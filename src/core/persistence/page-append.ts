@@ -217,7 +217,23 @@ async function regionTail(engine: BrainEngine, snapshot: PageSnapshot, region: A
   }
   const { truth, timeline } = await inlineRegions(engine, Number(snapshot.page.id));
   const target = targetRegion(region, !!timeline);
-  return inlineRegionTail(target === 'timeline' ? timeline : truth, target);
+  const tail = inlineRegionTail(target === 'timeline' ? timeline : truth, target);
+  // D8: a tail whose region holds a hidden citation block is a hash oracle, so it guards exactly like a fence tail.
+  if (tail && !tail.guarded && await regionHoldsHiddenCitation(engine, snapshot.page.source_id, target === 'timeline' ? timeline : truth)) {
+    return { ...tail, guarded: true };
+  }
+  return tail;
+}
+
+/** Does this region text cite a page the current caller cannot read? (Never refuses an append on a read error.) */
+async function regionHoldsHiddenCitation(engine: BrainEngine, sourceId: string, text: string): Promise<boolean> {
+  try {
+    const { hiddenSourceSlugs } = await import('../timeline-source-blocks.ts');
+    const { remoteTargetHidden } = await import('./page-visibility.ts');
+    return (await hiddenSourceSlugs(engine, sourceId, [text], at => remoteTargetHidden(engine, true, sourceId, at))).size > 0;
+  } catch {
+    return false;
+  }
 }
 
 function tailChangedError(sourceId: string, slug: string, tail: RegionTail | null): { fix: ReturnType<typeof readFix>; detail: string } {
