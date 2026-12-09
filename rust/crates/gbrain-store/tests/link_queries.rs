@@ -332,6 +332,200 @@ fn replace_derived_links_accepts_meeting_and_transcript_attendance_origins_only(
 }
 
 #[test]
+fn retired_attendance_origins_refuse_forward_and_reversed_rows_without_persisting_a_batch() {
+    let b = Brain::new("lq-retired-attendance");
+    let (_, person_rev) = b.page("people/alice-example", "default", "person");
+    b.page("notes/good-target", "default", "note");
+    let inc = b.incarnation("default");
+    let put = |slug: &str, frontmatter: Value| -> String {
+        let input: PageInput = serde_json::from_value(json!({
+            "type": "meeting", "title": slug, "compiled_truth": "Attendees: Alice Example",
+            "frontmatter": frontmatter,
+        }))
+        .unwrap();
+        let options: PutPageOptions =
+            serde_json::from_value(json!({"sourceId": "default", "index": false})).unwrap();
+        b.store.put_page(slug, &input, &options).unwrap()["knowledge_revision"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let item = |origin: &str, revision: &str, reversed: bool| -> DerivedItem {
+        let (from_slug, to_slug) = if reversed {
+            ("people/alice-example", origin)
+        } else {
+            (origin, "people/alice-example")
+        };
+        serde_json::from_value(json!({
+            "origin": {"slug": origin, "sourceId": "default", "expectedRevision": revision, "sourceIncarnation": inc},
+            "producers": ["markdown"],
+            "rows": [{
+                "from_slug": from_slug, "to_slug": to_slug, "from_source_id": "default", "to_source_id": "default",
+                "link_type": "attended", "link_source": "markdown", "origin_slug": origin, "origin_source_id": "default",
+            }],
+            "expectedEndpoints": [{"slug": "people/alice-example", "sourceId": "default", "revision": person_rev}],
+        }))
+        .unwrap()
+    };
+    let good = |origin: &str, revision: &str| {
+        derived(origin, revision, &inc, &[("notes/good-target", "cites")])
+    };
+
+    for (name, frontmatter, reversed, should_refuse) in [
+        (
+            "canonical-false-forward",
+            json!({"canonical": false}),
+            false,
+            true,
+        ),
+        (
+            "canonical-no-forward",
+            json!({"canonical": "No"}),
+            false,
+            true,
+        ),
+        (
+            "superseded-by-reversed",
+            json!({"superseded_by": "meetings/live"}),
+            true,
+            true,
+        ),
+        (
+            "merged-into-reversed",
+            json!({"merged_into": "meetings/live"}),
+            true,
+            true,
+        ),
+        (
+            "status-alias-forward",
+            json!({"status": "historical-retired-alias"}),
+            false,
+            true,
+        ),
+        (
+            "status-redirect-reversed",
+            json!({"status": "Redirected to meetings/live"}),
+            true,
+            true,
+        ),
+        (
+            "status-unicode-i-alias-forward",
+            json!({"status": "\u{0130}alias"}),
+            false,
+            true,
+        ),
+        (
+            "status-unicode-k-alias-reversed",
+            json!({"status": "\u{212A}alias"}),
+            true,
+            true,
+        ),
+        (
+            "status-unicode-i-within-word-live",
+            json!({"status": "al\u{0130}as"}),
+            false,
+            false,
+        ),
+        (
+            "status-unicode-k-within-word-live",
+            json!({"status": "al\u{212A}as"}),
+            true,
+            false,
+        ),
+        (
+            "canonical-boolean-false-forward",
+            json!({"canonical": false}),
+            false,
+            true,
+        ),
+        (
+            "canonical-array-live",
+            json!({"canonical": [false]}),
+            true,
+            false,
+        ),
+        (
+            "superseded-by-number-forward",
+            json!({"superseded_by": 0}),
+            false,
+            true,
+        ),
+        (
+            "merged-into-object-reversed",
+            json!({"merged_into": {}}),
+            true,
+            true,
+        ),
+        (
+            "status-array-alias-forward",
+            json!({"status": ["alias"]}),
+            false,
+            true,
+        ),
+        ("status-null-live", json!({"status": null}), true, false),
+        (
+            "status-boundary-live",
+            json!({"status": "redirects"}),
+            false,
+            false,
+        ),
+        (
+            "space-only-merged-live",
+            json!({"merged_into": "   "}),
+            true,
+            false,
+        ),
+    ] {
+        let retired = format!("meetings/{name}");
+        let good_origin = format!("notes/{name}");
+        let retired_rev = put(&retired, frontmatter);
+        let (_, good_rev) = b.page(&good_origin, "default", "note");
+        let result = b.store.replace_derived_links(&[
+            good(&good_origin, &good_rev),
+            item(&retired, &retired_rev, reversed),
+        ]);
+        if should_refuse {
+            let err = result.unwrap_err();
+            assert_eq!(
+                err.message,
+                "attendance_retired: Canonical attendance requires a live non-retired origin",
+                "{name}"
+            );
+            assert!(
+                b.out(&retired).is_empty(),
+                "{name}: rejected attendance persisted"
+            );
+            assert!(
+                b.out(&good_origin).is_empty(),
+                "{name}: prior batch item persisted"
+            );
+        } else {
+            assert_eq!(
+                result.unwrap(),
+                vec![json!({"created": 1, "removed": 0}); 2],
+                "{name}"
+            );
+            let persisted_from = if reversed {
+                "people/alice-example"
+            } else {
+                &retired
+            };
+            let persisted_to = if reversed {
+                &retired
+            } else {
+                "people/alice-example"
+            };
+            assert!(
+                b.out(persisted_from)
+                    .iter()
+                    .any(|row| row.contains(&format!(">{persisted_to}:attended:"))),
+                "{name}: live attendance was refused"
+            );
+        }
+    }
+}
+
+#[test]
 fn remove_by_pages_and_source_and_list_link_sources() {
     let b = Brain::new("lq-sources");
     b.source("other");

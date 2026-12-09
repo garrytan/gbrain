@@ -1,36 +1,64 @@
+import type { AccessMemberStatus } from '../../engine-sql/doctor-join.ts';
 import type { BrainEngine } from '../../engine.ts';
+import { withDates } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
-import { readAccessGroups, readAccessMembers } from './access-members.ts';
+type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A,R> : never;
+export const isAccessStateUnreadable: Member<'isAccessStateUnreadable'> = (brain) =>
+  storeCall({ member: 'isAccessStateUnreadable' }, () => brain.readAccessStateUnreadable());
 
-type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+export const listAccessMemberRows: Member<'listAccessMemberRows'> = async (brain, includeRemoved) =>
+  ((await storeCall({ member: 'listAccessMemberRows' }, () => brain.readAccessMembers({ includeRemoved }))) as Array<Record<string, unknown>>)
+    .map(row => withDates(row, ['disabled_at', 'tombstoned_at', 'created_at']));
 
+export const readFeedbackStatus: Member<'readFeedbackStatus'> = async (brain) => {
+  type Status = {
+    counts: { events: number; ratings_explicit: number; ratings_cited: number; weights_total: number; weights_off_neutral: number; last_rating_at: string | null; top_client_share_7d: number | null };
+    lowest: Array<{ source_id: string; slug: string; weight: number; low_ratings: number }>;
+    highest: Array<{ source_id: string; slug: string; weight: number }>;
+  };
+  const { counts, lowest, highest } = await storeCall({ member: 'readFeedbackStatus' }, () => brain.readFeedbackStatus()) as Status;
+  return {
+    events: Number(counts.events), ratings_explicit: Number(counts.ratings_explicit), ratings_cited: Number(counts.ratings_cited),
+    weights_total: Number(counts.weights_total), weights_off_neutral: Number(counts.weights_off_neutral),
+    last_rating_at: counts.last_rating_at ? new Date(counts.last_rating_at) : null,
+    top_client_share_7d: counts.top_client_share_7d == null ? null : Number(counts.top_client_share_7d),
+    lowest: lowest.map(r => ({ source_id: r.source_id, slug: r.slug, weight: Number(r.weight), low_ratings: Number(r.low_ratings) })),
+    highest: highest.map(r => ({ source_id: r.source_id, slug: r.slug, weight: Number(r.weight) })),
+  };
+};
+
+const byBytes = <T>(key: (row: T) => string) => (a: T, b: T) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
+
+export const listAccessMemberStatuses: Member<'listAccessMemberStatuses'> = async (brain) => {
+  const rows = await storeCall({ member: 'listAccessMemberStatuses' }, () => brain.readAccessMembers({ includeRemoved: true })) as
+    Array<{ id: string; disabled_at: string | null; tombstoned_at: string | null }>;
+  return rows.map(r => ({ id: r.id, status: (r.tombstoned_at !== null ? 'removed' : r.disabled_at !== null ? 'disabled' : 'enabled') as AccessMemberStatus }))
+    .sort(byBytes(r => r.id));
+};
+
+export const listAccessGroupMemberships: Member<'listAccessGroupMemberships'> = async (brain) => {
+  const groups = await storeCall({ member: 'listAccessGroupMemberships' }, () => brain.readAccessGroups(null)) as Array<{ id: string; members: string[] }>;
+  return groups.flatMap(g => g.members.map(member_id => ({ group_id: g.id, member_id })));
+};
+
+
+import { readAccessGroups } from './access.ts';
 const byteCmp = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
-
-// ---- the pages that name readers (the member-access checks), from the store's page records -------------------------
-
-/** One live page that names readers, as the store lists it (cli_reads/doctor_acc.rs `list_reader_pages`). */
 interface ReaderPage {
   id: number; source_id: string; slug: string; readers: string[]; updated_at: string; updated_us: number; writer: string | null;
   prior_names_readers: boolean | null;
 }
-
 const readerPages = (brain: Parameters<Member<'listMalformedReaderPages'>>[0], member: string, withinDays: number | null): Promise<ReaderPage[]> =>
   storeCall({ member }, () => brain.listReaderPages(withinDays)) as Promise<ReaderPage[]>;
-
-/** Live pages whose `readable_by` normalizes to nobody, by source then slug (the first `limit`), each with the total. */
 export const listMalformedReaderPages: Member<'listMalformedReaderPages'> = async (brain, limit) => {
   const malformed = (await readerPages(brain, 'listMalformedReaderPages', null)).filter(p => p.readers.length === 1 && p.readers[0] === '!nobody');
   return malformed.slice(0, limit).map(p => ({ source_id: p.source_id, slug: p.slug, total: malformed.length }));
 };
-
-/**
- * Readers named by pages that match no live member (`unknown`, or `retired` for a removed one) or no group (`unknown`, or
- * `empty_group` for one with no member), with the pages naming each and the first of them, by kind then reader in byte order.
- * A disabled member is a live one. Members and groups come from the store's access members.
- */
 export const listUnknownReaders: Member<'listUnknownReaders'> = async (brain, limit) => {
   const pages = await readerPages(brain, 'listUnknownReaders', null);
-  const members = new Map((await readAccessMembers(brain, { includeRemoved: true })).map(m => [m.id, m]));
+  const rows = await storeCall({ member: 'listUnknownReaders' }, () => brain.readAccessMembers({ includeRemoved: true })) as
+    Array<{ id: string; tombstoned_at: string | null }>;
+  const members = new Map(rows.map(m => [m.id, m]));
   const groups = new Map((await readAccessGroups(brain, null)).map(g => [g.id, g.members.length]));
   const classify = (reader: string): 'unknown' | 'retired' | 'empty_group' | null => {
     if (reader.startsWith('member:')) {
@@ -53,8 +81,6 @@ export const listUnknownReaders: Member<'listUnknownReaders'> = async (brain, li
   }
   return [...found.values()].sort((a, b) => byteCmp(a.kind, b.kind) || byteCmp(a.reader, b.reader)).slice(0, limit);
 };
-
-/** Live pages written in the last `days` days that name readers where the newest earlier version named none, newest first (a tie by page id). */
 export const listRecentReaderNarrowings: Member<'listRecentReaderNarrowings'> = async (brain, days, limit) => {
   const narrowed = (await readerPages(brain, 'listRecentReaderNarrowings', days)).filter(p => p.prior_names_readers === false)
     .sort((a, b) => b.updated_us - a.updated_us || a.id - b.id);

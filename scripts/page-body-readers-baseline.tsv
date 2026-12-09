@@ -11,6 +11,20 @@
 # A new whole-body reader never gets a row: use the segment reader, a bounded
 # lead (boundedBodyPrefixSql), body_bytes or content_hash instead.
 # docs/ci-guards.md#page-body-readers
+src/core/engine-sql/belief-purge-ledger.ts	listPageVersionFenceBodies	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body and the caller keeps scanning events
+src/core/engine-sql/belief-purge-ledger.ts	listPurgeCarrierVersions	sql	STREAM	pure move from the belief purge reader; segmented versions return no inline body to the carrier scan
+src/core/engine-sql/page-purge.ts	listPageVersionBodiesForPurge	sql	STREAM	pure move from the page purge reader; segmented versions return no inline body to the purge claim scan
+src/core/engine-sql/page-purge.ts	countPageCascadeRows	sql	META	pure move; only cascade row counts are read, never a page body
+src/core/engine-sql/page-purge.ts	countPageCascadeRows	field	META	pure move; timeline is the cascade count field, not page body text
+src/core/engine-sql/repair-plan-scans.ts	listPagesByOriginPath	sql	LEAD	pure move; bounded left(compiled_truth, 400) preview only
+src/core/engine-sql/segmented-purge-writes.ts	PURGE_VERSION_BODY_SQL	sql	INLINE	pure move; SQL explicitly limits full body reads to inline versions
+src/core/engine-sql/sources.ts	PAGE_SIZE_ROWS_SQL	sql	META	pure move; octet_length/body_bytes calculates size without reading page body text
+src/core/engine-sql/sources.ts	PAGE_SIZE_ROWS_FOR_SLUGS_SQL	sql	META	pure move; octet_length/body_bytes calculates size without reading page body text
+src/core/engine-sql/timeline-repair-reads.ts	listTimelineHistoryPages	sql	INLINE	pure move; SQL explicitly limits history rows to inline pages
+src/core/engine-sql/timeline-repair-reads.ts	readTimelineVersionBody	sql	INLINE	pure move; caller reads a version body only after its inline witness check
+src/core/engine-sql/write-guards.ts	readInlinePageRegions	sql	INLINE	pure move; caller only uses the stored inline page path
+src/core/engine-sql/writer-release.ts	AUDIT_PAGES_SQL	sql	META	pure move; octet_length calculates audit bytes without reading page body text
+src/core/rust-engine/store-members/timeline-repair-reads.ts	page	field	INLINE	pure move of the SQL arm's inline-only timeline repair page row
 src/cli/enforced-member.ts	checkEnforcedWrite	field	INLINE	the stored page comes from storedPage, which refuses a segmented page (assertInlineBody)
 src/cli/enforced-member.ts	markdownLabels	field	NONE	not a stored page body: the parsed markdown a put or a committed file submits
 src/cli/enforced-member.ts	pageLabels	field	INLINE	reads a page from storedPage (segmented refused by assertInlineBody) or parsed submitted markdown
@@ -693,10 +707,11 @@ src/core/repair/redacted-facts.ts	restoreFencedRows	field	INLINE	inline pages on
 src/core/repair/safe-chunks.ts	safeChunksRepair	sql	META	
 src/core/repair/secret-spans.ts	PAGE_SQL	sql	INLINE	inline body columns; a segmented body is read whole through materializeSegmentedBody, refused page_too_large over the single-string ceiling
 src/core/repair/secret-spans.ts	bindToStore	field	INLINE	retained page_versions rows are rewritten only when inline; a segmented version is skipped and counted
-src/core/repair/secret-spans.ts	bindToStore	sql	INLINE	retained page_versions rows are rewritten only when inline; a segmented version is skipped and counted
+src/core/repair/secret-spans.ts	listVersionBodiesForRedaction	sql	INLINE	pure move from bindToStore; segmented versions stay skipped and counted
+src/core/repair/secret-spans.ts	setRetainedVersionBody	sql	INLINE	pure move from bindToStore; caller rewrites only inline retained versions
 src/core/repair/secret-spans.ts	readFields	field	INLINE	inline body columns; a segmented body is read whole through materializeSegmentedBody, refused page_too_large over the single-string ceiling
-src/core/repair/secret-spans.ts	writePage	call:contentHash	INLINE	runs only for an inline page; a segmented body is restaged through prepareSegmentedBody and applySegmentedBody
-src/core/repair/secret-spans.ts	writePage	sql	INLINE	runs only for an inline page; a segmented body is restaged through prepareSegmentedBody and applySegmentedBody
+src/core/repair/secret-spans.ts	setRedactedPageFields	call:contentHash	INLINE	runs only for an inline page; a segmented body is restaged through prepareSegmentedBody and applySegmentedBody
+src/core/repair/secret-spans.ts	setRedactedPageFields	sql	INLINE	runs only for an inline page; a segmented body is restaged through prepareSegmentedBody and applySegmentedBody
 src/core/repair/segmented-mirror.ts	fileHoldsWithdrawnRows	field	NONE	the overlay result of one file fragment (a facts fence block) for the region digests (body-digests.ts); no page body is read
 src/core/repair/segmented-tiling.ts	republish	field	NONE	destructures the truth and timeline strings stageable built from the blob HEAD holds; no stored page body is read
 src/core/repair/segmented-tiling.ts	stageable	field	NONE	reads the compiled_truth and timeline the import screen (or parseMarkdown) returns for the file blob HEAD holds; no stored page body is read (the damaged one is never read)
@@ -815,3 +830,4 @@ src/eval/chronicle/harness.ts	seedChronicleEvalCorpus	call:putPage	SEGW
 src/eval/longmemeval/call-plan.ts	planPages	call:prepareMarkdownChunks	INLINE	
 src/eval/longmemeval/call-plan.ts	planPages	field	INLINE	
 src/shadow/seed-pieces.ts	PieceRunner.record	field	NONE	not the page body: the primary's Postgres timeline id in the seed binding (restore detection)
+src/core/repair/visibility.ts	readAtomLineageRows	sql	META	pure move from planLineage; length(compiled_truth) only, never returns body text

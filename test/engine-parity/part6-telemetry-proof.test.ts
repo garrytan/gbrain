@@ -1,9 +1,9 @@
 /**
  * Populated telemetry parity proof for the 6a capability batch.
  *
- * Volunteer writes are admitted only for an existing page; their usage remains source-scoped and reflects a later
- * typed retrieval. Retention first keeps a fresh admitted record at the ordinary cutoff, then deletes it at a
- * bounded future cutoff.
+ * Volunteer writes are admitted only for an existing page and their usage remains source-scoped. Retrieval-use
+ * counting is deferred to its later public-API part. Retention first keeps a fresh admitted record at the ordinary
+ * cutoff, then deletes it at a bounded future cutoff.
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';

@@ -1,49 +1,41 @@
-import { renameSource, advanceSourceCommit as producer0 } from './cli-sources-producers6a.ts';
-import { recordHeldGenerationRow as producer1 } from './derived-generations.ts';
-import { readDoctorSources as producer2 } from './doctor-sources-producers6a.ts';
-import { writeManualLinkTransitions as producer3 } from './link-temporal-producers6a.ts';
-import { writeLinkRelationshipState as producer4 } from './link-temporal-producers6a.ts';
-import { listAttendedOriginSlugs as cut0 } from './part6a-cli-reads-import.ts';
-import { listStaleSyncSourceIds as cut1 } from './part6a-cli-sources.ts';
-import { lockAllSourceRows as cut2 } from './part6a-cli-sources.ts';
-import { readSoleSourceId as cut3 } from './part6a-cli-sources.ts';
-import { writeSourceUpstreamObservation as cut4 } from './part6a-cli-sources.ts';
-import { listMalformedReaderPages as cut5 } from './doctor-acc.ts';
-import { listRecentReaderNarrowings as cut6 } from './doctor-acc.ts';
-import { listUnknownReaders as cut7 } from './doctor-acc.ts';
-import { listTrustClaimTargets as cut8 } from './doctor-facts-trust.ts';
-import { countDefaultSourceFiles as cut9 } from './doctor-sources.ts';
-import { listAdoptedSkillPackSourceIds as cut10 } from './doctor-sources.ts';
-import { listCheckoutRoots as cut11 } from './doctor-sources.ts';
-import { listGuestSourceRows as cut12 } from './doctor-sources.ts';
-import { listPendingRoster as cut13 } from './doctor-sources.ts';
-import { listCatalogForeignKeys as cut14 } from './graduation-catalog.ts';
-import { hasOAuthBoundSourceColumn as cut15 } from './graduation-drain.ts';
-import { listDanglingOAuthClients as cut16 } from './graduation-drain.ts';
-import { readSourceChunkerVersion as cut17 } from './part6a-import-members.ts';
-import { setSourceChunkerVersion as cut18 } from './part6a-import-members.ts';
-import { probePageTypes as cut19 } from './part6a-link-queries.ts';
-import { readLongPageSizes as cut20 } from './part6a-link-queries.ts';
-import { backfillSearchVectors as cut21 } from './link-temporal.ts';
-import { edgeValidityCounts as cut22 } from './link-temporal.ts';
-import { ensureFactsKeywordIndex as cut23 } from './link-temporal.ts';
-import { linkRelationshipKeysForPages as cut24 } from './link-temporal.ts';
-import { listPageStatusByRef as cut25 } from './link-temporal.ts';
-import { readPageReferenceDate as cut26 } from './link-temporal.ts';
-import { removeManualLinkTransitions as cut27 } from './link-temporal.ts';
-import { replaceSearchVectorTriggerFunction as cut28 } from './link-temporal.ts';
-import { staleLinkRelationshipKeys as cut29 } from './link-temporal.ts';
-import { listPageAccessKeys as cut30 } from './repair-applies.ts';
-import { countOffGridTakeWeights as cut31 } from './takes-reads.ts';
-import { countZeroWeightWithTakes as cut32 } from './takes-reads.ts';
-import { listHeldFenceTakeRows as cut33 } from './takes-reads.ts';
-import { listTakeRowsForPage as cut34 } from './takes-reads.ts';
-import { readTakeRowTrust as cut35 } from './takes-reads.ts';
-import { logChatUsage as cut36, readChatUsage as cut41 } from './telemetry.ts';
-import { moveTwinRelationships as cut37 } from './twin-merge.ts';
-import { deleteVolunteerEventsOlderThan as cut38 } from './volunteer-events.ts';
-import { insertVolunteerEvents as cut39 } from './volunteer-events.ts';
-import { readVolunteerUsage as cut40 } from './volunteer-events.ts';
+import * as segmentedReads from './segmented-reads.ts';
+import * as catalogHoldTriple from './catalog-hold-triple.ts';
+import * as poolPairs from './pool-pairs.ts';
+import * as originPurgeReads from './origin-purge-reads.ts';
+import * as tokenGrantWrites from './token-grant-writes.ts';
+import * as tokenLockTouch from './token-lock-touch.ts';
+import * as tokenLiveGrants from './token-live-grants.ts';
+import * as accessPolicyMutations from './access-policy-mutations.ts';
+import * as accessPolicyRevisions from './access-policy-revisions.ts';
+import * as accessPolicyState from './access-policy-state.ts';
+import * as accessPolicyReads from './access-policy-reads.ts';
+import * as accessSetupReads from './access-setup-reads.ts';
+import * as linkEvidence from './link-evidence.ts';
+import * as trustFence from './trust-fence.ts';
+import * as quotedTakes from './quoted-takes.ts';
+import * as pageSpend from './page-spend.ts';
+import * as wakeReads from './wake-reads.ts';
+import * as dreamConfig from './dream-config.ts';
+import * as timelineRepairReads from './timeline-repair-reads.ts';
+import * as oauthClientReads from './oauth-client-reads.ts';
+import * as jobsAccessTokens from './jobs-access-tokens.ts';
+import * as c1Privacy from './c1-privacy.ts';
+import * as c1Count from './c1-count.ts';
+import * as oauthCodes from './oauth-codes.ts';
+import * as lexicalReads from './lexical-reads.ts';
+import * as repairPlanScans from './repair-plan-scans.ts';
+import * as handoverReads from './handover-reads.ts';
+import * as sourceArchive from './source-archive.ts';
+import * as factsTrust from './facts-trust.ts';
+import * as pagePurgeSweep from './page-purge-sweep.ts';
+import * as pagePurge from './page-purge.ts';
+import * as retentionPurge from './retention-purge.ts';
+import * as pagePurgeHolds from './page-purge-holds.ts';
+import * as ontologyRepair from './ontology-repair.ts';
+import * as doctorAcc from './doctor-acc.ts';
+import * as telemetry from './telemetry.ts';
+import * as retrievalFeedback from './retrieval-feedback.ts';
+import * as pageVisibility from './page-visibility.ts';
 /**
  * The BrainEngine members the Rust engine serves from its store, keyed by member name. `RustEngine` installs each on its
  * prototype (rust-engine.ts); a member in `RUST_ENGINE_MEMBERS` that is not here refuses with `engine_capability_missing`.
@@ -100,66 +92,60 @@ import * as persistenceIdentity from './persistence-identity.ts';
 import * as persistence from './persistence.ts';
 import * as writerAdmin from './writer-admin.ts';
 import * as access from './access.ts';
+import * as housekeeping from './housekeeping.ts';
+import * as persistenceAdmission from './persistence-admission.ts';
+import * as gitDurability from './git-durability.ts';
+import * as topologyStoreMembers from './topology-store.ts';
+import * as managedSyncStore from './managed-sync-store.ts';
+import * as syncHoldStore from './sync-hold-store.ts';
+import * as effectWorker from './effect-worker.ts';
+import * as gitHolds from './git-holds.ts';
+import * as takesReads from './takes-reads.ts';
+import * as writeMisc from './write-misc.ts';
+import * as trustWithdrawals from './trust-withdrawals.ts';
+import * as memoryMutationReads from './memory-mutation-reads.ts';
+import * as listReads from './list-reads.ts';
+import * as writeContext from './write-context.ts';
+import * as factsRemember from './facts-remember.ts';
+import * as cliReadsOps from './cli-reads-ops.ts';
+import * as purgeReceipt from './purge-receipt.ts';
+import * as cliReadsExport from './cli-reads-export.ts';
+import * as writeGuards from './write-guards.ts';
+import * as factsCycle from './facts-cycle.ts';
+import * as fenceHolds from './fence-holds.ts';
+import * as syncRunReads from './sync-run-reads.ts';
+import * as factsWritePath from './facts-write-path.ts';
+import * as pagePurgeScrubs from './page-purge-scrubs.ts';
+import * as doctorPersistence from './doctor-persistence.ts';
+import * as checkpointValidation from './checkpoint-validation.ts';
+import * as derivedGenerations from './derived-generations.ts';
+import * as ownerScans from './owner-scans.ts';
+import * as beliefPurge from './belief-purge.ts';
+import * as beliefLedger from './belief-ledger.ts';
+import * as pagePurgeJournal from './page-purge-journal.ts';
+import * as purgePlanReads from './purge-plan.ts';
+import { writerReleaseStore } from './writer-release.ts';
+import * as groupPublishStore from './group-publish-store.ts';
+import * as persistenceUpkeep from './persistence-upkeep.ts';
+import * as beliefPurgeLedger from './belief-purge-ledger.ts';
+import * as factsPurge from './facts-purge.ts';
+import * as fenceCensus from './fence-census.ts';
+import * as fenceRepairRecords from './fence-repair-records.ts';
+import * as doctorCheckpoints from './doctor-checkpoints.ts';
 
 /** Schema is created when the store opens (rust/README.md, `brain.open`), so there is nothing left for initSchema to run. */
 const initSchema: StoreMember<[], void> = async () => undefined;
 
 export const STORE_MEMBERS = {
-  renameSource,
+  ...segmentedReads,
+  ...catalogHoldTriple,
   initSchema,
-  advanceSourceCommit: producer0,
-  recordHeldGenerationRow: producer1,
-  readDoctorSources: producer2,
-  writeManualLinkTransitions: producer3,
-  writeLinkRelationshipState: producer4,
-  listAttendedOriginSlugs: cut0,
-  listStaleSyncSourceIds: cut1,
-  lockAllSourceRows: cut2,
-  readSoleSourceId: cut3,
-  writeSourceUpstreamObservation: cut4,
-  listMalformedReaderPages: cut5,
-  listRecentReaderNarrowings: cut6,
-  listUnknownReaders: cut7,
-  listTrustClaimTargets: cut8,
-  countDefaultSourceFiles: cut9,
-  listAdoptedSkillPackSourceIds: cut10,
-  listCheckoutRoots: cut11,
-  listGuestSourceRows: cut12,
-  listPendingRoster: cut13,
-  listCatalogForeignKeys: cut14,
-  hasOAuthBoundSourceColumn: cut15,
-  listDanglingOAuthClients: cut16,
-  readSourceChunkerVersion: cut17,
-  setSourceChunkerVersion: cut18,
-  probePageTypes: cut19,
-  readLongPageSizes: cut20,
-  backfillSearchVectors: cut21,
-  edgeValidityCounts: cut22,
-  ensureFactsKeywordIndex: cut23,
-  linkRelationshipKeysForPages: cut24,
-  listPageStatusByRef: cut25,
-  readPageReferenceDate: cut26,
-  removeManualLinkTransitions: cut27,
-  replaceSearchVectorTriggerFunction: cut28,
-  staleLinkRelationshipKeys: cut29,
-  listPageAccessKeys: cut30,
-  countOffGridTakeWeights: cut31,
-  countZeroWeightWithTakes: cut32,
-  listHeldFenceTakeRows: cut33,
-  listTakeRowsForPage: cut34,
-  readTakeRowTrust: cut35,
-  logChatUsage: cut36,
-  readChatUsage: cut41,
-  moveTwinRelationships: cut37,
-  deleteVolunteerEventsOlderThan: cut38,
-  insertVolunteerEvents: cut39,
-  readVolunteerUsage: cut40,
   ...config, ...sources, ...tags, ...versions, ...chunks, ...search, ...links, ...graph, ...timeline,
   getPage: pages.getPage, readPageSnapshot: pages.readPageSnapshot, putPage: pages.putPage, deletePage: pages.deletePage,
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
   // Planned families: a member is served once its family file exports it.
   ...pageOps, ...extraction, ...aliases, ...pageBody, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
-  ...evalCapture, ...codeEdges, ...salience, ...stats, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
+  ...evalCapture, ...codeEdges, ...salience, ...stats, ...c1Count, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
   ...chunkQueries, ...vectors, ...embeddings, ...transactions, ...relations,
   // The field usage sample read of schema detect --fields (rust/docs/store/field-usage.md).
   ...fieldUsage,
@@ -172,7 +158,106 @@ export const STORE_MEMBERS = {
   // Import-path members: source and resolver reads, persistence identity and mode, cycle locks, the seal read.
   ...cliSources, ...cliReadsImport, ...cliEntities, ...importMembers, ...jobs, ...persistenceIdentity, ...persistence, ...writerAdmin,
   // Access reads the store answers (rust/docs/store/access-members.md).
-  ...access,
+  ...poolPairs, ...originPurgeReads, ...tokenGrantWrites, ...tokenLockTouch, ...tokenLiveGrants, ...accessPolicyMutations, ...accessPolicyRevisions, ...accessPolicyState, ...accessPolicyReads, ...accessSetupReads, ...linkEvidence, ...trustFence, ...quotedTakes, ...pageSpend, ...wakeReads, ...dreamConfig, ...timelineRepairReads, ...oauthClientReads, ...oauthCodes, ...jobsAccessTokens, ...c1Privacy, ...lexicalReads, ...repairPlanScans, ...handoverReads, ...sourceArchive, ...factsTrust, ...pagePurgeSweep, ...pagePurge, ...retentionPurge, ...pagePurgeHolds, ...ontologyRepair, ...doctorAcc, ...telemetry, ...retrievalFeedback, ...pageVisibility, ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...effectWorker, ...gitHolds, ...takesReads, ...writeMisc, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords,
+advanceSourceCommit: producer0,
+recordHeldGenerationRow: producer1,
+readDoctorSources: producer2,
+writeManualLinkTransitions: producer3,
+writeLinkRelationshipState: producer4,
+listAttendedOriginSlugs: cut0,
+listStaleSyncSourceIds: cut1,
+lockAllSourceRows: cut2,
+readSoleSourceId: cut3,
+writeSourceUpstreamObservation: cut4,
+listMalformedReaderPages: cut5,
+listRecentReaderNarrowings: cut6,
+listUnknownReaders: cut7,
+listTrustClaimTargets: cut8,
+countDefaultSourceFiles: cut9,
+listAdoptedSkillPackSourceIds: cut10,
+listCheckoutRoots: cut11,
+listGuestSourceRows: cut12,
+listPendingRoster: cut13,
+listCatalogForeignKeys: cut14,
+hasOAuthBoundSourceColumn: cut15,
+listDanglingOAuthClients: cut16,
+readSourceChunkerVersion: cut17,
+setSourceChunkerVersion: cut18,
+probePageTypes: cut19,
+readLongPageSizes: cut20,
+backfillSearchVectors: cut21,
+edgeValidityCounts: cut22,
+ensureFactsKeywordIndex: cut23,
+linkRelationshipKeysForPages: cut24,
+listPageStatusByRef: cut25,
+readPageReferenceDate: cut26,
+removeManualLinkTransitions: cut27,
+replaceSearchVectorTriggerFunction: cut28,
+staleLinkRelationshipKeys: cut29,
+listPageAccessKeys: cut30,
+countOffGridTakeWeights: cut31,
+countZeroWeightWithTakes: cut32,
+listHeldFenceTakeRows: cut33,
+listTakeRowsForPage: cut34,
+readTakeRowTrust: cut35,
+logChatUsage: cut36,
+moveTwinRelationships: cut37,
+deleteVolunteerEventsOlderThan: cut38,
+insertVolunteerEvents: cut39,
+readVolunteerUsage: cut40,
+renameSource: renameSource6a,
+readChatUsage: readChatUsage6a,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;
+
+import { advanceSourceCommit as producer0 } from './cli-sources-producers6a.ts';
+import { recordHeldGenerationRow as producer1 } from './derived-generations.ts';
+import { readDoctorSources as producer2 } from './doctor-sources-producers6a.ts';
+import { writeManualLinkTransitions as producer3 } from './link-temporal-producers6a.ts';
+import { writeLinkRelationshipState as producer4 } from './link-temporal-producers6a.ts';
+import { listAttendedOriginSlugs as cut0 } from './part6a-cli-reads-import.ts';
+import { listStaleSyncSourceIds as cut1 } from './part6a-cli-sources.ts';
+import { lockAllSourceRows as cut2 } from './part6a-cli-sources.ts';
+import { readSoleSourceId as cut3 } from './part6a-cli-sources.ts';
+import { writeSourceUpstreamObservation as cut4 } from './part6a-cli-sources.ts';
+import { listMalformedReaderPages as cut5 } from './doctor-acc.ts';
+import { listRecentReaderNarrowings as cut6 } from './doctor-acc.ts';
+import { listUnknownReaders as cut7 } from './doctor-acc.ts';
+import { listTrustClaimTargets as cut8 } from './doctor-facts-trust.ts';
+import { countDefaultSourceFiles as cut9 } from './doctor-sources.ts';
+import { listAdoptedSkillPackSourceIds as cut10 } from './doctor-sources.ts';
+import { listCheckoutRoots as cut11 } from './doctor-sources.ts';
+import { listGuestSourceRows as cut12 } from './doctor-sources.ts';
+import { listPendingRoster as cut13 } from './doctor-sources.ts';
+import { listCatalogForeignKeys as cut14 } from './graduation-catalog.ts';
+import { hasOAuthBoundSourceColumn as cut15 } from './graduation-drain.ts';
+import { listDanglingOAuthClients as cut16 } from './graduation-drain.ts';
+import { readSourceChunkerVersion as cut17 } from './part6a-import-members.ts';
+import { setSourceChunkerVersion as cut18 } from './part6a-import-members.ts';
+import { probePageTypes as cut19 } from './part6a-link-queries.ts';
+import { readLongPageSizes as cut20 } from './part6a-link-queries.ts';
+import { backfillSearchVectors as cut21 } from './link-temporal.ts';
+import { edgeValidityCounts as cut22 } from './link-temporal.ts';
+import { ensureFactsKeywordIndex as cut23 } from './link-temporal.ts';
+import { linkRelationshipKeysForPages as cut24 } from './link-temporal.ts';
+import { listPageStatusByRef as cut25 } from './link-temporal.ts';
+import { readPageReferenceDate as cut26 } from './link-temporal.ts';
+import { removeManualLinkTransitions as cut27 } from './link-temporal.ts';
+import { replaceSearchVectorTriggerFunction as cut28 } from './link-temporal.ts';
+import { staleLinkRelationshipKeys as cut29 } from './link-temporal.ts';
+import { listPageAccessKeys as cut30 } from './repair-applies.ts';
+import { countOffGridTakeWeights as cut31 } from './takes-reads.ts';
+import { countZeroWeightWithTakes as cut32 } from './takes-reads.ts';
+import { listHeldFenceTakeRows as cut33 } from './takes-reads.ts';
+import { listTakeRowsForPage as cut34 } from './takes-reads.ts';
+import { readTakeRowTrust as cut35 } from './takes-reads.ts';
+import { logChatUsage as cut36 } from './telemetry.ts';
+import { moveTwinRelationships as cut37 } from './twin-merge.ts';
+import { deleteVolunteerEventsOlderThan as cut38 } from './volunteer-events.ts';
+import { insertVolunteerEvents as cut39 } from './volunteer-events.ts';
+import { readVolunteerUsage as cut40 } from './volunteer-events.ts';
+
+import { renameSource as renameSource6a } from './cli-sources-producers6a.ts';
+
+import { readChatUsage as readChatUsage6a } from './telemetry.ts';

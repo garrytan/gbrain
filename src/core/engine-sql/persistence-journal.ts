@@ -17,6 +17,10 @@ import { COMPACTED_RECEIPT_BYTES_SQL, EFFECT_BYTES_SQL } from '../persistence/re
 import { TOKEN_GRANT_ROW_COLUMNS, type TokenGrantRow } from '../grants/model.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 
+/** The op-checkpoint family that stores a sync hold record. */
+export const GIT_HOLD_OP = 'sync-hold';
+export { GIT_HOLD_SUMMARY_OP } from './sync-hold-op.ts';
+
 /** Creates missing counter rows; takes no lock on existing ones. Keys sorted. */
 export const ENSURE_COUNTERS_SQL = 'INSERT INTO persistence_counters(key) SELECT k FROM unnest($1::text[]) WITH ORDINALITY AS u(k,n) ORDER BY n ON CONFLICT DO NOTHING';
 /** Locks counter rows in one global order (deadlock avoidance). */
@@ -433,4 +437,53 @@ export function publicationEffectsParams(spec: PublicationEffectsSpec): unknown[
 export async function insertPublicationEffects(exec: SqlExecutor, spec: PublicationEffectsSpec): Promise<string[]> {
   const rows = await exec.executeRaw<{ kind: string }>(PUBLICATION_EFFECTS_SQL, publicationEffectsParams(spec));
   return rows.map(row => row.kind);
+}
+
+export interface WriteRequestListFilter {
+  before: string | null; limit: number; slugPrefixes: string[] | null; operations: string[] | null; slugAllowList: string[] | null;
+}
+
+export function listWriteRequestRows(exec: LegacyUnscopedRead, principalKind: string, principalId: string, sourceId: string,
+  filter: WriteRequestListFilter): Promise<WriteRequest[]> {
+  return exec.executeRaw<WriteRequest>(`SELECT r.* FROM persistence_requests r
+      JOIN sources s ON s.id=r.source_id AND s.incarnation=r.source_incarnation AND NOT s.archived
+      WHERE r.principal_kind=$1 AND r.principal_id=$2 AND r.source_id=$3
+      AND ($4::bigint IS NULL OR r.sequence<$4::bigint)
+      AND ($6::text[] IS NULL OR EXISTS (SELECT 1 FROM unnest($6::text[]) AS p(prefix)
+        WHERE length(p.prefix)>0 AND (CASE WHEN right(p.prefix,1)='/'
+          THEN left(lower(r.slug),length(p.prefix))=p.prefix
+          ELSE lower(r.slug)=p.prefix OR left(lower(r.slug),length(p.prefix)+1)=p.prefix||'/' END)))
+      AND ($7::text[] IS NULL OR COALESCE(r.authority->>'attestedOp', r.operation)=ANY($7::text[]))
+      AND ($8::text[] IS NULL OR EXISTS (SELECT 1 FROM unnest($8::text[]) AS a(pattern)
+        WHERE CASE WHEN right(a.pattern,2)='/*' THEN left(r.slug,length(a.pattern)-1)=left(a.pattern,length(a.pattern)-1)
+          ELSE r.slug=a.pattern END))
+      ORDER BY r.sequence DESC LIMIT $5`,
+  [principalKind, principalId, sourceId, filter.before, filter.limit, filter.slugPrefixes, filter.operations, filter.slugAllowList]);
+}
+
+export async function listWriteRequestsByRequestIds(exec: LegacyUnscopedRead, requestIds: readonly string[]): Promise<WriteRequest[]> {
+  if (!requestIds.length) return [];
+  return exec.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE request_id=ANY($1::uuid[]) ORDER BY sequence', [[...requestIds]]);
+}
+
+export const WITHDRAWAL_EFFECTS_SQL = `INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
+          SELECT $1::uuid,k.kind,$3::text::jsonb,s.id,s.incarnation,b.worktree_id
+          FROM sources s LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation
+          CROSS JOIN (VALUES ('withdrawal-mirror'),('git'),('embedding')) AS k(kind)
+          WHERE s.id=$2 ON CONFLICT(request_id,kind) DO NOTHING`;
+
+export interface WithdrawalEffectTarget { slug: string; page_id: number; revision: string }
+
+export interface WithdrawalEffectsSpec { requestId: string; sourceId: string; targets: readonly WithdrawalEffectTarget[] }
+
+export function withdrawalEffectsData(spec: WithdrawalEffectsSpec): { version: 2; targets: WithdrawalEffectTarget[] } {
+  return { version: 2, targets: [...spec.targets].sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0) };
+}
+
+export function withdrawalEffectsParams(spec: WithdrawalEffectsSpec): unknown[] {
+  return [spec.requestId, spec.sourceId, JSON.stringify(withdrawalEffectsData(spec))];
+}
+
+export async function insertWithdrawalEffects(exec: SqlExecutor, spec: WithdrawalEffectsSpec): Promise<void> {
+  await exec.executeRaw(WITHDRAWAL_EFFECTS_SQL, withdrawalEffectsParams(spec));
 }

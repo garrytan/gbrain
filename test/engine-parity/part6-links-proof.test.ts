@@ -176,21 +176,27 @@ describe('Part 6a links capability proof', () => {
   );
 
   parityTest(
-    'page-status references sort bytewise while preserving duplicate references',
+    'page-status references sort bytewise across en_US-sensitive slugs while preserving duplicate references',
     { methods: ['listPageStatusByRef'] },
     async engine => {
-      // Insert in the opposite order so an unordered SQL scan cannot happen to match the Rust store's byte sort.
-      const second = await engine.putPage('links/status-z-second', note('Second', { frontmatter: { status: 'second' } }));
-      const first = await engine.putPage('links/status-a-first', note('First', { frontmatter: { status: 'first' } }));
+      // Insert in reverse C order. Upper/lowercase plus '-' and '_' distinguish C byte order from en_US.utf8's
+      // linguistic order, so a bare SQL ORDER BY cannot happen to match the Rust store's byte sort.
+      const slugs = ['links/status-A', 'links/status-Z', 'links/status-_', 'links/status-a', 'links/status-a-b', 'links/status-a_b'];
+      for (const slug of [...slugs].reverse()) {
+        await engine.putPage(slug, note(slug, { frontmatter: { status: slug } }));
+      }
       const status = await engine.listPageStatusByRef([
-        { source_id: 'default', slug: first.slug },
-        { source_id: 'default', slug: second.slug },
-        { source_id: 'default', slug: first.slug },
+        ...[...slugs].reverse().map(slug => ({ source_id: 'default', slug })),
+        { source_id: 'default', slug: 'links/status-a' },
       ], { excludePrivate: true });
       expect(status).toEqual([
-        { source_id: 'default', slug: first.slug, status: 'first' },
-        { source_id: 'default', slug: first.slug, status: 'first' },
-        { source_id: 'default', slug: second.slug, status: 'second' },
+        { source_id: 'default', slug: 'links/status-A', status: 'links/status-A' },
+        { source_id: 'default', slug: 'links/status-Z', status: 'links/status-Z' },
+        { source_id: 'default', slug: 'links/status-_', status: 'links/status-_' },
+        { source_id: 'default', slug: 'links/status-a', status: 'links/status-a' },
+        { source_id: 'default', slug: 'links/status-a', status: 'links/status-a' },
+        { source_id: 'default', slug: 'links/status-a-b', status: 'links/status-a-b' },
+        { source_id: 'default', slug: 'links/status-a_b', status: 'links/status-a_b' },
       ]);
       return status;
     },

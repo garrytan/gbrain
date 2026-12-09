@@ -555,7 +555,7 @@ impl Store {
             if read_source(&*tx, id)?.is_some() {
                 return Err(StoreError::new(
                     CONSTRAINT_VIOLATION,
-                    format!("source \"{id}\" already exists"),
+                    "duplicate key value violates unique constraint \"sources_pkey\"",
                 ));
             }
             if all_sources(&*tx)?
@@ -564,7 +564,7 @@ impl Store {
             {
                 return Err(StoreError::new(
                     CONSTRAINT_VIOLATION,
-                    format!("a source named \"{name}\" already exists"),
+                    "duplicate key value violates unique constraint \"sources_name_key\"",
                 ));
             }
             let record = SourceRecord {

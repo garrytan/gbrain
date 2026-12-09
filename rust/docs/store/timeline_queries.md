@@ -54,18 +54,19 @@ projection, LEFT JOINs its event page `ep`:
 - An entry whose event page is gone is skipped: Postgres removes it with `ON DELETE CASCADE`.
 
 Row: `date` (`YYYY-MM-DD`), `summary`, `detail`, `source`, `trust_tier` (the tier the
-entry's last write stamped, links-graph-timeline.md), `page_id`, `page_slug`, `event_page_id`, `event_slug`, `effective_date` (`timestamptz::text` in UTC, for
-example `2026-06-18 09:00:00.25+00`) and `kind` (`frontmatter->'event'->>'kind'`: a string as is, another value as
+entry's last write stamped, links-graph-timeline.md), `page_id`, `page_slug`, `event_page_id`, `event_slug`, `effective_date` (`timestamptz::text`, rendered in the SQL session zone; for
+example `2026-06-18 09:00:00.25+00` in a UTC session) and `kind` (`frontmatter->'event'->>'kind'`: a string as is, another value as
 its jsonb text, JSON null as null).
 
 ## Order and limits
 
 - `getTimelineForDate`: one day, or with `week` the Monday to Sunday that holds it. `getSince`: `date` and later,
-  only events of `kind` when `kind` is set. Both order by `COALESCE(ep.effective_date, date at midnight UTC)`, then
+  only events of `kind` when `kind` is set. Both order by `COALESCE(ep.effective_date, date::timestamptz)` in the SQL
+  session zone, then
   entry id, and default to 200 rows.
-- `getOnThisDay`: the month and day of `date` (today in UTC when absent) in earlier years, `date DESC, id ASC`,
+- `getOnThisDay`: the month and day of `date` (the SQL session's `current_date` when absent) in earlier years, `date DESC, id ASC`,
   50 rows by default.
-- `getLastSeen`: entries on or before `asof` (today in UTC when absent) on the entity's own page, or whose event's
+- `getLastSeen`: entries on or before `asof` (the SQL session's `current_date` when absent) on the entity's own page, or whose event's
   `event.who` array has an element equal to the slug or holding `[[slug]]` or `[[slug|`. The newest by
   `date DESC, COALESCE(effective_date, date) DESC, id DESC` wins.
 - `limit: 0` returns nothing and a negative limit is `invalid_argument`, as Postgres `LIMIT` is.
@@ -189,6 +190,6 @@ row, and an empty list, read nothing. Parity case: `test/engine-parity/timeline-
 - The core latest-entry marker `G` only goes up, except that `removeTimelineRows` and `deleteTimelineRows` set it
   again after their deletes. A projection moved to another depth page leaves `G` of the old page where it was, while
   Postgres computes the newest `created_at` each time. No parity case reads that today.
-- Time zone: none. The shared SQL pins the four chronicle reads to UTC (`src/core/engine-sql/timeline.ts`), so a
-  PGLite brain opened on a non-UTC host prints the same `effective_date`, order and default day as the store. Parity
-  case: "a brain opened in a non-UTC zone ..." in `test/engine-parity/timeline.test.ts`.
+- SQL retains its session-zone casts and `current_date` behavior (`src/core/engine-sql/timeline.ts`). Rust timeline uses UTC only; non-UTC session zones refuse.
+  `src/core/rust-engine/session-zone.ts` rejects an explicit non-UTC session setting before the Rust store opens; the
+  parity cases in `test/engine-parity/timeline.test.ts` cover the served UTC contracts and the refusal.

@@ -10,48 +10,48 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**339 of 636 members (53.3%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 333 served by the store. 296 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**770 of 1079 members (71.4%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 764 served by the store. 308 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
 | Capability | Served | Total | Reported |
 |---|---:|---:|---|
-| access_control | 7 | 15 | no |
-| belief_ledger | 0 | 9 | no |
-| chunks | 9 | 15 | no |
+| access_control | 52 | 63 | no |
+| belief_ledger | 18 | 28 | no |
+| chunks | 10 | 16 | no |
 | code_edges | 5 | 8 | no |
-| config | 6 | 6 | yes |
+| config | 10 | 10 | yes |
 | contradictions | 5 | 5 | yes |
 | dream_verdicts | 3 | 3 | yes |
 | embeddings | 10 | 10 | yes |
-| eval_capture | 41 | 41 | yes |
-| facts | 21 | 21 | yes |
+| eval_capture | 42 | 42 | yes |
+| facts | 105 | 108 | no |
 | files | 3 | 3 | yes |
 | graph | 7 | 7 | yes |
-| health | 4 | 5 | no |
+| health | 7 | 8 | no |
 | ingest_log | 3 | 3 | yes |
-| keyword_search | 9 | 9 | yes |
-| links | 26 | 31 | no |
-| managed_persistence | 0 | 1 | no |
-| minion_queue | 11 | 20 | no |
+| keyword_search | 10 | 10 | yes |
+| links | 29 | 34 | no |
+| managed_persistence | 33 | 35 | no |
+| minion_queue | 69 | 79 | no |
 | ontology | 4 | 4 | yes |
-| page_body | 15 | 19 | no |
-| page_versions | 3 | 3 | yes |
-| pages | 48 | 171 | no |
-| persistence_journal | 7 | 72 | no |
+| page_body | 32 | 36 | no |
+| page_versions | 5 | 5 | yes |
+| pages | 87 | 211 | no |
+| persistence_journal | 90 | 157 | no |
 | raw_data | 2 | 2 | yes |
 | raw_sql | 1 | 51 | no |
 | salience | 5 | 5 | yes |
 | schema | 1 | 1 | yes |
-| sources | 33 | 33 | yes |
+| sources | 47 | 47 | yes |
 | tags | 5 | 5 | yes |
-| takes | 19 | 23 | no |
-| telemetry | 5 | 5 | yes |
-| timeline | 8 | 13 | no |
-| transactions | 5 | 8 | no |
+| takes | 29 | 33 | no |
+| telemetry | 12 | 12 | yes |
+| timeline | 14 | 19 | no |
+| transactions | 7 | 10 | no |
 | vector_search | 2 | 2 | yes |
 
-Capabilities the engine reports (19): `config`, `contradictions`, `dream_verdicts`, `embeddings`, `eval_capture`, `facts`, `files`, `graph`, `ingest_log`, `keyword_search`, `ontology`, `page_versions`, `raw_data`, `salience`, `schema`, `sources`, `tags`, `telemetry`, `vector_search`.
+Capabilities the engine reports (18): `config`, `contradictions`, `dream_verdicts`, `embeddings`, `eval_capture`, `files`, `graph`, `ingest_log`, `keyword_search`, `ontology`, `page_versions`, `raw_data`, `salience`, `schema`, `sources`, `tags`, `telemetry`, `vector_search`.
 
 Capabilities with no member in the table, so never reported: `entity_identities`, `postgres_admin`, `session_state`, `single_owner`.
 
@@ -60,7 +60,7 @@ Capabilities with no member in the table, so never reported: `entity_identities`
 | Member or capability | Class | Served | What it blocks |
 |---|---|---|---|
 | `executeRaw` | raw_sql | no | remember (src/core/persistence/memory-mutations.ts source lookup), forget, and every raw-SQL caller; the engine never serves it by design (D18), so each caller needs a typed member |
-| `readLedgerSource` | persistence_journal | no | import on a fresh brain |
+| `readLedgerSource` | persistence_journal | yes | the source probe used by import on a fresh brain; its native binding now serves batch mode too, but this does not prove the enclosing import path succeeds |
 | `hasUnsealedPages` | chunks | no | the remote search and query gap check, which trusted CLI calls skip; where a remote call reaches it, the refusal is caught and read as false, so results can be silently incomplete |
 | `readManagedModeRows` | persistence_journal | yes | reading a brain's storage mode; every LongMemEval call in the counted v0.60.777.0 wave refused here |
 | capability `managed_persistence` | - | no | every write on a managed brain; gbrain init turns managed storage on, and the swap refuses a managed brain |

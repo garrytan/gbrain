@@ -7,6 +7,20 @@ import { RustEngine } from '../../src/core/rust-engine.ts';
 import { BACKFILL_RANGE } from '../../src/core/search-vector-backfill.ts';
 
 const { parityTest } = parityArms(testBackends());
+const PAGE_SEED_CONCURRENCY = 25;
+
+async function seedPagesBounded(engine: Parameters<typeof seedPage>[0], count: number): Promise<void> {
+  for (let start = 0; start < count; start += PAGE_SEED_CONCURRENCY) {
+    await Promise.all(Array.from({ length: Math.min(PAGE_SEED_CONCURRENCY, count - start) }, (_, offset) => {
+      const index = start + offset;
+      return seedPage(engine, {
+        slug: `notes/pages-resume-${index}`,
+        input: { type: 'note', title: `Resumed pages ${index}`, compiled_truth: `resumed pages window ${index}`, timeline: '' },
+        ...(index === count - 1 ? { chunks: [chunk(0, 'resumed pages window final')] } : {}),
+      });
+    }));
+  }
+}
 
 async function pageId(engine: Parameters<typeof seedPage>[0], backend: string, slug: string): Promise<number> {
   if (backend === 'rust') {
@@ -86,13 +100,7 @@ parityTest('a resumed pages backfill advances past a full first window', {
   timeout: 120_000,
 }, async (engine) => {
   const checkpoint = 'part6-pages-resume-windows';
-  for (let index = 0; index < 5_002; index++) {
-    await seedPage(engine, {
-      slug: `notes/pages-resume-${index}`,
-      input: { type: 'note', title: `Resumed pages ${index}`, compiled_truth: `resumed pages window ${index}`, timeline: '' },
-      ...(index === 5_001 ? { chunks: [chunk(0, 'resumed pages window final')] } : {}),
-    });
-  }
+  await seedPagesBounded(engine, 5_002);
   await engine.setConfig(`backfill.${checkpoint}.last_id`, '1');
   const ticks: number[] = [];
   const count = await engine.backfillSearchVectors('pages', { lang: 'english', checkpoint, tick: n => ticks.push(n) });
@@ -134,22 +142,29 @@ const SpanishRefusals = {
   },
 } as const;
 
-async function assertSpanishRefusal(run: () => Promise<unknown>, expected: ExpectedKeywordRefusal): Promise<never> {
-  try {
-    await run();
-  } catch (error) {
-    const refusal = error as KeywordRefusal;
-    expect({ code: refusal.code, reason: refusal.reason, message: refusal.message }).toEqual(expected);
-    throw error;
-  }
-  throw new Error('expected an exact Spanish keyword refusal');
+async function assertSpanishRefusals(runs: ReadonlyArray<() => Promise<unknown>>, expected: ExpectedKeywordRefusal): Promise<never> {
+  const errors = await Promise.all(runs.map(async run => {
+    try {
+      await run();
+      return null;
+    } catch (error) {
+      return error;
+    }
+  }));
+  expect(errors.map(error => {
+    const refusal = error as KeywordRefusal | null;
+    return refusal && { code: refusal.code, reason: refusal.reason, message: refusal.message };
+  })).toEqual(runs.map(() => expected));
+  throw errors[0] ?? new Error('expected exact Spanish keyword refusals for pages and chunks');
 }
 
 parityTest('a Spanish trigger replacement changes SQL pg_proc bodies while the native English-only store refuses it', {
   methods: ['replaceSearchVectorTriggerFunction'],
 }, async (engine, backend) => {
-  if (backend === 'rust') return assertSpanishRefusal(
+  if (backend === 'rust') return assertSpanishRefusals([
     () => engine.replaceSearchVectorTriggerFunction('pages', 'spanish'),
+    () => engine.replaceSearchVectorTriggerFunction('chunks', 'spanish'),
+  ],
     SpanishRefusals.replaceSearchVectorTriggerFunction,
   );
   await engine.replaceSearchVectorTriggerFunction('pages', 'spanish');
@@ -168,8 +183,8 @@ parityTest('a Spanish trigger replacement changes SQL pg_proc bodies while the n
 parityTest('a Spanish facts keyword index is real on SQL engines while the native English-only store refuses it', {
   methods: ['ensureFactsKeywordIndex'],
 }, async (engine, backend) => {
-  if (backend === 'rust') return assertSpanishRefusal(
-    () => engine.ensureFactsKeywordIndex('spanish'),
+  if (backend === 'rust') return assertSpanishRefusals([
+    () => engine.ensureFactsKeywordIndex('spanish')],
     SpanishRefusals.ensureFactsKeywordIndex,
   );
   expect(await engine.ensureFactsKeywordIndex('spanish')).toBe('swapped');
