@@ -119,4 +119,37 @@ describe('.gstack/ship-policy.json stamp_files coverage', () => {
       why: 'plugins/gbrain-context-engine/openclaw.plugin.json changes more than a release stamp',
     });
   });
+
+  test('unitScope refuses to skip when slim or root OpenClaw manifest stamps move out of sync', () => {
+    const bumpJson = (from: string, to: string) => `@@ -4,1 +4,1 @@\n-  "version": "${from}",\n+  "version": "${to}",`;
+    const bumpVer = (from: string, to: string) => `@@ -1,1 +1,1 @@\n-${from}\n+${to}`;
+    const verFile: PrFile = { filename: 'VERSION', status: 'modified', patch: bumpVer('0.60.823.0', '0.60.824.0') };
+    const rootFile: PrFile = { filename: 'openclaw.plugin.json', status: 'modified', patch: bumpJson('0.60.823.0', '0.60.824.0') };
+    const slimFile: PrFile = { filename: 'plugins/gbrain-context-engine/openclaw.plugin.json', status: 'modified', patch: bumpJson('0.60.823.0', '0.60.824.0') };
+
+    const synced = [verFile, rootFile, slimFile];
+    expect(unitScope(synced, synced.length, policy).unit).toBe('skip');
+
+    // Slim-only bump without root openclaw.plugin.json / VERSION must run the unit suite.
+    expect(unitScope([slimFile], 1, policy).unit).toBe('run');
+    // Slim + VERSION without root openclaw.plugin.json must run.
+    expect(unitScope([verFile, slimFile], 2, policy).unit).toBe('run');
+    // Root + VERSION without slim openclaw.plugin.json must run.
+    expect(unitScope([verFile, rootFile], 2, policy).unit).toBe('run');
+    // Root + slim without VERSION must run.
+    expect(unitScope([rootFile, slimFile], 2, policy).unit).toBe('run');
+    // Target version mismatch between root and slim must run.
+    const slimMismatchTo: PrFile = { filename: slimFile.filename, status: 'modified', patch: bumpJson('0.60.823.0', '0.60.825.0') };
+    expect(unitScope([verFile, rootFile, slimMismatchTo], 3, policy).unit).toBe('run');
+    // Base version mismatch between root and slim must run.
+    const slimMismatchFrom: PrFile = { filename: slimFile.filename, status: 'modified', patch: bumpJson('0.60.822.0', '0.60.824.0') };
+    expect(unitScope([verFile, rootFile, slimMismatchFrom], 3, policy).unit).toBe('run');
+    // Multiple version-pattern edits in slim manifest must run.
+    const slimMultiHunk: PrFile = {
+      filename: slimFile.filename,
+      status: 'modified',
+      patch: `${bumpJson('0.60.823.0', '0.60.824.0')}\n@@ -99,1 +99,1 @@\n-  "version": "0.60.823.0",\n+  "version": "0.60.824.0",`,
+    };
+    expect(unitScope([verFile, rootFile, slimMultiHunk], 3, policy).unit).toBe('run');
+  });
 });
