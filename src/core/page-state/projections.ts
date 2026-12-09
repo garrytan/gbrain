@@ -29,6 +29,7 @@ import { acceptedEmbeddingInputHashes, embeddingInputHash, plainEmbeddingTier, s
 import { chunkModelMatchesSql } from '../embedding-invalidation.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
 import { ACTIVATION_SERVED_REVISION } from '../search/safe-chunks.ts';
+import { withStoredSlug } from '../utils.ts';
 
 export { sealPageTextProjection } from './text-seal.ts';
 import { sealPageTextProjection } from './text-seal.ts';
@@ -263,7 +264,7 @@ export async function continueDeferredProjectionStep(engine: BrainEngine, source
       return ['more', { ...base, moves: waves.pending, at: waves.at, fingerprint: await chunkRowsFingerprint(tx, pageId) }];
     }
     if (base.stale.length) await tx.clearChunkVectors(pageId, base.column, base.stale);
-    if (base.inserts.length) await tx.upsertChunks(slug, base.inserts, { sourceId, embeddingColumn: base.column, sealChunkerVersion: MARKDOWN_CHUNKER_VERSION, pageId, deferSeal: true });
+    if (base.inserts.length) await withStoredSlug(slug, () => tx.upsertChunks(slug, base.inserts, { sourceId, embeddingColumn: base.column, sealChunkerVersion: MARKDOWN_CHUNKER_VERSION, pageId, deferSeal: true }));
     await sealImportedPage(tx, slug, sourceId, current, MARKDOWN_CHUNKER_VERSION, pageId);
     await tx.deleteProjectionJob(job);
     return ['sealed'];
@@ -318,7 +319,7 @@ export async function installPageProjection(engine: BrainEngine, prepared: Proje
       await tx.deleteChunksExcept(slug, kept.map(chunk => chunk.id), { sourceId });
       await tx.clearUnkeptChunkVectors(snapshot.page.id, provenanceModel, column, currentIds);
     } else if (opts.seal) await tx.deleteChunks(slug, { sourceId });
-    await tx.upsertChunks(slug, chunks, { sourceId, expectedRevision: snapshot.revision, embeddingColumn: context.column });
+    await withStoredSlug(slug, () => tx.upsertChunks(slug, chunks, { sourceId, expectedRevision: snapshot.revision, embeddingColumn: context.column }));
     if (opts.code) await installCodeChunkEdges(tx, slug, sourceId, opts.code);
     if (opts.seal) {
       await tx.setProjectionChunkerVersion(sourceId, slug, MARKDOWN_CHUNKER_VERSION);

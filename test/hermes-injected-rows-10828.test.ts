@@ -89,6 +89,14 @@ beforeAll(async () => {
     baseTs + 9.5,
   );
 
+  // 3c) Merged prior-context row where quoted prior context contains the end marker but the summary after the delimiter has none -> drop whole row
+  insMsg.run(
+    's-interactive',
+    'user',
+    '[PRIOR CONTEXT — for reference only; not a new message]\nQuoted footer:\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\nOld request\n\n[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]\n\n[CONTEXT COMPACTION — REFERENCE ONLY] Summary with no end marker.',
+    baseTs + 9.75,
+  );
+
   // 4) Force-user-leading merged compaction summary followed by a REAL user turn -> keep only the real user turn
   insMsg.run(
     's-interactive',
@@ -103,6 +111,14 @@ beforeAll(async () => {
     'user',
     'Why did [ASYNC DELEGATION COMPLETE] and [CONTEXT COMPACTION] show up in my transcript?',
     baseTs + 11,
+  );
+
+  // 5b) Real user message starting with a non-envelope bracket tag like [ASYNC DELEGATION QUESTION] -> preserved verbatim
+  insMsg.run(
+    's-interactive',
+    'user',
+    '[ASYNC DELEGATION QUESTION] Why did the worker stop?',
+    baseTs + 11.5,
   );
 
   // 6) Compaction summary merged before a /skill invocation -> keep only the skill user instruction
@@ -141,6 +157,7 @@ describe('hermes injected user-role rows (#10828)', () => {
       'Confirm rollback window for staging.',
       'Please deploy build 42 to staging.',
       'Why did [ASYNC DELEGATION COMPLETE] and [CONTEXT COMPACTION] show up in my transcript?',
+      '[ASYNC DELEGATION QUESTION] Why did the worker stop?',
       'Roll out canary first',
     ]);
     expect(chat.messages.filter(m => m.role === 'assistant').map(m => m.text)).toEqual([
@@ -158,7 +175,9 @@ describe('hermes injected user-role rows (#10828)', () => {
     expect(fullMarkdown).not.toContain('Subagent timed out');
     expect(fullMarkdown).not.toContain('Earlier turns were compacted');
     expect(fullMarkdown).not.toContain('Earlier we discussed acme-example');
+    expect(fullMarkdown).not.toContain('Summary with no end marker');
     expect(fullMarkdown).toContain('Please deploy build 42 to staging.');
+    expect(fullMarkdown).toContain('[ASYNC DELEGATION QUESTION] Why did the worker stop?');
     expect(fullMarkdown).toContain('Roll out canary first');
   });
 

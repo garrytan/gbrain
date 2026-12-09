@@ -1,9 +1,6 @@
 import type { BrainEngine, TakeBatchInput } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { rederiveOwnerSql, rederiveRowIdSql } from '../core/facts/purge-schema.ts';
-import { validateSlug } from '../core/utils.ts';
-
-const targetSlugOf = (slug: string): string => { try { return validateSlug(slug); } catch { return slug; } };
 
 /**
  * Copies the `needs_rederive` marks to the target after every page, timeline row and fact has landed, so a row a purge
@@ -36,9 +33,9 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
               t.weight AS take_weight, t.since_date AS take_since_date, t.until_date AS take_until_date,
               t.source AS take_source, t.active AS take_active
          FROM (SELECT nr.*, ${rederiveRowIdSql('nr')} AS row_id, ${rederiveOwnerSql('nr')} AS owner_source_id FROM needs_rederive nr) n
-         LEFT JOIN pages p ON n.derived_table = 'pages' AND p.id = n.row_id
+         LEFT JOIN pages p ON n.derived_table = 'pages' AND p.id = n.row_id AND p.deleted_at IS NULL
          LEFT JOIN timeline_entries te ON n.derived_table = 'timeline_entries' AND te.id = n.row_id
-         LEFT JOIN pages tep ON tep.id = te.page_id
+         LEFT JOIN pages tep ON tep.id = te.page_id AND tep.deleted_at IS NULL
          LEFT JOIN takes t ON n.derived_table = 'takes' AND t.id = n.row_id
          LEFT JOIN pages tp ON tp.id = t.page_id AND tp.deleted_at IS NULL`,
     );
@@ -49,16 +46,10 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
     throw err;
   }
   if (rows.length === 0) return 0;
-  const normalizedRows = rows.map(r => ({
-    ...r,
-    page_slug: r.page_slug != null ? targetSlugOf(r.page_slug) : null,
-    tl_page_slug: r.tl_page_slug != null ? targetSlugOf(r.tl_page_slug) : null,
-    take_page_slug: r.take_page_slug != null ? targetSlugOf(r.take_page_slug) : null,
-  }));
   const writeTarget = async (tx: BrainEngine): Promise<number> => {
     // Seed marked take rows on the target inside the same transaction so the hold binds to their target take id
     // atomically and survives later extract-takes without any exposed window.
-    const takeRows = normalizedRows.filter(r => r.derived_table === 'takes' && r.take_page_slug != null && r.take_page_source_id != null && r.take_row_num != null);
+    const takeRows = rows.filter(r => r.derived_table === 'takes' && r.take_page_slug != null && r.take_page_source_id != null && r.take_row_num != null);
     if (takeRows.length > 0) {
       const pageCache = new Map<string, { id: number; slug: string; source_id: string } | null>();
       const batch = new Map<string, TakeBatchInput>();
@@ -138,7 +129,7 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
        ON CONFLICT (derived_table, derived_id) DO UPDATE
          SET source_id = EXCLUDED.source_id, request_id = EXCLUDED.request_id, reason = EXCLUDED.reason, marked_at = EXCLUDED.marked_at
        RETURNING derived_id`,
-      [JSON.stringify(normalizedRows)],
+      [JSON.stringify(rows)],
     );
     return inserted.length;
   };
@@ -166,23 +157,14 @@ export async function copyMigrationEventTimeline(source: BrainEngine, target: Br
        FROM timeline_entries te JOIN pages p ON p.id = te.page_id LEFT JOIN pages ep ON ep.id = te.event_page_id
       WHERE p.deleted_at IS NULL AND (te.event_page_id IS NOT NULL OR te.source LIKE 'life-chronicle:event:%')
       ORDER BY te.id`);
-  const normalizeEventRow = <T extends { page_slug: string; event_slug: string | null }>(r: T): T => ({
-    ...r,
-    page_slug: targetSlugOf(r.page_slug),
-    event_slug: r.event_slug != null ? targetSlugOf(r.event_slug) : null,
-  });
-  const rawAllEvents = scanned.filter(r => r.is_event && r.event_slug != null && r.event_source_id != null);
-  const allEvents = rawAllEvents.map(normalizeEventRow);
-  const liveEvents = rawAllEvents.filter(
+  const allEvents = scanned.filter(r => r.is_event && r.event_slug != null && r.event_source_id != null);
+  const liveEvents = allEvents.filter(
     r => !r.event_deleted
       && !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug))
       && !failedKeys.has(makeManifestKey(r.event_source_id!, r.event_slug!)),
-  ).map(normalizeEventRow);
-  const rawAllPlainPrefixed = scanned.filter(r => !r.is_event);
-  const allPlainPrefixed = rawAllPlainPrefixed.map(normalizeEventRow);
-  const copyablePlainPrefixed = rawAllPlainPrefixed
-    .filter(r => !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug)))
-    .map(normalizeEventRow);
+  );
+  const allPlainPrefixed = scanned.filter(r => !r.is_event);
+  const copyablePlainPrefixed = allPlainPrefixed.filter(r => !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug)));
 
   const apply = async (tx: BrainEngine): Promise<number> => {
     // Reconcile both event-linked rows (event_page_id IS NOT NULL) and plain life-chronicle:event:% rows against the

@@ -100,7 +100,7 @@ function contentToText(content: unknown): string {
 
 const HERMES_SKILL_SCAFFOLDING_RE = /^\[IMPORTANT: The user has invoked the "[^"\n]*" skill\b/;
 const HERMES_SKILL_INSTRUCTION_MARKER = '\n\nThe user has provided the following instruction alongside the skill invocation:';
-const HERMES_ASYNC_DELEGATION_RE = /^\[ASYNC DELEGATION\b[^\n\]]*\]/;
+const HERMES_ASYNC_DELEGATION_RE = /^\[ASYNC DELEGATION\b[^\n\]]*\b(?:COMPLETE|COMPLETED|FAILED|ERROR|TIMEOUT|TIMED OUT|CANCELLED|CANCELED|RESULT|RESULTS|NOTIFICATION|REPORT)\b[^\n\]]*\]/;
 const HERMES_COMPACTION_PREFIX_RE = /^\[(?:CONTEXT COMPACTION\b[^\n\]]*|CONTEXT SUMMARY)\]/;
 const HERMES_MERGED_PRIOR_CONTEXT_RE = /^\[PRIOR CONTEXT — for reference only; not a new message\]/;
 const HERMES_MERGED_SUMMARY_DELIMITER = '[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]';
@@ -122,9 +122,12 @@ function extractAfterCompactionEndMarker(text: string): string {
 
 function normalizeHermesUserTurn(text: string, sessionSource: string | null): string | null {
   let out = text;
-  if (HERMES_MERGED_PRIOR_CONTEXT_RE.test(out) && out.includes(HERMES_MERGED_SUMMARY_DELIMITER)) {
-    out = extractAfterCompactionEndMarker(out);
-    if (!out) return null;
+  if (HERMES_MERGED_PRIOR_CONTEXT_RE.test(out)) {
+    const delimIdx = out.lastIndexOf(HERMES_MERGED_SUMMARY_DELIMITER);
+    if (delimIdx !== -1) {
+      out = extractAfterCompactionEndMarker(out.slice(delimIdx + HERMES_MERGED_SUMMARY_DELIMITER.length));
+      if (!out) return null;
+    }
   }
   if (HERMES_COMPACTION_PREFIX_RE.test(out)) {
     out = extractAfterCompactionEndMarker(out);

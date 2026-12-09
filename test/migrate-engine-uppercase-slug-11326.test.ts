@@ -5,18 +5,18 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import {
   copyMigrationEventTimeline,
+  copyMigrationFacts,
   copyMigrationPages,
   copyPageLinksToTarget,
   copyPageToTarget,
   type MigrateManifest,
 } from '../src/commands/migrate-engine.ts';
 import { copyMigrationNeedsRederive } from '../src/commands/migrate-needs-rederive.ts';
+import { drainProjections } from '../src/core/page-state/projections.ts';
 import { withStoredSlug } from '../src/core/utils.ts';
 import { writeManualTransitions } from '../src/core/link-temporal-apply.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
-import type { BrainEngine } from '../src/core/engine.ts';
-import type { Page } from '../src/core/types.ts';
 import type { ProgressReporter } from '../src/core/progress.ts';
 
 const noopProgress: ProgressReporter = {
@@ -51,12 +51,11 @@ afterAll(async () => {
 });
 
 describe('migrate-engine uppercase and non-NFC slugs (#11326)', () => {
-  test('copyPageToTarget and copyPageLinksToTarget migrate uppercase and NFD slugs end-to-end on PGLite', async () => {
+  test('copyPageToTarget, copyPageLinksToTarget, and drainProjections preserve uppercase and NFD slugs end-to-end on PGLite', async () => {
     const upperSlug = 'notes/Acme-B2-Biz';
     const upperTarget = 'notes/Alice-Ref';
     const upperOrigin = 'notes/Origin-Doc';
     const nfdSlug = 'notes/Cafe\u0301-Guide';
-    const nfcTarget = 'notes/caf\u00e9-guide';
     const historicalCreated = new Date('2024-03-15T10:00:00.000Z');
     const historicalUpdated = new Date('2024-06-20T12:30:00.000Z');
 
@@ -118,271 +117,235 @@ describe('migrate-engine uppercase and non-NFC slugs (#11326)', () => {
         frontmatter: {},
       }, { sourceId: 'default' }),
     );
+    await withStoredSlug(nfdSlug, () =>
+      source.upsertChunks(nfdSlug, [{
+        chunk_index: 0,
+        chunk_text: 'Coffee notes.',
+        chunk_source: 'compiled_truth',
+        model: 'test-model',
+        token_count: 3,
+      }], { sourceId: 'default' }),
+    );
 
-    await source.addLink(upperSlug, upperTarget, 'works with', 'works_at', 'markdown', upperOrigin, 'team', {
+    await source.addLink(upperSlug, upperTarget, 'Collaborates', 'works_with', 'markdown', upperOrigin, 'body', {
       fromSourceId: 'default',
       toSourceId: 'default',
       originSourceId: 'default',
     });
     await source.executeRaw(
-      `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id)
-       SELECT f.id, t.id, 'mentions', 'raw legacy link', NULL, o.id
-         FROM pages f, pages t, pages o
-        WHERE f.slug = $1 AND t.slug = $2 AND o.slug = $3`,
-      [upperSlug, nfdSlug, upperOrigin],
+      `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, origin_field)
+       VALUES (
+         (SELECT id FROM pages WHERE slug = $1 AND source_id = 'default'),
+         (SELECT id FROM pages WHERE slug = $2 AND source_id = 'default'),
+         'mentions', 'Legacy null source', NULL,
+         (SELECT id FROM pages WHERE slug = $3 AND source_id = 'default'),
+         NULL
+       )`,
+      [upperSlug, upperTarget, upperOrigin],
     );
-    await writeManualTransitions(source, {
-      from: upperSlug,
-      to: upperTarget,
-      linkType: 'works_at',
-      sourceId: 'default',
-    }, { validFrom: '2024-04-01' });
+    await writeManualTransitions(
+      source,
+      { from: upperSlug, to: upperTarget, linkType: 'works_with', sourceId: 'default' },
+      { validFrom: '2024-04-01' },
+    );
 
-    const allRefs = await source.listAllPageRefs();
-    for (const ref of allRefs) {
-      const page = await source.getPage(ref.slug, { sourceId: ref.source_id });
+    // Mark source pages sealed (as imported pages are) so copyPageToTarget queues 'engine_migration'
+    await source.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision');
+    for (const slug of [upperSlug, upperTarget, upperOrigin, nfdSlug]) {
+      const page = await source.getPage(slug, { sourceId: 'default' });
       expect(page).not.toBeNull();
       await copyPageToTarget(source, target, page!);
     }
 
-    let totalLinks = 0;
-    for (const ref of allRefs) {
-      totalLinks += await copyPageLinksToTarget(source, target, ref);
-    }
-    expect(totalLinks).toBeGreaterThanOrEqual(2);
+    const copiedLinks = await copyPageLinksToTarget(source, target, { slug: upperSlug, source_id: 'default' });
+    expect(copiedLinks).toBe(2);
 
-    const copiedPage = await target.getPage('notes/acme-b2-biz', { sourceId: 'default' });
-    expect(copiedPage).not.toBeNull();
-    expect(copiedPage!.slug).toBe('notes/acme-b2-biz');
-    expect(new Date(copiedPage!.created_at).toISOString()).toBe(historicalCreated.toISOString());
-    expect(new Date(copiedPage!.updated_at).toISOString()).toBe(historicalUpdated.toISOString());
-
-    const copiedChunks = await target.getChunksWithEmbeddings('notes/acme-b2-biz', { sourceId: 'default', includeUnsealed: true });
-    expect(copiedChunks).toHaveLength(1);
-    expect(copiedChunks[0].chunk_text).toBe('Main body for Acme B2 Biz.');
-
-    expect(await target.getTags('notes/acme-b2-biz', { sourceId: 'default' })).toEqual(['biz-tag']);
-    const copiedTimeline = await target.getTimeline('notes/acme-b2-biz', { sourceId: 'default' });
-    expect(copiedTimeline.map(t => t.summary)).toContain('Quarterly sync');
-
-    const copiedRaw = await target.getRawData('notes/acme-b2-biz', 'meta', { sourceId: 'default' });
-    expect(copiedRaw).toHaveLength(1);
-    expect(copiedRaw[0].data).toEqual({ ok: true });
-
-    const aliases = await target.executeRaw<{ slug: string; alias_norm: string }>(
-      "SELECT slug, alias_norm FROM page_aliases WHERE source_id = 'default' AND slug = 'notes/acme-b2-biz'",
+    const storedRows = await target.executeRaw<{ slug: string }>(
+      "SELECT slug FROM pages WHERE source_id = 'default' ORDER BY slug",
     );
-    expect(aliases.map(a => a.alias_norm)).toContain('b2 alias');
+    expect(storedRows.map(r => r.slug)).toEqual([upperSlug, upperTarget, nfdSlug, upperOrigin].sort());
 
-    const projJobs = await target.executeRaw<{ slug: string }>(
-      "SELECT j.slug FROM page_projection_jobs j JOIN sources s ON s.incarnation = j.source_incarnation WHERE s.id = 'default' AND j.slug = 'notes/acme-b2-biz'",
-    );
-    expect(projJobs).toHaveLength(1);
+    const migratedUpper = await target.getPage(upperSlug, { sourceId: 'default' });
+    expect(migratedUpper).not.toBeNull();
+    expect(migratedUpper!.slug).toBe(upperSlug);
+    expect(migratedUpper!.created_at.toISOString()).toBe(historicalCreated.toISOString());
+    expect(migratedUpper!.updated_at.toISOString()).toBe(historicalUpdated.toISOString());
 
-    const copiedNfc = await target.getPage(nfcTarget, { sourceId: 'default' });
-    expect(copiedNfc).not.toBeNull();
-    expect(copiedNfc!.slug).toBe(nfcTarget);
+    const migratedChunks = await target.getChunksWithEmbeddings(upperSlug, { sourceId: 'default', includeUnsealed: true });
+    expect(migratedChunks).toHaveLength(1);
+    expect(migratedChunks[0]!.chunk_text).toBe('Main body for Acme B2 Biz.');
 
-    const targetLinks = await target.executeRaw<{ from_slug: string; to_slug: string; origin_slug: string | null; link_source: string | null }>(
-      `SELECT f.slug AS from_slug, t.slug AS to_slug, o.slug AS origin_slug, l.link_source
-         FROM links l
-         JOIN pages f ON f.id = l.from_page_id
-         JOIN pages t ON t.id = l.to_page_id
-         LEFT JOIN pages o ON o.id = l.origin_page_id
-        ORDER BY l.id`,
+    expect(await target.getTags(upperSlug, { sourceId: 'default' })).toEqual(['biz-tag']);
+    const migratedTimeline = await target.getTimeline(upperSlug, { sourceId: 'default' });
+    expect(migratedTimeline.map(t => t.summary)).toEqual(['Quarterly sync']);
+    const migratedRaw = await target.getRawData(upperSlug, undefined, { sourceId: 'default', includeDeleted: true });
+    expect(migratedRaw).toHaveLength(1);
+
+    const nfdChunks = await target.getChunksWithEmbeddings(nfdSlug, { sourceId: 'default', includeUnsealed: true });
+    expect(nfdChunks).toHaveLength(1);
+    expect(nfdChunks[0]!.chunk_text).toBe('Coffee notes.');
+
+    const targetLinks = await target.executeRaw<{ from_slug: string; to_slug: string; link_type: string; link_source: string | null }>(
+      `SELECT f.slug AS from_slug, t.slug AS to_slug, l.link_type, l.link_source
+         FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id
+        ORDER BY l.link_type`,
     );
     expect(targetLinks).toEqual([
-      { from_slug: 'notes/acme-b2-biz', to_slug: 'notes/alice-ref', origin_slug: 'notes/origin-doc', link_source: 'markdown' },
-      { from_slug: 'notes/acme-b2-biz', to_slug: nfcTarget, origin_slug: 'notes/origin-doc', link_source: null },
+      { from_slug: upperSlug, to_slug: upperTarget, link_type: 'mentions', link_source: null },
+      { from_slug: upperSlug, to_slug: upperTarget, link_type: 'works_with', link_source: 'markdown' },
     ]);
 
-    const manualTransitions = await target.executeRaw<{ from_slug: string; to_slug: string; producer: string }>(
-      `SELECT f.slug AS from_slug, t.slug AS to_slug, lt.producer
-         FROM link_transitions lt
-         JOIN pages f ON f.id = lt.from_page_id
-         JOIN pages t ON t.id = lt.to_page_id`,
+    const targetTransitions = await target.executeRaw<{ from_slug: string; to_slug: string; link_type: string; kind: string }>(
+      `SELECT f.slug AS from_slug, t.slug AS to_slug, lt.link_type, lt.kind
+         FROM link_transitions lt JOIN pages f ON f.id = lt.from_page_id JOIN pages t ON t.id = lt.to_page_id
+        WHERE lt.producer = 'manual'`,
     );
-    expect(manualTransitions).toEqual([
-      { from_slug: 'notes/acme-b2-biz', to_slug: 'notes/alice-ref', producer: 'manual' },
+    expect(targetTransitions).toEqual([
+      { from_slug: upperSlug, to_slug: upperTarget, link_type: 'works_with', kind: 'start' },
     ]);
+
+    // Text-projection rebuild (drainProjections) also succeeds on legacy stored slugs without failing validateSlug
+    const drained = await drainProjections(target, { reasons: ['engine_migration', 'rebuild_failed'] });
+    expect(drained.failed).toEqual([]);
+    expect(drained.rebuilt).toBe(4);
   });
 
-  test('source reads stay on stored spelling while every target write uses normalized slug', async () => {
-    const sourceReads: string[] = [];
-    const targetWrites: string[] = [];
-    const page: Page = {
-      id: 1,
-      slug: 'notes/B2-Biz',
-      type: 'note',
-      title: 'B2 Biz',
-      compiled_truth: 'body',
-      timeline: '',
-      frontmatter: { aliases: ['B2'] },
-      source_id: 'default',
-      created_at: new Date('2025-01-01T00:00:00Z'),
-      updated_at: new Date('2025-01-02T00:00:00Z'),
-    };
-    const fakeSource = {
-      executeRaw: async (_sql: string, params?: unknown[]) => {
-        if (typeof params?.[0] === 'string') sourceReads.push(params[0]);
-        return [];
-      },
-      getChunksWithEmbeddings: async (slug: string) => {
-        sourceReads.push(slug);
-        return [{ chunk_index: 0, chunk_text: 'x', chunk_source: 'compiled_truth', embedding: null, model: 'm', token_count: 1 }];
-      },
-      getTags: async (slug: string) => { sourceReads.push(slug); return ['tag-a']; },
-      getTimeline: async (slug: string) => { sourceReads.push(slug); return [{ date: '2025-01-01', source: 's', summary: 'sum', detail: 'det' }]; },
-      getRawData: async (slug: string) => { sourceReads.push(slug); return [{ source: 'raw', data: { a: 1 } }]; },
-    } as unknown as BrainEngine;
-
-    const fakeTarget = {
-      putPage: async (slug: string) => { targetWrites.push(`putPage:${slug}`); return page; },
-      setPageAliases: async (slug: string) => { targetWrites.push(`aliases:${slug}`); },
-      executeRaw: async (sql: string, params?: unknown[]) => {
-        if (sql.includes('UPDATE pages')) targetWrites.push(`timestamps:${params?.[2]}`);
-        if (sql.includes('DELETE FROM timeline_entries')) targetWrites.push(`delTimeline:${params?.[0]}`);
-        return [];
-      },
-      upsertChunks: async (slug: string) => { targetWrites.push(`chunks:${slug}`); },
-      addTag: async (slug: string) => { targetWrites.push(`tag:${slug}`); },
-      addTimelineEntry: async (slug: string) => { targetWrites.push(`timeline:${slug}`); return true; },
-      putRawData: async (slug: string) => { targetWrites.push(`raw:${slug}`); },
-      queuePageProjectionJob: async (_src: string, slug: string) => { targetWrites.push(`proj:${slug}`); },
-    } as unknown as BrainEngine;
-
-    await copyPageToTarget(fakeSource, fakeTarget, page);
-
-    expect(sourceReads.every(s => s === 'notes/B2-Biz')).toBe(true);
-    expect(targetWrites).toEqual([
-      'putPage:notes/b2-biz',
-      'aliases:notes/b2-biz',
-      'timestamps:notes/b2-biz',
-      'chunks:notes/b2-biz',
-      'tag:notes/b2-biz',
-      'delTimeline:notes/b2-biz',
-      'timeline:notes/b2-biz',
-      'raw:notes/b2-biz',
-      'proj:notes/b2-biz',
-    ]);
-  });
-
-  test('copyMigrationPages detects case-colliding source slugs in the same source without silent overwrite', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'gbrain-migrate-collision-'));
-    mkdirSync(join(home, '.gbrain'), { recursive: true });
-    try {
-      await withEnv({ GBRAIN_HOME: home }, async () => {
-        await withStoredSlug('notes/Foo', () =>
-          source.putPage('notes/Foo', { type: 'note', title: 'Upper Foo', compiled_truth: 'Upper body', timeline: '', frontmatter: {} }, { sourceId: 'default' }),
-        );
-        await source.putPage('notes/foo', { type: 'note', title: 'Lower Foo', compiled_truth: 'Lower body', timeline: '', frontmatter: {} }, { sourceId: 'default' });
-        await source.putPage('notes/safe', { type: 'note', title: 'Safe', compiled_truth: 'Safe body', timeline: '', frontmatter: {} }, { sourceId: 'default' });
-
-        const refs = await source.listAllPageRefs();
-        const manifest: MigrateManifest = { completed_slugs: [], target_engine: 'pglite', started_at: new Date().toISOString() };
-        const rowCounts = { chunks: 0, tags: 0, timeline_entries: 0, raw_data: 0 };
-
-        const result = await copyMigrationPages(source, target, refs, manifest, rowCounts, noopProgress);
-
-        expect(result.migrated).toBe(1);
-        expect(result.failures.map(f => f.slug).sort()).toEqual(['notes/Foo', 'notes/foo']);
-        for (const f of result.failures) {
-          expect(f.reason).toContain('notes/foo');
-          expect(f.reason.toLowerCase()).toContain('collision');
-        }
-        expect(await target.getPage('notes/foo', { sourceId: 'default' })).toBeNull();
-        expect(await target.getPage('notes/safe', { sourceId: 'default' })).not.toBeNull();
-        expect(manifest.completed_slugs).toEqual(['notes/safe']);
-      });
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  test('same normalized slug in different sources does not collide', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'gbrain-migrate-multi-source-'));
-    mkdirSync(join(home, '.gbrain'), { recursive: true });
-    try {
-      await withEnv({ GBRAIN_HOME: home }, async () => {
-        await source.executeRaw("INSERT INTO sources (id, name) VALUES ('source-b', 'Source B') ON CONFLICT (id) DO NOTHING");
-        await target.executeRaw("INSERT INTO sources (id, name) VALUES ('source-b', 'Source B') ON CONFLICT (id) DO NOTHING");
-
-        await withStoredSlug('notes/Foo', () =>
-          source.putPage('notes/Foo', { type: 'note', title: 'Default Foo', compiled_truth: 'Default body', timeline: '', frontmatter: {} }, { sourceId: 'default' }),
-        );
-        await source.putPage('notes/foo', { type: 'note', title: 'Source B Foo', compiled_truth: 'Source B body', timeline: '', frontmatter: {} }, { sourceId: 'source-b' });
-
-        const refs = await source.listAllPageRefs();
-        const manifest: MigrateManifest = { completed_slugs: [], target_engine: 'pglite', started_at: new Date().toISOString() };
-        const rowCounts = { chunks: 0, tags: 0, timeline_entries: 0, raw_data: 0 };
-
-        const result = await copyMigrationPages(source, target, refs, manifest, rowCounts, noopProgress);
-
-        expect(result.failures).toEqual([]);
-        expect(result.migrated).toBe(2);
-        expect((await target.getPage('notes/foo', { sourceId: 'default' }))?.title).toBe('Default Foo');
-        expect((await target.getPage('notes/foo', { sourceId: 'source-b' }))?.title).toBe('Source B Foo');
-      });
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  test('copyMigrationPages detects collision against an already-completed spelling via allRefs on resume', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'gbrain-migrate-resume-collision-'));
-    mkdirSync(join(home, '.gbrain'), { recursive: true });
-    try {
-      await withEnv({ GBRAIN_HOME: home }, async () => {
-        await withStoredSlug('notes/Foo', () =>
-          source.putPage('notes/Foo', { type: 'note', title: 'Upper Foo', compiled_truth: 'Upper body', timeline: '', frontmatter: {} }, { sourceId: 'default' }),
-        );
-        await source.putPage('notes/foo', { type: 'note', title: 'Lower Foo', compiled_truth: 'Lower body', timeline: '', frontmatter: {} }, { sourceId: 'default' });
-        await target.putPage('notes/foo', { type: 'note', title: 'Upper Foo', compiled_truth: 'Upper body', timeline: '', frontmatter: {} }, { sourceId: 'default' });
-
-        const allRefs = await source.listAllPageRefs();
-        const remaining = allRefs.filter(r => r.slug === 'notes/foo');
-        const manifest: MigrateManifest = { completed_slugs: ['notes/Foo'], target_engine: 'pglite', started_at: new Date().toISOString() };
-        const rowCounts = { chunks: 0, tags: 0, timeline_entries: 0, raw_data: 0 };
-
-        const result = await copyMigrationPages(source, target, remaining, manifest, rowCounts, noopProgress, allRefs);
-        expect(result.migrated).toBe(0);
-        expect(result.failures).toHaveLength(1);
-        expect(result.failures[0].slug).toBe('notes/foo');
-        expect((await target.getPage('notes/foo', { sourceId: 'default' }))?.title).toBe('Upper Foo');
-      });
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  test('copyMigrationEventTimeline and copyMigrationNeedsRederive resolve uppercase source slugs on normalized target', async () => {
-    const entitySlug = 'people/Alice-Example';
-    const eventSlug = 'events/2025-Launch-Day';
-
-    await withStoredSlug(entitySlug, () =>
-      source.putPage(entitySlug, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice notes.', timeline: '', frontmatter: {} }, { sourceId: 'default' }),
-    );
-    await withStoredSlug(eventSlug, () =>
-      source.putPage(eventSlug, { type: 'event', title: 'Launch Day', compiled_truth: 'Launched v1.', timeline: '', frontmatter: {} }, { sourceId: 'default' }),
+  test('preserves facts entity_slug and source_markdown_slug join against private legacy-cased pages', async () => {
+    const privateSlug = 'people/Secret-Alice';
+    await withStoredSlug(privateSlug, () =>
+      source.putPage(privateSlug, {
+        type: 'person',
+        title: 'Secret Alice',
+        compiled_truth: 'Confidential profile.',
+        timeline: '',
+        frontmatter: { visibility: 'private' },
+      }, { sourceId: 'default' }),
     );
     await source.executeRaw(
-      `INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id)
-       SELECT p.id, '2025-05-01'::date, 'life-chronicle:event:1', 'Shipped v1', 'All green', ep.id
-         FROM pages p, pages ep
-        WHERE p.slug = $1 AND ep.slug = $2`,
+      `INSERT INTO facts (source_id, entity_slug, fact, kind, source, source_markdown_slug, visibility)
+       VALUES ('default', $1, 'Alice Example leads the staging rollout.', 'fact', 'test', $1, 'world')`,
+      [privateSlug],
+    );
+
+    const page = await source.getPage(privateSlug, { sourceId: 'default' });
+    await copyPageToTarget(source, target, page!);
+    const factsRes = await copyMigrationFacts(source, target);
+    expect(factsRes.copied).toBe(1);
+    expect(factsRes.failed).toEqual([]);
+
+    // Exact join between facts.entity_slug / source_markdown_slug and pages.slug holds after migration
+    const joined = await target.executeRaw<{ page_slug: string; entity_slug: string; source_markdown_slug: string }>(
+      `SELECT p.slug AS page_slug, f.entity_slug, f.source_markdown_slug
+         FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = f.entity_slug`,
+    );
+    expect(joined).toEqual([
+      { page_slug: privateSlug, entity_slug: privateSlug, source_markdown_slug: privateSlug },
+    ]);
+  });
+
+  test('copyMigrationPages migrates case-distinct stored slugs in the same source without overwriting either row', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-mig-case-distinct-'));
+    try {
+      await withEnv({ HOME: tmp, GBRAIN_HOME: tmp }, async () => {
+        mkdirSync(join(tmp, '.gbrain'), { recursive: true });
+        await withStoredSlug('notes/Foo', () =>
+          source.putPage('notes/Foo', {
+            type: 'note',
+            title: 'Upper Foo',
+            compiled_truth: 'Body from upper Foo.',
+            timeline: '',
+            frontmatter: {},
+          }, { sourceId: 'default' }),
+        );
+        await source.putPage('notes/foo', {
+          type: 'note',
+          title: 'Lower Foo',
+          compiled_truth: 'Body from lower foo.',
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+
+        const manifest: MigrateManifest = {
+          schema_version: 3,
+          target_engine: 'pglite',
+          started_at: new Date().toISOString(),
+          completed_slugs: [],
+        };
+        const counts = { chunks: 0, tags: 0, timeline_entries: 0, raw_data: 0 };
+        const res = await copyMigrationPages(
+          source,
+          target,
+          [{ slug: 'notes/Foo', source_id: 'default' }, { slug: 'notes/foo', source_id: 'default' }],
+          manifest,
+          counts,
+          noopProgress,
+        );
+        expect(res.migrated).toBe(2);
+        expect(res.failures).toEqual([]);
+
+        const rows = await target.executeRaw<{ slug: string; compiled_truth: string }>(
+          "SELECT slug, compiled_truth FROM pages WHERE source_id = 'default' ORDER BY slug",
+        );
+        expect(rows).toEqual([
+          { slug: 'notes/Foo', compiled_truth: 'Body from upper Foo.' },
+          { slug: 'notes/foo', compiled_truth: 'Body from lower foo.' },
+        ]);
+      });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('copyMigrationEventTimeline, copyMigrationNeedsRederive, and manual transitions skip deleted endpoints and preserve live uppercase rows', async () => {
+    const entitySlug = 'People/Alice-Example';
+    const eventSlug = 'Events/Launch-Day';
+    const deletedSlug = 'notes/Deleted-Foo';
+    const liveLowerSlug = 'notes/deleted-foo';
+
+    await withStoredSlug(entitySlug, () =>
+      source.putPage(entitySlug, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice', timeline: '', frontmatter: {} }, { sourceId: 'default' }),
+    );
+    await withStoredSlug(eventSlug, () =>
+      source.putPage(eventSlug, { type: 'event', title: 'Launch Day', compiled_truth: 'Launch', timeline: '', frontmatter: {} }, { sourceId: 'default' }),
+    );
+    await withStoredSlug(deletedSlug, () =>
+      source.putPage(deletedSlug, { type: 'note', title: 'Deleted Foo', compiled_truth: 'Old', timeline: '', frontmatter: {} }, { sourceId: 'default' }),
+    );
+    await source.putPage(liveLowerSlug, { type: 'note', title: 'Live Foo', compiled_truth: 'Live', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+
+    await source.executeRaw(
+      `INSERT INTO timeline_entries (page_id, date, summary, source, detail, event_page_id)
+       VALUES (
+         (SELECT id FROM pages WHERE slug = $1 AND source_id = 'default'),
+         '2025-02-01', 'Launch milestone', 'life-chronicle:event:launch', 'Shipped v1',
+         (SELECT id FROM pages WHERE slug = $2 AND source_id = 'default')
+       )`,
       [entitySlug, eventSlug],
+    );
+    await writeManualTransitions(
+      source,
+      { from: entitySlug, to: deletedSlug, linkType: 'mentions', sourceId: 'default' },
+      { validFrom: '2025-01-01' },
     );
     await source.executeRaw(
       `INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason)
-       SELECT 'pages', id::text, 'default', 'test-rederive'
-         FROM pages WHERE slug = $1`,
-      [entitySlug],
+       SELECT 'pages', id::text, 'default', 'purge_hold'
+         FROM pages WHERE slug IN ($1, $2) AND source_id = 'default'`,
+      [entitySlug, deletedSlug],
     );
+    // Soft-delete notes/Deleted-Foo on source before migrating
+    await source.deletePage(deletedSlug, { sourceId: 'default' });
 
-    for (const ref of await source.listAllPageRefs()) {
-      const page = await source.getPage(ref.slug, { sourceId: ref.source_id });
+    for (const slug of [entitySlug, eventSlug, liveLowerSlug]) {
+      const page = await source.getPage(slug, { sourceId: 'default' });
       await copyPageToTarget(source, target, page!);
     }
+
+    await copyPageLinksToTarget(source, target, { slug: entitySlug, source_id: 'default' });
+    const manualRows = await target.executeRaw<{ to_slug: string }>(
+      `SELECT t.slug AS to_slug FROM link_transitions lt JOIN pages t ON t.id = lt.to_page_id WHERE lt.producer = 'manual'`,
+    );
+    expect(manualRows).toEqual([]);
 
     const copiedEvents = await copyMigrationEventTimeline(source, target);
     expect(copiedEvents).toBe(1);
@@ -391,8 +354,8 @@ describe('migrate-engine uppercase and non-NFC slugs (#11326)', () => {
     expect(copiedMarks).toBe(1);
 
     const targetMarks = await target.executeRaw<{ slug: string; reason: string }>(
-      `SELECT p.slug, nr.reason FROM needs_rederive nr JOIN pages p ON p.id::text = nr.derived_id WHERE nr.derived_table = 'pages'`,
+      `SELECT p.slug, n.reason FROM needs_rederive n JOIN pages p ON p.id::text = n.derived_id WHERE n.derived_table = 'pages'`,
     );
-    expect(targetMarks).toEqual([{ slug: 'people/alice-example', reason: 'test-rederive' }]);
+    expect(targetMarks).toEqual([{ slug: entitySlug, reason: 'purge_hold' }]);
   });
 });
