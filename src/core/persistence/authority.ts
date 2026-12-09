@@ -82,6 +82,11 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
     autoLinkTrusted: ctx.remote === false || ctx.viaSubagent === true && !ctx.auth && !!ctx.allowedSlugPrefixes?.length,
     takesHolders: ctx.remote === false ? null : [...(ctx.takesHoldersAllowList ?? ['world'])],
     scopes: [...(ctx.auth?.scopes ?? localGrant?.scopes ?? [])],
+    // The admission-time member claim and read floor, re-resolved live at publication (assertStoredMemberLive; the
+    // citation checks take the stricter of this floor and the credential's current one).
+    ...(principal.kind === 'legacy_token' || principal.kind === 'oauth_client'
+      ? { admissionMember: ctx.auth?.member?.id ?? null, ...(typeof ctx.auth?.minTrust === 'string' ? { minTrust: ctx.auth.minTrust } : {}) }
+      : {}),
     operations: ctx.auth?.allowedOperations ? [...ctx.auth.allowedOperations] : localGrant?.operations ?? null,
     slugPrefixes: ctx.auth?.boundSlugPrefixes ? [...ctx.auth.boundSlugPrefixes] : localGrant?.slugPrefixes ?? null,
     ...(ctx.viaSubagent ? { restrictedNamespace: true, delegated: !!ctx.auth,
@@ -110,6 +115,18 @@ async function assertSnapshotMemberLive(ctx: OperationContext): Promise<void> {
   const claimed = ctx.auth.member?.id ?? null;
   const live = (await memberIdentityFor(ctx.engine, { principal })).find(p => p.startsWith('member:'))?.slice('member:'.length) ?? null;
   if (claimed !== live) deny('The caller snapshot names a member this credential is no longer bound to.');
+}
+
+/**
+ * A stored request must still name the member its credential is bound to now. Admission checked the caller snapshot
+ * (`assertSnapshotMemberLive`); publication and receipt reads re-resolve the credential's live member and refuse a
+ * request admitted under a member the credential was rebound away from (docs/designs/GIT_CANONICAL_MEMORY.md: live
+ * authorization inside the publication transaction). A request that claimed no member is not compared.
+ */
+async function assertStoredMemberLive(engine: AuthorityEngine, a: WriteAuthority): Promise<void> {
+  if (a.admissionMember === undefined || (a.principal.kind !== 'legacy_token' && a.principal.kind !== 'oauth_client')) return;
+  const live = (await memberIdentityFor(engine, { principal: a.principal })).find(p => p.startsWith('member:'))?.slice('member:'.length) ?? null;
+  if (a.admissionMember !== live) deny('The stored request names a member this credential is no longer bound to.');
 }
 
 /**
@@ -255,6 +272,7 @@ export async function authorizeStoredRequest(engine: AuthorityEngine, row: Write
       }
     },
     () => authorizeWrite(engine, row.authority, row.operation, row.slug, lock),
+    () => assertStoredMemberLive(engine, row.authority),
   ]);
   if (skillWrite(row.operation)) {
     const affected = (row.authority as WriteAuthority & { skillSlugsUsed?: unknown }).skillSlugsUsed;

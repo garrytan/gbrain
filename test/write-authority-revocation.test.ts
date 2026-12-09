@@ -1,0 +1,319 @@
+/**
+ * Publication consistency of stored write authority against live access state
+ * (PR 11321 questions A, B, C). Both engines: one shared PGLite engine created
+ * in beforeAll and reset per test, and a per-test isolated PostgreSQL database
+ * (test/helpers/persistence-postgres.ts). No source changes.
+ *
+ *  A) Stale rebind refused at publication (fail-first, now fixed). A credential
+ *     rebound from ALICE to BOB between admission and locked publication:
+ *     `authorizeStoredRequest(lock=true)` (publishMutation, coordinator.ts:658)
+ *     must not publish the queued request judged as the replacement member —
+ *     `WriteAuthority` stores no member (authority.ts:71-91) and
+ *     `assertSnapshotMemberLive` (authority.ts:96,107) runs only inside
+ *     `submissionAuthority`, i.e. at admission and at receipt reads. The queued
+ *     request must refuse exactly as its receipt read is refused (control
+ *     below), which is the invariant test/stale-member-rebind-writes.test.ts
+ *     states: "A credential rebound from one member must not authorize a stale
+ *     snapshot as its replacement."
+ *  B) Frozen-snapshot digest characterization (passing). `admitPageAppend`'s
+ *     `tail_changed` recomputation (page-append.ts:184-188) calls
+ *     `remoteTargetHidden` (page-visibility.ts:219), whose reader match is
+ *     `callerAccessAllowedSql` over the request's frozen caller snapshot
+ *     (private-visibility.ts:405-426 AsyncLocalStorage + Object.freeze;
+ *     callerAccessSql:635-641 embeds `access.identity`). It never re-reads live
+ *     group membership, so a group revoked after the request's snapshot froze
+ *     still admits the digest. This is the system-wide request-scoped
+ *     authorization view (every read in the same request, including get_page of
+ *     the cited page, answers under the same frozen identity), not a
+ *     publication bypass: the commit itself is re-authorized live. Design
+ *     choice, pinned here.
+ *  C) Citation revoked between prepare and publish (fail-first, now fixed).
+ *     `edit_page` preparation computes the caller-view diff and publication
+ *     reauthorizes only the parent page (coordinator.ts:658 -> authority.ts:245
+ *     authorizeStoredRequest -> authorizePageVisibility(row.slug); no citation
+ *     recheck). A cited page whose readable_by changes between prepare and
+ *     publish must refuse publication, and the retained diff must stop quoting
+ *     the cited text (page-edit.ts:14,855). The receipt gate
+ *     (ownRequestAccessible) rechecks only the parent, so the receipt itself
+ *     stays readable.
+ */
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { submissionAuthority, ownRequestAccessible } from '../src/core/persistence/authority.ts';
+import { admitWrite, claimNextWrite, getWriteRequestById } from '../src/core/persistence/journal.ts';
+import { preparePageMutation } from '../src/core/persistence/page-prepare.ts';
+import { publishMutation } from '../src/core/persistence/coordinator.ts';
+import { addMember, bindCredential, addGroup } from '../src/core/access/members.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { localHostId } from '../src/core/persistence/identity.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { testBackends, type TestBackend } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const config = { engine: 'pglite' as const, embedding_disabled: true };
+const logger = { info() {}, warn() {}, error() {} };
+let engine: BrainEngine;
+let pgliteEngine: PGLiteEngine;
+
+beforeAll(async () => {
+  pgliteEngine = new PGLiteEngine();
+  await pgliteEngine.connect({});
+  await pgliteEngine.initSchema();
+}, 180_000);
+
+afterAll(async () => {
+  await pgliteEngine?.disconnect();
+});
+
+/**
+ * Per-test fixture: a scratch GBRAIN_HOME, fresh per-test data (resetPgliteState
+ * on the shared PGLite engine; each PostgreSQL test gets its own isolated
+ * database from `isolatedPersistencePostgres`), and a clean visibility cache.
+ */
+async function fixture(kind: TestBackend, run: () => Promise<void>): Promise<void> {
+  __resetPrivateVisibilityCacheForTests();
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-write-authority-'));
+  try {
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      if (kind === 'postgres') {
+        const isolated = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+        engine = isolated.engine;
+        try { await run(); } finally { await isolated.close(); }
+      } else {
+        engine = pgliteEngine;
+        await resetPgliteState(pgliteEngine);
+        await run();
+      }
+    });
+  } finally { rmSync(home, { force: true, recursive: true }); }
+}
+
+async function sourceIncarnation(): Promise<string> {
+  const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation FROM sources WHERE id='default'");
+  return source.incarnation;
+}
+
+type Auth = {
+  token: string;
+  principal: { kind: 'legacy_token'; id: string };
+  member: { id: string; groups: string[] };
+  scopes: string[];
+  sourceId: string;
+  allowedSources: string[];
+};
+
+async function memberAuth(id: string, groups: string[] = []): Promise<Auth> {
+  const minted = await mintLegacyToken(engine, { name: `revoke-${id}-${randomUUID().slice(0, 8)}`, scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+  await bindCredential(engine, { kind: 'token', id: minted.id }, { member: id });
+  return { token: minted.token, principal: { kind: 'legacy_token', id: minted.id }, member: { id, groups }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] };
+}
+
+function remoteCtx(auth: Auth): OperationContext {
+  return { engine, config, dryRun: false, remote: true, transport: 'http', sourceId: 'default', logger, auth, takesHoldersAllowList: ['world'] } as unknown as OperationContext;
+}
+
+async function admitPending(operation: string, slug: string, intent: Record<string, unknown>, auth: Auth) {
+  const incarnation = await sourceIncarnation();
+  const ctx = remoteCtx(auth);
+  const authority = await submissionAuthority(ctx, operation, 'default', incarnation, slug);
+  const snapshot = await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true });
+  await admitWrite(engine, { principal: authority.principal, authority, operation, sourceId: 'default',
+    sourceIncarnation: incarnation, slug, pageId: snapshot?.page.id ?? null, requestId: randomUUID(), callerIntent: intent, intent });
+  const row = (await claimNextWrite(engine, localHostId()))!;
+  expect(row.slug).toBe(slug);
+  return { ctx, row, prepared: await preparePageMutation(engine, row, config) };
+}
+
+for (const kind of testBackends()) {
+  // -------------------------------------------------------------------------
+  // A) rebind between admission and locked publication (REAL, fail-first)
+  // -------------------------------------------------------------------------
+  test(`A: a credential rebound between admission and locked publication must refuse the queued request (${kind})`, async () => fixture(kind, async () => {
+    const ALICE = 'alice-example';
+    const BOB = 'bob-example';
+    const TARGET = 'notes/a-shared-target';
+    await addMember(engine, ALICE);
+    await addMember(engine, BOB);
+    const auth = await memberAuth(ALICE);
+    await engine.putPage(TARGET, {
+      type: 'note', title: 'A shared target', timeline: '',
+      compiled_truth: 'A substantive shared body both admitted members may read. '.repeat(3),
+      frontmatter: { readable_by: [ALICE, BOB] },
+    }, { sourceId: 'default' });
+    const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+
+    // Admission under ALICE's live binding: assertSnapshotMemberLive passes and the
+    // request is stored pending with that authority.
+    const content = `---\ntype: note\ntitle: A shared target\nreadable_by: [${ALICE}, ${BOB}]\n---\n\nA substantive shared body both admitted members may read, replaced by this queued write.`;
+    const { ctx, row, prepared } = await admitPending('put_page', TARGET, { content, expected_revision: revision }, auth);
+
+    // The rebind that makes the queued request's snapshot stale.
+    await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB });
+
+    // Control: receipt reads of the same stale snapshot are refused (the guard exists).
+    expect(await ownRequestAccessible(ctx, row as never)).toBe(false);
+
+    const published = await publishMutation(engine, row, prepared);
+    const landed = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.page.compiled_truth;
+    const failedRow = (await getWriteRequestById(engine, row.id))!;
+    // Locked publication refuses the request its authority was stored under
+    // ALICE's binding, exactly as its receipt read is refused.
+    expect({ state: published.state, errorCode: failedRow.error_code, queuedContentLanded: landed.includes('replaced by this queued write') })
+      .toEqual({ state: 'failed', errorCode: 'permission_denied', queuedContentLanded: false });
+  }), 180_000);
+
+  // -------------------------------------------------------------------------
+  // B) tail_changed recomputation: request-scoped snapshot, not live groups
+  //    (NOT REAL, characterization of the design choice)
+  // -------------------------------------------------------------------------
+  test(`B: tail_changed detail recomputation answers under the frozen request snapshot, not live group membership (${kind})`, async () => fixture(kind, async () => {
+    const ERIN = 'erin-example';
+    const GROUP = 'team-a';
+    const CITED = 'notes/b-team-cited';
+    const TARGET = 'notes/b-append-target';
+    await addMember(engine, ERIN);
+    await addGroup(engine, GROUP, [ERIN]);
+    const auth = await memberAuth(ERIN, [GROUP]);
+    await engine.putPage(CITED, {
+      type: 'note', title: 'Team cited', timeline: '',
+      compiled_truth: 'A substantive team-only cited page body. '.repeat(2),
+      frontmatter: { readable_by: [`group:${GROUP}`] },
+    }, { sourceId: 'default' });
+    await engine.putPage(TARGET, {
+      type: 'note', title: 'B append target', timeline: '',
+      compiled_truth: `Intro line.\n**2026-12-01** | ${CITED} — Team-only cited detail kept in the tail.`,
+      frontmatter: { readable_by: [ERIN] },
+    }, { sourceId: 'default' });
+
+    // Live membership revoked; the request snapshot (as dispatch froze it before a
+    // concurrent revocation would land) still carries the group.
+    await engine.executeRaw('DELETE FROM access_group_members WHERE group_id=$1 AND member_id=$2', [GROUP, ERIN]);
+    const [live] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM access_group_members');
+    expect(live.n).toBe(0);
+
+    // The digest rides inside a JSON string field (`detail`) inside the reply's JSON,
+    // so nested-parse both levels (a negative regex on the raw text misses the escaped
+    // quotes; see memory: when-writing-a-validator-that-gates-a-report style trap).
+    const digestIn = (text: string): string | null => {
+      try {
+        const body = JSON.parse(text) as { detail?: unknown };
+        const detail = typeof body.detail === 'string' ? JSON.parse(body.detail) as Record<string, unknown> : {};
+        const digest = detail.current_tail_sha256;
+        return typeof digest === 'string' && /^[0-9a-f]{64}$/.test(digest) ? digest : null;
+      } catch { return null; }
+    };
+    const tailErrorText = async (a: Auth) => {
+      const out = await dispatchToolCall(engine, 'append_page', {
+        slug: TARGET, text: 'A new appended line of ordinary text.', request_id: randomUUID(), expected_tail_sha256: '0'.repeat(64),
+      }, { remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+      return { text: out.content.map(part => part.text).join('\n'), isError: out.isError === true };
+    };
+
+    // Actual behavior on current head: the digest is disclosed, because the reader
+    // match ran against the request's frozen identity, not the live group table.
+    const stale = await tailErrorText(auth);
+    expect(stale.isError).toBe(true);
+    expect(stale.text).toContain('tail_changed');
+    const disclosed = digestIn(stale.text);
+    expect(disclosed).not.toBeNull(); // characterization: snapshot semantics
+
+    // Control: a snapshot without the group withholds the digest (the guard works
+    // whenever the request's own view says the citation is unreadable).
+    const outsider = await memberAuth(ERIN, []);
+    const control = await tailErrorText(outsider);
+    expect(control.isError).toBe(true);
+    expect(control.text).toContain('tail_changed');
+    expect(digestIn(control.text)).toBeNull();
+  }), 180_000);
+
+  // -------------------------------------------------------------------------
+  // C) cited page readable_by changed between prepare and publish (REAL, fail-first)
+  // -------------------------------------------------------------------------
+  test(`C: a cited page revoked between edit preparation and publication refuses publication and hides the retained diff (${kind})`, async () => fixture(kind, async () => {
+    const CAROL = 'carol-example';
+    const DANA = 'dana-example';
+    const CITED = 'notes/c-cited-secret';
+    const TARGET = 'notes/c-edit-target';
+    await addMember(engine, CAROL);
+    await addMember(engine, DANA);
+    const auth = await memberAuth(CAROL);
+    const citedBody = 'A substantive cited secret page body worth quoting.';
+    const citedPage = { type: 'note', title: 'C cited secret', timeline: '', compiled_truth: citedBody, frontmatter: { readable_by: [CAROL] } };
+    await engine.putPage(CITED, citedPage, { sourceId: 'default' });
+    await engine.putPage(TARGET, {
+      type: 'note', title: 'C edit target', timeline: '',
+      compiled_truth: `Intro line.\n**2026-12-01** | ${CITED} — ${citedBody}\nClosing line.`,
+      frontmatter: { readable_by: [CAROL] },
+    }, { sourceId: 'default' });
+
+    const snapshot = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!;
+    const { ctx, row, prepared } = await admitPending('edit_page', TARGET,
+      { edits: [{ old_text: citedBody, new_text: 'Edited replacement text.' }], expected_revision: snapshot.revision }, auth);
+
+    // The cited page's readable_by changes between prepare and publish: CAROL loses it.
+    await engine.putPage(CITED, { ...citedPage, frontmatter: { readable_by: [DANA] } },
+      { sourceId: 'default', expectedRevision: (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision });
+
+    type CitedOutcome = { refused: false; state: string; diff: string } | { refused: true; code: string | undefined };
+    const published = await publishMutation(engine, row, prepared);
+    const outcome: CitedOutcome = published.state === 'failed'
+      ? { refused: true, code: (published as { error_code?: string }).error_code ?? undefined }
+      : { refused: false, state: published.state, diff: String((published.outcome as Record<string, unknown> | undefined)?.diff ?? '') };
+    const stored = await getWriteRequestById(engine, row.id);
+    const receiptAccessible = stored ? await ownRequestAccessible(ctx, stored as never) : null;
+    const storedDiff = String(((stored?.outcome as Record<string, unknown> | undefined)?.diff) ?? '');
+    // Live authorization at publication (docs/designs/GIT_CANONICAL_MEMORY.md:73)
+    // refuses the edit whose diff now quotes a page the writer can no longer read.
+    expect(outcome).toEqual({ refused: true, code: 'permission_denied' });
+    // The receipt stays readable, but its diff no longer quotes the revoked citation.
+    expect(receiptAccessible).toBe(true);
+    expect(storedDiff).not.toContain(citedBody);
+  }), 180_000);
+
+  test(`a committed receipt's diff blanks a citation revoked after the edit (${kind})`, async () => {
+    await fixture(kind, async () => {
+      const CAROL = 'carol-example';
+      const DANA = 'dana-example';
+      const CITED = 'notes/d-cited-secret';
+      const TARGET = 'notes/d-edit-target';
+      await addMember(engine, CAROL);
+      await addMember(engine, DANA);
+      const auth = await memberAuth(CAROL);
+      const citedBody = 'A substantive cited secret page body worth quoting.';
+      const citedPage = { type: 'note', title: 'D cited secret', timeline: '', compiled_truth: citedBody, frontmatter: { readable_by: [CAROL] } };
+      await engine.putPage(CITED, citedPage, { sourceId: 'default' });
+      await engine.putPage(TARGET, { type: 'note', title: 'D edit target', timeline: '', compiled_truth: `Intro line.\n**2026-12-01** | ${CITED} — ${citedBody}\nClosing line.`, frontmatter: { readable_by: [CAROL] } }, { sourceId: 'default' });
+      const remote = (a: Auth) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
+      const call = async (a: Auth, name: string, params: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, name, params, remote(a));
+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
+      };
+      // The edit commits while the citation is readable; its receipt diff quotes the cited text.
+      const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+      const committed = await call(auth, 'edit_page', { slug: TARGET, expected_revision: revision, edits: [{ old_text: citedBody, new_text: 'Edited replacement text.' }], request_id: randomUUID() });
+      expect(committed.isError).toBe(false);
+      const requestId = String(committed.body.request_id);
+      const before = await call(auth, 'get_write_request', { request_id: requestId });
+      expect(String((before.body.outcome as Record<string, unknown> | undefined)?.diff ?? '')).toContain(citedBody);
+      // The cited page is revoked after the commit.
+      const revoked = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
+      await engine.putPage(CITED, { ...citedPage, frontmatter: { readable_by: [DANA] } }, { sourceId: 'default', expectedRevision: revoked });
+      // The same receipt now serves its diff with the revoked citation's lines blanked.
+      const after = await call(auth, 'get_write_request', { request_id: requestId });
+      expect(after.isError).toBe(false);
+      const diff = String((after.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+      console.log(`REDACTED_DIFF_${kind}`, JSON.stringify({ blanked: !diff.includes(citedBody) }));
+      expect(diff).not.toContain(citedBody);
+      expect(diff).toContain('[hidden]');
+    });
+  }, 180_000);
+}

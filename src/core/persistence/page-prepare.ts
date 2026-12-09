@@ -1375,7 +1375,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const pinMode = sourcePath && mintMode && scannerSourcePath(file!.root, file!.root) && !await readSlugRootMode(engine, row.source_id) ? mintMode : undefined;
   const publication: PreparedMutation = { observedRevision, noop, additionalPageKeys:links?.pageKeys, file, ...databaseOnly,
     ...(p.defer_embedding === true && !row.authority.remote ? { deferEmbedding: true } : {}), ...(core ? { exclusiveSources: core.exclusiveSources } : {}), ...(trust ? { trust } : {}), ...(ready.afterCommit ? { afterCommit: ready.afterCommit } : {}),
-    validate: async tx => { await ready.validate(tx); await core?.validate(tx); await assertLabelGuardUnchanged(tx, row, trust, snapshot?.page ?? null, storedTier, incoming, labelGuard); await assertRebuildMembersUnchanged(tx, row, p); },
+    validate: async tx => { await ready.validate(tx); await core?.validate(tx); await assertLabelGuardUnchanged(tx, row, trust, snapshot?.page ?? null, storedTier, incoming, labelGuard); await assertRebuildMembersUnchanged(tx, row, p); await assertEditCitationsStillReadable(tx, row, edited?.hiddenSources); },
     apply: async (tx, preimage) => {
     let autoLinks: Awaited<ReturnType<NonNullable<typeof links>['apply']>> | undefined;
     let removedTimeline: TimelineRowsRemoved | null = null;
@@ -1469,10 +1469,26 @@ async function editLockedPage(engine: BrainEngine, row: WriteRequest, snapshot: 
   const remoteView = row.authority.remote || row.intent?.keep_hidden_rows === true;
   const omitRows = row.intent?.keep_hidden_rows !== true && await storedWriterReadsHeld(engine, row.authority) ? undefined
     : (await loadFenceChunkOverlay(engine, { sourceId: row.source_id, slug: row.slug, ...fenceBody(snapshot.page) }, { hideHeld: true }))?.held;
-  const target = parseEditTarget(row.intent), hidden = await hiddenCitationSources(engine, row.authority, `${snapshot.page.compiled_truth ?? ''}\n${snapshot.page.timeline ?? ''}`);
-  return target.kind === 'edits'
+  const target = parseEditTarget(row.intent), hidden = await hiddenCitationSources(engine, row.authority, `${snapshot.page.compiled_truth ?? ''}\n${snapshot.page.timeline ?? ''}`, row.slug);
+  return { ...(target.kind === 'edits'
     ? applyPageEdits(snapshot.page, snapshot.tags, remoteView, target.edits, target.within, omitRows, undefined, hidden)
-    : applyPageSectionEdit(snapshot.page, snapshot.tags, remoteView, target.section, omitRows, undefined, hidden);
+    : applyPageSectionEdit(snapshot.page, snapshot.tags, remoteView, target.section, omitRows, undefined, hidden)), hiddenSources: hidden };
+}
+
+/**
+ * Publication re-checks an edit's citation visibility on the locked snapshot: a page the edit quotes that was revoked
+ * while the request waited refuses the publication (docs/designs/GIT_CANONICAL_MEMORY.md: the owner re-authorizes
+ * against the live grant inside the publication transaction).
+ */
+async function assertEditCitationsStillReadable(tx: BrainEngine, row: WriteRequest, preparedHidden: ReadonlySet<string> | undefined): Promise<void> {
+  if (row.operation !== 'edit_page' || !row.authority.remote) return;
+  const locked = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
+  if (!locked || locked.page.deleted_at || isSegmentedPage(locked.page)) return;
+  const nowHidden = await hiddenCitationSources(tx, row.authority, `${locked.page.compiled_truth ?? ''}\n${locked.page.timeline ?? ''}`, row.slug);
+  for (const source of nowHidden ?? []) if (!preparedHidden?.has(source)) {
+    throw opError('permission_denied', 'A page this edit quotes is no longer readable by this connection, so it was not published.',
+      'Read the page again, then submit the edit with a new request_id.');
+  }
 }
 
 /**

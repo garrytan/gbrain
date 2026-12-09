@@ -54,6 +54,7 @@ test/adopt-local-edit.test.ts
 test/agent-noise-scrubber-extraction.test.ts
 test/agent-policy.test.ts
 test/alias-source-cascade-5094.test.ts
+test/append-revocation-queue.test.ts
 test/atom-retirement-keeps-trust-9456.test.ts
 test/attribution-backfill-history.test.ts
 test/auth-create-member-scopes.test.ts
@@ -147,6 +148,7 @@ test/doctor-typed-reads-deadline.test.ts
 test/doctor-write-gate-holds-stranded.test.ts
 test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
+test/edit-hidden-citations.test.ts
 test/effect-commit-moved-head.test.ts
 test/embed-once-per-content-version.serial.test.ts
 test/embed-stale-images-managed-6529.test.ts
@@ -338,6 +340,8 @@ test/held-row-page-reads-2891.test.ts
 test/held-row-review-2891.test.ts
 test/held-row-writeback-2891.test.ts
 test/hermes-clarify-transcripts-7396.test.ts
+test/hidden-citation-links-and-floors.test.ts
+test/hidden-citation-segmented-and-caps.test.ts
 test/hold-action-chain-6712.test.ts
 test/hold-page-id-bind-in-insert.test.ts
 test/hold-page-id-lifecycle.test.ts
@@ -893,6 +897,7 @@ test/speaker-owner-connectors.test.ts
 test/speaker-owner-transcripts.test.ts
 test/speaker-owner-trust.test.ts
 test/st-write-move-parity.test.ts
+test/stale-member-rebind-writes.test.ts
 test/stale-plan-heal.test.ts
 test/stats-health-source-scope.test.ts
 test/status-snapshot-source-scope.test.ts
@@ -1027,6 +1032,7 @@ test/withdrawal-overlay-concurrency.test.ts
 test/withdrawal-publication-file.test.ts
 test/worktree-refresh-recovery-row-gbra130.test.ts
 test/worktree-refresh-unexpected-throw.test.ts
+test/write-authority-revocation.test.ts
 test/write-gate-hold-recheck.test.ts
 test/write-refusal-refresh-fence-8621.test.ts
 test/write-roundtrips-gbra156.test.ts

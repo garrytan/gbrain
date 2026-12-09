@@ -631,7 +631,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     // A segmented page is matched by its preparation, which streams the segments (spec 6.3): never read whole here.
     if (!isSegmentedPage(snapshot.page)) {
       // A citation of a page this writer cannot read is matched and shown as nothing, as its preparation does.
-      const hidden = await hiddenCitationSources(ctx.engine, authority, `${snapshot.page.compiled_truth ?? ''}\n${snapshot.page.timeline ?? ''}`);
+      const hidden = await hiddenCitationSources(ctx.engine, authority, `${snapshot.page.compiled_truth ?? ''}\n${snapshot.page.timeline ?? ''}`, slug);
       if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, ctx.remote !== false, target.edits, target.within, undefined, undefined, hidden);
       else applyPageSectionEdit(snapshot.page, snapshot.tags, ctx.remote !== false, target.section, undefined, undefined, hidden);
     } else {

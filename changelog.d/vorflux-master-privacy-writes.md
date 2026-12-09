@@ -1,8 +1,10 @@
-**Remote writers can no longer use edits, appends, or a stale member snapshot to learn about or change pages they are not allowed to see.**
+**Remote writers can no longer use edits, appends or an old member snapshot to learn about or change pages they are not allowed to see.**
 
 ### Fixed
-- A remote write whose caller snapshot names a member that its credential is no longer bound to is now refused with `permission_denied` (tags, edits, deletes and other page writes). An honest snapshot of the same credential still writes.
-- `edit_page` from a remote writer no longer matches text inside a timeline citation of a page that writer cannot read, and a match that would span such a citation is refused as `edit_protected_span`. The hidden citation bytes stay exactly as stored, and the edit receipt never shows them.
-- A section edit whose section holds a hidden citation is refused exactly like a missing section.
-- On pages stored in segments, a remote edit is refused whole when the page cites a page the writer cannot read.
-- `append_page` no longer confirms a guessed `expected_tail_sha256` when the tail holds a hidden citation: the refusal is `tail_changed` with `current_tail_sha256: null`, for a right or a wrong guess.
+- A remote write whose caller snapshot names a member that its credential is no longer bound to is refused with `permission_denied`, now at publication too, not only at admission (tags, edits, deletes and other page writes). An honest snapshot of the same credential still writes, and so does an unbound token that claims no member.
+- `edit_page` from a remote writer no longer matches text inside a timeline citation of a page that writer cannot read, and a match that would span such a citation is refused with `edit_protected_span`. The hidden citation bytes stay exactly as stored, the receipt never shows them, and an edit that would merge a hidden citation into the line before it (declassifying it) is refused.
+- Citation checks now resolve markdown-linked citations (`[x](/notes/a.md)`, `[x](./a.md)`) to the page they point at, and hold a cited page to every rule the writer's own reads answer under: the effective trust floor (the stricter of the admission floor, the credential's current floor and the filter policy) and the re-derivation hold.
+- A page the edit cites that is revoked between preparation and publication refuses the publication, and a stored receipt's diff blanks the quoted text of citations the reader can no longer read.
+- On pages stored in segments, a remote edit is refused as a whole when the page cites a page the writer cannot read, and the segmented citation scan keeps its line state bounded on oversized lines.
+- `append_page` no longer confirms a guessed `expected_tail_sha256` when the tail holds a hidden citation: the refusal is `tail_changed` with `current_tail_sha256: null`, for a right or a wrong guess, including when a forced segment cut splits the citation line; the tail check also resolves only citations that reach the 4,096-byte window.
+- A remote edit of a page citing more than 512 distinct pages refuses whole with `edit_citation_limit` (docs/guides/write-refusals.md), so one edit's citation checks stay bounded.

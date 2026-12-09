@@ -3,11 +3,12 @@
  * view, old_text never matches inside or across it, its bytes survive every edit, and a section that holds it is
  * refused exactly as a section that does not exist. A writer who can read the cited page edits as before.
  */
-import { expect, test } from 'bun:test';
+import { expect, test, beforeAll, afterAll } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { Page } from '../src/core/types.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
@@ -25,12 +26,25 @@ const VISIBLE = '- **2025-06-19** | Visible entry';
 
 type Auth = Record<string, unknown>;
 
+// One shared PGLite engine for the file's PGLite arm (created in beforeAll,
+// disconnected in afterAll); each test gets fresh per-test data via
+// resetPgliteState. Each PostgreSQL test gets its own isolated database.
+let pgliteEngine: PGLiteEngine;
+
+beforeAll(async () => {
+  pgliteEngine = new PGLiteEngine();
+  await pgliteEngine.connect({ engine: 'pglite' } as never);
+  await pgliteEngine.initSchema();
+}, 180_000);
+
+afterAll(async () => {
+  await pgliteEngine?.disconnect();
+});
+
 async function open(kind: 'pglite' | 'postgres'): Promise<{ engine: BrainEngine; close(): Promise<void> }> {
   if (kind === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
-  const engine = new PGLiteEngine();
-  await engine.connect({ engine: 'pglite' } as never);
-  await engine.initSchema();
-  return { engine, close: () => engine.disconnect() };
+  await resetPgliteState(pgliteEngine);
+  return { engine: pgliteEngine, close: async () => {} };
 }
 
 async function setup(engine: BrainEngine): Promise<{ unlisted: Auth; reader: Auth; owner: Auth }> {
