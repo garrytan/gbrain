@@ -116,28 +116,15 @@ A pass that only covers `people/` will certify a brain that still leaks.
 
 ## Hardening notes
 
-The calibrated routing prefix above is preserved from `v0.60.781.0`. The hardened operational workflow below incorporates all eval-loop safety gates and verified commands from `#11257`.
-
-Audit or turn a personal brain into a clean shared team brain without leaking
-compensation, performance evaluations, retention risks, or private PII.
+Prefix above preserved from `v0.60.781.0`; hardened workflow below incorporates `#11257` safety gates.
 
 ### Choose Mode First (Entry Gate)
 
-Pick ONE mode before running any command:
+Pick ONE mode first (for an already-clean repo, use `migrate`):
 
-1. **`report-only` (read-only audit):** Run Phases 1, 2, and 4 against the
-   existing shared brain (via its dedicated `TEAM_BRAIN_HOME`), emit findings,
-   and **STOP without editing or pushing anything**.
-2. **`new-export` (default for standing up a new team brain):** Read ONLY
-   company-scoped pages from the personal brain, sanitize inside a private
-   `0700` staging copy (never mutating the personal brain), verify clean, and
-   push a single-commit export to a verified-empty team remote (Phase 5 Path A).
-3. **`remediate-existing` (cleaning an already-shared repo):** Work ONLY on
-   a verified shared checkout + dedicated `TEAM_BRAIN_HOME`, sanitize into
-   `$STAGING`, verify clean, and follow [HISTORY-PURGE.md](HISTORY-PURGE.md).
-
-*Redirect:* To connect an already-clean company repo without sanitizing, use
-`migrate`.
+1. **`report-only`:** Run Phases 1, 2, and 4 against `TEAM_BRAIN_HOME`, emit findings, and **STOP without editing or pushing**.
+2. **`new-export` (default):** Read company-scoped pages from the personal brain, sanitize in private `0700` staging (never mutating the personal brain), verify clean, and push a single-commit export to an empty team remote (Path A).
+3. **`remediate-existing`:** Use a verified shared checkout + `TEAM_BRAIN_HOME`, sanitize in `$STAGING`, verify clean, and follow [HISTORY-PURGE.md](HISTORY-PURGE.md).
 
 ### Prerequisites
 
@@ -160,20 +147,12 @@ command -v sha256sum >/dev/null || command -v shasum >/dev/null || { echo "missi
 
 ### Sensitivity Policy (What Must Never Ship)
 
-Strip ALL of the following from every exported page, frontmatter, take, and
-timeline entry (regex triages; a full per-file read of every shipped file
-decides):
-- **Compensation & equity:** salary, bonus, raise, equity %, carry, cap-table
-  details, offer terms.
-- **Performance & management risk:** ratings, scores, performance improvement
-  plans, probation, firing discussions, "struggling", "picking up slack",
-  candid weaknesses.
-- **Retention & departures:** considering leaving, flight risk, departure
-  rumors, counter-offers.
-- **Private personal life & PII:** health/medical notes, family details, home
-  addresses, personal phone numbers, credentials, private diary entries.
-- **Never use `gbrain forget` for sanitization:** it leaves Markdown intact.
-  Delete the underlying Markdown row/section and run `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>` when autopilot is live) then `gbrain sweep --once`.
+Strip from every page, frontmatter, take, and timeline entry (regex triages; full per-file read decides):
+- **Comp & equity:** salary, bonus, raise, equity %, carry, cap-table, offers.
+- **Performance & risk:** ratings, scores, PIPs, probation, firing, "struggling", "picking up slack", weaknesses.
+- **Retention:** considering leaving, flight risk, departure rumors, counter-offers.
+- **Private PII:** health/medical, family, home addresses, personal phones, credentials, diary notes.
+- **Never use `gbrain forget`:** it leaves Markdown intact. Delete the Markdown section, then run `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>`) and `gbrain sweep --once`.
 
 ### Run Setup (Run-Specific Env File — No Mutable Singleton)
 
@@ -570,39 +549,32 @@ GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain get "$EXPECTED_TEAM_SLUG" --source-id "$TE
 GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain config set brain.audience shared
 ```
 
-*Note:* `brain.audience` is stored in the local GBrain profile config; each
-teammate mounting the shared repo should likewise run
-`GBRAIN_HOME=<team-home> gbrain config set brain.audience shared` on setup.
+*Note:* `brain.audience` is per-profile; teammates should also run `GBRAIN_HOME=<team-home> gbrain config set brain.audience shared`.
 
 ---
 
 ### Phase 6: Optional Recurring Read-Only Audit
 
-Schedule a weekly `MODE=report-only` run via `cron-scheduler` (if installed)
-or your OS scheduler against `TEAM_BRAIN_HOME`. Automated runs never edit or
-push; they report findings to the owner.
+Schedule a weekly `MODE=report-only` run against `TEAM_BRAIN_HOME` via `cron-scheduler` or OS cron (reports only; never edits or pushes).
 
 ## Contract
 
-- **Inputs:** an explicit mode (`report-only`, `new-export`, or `remediate-existing`), `COMPANY_SLUG` (for `new-export`) or dedicated `TEAM_BRAIN_HOME` (never the personal brain), and `CLEAN_CONTROL_QUERY` for Phase 4 retrieval verification.
-- **Guarantees:** stages only files on `$EXPORT_LIST` inside a `0700` directory, requires full per-file review + SHA-256 manifest lock before publishing, verifies clean via regex + personal-PII sweeps + isolated PGLite retrieval with a positive control, refuses unleased force pushes or non-empty `new-export` remotes, and never mutates the personal brain.
+- **Inputs:** explicit mode (`report-only`, `new-export`, `remediate-existing`), `COMPANY_SLUG` or dedicated `TEAM_BRAIN_HOME`, and `CLEAN_CONTROL_QUERY`.
+- **Guarantees:** stages only `$EXPORT_LIST` in `0700` dir, requires full read + SHA-256 manifest lock, verifies clean via sweeps + isolated PGLite retrieval with positive control, refuses unleased force pushes or non-empty `new-export` remotes, never mutates personal brain.
 
 ## Anti-Patterns
 
-- Using `gbrain forget` for sanitization (it leaves underlying Markdown intact).
-- Copying whole folders into staging without an explicit reviewed `$EXPORT_LIST`.
-- Stamping `brain.audience shared` on the personal brain profile instead of the dedicated `TEAM_BRAIN_HOME`.
-- Running an unleased force push or bypassing a failed remote-ref lease or positive-control query.
-- Marking a `report-only` triage run `CLEAN` without Phase 3 full-file review.
+- Using `gbrain forget` for sanitization (leaves Markdown intact).
+- Copying whole folders without an explicit reviewed `$EXPORT_LIST`.
+- Stamping `brain.audience shared` on the personal profile instead of `TEAM_BRAIN_HOME`.
+- Unleased force pushes or bypassing failed remote-ref leases or positive-control checks.
+- Marking `report-only` runs `CLEAN` without Phase 3 full-file review.
 
 ## When it fails
 
-Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) for any gbrain error `code`, exit code, `[AGENT]` block, or notice block. Specific to this skill:
-
-- **`write_pending` (exit `10`):** poll `gbrain write-request <request_id>`;
-  never retry sanitization via `gbrain forget` or replay duplicate commits.
-- **`git_push_unavailable` / remote moved:** stop and report; never override
-  a failed lease or non-empty remote check.
+Follow the [agent operator protocol](../conventions/agent-operator-protocol.md). Skill-specific:
+- **`write_pending` (exit `10`):** poll `gbrain write-request <request_id>`; never retry via `gbrain forget`.
+- **`git_push_unavailable` / remote moved:** stop and report; never override failed lease or non-empty checks.
 
 ## Output Format
 
