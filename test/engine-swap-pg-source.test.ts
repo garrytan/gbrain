@@ -87,6 +87,22 @@ d('a Postgres swap source', () => {
     expect(readFileSync(path).includes(Buffer.from(url))).toBe(false);
   }, 120_000);
 
+  test('the checkpoint TOC includes populated ordinary leaves but not a partition parent', async () => {
+    const h = home();
+    await engine.executeRaw(`CREATE TABLE checkpoint_partition_parent (id int, body text) PARTITION BY RANGE (id)`);
+    await engine.executeRaw(`CREATE TABLE checkpoint_partition_leaf PARTITION OF checkpoint_partition_parent FOR VALUES FROM (0) TO (10)`);
+    await engine.executeRaw(`INSERT INTO checkpoint_partition_parent (id, body) VALUES (1, 'leaf payload')`);
+    const path = join(h, '.gbrain', 'engine-swap', 'postgres-test', 'checkpoint-partition.dump');
+    const c = await writePostgresCheckpoint(engine, path, { url, home: h });
+    expect(c.tables.checkpoint_partition_parent).toBeUndefined();
+    expect(c.tables.checkpoint_partition_leaf).toBe(0);
+    expect(c.tables.pages).toBe(0);
+    const toc = await SYSTEM_PG_TOOLS.list(path);
+    expect(toc).toMatch(/TABLE DATA \S+ checkpoint_partition_leaf /);
+    expect(toc).not.toMatch(/TABLE DATA \S+ checkpoint_partition_parent /);
+    await verifyPostgresCheckpoint(c, { list: true });
+  }, 120_000);
+
   test('a checkpoint path outside the gbrain home is refused', async () => {
     const h = home();
     await expect(writePostgresCheckpoint(engine, join(tmpdir(), `outside-${Date.now()}.dump`), { url, home: h })).rejects.toThrow(/gbrain home/);

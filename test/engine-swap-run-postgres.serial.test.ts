@@ -32,6 +32,7 @@ import { managedRunGate } from '../src/core/engine-swap/plan.ts';
 import { SYSTEM_PG_TOOLS } from '../src/core/engine-swap/pg-checkpoint.ts';
 import { planFailback, runFailback, verifyFailback } from '../src/core/engine-swap/failback.ts';
 import { graduationFenceStatus, readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
+import { withTrustPromotion, withWriteTrust } from '../src/core/persistence/context.ts';
 import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 import { openFollowRig, type FollowRig } from './helpers/follow-rig.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -137,12 +138,26 @@ const rustSlugs = async (w: World): Promise<string[]> =>
 
   test('swap, write on Rust, fail back to Postgres: every Rust write reaches the primary and both engines read the same', async () => {
     const w = await open();
+    const [seedFact] = await w.primary.listFactsKeyset('default', null, { activeOnly: false });
+    await w.primary.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw(
+      `UPDATE facts SET trust_tier = 'user_confirmed', write_origin = $1::text::jsonb WHERE id = $2`,
+      [JSON.stringify({ channel: 'engine-swap-native-test', imported: true }), Number(seedFact!.id)])));
     const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps));
     expect(done.state).toBe('succeeded');
     const rust = w.rig.rust;
     await rust.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Edited on the Rust engine.', timeline: '' });
     await rust.putPage('notes/rust-only-example', { type: 'note', title: 'Rust only', compiled_truth: 'Made on the Rust engine.', timeline: '' });
     await rust.setConfig('example.failback', 'from-rust');
+    const takePage = await rust.getPage('notes/rust-only-example');
+    await rust.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => withWriteTrust(tx,
+      { tier: 'user_confirmed', origin: { channel: 'engine-swap-native-test', imported: true } }, async () => {
+        await tx.expireFact(Number(seedFact!.id), { at: new Date('2026-11-25T00:00:00Z') });
+        await tx.addTakesBatch([{ page_id: Number(takePage!.id), row_num: 1, claim: 'The native failback keeps attribution', kind: 'bet', holder: 'brain', weight: 0.6 }]);
+      })));
+    expect(await rust.readRowAttribution({ kind: 'fact', id: Number(seedFact!.id), sourceId: 'default', slug: 'people/alice-example', worldOnly: false, excludePrivate: false }))
+      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', imported: true } });
+    expect(await rust.readRowAttribution({ kind: 'take', pageId: Number(takePage!.id), rowNum: 1 }))
+      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', imported: true } });
     const failback = {
       primary: w.primary, rust, recordPath: w.deps.recordPath, brainKey: 'postgres-test', runDir: join(w.home, '.gbrain', 'engine-swap', 'postgres-test'),
       writers: async () => null,
@@ -156,6 +171,11 @@ const rustSlugs = async (w: World): Promise<string[]> =>
     expect((await w.primary.getPage('people/alice-example'))!.compiled_truth).toBe('Edited on the Rust engine.');
     expect((await w.primary.getPage('notes/rust-only-example'))!.title).toBe('Rust only');
     expect(await w.primary.getConfig('example.failback')).toBe('from-rust');
+    expect(await w.primary.readRowAttribution({ kind: 'fact', id: Number(seedFact!.id), sourceId: 'default', slug: 'people/alice-example', worldOnly: false, excludePrivate: false }))
+      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', imported: true } });
+    const copiedPage = await w.primary.getPage('notes/rust-only-example');
+    expect(await w.primary.readRowAttribution({ kind: 'take', pageId: Number(copiedPage!.id), rowNum: 1 }))
+      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', imported: true } });
     expect(config(w)).toMatchObject({ engine: 'postgres', database_url: w.url });
     expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
     expect(await primaryFenced(w.primary, done.run_id)).toBe(false);

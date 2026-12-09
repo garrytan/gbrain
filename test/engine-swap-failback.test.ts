@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { readSwapRecord, writeSwapRecord } from '../src/core/engine-swap/record.ts';
-import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
+import { readGraduationRow, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import {
   FAILBACK_ACCEPTED_LOSSES, planFailback, runFailback, verifyFailback, type FailbackDeps,
@@ -181,5 +181,18 @@ for (const arm of arms) {
       expect((changed as OperationError).code).toBe('preview_changed');
       expect(configEngine(w)).toBe('rust');
     }, 120_000);
+
+    if (arm.name === 'Postgres') scenario('an otherwise matching brain with only an unverifiable fact purge keeps Rust authority', undefined, async w => {
+      // The ICU primary has differing fingerprint code points. This tombstone deliberately has no live fact: the
+      // reverse guard must refuse on the purge itself, not because a current fact happens to be affected.
+      await withGraduationRun(w.primary, RUN, tx => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw(
+        `INSERT INTO fact_purges (source_id, visibility, subject, fact_hash, reason)
+          VALUES ('default', 'world', '*', $1, 'engine-swap reverse probe')`, ['a'.repeat(64)])));
+      const plan = await inHome(w, () => planFailback(w.deps));
+      const error = await expectRefused(inHome(w, () => runFailback(w.deps, plan.plan_hash)), 'fingerprint_semantics_differ');
+      expect(error.message).toContain('1 purged fact tombstone(s) cannot be checked');
+      expect(configEngine(w)).toBe('rust');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    }, 180_000);
   });
 }
