@@ -245,6 +245,44 @@ describe('1. company-brainify: run-specific env isolation & 3-tuple push binding
     expect(wrongRemote.status).not.toBe(0);
     expect(git(dir, '--git-dir', remoteB, 'branch', '-a')).toBe('');
 
+    // Exact URL mismatch: case-different URL with identical norm_url() MUST still be REFUSED
+    const caseDifferentUrl = remoteA.replace('acme-team.git', 'Acme-Team.git');
+    const wrongCaseRemote = bash(pathA, dir, {
+      PATH: pathEnv,
+      ...gitIdentity,
+      BRAINIFY_RUN_ENV: envA,
+      APPROVED_RUN_ENV: envA,
+      APPROVED_MANIFEST_SHA256: shaA,
+      APPROVED_TEAM_REPO_URL: remoteA,
+      TEAM_REPO_URL: caseDifferentUrl,
+    });
+    expect(wrongCaseRemote.status).not.toBe(0);
+    expect(wrongCaseRemote.stdout + wrongCaseRemote.stderr).toContain('TEAM_REPO_URL exact mismatch');
+
+    // Staged-index/manifest tamper: extra untracked file added to STAGING AND appended to EXPORT_LIST
+    // (after REVIEW_MANIFEST was approved) MUST be refused by exact staged-index/blob verification
+    const stagingA = bash(`set -euo pipefail; source "$BRAINIFY_RUN_ENV"; printf '%s' "$STAGING"`, dir, { PATH: pathEnv, BRAINIFY_RUN_ENV: envA }).stdout.trim();
+    const exportListA = bash(`set -euo pipefail; source "$BRAINIFY_RUN_ENV"; printf '%s' "$EXPORT_LIST"`, dir, { PATH: pathEnv, BRAINIFY_RUN_ENV: envA }).stdout.trim();
+    const origExportList = readFileSync(exportListA, 'utf8');
+    writeFile(stagingA, 'people/unreviewed-extra.md', '# Unreviewed secret\n');
+    writeFileSync(exportListA, origExportList + 'people/unreviewed-extra.md\n');
+    const tamperedExtra = bash(pathA, dir, {
+      PATH: pathEnv,
+      ...gitIdentity,
+      BRAINIFY_RUN_ENV: envA,
+      APPROVED_RUN_ENV: envA,
+      APPROVED_MANIFEST_SHA256: shaA,
+      APPROVED_TEAM_REPO_URL: remoteA,
+      TEAM_REPO_URL: remoteA,
+    });
+    expect(tamperedExtra.status).not.toBe(0);
+    expect(tamperedExtra.stdout + tamperedExtra.stderr).toContain('staged index does not match approved manifest');
+    expect(git(dir, '--git-dir', remoteA, 'branch', '-a')).toBe('');
+    // Clean up tampered extra file and partial .git before valid push
+    rmSync(join(stagingA, 'people/unreviewed-extra.md'), { force: true });
+    rmSync(join(stagingA, '.git'), { recursive: true, force: true });
+    writeFileSync(exportListA, origExportList);
+
     // All three match for Run A -> SUCCEEDS and pushes ONLY Company A's file
     const okPush = bash(pathA, dir, {
       PATH: pathEnv,
@@ -303,6 +341,16 @@ describe('2. article-enrichment: symlink write-boundary escape refusal (HIGH)', 
     expect(resC.stdout).toContain('Total candidates: 1');
     expect(resC.stdout).toContain('sources/articles/good.md');
     expect(resC.stdout).not.toContain('link.md');
+
+    // Case D: symlink sources/articles -> BRAIN_DIR itself (d_real == root_real) MUST be refused
+    const dirD = makeTmp('gbrain-sec-art-d-');
+    const brainD = join(dirD, 'brain');
+    mkdirSync(join(brainD, 'sources'), { recursive: true });
+    writeFile(brainD, 'people/personal.md', '---\nneeds_enrichment: true\n---\n# Personal\n');
+    symlinkSync(brainD, join(brainD, 'sources/articles'));
+    const resD = spawnSync('python3', ['-c', py, brainD], { encoding: 'utf8' });
+    expect(resD.status).not.toBe(0);
+    expect(resD.stderr).toContain('Refusing symlink outside BRAIN_DIR');
   });
 });
 
@@ -321,7 +369,11 @@ describe('3 & 4. webhook-transforms/hardening.md: safeHttpUrl credentials + no s
 
     const upperCase = 'https://example.com/doc?TOKEN=ABC&X-AMZ-SIGNATURE=DEF&q=hello#access_token=leak';
     expect(core.safeHttpUrl(upperCase)).toBe('https://example.com/doc?q=hello');
-    expect(core.safeHttpUrl('https://example.com/doc?page=2#section-1')).toBe('https://example.com/doc?page=2#section-1');
+    // Fragments are dropped unconditionally so bearer/jwt/client_secret/OAuth hashes can never leak
+    expect(core.safeHttpUrl('https://example.com/doc?page=2#bearer=tok123')).toBe('https://example.com/doc?page=2');
+    expect(core.safeHttpUrl('https://example.com/doc?page=2#jwt=aaa.bbb.ccc')).toBe('https://example.com/doc?page=2');
+    expect(core.safeHttpUrl('https://example.com/doc?page=2#client_secret=sec')).toBe('https://example.com/doc?page=2');
+    expect(core.safeHttpUrl('https://example.com/doc?page=2#section-1')).toBe('https://example.com/doc?page=2');
 
     const doc = core.transform('social', {
       event_id: 'evt_url_1',
@@ -471,38 +523,34 @@ exit 0
     const corruptPath = join(pendingDir, 'corrupt-ev.json');
     writeFileSync(corruptPath, corruptRaw, { mode: 0o600 });
 
-    // B. Unreadable file simulating transient I/O error (EACCES): must stay in pending/, NOT deleted or dead-lettered!
-    const lockedPath = join(pendingDir, 'transient-io.json');
-    writeFileSync(lockedPath, JSON.stringify({ source: 'social', eventId: 'io1', request_id: 'req-1' }) + '\n', { mode: 0o600 });
-    chmodSync(lockedPath, 0o000);
+    // B. Directory named transient-io.json deterministically triggers EISDIR on readFileSync even as uid 0 (root):
+    //    must stay in pending/, NOT be deleted or dead-lettered!
+    const unreadablePath = join(pendingDir, 'transient-io.json');
+    mkdirSync(unreadablePath, { recursive: true });
 
-    try {
-      const res = runNode(
-        h.runnerPath,
-        `const { reconcilePending } = await import(process.env.RUNNER_URL); console.log(JSON.stringify(reconcilePending()));`,
-        h.env,
-      );
-      expect(res.status).toBe(0);
-      const out = JSON.parse(res.stdout.trim()) as Array<Record<string, any>>;
+    const res = runNode(
+      h.runnerPath,
+      `const { reconcilePending } = await import(process.env.RUNNER_URL); console.log(JSON.stringify(reconcilePending()));`,
+      h.env,
+    );
+    expect(res.status).toBe(0);
+    const out = JSON.parse(res.stdout.trim()) as Array<Record<string, any>>;
 
-      // Corrupt record archived with exact raw bytes preserved
-      expect(existsSync(corruptPath)).toBe(false);
-      const deadFiles = readdirSync(join(h.state, 'dead-letter'));
-      const replayFiles = deadFiles.filter((f) => f.startsWith('replay-'));
-      expect(replayFiles.length).toBe(1);
-      expect(readFileSync(join(h.state, 'dead-letter', replayFiles[0]!), 'utf8')).toBe(corruptRaw);
-      const corruptRes = out.find((r) => r.file === 'corrupt-ev.json');
-      expect(corruptRes?.status).toBe('dead_lettered');
-      expect(corruptRes?.replay_path).toBeTruthy();
+    // Corrupt record archived with exact raw bytes preserved
+    expect(existsSync(corruptPath)).toBe(false);
+    const deadFiles = readdirSync(join(h.state, 'dead-letter'));
+    const replayFiles = deadFiles.filter((f) => f.startsWith('replay-'));
+    expect(replayFiles.length).toBe(1);
+    expect(readFileSync(join(h.state, 'dead-letter', replayFiles[0]!), 'utf8')).toBe(corruptRaw);
+    const corruptRes = out.find((r) => r.file === 'corrupt-ev.json');
+    expect(corruptRes?.status).toBe('dead_lettered');
+    expect(corruptRes?.replay_path).toBeTruthy();
 
-      // Transient I/O error: pending file MUST still exist and NOT be dead-lettered
-      expect(existsSync(lockedPath)).toBe(true);
-      const ioRes = out.find((r) => r.file === 'transient-io.json');
-      expect(ioRes?.status).toBe('retry_pending');
-      expect(deadFiles.filter((f) => !f.startsWith('replay-')).length).toBe(1); // only corrupt-ev dead-letter
-    } finally {
-      if (existsSync(lockedPath)) chmodSync(lockedPath, 0o600);
-    }
+    // Non-SyntaxError read failure (EISDIR): pending entry MUST still exist and NOT be dead-lettered
+    expect(existsSync(unreadablePath)).toBe(true);
+    const ioRes = out.find((r) => r.file === 'transient-io.json');
+    expect(ioRes?.status).toBe('retry_pending');
+    expect(deadFiles.filter((f) => !f.startsWith('replay-')).length).toBe(1); // only corrupt-ev dead-letter
   });
 
   test('7. createServer catches sync throws and async rejections from ingest() and returns 503 without crashing or leaking secrets', () => {
@@ -539,7 +587,9 @@ exit 0
       const path = await import("node:path");
       const crypto = await import("node:crypto");
       const locksDir = path.join(process.env.WEBHOOK_STATE_DIR, "locks");
-      fs.chmodSync(locksDir, 0o500);
+      // Replace locks dir with a regular file so acquireLock deterministically throws ENOTDIR even as uid 0
+      fs.rmSync(locksDir, { recursive: true, force: true });
+      fs.writeFileSync(locksDir, "not-a-dir");
       const realServer = createServer();
       await new Promise((r) => realServer.listen(0, "127.0.0.1", r));
       const realPort = realServer.address().port;
@@ -554,7 +604,8 @@ exit 0
         req.on("error", reject);
         req.end(body);
       });
-      fs.chmodSync(locksDir, 0o700);
+      fs.rmSync(locksDir, { force: true });
+      fs.mkdirSync(locksDir, { recursive: true });
       realServer.close();
       console.log(JSON.stringify({ rSync, rAsync, rOk, rReal }));
     `;
@@ -673,14 +724,14 @@ exit 0
       expect(['complete', 'in_progress_retry', 'duplicate_noop']).toContain(o.status);
     }
 
-    // Deterministic reclaim-guard probe: while .reclaim is held, a concurrent reclaimer
-    // must NOT unlink the stale lock or steal ownership.
+    // Deterministic .guard mutex probe: while .guard is held (covering both stale takeover AND normal acquire/release),
+    // a concurrent worker must NOT unlink the stale lock or acquire a fresh lock.
     const key2 = createHash('sha256').update('social:lock_race_2').digest('hex');
     const lockPath2 = join(h.state, 'locks', `${key2}.lock`);
-    const reclaimPath2 = `${lockPath2}.reclaim`;
+    const guardPath2 = `${lockPath2}.guard`;
     writeFileSync(lockPath2, '999999:stale-owner-2', { mode: 0o600 });
     utimesSync(lockPath2, old, old);
-    writeFileSync(reclaimPath2, '888888:active-reclaimer', { mode: 0o600 });
+    writeFileSync(guardPath2, '888888:active-guard', { mode: 0o600 });
     const blocked = runNode(
       h.runnerPath,
       `
@@ -696,6 +747,26 @@ exit 0
     expect(blocked.status).toBe(0);
     expect(JSON.parse(blocked.stdout.trim()).status).toBe('in_progress_retry');
     expect(readFileSync(lockPath2, 'utf8')).toBe('999999:stale-owner-2');
+
+    // Also verify .guard blocks a normal (non-stale) acquire while held
+    const key3 = createHash('sha256').update('social:lock_race_3').digest('hex');
+    const lockPath3 = join(h.state, 'locks', `${key3}.lock`);
+    writeFileSync(`${lockPath3}.guard`, '888888:release-in-progress', { mode: 0o600 });
+    const blockedNormal = runNode(
+      h.runnerPath,
+      `
+        import crypto from "node:crypto";
+        const { ingest } = await import(process.env.RUNNER_URL);
+        const raw = Buffer.from(JSON.stringify({ event_id: "lock_race_3", source: "social", author: "@a", text: "blocked" }));
+        const ts = Math.floor(Date.now() / 1000);
+        const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
+        console.log(JSON.stringify(ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig })));
+      `,
+      h.env,
+    );
+    expect(blockedNormal.status).toBe(0);
+    expect(JSON.parse(blockedNormal.stdout.trim()).status).toBe('in_progress_retry');
+    expect(existsSync(lockPath3)).toBe(false);
   });
 
   test('11c. reconcilePending backs off on transient errors without dead-letter flooding and dead-letters permanently only at retry cap or permanent error', () => {
@@ -779,6 +850,169 @@ exit 0
     expect(out.aPerm[0].status).toBe('dead_lettered');
     expect(out.dlAfterPerm).toBe(2);
     expect(out.permExistsAfter).toBe(false);
+  });
+
+  test('11d. journaled timeline-add exit 10 & stripped GBRAIN_ACCEPT_PENDING poll write-request without burning retries', () => {
+    const dir = makeTmp('gbrain-sec-tl-pending-');
+    const commitFlag = join(dir, 'tl-committed');
+    const envLeakLog = join(dir, 'env-leak.log');
+    const h = setupRunnerHarness(
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "\${GBRAIN_ACCEPT_PENDING:-}" ]; then
+  echo "LEAKED_GBRAIN_ACCEPT_PENDING" >> ${JSON.stringify(envLeakLog)}
+fi
+case "$1" in
+  put) echo '{"ok":true}'; exit 0 ;;
+  whois) echo '{"matches":[{"slug":"people/alice-example"}]}'; exit 0 ;;
+  timeline-add)
+    echo '{"state":"queued","request_id":"req-tl-1"}'
+    exit 10 ;;
+  write-request)
+    if [ -f ${JSON.stringify(commitFlag)} ]; then
+      echo '{"state":"committed","request_id":"req-tl-1"}'
+    else
+      echo '{"state":"queued","request_id":"req-tl-1"}'
+    fi
+    exit 0 ;;
+  sync) echo '{"ok":true}'; exit 0 ;;
+esac
+exit 0
+`,
+    );
+
+    const script = `
+      import crypto from "node:crypto";
+      import fs from "node:fs";
+      const { ingest, reconcilePending } = await import(process.env.RUNNER_URL);
+      const raw = Buffer.from(JSON.stringify({ event_id: "tl_pending_1", source: "social", author: "@alice_example", text: "hi", mentions: ["alice@example.com"] }));
+      const ts = Math.floor(Date.now() / 1000);
+      const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
+      const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+      // Poll 4 times (> RECONCILE_MAX_RETRIES=3) while timeline write-request is still queued: must NEVER dead-letter!
+      const polls = [reconcilePending(), reconcilePending(), reconcilePending(), reconcilePending()];
+      // Now commit the timeline write-request and reconcile once more -> completes!
+      fs.writeFileSync(${JSON.stringify(commitFlag)}, "1");
+      const finalRes = reconcilePending();
+      console.log(JSON.stringify({ r1, polls, finalRes }));
+    `;
+    const res = runNode(h.runnerPath, script, { ...h.env, GBRAIN_ACCEPT_PENDING: '1' });
+    expect(res.status).toBe(0);
+    expect(existsSync(envLeakLog)).toBe(false);
+    const out = JSON.parse(res.stdout.trim());
+    expect(out.r1.http).toBe(202);
+    expect(out.r1.status).toBe('write_pending');
+    expect(out.r1.request_id).toBe('req-tl-1');
+    for (const p of out.polls) {
+      expect(p).toHaveLength(1);
+      expect(p[0].status).toBe('write_pending');
+      expect(p[0].request_id).toBe('req-tl-1');
+    }
+    expect(out.finalRes).toHaveLength(1);
+    expect(out.finalRes[0].status).toBe('complete');
+  });
+
+  test('11e. requeueDeadLetter restores page_written continuation without issuing a duplicate gbrain put', () => {
+    const dir = makeTmp('gbrain-sec-requeue-');
+    const putCountFile = join(dir, 'put-count');
+    const allowSyncFlag = join(dir, 'allow-sync');
+    const h = setupRunnerHarness(
+      `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  put)
+    echo "put" >> ${JSON.stringify(putCountFile)}
+    echo '{"ok":true}'
+    exit 0 ;;
+  sync)
+    if [ ! -f ${JSON.stringify(allowSyncFlag)} ]; then
+      echo '{"error":"permission_denied"}' >&2
+      exit 1
+    fi
+    echo '{"ok":true}'
+    exit 0 ;;
+esac
+exit 0
+`,
+    );
+
+    const script = `
+      import crypto from "node:crypto";
+      import fs from "node:fs";
+      const { ingest, requeueDeadLetter, reconcilePending } = await import(process.env.RUNNER_URL);
+      const raw = Buffer.from(JSON.stringify({ event_id: "requeue_pw_1", source: "social", author: "@a", text: "hi" }));
+      const ts = Math.floor(Date.now() / 1000);
+      const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
+      // First ingest: put succeeds (page_written), sync fails permanently -> dead_lettered at page_written stage
+      const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+      // Operator fixes sync permission, requeues, and runs reconcilePending -> MUST complete without calling put again!
+      fs.writeFileSync(${JSON.stringify(allowSyncFlag)}, "1");
+      const req = requeueDeadLetter("social", "requeue_pw_1");
+      const rec = reconcilePending();
+      console.log(JSON.stringify({ r1, req, rec }));
+    `;
+    const res = runNode(h.runnerPath, script, h.env);
+    expect(res.status).toBe(0);
+    const out = JSON.parse(res.stdout.trim());
+    expect(out.r1.status).toBe('dead_lettered');
+    expect(out.req).toEqual({ status: 'requeued', stage: 'page_written', eventId: 'requeue_pw_1' });
+    expect(out.rec).toHaveLength(1);
+    expect(out.rec[0].status).toBe('complete');
+    const putLines = readFileSync(putCountFile, 'utf8').trim().split('\n').filter(Boolean);
+    expect(putLines).toHaveLength(1);
+  });
+
+  test('11f. duplicate ingest during write_pending preserves pending replay record on transient write-request poll error', () => {
+    const dir = makeTmp('gbrain-sec-wp-poll-');
+    const pollOkFlag = join(dir, 'poll-ok');
+    const h = setupRunnerHarness(
+      `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  put)
+    echo '{"request_id":"req-wp-1","state":"queued"}'
+    exit 10 ;;
+  write-request)
+    if [ ! -f ${JSON.stringify(pollOkFlag)} ]; then
+      echo 'temporary outage' >&2
+      exit 1
+    fi
+    echo '{"request_id":"req-wp-1","state":"committed"}'
+    exit 0 ;;
+  sync) echo '{"ok":true}'; exit 0 ;;
+esac
+exit 0
+`,
+    );
+
+    const script = `
+      import crypto from "node:crypto";
+      import fs from "node:fs";
+      import path from "node:path";
+      const { ingest, reconcilePending } = await import(process.env.RUNNER_URL);
+      const raw = Buffer.from(JSON.stringify({ event_id: "wp_transient_1", source: "social", author: "@a", text: "hi" }));
+      const ts = Math.floor(Date.now() / 1000);
+      const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
+      const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+      // Duplicate webhook arrives while write-request polling transiently fails
+      const r2 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+      const pendingCountAfterTransient = fs.readdirSync(path.join(process.env.WEBHOOK_STATE_DIR, "pending")).filter(f => f.endsWith(".json")).length;
+      const dlCountAfterTransient = fs.readdirSync(path.join(process.env.WEBHOOK_STATE_DIR, "dead-letter")).length;
+      // Now write-request recovers -> reconcilePending finishes delivery
+      fs.writeFileSync(${JSON.stringify(pollOkFlag)}, "1");
+      const r3 = reconcilePending();
+      console.log(JSON.stringify({ r1, r2, pendingCountAfterTransient, dlCountAfterTransient, r3 }));
+    `;
+    const res = runNode(h.runnerPath, script, h.env);
+    expect(res.status).toBe(0);
+    const out = JSON.parse(res.stdout.trim());
+    expect(out.r1.status).toBe('write_pending');
+    expect(out.r2.http).toBe(503);
+    expect(out.r2.status).toBe('retry_pending');
+    expect(out.pendingCountAfterTransient).toBe(1);
+    expect(out.dlCountAfterTransient).toBe(0);
+    expect(out.r3).toHaveLength(1);
+    expect(out.r3[0].status).toBe('complete');
   });
 });
 
@@ -891,6 +1125,38 @@ describe('9. cold-start/hardening.md: ICS STATUS:CANCELLED and RECURRENCE-ID rec
       .map((l) => JSON.parse(l));
     const pairs = rows.map((r) => `${r.date}:${r.title}`).sort();
     expect(pairs).toEqual([`${dSeriesStart}:Weekly Standup`, `${dSeriesMovedTo}:Moved Standup`].sort());
+
+    // Also test RECURRENCE-ID;RANGE=THISANDFUTURE: truncates all occurrences >= recurrence_id
+    const dTaf1 = fmt(28);
+    const dTaf2 = fmt(21); // THISANDFUTURE starts here -> moved to dTafMoved; dTaf3 (fmt(14)) & dTaf4 (fmt(7)) superseded
+    const dTafMoved = fmt(20);
+    const icsTaf = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:taf-series@example.com',
+      `DTSTART:${dTaf1}T100000Z`,
+      'RRULE:FREQ=WEEKLY;COUNT=4',
+      'STATUS:CONFIRMED',
+      'SUMMARY:Old Series',
+      'ATTENDEE:mailto:alice@example.com',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:taf-series@example.com',
+      `RECURRENCE-ID;RANGE=THISANDFUTURE:${dTaf2}T100000Z`,
+      `DTSTART:${dTafMoved}T110000Z`,
+      'STATUS:CONFIRMED',
+      'SUMMARY:Split Series',
+      'ATTENDEE:mailto:alice@example.com',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n') + '\r\n';
+    const tafFile = writeFile(dir, 'taf.ics', icsTaf);
+    const tafEmit = join(dir, 'taf.jsonl');
+    const rTaf = spawnSync('python3', ['-c', py, tafFile, '--emit', tafEmit], { encoding: 'utf8' });
+    expect(rTaf.status).toBe(0);
+    const tafRows = readFileSync(tafEmit, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    expect(tafRows.map((r) => `${r.date}:${r.title}`).sort()).toEqual([`${dTaf1}:Old Series`, `${dTafMoved}:Split Series`].sort());
   });
 });
 
@@ -919,7 +1185,11 @@ describe('10. brain-pdf/SKILL.md: preserve checklist indicators instead of strip
   });
 });
 
-describe('Hard invariant: zero byte drift in [0, 4096) on all touched SKILL.md files', () => {
+// Complements test/locked-skills-bm25f-prefix.test.ts (canonical 20-skill #11257 BM25F
+// calibration guard, which hashes normalized frontmatter + body[0..4096)) by also pinning raw
+// UTF-8 bytes [0, 4096) for the 3 SKILL.md files edited past byte 4,096 and the 2 companion-only
+// SKILL.md files (webhook-transforms, cold-start) that must remain untouched.
+describe('Hard invariant: zero raw [0, 4096) byte drift on the 5 locked SKILL.md skills in this wave', () => {
   const PINNED_RAW_4096_SHA256: Record<string, { len: number; sha256: string }> = {
     'skills/company-brainify/SKILL.md': { len: 4096, sha256: '09ced71e33673b2c8f92f05340e5f6cb6dcd549cf1dc3813e1b66369a6891ded' },
     'skills/article-enrichment/SKILL.md': { len: 4096, sha256: '483211fc1fdbb2b96c05172ea3c47003e1a7b43a3e23946f731b997fa591949b' },

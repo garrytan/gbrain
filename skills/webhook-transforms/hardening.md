@@ -119,7 +119,6 @@ export function safeContact(raw) {
 
 export const MAX_BODY_BYTES = MAX_BYTES;
 const SENSITIVE_QUERY_PARAM_RE = /^(?:(?:access|refresh|id|auth|session|private|oauth|csrf|bearer)[_-]?)?token$|^(?:(?:api|app|access|secret|auth|private|client)[_-]?)?key$|^apikey$|^(?:aws|google)[_-]?access[_-]?key[_-]?id$|^google[_-]?access[_-]?id$|^(?:client[_-]?)?secret(?:[_-]?key)?$|^sig(?:nature)?$|^auth$|^pass(?:word|wd)?$|^pwd$|^jwt$|^bearer$|^credentials?$|^x-(?:amz|goog)-(?:signature|credential|security-token)$/i;
-const SENSITIVE_HASH_RE = /(?:^|[#&])(?:(?:access|refresh|id|auth|session)[_-]?)?token=|(?:^|[#&])(?:api[_-]?key|apikey|secret|password|sig(?:nature)?)=/i;
 
 export function safeHttpUrl(raw) {
   if (!raw) return "";
@@ -130,7 +129,7 @@ export function safeHttpUrl(raw) {
     for (const k of [...u.searchParams.keys()]) {
       if (SENSITIVE_QUERY_PARAM_RE.test(k)) u.searchParams.delete(k);
     }
-    if (u.hash && SENSITIVE_HASH_RE.test(u.hash)) u.hash = "";
+    u.hash = "";
     return u.toString();
   } catch {
     return "";

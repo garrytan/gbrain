@@ -253,7 +253,7 @@ today = now.strftime("%Y%m%d")
 cutoff = (now - datetime.timedelta(days=90)).strftime("%Y%m%d")
 kept, recurring_kept, recurring_skipped, cancelled_skipped, sample, records = 0, 0, 0, 0, [], []
 in_ev, buf = False, []
-masters, master_by_uid, overrides, override_dates_by_uid = [], {}, {}, {}
+masters, master_by_uid, overrides, override_dates_by_uid, range_cutoffs_by_uid = [], {}, {}, {}, {}
 def expand_dates(d0, rr, exdates):
     if not rr: return ([d0] if cutoff <= d0 <= today and d0 not in exdates else []), False
     parts = dict(kv.split("=", 1) for kv in rr.strip().split(";") if "=" in kv)
@@ -276,7 +276,9 @@ def parse_event(lines):
     uid = (re.search(r"^UID[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
     status = (re.search(r"^STATUS[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip().upper()
     dt = re.search(r"^DTSTART[^:]*:(\d{8})", blk, re.M)
-    rec_m = re.search(r"^RECURRENCE-ID[^:]*:(\d{8})", blk, re.M)
+    rec_m = re.search(r"^RECURRENCE-ID([^:]*):(\d{8})", blk, re.M)
+    rec_date = rec_m.group(2) if rec_m else None
+    rec_future = bool(rec_m and re.search(r"(?:^|;)RANGE=THISANDFUTURE(?:$|;)", rec_m.group(1), re.I))
     if not dt and status != "CANCELLED": return
     seq_m = re.search(r"^SEQUENCE[^:]*:(\d+)", blk, re.M)
     rrule = re.search(r"^RRULE:(.*)$", blk, re.M)
@@ -284,13 +286,17 @@ def parse_event(lines):
     title = (re.search(r"^SUMMARY[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
     attendees = re.findall(r"^ATTENDEE[^\n]*?:mailto:([^\s;\r\n]+)", blk, re.I | re.M)
     ev = {
-        "uid": uid, "status": status, "rec_date": rec_m.group(1) if rec_m else None,
+        "uid": uid, "status": status, "rec_date": rec_date, "rec_future": rec_future,
         "seq": int(seq_m.group(1)) if seq_m else 0, "dt": dt.group(1) if dt else None,
         "rrule": rrule.group(1) if rrule else None, "exd": exd, "title": title, "attendees": attendees,
     }
     if uid and ev["rec_date"]:
         key = (uid, ev["rec_date"])
         override_dates_by_uid.setdefault(uid, set()).add(ev["rec_date"])
+        if ev["rec_future"]:
+            prev_cut = range_cutoffs_by_uid.get(uid)
+            if prev_cut is None or ev["rec_date"] < prev_cut:
+                range_cutoffs_by_uid[uid] = ev["rec_date"]
         if key not in overrides or ev["seq"] >= overrides[key]["seq"]:
             overrides[key] = ev
     elif uid:
@@ -313,6 +319,9 @@ for ev in list(master_by_uid.values()) + masters:
     exd = ev["exd"] | override_dates_by_uid.get(ev["uid"], set())
     dates, skipped = expand_dates(ev["dt"], ev["rrule"], exd)
     if skipped: recurring_skipped += 1; continue
+    rcut = range_cutoffs_by_uid.get(ev["uid"])
+    if rcut:
+        dates = [d for d in dates if d < rcut]
     if not dates: continue
     if ev["rrule"]: recurring_kept += len(dates)
     for d in dates:
@@ -321,6 +330,8 @@ for ev in list(master_by_uid.values()) + masters:
 for ov in overrides.values():
     if ov["status"] == "CANCELLED" or ov["uid"] in cancelled_uids:
         cancelled_skipped += 1; continue
+    if ov["rec_future"]:
+        recurring_skipped += 1
     if ov["dt"] and cutoff <= ov["dt"] <= today:
         kept += 1; recurring_kept += 1
         records.append({"date": ov["dt"], "uid": ov["uid"], "title": ov["title"], "recurring": True, "attendees": ov["attendees"]})

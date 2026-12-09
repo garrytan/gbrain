@@ -477,13 +477,13 @@ EXPECTED_RUN_ENV="$(realpath "$APPROVED_RUN_ENV")"
 [ "$CALLED_RUN_ENV" = "$EXPECTED_RUN_ENV" ] || { echo "BRAINIFY_RUN_ENV mismatch ($CALLED_RUN_ENV != $EXPECTED_RUN_ENV) — ABORT"; exit 1; }
 source "$BRAINIFY_RUN_ENV"
 [ "$(realpath "$BRAINIFY_RUN_ENV")" = "$EXPECTED_RUN_ENV" ] || { echo "sourced BRAINIFY_RUN_ENV mismatch ($BRAINIFY_RUN_ENV != $EXPECTED_RUN_ENV) — ABORT"; exit 1; }
-[ "$(norm_url "$TEAM_REPO_URL")" = "$(norm_url "$APPROVED_TEAM_REPO_URL")" ] || { echo "TEAM_REPO_URL mismatch ($TEAM_REPO_URL != $APPROVED_TEAM_REPO_URL) — ABORT"; exit 1; }
-if [ -n "$PERSONAL_ORIGIN" ] && [ "$(norm_url "$TEAM_REPO_URL")" = "$(norm_url "$PERSONAL_ORIGIN")" ]; then
+[ "$TEAM_REPO_URL" = "$APPROVED_TEAM_REPO_URL" ] || { echo "TEAM_REPO_URL exact mismatch ($TEAM_REPO_URL != $APPROVED_TEAM_REPO_URL) — ABORT"; exit 1; }
+if [ -n "$PERSONAL_ORIGIN" ] && [ "$(norm_url "$APPROVED_TEAM_REPO_URL")" = "$(norm_url "$PERSONAL_ORIGIN")" ]; then
   echo "TEAM_REPO_URL matches personal brain origin — ABORT"; exit 1
 fi
 ACTUAL_MANIFEST_SHA256="$(hash_one "$REVIEW_MANIFEST" | awk '{print $1}')"
 [ "$ACTUAL_MANIFEST_SHA256" = "$APPROVED_MANIFEST_SHA256" ] || { echo "MANIFEST_SHA256 mismatch ($ACTUAL_MANIFEST_SHA256 != $APPROVED_MANIFEST_SHA256) — ABORT"; exit 1; }
-REMOTE_REFS="$(git ls-remote "$TEAM_REPO_URL")" || { echo "git ls-remote failed — ABORT"; exit 1; }
+REMOTE_REFS="$(git ls-remote "$APPROVED_TEAM_REPO_URL")" || { echo "git ls-remote failed — ABORT"; exit 1; }
 if [ -n "$REMOTE_REFS" ]; then
   echo "TEAM_REPO_URL already has refs (not empty); use Path B (HISTORY-PURGE.md) or a new repo — ABORT"; exit 1
 fi
@@ -492,11 +492,35 @@ cd "$STAGING"
 verify_manifest "$REVIEW_MANIFEST"
 DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
 git init -b "$DEFAULT_BRANCH"
-git add -A  # gbrain-allow-shared-tree-git: first commit of a fresh single-writer export repo holding only the reviewed export list
+git add -A  # gbrain-allow-shared-tree-git: first commit of a fresh single-writer export repo verified directly against the SHA-256-pinned manifest
 unread=$(git -c core.quotePath=false diff --cached --name-only | LC_ALL=C sort | LC_ALL=C comm -23 - "$EXPORT_LIST")
 [ -z "$unread" ] || { printf 'not on reviewed export list — ABORT:\n%s\n' "$unread"; exit 1; }
+# Verify exact staged index paths and staged Git blob bytes directly against the approved manifest
+python3 - "$REVIEW_MANIFEST" <<'PY'
+import hashlib, subprocess, sys
+manifest = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.rstrip("\r\n")
+    if not line: continue
+    if len(line) < 67 or line[64:66] not in ("  ", " *") or any(c not in "0123456789abcdefABCDEF" for c in line[:64]):
+        sys.stderr.write(f"malformed manifest line: {line!r} — ABORT\n")
+        sys.exit(1)
+    h, p = line[:64].lower(), line[66:]
+    manifest[p] = h
+staged = [p for p in subprocess.check_output(["git", "-c", "core.quotePath=false", "diff", "--cached", "--name-only", "-z"]).decode("utf-8").split("\0") if p]
+if sorted(staged) != sorted(manifest):
+    extra = sorted(set(staged) - set(manifest))
+    missing = sorted(set(manifest) - set(staged))
+    sys.stderr.write(f"staged index does not match approved manifest (extra={extra}, missing={missing}) — ABORT\n")
+    sys.exit(1)
+for p, expected in manifest.items():
+    blob = subprocess.check_output(["git", "cat-file", "blob", f":{p}"])
+    if hashlib.sha256(blob).hexdigest() != expected:
+        sys.stderr.write(f"staged blob hash mismatch for {p} — ABORT\n")
+        sys.exit(1)
+PY
 git commit -m "Initial import — sanitized team brain"
-git remote add origin "$TEAM_REPO_URL"
+git remote add origin "$APPROVED_TEAM_REPO_URL"
 gbrain git commit-push --push-only --path "$STAGING" --branch "$DEFAULT_BRANCH"
 ```
 

@@ -164,7 +164,7 @@ for sub in ("sources/articles", "media/articles"):
     d = root / sub
     if not d.is_dir(): continue
     d_real = d.resolve()
-    if not d_real.is_relative_to(root_real):
+    if d_real == root_real or not d_real.is_relative_to(root_real):
         print(f"Refusing symlink outside BRAIN_DIR: {d} -> {d_real}", file=sys.stderr)
         sys.exit(1)
     for p in sorted(d.rglob("*.md")):
@@ -198,7 +198,7 @@ For each approved article:
 
 1. **Read complete source & record revision/digest:**
    - **MCP host:** call `get_page(slug, include_content: true)` (consuming all content windows if paginated; refuse full-page replacement if the complete revision-bound body cannot be read).
-   - **Local CLI host:** confirm `$FILE` is not a symlink and resolves strictly inside `realpath "$BRAIN_DIR/sources/articles"` or `realpath "$BRAIN_DIR/media/articles"` (each resolving inside `realpath "$BRAIN_DIR"`), snapshot the raw original text to `$WORK/orig.md`, and record `BEFORE_SHA=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$FILE")`.
+   - **Local CLI host:** confirm `$FILE` is not a symlink and resolves strictly inside `realpath "$BRAIN_DIR/sources/articles"` or `realpath "$BRAIN_DIR/media/articles"` (each resolving strictly inside `realpath "$BRAIN_DIR"`), snapshot the raw original text to `$WORK/orig.md`, and record `BEFORE_SHA=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$FILE")`.
 2. **Pull audience-compatible brain context:** run `search` / `query` for related entities/topics; filter out any hit whose visibility is narrower than the target article's visibility.
 3. **Structure the page** keeping untouched raw text inside `<details><summary>Raw source</summary>...</details>`:
    - `## Executive Summary` (2–3 concrete sentences)
