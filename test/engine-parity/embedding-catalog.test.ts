@@ -130,6 +130,23 @@ describe('engine parity: embedding catalog', () => {
     return { empty, stored };
   });
 
+  parityTest('hasChunkImageVectors stays false for text-only chunks and becomes true only after a real image vector is stored', { methods: ['hasChunkImageVectors', 'putPage', 'upsertChunks'] }, async (engine) => {
+    const empty = await engine.hasChunkImageVectors();
+    await engine.putPage('notes/image', { type: 'note', title: 'Image', compiled_truth: 'image caption' });
+    await engine.upsertChunks('notes/image', [chunk(0, 'image caption', { embedding: basisEmbedding(1), model: MODEL })]);
+    const textOnly = await engine.hasChunkImageVectors();
+    await engine.upsertChunks('notes/image', [chunk(0, 'image caption', {
+      chunk_source: 'image_asset',
+      modality: 'image',
+      embedding_image: basisEmbedding(2, 1024),
+    })]);
+    const image = await engine.hasChunkImageVectors();
+    expect(empty).toBe(false);
+    expect(textOnly).toBe(false);
+    expect(image).toBe(true);
+    return { empty, textOnly, image };
+  });
+
   parityTest('listEmbeddingStores names every table that carries a primary vector column', { methods: ['listEmbeddingStores'] }, async (engine) => {
     const stores = await engine.listEmbeddingStores();
     expect(stores).toEqual(['content_chunks', 'facts', 'query_cache', 'takes']);
