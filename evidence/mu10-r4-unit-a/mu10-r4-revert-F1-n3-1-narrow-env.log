@@ -1,0 +1,305 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] FAIL 76 |       const f = await fixture(arm.engine, arm.backend, kind);
+77 |       const access = await record(f);
+78 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+79 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+80 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+81 |       else expect(result.access).toEqual(narrowed);
+                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "actor": null,
+    "applyRemoteReadPolicy": false,
+    "audience": null,
+    "audienceIdentities": [],
+    "audienceKindMembers": [],
+    "folderCoverage": [],
+-   "hidePrivate": true,
++   "hidePrivate": false,
+    "identity": [
+      "member:alice-example",
+    ],
+    "labelledOnly": false,
+-   "lineage": false,
+-   "owner": false,
+-   "ownerReads": false,
++   "lineage": true,
++   "owner": true,
+    "ownerReadsRestricted": false,
+    "privateFactSources": [],
+    "privateReadableSources": [],
+    "remotePolicy": {
+      "membersReadLineage": false,
+      "ownerMember": "alice-example",
+      "ownerReadsRestricted": false,
+      "privacyRelaxed": false,
+      "restricted": true,
+      "schemaVersion": 355,
+      "serves": {
+        "enforce": true,
+        "from": "members",
+        "several": true,
+        "since": 1796815781.578,
+      },
+    },
+    "restricted": true,
+    "satisfiedRuleIds": [],
+  }
+
+- Expected  - 5
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:81:34)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:74:11)
+
+[mu10-r4 rust] PASS
+76 |       const f = await fixture(arm.engine, arm.backend, kind);
+77 |       const access = await record(f);
+78 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+79 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+80 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+81 |       else expect(result.access).toEqual(narrowed);
+                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "actor": null,
+    "applyRemoteReadPolicy": false,
+    "audience": null,
+    "audienceIdentities": [],
+    "audienceKindMembers": [],
+    "folderCoverage": [],
+-   "hidePrivate": true,
++   "hidePrivate": false,
+    "identity": [
+      "member:alice-example",
+    ],
+    "labelledOnly": false,
+-   "lineage": false,
+-   "owner": false,
+-   "ownerReads": false,
++   "lineage": true,
++   "owner": true,
+    "ownerReadsRestricted": false,
+    "privateFactSources": [],
+    "privateReadableSources": [],
+    "remotePolicy": {
+      "membersReadLineage": false,
+      "ownerMember": "alice-example",
+      "ownerReadsRestricted": false,
+      "privacyRelaxed": false,
+      "restricted": true,
+      "schemaVersion": 355,
+      "serves": {
+        "enforce": true,
+        "from": "members",
+        "several": true,
+        "since": 1796815781.578,
+      },
+    },
+    "restricted": true,
+    "satisfiedRuleIds": [],
+  }
+
+- Expected  - 5
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:81:34)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:74:11)
+(fail) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [196.46ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] FAIL 94 |         const result = servedConnectionOf(f.engine) ? await check(f, f.auth, access, 'put_page', params)
+95 |           : await withCallerAccess(access, () => operationsByName.put_page!.handler({ engine: f.engine, auth: f.auth, remote: true, sourceId: SRC,
+96 |             config: {}, writeWaitMs: 5000, logger: { info() {}, warn() {}, error() {} } } as OperationContext, params));
+97 |         refused = /permission_denied|page_not_found|not_found/.test(JSON.stringify(result));
+98 |       } catch (error) { refused = ['permission_denied', 'page_not_found', 'not_found'].includes((error as { code: string }).code); }
+99 |       expect(refused).toBe(true);
+                           ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:99:23)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:85:11)
+
+94 |         const result = servedConnectionOf(f.engine) ? await check(f, f.auth, access, 'put_page', params)
+95 |           : await withCallerAccess(access, () => operationsByName.put_page!.handler({ engine: f.engine, auth: f.auth, remote: true, sourceId: SRC,
+96 |             config: {}, writeWaitMs: 5000, logger: { info() {}, warn() {}, error() {} } } as OperationContext, params));
+97 |         refused = /permission_denied|page_not_found|not_found/.test(JSON.stringify(result));
+98 |       } catch (error) { refused = ['permission_denied', 'page_not_found', 'not_found'].includes((error as { code: string }).code); }
+99 |       expect(refused).toBe(true);
+                           ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:99:23)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:85:11)
+(fail) N3-1 token: narrowed owner cannot overwrite a private page [310.69ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: an honest record-less call emits no replacement warning [137.42ms]
+[mu10-r4 pglite] FAIL 76 |       const f = await fixture(arm.engine, arm.backend, kind);
+77 |       const access = await record(f);
+78 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+79 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+80 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+81 |       else expect(result.access).toEqual(narrowed);
+                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "actor": null,
+    "applyRemoteReadPolicy": false,
+    "audience": null,
+    "audienceIdentities": [],
+    "audienceKindMembers": [],
+    "folderCoverage": [],
+-   "hidePrivate": true,
++   "hidePrivate": false,
+    "identity": [
+      "member:alice-example",
+    ],
+    "labelledOnly": false,
+-   "lineage": false,
+-   "owner": false,
+-   "ownerReads": false,
++   "lineage": true,
++   "owner": true,
+    "ownerReadsRestricted": false,
+    "privateFactSources": [],
+    "privateReadableSources": [],
+    "remotePolicy": {
+      "membersReadLineage": false,
+      "ownerMember": "alice-example",
+      "ownerReadsRestricted": false,
+      "privacyRelaxed": false,
+      "restricted": true,
+      "schemaVersion": 355,
+      "serves": {
+        "enforce": true,
+        "from": "members",
+        "several": true,
+        "since": 1796815782.181,
+      },
+    },
+    "restricted": true,
+    "satisfiedRuleIds": [],
+  }
+
+- Expected  - 5
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:81:34)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:74:11)
+
+[mu10-r4 rust] PASS
+76 |       const f = await fixture(arm.engine, arm.backend, kind);
+77 |       const access = await record(f);
+78 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+79 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+80 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+81 |       else expect(result.access).toEqual(narrowed);
+                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "actor": null,
+    "applyRemoteReadPolicy": false,
+    "audience": null,
+    "audienceIdentities": [],
+    "audienceKindMembers": [],
+    "folderCoverage": [],
+-   "hidePrivate": true,
++   "hidePrivate": false,
+    "identity": [
+      "member:alice-example",
+    ],
+    "labelledOnly": false,
+-   "lineage": false,
+-   "owner": false,
+-   "ownerReads": false,
++   "lineage": true,
++   "owner": true,
+    "ownerReadsRestricted": false,
+    "privateFactSources": [],
+    "privateReadableSources": [],
+    "remotePolicy": {
+      "membersReadLineage": false,
+      "ownerMember": "alice-example",
+      "ownerReadsRestricted": false,
+      "privacyRelaxed": false,
+      "restricted": true,
+      "schemaVersion": 355,
+      "serves": {
+        "enforce": true,
+        "from": "members",
+        "several": true,
+        "since": 1796815782.181,
+      },
+    },
+    "restricted": true,
+    "satisfiedRuleIds": [],
+  }
+
+- Expected  - 5
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:81:34)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:74:11)
+(fail) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [122.77ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] FAIL 94 |         const result = servedConnectionOf(f.engine) ? await check(f, f.auth, access, 'put_page', params)
+95 |           : await withCallerAccess(access, () => operationsByName.put_page!.handler({ engine: f.engine, auth: f.auth, remote: true, sourceId: SRC,
+96 |             config: {}, writeWaitMs: 5000, logger: { info() {}, warn() {}, error() {} } } as OperationContext, params));
+97 |         refused = /permission_denied|page_not_found|not_found/.test(JSON.stringify(result));
+98 |       } catch (error) { refused = ['permission_denied', 'page_not_found', 'not_found'].includes((error as { code: string }).code); }
+99 |       expect(refused).toBe(true);
+                           ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:99:23)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:85:11)
+
+94 |         const result = servedConnectionOf(f.engine) ? await check(f, f.auth, access, 'put_page', params)
+95 |           : await withCallerAccess(access, () => operationsByName.put_page!.handler({ engine: f.engine, auth: f.auth, remote: true, sourceId: SRC,
+96 |             config: {}, writeWaitMs: 5000, logger: { info() {}, warn() {}, error() {} } } as OperationContext, params));
+97 |         refused = /permission_denied|page_not_found|not_found/.test(JSON.stringify(result));
+98 |       } catch (error) { refused = ['permission_denied', 'page_not_found', 'not_found'].includes((error as { code: string }).code); }
+99 |       expect(refused).toBe(true);
+                           ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:99:23)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:85:11)
+(fail) N3-1 client: narrowed owner cannot overwrite a private page [198.24ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: an honest record-less call emits no replacement warning [127.97ms]
+[rust-mu-env arm] : 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 12 filtered out
+ 4 fail
+ 14 expect() calls
+Ran 6 tests across 1 file. [3.47s]

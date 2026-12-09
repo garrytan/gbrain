@@ -1,0 +1,1440 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] FAIL 76 |       const f = await fixture(arm.engine, arm.backend, kind);
+77 |       const access = await record(f);
+78 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+79 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+80 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+81 |       else expect(result.access).toEqual(narrowed);
+                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "actor": null,
+    "applyRemoteReadPolicy": false,
+    "audience": null,
+    "audienceIdentities": [],
+    "audienceKindMembers": [],
+    "folderCoverage": [],
+-   "hidePrivate": true,
++   "hidePrivate": false,
+    "identity": [
+      "member:alice-example",
+    ],
+    "labelledOnly": false,
+-   "lineage": false,
+-   "owner": false,
+-   "ownerReads": false,
++   "lineage": true,
++   "owner": true,
+    "ownerReadsRestricted": false,
+-   "privateFactSources": [],
+    "privateReadableSources": [],
+    "remotePolicy": {
+      "membersReadLineage": false,
+      "ownerMember": "alice-example",
+      "ownerReadsRestricted": false,
+      "privacyRelaxed": false,
+      "restricted": true,
+      "schemaVersion": 355,
+      "serves": {
+        "enforce": true,
+        "from": "members",
+        "several": true,
+        "since": 1796815722.396,
+      },
+    },
+    "restricted": true,
+    "satisfiedRuleIds": [],
+  }
+
+- Expected  - 6
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:81:34)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:74:11)
+
+[mu10-r4 rust] FAIL 75 |       await resetArm(arm);
+76 |       const f = await fixture(arm.engine, arm.backend, kind);
+77 |       const access = await record(f);
+78 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+79 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+80 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+                                                                                                        ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [
++     "warn",
++     "served member claim replaced {"claimed":null,"bound":null}",
++   ],
++ ]
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:80:100)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:74:11)
+
+76 |       const f = await fixture(arm.engine, arm.backend, kind);
+77 |       const access = await record(f);
+78 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+79 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+80 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+81 |       else expect(result.access).toEqual(narrowed);
+                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "actor": null,
+    "applyRemoteReadPolicy": false,
+    "audience": null,
+    "audienceIdentities": [],
+    "audienceKindMembers": [],
+    "folderCoverage": [],
+-   "hidePrivate": true,
++   "hidePrivate": false,
+    "identity": [
+      "member:alice-example",
+    ],
+    "labelledOnly": false,
+-   "lineage": false,
+-   "owner": false,
+-   "ownerReads": false,
++   "lineage": true,
++   "owner": true,
+    "ownerReadsRestricted": false,
+-   "privateFactSources": [],
+    "privateReadableSources": [],
+    "remotePolicy": {
+      "membersReadLineage": false,
+      "ownerMember": "alice-example",
+      "ownerReadsRestricted": false,
+      "privacyRelaxed": false,
+      "restricted": true,
+      "schemaVersion": 355,
+      "serves": {
+        "enforce": true,
+        "from": "members",
+        "several": true,
+        "since": 1796815722.396,
+      },
+    },
+    "restricted": true,
+    "satisfiedRuleIds": [],
+  }
+
+- Expected  - 6
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:81:34)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:74:11)
+75 |       await resetArm(arm);
+76 |       const f = await fixture(arm.engine, arm.backend, kind);
+77 |       const access = await record(f);
+78 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+79 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+80 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+                                                                                                        ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [
++     "warn",
++     "served member claim replaced {"claimed":null,"bound":null}",
++   ],
++ ]
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:80:100)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:74:11)
+(fail) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [214.65ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] FAIL 94 |         const result = servedConnectionOf(f.engine) ? await check(f, f.auth, access, 'put_page', params)
+95 |           : await withCallerAccess(access, () => operationsByName.put_page!.handler({ engine: f.engine, auth: f.auth, remote: true, sourceId: SRC,
+96 |             config: {}, writeWaitMs: 5000, logger: { info() {}, warn() {}, error() {} } } as OperationContext, params));
+97 |         refused = /permission_denied|page_not_found|not_found/.test(JSON.stringify(result));
+98 |       } catch (error) { refused = ['permission_denied', 'page_not_found', 'not_found'].includes((error as { code: string }).code); }
+99 |       expect(refused).toBe(true);
+                           ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:99:23)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:85:11)
+
+94 |         const result = servedConnectionOf(f.engine) ? await check(f, f.auth, access, 'put_page', params)
+95 |           : await withCallerAccess(access, () => operationsByName.put_page!.handler({ engine: f.engine, auth: f.auth, remote: true, sourceId: SRC,
+96 |             config: {}, writeWaitMs: 5000, logger: { info() {}, warn() {}, error() {} } } as OperationContext, params));
+97 |         refused = /permission_denied|page_not_found|not_found/.test(JSON.stringify(result));
+98 |       } catch (error) { refused = ['permission_denied', 'page_not_found', 'not_found'].includes((error as { code: string }).code); }
+99 |       expect(refused).toBe(true);
+                           ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:99:23)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:85:11)
+(fail) N3-1 token: narrowed owner cannot overwrite a private page [335.19ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] FAIL 103 |   test(`N3-1 ${kind}: an honest record-less call emits no replacement warning`, async () => {
+104 |     await onArms(async arm => {
+105 |       await resetArm(arm);
+106 |       const f = await fixture(arm.engine, arm.backend, kind);
+107 |       const result = await check(f, f.auth, null) as { access?: unknown; logs?: Array<[string, string]> } | void;
+108 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+                                                                                                         ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [
++     "warn",
++     "served member claim replaced {"claimed":null,"bound":null}",
++   ],
++ ]
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:108:100)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:104:11)
+
+103 |   test(`N3-1 ${kind}: an honest record-less call emits no replacement warning`, async () => {
+104 |     await onArms(async arm => {
+105 |       await resetArm(arm);
+106 |       const f = await fixture(arm.engine, arm.backend, kind);
+107 |       const result = await check(f, f.auth, null) as { access?: unknown; logs?: Array<[string, string]> } | void;
+108 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+                                                                                                         ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [
++     "warn",
++     "served member claim replaced {"claimed":null,"bound":null}",
++   ],
++ ]
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:108:100)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:104:11)
+(fail) N3-1 token: an honest record-less call emits no replacement warning [148.37ms]
+[mu10-r4 pglite] FAIL 199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+       docs: undefined,
+     detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at verifyRemoteClaim (/code/garrytan/gbrain/src/core/rust-engine/served/remote-claim.ts:139:92)
+
+[mu10-r4 rust] FAIL OperationError {
+  message: "The call claimed a member other than the one its credential is bound to, so nothing ran.",
+  code: "permission_denied",
+  suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+  docs: undefined,
+  detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+  protocolVersion: undefined,
+  writeRequest: undefined,
+  writeError: undefined,
+  requestId: undefined,
+  reason: "member_mismatch",
+  why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+  fix: undefined,
+  retryable: false,
+  notices: undefined,
+  fence: undefined,
+  fenceIssues: undefined,
+  withdrawn: undefined,
+  writableSourceIds: undefined,
+  syncRefusal: undefined,
+  contractVersion: 1,
+  canonical: undefined,
+  receiptFields: undefined,
+  name: "OperationError",
+  originalLine: 79,
+  originalColumn: 31,
+  line: 204,
+  column: 17,
+  sourceURL: "/code/garrytan/gbrain/src/core/ops/contract.ts",
+  canonicalCode: [Getter],
+  toJSON: [Function: toJSON],
+  toString: [Function: toString],
+}
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+       docs: undefined,
+     detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at verifyRemoteClaim (/code/garrytan/gbrain/src/core/rust-engine/served/remote-claim.ts:139:92)
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+OperationError {
+  message: "The call claimed a member other than the one its credential is bound to, so nothing ran.",
+  code: "permission_denied",
+  suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+  docs: undefined,
+  detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+  protocolVersion: undefined,
+  writeRequest: undefined,
+  writeError: undefined,
+  requestId: undefined,
+  reason: "member_mismatch",
+  why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+  fix: undefined,
+  retryable: false,
+  notices: undefined,
+  fence: undefined,
+  fenceIssues: undefined,
+  withdrawn: undefined,
+  writableSourceIds: undefined,
+  syncRefusal: undefined,
+  contractVersion: 1,
+  canonical: undefined,
+  receiptFields: undefined,
+  name: "OperationError",
+  originalLine: 79,
+  originalColumn: 31,
+  line: 204,
+  column: 17,
+  sourceURL: "/code/garrytan/gbrain/src/core/ops/contract.ts",
+  canonicalCode: [Getter],
+  toJSON: [Function: toJSON],
+  toString: [Function: toString],
+}
+      at /code/garrytan/gbrain/src/core/ops/contract.ts:79
+(fail) N3-2 token: explicit null/null binding succeeds but a forged owner record refuses [126.14ms]
+[mu10-r4 pglite] FAIL 55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:127:50)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:122:11)
+
+[mu10-r4 rust] FAIL 55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:127:50)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:122:11)
+
+55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at toMatchObject (unknown:1:1)
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at /code/garrytan/gbrain/test/mu10-r4-claims.test.ts:127:50
+      at onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at /code/garrytan/gbrain/test/mu10-r4-claims.test.ts:122:11
+55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:127:50)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:122:11)
+(fail) N3-3 token: group additions and removals refuse with and without a record [153.11ms]
+[mu10-r4 pglite] FAIL 55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:139:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:134:11)
+
+[mu10-r4 rust] FAIL 55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:139:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:134:11)
+
+55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:139:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:134:11)
+55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:139:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:134:11)
+(fail) C3-10 token: omitted member cannot become the replacement owner [138.38ms]
+[mu10-r4 pglite] FAIL 55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:149:50)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:143:11)
+
+[mu10-r4 rust] PASS
+55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at toMatchObject (unknown:1:1)
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at /code/garrytan/gbrain/test/mu10-r4-claims.test.ts:149:50
+      at onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at /code/garrytan/gbrain/test/mu10-r4-claims.test.ts:143:11
+(fail) N3-9 token: malformed member claims produce the typed authority refusal [139.91ms]
+[mu10-r4 pglite] FAIL 199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a caller access record wider than the one its credential has, so nothing ran.
+ suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+       docs: undefined,
+     detail: "member=list_skills via=served reason=access_mismatch ran=false written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "access_mismatch",
+        why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at verifyRemoteClaim (/code/garrytan/gbrain/src/core/rust-engine/served/remote-claim.ts:153:57)
+
+[mu10-r4 rust] FAIL OperationError {
+  message: "The call claimed a caller access record wider than the one its credential has, so nothing ran.",
+  code: "permission_denied",
+  suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+  docs: undefined,
+  detail: "member=list_skills via=served reason=access_mismatch ran=false written=nothing",
+  protocolVersion: undefined,
+  writeRequest: undefined,
+  writeError: undefined,
+  requestId: undefined,
+  reason: "access_mismatch",
+  why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+  fix: undefined,
+  retryable: false,
+  notices: undefined,
+  fence: undefined,
+  fenceIssues: undefined,
+  withdrawn: undefined,
+  writableSourceIds: undefined,
+  syncRefusal: undefined,
+  contractVersion: 1,
+  canonical: undefined,
+  receiptFields: undefined,
+  name: "OperationError",
+  originalLine: 79,
+  originalColumn: 31,
+  line: 204,
+  column: 17,
+  sourceURL: "/code/garrytan/gbrain/src/core/ops/contract.ts",
+  canonicalCode: [Getter],
+  toJSON: [Function: toJSON],
+  toString: [Function: toString],
+}
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a caller access record wider than the one its credential has, so nothing ran.
+ suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+       docs: undefined,
+     detail: "member=list_skills via=served reason=access_mismatch ran=false written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "access_mismatch",
+        why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at verifyRemoteClaim (/code/garrytan/gbrain/src/core/rust-engine/served/remote-claim.ts:153:57)
+OperationError: The call claimed a caller access record wider than the one its credential has, so nothing ran.
+OperationError {
+  message: "The call claimed a caller access record wider than the one its credential has, so nothing ran.",
+  code: "permission_denied",
+  suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+  docs: undefined,
+  detail: "member=list_skills via=served reason=access_mismatch ran=false written=nothing",
+  protocolVersion: undefined,
+  writeRequest: undefined,
+  writeError: undefined,
+  requestId: undefined,
+  reason: "access_mismatch",
+  why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+  fix: undefined,
+  retryable: false,
+  notices: undefined,
+  fence: undefined,
+  fenceIssues: undefined,
+  withdrawn: undefined,
+  writableSourceIds: undefined,
+  syncRefusal: undefined,
+  contractVersion: 1,
+  canonical: undefined,
+  receiptFields: undefined,
+  name: "OperationError",
+  originalLine: 79,
+  originalColumn: 31,
+  line: 204,
+  column: 17,
+  sourceURL: "/code/garrytan/gbrain/src/core/ops/contract.ts",
+  canonicalCode: [Getter],
+  toJSON: [Function: toJSON],
+  toString: [Function: toString],
+}
+      at /code/garrytan/gbrain/src/core/ops/contract.ts:79
+(fail) C3-2 token: a stored private-source grant reads the private page it names [159.67ms]
+[mu10-r4 pglite] FAIL 55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+- {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
+- }
++ [OperationError: No accessible write request has that request_id.]
+
+- Expected  - 4
++ Received  + 1
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:196:20)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:182:11)
+
+[mu10-r4 rust] PASS
+55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+     ^
+error: expect(received).toMatchObject(expected)
+
+- {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
+- }
++ [OperationError: No accessible write request has that request_id.]
+
+- Expected  - 4
++ Received  + 1
+
+      at toMatchObject (unknown:1:1)
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at /code/garrytan/gbrain/test/mu10-r4-claims.test.ts:196:20
+      at onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at /code/garrytan/gbrain/test/mu10-r4-claims.test.ts:182:11
+(fail) C3-3 token: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [167.43ms]
+[mu10-r4 pglite] FAIL 76 |       const f = await fixture(arm.engine, arm.backend, kind);
+77 |       const access = await record(f);
+78 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+79 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+80 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+81 |       else expect(result.access).toEqual(narrowed);
+                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "actor": null,
+    "applyRemoteReadPolicy": false,
+    "audience": null,
+    "audienceIdentities": [],
+    "audienceKindMembers": [],
+    "folderCoverage": [],
+-   "hidePrivate": true,
++   "hidePrivate": false,
+    "identity": [
+      "member:alice-example",
+    ],
+    "labelledOnly": false,
+-   "lineage": false,
+-   "owner": false,
+-   "ownerReads": false,
++   "lineage": true,
++   "owner": true,
+    "ownerReadsRestricted": false,
+-   "privateFactSources": [],
+    "privateReadableSources": [],
+    "remotePolicy": {
+      "membersReadLineage": false,
+      "ownerMember": "alice-example",
+      "ownerReadsRestricted": false,
+      "privacyRelaxed": false,
+      "restricted": true,
+      "schemaVersion": 355,
+      "serves": {
+        "enforce": true,
+        "from": "members",
+        "several": true,
+        "since": 1796815723.94,
+      },
+    },
+    "restricted": true,
+    "satisfiedRuleIds": [],
+  }
+
+- Expected  - 6
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:81:34)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:74:11)
+
+[mu10-r4 rust] FAIL 75 |       await resetArm(arm);
+76 |       const f = await fixture(arm.engine, arm.backend, kind);
+77 |       const access = await record(f);
+78 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+79 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+80 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+                                                                                                        ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [
++     "warn",
++     "served member claim replaced {"claimed":null,"bound":null}",
++   ],
++ ]
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:80:100)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:74:11)
+
+76 |       const f = await fixture(arm.engine, arm.backend, kind);
+77 |       const access = await record(f);
+78 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+79 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+80 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+81 |       else expect(result.access).toEqual(narrowed);
+                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "actor": null,
+    "applyRemoteReadPolicy": false,
+    "audience": null,
+    "audienceIdentities": [],
+    "audienceKindMembers": [],
+    "folderCoverage": [],
+-   "hidePrivate": true,
++   "hidePrivate": false,
+    "identity": [
+      "member:alice-example",
+    ],
+    "labelledOnly": false,
+-   "lineage": false,
+-   "owner": false,
+-   "ownerReads": false,
++   "lineage": true,
++   "owner": true,
+    "ownerReadsRestricted": false,
+-   "privateFactSources": [],
+    "privateReadableSources": [],
+    "remotePolicy": {
+      "membersReadLineage": false,
+      "ownerMember": "alice-example",
+      "ownerReadsRestricted": false,
+      "privacyRelaxed": false,
+      "restricted": true,
+      "schemaVersion": 355,
+      "serves": {
+        "enforce": true,
+        "from": "members",
+        "several": true,
+        "since": 1796815723.94,
+      },
+    },
+    "restricted": true,
+    "satisfiedRuleIds": [],
+  }
+
+- Expected  - 6
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:81:34)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:74:11)
+75 |       await resetArm(arm);
+76 |       const f = await fixture(arm.engine, arm.backend, kind);
+77 |       const access = await record(f);
+78 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+79 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+80 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+                                                                                                        ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [
++     "warn",
++     "served member claim replaced {"claimed":null,"bound":null}",
++   ],
++ ]
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:80:100)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:74:11)
+(fail) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [137.70ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] FAIL 94 |         const result = servedConnectionOf(f.engine) ? await check(f, f.auth, access, 'put_page', params)
+95 |           : await withCallerAccess(access, () => operationsByName.put_page!.handler({ engine: f.engine, auth: f.auth, remote: true, sourceId: SRC,
+96 |             config: {}, writeWaitMs: 5000, logger: { info() {}, warn() {}, error() {} } } as OperationContext, params));
+97 |         refused = /permission_denied|page_not_found|not_found/.test(JSON.stringify(result));
+98 |       } catch (error) { refused = ['permission_denied', 'page_not_found', 'not_found'].includes((error as { code: string }).code); }
+99 |       expect(refused).toBe(true);
+                           ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:99:23)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:85:11)
+
+94 |         const result = servedConnectionOf(f.engine) ? await check(f, f.auth, access, 'put_page', params)
+95 |           : await withCallerAccess(access, () => operationsByName.put_page!.handler({ engine: f.engine, auth: f.auth, remote: true, sourceId: SRC,
+96 |             config: {}, writeWaitMs: 5000, logger: { info() {}, warn() {}, error() {} } } as OperationContext, params));
+97 |         refused = /permission_denied|page_not_found|not_found/.test(JSON.stringify(result));
+98 |       } catch (error) { refused = ['permission_denied', 'page_not_found', 'not_found'].includes((error as { code: string }).code); }
+99 |       expect(refused).toBe(true);
+                           ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:99:23)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:85:11)
+(fail) N3-1 client: narrowed owner cannot overwrite a private page [242.09ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] FAIL 103 |   test(`N3-1 ${kind}: an honest record-less call emits no replacement warning`, async () => {
+104 |     await onArms(async arm => {
+105 |       await resetArm(arm);
+106 |       const f = await fixture(arm.engine, arm.backend, kind);
+107 |       const result = await check(f, f.auth, null) as { access?: unknown; logs?: Array<[string, string]> } | void;
+108 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+                                                                                                         ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [
++     "warn",
++     "served member claim replaced {"claimed":null,"bound":null}",
++   ],
++ ]
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:108:100)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:104:11)
+
+103 |   test(`N3-1 ${kind}: an honest record-less call emits no replacement warning`, async () => {
+104 |     await onArms(async arm => {
+105 |       await resetArm(arm);
+106 |       const f = await fixture(arm.engine, arm.backend, kind);
+107 |       const result = await check(f, f.auth, null) as { access?: unknown; logs?: Array<[string, string]> } | void;
+108 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+                                                                                                         ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [
++     "warn",
++     "served member claim replaced {"claimed":null,"bound":null}",
++   ],
++ ]
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:108:100)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:104:11)
+(fail) N3-1 client: an honest record-less call emits no replacement warning [134.88ms]
+[mu10-r4 pglite] FAIL 199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+       docs: undefined,
+     detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at verifyRemoteClaim (/code/garrytan/gbrain/src/core/rust-engine/served/remote-claim.ts:139:92)
+
+[mu10-r4 rust] FAIL OperationError {
+  message: "The call claimed a member other than the one its credential is bound to, so nothing ran.",
+  code: "permission_denied",
+  suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+  docs: undefined,
+  detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+  protocolVersion: undefined,
+  writeRequest: undefined,
+  writeError: undefined,
+  requestId: undefined,
+  reason: "member_mismatch",
+  why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+  fix: undefined,
+  retryable: false,
+  notices: undefined,
+  fence: undefined,
+  fenceIssues: undefined,
+  withdrawn: undefined,
+  writableSourceIds: undefined,
+  syncRefusal: undefined,
+  contractVersion: 1,
+  canonical: undefined,
+  receiptFields: undefined,
+  name: "OperationError",
+  originalLine: 79,
+  originalColumn: 31,
+  line: 204,
+  column: 17,
+  sourceURL: "/code/garrytan/gbrain/src/core/ops/contract.ts",
+  canonicalCode: [Getter],
+  toJSON: [Function: toJSON],
+  toString: [Function: toString],
+}
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+       docs: undefined,
+     detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at verifyRemoteClaim (/code/garrytan/gbrain/src/core/rust-engine/served/remote-claim.ts:139:92)
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+OperationError {
+  message: "The call claimed a member other than the one its credential is bound to, so nothing ran.",
+  code: "permission_denied",
+  suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+  docs: undefined,
+  detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+  protocolVersion: undefined,
+  writeRequest: undefined,
+  writeError: undefined,
+  requestId: undefined,
+  reason: "member_mismatch",
+  why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+  fix: undefined,
+  retryable: false,
+  notices: undefined,
+  fence: undefined,
+  fenceIssues: undefined,
+  withdrawn: undefined,
+  writableSourceIds: undefined,
+  syncRefusal: undefined,
+  contractVersion: 1,
+  canonical: undefined,
+  receiptFields: undefined,
+  name: "OperationError",
+  originalLine: 79,
+  originalColumn: 31,
+  line: 204,
+  column: 17,
+  sourceURL: "/code/garrytan/gbrain/src/core/ops/contract.ts",
+  canonicalCode: [Getter],
+  toJSON: [Function: toJSON],
+  toString: [Function: toString],
+}
+      at /code/garrytan/gbrain/src/core/ops/contract.ts:79
+(fail) N3-2 client: explicit null/null binding succeeds but a forged owner record refuses [126.50ms]
+[mu10-r4 pglite] FAIL 55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:127:50)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:122:11)
+
+[mu10-r4 rust] FAIL 55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:127:50)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:122:11)
+
+55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:127:50)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:122:11)
+55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:127:50)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:122:11)
+(fail) N3-3 client: group additions and removals refuse with and without a record [131.08ms]
+[mu10-r4 pglite] FAIL 55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:139:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:134:11)
+
+[mu10-r4 rust] FAIL 55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:139:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:134:11)
+
+55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at toMatchObject (unknown:1:1)
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at /code/garrytan/gbrain/test/mu10-r4-claims.test.ts:139:13
+      at onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at /code/garrytan/gbrain/test/mu10-r4-claims.test.ts:134:11
+55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:139:13)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:134:11)
+(fail) C3-10 client: omitted member cannot become the replacement owner [135.93ms]
+[mu10-r4 pglite] FAIL 55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:149:50)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:143:11)
+
+[mu10-r4 rust] PASS
+55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:149:50)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:143:11)
+(fail) N3-9 client: malformed member claims produce the typed authority refusal [141.19ms]
+[mu10-r4 pglite] FAIL 199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a caller access record wider than the one its credential has, so nothing ran.
+ suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+       docs: undefined,
+     detail: "member=list_skills via=served reason=access_mismatch ran=false written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "access_mismatch",
+        why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at verifyRemoteClaim (/code/garrytan/gbrain/src/core/rust-engine/served/remote-claim.ts:153:57)
+
+[mu10-r4 rust] FAIL OperationError {
+  message: "The call claimed a caller access record wider than the one its credential has, so nothing ran.",
+  code: "permission_denied",
+  suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+  docs: undefined,
+  detail: "member=list_skills via=served reason=access_mismatch ran=false written=nothing",
+  protocolVersion: undefined,
+  writeRequest: undefined,
+  writeError: undefined,
+  requestId: undefined,
+  reason: "access_mismatch",
+  why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+  fix: undefined,
+  retryable: false,
+  notices: undefined,
+  fence: undefined,
+  fenceIssues: undefined,
+  withdrawn: undefined,
+  writableSourceIds: undefined,
+  syncRefusal: undefined,
+  contractVersion: 1,
+  canonical: undefined,
+  receiptFields: undefined,
+  name: "OperationError",
+  originalLine: 79,
+  originalColumn: 31,
+  line: 204,
+  column: 17,
+  sourceURL: "/code/garrytan/gbrain/src/core/ops/contract.ts",
+  canonicalCode: [Getter],
+  toJSON: [Function: toJSON],
+  toString: [Function: toString],
+}
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a caller access record wider than the one its credential has, so nothing ran.
+ suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+       docs: undefined,
+     detail: "member=list_skills via=served reason=access_mismatch ran=false written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "access_mismatch",
+        why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at verifyRemoteClaim (/code/garrytan/gbrain/src/core/rust-engine/served/remote-claim.ts:153:57)
+OperationError: The call claimed a caller access record wider than the one its credential has, so nothing ran.
+OperationError {
+  message: "The call claimed a caller access record wider than the one its credential has, so nothing ran.",
+  code: "permission_denied",
+  suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+  docs: undefined,
+  detail: "member=list_skills via=served reason=access_mismatch ran=false written=nothing",
+  protocolVersion: undefined,
+  writeRequest: undefined,
+  writeError: undefined,
+  requestId: undefined,
+  reason: "access_mismatch",
+  why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+  fix: undefined,
+  retryable: false,
+  notices: undefined,
+  fence: undefined,
+  fenceIssues: undefined,
+  withdrawn: undefined,
+  writableSourceIds: undefined,
+  syncRefusal: undefined,
+  contractVersion: 1,
+  canonical: undefined,
+  receiptFields: undefined,
+  name: "OperationError",
+  originalLine: 79,
+  originalColumn: 31,
+  line: 204,
+  column: 17,
+  sourceURL: "/code/garrytan/gbrain/src/core/ops/contract.ts",
+  canonicalCode: [Getter],
+  toJSON: [Function: toJSON],
+  toString: [Function: toString],
+}
+      at /code/garrytan/gbrain/src/core/ops/contract.ts:79
+(fail) C3-2 client: a stored private-source grant reads the private page it names [143.28ms]
+[mu10-r4 pglite] FAIL 55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+- {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
+- }
++ [OperationError: No accessible write request has that request_id.]
+
+- Expected  - 4
++ Received  + 1
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:196:20)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:182:11)
+
+[mu10-r4 rust] PASS
+55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+- {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
+- }
++ [OperationError: No accessible write request has that request_id.]
+
+- Expected  - 4
++ Received  + 1
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:196:20)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:182:11)
+(fail) C3-3 client: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [158.22ms]
+[rust-mu-config arm] : 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 18 fail
+ 50 expect() calls
+Ran 18 tests across 1 file. [5.34s]

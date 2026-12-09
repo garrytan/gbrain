@@ -1,0 +1,64 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [215.09ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: narrowed owner cannot overwrite a private page [187.66ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: an honest record-less call emits no replacement warning [138.94ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-2 token: explicit null/null binding succeeds but a forged owner record refuses [134.63ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-3 token: group additions and removals refuse with and without a record [143.17ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-10 token: omitted member cannot become the replacement owner [127.60ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-9 token: malformed member claims produce the typed authority refusal [149.59ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-2 token: a stored private-source grant reads the private page it names [238.95ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-3 token: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [170.38ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [142.26ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: narrowed owner cannot overwrite a private page [149.98ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: an honest record-less call emits no replacement warning [133.75ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-2 client: explicit null/null binding succeeds but a forged owner record refuses [128.11ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-3 client: group additions and removals refuse with and without a record [147.49ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-10 client: omitted member cannot become the replacement owner [129.82ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-9 client: malformed member claims produce the typed authority refusal [135.69ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-2 client: a stored private-source grant reads the private page it names [184.17ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-3 client: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [156.09ms]
+[rust-mu-config arm] : 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 18 pass
+ 0 fail
+ 112 expect() calls
+Ran 18 tests across 1 file. [5.26s]

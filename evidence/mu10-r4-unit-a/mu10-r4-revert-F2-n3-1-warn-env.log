@@ -1,0 +1,109 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] FAIL 103 |   test(`N3-1 ${kind}: an honest record-less call emits no replacement warning`, async () => {
+104 |     await onArms(async arm => {
+105 |       await resetArm(arm);
+106 |       const f = await fixture(arm.engine, arm.backend, kind);
+107 |       const result = await check(f, f.auth, null) as { access?: unknown; logs?: Array<[string, string]> } | void;
+108 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+                                                                                                         ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [
++     "warn",
++     "served member claim replaced {"claimed":null,"bound":null}",
++   ],
++ ]
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:108:100)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:104:11)
+
+103 |   test(`N3-1 ${kind}: an honest record-less call emits no replacement warning`, async () => {
+104 |     await onArms(async arm => {
+105 |       await resetArm(arm);
+106 |       const f = await fixture(arm.engine, arm.backend, kind);
+107 |       const result = await check(f, f.auth, null) as { access?: unknown; logs?: Array<[string, string]> } | void;
+108 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+                                                                                                         ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [
++     "warn",
++     "served member claim replaced {"claimed":null,"bound":null}",
++   ],
++ ]
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:108:100)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:104:11)
+(fail) N3-1 token: an honest record-less call emits no replacement warning [215.17ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] FAIL 103 |   test(`N3-1 ${kind}: an honest record-less call emits no replacement warning`, async () => {
+104 |     await onArms(async arm => {
+105 |       await resetArm(arm);
+106 |       const f = await fixture(arm.engine, arm.backend, kind);
+107 |       const result = await check(f, f.auth, null) as { access?: unknown; logs?: Array<[string, string]> } | void;
+108 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+                                                                                                         ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [
++     "warn",
++     "served member claim replaced {"claimed":null,"bound":null}",
++   ],
++ ]
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:108:100)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:104:11)
+
+103 |   test(`N3-1 ${kind}: an honest record-less call emits no replacement warning`, async () => {
+104 |     await onArms(async arm => {
+105 |       await resetArm(arm);
+106 |       const f = await fixture(arm.engine, arm.backend, kind);
+107 |       const result = await check(f, f.auth, null) as { access?: unknown; logs?: Array<[string, string]> } | void;
+108 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+                                                                                                         ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [
++     "warn",
++     "served member claim replaced {"claimed":null,"bound":null}",
++   ],
++ ]
+
+- Expected  - 1
++ Received  + 6
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:108:100)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:104:11)
+(fail) N3-1 client: an honest record-less call emits no replacement warning [134.34ms]
+[rust-mu-env arm] : 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 16 filtered out
+ 2 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [2.68s]

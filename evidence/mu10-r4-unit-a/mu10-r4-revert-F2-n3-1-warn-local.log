@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: an honest record-less call emits no replacement warning [241.69ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: an honest record-less call emits no replacement warning [155.86ms]
+[rust arm] : 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 16 filtered out
+ 0 fail
+ 6 expect() calls
+Ran 2 tests across 1 file. [4.63s]

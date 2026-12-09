@@ -1,0 +1,106 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] FAIL 55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+- {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
+- }
++ [OperationError: No accessible write request has that request_id.]
+
+- Expected  - 4
++ Received  + 1
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:196:20)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:182:11)
+
+[mu10-r4 rust] PASS
+55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+- {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
+- }
++ [OperationError: No accessible write request has that request_id.]
+
+- Expected  - 4
++ Received  + 1
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:196:20)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:182:11)
+(fail) C3-3 token: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [257.55ms]
+[mu10-r4 pglite] FAIL 55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+- {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
+- }
++ [OperationError: No accessible write request has that request_id.]
+
+- Expected  - 4
++ Received  + 1
+
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:196:20)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:182:11)
+
+[mu10-r4 rust] PASS
+55 | }
+56 | 
+57 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+58 |   let error: unknown;
+59 |   try { await fn(); } catch (e) { error = e; }
+60 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+     ^
+error: expect(received).toMatchObject(expected)
+
+- {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
+- }
++ [OperationError: No accessible write request has that request_id.]
+
+- Expected  - 4
++ Received  + 1
+
+      at toMatchObject (unknown:1:1)
+      at denied (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:60:17)
+      at /code/garrytan/gbrain/test/mu10-r4-claims.test.ts:196:20
+      at onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:66:17)
+      at /code/garrytan/gbrain/test/mu10-r4-claims.test.ts:182:11
+(fail) C3-3 client: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [182.70ms]
+[rust-mu-config arm] : 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 16 filtered out
+ 2 fail
+ 8 expect() calls
+Ran 2 tests across 1 file. [2.85s]

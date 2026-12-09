@@ -1,0 +1,52 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [194.66ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-2 token: explicit null/null binding succeeds but a forged owner record refuses [121.32ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-3 token: group additions and removals refuse with and without a record [141.83ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-10 token: omitted member cannot become the replacement owner [117.63ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-9 token: malformed member claims produce the typed authority refusal [122.97ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-2 token: stored granted_sources reads permit only their named sources [141.86ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-3 token: stale receipt snapshots refuse even missing IDs and empty lists [123.74ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [115.35ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-2 client: explicit null/null binding succeeds but a forged owner record refuses [119.70ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-3 client: group additions and removals refuse with and without a record [136.06ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-10 client: omitted member cannot become the replacement owner [112.38ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-9 client: malformed member claims produce the typed authority refusal [117.97ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-2 client: stored granted_sources reads permit only their named sources [129.52ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-3 client: stale receipt snapshots refuse even missing IDs and empty lists [119.16ms]
+[rust-mu-env arm] : 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 14 pass
+ 0 fail
+ 92 expect() calls
+Ran 14 tests across 1 file. [4.13s]

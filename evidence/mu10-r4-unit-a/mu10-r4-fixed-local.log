@@ -1,0 +1,68 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [259.45ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-2 token: explicit null/null binding succeeds but a forged owner record refuses [153.29ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-3 token: group additions and removals refuse with and without a record [163.34ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) C3-10 token: omitted member cannot become the replacement owner [144.44ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-9 token: malformed member claims produce the typed authority refusal [157.88ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) C3-2 token: stored granted_sources reads permit only their named sources [159.79ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) C3-3 token: stale receipt snapshots refuse even missing IDs and empty lists [151.71ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [137.72ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-2 client: explicit null/null binding succeeds but a forged owner record refuses [133.11ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-3 client: group additions and removals refuse with and without a record [143.85ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) C3-10 client: omitted member cannot become the replacement owner [139.95ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-9 client: malformed member claims produce the typed authority refusal [150.01ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) C3-2 client: stored granted_sources reads permit only their named sources [158.23ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) C3-3 client: stale receipt snapshots refuse even missing IDs and empty lists [136.90ms]
+[rust arm] : 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 14 pass
+ 0 fail
+ 162 expect() calls
+Ran 14 tests across 1 file. [6.37s]

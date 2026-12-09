@@ -1,0 +1,73 @@
+bun test v1.4.5 (a7733435c)
+
+test/remote-admit-dispatchers.test.ts:
+(pass) (a) the frame kinds and the served call path > server-side code reads exactly these frame kinds (`t` values), each ruled [110.10ms]
+(pass) (a) the frame kinds and the served call path > the served frame switch handles exactly these kinds, each with this code [4.97ms]
+(pass) (a, b) the served call path: the remote refusal runs before the dispatcher or a held transaction > prepareCall decides local or remote and refuses, in this order, before anything else runs [5.97ms]
+(pass) (a, b) the served call path: the remote refusal runs before the dispatcher or a held transaction > the dispatcher and the held-transaction runner are reached only after that refusal, and never from another statement [2.46ms]
+(pass) (a, b) the served call path: the remote refusal runs before the dispatcher or a held transaction > a call in a held transaction is picked up by this branch of prepareCall [2.29ms]
+(pass) (b) held transactions: the dispatcher inside a transaction and the transaction begin > the held dispatcher picks its method by these branches only, and a plain member must be one the owner forwards [1.97ms]
+(pass) (b) held transactions: the dispatcher inside a transaction and the transaction begin > no member a remote caller may send is a store-returning member or a `brain.x` store method, so those held calls are for served owners only [0.27ms]
+(pass) (b) held transactions: the dispatcher inside a transaction and the transaction begin > the transaction begin takes no member: it opens a transaction on the connection's engine or a held parent, after these checks [6.80ms]
+(pass) (c) the follower capability > a connection follows only if the server offers it, the wire is the network and the credential is an owner token [2.15ms]
+(pass) (c) the follower capability > the follower session is built in one place, for the principal that authenticated, and its frames go to it from the `repl_*` cases only [2.01ms]
+(pass) (c) the follower capability > the replication store is reached directly through these members of the store only (the functions it calls are the next test) [1.55ms]
+(pass) (c) the follower capability > the functions the primary follower session reaches are these, and it calls nothing else that cannot be named [6.71ms]
+(pass) (c) the follower capability > the store is reached from the functions the primary follower session reaches through exactly these members, and handed on to exactly these [4.37ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the owner-side predicate admits a frame only in these steps (checking off, a local caller, a whole operation, a side write, a read) [0.37ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the owner-side predicate runs in one place, ahead of the owner's method lookup, for the v2 socket and for the served wire [6.72ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > after the owner-side check, a whole operation is run only from the operation table and a member only if the ROUTES table forwards it, under the member guards [1.22ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the owner check is on when the store, or with no store the environment, says multi-user; off, a v2 frame is not checked [0.24ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > a call is local or remote by these predicates: the frame mark, the credential's floor, and the owner floor [1.09ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the served remote refusal admits a frame only in these steps, so an unmarked owner is the one caller it is never asked about [0.42ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the principal kinds and which of them are remote by their credential [0.34ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the served client applies the same closed admission check before it serializes or sends a call [4.06ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the functions that decide a caller's admission are these, wherever they are called from [3756.46ms]
+(pass) (e) callbacks > a callback answer settles a pending call of this connection and names no member: it runs only these steps [0.80ms]
+(pass) (e) callbacks > a function or a transaction handle reaches a call only by these decoders, and a decoded function only writes a frame or waits for an answer [5.38ms]
+(pass) every place server-side code reaches the store or an engine member > these are all the calls that open a store, open a transaction, hand a frame to the dispatcher, or index the engine by a member name [6.51ms]
+(pass) the other door: the HTTP front's principal session > a principal session admits an MCP operation by its own declared scope, and a store member only if it reads or the grant writes [3.47ms]
+(pass) the transaction frame: its ops, its calls and the position a commit answers > a txn frame has these ops and no other branch: begin, commit, rollback [1.24ms]
+(pass) the transaction frame: its ops, its calls and the position a commit answers > the ops after begin: an open transaction of this connection is committed or rolled back, and any other op rolls it back [0.61ms]
+(pass) the transaction frame: its ops, its calls and the position a commit answers > the transaction frame calls exactly these functions: a new call, of a store or anything else, fails here [0.56ms]
+(pass) the transaction frame: its ops, its calls and the position a commit answers > a commit answers the position its own transaction committed at, never the log's newest [0.87ms]
+(pass) the commit position reads and the HTTP front with no store > the commit position is read by these calls only, each ruled, and `min_position` is read behind the remote refusal [5.85ms]
+(pass) the commit position reads and the HTTP front with no store > a front with no store admits only the credential bound to the brain's owner member; every other credential gets permission_denied [4.36ms]
+1025 |     const members = engineMemberNames();
+1026 |     expect(members.size).toBeGreaterThan(2000);
+1027 |     for (const name of ['getPage', 'putPage', 'listPageRefsByIds', 'readBeliefHistoryRows', 'lastCommitPosition']) expect(members.has(name)).toBe(true);
+1028 |     const found: Record<string, string[]> = {};
+1029 |     for (const path of serverFiles()) { const r = reach(parse(path), members); if (r.length) found[rel(path)] = r; }
+1030 |     expect(found).toEqual(Object.fromEntries(Object.entries(REACH).map(([file, { reach: list }]) => [file, list])));
+                         ^
+error: expect(received).toEqual(expected)
+
+@@ -93,12 +93,10 @@
+      "engine.readLocalWriterRow",
+      "engine.readPageSnapshot",
+    ],
+    "served/remote-claim.ts": [
+      "engine.readAccessTokenWriteGrant",
+-     "engine.readCredentialMemberId",
+-     "engine.readLiveMember",
+      "engine.readOAuthClientWriteGrant",
+    ],
+    "served/remote-fact-readable.ts": [
+      "engine.factReadableUnder",
+      "engine.getConfig",
+
+- Expected  - 2
++ Received  + 0
+
+      at <anonymous> (/var/tmp/mu10r4-wt-base/test/remote-admit-dispatchers.test.ts:1030:19)
+(fail) every access to a store or an engine member, per file > each server file reaches the store and the engine through exactly these accesses, each file ruled [13.87ms]
+(pass) every access to a store or an engine member, per file > the reach finder sees a store member through a cast, a bracket, a string key and an engine method name, and misses other names [0.39ms]
+(pass) every access to a store or an engine member, per file > the reach finder keeps unknown aliases unclassified instead of widening a receiver-name regex [0.14ms]
+
+1 tests failed:
+(fail) every access to a store or an engine member, per file > each server file reaches the store and the engine through exactly these accesses, each file ruled [13.87ms]
+
+ 34 pass
+ 1 fail
+ 234 expect() calls
+Ran 35 tests across 1 file. [4.34s]

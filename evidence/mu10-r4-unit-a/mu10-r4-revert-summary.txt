@@ -1,0 +1,39 @@
+=== F1-n3-1-narrow
+F1-n3-1-narrow local: exit=1 pass=4 fail=2
+F1-n3-1-narrow env: exit=1 pass=2 fail=4
+F1-n3-1-narrow config: exit=1 pass=2 fail=4
+=== F2-n3-1-warn
+F2-n3-1-warn local: exit=0 pass=2 fail=0
+F2-n3-1-warn env: exit=1 pass=0 fail=2
+F2-n3-1-warn config: exit=1 pass=0 fail=2
+=== F3-n3-2-nullnull
+F3-n3-2-nullnull local: exit=1 pass=0 fail=2
+F3-n3-2-nullnull env: exit=1 pass=0 fail=2
+F3-n3-2-nullnull config: exit=1 pass=0 fail=2
+=== F4-n3-3-drift
+F4-n3-3-drift local: exit=1 pass=0 fail=2
+F4-n3-3-drift env: exit=1 pass=0 fail=2
+F4-n3-3-drift config: exit=1 pass=0 fail=2
+=== F5-n3-9-authority
+F5-n3-9-authority local: exit=1 pass=0 fail=2
+F5-n3-9-authority env: exit=1 pass=0 fail=2
+F5-n3-9-authority config: exit=1 pass=0 fail=2
+=== F6-c3-2-grants
+F6-c3-2-grants local: exit=1 pass=0 fail=2
+F6-c3-2-grants env: exit=1 pass=0 fail=2
+F6-c3-2-grants config: exit=1 pass=0 fail=2
+=== F7-c3-3-receipts
+F7-c3-3-receipts local: exit=1 pass=0 fail=2
+F7-c3-3-receipts env: exit=1 pass=0 fail=2
+F7-c3-3-receipts config: exit=1 pass=0 fail=2
+=== F8-c3-10-omitted
+F8-c3-10-omitted local: exit=1 pass=0 fail=2
+F8-c3-10-omitted env: exit=1 pass=0 fail=2
+F8-c3-10-omitted config: exit=1 pass=0 fail=2
+=== GREEN-fixed
+GREEN-local local: exit=0 pass=18 fail=0
+GREEN-env env: exit=0 pass=18 fail=0
+GREEN-config config: exit=0 pass=18 fail=0
+ test/postgres-unit-arms.txt                 |  1 +
+ 5 files changed, 24 insertions(+), 19 deletions(-)
+DONE

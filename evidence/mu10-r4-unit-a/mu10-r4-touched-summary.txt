@@ -1,0 +1,25 @@
+=== route local
+group-local exit=1 pass=433 fail=4
+serial-rust-served-nonowner-claims-local exit=1 pass=5 fail=4
+serial-rust-served-a1-hazards-local exit=0 pass=4 fail=0
+serial-rust-mcp-receipts-local exit=0 pass=1 fail=0
+serial-rust-owner-handoff-local exit=0 pass=4 fail=0
+serial-rust-served-member-token-local exit=0 pass=19 fail=0
+serial-rust-served-whole-read-retry-local exit=0 pass=17 fail=0
+=== route env
+group-env exit=1 pass=375 fail=12
+serial-rust-served-nonowner-claims-env exit=1 pass=5 fail=4
+serial-rust-served-a1-hazards-env exit=0 pass=4 fail=0
+serial-rust-mcp-receipts-env exit=0 pass=1 fail=0
+serial-rust-owner-handoff-env exit=0 pass=4 fail=0
+serial-rust-served-member-token-env exit=0 pass=19 fail=0
+serial-rust-served-whole-read-retry-env exit=0 pass=17 fail=0
+=== route config
+group-config exit=1 pass=375 fail=12
+serial-rust-served-nonowner-claims-config exit=1 pass=5 fail=4
+serial-rust-served-a1-hazards-config exit=0 pass=4 fail=0
+serial-rust-mcp-receipts-config exit=0 pass=1 fail=0
+serial-rust-owner-handoff-config exit=0 pass=4 fail=0
+serial-rust-served-member-token-config exit=0 pass=19 fail=0
+serial-rust-served-whole-read-retry-config exit=0 pass=17 fail=0
+ALL-DONE

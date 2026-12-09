@@ -1,0 +1,45 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/stale-credential-binding.test.ts:
+  Setting up brain schema (v355)...
+(pass) a disabled credential snapshot is still requester-scoped before an open read runs [209.48ms]
+(pass) a rebound credential snapshot cannot read as its former member [129.06ms]
+(pass) a rebound credential snapshot cannot validate readers as its replacement member [119.85ms]
+(pass) a rebind between dispatch identity and reader admission cannot name its replacement [126.97ms]
+(pass) a rebound labelled-only replacement cannot broaden a stale writer snapshot [112.26ms]
+[rust arm] test/engine-parity/stale-credential-binding.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+103 |     return null;
+104 |   }
+105 |   const target = tallyTarget(env);
+106 |   const pin = (pins ?? readPins(env)).get(file);
+107 |   const now = `${file}\t${tally.compared}\t${tally.refused}`;
+108 |   if (pin === undefined) throw new Error(`[rust arm] ${file} has no row in test/engine-parity/${target.name}; run ${target.regen}`);
+                                         ^
+error: [rust arm] test/engine-parity/stale-credential-binding.test.ts has no row in test/engine-parity/rust-managed-tally.tsv; run GBRAIN_TEST_RUST_MANAGED=1 bun test/engine-parity/rust-tally.ts --write
+      at checkRustTally (/code/garrytan/gbrain/test/engine-parity/rust-tally.ts:108:36)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:1052:22)
+(fail) (unnamed) [73.35ms]
+
+test/engine-parity/hidden-edit-boundaries.test.ts:
+  Setting up brain schema (v355)...
+(pass) the edit view of a page with hidden citation bullets is byte-equal to its visible body [153.71ms]
+(pass) an edit whose old_text runs across a hidden citation bullet applies to the visible view [892.99ms]
+(pass) old_text inside a hidden citation block refuses like an unknown old_text [229.11ms]
+(pass) within ranges in stored bytes reach visible text across hidden citation blocks [99.36ms]
+[rust arm] test/engine-parity/hidden-edit-boundaries.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+103 |     return null;
+104 |   }
+105 |   const target = tallyTarget(env);
+106 |   const pin = (pins ?? readPins(env)).get(file);
+107 |   const now = `${file}\t${tally.compared}\t${tally.refused}`;
+108 |   if (pin === undefined) throw new Error(`[rust arm] ${file} has no row in test/engine-parity/${target.name}; run ${target.regen}`);
+                                         ^
+error: [rust arm] test/engine-parity/hidden-edit-boundaries.test.ts has no row in test/engine-parity/rust-managed-tally.tsv; run GBRAIN_TEST_RUST_MANAGED=1 bun test/engine-parity/rust-tally.ts --write
+      at checkRustTally (/code/garrytan/gbrain/test/engine-parity/rust-tally.ts:108:36)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:1052:22)
+(fail) (unnamed) [79.46ms]
+
+ 9 pass
+ 2 fail
+ 157 expect() calls
+Ran 11 tests across 2 files. [5.91s]

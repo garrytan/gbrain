@@ -1,0 +1,220 @@
+bun test v1.4.5 (a7733435c)
+
+test/remote-admit-dispatchers.test.ts:
+(pass) (a) the frame kinds and the served call path > server-side code reads exactly these frame kinds (`t` values), each ruled [120.19ms]
+(pass) (a) the frame kinds and the served call path > the served frame switch handles exactly these kinds, each with this code [3.08ms]
+(pass) (a, b) the served call path: the remote refusal runs before the dispatcher or a held transaction > prepareCall decides local or remote and refuses, in this order, before anything else runs [3.45ms]
+(pass) (a, b) the served call path: the remote refusal runs before the dispatcher or a held transaction > the dispatcher and the held-transaction runner are reached only after that refusal, and never from another statement [1.67ms]
+(pass) (a, b) the served call path: the remote refusal runs before the dispatcher or a held transaction > a call in a held transaction is picked up by this branch of prepareCall [1.28ms]
+(pass) (b) held transactions: the dispatcher inside a transaction and the transaction begin > the held dispatcher picks its method by these branches only, and a plain member must be one the owner forwards [1.34ms]
+(pass) (b) held transactions: the dispatcher inside a transaction and the transaction begin > no member a remote caller may send is a store-returning member or a `brain.x` store method, so those held calls are for served owners only [0.20ms]
+(pass) (b) held transactions: the dispatcher inside a transaction and the transaction begin > the transaction begin takes no member: it opens a transaction on the connection's engine or a held parent, after these checks [1.86ms]
+(pass) (c) the follower capability > a connection follows only if the server offers it, the wire is the network and the credential is an owner token [1.95ms]
+(pass) (c) the follower capability > the follower session is built in one place, for the principal that authenticated, and its frames go to it from the `repl_*` cases only [1.97ms]
+(pass) (c) the follower capability > the replication store is reached directly through these members of the store only (the functions it calls are the next test) [3.76ms]
+(pass) (c) the follower capability > the functions the primary follower session reaches are these, and it calls nothing else that cannot be named [12.53ms]
+(pass) (c) the follower capability > the store is reached from the functions the primary follower session reaches through exactly these members, and handed on to exactly these [4.68ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the owner-side predicate admits a frame only in these steps (checking off, a local caller, a whole operation, a side write, a read) [0.38ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the owner-side predicate runs in one place, ahead of the owner's method lookup, for the v2 socket and for the served wire [6.70ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > after the owner-side check, a whole operation is run only from the operation table and a member only if the ROUTES table forwards it, under the member guards [1.38ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the owner check is on when the store, or with no store the environment, says multi-user; off, a v2 frame is not checked [0.21ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > a call is local or remote by these predicates: the frame mark, the credential's floor, and the owner floor [1.03ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the served remote refusal admits a frame only in these steps, so an unmarked owner is the one caller it is never asked about [0.47ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the principal kinds and which of them are remote by their credential [0.31ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the served client applies the same closed admission check before it serializes or sends a call [4.15ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the functions that decide a caller's admission are these, wherever they are called from [3842.01ms]
+(pass) (e) callbacks > a callback answer settles a pending call of this connection and names no member: it runs only these steps [0.81ms]
+(pass) (e) callbacks > a function or a transaction handle reaches a call only by these decoders, and a decoded function only writes a frame or waits for an answer [5.57ms]
+(pass) every place server-side code reaches the store or an engine member > these are all the calls that open a store, open a transaction, hand a frame to the dispatcher, or index the engine by a member name [6.28ms]
+(pass) the other door: the HTTP front's principal session > a principal session admits an MCP operation by its own declared scope, and a store member only if it reads or the grant writes [3.56ms]
+(pass) the transaction frame: its ops, its calls and the position a commit answers > a txn frame has these ops and no other branch: begin, commit, rollback [1.92ms]
+(pass) the transaction frame: its ops, its calls and the position a commit answers > the ops after begin: an open transaction of this connection is committed or rolled back, and any other op rolls it back [0.84ms]
+(pass) the transaction frame: its ops, its calls and the position a commit answers > the transaction frame calls exactly these functions: a new call, of a store or anything else, fails here [0.72ms]
+(pass) the transaction frame: its ops, its calls and the position a commit answers > a commit answers the position its own transaction committed at, never the log's newest [1.06ms]
+(pass) the commit position reads and the HTTP front with no store > the commit position is read by these calls only, each ruled, and `min_position` is read behind the remote refusal [6.60ms]
+(pass) the commit position reads and the HTTP front with no store > a front with no store admits only the credential bound to the brain's owner member; every other credential gets permission_denied [4.38ms]
+1025 |     const members = engineMemberNames();
+1026 |     expect(members.size).toBeGreaterThan(2000);
+1027 |     for (const name of ['getPage', 'putPage', 'listPageRefsByIds', 'readBeliefHistoryRows', 'lastCommitPosition']) expect(members.has(name)).toBe(true);
+1028 |     const found: Record<string, string[]> = {};
+1029 |     for (const path of serverFiles()) { const r = reach(parse(path), members); if (r.length) found[rel(path)] = r; }
+1030 |     expect(found).toEqual(Object.fromEntries(Object.entries(REACH).map(([file, { reach: list }]) => [file, list])));
+                         ^
+error: expect(received).toEqual(expected)
+
+@@ -92,13 +92,11 @@
+      "engine.readBeliefHistoryRows",
+      "engine.readLocalWriterRow",
+      "engine.readPageSnapshot",
+    ],
+    "served/remote-claim.ts": [
+-     "engine.readAccessTokenWriteGrant",
+-     "engine.readCredentialMemberId",
+-     "engine.readLiveMember",
++     "engine.readAccessTokenWriteGrant x2",
+      "engine.readOAuthClientWriteGrant",
+      "engine.readOauthClient",
+    ],
+    "served/remote-fact-readable.ts": [
+      "engine.factReadableUnder",
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/remote-admit-dispatchers.test.ts:1030:19)
+(fail) every access to a store or an engine member, per file > each server file reaches the store and the engine through exactly these accesses, each file ruled [14.63ms]
+(pass) every access to a store or an engine member, per file > the reach finder sees a store member through a cast, a bracket, a string key and an engine method name, and misses other names [0.35ms]
+(pass) every access to a store or an engine member, per file > the reach finder keeps unknown aliases unclassified instead of widening a receiver-name regex [0.15ms]
+
+test/engine-parity/nonowner-remote-writes.test.ts:
+  Setting up brain schema (v355)...
+(pass) on the served arm the Rust engine is a served client of an owner whose store runs multi-user [48.40ms]
+(pass) a plain member's remote put_page writes where its readers reach and is refused elsewhere, alike on every arm [1247.83ms]
+(pass) a plain member's remote put_page into a source its grant does not name is refused and writes nothing, alike on every arm [197.03ms]
+(pass) request_tools persists only the caller's own OAuth client: a persist naming another client is refused and leaves it as it was, alike on every arm [247.54ms]
+N1 outcomes pglite: {"honest":"ok","malformed0":"permission_denied","malformed1":"permission_denied","malformed2":"permission_denied","malformed3":"permission_denied","malformed4":"permission_denied","disabled":"permission_denied","disabledToken":"permission_denied","removed":"permission_denied","removedToken":"permission_denied"}
+N1 pglite: PASS
+N1 outcomes rust: {"honest":"ok","malformed0":"permission_denied","malformed1":"permission_denied","malformed2":"permission_denied","malformed3":"permission_denied","malformed4":"permission_denied","disabled":"permission_denied","disabledToken":"permission_denied","removed":"permission_denied","removedToken":"permission_denied"}
+N1 rust: PASS
+(pass) N1 remote claims reject disabled removed and malformed members before dispatch [208.82ms]
+[rust-mu-env arm] test/engine-parity/nonowner-remote-writes.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/served-remote-write-requests.test.ts:
+  Setting up brain schema (v355)...
+167 |       remoteCall(engine, 'list_write_requests', {}, rebound.ctx),
+168 |       remoteCall(engine, 'cancel_write_request', { request_id: OWN_3 }, rebound.ctx),
+169 |     ]);
+170 |     // The snapshot no longer matches the stored binding, so the receipt reads refuse member_mismatch
+171 |     // before any receipt lookup (ops/persistence.ts), and the cancel finds no receipt of its own.
+172 |     expect(answers.map(codeOf)).toEqual(['permission_denied', 'permission_denied', 'not_found']);
+                                      ^
+error: expect(received).toEqual(expected)
+
+  [
+-   "permission_denied",
+-   "permission_denied",
++   "requester_scope_required",
++   "requester_scope_required",
+    "not_found",
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/served-remote-write-requests.test.ts:172:33)
+      at async withEnv (/code/garrytan/gbrain/test/helpers/with-env.ts:73:18)
+      at async inFreshHome (/code/garrytan/gbrain/test/engine-parity/served-remote-write-requests.test.ts:106:22)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/served-remote-write-requests.test.ts:158:35)
+(fail) L3 credential rebound to another enabled member cannot inherit its queued receipt [48.48ms]
+binding arm pglite: FAIL 189 |       const list = await remoteCall(engine, 'list_write_requests', {}, me.ctx);
+190 |       return { get: codeOf(get), ids: (list.body.requests ?? []).map((r: { request_id: string }) => r.request_id) };
+191 |     };
+192 |     expect(await read()).toEqual({ get: null, ids: [OWN_4] });
+193 |     await bindCredential(engine, target, { member: 'dana-member' });
+194 |     expect(await read()).toEqual({ get: 'permission_denied', ids: [] });
+                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "get": "permission_denied",
++   "get": "requester_scope_required",
+    "ids": [],
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/served-remote-write-requests.test.ts:194:26)
+      at async withEnv (/code/garrytan/gbrain/test/helpers/with-env.ts:73:18)
+      at async inFreshHome (/code/garrytan/gbrain/test/engine-parity/served-remote-write-requests.test.ts:106:22)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/served-remote-write-requests.test.ts:181:41)
+
+binding arm rust: FAIL 189 |       const list = await remoteCall(engine, 'list_write_requests', {}, me.ctx);
+190 |       return { get: codeOf(get), ids: (list.body.requests ?? []).map((r: { request_id: string }) => r.request_id) };
+191 |     };
+192 |     expect(await read()).toEqual({ get: null, ids: [OWN_4] });
+193 |     await bindCredential(engine, target, { member: 'dana-member' });
+194 |     expect(await read()).toEqual({ get: 'permission_denied', ids: [] });
+                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "get": "permission_denied",
++   "get": "requester_scope_required",
+    "ids": [],
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/served-remote-write-requests.test.ts:194:26)
+      at async withEnv (/code/garrytan/gbrain/test/helpers/with-env.ts:73:18)
+      at async inFreshHome (/code/garrytan/gbrain/test/engine-parity/served-remote-write-requests.test.ts:106:22)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/served-remote-write-requests.test.ts:181:41)
+
+208 |     await expect(authorizeStoredRequest(engine, legacy)).rejects.toMatchObject({ code: 'permission_denied' });
+209 |     const restored = await remoteCall(engine, 'cancel_write_request', { request_id: OWN_4, dry_run: true }, me.ctx);
+210 |     expect(codeOf(restored)).toBeNull();
+211 |     expect(restored.body.action).toBe('cancel_write_request');
+212 |   }); console.log(`binding arm ${arm.backend}: PASS`); } catch (error) { console.error(`binding arm ${arm.backend}: FAIL`, error); failures.push(error); }
+213 |   expect(failures).toEqual([]);
+                         ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [Error: expect(received).toEqual(expected)
++ 
++   {
++ -   "get": "permission_denied",
++ +   "get": "requester_scope_required",
++     "ids": [],
++   }
++ 
++ - Expected  - 1
++ + Received  + 1
++ ],
++   [Error: expect(received).toEqual(expected)
++ 
++   {
++ -   "get": "permission_denied",
++ +   "get": "requester_scope_required",
++     "ids": [],
++   }
++ 
++ - Expected  - 1
++ + Received  + 1
++ ],
++ ]
+
+- Expected  - 1
++ Received  + 24
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/served-remote-write-requests.test.ts:213:20)
+(fail) credential binding at receipt admission survives get list cancel and stored authorization [120.63ms]
+(pass) a remote get_write_request answers the caller's own receipt and one not_found for a foreign and a missing id [243.30ms]
+(pass) a remote get_write_request adds the checkpoint timeout hint to a receipt that ended in checkpoint_validation_timeout [181.51ms]
+(pass) a remote get_write_request with applied: true carries the watermark and not_written for a failed and a cancelled receipt [204.92ms]
+(pass) a disabled or removed bound token cannot read, list, or cancel its own receipt with stale verified auth [231.28ms]
+(pass) a remote list_write_requests answers the caller's own receipts newest first and none another principal holds [218.61ms]
+(pass) a remote non-owner member token and a token bound to no member read none of the stdio writer's receipts: no more than the same caller in process [243.68ms]
+(pass) the member lookups behind get_write_request and list_write_requests are not served reads: a raw remote readLiveMember frame still refuses, in and out of a held transaction [1.71ms]
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) on a served client a caller with no credential, and a stdio caller naming a member, are refused every receipt read; in process the stdio caller still reads its own receipts [99.35ms]
+(pass) a token caller reads its own receipt on a page it may read, and once the page is no longer readable to it the same receipt is not_found and unlisted (the per-page fence, not only the principal-keyed lookup) [249.72ms]
+(pass) a remote list_write_conflicts groups the source_changed receipts of a live page and carries no request id [182.89ms]
+(pass) a remote get_write_attribution of a fact answers who wrote it, and finds no fact that does not exist [281.30ms]
+(pass) unbound-token receipt authority JSON retains the pre-binding shape [36.30ms]
+(pass) T-C3 the server itself refuses the raw readLiveMember frame and the owner never runs it [3.05ms]
+[rust-mu-env arm] test/engine-parity/served-remote-write-requests.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-write-requests.test.ts did better than its pin; pin the new counts (test/engine-parity/served-remote-write-requests.test.ts 9 0) with bun test/engine-parity/rust-tally.ts --write
+
+3 tests failed:
+(fail) every access to a store or an engine member, per file > each server file reaches the store and the engine through exactly these accesses, each file ruled [14.63ms]
+(fail) L3 credential rebound to another enabled member cannot inherit its queued receipt [48.48ms]
+(fail) credential binding at receipt admission survives get list cancel and stored authorization [120.63ms]
+
+ 52 pass
+ 3 fail
+ 385 expect() calls
+Ran 55 tests across 3 files. [12.55s]

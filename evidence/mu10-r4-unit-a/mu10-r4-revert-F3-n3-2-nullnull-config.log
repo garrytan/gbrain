@@ -1,0 +1,278 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] FAIL 199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+       docs: undefined,
+     detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at verifyRemoteClaim (/code/garrytan/gbrain/src/core/rust-engine/served/remote-claim.ts:146:140)
+
+[mu10-r4 rust] FAIL OperationError {
+  message: "The call claimed a member other than the one its credential is bound to, so nothing ran.",
+  code: "permission_denied",
+  suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+  docs: undefined,
+  detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+  protocolVersion: undefined,
+  writeRequest: undefined,
+  writeError: undefined,
+  requestId: undefined,
+  reason: "member_mismatch",
+  why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+  fix: undefined,
+  retryable: false,
+  notices: undefined,
+  fence: undefined,
+  fenceIssues: undefined,
+  withdrawn: undefined,
+  writableSourceIds: undefined,
+  syncRefusal: undefined,
+  contractVersion: 1,
+  canonical: undefined,
+  receiptFields: undefined,
+  name: "OperationError",
+  originalLine: 79,
+  originalColumn: 31,
+  line: 204,
+  column: 17,
+  sourceURL: "/code/garrytan/gbrain/src/core/ops/contract.ts",
+  canonicalCode: [Getter],
+  toJSON: [Function: toJSON],
+  toString: [Function: toString],
+}
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+       docs: undefined,
+     detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at verifyRemoteClaim (/code/garrytan/gbrain/src/core/rust-engine/served/remote-claim.ts:146:140)
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+OperationError {
+  message: "The call claimed a member other than the one its credential is bound to, so nothing ran.",
+  code: "permission_denied",
+  suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+  docs: undefined,
+  detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+  protocolVersion: undefined,
+  writeRequest: undefined,
+  writeError: undefined,
+  requestId: undefined,
+  reason: "member_mismatch",
+  why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+  fix: undefined,
+  retryable: false,
+  notices: undefined,
+  fence: undefined,
+  fenceIssues: undefined,
+  withdrawn: undefined,
+  writableSourceIds: undefined,
+  syncRefusal: undefined,
+  contractVersion: 1,
+  canonical: undefined,
+  receiptFields: undefined,
+  name: "OperationError",
+  originalLine: 79,
+  originalColumn: 31,
+  line: 204,
+  column: 17,
+  sourceURL: "/code/garrytan/gbrain/src/core/ops/contract.ts",
+  canonicalCode: [Getter],
+  toJSON: [Function: toJSON],
+  toString: [Function: toString],
+}
+      at /code/garrytan/gbrain/src/core/ops/contract.ts:79
+(fail) N3-2 token: explicit null/null binding succeeds but a forged owner record refuses [189.54ms]
+[mu10-r4 pglite] FAIL 199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+       docs: undefined,
+     detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at verifyRemoteClaim (/code/garrytan/gbrain/src/core/rust-engine/served/remote-claim.ts:146:140)
+
+[mu10-r4 rust] FAIL OperationError {
+  message: "The call claimed a member other than the one its credential is bound to, so nothing ran.",
+  code: "permission_denied",
+  suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+  docs: undefined,
+  detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+  protocolVersion: undefined,
+  writeRequest: undefined,
+  writeError: undefined,
+  requestId: undefined,
+  reason: "member_mismatch",
+  why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+  fix: undefined,
+  retryable: false,
+  notices: undefined,
+  fence: undefined,
+  fenceIssues: undefined,
+  withdrawn: undefined,
+  writableSourceIds: undefined,
+  syncRefusal: undefined,
+  contractVersion: 1,
+  canonical: undefined,
+  receiptFields: undefined,
+  name: "OperationError",
+  originalLine: 79,
+  originalColumn: 31,
+  line: 204,
+  column: 17,
+  sourceURL: "/code/garrytan/gbrain/src/core/ops/contract.ts",
+  canonicalCode: [Getter],
+  toJSON: [Function: toJSON],
+  toString: [Function: toString],
+}
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+       docs: undefined,
+     detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:204:13)
+      at verifyRemoteClaim (/code/garrytan/gbrain/src/core/rust-engine/served/remote-claim.ts:146:140)
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+OperationError {
+  message: "The call claimed a member other than the one its credential is bound to, so nothing ran.",
+  code: "permission_denied",
+  suggestion: "Send the call with the grant and access record the credential's own verification built. This is a client bug if it repeats.",
+  docs: undefined,
+  detail: "member=list_skills via=served reason=member_mismatch ran=false written=nothing",
+  protocolVersion: undefined,
+  writeRequest: undefined,
+  writeError: undefined,
+  requestId: undefined,
+  reason: "member_mismatch",
+  why: "A served brain runs a call for a member's credential only inside what the store grants that credential.",
+  fix: undefined,
+  retryable: false,
+  notices: undefined,
+  fence: undefined,
+  fenceIssues: undefined,
+  withdrawn: undefined,
+  writableSourceIds: undefined,
+  syncRefusal: undefined,
+  contractVersion: 1,
+  canonical: undefined,
+  receiptFields: undefined,
+  name: "OperationError",
+  originalLine: 79,
+  originalColumn: 31,
+  line: 204,
+  column: 17,
+  sourceURL: "/code/garrytan/gbrain/src/core/ops/contract.ts",
+  canonicalCode: [Getter],
+  toJSON: [Function: toJSON],
+  toString: [Function: toString],
+}
+      at /code/garrytan/gbrain/src/core/ops/contract.ts:79
+(fail) N3-2 client: explicit null/null binding succeeds but a forged owner record refuses [124.29ms]
+[rust-mu-config arm] : 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 16 filtered out
+ 2 fail
+Ran 2 tests across 1 file. [2.73s]

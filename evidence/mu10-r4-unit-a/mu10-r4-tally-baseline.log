@@ -1,0 +1,66 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-parity-tally.test.ts:
+(pass) Rust parity tally pin > a file at its pin passes quietly; fewer equal or more stopped fails [0.49ms]
+(pass) Rust parity tally pin > a file that does better passes and prints the counts to pin [0.09ms]
+(pass) Rust parity tally pin > an incomplete run (a filter or a failed case) is not checked, and a file with no pin fails [0.08ms]
+(pass) Rust parity tally pin > a Rust-arm file outside test/engine-parity/ (no parity file name) is not checked [0.06ms]
+(pass) Rust parity tally pin > a stop reason round-trips, and a regenerate keeps it only while the file still has stopped cases [0.15ms]
+(pass) Rust parity tally pin > the lifted-hold mode (GBRAIN_TEST_RUST_MANAGED=1) checks and names its own pin file [0.07ms]
+70 |     const files = readdirSync(join(import.meta.dir, 'engine-parity')).filter((f) => f.endsWith('.test.ts') && f !== 'coverage.test.ts')
+71 |       .map((f) => `test/engine-parity/${f}`).sort();
+72 |     const pinned = [...parsePins(text).keys()].sort();
+73 |     expect({ missing: files.filter((f) => !pinned.includes(f)), stale: pinned.filter((f) => !files.includes(f)) })
+74 |       .toEqual({ missing: [], stale: [] });
+75 |     expect(renderPins(parsePins(text))).toBe(text);
+                                             ^
+error: expect(received).toBe(expected)
+
+@@ -220,12 +220,12 @@
+  test/engine-parity/handover-reads.test.ts	2	1
+  test/engine-parity/hard-delete-holds.test.ts	3	0
+  test/engine-parity/harness-consumer-stop.test.ts	3	0
+  test/engine-parity/held-fact-folder-rule.test.ts	1	0
+  test/engine-parity/held-fence-cells.test.ts	5	0
+- test/engine-parity/hidden-exact-identity.test.ts	10	0
+  test/engine-parity/hidden-edit-boundaries.test.ts	4	0
++ test/engine-parity/hidden-exact-identity.test.ts	10	0
+  test/engine-parity/hidden-refusals-2.test.ts	12	0
+  test/engine-parity/hidden-refusals.test.ts	5	0
+  test/engine-parity/holding-page-purges.test.ts	3	0
+  test/engine-parity/hot-memory-meta.test.ts	3	0
+  test/engine-parity/hot-memory-watermark.test.ts	2	0
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/rust-parity-tally.test.ts:75:41)
+(fail) Rust parity tally pin > the checked-in pin rust-tally.tsv has one row per parity file and round-trips [2.92ms]
+69 |     const text = readFileSync(path, 'utf8');
+70 |     const files = readdirSync(join(import.meta.dir, 'engine-parity')).filter((f) => f.endsWith('.test.ts') && f !== 'coverage.test.ts')
+71 |       .map((f) => `test/engine-parity/${f}`).sort();
+72 |     const pinned = [...parsePins(text).keys()].sort();
+73 |     expect({ missing: files.filter((f) => !pinned.includes(f)), stale: pinned.filter((f) => !files.includes(f)) })
+74 |       .toEqual({ missing: [], stale: [] });
+            ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "missing": [],
++   "missing": [
++     "test/engine-parity/hidden-edit-boundaries.test.ts",
++     "test/engine-parity/stale-credential-binding.test.ts",
++   ],
+    "stale": [],
+  }
+
+- Expected  - 1
++ Received  + 4
+
+      at <anonymous> (/code/garrytan/gbrain/test/rust-parity-tally.test.ts:74:8)
+(fail) Rust parity tally pin > the checked-in pin rust-managed-tally.tsv has one row per parity file and round-trips [2.01ms]
+
+ 6 pass
+ 2 fail
+ 12 expect() calls
+Ran 8 tests across 1 file. [107.00ms]

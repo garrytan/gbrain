@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-parity-tally.test.ts:
+(pass) Rust parity tally pin > a file at its pin passes quietly; fewer equal or more stopped fails [0.45ms]
+(pass) Rust parity tally pin > a file that does better passes and prints the counts to pin [0.11ms]
+(pass) Rust parity tally pin > an incomplete run (a filter or a failed case) is not checked, and a file with no pin fails [0.11ms]
+(pass) Rust parity tally pin > a Rust-arm file outside test/engine-parity/ (no parity file name) is not checked [0.09ms]
+(pass) Rust parity tally pin > a stop reason round-trips, and a regenerate keeps it only while the file still has stopped cases [0.17ms]
+(pass) Rust parity tally pin > the lifted-hold mode (GBRAIN_TEST_RUST_MANAGED=1) checks and names its own pin file [0.07ms]
+(pass) Rust parity tally pin > the checked-in pin rust-tally.tsv has one row per parity file and round-trips [2.57ms]
+(pass) Rust parity tally pin > the checked-in pin rust-managed-tally.tsv has one row per parity file and round-trips [2.04ms]
+
+ 8 pass
+ 0 fail
+ 13 expect() calls
+Ran 8 tests across 1 file. [105.00ms]
