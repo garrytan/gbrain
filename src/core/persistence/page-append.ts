@@ -250,25 +250,42 @@ async function segmentedRegionTail(engine: BrainEngine, sourceId: string, slug: 
   const tail: typeof rows = [];
   for (let i = 0, bytes = 0; i < rows.length && bytes < APPEND_TAIL_BYTES; i++) { tail.unshift(rows[i]!); bytes += Number(rows[i]!.byte_len); }
   if (!tail.length) return { region, bytes: new Uint8Array(), guarded: false };
-  // A tail row that begins mid-line (`entry_state.at: 'mid'`) has no line start to classify, so join the row before it:
-  // the citation scanner then sees the whole line and only a citation the caller cannot read that reaches the window
-  // guards the tail. A caller who can read every cited page keeps its digest. A line that spans past the fetched rows
-  // stays unclassifiable, so remote hash grading fails closed rather than turn hidden text into an oracle.
+  // A tail row that begins mid-line (`entry_state.at: 'mid'`) has no line start to classify, and a tail whose first
+  // line is an indented continuation cannot attribute its block without the bullet above it — one giant line can span
+  // several rows. Walk back through the rows before the window, joining every walked row's text in front of the scan,
+  // until the scan begins at a line the citation scanner can attribute (a complete line that starts at column 0) or
+  // the fetched rows run out. Only then does a citation the caller cannot read that reaches the window guard the tail;
+  // a caller who can read every cited page keeps its digest, exactly as an unsegmented page grades. A line spanning
+  // every fetched row (over about 7 MiB) stays unclassifiable, so remote hash grading fails closed rather than turn
+  // hidden text into an oracle.
   const earliest = tail[0]!;
-  const midLine = readEntryState(earliest.entry_state)?.at === 'mid';
-  const before = midLine ? rows[tail.length] : undefined;
-  const texts = await engine.readSegmentTexts(sourceId, midLine && before ? [...tail.map(r => r.sha256), before.sha256] : tail.map(r => r.sha256));
+  const texts = await engine.readSegmentTexts(sourceId, tail.map(r => r.sha256));
+  const fetched = new Map(texts);
+  const textOf = async (row: (typeof rows)[number]): Promise<string> => {
+    const hex = Buffer.from(row.sha256).toString('hex');
+    let text = fetched.get(hex);
+    if (!text) {
+      const read = await engine.readSegmentTexts(sourceId, [row.sha256]);
+      text = read.get(hex);
+      if (!text) throw new Error(`Segment text ${hex} of page ${page.id} is missing.`);
+      fetched.set(hex, text);
+    }
+    return Buffer.from(text).toString('utf8');
+  };
   const raw = Buffer.concat(tail.map(r => {
     const text = texts.get(Buffer.from(r.sha256).toString('hex'));
     if (!text) throw new Error(`Segment text ${Buffer.from(r.sha256).toString('hex')} of page ${page.id} is missing.`);
     return text;
   }));
-  let unclassifiable = false;
   let scan = raw.toString('utf8');
-  if (midLine) {
-    const text = before ? texts.get(Buffer.from(before.sha256).toString('hex')) : undefined;
-    if (before && readEntryState(before.entry_state)?.at !== 'mid' && text) scan = Buffer.from(text).toString('utf8') + scan;
-    else unclassifiable = true;
+  const firstLine = scan.slice(0, scan.indexOf('\n') + 1 || scan.length);
+  let unclassifiable = readEntryState(earliest.entry_state)?.at === 'mid' || /^\s/.test(firstLine);
+  for (let i = tail.length; unclassifiable && i < rows.length; i++) {
+    scan = await textOf(rows[i]!) + scan;
+    if (readEntryState(rows[i]!.entry_state)?.at !== 'mid') {
+      const joined = scan.slice(0, scan.indexOf('\n') + 1 || scan.length);
+      if (!/^\s/.test(joined)) unclassifiable = false;
+    }
   }
   const guarded = tail.some(r => r.guarded) || (!!hidden && (unclassifiable || await tailCitesHidden(engine, sourceId, slug, scan, true, hidden)));
   return { region, bytes: raw.subarray(Math.max(0, raw.length - APPEND_TAIL_BYTES)), guarded };

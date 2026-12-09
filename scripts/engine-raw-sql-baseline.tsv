@@ -773,7 +773,7 @@ src/core/persistence/admin-lock.ts	execute_raw	7
 src/core/persistence/administration.ts	execute_raw	8
 src/core/persistence/applied-watermark.ts	execute_raw	4
 src/core/persistence/atom-maintenance.ts	execute_raw	32	GST-4061: the managed atom origin reads the newest world withdrawal of the page's claims for its run key, beside the origin's generation read; GST-4135 / #10886: reuseManagedAtomCompletion pins the page and verifies its newest managed completion, live atoms, generation items and optional pre-upgrade receipt before recording the reused completion under the new drain key and contentHash; #10922: managed_atom_delete locks sibling/rename replacement slugs and verifies live settled replacement atoms under locks (generationReplacementReady, liveGenerationReplacementReady)
-src/core/persistence/authority.ts	execute_raw	4
+src/core/persistence/authority.ts	execute_raw	5	+1 assertStoredMemberLive reads the credential's stored binding (access_tokens.member_id / oauth_clients.member_id) instead of the live identity, so a disabled member keeps master's refusal codes (PR 11321 CI-carry fix)
 src/core/persistence/blocking-effects.ts	execute_raw	2
 src/core/persistence/bounded-reads.ts	execute_raw	10
 src/core/persistence/canonical-projections.ts	execute_raw	16

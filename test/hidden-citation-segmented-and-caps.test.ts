@@ -172,6 +172,46 @@ for (const kind of testBackends()) {
     });
   }, 180_000);
 
+  test(`a final line spanning several segment rows after an edit still grades the tail for a reader who can read the citation (${kind})`, async () => {
+    await fixture(kind, async () => {
+      // A caller whose credential can read the cited page is owed the tail digest; the unlisted caller is not.
+      await addMember(engine, 'capped-reader');
+      const readerToken = await mintLegacyToken(engine, { name: 'segmented-caps-reader', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: readerToken.id }, { member: 'capped-reader' });
+      const readerAuth = { token: readerToken.token, principal: { kind: 'legacy_token', id: readerToken.id }, member: { id: 'capped-reader', groups: [] }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] };
+      const revision = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
+      await engine.putPage(CITED, { type: 'note', title: 'Hidden', compiled_truth: 'Private synthetic content.', timeline: '', frontmatter: { readable_by: ['capped-owner', 'capped-reader'] } }, { sourceId: 'default', expectedRevision: revision });
+      // The page ends in one giant continuation line under the citation block; an edit splices a new generation whose
+      // last rows re-cut that line, so the tail's earliest rows begin mid-line and the row before them is mid-line too.
+      const citation = `- **2025-06-18** | ${CITED} — hiddenword\n  private-detail`;
+      const slug = 'notes/three-row-tail';
+      await createSegmentedPage(engine, { slug, truth: `# Parent\n\npublicword xy\n\n## Citation\n\n${citation}\n  ${'continuationword '.repeat(200_000)}`, meta: { type: 'person', title: 'Three-row tail', frontmatter: { valid_from: '2025-01-01' } } });
+      const readerCall = async (name: string, params: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, name, params, { remote: true, transport: 'http', auth: readerAuth, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
+      };
+      const before = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+      const edit = await readerCall('edit_page', { slug, expected_revision: before, edits: [{ old_text: 'publicword', new_text: 'publicword-reader' }], request_id: crypto.randomUUID() });
+      expect(edit.isError).toBe(false);
+      // The spliced generation's tail rows begin mid-line, two or more in a row.
+      const snapshot = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const rows = await engine.readManifest(Number(snapshot.page.id));
+      console.log('TAIL_ROWS_DEBUG', JSON.stringify(rows.slice(-5).map(row => [row.byteLen, row.cutKind, row.entryState?.at ?? null])));
+      // The tail's earliest row begins mid-line and the row before it is mid-line too: the giant line spans three rows.
+      expect(rows.at(-1)?.entryState?.at).toBe('mid');
+      expect(rows.at(-2)?.entryState?.at).toBe('mid');
+      // The reader's wrong-guess append is refused tail_changed WITH the digest (the whole giant line classifies).
+      const readerOut = await readerCall('append_page', { slug, text: 'next', expected_tail_sha256: 'a'.repeat(64), request_id: crypto.randomUUID() });
+      await disposePersistenceConsumer(engine);
+      expect(readerOut.body.code).toBe('tail_changed');
+      expect(JSON.parse(String(readerOut.body.detail)).current_tail_sha256).toEqual(expect.stringMatching(/^[0-9a-f]{64}$/));
+      // The unlisted caller's wrong-guess append stays fail-closed: no digest.
+      const unlisted = await call('append_page', { slug, text: 'next', expected_tail_sha256: 'a'.repeat(64), request_id: crypto.randomUUID() });
+      expect(unlisted.body.code).toBe('tail_changed');
+      expect(JSON.parse(String(unlisted.body.detail)).current_tail_sha256).toBeNull();
+    });
+  }, 180_000);
+
   test(`the always-loaded segmented fallback still masks a hidden citation (${kind})`, async () => {
     await fixture(kind, async () => {
       const slug = 'notes/always-load-fallback';
