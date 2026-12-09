@@ -204,8 +204,8 @@ fn oauth_clients_the_old_seed_wrote_read_as_this_builds_seed_stores_them() {
 
 #[test]
 fn an_old_store_opens_on_the_new_format_and_says_so() {
-    // The 766 addon's store holds a seed manifest, so the build that opens it upgrades it to the native
-    // number (6, then 7) and then moves it to the seeded-store number.
+    // The 766 addon's seed follows historical native encoding steps (6, then 7), then current native
+    // records format 25 and validated seeded number 28.
     let old = old_store();
     assert_eq!(
         old.info().format_version,

@@ -1,6 +1,7 @@
 //! The seeded-store format number (`format::SEEDED_FORMAT_VERSION`) against every path that reads or compares a store
 //! format: a native store stays at `FORMAT_VERSION`, a seed writes the seeded number, this build opens both, a store at
-//! any other number is refused, and an older native store upgrades to the native number, never to the seeded one.
+//! historical seeded 19/26/27 requires validated context and mode checks, and unknown numbers refuse.
+//! Ordinary writable opens promote validated old seeds to 28; unseeded native stores stay on the native line.
 
 use super::*;
 use crate::format::{FORMAT_FILE, FORMAT_VERSION, FORMAT_VERSIONS, SEEDED_FORMAT_VERSION};
@@ -485,7 +486,7 @@ fn a_store_the_previous_build_seeded_at_format_7_moves_to_the_seeded_number_when
         ),
         "a read-only open changed a file"
     );
-    // The writable open moves it, records and FORMAT together, and keeps every record.
+    // The writable open publishes FORMAT first, then commits the seeded format record; it keeps every record.
     let store = open(&dir);
     assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
     assert!(!store.info().created);
@@ -620,9 +621,8 @@ fn a_store_without_a_seed_record_is_never_moved_to_the_seeded_number() {
     clean(&dir);
 }
 
-/// A seed call whose commit lands while the `FORMAT` write fails (an obstacle sits where `format::write` puts its
-/// temporary file); the same call, retried on the same handle once the obstacle is gone, must leave `FORMAT` at the
-/// seeded number and the closed store verified.
+/// A failed precommit FORMAT barrier prevents the seed claim from committing. After the obstacle is removed,
+/// the same-handle retry publishes the barrier, commits records and leaves the closed store verified.
 fn format_write_failure_then_retry(name: &str, call: impl Fn(&Store) -> Result<()>) {
     let dir = fresh_dir(name).join("brain");
     let store = open(&dir);

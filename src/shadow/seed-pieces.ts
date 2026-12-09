@@ -855,8 +855,8 @@ class PieceRunner {
       }
       this.checkpoint();
     }
-    // The first claim writes the context and the seeded format barrier in one
-    // store transaction before an empty import can claim any relation.
+    // Context and the format record commit atomically after the separate FORMAT barrier is durable,
+    // before an empty import can claim any relation.
     await this.configureFingerprintContext();
     try {
       await this.target.importRelation(this.progress.seed_id, this.plan.relations[0]!.relation, [], []);

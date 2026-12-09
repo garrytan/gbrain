@@ -532,8 +532,8 @@ pub(crate) fn mark_seeded_at_open(
     Ok(now)
 }
 
-/// Held while a seed call publishes the seeded number: the check of the handle, the `FORMAT` write and the handle
-/// update run as one step. `format::write` goes through one temporary file, so two calls writing at once would have
+/// Serialize each sidecar publication. The precommit FORMAT barrier and postcommit handle alignment
+/// are separate phases protected by this lock. `format::write` goes through one temporary file, so two calls writing at once would have
 /// one rename consume the other's file and fail during barrier or committed-state publication. The lock is process-wide, so two
 /// handles on one directory in this process are covered too; publishing is rare (once per store) and short.
 static PUBLISH_FORMAT: std::sync::Mutex<()> = std::sync::Mutex::new(());

@@ -385,7 +385,7 @@ fn a_format_1_brain_is_upgraded_on_open_and_keeps_its_counts() {
 fn an_older_build_refuses_a_brain_in_the_new_format() {
     // What an older build does with this build's brains: `check_version` refuses any version it
     // does not list. This build lists formats 1 to 9, then 12, 13, 14, the previous seeded-store number 19,
-    // the previous native number 20, its own (never pinned as a literal), historical seeded 26, and current seeded 28.
+    // the previous native number 20, its own (never pinned as a literal), historical seeded 26/27, and current seeded 28.
     // Formats 10, 11, 15 to 18 and 21 to 24 belong to other branches and are not opened.
     // A seeded store needs verified fingerprint context before a writable open can move it to 28.
     let mut own: Vec<u32> = (1..=9).collect();

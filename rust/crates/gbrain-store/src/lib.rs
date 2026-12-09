@@ -915,7 +915,7 @@ impl Store {
                 }
                 // A native store below this build's format is upgraded to `FORMAT_VERSION`; a seeded store is not a step in
                 // that line (`format::SEEDED_FORMAT_VERSION`), and a native store that holds a seed record from an
-                // earlier build moves to the seeded number after the upgrade (`seed::mark_seeded_at_open`).
+                // earlier build is stamped seeded 28 in its record upgrade; number-only promotion uses `seed::mark_seeded_at_open`.
                 let stored = if format::needs_upgrade(stored.format_version) {
                     upgrade_format(&*kv)?
                 } else {
@@ -1499,8 +1499,8 @@ fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
     put_json(&mut *tx, &keys::meta("format"), &stored)?;
     // A store an earlier build seeded (it holds a seed record) moves to the seeded number in this same transaction,
     // so no commit leaves it at the native number, where a build of the native line would open it and read it
-    // without its row marks. This holds for an open that keeps the seed's number too: the upgrade has already
-    // changed that number, so no build that opened the store before can open it now.
+    // without its row marks. A keep-format open refuses a required native-record upgrade rather than
+    // changing the kept number; ordinary writable upgrade publishes the barrier before this commit.
     seed::set_seeded_format_if_seeded(&mut *tx)?;
     let stored = get_json(&*tx, &keys::meta("format"))?.unwrap_or(stored);
     tx.commit()?;
@@ -1939,7 +1939,7 @@ mod older_build_tests {
             let _ = fs::remove_dir_all(dir.parent().unwrap());
         }
         // This build's own list: every format from 1 to 9, then 12, 13, 14, the previous seeded-store number 19,
-        // the previous native number 20, its own and the seeded-store number (formats 10, 11, 15 to 18 and 21 to
+        // previous native 20, native 25, historical seeded 26/27 and current seeded 28 (formats 10, 11, 15 to 18 and 21 to
         // 24 belong to other lanes and are not opened; `format::SEEDED_FORMAT_VERSION` is off the native line).
         let mut own: Vec<u32> = (1..=9).collect();
         own.extend([
