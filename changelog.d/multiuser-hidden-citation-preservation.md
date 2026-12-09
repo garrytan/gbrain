@@ -1,0 +1,1 @@
+A member can edit public page text without deleting dated citation bullets that the member cannot read. Saves keep those hidden bullets and their indented details in the original body column. Visible entry deletion and stale-revision refusal remain unchanged.

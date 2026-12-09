@@ -1,3 +1,5 @@
+import { filterSourceBlocks } from '../timeline-source-blocks.ts';
+import { remoteTargetHidden, storedWriterCannotRead } from './page-visibility.ts';
 import type { BrainEngine } from '../engine.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import type { ParsedPage } from '../import-file.ts';
@@ -985,8 +987,9 @@ async function scanDanglingLinksForCommittedWrite(
             ...(fenceOwner ? { owner: fenceOwner } : {}),
             ...(omitRows?.size ? { omitRows } : {}),
           };
-          visibleTruth = sanitizeRemoteBody(committedPage.compiled_truth, sanitizeOpts);
-          visibleTimeline = sanitizeRemoteBody(committedPage.timeline ?? '', sanitizeOpts);
+          const hidden = (at: string) => remoteTargetHidden(ctx.engine, true, committedPage.source_id, at);
+          visibleTruth = await filterSourceBlocks(ctx.engine, committedPage.source_id, sanitizeRemoteBody(committedPage.compiled_truth, sanitizeOpts), hidden);
+          visibleTimeline = await filterSourceBlocks(ctx.engine, committedPage.source_id, sanitizeRemoteBody(committedPage.timeline ?? '', sanitizeOpts), hidden);
         }
         const body = visibleTimeline ? `${visibleTruth}\n${visibleTimeline}` : visibleTruth;
 
@@ -1459,6 +1462,10 @@ export function pageNoopAdvisories(row: WriteRequest): Record<string, unknown> {
 export async function preparePageAdvisories(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null) {
   const visible = row.authority.remote ? { ...page, compiled_truth: sanitizeRemoteBody(page.compiled_truth),
     timeline: sanitizeRemoteBody(page.timeline ?? '') } : page;
+  if (row.authority.remote) for (const column of ['compiled_truth', 'timeline'] as const) {
+    visible[column] = await filterSourceBlocks(engine, row.source_id, visible[column] ?? '',
+      at => storedWriterCannotRead(engine, row.authority, row.source_id, at, row.authority.ownerReads ?? !!row.authority.ownerWrite));
+  }
   // Remote writes never persist caller-dependent DB link-existence verdicts into persistence_requests.outcome:
   // live dangling_links enforces the caller's full read policy (minTrust, needs_rederive, memberFloorScope).
   // Pure-syntax link warnings (mailto:, unresolvable paths) and all other validators still run unchanged.

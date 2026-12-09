@@ -1,7 +1,6 @@
 import type { OperationContext } from './contract.ts';
 import { remoteReadPolicyPart, remoteTargetHidden } from '../persistence/page-visibility.ts';
-import { findTimelineSourceDelimiter } from '../link-extraction.ts';
-import { TIMELINE_LINE_RE } from '../timeline-citations.ts';
+import { filterSourceBlocks } from '../timeline-source-blocks.ts';
 import { hasUnambiguousTranscriptLine, isOperatorMeetingRef } from '../search/operator-meetings.ts';
 import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
 
@@ -57,21 +56,5 @@ export async function quoteTimelineRows<T extends { page_id: number; summary: st
  * alias hop, once per distinct source). Managed extraction writes these bullets into the entity's Markdown.
  */
 export async function withoutHiddenSourceBullets(ctx: Pick<OperationContext, 'engine'>, sourceId: string, body: string): Promise<string> {
-  if (!body.includes('|')) return body;
-  const hidden = new Map<string, boolean>();
-  const out: string[] = [];
-  let dropping = false;
-  for (const line of body.split('\n')) {
-    const bullet = TIMELINE_LINE_RE.exec(line);
-    if (bullet) {
-      const at = bullet[2]!.includes('|') ? findTimelineSourceDelimiter(bullet[3]!) : -1;
-      const source = at >= 0 ? bullet[3]!.slice(0, at).trim() : '';
-      if (source && !hidden.has(source)) {
-        hidden.set(source, await remoteTargetHidden(ctx.engine, true, sourceId, await ctx.engine.resolveSlugWithAlias(source, sourceId)));
-      }
-      dropping = source !== '' && hidden.get(source) === true;
-    } else if (dropping && !/^\s+\S/.test(line)) dropping = false;
-    if (!dropping) out.push(line);
-  }
-  return out.join('\n');
+  return filterSourceBlocks(ctx.engine, sourceId, body, source => remoteTargetHidden(ctx.engine, true, sourceId, source));
 }

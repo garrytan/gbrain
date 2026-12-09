@@ -1,3 +1,5 @@
+import { restoreSourceBlocks } from '../timeline-source-blocks.ts';
+import { remoteTargetHidden } from './page-visibility.ts';
 import { normalizeSlug } from '../utils.ts';
 import { randomUUID } from 'node:crypto';
 import { pageQuarantinedNotice } from '../quarantine.ts';
@@ -602,6 +604,11 @@ export async function preparePageAdmission(ctx: OperationContext,
   // A batch child or an upload commit carries a source_id whether or not the caller named one (put_page's own source_id is the caller's); a batch asks for the guard only when its caller named none.
   if (input.unsourcedForkGuard === true) await (await import('./unsourced-put-fork.ts')).assertUnsourcedPutKeepsSource(ctx, sourceId, input.batch || input.stagedBody ? { ...p, source_id: undefined } : p,
     { targetHasRow: !!snapshot, ...(input.stagedBody ? { uploadCommit: true as const } : {}) });
+  if (ctx.remote !== false && snapshot && !snapshot.page.deleted_at && typeof intent.content === 'string'
+    && ['put_page', 'edit_page'].includes(input.operation)
+    && (typeof p.expected_revision !== 'string' || p.expected_revision === snapshot.revision)) {
+    intent.content = await restoreSourceBlocks(ctx.engine, sourceId, slug, intent.content, snapshot.page, at => remoteTargetHidden(ctx.engine, true, sourceId, at));
+  }
   if (typeof intent.content === 'string' && (typeof p.expected_revision !== 'string' || p.expected_revision === snapshot?.revision)) {
     await assertTimelineNotOmitted(ctx.engine, { intent, remote: ctx.remote !== false, writer: typeof p.expected_revision === 'string' ? 'editing' : 'preserving',
       slug, sourceId, content: intent.content, prior: snapshot });

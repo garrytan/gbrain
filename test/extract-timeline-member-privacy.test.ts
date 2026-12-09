@@ -19,6 +19,13 @@ import { assembleBrief } from '../src/core/context/proactive-brief.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { unquoteAnyTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { restoreSourceBlocks } from '../src/core/timeline-source-blocks.ts';
+import { withoutHiddenSourceBullets } from '../src/core/ops/timeline-quote.ts';
+import { parseMarkdown } from '../src/core/markdown.ts';
+import { remoteTargetHidden } from '../src/core/persistence/page-visibility.ts';
+import { randomUUID } from 'node:crypto';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 
 const HIDDEN = 'meetings/mw-c11-private';
 const ENTITY = 'people/cedar-example';
@@ -182,6 +189,97 @@ for (const arm of arms) test(`${arm}: chronicle filters hidden source mentions b
     }
     expect(answers).toEqual(Array.from({ length: 4 }, () => ['zqchronicle-visible']));
     expect((await engine.getTimelineForDate('2025-06-18', { limit: 1 }))[0]!.summary).toBe('zqchronicle-hidden');
+  } finally { await close(); }
+}, 180_000);
+
+for (const arm of arms) test(`${arm}: a member save keeps unreadable source bullets and their details`, async () => {
+  const { engine, close } = await open(arm);
+  let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
+  try {
+    await memberKey(engine);
+    await engine.putPage(HIDDEN, { type: 'note', title: 'Hidden', compiled_truth: 'Private.', timeline: '', frontmatter: { readable_by: [FIXTURE_OWNER] } });
+    await engine.setConfig('line_grammar.enabled', 'true');
+    const hiddenBody = `- **2025-06-19** | ${HIDDEN} — Body secret\n  - **works_at** [[companies/zqhiddencompany]]`;
+    const hidden = `- **2025-06-18** | ${HIDDEN} — zqpreservedhidden\n  zqpreserveddetail`;
+    const visible = '- **2025-06-17** | manual — Public entry';
+    await importFromContent(engine, ENTITY, `---\ntype: person\ntitle: Cedar Example\n---\nPublic prose.\n\n<!-- timeline -->\n${hidden}\n${visible}\n`, { noEmbed: true });
+    await engine.addTimelineEntry(ENTITY, { date: '2025-06-18', source: HIDDEN, summary: 'zqpreservedhidden', detail: 'zqpreserveddetail' });
+    await engine.addTimelineEntry(ENTITY, { date: '2025-06-17', source: 'manual', summary: 'Public entry' });
+    const seeded = (await engine.getPage(ENTITY))!;
+    await engine.putPage(ENTITY, { ...seeded, compiled_truth: `Public prose.\n${hiddenBody}` });
+    const before = (await engine.getPage(ENTITY))!;
+    expect(before.timeline).toContain(hidden);
+    expect((await engine.getTimeline(ENTITY)).length).toBe(2);
+    live = await startServeHttp(engine, { surface: 'full' });
+    const read = await rawCall(live.base, 'get_page', { slug: ENTITY, include_content: true });
+    expect({ ok: read.ok, code: read.code, message: read.message }).toEqual({ ok: true, code: '', message: '' });
+    expect(read.text).not.toContain('zqpreservedhidden');
+    expect(read.text).not.toContain('zqpreserveddetail');
+    const content = unquoteAnyTranscriptText(String(read.body.content)).replace('Public prose.', 'Edited public prose.');
+    expect(content).toContain('Edited public prose.');
+    const requestId = randomUUID();
+    const saved = await rawCall(live.base, 'put_page', { slug: ENTITY, content, expected_revision: read.body.revision, request_id: requestId });
+    const after = await engine.getPage(ENTITY);
+    expect({ ok: saved.ok, code: saved.code, body: after?.compiled_truth, hidden: after?.timeline?.includes(hidden),
+      rows: (await engine.getTimeline(ENTITY)).map(row => row.summary).sort() }).toEqual({
+      ok: true, code: '', body: `Edited public prose.\n${hiddenBody}`, hidden: true, rows: ['Body secret', 'Public entry', 'zqpreservedhidden'],
+    });
+    expect(saved.text).not.toContain('zqpreservedhidden');
+    expect(saved.text).not.toContain('zqpreserveddetail');
+    expect(saved.text).not.toContain('zqhiddencompany');
+    const receipt = await rawCall(live.base, 'get_write_request', { request_id: requestId });
+    expect(receipt.ok).toBe(true);
+    expect(receipt.text).not.toContain('zqhiddencompany');
+    const again = await rawCall(live.base, 'get_page', { slug: ENTITY, include_content: true });
+    const deletion = unquoteAnyTranscriptText(String(again.body.content)).replace(visible, '');
+    const deleted = await rawCall(live.base, 'put_page', { slug: ENTITY, content: deletion, expected_revision: again.body.revision });
+    expect(deleted.ok).toBe(true);
+    const kept = (await engine.getPage(ENTITY))!;
+    expect(kept.timeline).toContain(hidden);
+    expect(kept.timeline).not.toContain('Public entry');
+    expect((await engine.getTimeline(ENTITY)).map(row => row.summary).sort()).toEqual(['Body secret', 'zqpreservedhidden']);
+    const repeat = await rawCall(live.base, 'get_page', { slug: ENTITY, include_content: true });
+    const repeated = await rawCall(live.base, 'put_page', { slug: ENTITY,
+      content: unquoteAnyTranscriptText(String(repeat.body.content)), expected_revision: repeat.body.revision });
+    expect(repeated.ok).toBe(true);
+    expect((await engine.getPage(ENTITY))!.timeline?.split('zqpreservedhidden')).toHaveLength(2);
+    const stale = await rawCall(live.base, 'put_page', { slug: ENTITY, content, expected_revision: read.body.revision });
+    expect(stale.ok).toBe(false);
+    expect(stale.code).toBe('revision_conflict');
+    const appended = await rawCall(live.base, 'append_page', { slug: ENTITY, text: '\n  Added detail.', region: 'timeline', separator: 'none', request_id: randomUUID() });
+    expect(appended.ok).toBe(true);
+    const tail = (await engine.getPage(ENTITY))!.timeline!;
+    expect(tail.split('zqpreservedhidden')).toHaveLength(2);
+    expect(tail).toContain('Added detail.');
+  } finally { await live?.close(); await close(); }
+}, 180_000);
+
+for (const arm of arms) test(`${arm}: hidden source block restoration keeps both columns and alias details`, async () => {
+  const { engine, close } = await open(arm);
+  try {
+    await memberKey(engine);
+    await engine.putPage('notes/bullet-old', { type: 'note', title: 'Hidden', compiled_truth: 'Private.', timeline: '', frontmatter: { readable_by: [FIXTURE_OWNER] } });
+    await engine.updateSlug('notes/bullet-old', HIDDEN);
+    const hidden = '- **2025-06-18** | notes/bullet-old — Hidden block\n  First detail\n\tSecond detail';
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: `Public prose.\n${hidden}`, timeline: hidden, frontmatter: {} });
+    const page = (await engine.getPage(ENTITY))!;
+    const asMember = <T>(fn: () => Promise<T>) => withRemoteCaller(true,
+      () => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, fn));
+    const hiddenFor = (at: string) => remoteTargetHidden(engine, true, 'default', at);
+    const result = await asMember(async () => {
+      expect(await withoutHiddenSourceBullets({ engine }, 'default', page.compiled_truth)).toBe('Public prose.');
+      expect(await withoutHiddenSourceBullets({ engine }, 'default', page.timeline!)).toBe('');
+      const content = '---\ntype: person\ntitle: Cedar Example\n---\nEdited public prose.\n';
+      const once = await restoreSourceBlocks(engine, 'default', ENTITY, content, page, hiddenFor);
+      expect(await restoreSourceBlocks(engine, 'default', ENTITY, once, page, hiddenFor)).toBe(once);
+      return parseMarkdown(once, ENTITY);
+    });
+    expect(result.compiled_truth).toContain(hidden);
+    expect(result.timeline).toBe(hidden);
+    expect(result.compiled_truth).toContain('Edited public prose.');
+    const fenced = { ...page, compiled_truth: `Public prose.\n${TAKES_FENCE_BEGIN}\n${hidden}\n${TAKES_FENCE_END}`, timeline: '' };
+    const restored = await asMember(() => restoreSourceBlocks(engine, 'default', ENTITY, 'Public prose.', fenced, hiddenFor));
+    expect(restored).toBe('Public prose.');
   } finally { await close(); }
 }, 180_000);
 
