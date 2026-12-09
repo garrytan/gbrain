@@ -33,4 +33,10 @@ describe('Part 7 recall current guard', () => {
     ]);
   });
 
+  test('cut 2 leaves only the two held expressions across the ended seam', () => {
+    expect(currentDiagnostics('src/core/engine-sql/facts-recall.ts', 'src/core/engine-sql/facts-trust.ts')).toEqual([
+      expect.stringContaining("trustedSql(memberFactAdmitSql('facts'))"),
+      expect.stringContaining('trustedSql(withoutCallerAccess'),
+    ]);
+  });
 });

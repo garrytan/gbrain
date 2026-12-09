@@ -22,7 +22,7 @@ import { withVectorSettings } from '../search/vector-settings.ts';
 import { supportsHnswIterativeScan } from '../vector-index.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import {
-  ENDED_FACT_SQL, FACT_POOL_COLUMNS, poolWhere, relevanceSimilarity,
+  endedFactLiteralSql, FACT_POOL_COLUMNS, poolWhere, relevanceSimilarity,
   type EngineRawRead, type EngineRawTransaction, type FactPoolFilters, type FactPoolScope, type RelevanceVector,
 } from './facts-trust.ts';
 import type { FactRowSqlShape } from './facts.ts';
@@ -286,7 +286,7 @@ export async function listEntityDatedFacts(raw: EngineRawRead, q: EntityDatedFac
   };
   const active = build(poolWhere(q.scope, undefined), sqlFragment``);
   const ended = build(poolWhere(q.scope, { includeExpired: true }),
-    sqlFragment` AND ${trustedSql(ENDED_FACT_SQL)} AND NOT (f.dimension IS NOT NULL AND ${trustedSql(conversationSlotSql())} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
+    sqlFragment` AND ${endedFactLiteralSql()} AND NOT (f.dimension IS NOT NULL AND ${trustedSql(conversationSlotSql())} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
   const run = (fragment: SqlFragment) => { const { text, params } = renderFragment(fragment); return raw<FactCandidate>(text, params); };
   const [activeRows, endedRows] = await Promise.all([run(active), run(ended)]);
   return { active: activeRows, ended: endedRows };
