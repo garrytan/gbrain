@@ -117,28 +117,15 @@ A pass that only covers `people/` will certify a brain that still leaks.
 
 ## Hardening notes
 
-The calibrated routing prefix above is preserved from `v0.60.781.0`. The hardened operational workflow below incorporates all eval-loop safety gates and verified commands from `#11257`.
-
-Audit or turn a personal brain into a clean shared team brain without leaking
-compensation, performance evaluations, retention risks, or private PII.
+Prefix above preserved from `v0.60.781.0`; hardened workflow below incorporates `#11257` safety gates.
 
 ### Choose Mode First (Entry Gate)
 
-Pick ONE mode before running any command:
+Pick ONE mode first (for an already-clean repo, use `migrate`):
 
-1. **`report-only` (read-only audit):** Run Phases 1, 2, and 4 against the
-   existing shared brain (via its dedicated `TEAM_BRAIN_HOME`), emit findings,
-   and **STOP without editing or pushing anything**.
-2. **`new-export` (default for standing up a new team brain):** Read ONLY
-   company-scoped pages from the personal brain, sanitize inside a private
-   `0700` staging copy (never mutating the personal brain), verify clean, and
-   push a single-commit export to a verified-empty team remote (Phase 5 Path A).
-3. **`remediate-existing` (cleaning an already-shared repo):** Work ONLY on
-   a verified shared checkout + dedicated `TEAM_BRAIN_HOME`, sanitize into
-   `$STAGING`, verify clean, and follow [HISTORY-PURGE.md](HISTORY-PURGE.md).
-
-*Redirect:* To connect an already-clean company repo without sanitizing, use
-`migrate`.
+1. **`report-only`:** Run Phases 1, 2, and 4 against `TEAM_BRAIN_HOME`, emit findings, and **STOP without editing or pushing**.
+2. **`new-export` (default):** Read company-scoped pages from the personal brain, sanitize in private `0700` staging (never mutating the personal brain), verify clean, and push a single-commit export to an empty team remote (Path A).
+3. **`remediate-existing`:** Use a verified shared checkout + `TEAM_BRAIN_HOME`, sanitize in `$STAGING`, verify clean, and follow [HISTORY-PURGE.md](HISTORY-PURGE.md).
 
 ### Prerequisites
 
@@ -161,27 +148,21 @@ command -v sha256sum >/dev/null || command -v shasum >/dev/null || { echo "missi
 
 ### Sensitivity Policy (What Must Never Ship)
 
-Strip ALL of the following from every exported page, frontmatter, take, and
-timeline entry (regex triages; a full per-file read of every shipped file
-decides):
-- **Compensation & equity:** salary, bonus, raise, equity %, carry, cap-table
-  details, offer terms.
-- **Performance & management risk:** ratings, scores, performance improvement
-  plans, probation, firing discussions, "struggling", "picking up slack",
-  candid weaknesses.
-- **Retention & departures:** considering leaving, flight risk, departure
-  rumors, counter-offers.
-- **Private personal life & PII:** health/medical notes, family details, home
-  addresses, personal phone numbers, credentials, private diary entries.
-- **Never use `gbrain forget` for sanitization:** it leaves Markdown intact.
-  Delete the underlying Markdown row/section and run `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>` when autopilot is live) then `gbrain sweep --once`.
+Strip from every page, frontmatter, take, and timeline entry (regex triages; full per-file read decides):
+- **Comp & equity:** salary, bonus, raise, equity %, carry, cap-table, offers.
+- **Performance & risk:** ratings, scores, PIPs, probation, firing, "struggling", "picking up slack", weaknesses.
+- **Retention:** considering leaving, flight risk, departure rumors, counter-offers.
+- **Private PII:** health/medical, family, home addresses, personal phones, credentials, diary notes.
+- **Never use `gbrain forget`:** it leaves Markdown intact. Delete the Markdown section, then run `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>` when autopilot is live) and `gbrain sweep --once`.
 
-### Run Setup (Persisted via Fixed Pointer for Stateless Shells)
+### Run Setup (Run-Specific Env File — No Mutable Singleton)
 
-Write a fixed pointer file `BRAINIFY_CURRENT="${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"`
-(mode `0600`) so **every subsequent shell block** finds the active run with
-zero unbound variables (note: `GBRAIN_HOME` is the parent directory whose
-`.gbrain/` holds config; default is `$HOME`):
+Write a **run-specific** env file `BRAINIFY_RUN_ENV="$RUN_DIR/env.sh"` (mode
+`0600`) inside an exclusive `0700` run directory — **never** a shared mutable
+singleton pointer — so concurrent or interleaved runs for different companies
+can never overwrite each other's staging path, manifest, or remote binding
+(note: `GBRAIN_HOME` is the parent directory whose `.gbrain/` holds config;
+default is `$HOME`):
 
 ```bash
 set -euo pipefail
@@ -208,15 +189,17 @@ fi
 SOURCE_REV="$(git -C "$SOURCE_REPO" rev-parse HEAD 2>/dev/null || true)"
 
 STATE_ROOT="$CONFIG_DIR/backups"
-RUN_ID="$(date -u +%Y%m%d-%H%M%SZ)-$$"
+RUN_ID="$(date -u +%Y%m%d-%H%M%SZ)-$$-$RANDOM"
 RUN_DIR="$STATE_ROOT/brainify-$RUN_ID"
-(umask 077; mkdir -p "$RUN_DIR/meta" "$RUN_DIR/staging")
+(umask 077; mkdir -p "$STATE_ROOT" && mkdir "$RUN_DIR" && mkdir -p "$RUN_DIR/meta" "$RUN_DIR/staging")
+BRAINIFY_RUN_ENV="$RUN_DIR/env.sh"
 
 # One canonical sensitive regex shared across Phases 1, 2, and 4 (avoids false-matching "pipeline")
 SENSITIVE_RE='salary|equity|carry|comp change|bonus|departure|considering leaving|flight risk|retention|underperform|picking up slack|performance review|performance improvement plan|management risk|hard conversation|nervou|score: *[0-9]|firing|fired|probation|weakness|home address|wife|medical|diagnos|lawsuit|custody'
 SCAN_DIRS="people meetings daily companies projects analysis"
 
-(umask 077; cat > "$RUN_DIR/env.sh" <<EOF
+(umask 077; cat > "$BRAINIFY_RUN_ENV" <<EOF
+BRAINIFY_RUN_ENV=$(printf '%q' "$BRAINIFY_RUN_ENV")
 RUN_ID=$(printf '%q' "$RUN_ID")
 MODE=$(printf '%q' "$MODE")
 COMPANY_SLUG=$(printf '%q' "$COMPANY_SLUG")
@@ -236,18 +219,17 @@ REVIEW_MANIFEST=$(printf '%q' "$RUN_DIR/meta/reviewed.sha256")
 SCAN_DIRS=$(printf '%q' "$SCAN_DIRS")
 SENSITIVE_RE=$(printf '%q' "$SENSITIVE_RE")
 EOF
-printf 'if [ -z "${TEAM_BRAIN_HOME:-}" ]; then TEAM_BRAIN_HOME=%q; fi\n' "$TEAM_BRAIN_HOME" >> "$RUN_DIR/env.sh"
-printf 'if [ -z "${SHARED_REPO_URL:-}" ]; then SHARED_REPO_URL=%q; fi\n' "$SHARED_REPO_URL" >> "$RUN_DIR/env.sh"
-cat >> "$RUN_DIR/env.sh" <<'EOF'
+printf 'if [ -z "${TEAM_BRAIN_HOME:-}" ]; then TEAM_BRAIN_HOME=%q; fi\n' "$TEAM_BRAIN_HOME" >> "$BRAINIFY_RUN_ENV"
+printf 'if [ -z "${SHARED_REPO_URL:-}" ]; then SHARED_REPO_URL=%q; fi\n' "$SHARED_REPO_URL" >> "$BRAINIFY_RUN_ENV"
+cat >> "$BRAINIFY_RUN_ENV" <<'EOF'
 norm_url() {
   printf '%s' "$1" | sed -E 's#/*$##; s#\.git$##; s#^(ssh|https?)://([^@]+@)?##; s#^[^@]+@([^:]+):#\1/#; s#^([^:/]+):22/#\1/#' | tr '[:upper:]' '[:lower:]'
 }
 hash_one() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
 verify_manifest() { if command -v sha256sum >/dev/null; then sha256sum -c "$1" --quiet; else shasum -a 256 -c "$1" >/dev/null; fi; }
 EOF
-printf 'source %q\n' "$RUN_DIR/env.sh" > "$STATE_ROOT/brainify-current.env"
 )
-echo "Run initialized: $RUN_DIR (pointer: $STATE_ROOT/brainify-current.env)"
+echo "Run initialized: $RUN_DIR (BRAINIFY_RUN_ENV=$BRAINIFY_RUN_ENV)"
 ```
 
 ---
@@ -263,7 +245,8 @@ medical topics are **never** pulled into a `new-export` staging list:
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+source "$BRAINIFY_RUN_ENV"
 cd "$SOURCE_REPO"
 (umask 077; : > "$SCOPE_FILE"; : > "$CANDIDATES_FILE")
 
@@ -316,7 +299,8 @@ Review `$SCOPE_FILE` with the user (adding any company docs without a
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+source "$BRAINIFY_RUN_ENV"
 cd "$SOURCE_REPO"
 (umask 077; : > "$TRIAGE_FILE")
 while IFS= read -r f; do
@@ -341,7 +325,8 @@ run `CLEAN` without full-file review), and exit.
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+source "$BRAINIFY_RUN_ENV"
 [ "$MODE" != "report-only" ] || { echo "report-only skips Phase 3"; exit 0; }
 [ -d "$STAGING" ] || { echo "STAGING missing — ABORT"; exit 1; }
 if [ "$MODE" = "new-export" ]; then
@@ -370,12 +355,15 @@ cd "$STAGING"
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+source "$BRAINIFY_RUN_ENV"
 cd "$STAGING"
 (umask 077; : > "$REVIEW_MANIFEST")
 while IFS= read -r f; do
   hash_one "$f" >> "$REVIEW_MANIFEST"
 done < "$EXPORT_LIST"
+MANIFEST_SHA256="$(hash_one "$REVIEW_MANIFEST" | awk '{print $1}')"
+echo "Review manifest locked: $REVIEW_MANIFEST (MANIFEST_SHA256=$MANIFEST_SHA256)"
 ```
 
 ---
@@ -384,7 +372,8 @@ done < "$EXPORT_LIST"
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+source "$BRAINIFY_RUN_ENV"
 TARGET_DIR="$STAGING"
 if [ "$MODE" = "report-only" ]; then TARGET_DIR="$SOURCE_REPO"; fi
 cd "$TARGET_DIR"
@@ -439,17 +428,45 @@ If `MODE=report-only`, emit the report below and **EXIT HERE**.
 #### Path A — Fresh Export to a Verified-Empty Team Repo (`new-export`)
 
 **STOP before pushing:** verify `TEAM_REPO_URL` is NOT the personal remote and
-is completely empty, show the user the URL, visibility, file count, and Phase 4
-results, and wait for explicit confirmation:
+is completely empty, present an explicit approval summary binding **all three**
+of `(APPROVED_RUN_ENV, APPROVED_MANIFEST_SHA256, APPROVED_TEAM_REPO_URL)`
+alongside `RUN_ID`, `COMPANY_SLUG`, repo visibility, file count, and Phase 4
+results:
+
+```text
+EXPORT PUBLISH — Approval Required
+  RUN_ID:                   $RUN_ID
+  COMPANY_SLUG:             $COMPANY_SLUG
+  APPROVED_RUN_ENV:         $BRAINIFY_RUN_ENV
+  APPROVED_MANIFEST_SHA256: $MANIFEST_SHA256
+  APPROVED_TEAM_REPO_URL:   $TEAM_REPO_URL
+```
+
+Wait for explicit confirmation, then pass all three approved bindings into the
+push command (refuses loudly if any of the three differ):
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+: "${APPROVED_RUN_ENV:?set APPROVED_RUN_ENV from the approved Phase 5 summary}"
+: "${APPROVED_MANIFEST_SHA256:?set APPROVED_MANIFEST_SHA256 from the approved Phase 5 summary}"
+: "${APPROVED_TEAM_REPO_URL:?set APPROVED_TEAM_REPO_URL from the approved Phase 5 summary}"
 : "${TEAM_REPO_URL:?set TEAM_REPO_URL to the new empty team repository URL}"
-if [ -n "$PERSONAL_ORIGIN" ] && [ "$(norm_url "$TEAM_REPO_URL")" = "$(norm_url "$PERSONAL_ORIGIN")" ]; then
+CALLED_RUN_ENV="$(realpath "$BRAINIFY_RUN_ENV")"
+EXPECTED_RUN_ENV="$(realpath "$APPROVED_RUN_ENV")"
+[ "$CALLED_RUN_ENV" = "$EXPECTED_RUN_ENV" ] || { echo "BRAINIFY_RUN_ENV mismatch ($CALLED_RUN_ENV != $EXPECTED_RUN_ENV) — ABORT"; exit 1; }
+source "$BRAINIFY_RUN_ENV"
+[ "$(realpath "$BRAINIFY_RUN_ENV")" = "$EXPECTED_RUN_ENV" ] || { echo "sourced BRAINIFY_RUN_ENV mismatch ($BRAINIFY_RUN_ENV != $EXPECTED_RUN_ENV) — ABORT"; exit 1; }
+[ "$TEAM_REPO_URL" = "$APPROVED_TEAM_REPO_URL" ] || { echo "TEAM_REPO_URL exact mismatch — ABORT"; exit 1; }
+if printf '%s' "$APPROVED_TEAM_REPO_URL" | grep -qE '^https?://[^/]*@'; then
+  echo "APPROVED_TEAM_REPO_URL must not contain embedded HTTP credentials — ABORT"; exit 1
+fi
+if [ -n "$PERSONAL_ORIGIN" ] && [ "$(norm_url "$APPROVED_TEAM_REPO_URL")" = "$(norm_url "$PERSONAL_ORIGIN")" ]; then
   echo "TEAM_REPO_URL matches personal brain origin — ABORT"; exit 1
 fi
-REMOTE_REFS="$(git ls-remote "$TEAM_REPO_URL")" || { echo "git ls-remote failed — ABORT"; exit 1; }
+ACTUAL_MANIFEST_SHA256="$(hash_one "$REVIEW_MANIFEST" | awk '{print $1}')"
+[ "$ACTUAL_MANIFEST_SHA256" = "$APPROVED_MANIFEST_SHA256" ] || { echo "MANIFEST_SHA256 mismatch ($ACTUAL_MANIFEST_SHA256 != $APPROVED_MANIFEST_SHA256) — ABORT"; exit 1; }
+REMOTE_REFS="$(git ls-remote "$APPROVED_TEAM_REPO_URL")" || { echo "git ls-remote failed — ABORT"; exit 1; }
 if [ -n "$REMOTE_REFS" ]; then
   echo "TEAM_REPO_URL already has refs (not empty); use Path B (HISTORY-PURGE.md) or a new repo — ABORT"; exit 1
 fi
@@ -457,12 +474,49 @@ fi
 cd "$STAGING"
 verify_manifest "$REVIEW_MANIFEST"
 DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
+[ ! -e "$STAGING/.git" ] || { echo "STAGING already has .git — ABORT"; exit 1; }
 git init -b "$DEFAULT_BRANCH"
-git add -A  # gbrain-allow-shared-tree-git: first commit of a fresh single-writer export repo holding only the reviewed export list
+git add -A  # gbrain-allow-shared-tree-git: fresh single-writer export repo verified against manifest
 unread=$(git -c core.quotePath=false diff --cached --name-only | LC_ALL=C sort | LC_ALL=C comm -23 - "$EXPORT_LIST")
 [ -z "$unread" ] || { printf 'not on reviewed export list — ABORT:\n%s\n' "$unread"; exit 1; }
 git commit -m "Initial import — sanitized team brain"
-git remote add origin "$TEAM_REPO_URL"
+[ "$(git rev-list --count HEAD)" = "1" ] && [ "$(git rev-list --parents -n 1 HEAD | wc -w | tr -d ' ')" = "1" ] || { echo "HEAD must be a root commit with 0 parents — ABORT"; exit 1; }
+python3 - "$REVIEW_MANIFEST" <<'PY'
+import hashlib, subprocess, sys
+m = {}
+for l in open(sys.argv[1], encoding="utf-8"):
+    l = l.rstrip("\r\n")
+    if not l: continue
+    if len(l) < 67 or l[64:66] not in ("  ", " *") or any(c not in "0123456789abcdefABCDEF" for c in l[:64]):
+        sys.exit(f"malformed manifest line: {l!r} — ABORT")
+    m[l[66:]] = l[:64].lower()
+c = {}
+for rec in subprocess.check_output(["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", "HEAD"]).split(b"\0"):
+    if not rec: continue
+    meta, pb = rec.split(b"\t", 1)
+    mode, typ, oid = meta.decode("ascii").split(" ")
+    p = pb.decode("utf-8")
+    if mode not in ("100644", "100755") or typ != "blob":
+        sys.exit(f"non-regular git object in HEAD ({mode} {typ} {p}) — ABORT")
+    c[p] = oid
+if sorted(c) != sorted(m):
+    sys.exit(f"committed HEAD tree does not match approved manifest (extra={sorted(set(c)-set(m))}, missing={sorted(set(m)-set(c))}) — ABORT")
+for p, h in m.items():
+    if hashlib.sha256(subprocess.check_output(["git", "cat-file", "blob", c[p]])).hexdigest() != h:
+        sys.exit(f"committed blob hash mismatch for {p} — ABORT")
+PY
+git remote add origin "$APPROVED_TEAM_REPO_URL"
+git config --local "branch.$DEFAULT_BRANCH.remote" origin
+git config --local "branch.$DEFAULT_BRANCH.merge" "refs/heads/$DEFAULT_BRANCH"
+R="$(git config --get "branch.$DEFAULT_BRANCH.remote" || printf 'origin')"
+[ "$R" = "origin" ] || { echo "branch remote ($R) != origin — ABORT"; exit 1; }
+PURLS="$(git remote get-url --push --all "$R")"
+[ "$(printf '%s\n' "$PURLS" | sed '/^$/d' | wc -l | tr -d ' ')" = "1" ] || { echo "expected 1 effective push URL — ABORT"; exit 1; }
+PURL="$(printf '%s\n' "$PURLS" | sed -n '1p')"
+[ "$PURL" = "$APPROVED_TEAM_REPO_URL" ] || { echo "effective push URL differs from approved URL — ABORT"; exit 1; }
+[ -z "$PERSONAL_ORIGIN" ] || [ "$(norm_url "$PURL")" != "$(norm_url "$PERSONAL_ORIGIN")" ] || { echo "effective push URL matches personal origin — ABORT"; exit 1; }
+PREFS="$(git ls-remote "$PURL")" || { echo "ls-remote failed — ABORT"; exit 1; }
+[ -z "$PREFS" ] || { echo "effective push destination not empty — ABORT"; exit 1; }
 gbrain git commit-push --push-only --path "$STAGING" --branch "$DEFAULT_BRANCH"
 ```
 
@@ -484,7 +538,8 @@ Read and follow [HISTORY-PURGE.md](HISTORY-PURGE.md) in full before Step 1.
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+source "$BRAINIFY_RUN_ENV"
 : "${TEAM_BRAIN_HOME:?export TEAM_BRAIN_HOME to the team brain GBrain home}"
 : "${EXPECTED_TEAM_SLUG:?set EXPECTED_TEAM_SLUG to a known exported page slug}"
 TEAM_REPO="$(realpath "$(GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain config get sync.repo_path)")"
@@ -495,39 +550,32 @@ GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain get "$EXPECTED_TEAM_SLUG" --source-id "$TE
 GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain config set brain.audience shared
 ```
 
-*Note:* `brain.audience` is stored in the local GBrain profile config; each
-teammate mounting the shared repo should likewise run
-`GBRAIN_HOME=<team-home> gbrain config set brain.audience shared` on setup.
+*Note:* `brain.audience` is per-profile; teammates should also run `GBRAIN_HOME=<team-home> gbrain config set brain.audience shared`.
 
 ---
 
 ### Phase 6: Optional Recurring Read-Only Audit
 
-Schedule a weekly `MODE=report-only` run via `cron-scheduler` (if installed)
-or your OS scheduler against `TEAM_BRAIN_HOME`. Automated runs never edit or
-push; they report findings to the owner.
+Schedule a weekly `MODE=report-only` run against `TEAM_BRAIN_HOME` via `cron-scheduler` or OS cron (reports only; never edits or pushes).
 
 ## Contract
 
-- **Inputs:** an explicit mode (`report-only`, `new-export`, or `remediate-existing`), `COMPANY_SLUG` (for `new-export`) or dedicated `TEAM_BRAIN_HOME` (never the personal brain), and `CLEAN_CONTROL_QUERY` for Phase 4 retrieval verification.
-- **Guarantees:** stages only files on `$EXPORT_LIST` inside a `0700` directory, requires full per-file review + SHA-256 manifest lock before publishing, verifies clean via regex + personal-PII sweeps + isolated PGLite retrieval with a positive control, refuses unleased force pushes or non-empty `new-export` remotes, and never mutates the personal brain.
+- **Inputs:** explicit mode (`report-only`, `new-export`, `remediate-existing`), `COMPANY_SLUG` or dedicated `TEAM_BRAIN_HOME`, and `CLEAN_CONTROL_QUERY`.
+- **Guarantees:** stages only `$EXPORT_LIST` in `0700` dir, requires full per-file review + SHA-256 manifest lock before publishing, verifies clean via sweeps + isolated PGLite retrieval with positive control, refuses unleased force pushes or non-empty `new-export` remotes, never mutates personal brain.
 
 ## Anti-Patterns
 
-- Using `gbrain forget` for sanitization (it leaves underlying Markdown intact).
-- Copying whole folders into staging without an explicit reviewed `$EXPORT_LIST`.
-- Stamping `brain.audience shared` on the personal brain profile instead of the dedicated `TEAM_BRAIN_HOME`.
-- Running an unleased force push or bypassing a failed remote-ref lease or positive-control query.
-- Marking a `report-only` triage run `CLEAN` without Phase 3 full-file review.
+- Using `gbrain forget` for sanitization (leaves Markdown intact).
+- Copying whole folders without an explicit reviewed `$EXPORT_LIST`.
+- Stamping `brain.audience shared` on the personal profile instead of `TEAM_BRAIN_HOME`.
+- Unleased force pushes or bypassing failed remote-ref leases or positive-control checks.
+- Marking `report-only` runs `CLEAN` without Phase 3 full-file review.
 
 ## When it fails
 
-Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) for any gbrain error `code`, exit code, `[AGENT]` block, or notice block. Specific to this skill:
-
-- **`write_pending` (exit `10`):** poll `gbrain write-request <request_id>`;
-  never retry sanitization via `gbrain forget` or replay duplicate commits.
-- **`git_push_unavailable` / remote moved:** stop and report; never override
-  a failed lease or non-empty remote check.
+Follow the [agent operator protocol](../conventions/agent-operator-protocol.md). Skill-specific:
+- **`write_pending` (exit `10`):** poll `gbrain write-request <request_id>`; never retry sanitization via `gbrain forget` or replay duplicate commits.
+- **`git_push_unavailable` / remote moved:** stop and report; never override failed lease or non-empty checks.
 
 ## Output Format
 
