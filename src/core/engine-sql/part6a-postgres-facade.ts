@@ -25,6 +25,7 @@ import { backfillChunkVectors, backfillPageVectors, type VectorBackfillOpts } fr
 import { ensureFactsFtsIndex } from '../facts/fts-index.ts';
 
 export class Part6aPostgresMembers {
+  declare private readonly transaction: BrainEngine['transaction'];
   declare private readonly engineSql: SqlExecutor;
   declare private readonly autocommitSql: SqlExecutor;
   declare private readonly cliReads: ReturnType<typeof unscopedExecutor>;
@@ -42,7 +43,7 @@ countDefaultSourceFiles() { return doctorSourcesImpl.countDefaultSourceFiles(thi
 listAdoptedSkillPackSourceIds() { return doctorSourcesImpl.listAdoptedSkillPackSourceIds(this.executeRaw.bind(this)); }
 listTrustClaimTargets(mode: doctorFactsTrustImpl.TrustClaimTargetMode, sourceIds?: readonly string[]) { return doctorFactsTrustImpl.listTrustClaimTargets(this.executeRaw.bind(this), mode, sourceIds); }
 listPageAccessKeys(pageIds: readonly number[]) { return repairAppliesImpl.listPageAccessKeys(this.executeRaw.bind(this), pageIds); }
-moveTwinRelationships(ids: twinMergeMoves.TwinMergeIds) { return twinMergeMoves.moveTwinRelationships(this, ids); }
+moveTwinRelationships(ids: twinMergeMoves.TwinMergeIds) { return this.transaction(tx => twinMergeMoves.moveTwinRelationships(tx, ids)); }
 insertVolunteerEvents(rows: readonly VolunteerEventInsert[]) { return volunteerEventsImpl.insertVolunteerEvents(this, rows); }
 readVolunteerUsage(sourceIds: readonly string[], days: number) { return volunteerEventsImpl.readVolunteerUsage(this, sourceIds, days); }
 deleteVolunteerEventsOlderThan(ttlDays: number) { return volunteerEventsImpl.deleteVolunteerEventsOlderThan(this, ttlDays); }
@@ -72,10 +73,10 @@ async readTakeRowTrust(pageId: number, rowNum: number) { return takesReads.readT
 listCatalogForeignKeys() { return graduationCatalog.listCatalogForeignKeys(this); }
 async countZeroWeightWithTakes() { return takesReads.countZeroWeightWithTakes(this); }
 readDoctorSources<V extends doctorSourcesImpl.DoctorSourceVariant>(variant: V, scope?: doctorSourcesImpl.DoctorSourceScope) { return doctorSourcesImpl.readDoctorSources(this.executeRaw.bind(this), variant, scope); }
-recordHeldGenerationRow(key: generationsImpl.GenerationRowKey, row: generationsImpl.HeldGenerationRow) { return generationsImpl.recordHeldGenerationRow(this.executeRaw.bind(this), key, row); }
+recordHeldGenerationRow(key: generationsImpl.GenerationRowKey, row: generationsImpl.HeldGenerationRow) { return this.transaction(tx => generationsImpl.recordHeldGenerationRow(tx.executeRaw.bind(tx), key, row)); }
 renameSource(sourceId: string, name: string) { return sourcesImpl.renameSource(refuseAborted(this.autocommitSql), sourceId, name); }
 advanceSourceCommit(sourceId: string, commit: string, newestContentAt?: string | null) { return sourcesImpl.advanceSourceCommit(this.autocommitSql, sourceId, commit, newestContentAt); }
-writeLinkRelationshipState(write: RelationshipStateWrite) { return linkTemporalImpl.writeLinkRelationshipState(unscopedExecutor(this.autocommitSql, 'link temporal: inherited executor'), write); }
+writeLinkRelationshipState(write: RelationshipStateWrite) { return this.transaction(tx => linkTemporalImpl.writeLinkRelationshipState({ executeRaw: tx.executeRaw.bind(tx) }, write)); }
 writeManualLinkTransitions(rel: linkTemporalImpl.ManualLinkRelationship, rows: ReadonlyArray<{ kind: 'start' | 'end'; occurred_on: string }>) { return linkTemporalImpl.writeManualLinkTransitions(unscopedExecutor(this.autocommitSql, 'link temporal: inherited executor'), rel, rows); }
 }
 interface Part6aPostgresMembers extends BrainEngine {}
