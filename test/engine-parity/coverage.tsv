@@ -344,7 +344,7 @@ listPurgeOrigins	origin_purge_scan_direct	yes	1	no	yes	yes	serves
 readSharedSkillServingEpoch	shared_serving_epoch_direct	yes	1	no	yes	yes	serves
 recordDerivationEdges	derivation_edges_write_direct	yes	1	no	yes	yes	serves
 listUntiledSegmentedPages	untiled_scan_direct	yes	1	no	yes	yes	refuses:pages
-readChatCensusRows	chat_census_direct	yes	1	no	yes	yes	serves
+readChatCensusRows	chat_census_direct	yes	2	no	yes	yes	serves
 logMcpRequest	mcp_log_direct	yes	1	no	yes	yes	serves
 settleWakeWatch	wake_watch_state_direct	yes	1	no	yes	yes	serves
 claimWakeWatch	wake_watch_state_direct	yes	1	no	yes	yes	serves
@@ -429,7 +429,7 @@ deleteOauthClientCodes	oauth_revokes_direct	yes	1	no	yes	yes	serves
 issueOauthTokens	issue_tokens_direct	yes	5	no	yes	yes	serves
 matchSavedFacts	saved_match_direct	yes	4	no	yes	yes	serves
 countUncomparableFacts	uncomparable_facts_direct	yes	2	no	yes	yes	serves
-readLinkRelationshipEvidence	link_evidence_direct	yes	2	no	yes	yes	serves
+readLinkRelationshipEvidence	link_evidence_direct	yes	3	no	yes	yes	serves
 readEntityNewestFacts	newest_facts_direct	yes	2	no	yes	yes	serves
 listFenceFactRows	fence_facts_direct	yes	2	no	yes	yes	serves
 listQuotedTakeRows	quoted_takes_direct	yes	2	no	yes	yes	serves
@@ -491,7 +491,7 @@ insertRetrievalEvents	retrieval_feedback_direct	yes	3	no	yes	yes	serves
 countOauthAccessTokens	oauth_token_count_direct	yes	2	no	yes	yes	serves
 readFactWithdrawalClaim	withdrawal_claim_direct	yes	2	no	yes	yes	serves
 moveFactWithdrawalSubject	withdrawal_move_direct	yes	2	no	yes	yes	serves
-readPageWorldVisible	page_guards_direct	yes	2	no	yes	yes	serves
+readPageWorldVisible	page_guards_direct	yes	3	no	yes	yes	serves
 readCallerPageAccess	page_guards_direct	yes	2	no	yes	yes	serves
 readPageHiddenFromCaller	page_guards_direct	yes	2	no	yes	yes	serves
 isFactWithdrawn	withdrawal_match_direct	yes	2	no	yes	yes	serves
@@ -615,7 +615,7 @@ listPageBeliefLifetimes	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 listPagePurgeLiveClaims	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 listPageVersionFenceBodies	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 listLifetimeClaimEvents	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
-listPurgeCarrierVersions	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
+listPurgeCarrierVersions	belief_purge_ledger_direct	yes	2	no	yes	yes	serves
 listKnownBeliefSubjectKeys	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 planFactPurgeIds	fact_purge_writes	yes	1	no	yes	yes	serves
 listPagesForPurgeRewrite	fact_purge_writes	yes	1	no	yes	yes	serves
