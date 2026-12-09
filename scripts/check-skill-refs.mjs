@@ -216,19 +216,84 @@ for (const file of files) {
   const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (fmMatch) {
     const fm = fmMatch[1];
-    const composesMatch = fm.match(/^composes:\s*(.*)$/m);
+    const composesMatch = fm.match(/^composes:[ \t]*(.*)$/m);
     if (composesMatch) {
-      const inline = composesMatch[1].trim();
-      let slugs = [];
-      if (inline && inline !== '|' && !inline.startsWith('#')) {
-        slugs = inline.replace(/^\[|\]$/g, '').split(',').map((s) => s.trim()).filter(Boolean);
-      } else {
-        // block-list form: lines "  - slug" following the key
-        const after = fm.slice(fm.indexOf(composesMatch[0]) + composesMatch[0].length);
-        for (const line of after.split(/\r?\n/)) {
-          const lm = line.match(/^\s+-\s+(\S+)/);
-          if (lm) slugs.push(lm[1]);
-          else if (line.trim() && !line.startsWith(' ')) break;
+      const start = fm.indexOf(composesMatch[0]);
+      const lines = fm.slice(start).split(/\r?\n/);
+      const blockLines = [lines[0]];
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i];
+        if (line.trim() && !/^[ \t]/.test(line) && !/^-(?:\s|$)/.test(line)) break;
+        blockLines.push(line);
+      }
+      const slugs = [];
+      const firstToken = (val) => {
+        const tok = String(val).trim().split(/\s+/)[0]?.replace(/^["']|["']$/g, '');
+        return tok || null;
+      };
+      const pushScalarList = (val) => {
+        for (const part of String(val).split(',')) {
+          const tok = firstToken(part);
+          if (tok) slugs.push(tok);
+        }
+      };
+      let parsedOk = false;
+      if (typeof globalThis.Bun?.YAML?.parse === 'function') {
+        try {
+          const doc = globalThis.Bun.YAML.parse(blockLines.join('\n'));
+          if (doc && typeof doc === 'object' && 'composes' in doc) {
+            parsedOk = true;
+            const val = doc.composes;
+            if (typeof val === 'string') {
+              pushScalarList(val);
+            } else if (Array.isArray(val)) {
+              for (const item of val) {
+                if (typeof item === 'string') {
+                  const tok = firstToken(item);
+                  if (tok) slugs.push(tok);
+                } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+                  if (typeof item.skill === 'string') {
+                    const tok = firstToken(item.skill);
+                    if (tok) slugs.push(tok);
+                  } else {
+                    const keys = Object.keys(item);
+                    if (keys.length === 1 && item[keys[0]] == null) {
+                      const tok = firstToken(keys[0]);
+                      if (tok) slugs.push(tok);
+                    }
+                  }
+                }
+              }
+            }
+          }
+        } catch {
+          // Fall back to indent-aware line parser for non-strict YAML.
+        }
+      }
+      if (!parsedOk) {
+        const inline = composesMatch[1].trim();
+        if (inline && inline !== '|' && !inline.startsWith('#')) {
+          pushScalarList(inline.replace(/^\[|\]$/g, ''));
+        } else {
+          let itemIndent = null;
+          for (const line of blockLines.slice(1)) {
+            if (!line.trim() || /^\s*#/.test(line)) continue;
+            const dashMatch = line.match(/^(\s*)-\s+(.*)$/);
+            if (dashMatch) {
+              const indent = dashMatch[1].length;
+              if (itemIndent === null) itemIndent = indent;
+              if (indent > itemIndent) continue;
+              const rest = dashMatch[2];
+              const objSkill = rest.match(/^skill:\s*["']?([^"'\s#]+)["']?/);
+              if (objSkill) { slugs.push(objSkill[1]); continue; }
+              if (/^[A-Za-z0-9_-]+:\s+\S/.test(rest)) continue;
+              const bare = rest.match(/^["']?([^"'\s#:]+)["']?(?:\s|:|$)/);
+              if (bare) slugs.push(bare[1]);
+              continue;
+            }
+            const propSkill = line.match(/^\s+skill:\s*["']?([^"'\s#]+)["']?/);
+            if (propSkill) slugs.push(propSkill[1]);
+          }
         }
       }
       for (const slug of slugs) {
