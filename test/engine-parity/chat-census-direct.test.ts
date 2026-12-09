@@ -1,7 +1,7 @@
 /** Contract: chat census groups selected live source/type rows and counts direct messages separately. */
 import {expect} from 'bun:test';
 import {withCallerAccess} from '../../src/core/search/private-visibility.ts';
-import {parityArms} from './harness.ts';
+import {createSource,parityArms} from './harness.ts';
 import {testBackends} from '../helpers/test-backends.ts';
 const {parityTest}=parityArms(testBackends());
 for(const hide of [false,true])parityTest(`chat census counts selected channels with privacy filter ${hide}`,{methods:['readChatCensusRows']},async engine=>{
@@ -15,4 +15,13 @@ parityTest('chat census keeps populated results under a member caller', {methods
  const rows=result.rows!;
  expect(rows.map(r=>({source:r.source_id,pages:Number(r.chat_pages),channels:Number(r.channels)}))).toEqual([{source:'default',pages:2,channels:2}]);
  return rows.map(r=>({source:r.source_id,pages:Number(r.chat_pages),channels:Number(r.channels)}));
+});
+
+for(const visibility of ['world',undefined])for(const owner of [false,true])parityTest(`chat census excludes owner-only origins visibility=${visibility} owner=${owner}`,{methods:['readChatCensusRows']},async(engine,backend)=>{
+ await createSource(engine,backend,'vault',{owner_only:true});
+ await engine.putPage('chats/private',{type:'chat',title:'Private',compiled_truth:'body',frontmatter:{channel:'ch1',...(visibility?{visibility}:{})}},{sourceId:'vault'});
+ const read=()=>engine.readChatCensusRows(['vault'],['chat'],[],true);
+ const rows=owner?await withCallerAccess({owner:true,identity:['member:owner'],lineage:true},read):await read();
+ expect(rows).toEqual([]);
+ return rows;
 });
