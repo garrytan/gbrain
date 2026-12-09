@@ -49,8 +49,8 @@ import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 export interface ChronicleExecContext {
   engine: BrainEngine;
   settings: ChronicleSettings;
-  judge: ChronicleJudge;
-  gate: ExtractAtomsCostGate;
+  judge: ChronicleJudge | null;
+  gate: ExtractAtomsCostGate | null;
   pricingOverrides?: PricingOverrides;
   tz: string;
   now?: () => Date;
@@ -257,6 +257,8 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     await setNextAttempt(engine, row, null);
     return done('skipped', row.reason, { retired: generation.retired.length });
   }
+  const { judge, gate } = ctx;
+  if (!judge || !gate) throw new Error('Chronicle extraction requires a chat judge and cost gate.');
 
   if (row.no_extract) {
     await finish(engine, row, row.attempts, { state: 'skipped', reason: 'no_extract', nextAttemptAt: null });
@@ -312,7 +314,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   const stampedCap = row.pricing_policy === CAMPAIGN_PRICING_POLICY && row.attempt_cap_usd != null ? Number(row.attempt_cap_usd) : undefined;
 
   const tracker = new BudgetTracker({
-    maxCostUsd: stampedCap ?? (ctx.gate.enforceCap ? settings.jobBudgetUsd : undefined),
+    maxCostUsd: stampedCap ?? (gate.enforceCap ? settings.jobBudgetUsd : undefined),
     label: ctx.label ?? `chronicle:${row.trigger}`,
     pricingOverrides: ctx.pricingOverrides,
   });
@@ -320,7 +322,7 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   let thrown: unknown = null;
   const parent = getCurrentBudgetTracker();
   try {
-    result = await withBudgetTracker(tracker, () => (invite ? Promise.resolve({ events: [invite] }) : ctx.judge(judgeCtx.input)));
+    result = await withBudgetTracker(tracker, () => (invite ? Promise.resolve({ events: [invite] }) : judge(judgeCtx.input)));
   } catch (error) {
     if ((error as Error)?.name === 'AbortError') throw error;
     thrown = error ?? new Error('judge failed');

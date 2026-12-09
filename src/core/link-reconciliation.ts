@@ -13,6 +13,7 @@ import { isSegmentedPage } from './page-body/page-shape.ts';
 import { extractSegmentedPageLinks } from './page-body/segment-links.ts';
 import type { TemporalBody } from './link-temporal-apply.ts';
 import { buildPersonAttendanceIndex, isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extraction.ts';
+import { isRetiredPageFrontmatter } from './entities/resolve.ts';
 
 export interface LinkPageMetadata {
   slug: string;
@@ -226,7 +227,9 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
   opts: { pack: LinkExtractionPack | null; globalBasename: boolean }): Promise<number | null | undefined> {
   const { metadata, resolver, resolve } = ownership;
   const parsed = parseMarkdown(content, `${slug}.md`, { activePack: opts.pack?.page_types ? { page_types: opts.pack.page_types } : undefined });
-  const extracted = await extractPageLinks(slug, content, parsed.frontmatter, snapshot.page.type, resolver,
+  const dbRetired = isRetiredPageFrontmatter(snapshot.page.frontmatter);
+  const effectiveFrontmatter = dbRetired ? snapshot.page.frontmatter : parsed.frontmatter;
+  const extracted = await extractPageLinks(slug, content, effectiveFrontmatter, snapshot.page.type, resolver,
     { ...opts, skipFrontmatter: !includeFrontmatter, targetType: (targetSlug, targetSourceId) => {
       const result = resolve(slug, { targetSlug, targetSourceId, linkType: '', context: '' });
       return result.ok ? metadata.get(`${result.toSourceId}\0${targetSlug}`)?.type : undefined;
@@ -235,10 +238,11 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
   const attendance = extracted.candidates.filter(candidate => candidate.canonicalAttendance
     || (candidate.linkType === 'attended' && candidate.fromSlug && candidate.targetSlug === slug));
   if (!ownership.origins.has(slug) && !attendance.length
-    && !links.some(link => link.link_type === 'attended' && link.to_slug === slug && link.origin_slug === slug)) return undefined;
+    && !links.some(link => link.link_type === 'attended' && ((link.to_slug === slug && link.origin_slug === slug) || dbRetired))) return undefined;
   const rows: LinkBatchInput[] = links.filter(link => !(link.link_type === 'attended' && link.to_slug === slug && link.origin_slug === slug)
     && metadata.has(`${sourceId}\0${link.from_slug}`)
     && metadata.has(`${sourceId}\0${link.to_slug}`)).map(link => ({ ...link,
+    ...(dbRetired && link.link_type === 'attended' ? { link_type: 'mentions' } : {}),
     from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId }));
   for (const candidate of attendance) {
     const resolved = resolve(slug, candidate);
@@ -264,8 +268,11 @@ export async function replacePageFileLinks(engine: BrainEngine, slug: string, so
   ownership: Awaited<ReturnType<typeof fileLinkOwnership>>): Promise<number | null> {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   if (!snapshot) return null;
-  const rows = links.filter(link => ownership.metadata.has(`${sourceId}\0${link.from_slug}`)
+  const dbRetired = isRetiredPageFrontmatter(snapshot.page.frontmatter);
+  const rows = links.filter(link => !(dbRetired && link.link_type === 'attended' && link.to_slug === slug && link.origin_slug === slug)
+    && ownership.metadata.has(`${sourceId}\0${link.from_slug}`)
     && ownership.metadata.has(`${sourceId}\0${link.to_slug}`)).map(link => ({ ...link,
+    ...(dbRetired && link.link_type === 'attended' ? { link_type: 'mentions' } : {}),
     from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId }));
   const result = await engine.replaceDerivedLinks({ slug, sourceId, expectedRevision: snapshot.revision,
     sourceIncarnation: snapshot.sourceIncarnation }, rows, { includeFrontmatter, preserveExisting: true,
