@@ -7,6 +7,7 @@
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
+# typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # covered: 789/1029
 # dream_config_direct: 4/4
 # wake_forget_direct: 5/5
@@ -345,7 +346,7 @@ listPurgeOrigins	origin_purge_scan_direct	yes	1	no	yes	yes	serves
 readSharedSkillServingEpoch	shared_serving_epoch_direct	yes	1	no	yes	yes	serves
 recordDerivationEdges	derivation_edges_write_direct	yes	1	no	yes	yes	serves
 listUntiledSegmentedPages	untiled_scan_direct	yes	1	no	yes	yes	refuses:pages
-readChatCensusRows	chat_census_direct	yes	2	no	yes	yes	serves
+readChatCensusRows	chat_census_direct	yes	3	no	yes	yes	serves
 logMcpRequest	mcp_log_direct	yes	1	no	yes	yes	serves
 settleWakeWatch	wake_watch_state_direct	yes	1	no	yes	yes	serves
 claimWakeWatch	wake_watch_state_direct	yes	1	no	yes	yes	serves
@@ -659,7 +660,7 @@ topologyStore	source_topology_store	yes	1	no	yes	yes	serves
 gitDurabilityStore	git_durability_store	yes	2	no	yes	yes	serves
 readWorktreeAdmission	worktree_admission	yes	2	no	yes	yes	serves
 completeSyncedRefresh	worktree_admission	yes	2	no	yes	yes	serves
-hasDeferralRoom	worktree_admission	yes	2	no	yes	yes	serves
+hasDeferralRoom	worktree_admission	yes	1	no	yes	yes	refuses:managed_persistence
 readRefreshTiming	worktree_admission	yes	2	no	yes	yes	serves
 countHeldBehindImport	worktree_admission	yes	2	no	yes	yes	serves
 listSourceCheckpointRecords	fence_checkpoint_writes	yes	1	no	yes	yes	serves

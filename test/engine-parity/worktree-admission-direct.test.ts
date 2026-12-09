@@ -13,7 +13,7 @@ const id = '00000000-0000-4000-8000-000000000001';
 const incarnation = '00000000-0000-4000-8000-000000000002';
 const deferredRequest = 'd0000000-0000-4000-8000-0000000000a3';
 parityTest('unknown worktrees have no binding or refresh and refresh completion changes nothing', {
-  methods: ['readWorktreeAdmission', 'completeSyncedRefresh', 'readRefreshTiming', 'hasDeferralRoom', 'transaction'],
+  methods: ['readWorktreeAdmission', 'completeSyncedRefresh', 'readRefreshTiming', 'transaction'],
 }, async engine => {
   const key = { worktreeId: id, sourceId: 'default', sourceIncarnation: incarnation, topologyGeneration: 1 };
   const admission = await engine.transaction(tx => tx.readWorktreeAdmission(key));
@@ -22,7 +22,7 @@ parityTest('unknown worktrees have no binding or refresh and refresh completion 
   expect(locked).toEqual(admission);
   const completed = await engine.completeSyncedRefresh(id);
   expect(completed).toBe(false);
-  return { admission, locked, completed, timing: await engine.readRefreshTiming(id), room: await engine.hasDeferralRoom(id, 'deferral', 60000) };
+  return { admission, locked, completed, timing: await engine.readRefreshTiming(id) };
 });
 parityTest('import-held counts exclude absent requests for each principal scope', {
   methods: ['countHeldBehindImport'],
@@ -61,7 +61,7 @@ parityTest('a bound source passes only its own incarnation and generation during
   expect(await engine.completeSyncedRefresh(refreshId)).toBe(false);
   return { worktree: match.worktree, refreshState: match.refresh?.state, bound: match.bound, wrongIncarnation: (await read({ ...key, sourceIncarnation: id })).bound, wrongGeneration: (await read({ ...key, topologyGeneration: 4 })).bound, wrongSource: (await read({ ...key, sourceId: 'missing' })).bound };
 });
-parityTest('admission retains deferral room for a populated worktree and counts a real deferred import hold', {
+parityTest('admission refuses unmodelled consumer capability and counts a real deferred import hold', {
   methods: ['hasDeferralRoom', 'insertWriteRequestGroup', 'countHeldBehindImport'],
 }, async (engine, backend) => {
   const worktreeId = 'd0000000-0000-4000-8000-0000000000a1';
@@ -75,10 +75,8 @@ parityTest('admission retains deferral room for a populated worktree and counts 
   } else {
     sourceIncarnation = (await engine.readSourceMembership('default'))!.incarnation;
     await engine.executeRaw('INSERT INTO persistence_worktrees(id,owner_host_id) VALUES ($1::uuid,$2::uuid)', [worktreeId, hostId]);
-    // The native store deliberately retains no consumer leases, so the portable populated state is a capable live lease.
-    // An incapable SQL-only consumer state remains a documented unsupported-native coverage gap, not a parity result.
     await engine.executeRaw(`INSERT INTO persistence_consumers(host_id,pid,nonce,kind,mode,host_json_path,persistence_home,version,capabilities,renewed_at)
-      VALUES ($1::uuid,1,'fixture','worker','full','/fixture','/fixture','fixture',ARRAY['required'],now())`, [hostId]);
+      VALUES ($1::uuid,1,'fixture','worker','full','/fixture','/fixture','fixture',ARRAY['other'],now())`, [hostId]);
     await engine.lockPersistenceCounters(['admission-positive']);
   }
   const group: WriteRequestGroupInsert = { principalKind: 'local_cli', principalId: hostId, operation: 'put', sourceId: 'default', sourceIncarnation,
@@ -96,9 +94,15 @@ parityTest('admission retains deferral room for a populated worktree and counts 
       claim_expires_at=NULL,blocked_reason=NULL,claim_phase=NULL,updated_at=now() WHERE id=$1::uuid AND execution_token=$2::uuid AND state='running'
       AND recovery IS NULL AND publication_started=false AND set_config('gbrain.persistence_protocol','2',true)='2' AND set_config('gbrain.refresh_barrier','1',true)='1'`, [request.id, token]);
   }
-  const room = await engine.hasDeferralRoom(worktreeId, 'required', 60_000);
   const held = await engine.countHeldBehindImport('default', { kind: 'local_cli', id: hostId });
   expect(held).toEqual({ count: 1, bytes: 37 });
-  expect(room).toBe(true);
+  if (backend === 'rust') {
+    const error = await engine.hasDeferralRoom(worktreeId, 'required', 60_000).then(() => null, (error:unknown) => error);
+    expect(error).toMatchObject({code:'engine_capability_missing',reason:'managed_persistence'});
+    expect((error as {detail:string}).detail).toContain('member=hasDeferralRoom');
+    throw error;
+  }
+  const room = await engine.hasDeferralRoom(worktreeId, 'required', 60_000);
+  expect(room).toBe(false);
   return { room, held };
 });
