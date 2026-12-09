@@ -57,6 +57,8 @@ export const PGLITE_CJK_CAPPED_CHUNKS = 50_000;
 const MIN_ATTEMPT_MS = 50;
 /** Held back from each attempt's statement timeout for the cancel round trip and rollback, so the arm ends inside its deadline. */
 const ROLLBACK_MARGIN_MS = 40;
+/** Headroom reserved on single-term queries to PK-score candidate IDs if full scoring times out. */
+const SINGLE_TERM_SCORE_RESERVE_MS = 250;
 
 /** What the bounded arm did; hybrid turns `incomplete` into the degraded stage. */
 export interface CjkKeywordMeta {
@@ -98,15 +100,20 @@ async function candidates(exec: Exec, query: string, ctx: CjkKeywordCtx, stage: 
   return built ? (await exec.unsafe(built.sql, built.params)).rows.map(r => Number((r as { chunk_id: unknown }).chunk_id)) : [];
 }
 
-/** The capped stage: all-term ids first, partial ids only when the all-term rows fall short. */
+/** The capped stage: all-term ids first (probing cap + 1 so exact cap-sized matches stay complete), partial ids only when strict rows fall short. */
 async function cappedScoring(exec: Exec, query: string, ctx: CjkKeywordCtx, orFallback: boolean, cap: number): Promise<{ rows: Record<string, unknown>[]; capHit: boolean }> {
-  const all = await candidates(exec, query, ctx, { match: 'all', cap });
+  const probe = await candidates(exec, query, ctx, { match: 'all', cap: cap + 1 });
+  const allHit = probe.length > cap;
+  const all = allHit ? probe.slice(0, cap) : probe;
   const strict = all.length > 0 ? await rows(exec, query, ctx, { candidateIds: all }) : [];
-  if (all.length >= cap || !orFallback || strict.length >= ctx.limit) return { rows: strict, capHit: all.length >= cap };
+  if (allHit || !orFallback || strict.length >= ctx.limit) return { rows: strict, capHit: allHit };
   const room = cap - all.length;
-  const partial = await candidates(exec, query, ctx, { match: 'any', cap: room, excludeIds: all });
+  if (room <= 0) return { rows: strict, capHit: false };
+  const partialProbe = await candidates(exec, query, ctx, { match: 'any', cap: room + 1, excludeIds: all });
+  const partialHit = partialProbe.length > room;
+  const partial = partialHit ? partialProbe.slice(0, room) : partialProbe;
   if (partial.length === 0) return { rows: strict, capHit: false };
-  return { rows: await rows(exec, query, ctx, { match: 'any', candidateIds: [...all, ...partial] }), capHit: partial.length >= room };
+  return { rows: await rows(exec, query, ctx, { match: 'any', candidateIds: [...all, ...partial] }), capHit: partialHit };
 }
 
 function isStatementTimeout(e: unknown): boolean {
@@ -150,9 +157,15 @@ async function bounded<T>(scoped: ScopedReadRunner, ms: number, fn: (exec: Exec)
 /** A row as a search result; a tiered statement's row keeps its match tier (keywordTier, GST-4141). */
 const toResult = (row: Record<string, unknown>): SearchResult => markKeywordTier(rowToSearchResult(row), row.match_tier);
 
-async function chunkEstimate(exec: Exec): Promise<number> {
-  const [row] = (await exec.unsafe(`SELECT reltuples::bigint AS n FROM pg_class WHERE relname = 'content_chunks' AND relkind = 'r'`, [])).rows as Array<{ n: unknown }>;
-  return Number(row?.n ?? -1);
+/**
+ * Exact, ANALYZE-independent chunk threshold check without reading pg_class.reltuples
+ * or pg_stats (#10613). Returns true when content_chunks holds strictly more than `threshold` rows.
+ */
+async function chunksExceed(exec: Exec, threshold: number): Promise<boolean> {
+  if (threshold < 0) return true;
+  // chunk-visibility-ok: existence threshold probe on content_chunks; reads no chunk text or page rows
+  const [row] = (await exec.unsafe('SELECT EXISTS (SELECT 1 FROM content_chunks OFFSET $1 LIMIT 1) AS over_cap', [threshold])).rows as Array<{ over_cap: unknown }>;
+  return row?.over_cap === true || row?.over_cap === 't' || row?.over_cap === 1;
 }
 
 export async function searchKeywordCJK(
@@ -171,7 +184,7 @@ export async function searchKeywordCJK(
   const observe = run.onStatementBudget && ((timeoutMs: number, at: number) => run.onStatementBudget!({ timeoutMs, armMs: at - started }));
   if (engine === 'pglite') {
     const out = await scoped(async exec => {
-      if (await chunkEstimate(exec) <= (run.pgliteCappedChunks ?? PGLITE_CJK_CAPPED_CHUNKS)) {
+      if (!(await chunksExceed(exec, run.pgliteCappedChunks ?? PGLITE_CJK_CAPPED_CHUNKS))) {
         const full = await fullScoring(exec, query, ctx, orFallback);
         report({ incomplete: false, capped: false });
         return full;
@@ -182,12 +195,108 @@ export async function searchKeywordCJK(
     });
     return out.map(toResult);
   }
-  const full = await bounded(scoped, started + (run.fullBudgetMs ?? (run.deadlineMs * 2) / 3) - performance.now(), exec => fullScoring(exec, query, ctx, orFallback), observe);
-  if (full) {
+
+  // #10613: candidate-first deferred scoring on Postgres.
+  // Phase 1 runs an ID-only LIKE/ILIKE scan (LIMIT cap + 1, no TF math or sort during the scan):
+  //   - <= cap matches: exact complete set -> PK-score those IDs only, preserving strict rows
+  //     outside any subsequent OR-fallback transaction so an OR timeout never rolls back strict hits.
+  //   - > cap matches (broad term): save the first `cap` IDs as strictSeed, try exact full scoring
+  //     inside the remaining Phase 1 budget, and on timeout score strictSeed by PK with ZERO rescan.
+  //   - strict probe timeout: on multi-term orFallback queries, jump straight to an OR candidate scan
+  //     in Phase 2 instead of repeating the timed-out strict AND scan.
+  const attempt1BudgetMs = run.fullBudgetMs ?? (
+    orFallback
+      ? (run.deadlineMs * 2) / 3
+      : (run.deadlineMs > SINGLE_TERM_SCORE_RESERVE_MS + MIN_ATTEMPT_MS + ROLLBACK_MARGIN_MS
+        ? run.deadlineMs - SINGLE_TERM_SCORE_RESERVE_MS
+        : run.deadlineMs)
+  );
+  let strictSeed: number[] | null = null;
+  type Phase1Result =
+    | { kind: 'exact'; all: number[]; rows: Record<string, unknown>[] }
+    | { kind: 'full'; rows: Record<string, unknown>[] };
+
+  const phase1 = await bounded<Phase1Result>(
+    scoped,
+    started + attempt1BudgetMs - performance.now(),
+    async (exec) => {
+      const probe = await candidates(exec, query, ctx, { match: 'all', cap: cap + 1 });
+      if (probe.length <= cap) {
+        const strict = probe.length > 0 ? await rows(exec, query, ctx, { candidateIds: probe }) : [];
+        return { kind: 'exact', all: probe, rows: strict };
+      }
+      strictSeed = probe.slice(0, cap);
+      const full = await rows(exec, query, ctx);
+      return { kind: 'full', rows: full };
+    },
+    observe,
+  );
+
+  if (phase1?.kind === 'full') {
     report({ incomplete: false, capped: false });
-    return full.map(toResult);
+    return phase1.rows.map(toResult);
   }
-  const capped = await bounded(scoped, started + run.deadlineMs - performance.now(), exec => cappedScoring(exec, query, ctx, orFallback, cap), observe);
-  report(!capped ? { incomplete: true, reason: 'timeout', capped: true } : capped.capHit ? { incomplete: true, reason: 'candidate_budget', capped: true } : { incomplete: false, capped: true });
-  return (capped?.rows ?? []).map(toResult);
+
+  if (phase1?.kind === 'exact') {
+    if (!orFallback || phase1.rows.length >= ctx.limit) {
+      report({ incomplete: false, capped: false });
+      return phase1.rows.map(toResult);
+    }
+    const room = cap - phase1.all.length;
+    if (room <= 0) {
+      report({ incomplete: false, capped: false });
+      return phase1.rows.map(toResult);
+    }
+    const orPhase = await bounded<{ rows: Record<string, unknown>[]; capHit: boolean }>(
+      scoped,
+      started + run.deadlineMs - performance.now(),
+      async (exec) => {
+        const partialProbe = await candidates(exec, query, ctx, { match: 'any', cap: room + 1, excludeIds: phase1.all });
+        const capHit = partialProbe.length > room;
+        const partial = capHit ? partialProbe.slice(0, room) : partialProbe;
+        if (partial.length === 0) return { rows: phase1.rows, capHit: false };
+        const combined = await rows(exec, query, ctx, { match: 'any', candidateIds: [...phase1.all, ...partial] });
+        return { rows: combined, capHit };
+      },
+      observe,
+    );
+    if (!orPhase) {
+      report({ incomplete: true, reason: 'timeout', capped: true });
+      return phase1.rows.map(toResult);
+    }
+    report(orPhase.capHit ? { incomplete: true, reason: 'candidate_budget', capped: true } : { incomplete: false, capped: false });
+    return orPhase.rows.map(toResult);
+  }
+
+  if (strictSeed !== null) {
+    const seed = strictSeed;
+    const scored = await bounded(
+      scoped,
+      started + run.deadlineMs - performance.now(),
+      (exec) => rows(exec, query, ctx, { candidateIds: seed }),
+      observe,
+    );
+    report(!scored ? { incomplete: true, reason: 'timeout', capped: true } : { incomplete: true, reason: 'candidate_budget', capped: true });
+    return (scored ?? []).map(toResult);
+  }
+
+  if (orFallback) {
+    const salvaged = await bounded<{ rows: Record<string, unknown>[]; capHit: boolean }>(
+      scoped,
+      started + run.deadlineMs - performance.now(),
+      async (exec) => {
+        const anyProbe = await candidates(exec, query, ctx, { match: 'any', cap: cap + 1 });
+        const capHit = anyProbe.length > cap;
+        const anyIds = capHit ? anyProbe.slice(0, cap) : anyProbe;
+        if (anyIds.length === 0) return { rows: [], capHit: false };
+        return { rows: await rows(exec, query, ctx, { match: 'any', candidateIds: anyIds }), capHit };
+      },
+      observe,
+    );
+    report(!salvaged ? { incomplete: true, reason: 'timeout', capped: true } : { incomplete: true, reason: salvaged.capHit ? 'candidate_budget' : 'timeout', capped: true });
+    return (salvaged?.rows ?? []).map(toResult);
+  }
+
+  report({ incomplete: true, reason: 'timeout', capped: true });
+  return [];
 }
