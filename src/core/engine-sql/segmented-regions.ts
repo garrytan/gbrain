@@ -12,9 +12,9 @@ export interface SegmentRegionRow { chunk_id: number; byte_start: number | strin
  * Live occurrence offsets for served segmented chunks. The page id is bound
  * with every chunk id so a stale or foreign hit cannot borrow an offset.
  */
-export function readSegmentRegions(tx: Raw, hits: readonly SegmentRegionHit[]): Promise<SegmentRegionRow[]> {
+export async function readSegmentRegions(tx: Raw, hits: readonly SegmentRegionHit[]): Promise<SegmentRegionRow[]> {
   if (hits.length === 0) return Promise.resolve([]);
-  return tx.executeRaw<SegmentRegionRow>(`WITH hits AS (
+  const rows = await tx.executeRaw<SegmentRegionRow>(`WITH hits AS (
       SELECT * FROM unnest($1::bigint[], $2::bigint[]) AS h(page_id, chunk_id)
     )
     SELECT DISTINCT cc.id AS chunk_id, m.byte_start
@@ -28,4 +28,5 @@ export function readSegmentRegions(tx: Raw, hits: readonly SegmentRegionHit[]): 
        AND cc.body_generation <= p.body_generation
        AND m.byte_start IS NOT NULL
      ORDER BY cc.id`, [hits.map(hit => hit.page_id), hits.map(hit => hit.chunk_id)]);
+  return rows.map(row => ({ chunk_id: Number(row.chunk_id), byte_start: Number(row.byte_start) }));
 }
