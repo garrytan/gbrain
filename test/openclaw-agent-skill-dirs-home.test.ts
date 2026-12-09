@@ -154,5 +154,17 @@ test('openclawExtraDirs parses skills.load.extraDirs safely: tilde, relative, de
     expect(offline.roots).toContainEqual({ dir: realpathSync(join(gwWs, 'skills')), source: 'openclaw-workspace' });
     expect(offline.roots).toContainEqual({ dir: realpathSync(gwManaged), source: 'openclaw-managed' });
     expect(offline.roots.some((r) => r.source === 'openclaw-extra')).toBe(false);
+
+    // Changing agents.list[].workspace and refreshing offline without host_skill_roots drops W_old/skills
+    const oldWs = join(root, 'ws-old');
+    const newWs = join(root, 'ws-new');
+    mkdirSync(join(oldWs, 'skills'), { recursive: true });
+    mkdirSync(join(newWs, 'skills'), { recursive: true });
+    const afterWsMove = openclawSkillRoots('main', null, {
+      roster: [{ id: 'main', workspace: newWs }],
+      prior: [{ dir: join(oldWs, 'skills'), source: 'openclaw-workspace' }],
+    });
+    expect(afterWsMove.roots).toContainEqual({ dir: realpathSync(join(newWs, 'skills')), source: 'openclaw-workspace' });
+    expect(afterWsMove.roots.some((r) => r.dir === realpathSync(join(oldWs, 'skills')))).toBe(false);
   });
 });

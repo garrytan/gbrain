@@ -202,6 +202,7 @@ const realOr = (p: string) => { try { return realpathSync(p); } catch { return p
 const isDir = (p: string) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 const isFilesystemRoot = (p: string) => dirname(p) === p;
 const within = (p: string, root: string) => p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);
+const CONFIG_OWNED_SOURCES = new Set(['openclaw-workspace', 'agents-skills-project', 'openclaw-managed', 'openclaw-extra']);
 
 /**
  * OpenClaw's skill sources, highest precedence first. OpenClaw 2026.11.4 lists its roots lowest first
@@ -309,7 +310,7 @@ export function openclawSkillRoots(agentId: string, host: HostSkills | null, dep
   const add = (file: string, source: string) => { if (!placed(file)) found.push({ dir: dirname(dirname(file)), source }); };
   for (const s of host?.skills ?? []) if (s.filePath) add(s.filePath, s.source);
   if (!host) {
-    const priorCandidates = deps.priorHost ?? (deps.prior?.filter((r) => r.source !== 'openclaw-extra') ?? []);
+    const priorCandidates = deps.priorHost ?? (deps.prior?.filter((r) => !CONFIG_OWNED_SOURCES.has(r.source)) ?? []);
     const kept = priorCandidates.filter((r) => { const real = realOr(r.dir); return !isFilesystemRoot(real) && !known.some((k) => realOr(k.dir) === real) && isDir(real); });
     found.push(...kept.map((r) => ({ dir: r.dir, source: r.source })));
     if (kept.length) notes.push(`OpenClaw did not answer, so the ${kept.length} skill root(s) it reported last time (${[...new Set(kept.map((r) => r.source))].join(', ')}) were kept`);
