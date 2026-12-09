@@ -6,10 +6,12 @@
 # only to rebalance: any table gives every lane exactly one part, and a wrong weight costs only balance.
 # Format: <lane name><TAB><seconds>
 owner-client-writes	407
+addon-rust-serial	420
 engine-swap-kill	327
 cli-parity	292
 token-member-parity	245
 write-compare	224
+addon-generation-fences	210
 engine-swap-run-1of3	200
 engine-swap-run-2of3	200
 engine-swap-run-3of3	200
@@ -20,6 +22,7 @@ parity-reads-privacy	99
 parity-group-25	98
 parity-group-12	95
 parity-group-02	88
+addon-history-guards	84
 parity-group-18	87
 parity-group-50	87
 parity-group-31	86
@@ -40,6 +43,7 @@ parity-group-39	71
 parity-group-27	70
 parity-group-41	69
 parity-group-40	68
+addon-init-embedding	68
 owner-notsent-rerun	66
 parity-group-08	66
 parity-group-04	65
@@ -99,6 +103,7 @@ extract-mentions-engines	39
 managed-commands-over-owner-socket	34
 rust-missing-store-read-commands	11
 rust-owner-clients	8
+addon-derived-links	8
 doctor-missing-brain-rust	7
 rust-cli-register-client	7
 rust-brain-migrate-commands	6
@@ -123,6 +128,8 @@ shadow-rechunk-chunk-ids	2
 engine-swap-store-fence-owner	2
 rust-engine-snapshot-overlay	2
 rust-engine-spend-rollback	2
+addon-managed-refresh	2
+addon-page-purge	2
 # The two lines below are Linux sandbox times (no macOS run yet); rebalance from the next macOS run.
 seeded-suppress-flagged	14
 link-write-atomic	2
