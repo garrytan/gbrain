@@ -71,7 +71,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/checkpoint-validation.ts", "bf71676a0caec5ce75694e2a0656e46b932d4eaefbb44cd966d8d8551a42943e"],
 
-  ["store-members/chronicle-events.ts", "06212f3251723c24566189dcd118ee70848b1c3ae35a33dca26503e2b8d5c0b7"],
+  ["store-members/chronicle-events.ts", "5abb273fe3b5a37fd5451476d035f645bef7696661698ebc9a438997f024e683"],
 
   ["store-members/chronicle-ledger.ts", "a7f00af7d57e4d97a59cb0e92ec35a082212f2cd87b12fe9b13934a3688e520d"],
 
@@ -211,7 +211,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-purge.ts", "62a5dba8d0b454bed746e157010a22cb3b05661c603550c5899552179db256c5"],
 
-  ["store-members/facts-recall.ts", "48bd24ae085993b99678bcd80880996d1d956ead61aa836bc1530bd5d228136e"],
+  ["store-members/facts-recall.ts", "b4a5a9ffc576c1eb5c82792181d91869218593ae985adb9d4707bb3d60280a58"],
 
   ["store-members/facts-remember.ts", "233ef413b959208ffdea59680687da503fd61721789c85b77d5ecbdedc254a6a"],
 

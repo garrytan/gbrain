@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'bun:test';
 
 import { DegradedRecoveredRetryError, createDegradedEngine } from '../src/core/degraded-engine.ts';
+import { poolHealthSnapshot } from '../src/core/postgres-engine/pool-stats.ts';
 import { degradedLastError, isEngineDegraded, onEngineRecovered } from '../src/core/degraded-marker.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 
@@ -198,6 +199,72 @@ describe('createDegradedEngine', () => {
     const live = fakeLiveEngine();
     expect(isEngineDegraded(live)).toBe(false);
     onEngineRecovered(live, () => { throw new Error('must not fire'); });
+  });
+
+  it('dropped sync-style calls while dead (e.g. getPoolDiagnostics / poolHealthSnapshot) never raise unhandledRejection (#11285)', async () => {
+    const seen: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { seen.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      // 1. Reconnect fails (real attempt + stale min-interval window) — dropped calls must stay quiet.
+      let now = 0;
+      let rejectDone!: () => void;
+      const failedSettled = new Promise<void>((r) => { rejectDone = r; });
+      const dead = createDegradedEngine({
+        initialError: boom('startup down'),
+        reconnect: async () => {
+          try { throw boom('still down'); } finally { rejectDone(); }
+        },
+        minIntervalMs: 5000,
+        now: () => now,
+      });
+      expect(poolHealthSnapshot(dead)).toBeNull();
+      await failedSettled;
+      now = 100;
+      (dead as unknown as { getPoolDiagnostics: () => unknown }).getPoolDiagnostics();
+      await new Promise<void>((r) => setImmediate(r));
+
+      // 2. Reconnect succeeds on a dropped call — DegradedRecoveredRetryError must not kill the process,
+      //    and the engine recovers cleanly for subsequent callers.
+      let recovered = false;
+      let onRecoveredDone!: () => void;
+      const recoveredSettled = new Promise<void>((r) => { onRecoveredDone = r; });
+      const healing = createDegradedEngine({
+        initialError: boom('startup down'),
+        reconnect: async () => { recovered = true; return fakeLiveEngine(); },
+        minIntervalMs: 0,
+        now: () => Date.now(),
+      });
+      onEngineRecovered(healing, onRecoveredDone);
+      expect(poolHealthSnapshot(healing)).toBeNull();
+      await recoveredSettled;
+      await new Promise<void>((r) => setImmediate(r));
+      expect(recovered).toBe(true);
+      expect(isEngineDegraded(healing)).toBe(false);
+      expect((await (healing as unknown as { getStats: () => Promise<{ page_count: number }> }).getStats()).page_count).toBe(42);
+
+      // Zero unhandled rejections across every dropped call path.
+      expect(seen).toEqual([]);
+
+      // 3. Awaiting callers still observe the exact dead-engine error and recovery-retry error.
+      const awaitedDead = createDegradedEngine({
+        initialError: boom('startup down'),
+        reconnect: async () => { throw boom('still down'); },
+        minIntervalMs: 0,
+        now: () => Date.now(),
+      });
+      await expect((awaitedDead as unknown as { getStats: () => Promise<unknown> }).getStats()).rejects.toThrow('still down');
+
+      const awaitedRecover = createDegradedEngine({
+        initialError: boom('startup down'),
+        reconnect: async () => fakeLiveEngine(),
+        minIntervalMs: 0,
+        now: () => Date.now(),
+      });
+      await expect((awaitedRecover as unknown as { getStats: () => Promise<unknown> }).getStats()).rejects.toBeInstanceOf(DegradedRecoveredRetryError);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 
   it('covers the full PostgresEngine method surface (a new engine method can never miss the degraded path)', () => {
