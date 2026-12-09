@@ -804,6 +804,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'installChunkEmbeddings': OOS.embeddingInstall,
   'isFactPurged': OOS.trustWithdrawals,
   'listFactProvenance': OOS.callerRawSql,
+  'hasGuestSource': OOS.cliReadsImport,
   'listGuestSourceIds': OOS.cliReadsImport,
   'listPurgeEffects': OOS.factsPurgeSites,
   'listPurgeProbeItems': OOS.factsPurgePlan,

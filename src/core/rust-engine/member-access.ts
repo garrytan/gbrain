@@ -233,7 +233,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'getHealth', 'getIngestLog', 'getLastSeen', 'getLinks', 'getOnThisDay', 'getOntology', 'getPage',
   'getPageSealState', 'getPageTimestamps', 'getRawData', 'getRecentSalience', 'getSalienceScores', 'getScorecard',
   'getSince', 'getSource', 'getSourceStrictness', 'getStats', 'getTags', 'getTakeEmbeddings', 'getTimeline',
-  'getTimelineForDate', 'getUnverifiedExtractionPageIds', 'getVersions', 'hasCompanyBrainReceipt',
+  'getTimelineForDate', 'getUnverifiedExtractionPageIds', 'getVersions', 'hasCompanyBrainReceipt', 'hasGuestSource',
   'hasNonOwnerAccessHolder', 'hasSupersedeEdges', 'listActiveSourceConfigs', 'listActiveTakesForPages', 'listAllPageRefs', 'listAllSources',
   'listChunklessPagesWithContent', 'listConfigKeys', 'listCorpusSample', 'listDecideCalibrations',
   'listDecideMixedModelDecisions', 'listDecideProposalIds', 'listDecideProposals', 'listDecideProposedPairs',

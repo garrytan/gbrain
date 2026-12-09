@@ -14,6 +14,8 @@ import type { TitleHitRow } from '../engine-sql/alias-fanout-reads.ts';
 export interface Part5FacadeMembers {
   /** Alias fan-out's exact-title lookup (SQL and contract in engine-sql/alias-fanout-reads.ts). */
   findPagesByTitles(titleNorms: readonly string[], sourceIds: readonly string[], types: readonly string[], opts?: { excludePrivate?: boolean }): Promise<TitleHitRow[]>;
+  /** Whether any source is a guest source. */
+  hasGuestSource(): Promise<boolean>;
   lockSourceForUpdate(sourceId: string): Promise<void>;
   readAdmittedWriteRequests(principalKind: string, principalId: string, requestIds: readonly string[], committedOnly: boolean): Promise<WriteRequest[]>;
   writeSyncAdmissionStamp(op: string, fingerprint: string, value: string): Promise<string>;
