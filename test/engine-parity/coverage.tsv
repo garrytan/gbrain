@@ -6,10 +6,10 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 1451/2470
+# covered: 1475/2470
 # facts_second: 22/32
 # repair_followup: 6/28
-# repair_foundations: 8/54
+# repair_foundations: 32/54
 # lifecycle: 9/12
 # pages: 95/139
 # search: 7/8
@@ -196,43 +196,43 @@ listCapturedFactsForClassification	repair_foundations	no	0	no	-	-	-
 countLabelFacts	repair_foundations	no	0	no	-	-	-
 listLabelFactCandidates	repair_foundations	no	0	no	-	-	-
 listSegmentedLabelPages	repair_foundations	no	0	no	-	-	-
-hasActiveAuditMarker	repair_foundations	no	0	no	-	-	-
+hasActiveAuditMarker	repair_foundations	yes	1	no	yes	yes	serves
 listRedactedFactCandidates	repair_foundations	no	0	no	-	-	-
 restoreRedactedFactTexts	repair_foundations	no	0	no	-	-	-
 listProjectedFenceRows	repair_foundations	no	0	no	-	-	-
-listUnexpiredFactIds	repair_foundations	no	0	no	-	-	-
-lockFactRows	repair_foundations	no	0	no	-	-	-
-expireFactWithNote	repair_foundations	no	0	no	-	-	-
-expirePageFactsBySource	repair_foundations	no	0	no	-	-	-
-readMaxFactRowNum	repair_foundations	no	0	no	-	-	-
+listUnexpiredFactIds	repair_foundations	yes	1	no	yes	yes	serves
+lockFactRows	repair_foundations	yes	1	no	yes	yes	serves
+expireFactWithNote	repair_foundations	yes	1	no	yes	yes	serves
+expirePageFactsBySource	repair_foundations	yes	1	no	yes	yes	serves
+readMaxFactRowNum	repair_foundations	yes	1	no	yes	yes	serves
 listExtractorFactsForClassification	repair_foundations	yes	1	no	yes	yes	serves
 listOntologyFactCandidates	repair_foundations	yes	4	no	yes	yes	serves
-listFactsOnValidDay	repair_foundations	no	0	no	-	-	-
+listFactsOnValidDay	repair_foundations	yes	1	no	yes	yes	serves
 readLivePageByPath	repair_foundations	no	0	no	-	-	-
 listUnwithdrawnFacts	repair_foundations	no	0	no	-	-	-
-readRepairBrainId	repair_foundations	no	0	no	-	-	-
+readRepairBrainId	repair_foundations	yes	1	no	yes	yes	serves
 listAgentSessionTakeCandidates	repair_foundations	no	0	no	-	-	-
-listSettledSessionFacts	repair_foundations	no	0	no	-	-	-
-reattributeSessionFacts	repair_foundations	no	0	no	-	-	-
+listSettledSessionFacts	repair_foundations	yes	1	no	yes	yes	serves
+reattributeSessionFacts	repair_foundations	yes	1	no	yes	yes	serves
 retireSessionTakes	repair_foundations	no	0	no	-	-	-
-listFenceRewriteRows	repair_foundations	no	0	no	-	-	-
-listOtherAttributedFactIds	repair_foundations	no	0	no	-	-	-
+listFenceRewriteRows	repair_foundations	yes	1	no	yes	yes	serves
+listOtherAttributedFactIds	repair_foundations	yes	1	no	yes	yes	serves
 listInactiveTakeIds	repair_foundations	no	0	no	-	-	-
-expireCapturedFacts	repair_foundations	no	0	no	-	-	-
-listExpiredFactIds	repair_foundations	no	0	no	-	-	-
-readEntityRehomeState	repair_foundations	no	0	no	-	-	-
+expireCapturedFacts	repair_foundations	yes	1	no	yes	yes	serves
+listExpiredFactIds	repair_foundations	yes	1	no	yes	yes	serves
+readEntityRehomeState	repair_foundations	yes	1	no	yes	yes	serves
 rehomeEntityFacts	repair_foundations	yes	1	no	yes	yes	serves
-listFactRowsByIds	repair_foundations	no	0	no	-	-	-
-listLiveDuplicateRows	repair_foundations	no	0	no	-	-	-
-supersedeDuplicateFacts	repair_foundations	no	0	no	-	-	-
-linkStruckDuplicateFacts	repair_foundations	no	0	no	-	-	-
+listFactRowsByIds	repair_foundations	yes	1	no	yes	yes	serves
+listLiveDuplicateRows	repair_foundations	yes	1	no	yes	yes	serves
+supersedeDuplicateFacts	repair_foundations	yes	1	no	yes	yes	serves
+linkStruckDuplicateFacts	repair_foundations	yes	1	no	yes	yes	serves
 listCommittedRestorePages	repair_foundations	no	0	no	-	-	-
-readFactRestorePage	repair_foundations	no	0	no	-	-	-
+readFactRestorePage	repair_foundations	yes	1	no	yes	yes	serves
 restoreExtractorFact	repair_foundations	no	0	no	-	-	-
-moveFactClaimDates	repair_foundations	no	0	no	-	-	-
-detachFenceRowFacts	repair_foundations	no	0	no	-	-	-
-hasDatabaseOnlyClaim	repair_foundations	no	0	no	-	-	-
-readSourceCloneRow	repair_foundations	no	0	no	-	-	-
+moveFactClaimDates	repair_foundations	yes	1	no	yes	yes	serves
+detachFenceRowFacts	repair_foundations	yes	1	no	yes	yes	serves
+hasDatabaseOnlyClaim	repair_foundations	yes	1	no	yes	yes	serves
+readSourceCloneRow	repair_foundations	yes	1	no	yes	yes	serves
 readGenerationItemsByIds	repair_foundations	no	0	no	-	-	-
 listUnmatchedGenerationRows	repair_foundations	no	0	no	-	-	-
 listRestorableGenerationRows	repair_foundations	no	0	no	-	-	-
