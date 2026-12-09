@@ -394,7 +394,7 @@ function hideCitations(body: string, hiddenSources: ReadonlySet<string>): Segmen
     const visible = text((sawVisible ? lead : '') + block.text);
     // Keep the canonical/view layout byte-identical while disallowing an edit
     // from consuming the separator after a hidden citation.
-    if (previousHidden && lead) visible.guardedPrefix = lead.length;
+    if (previousHidden && lead && sawVisible) visible.guardedPrefix = lead.length;
     pieces.push(visible);
     sawVisible = true;
     previousHidden = false;
@@ -748,7 +748,19 @@ export function applyPageSectionEdit(
     if (!seg.editable) (seg.hiddenSource ? hiddenRanges : protectedRanges).push({ start: bytePos, end: bytePos + len });
     bytePos += len;
   }
-  const rep = resolveSectionReplacement(page.slug, scan, section, protectedRanges, maxGrowthBytes, hiddenRanges);
+  // Scan a byte-for-byte shaped view when citations are hidden. This keeps the
+  // canonical offsets for a permitted replacement while ensuring headings in
+  // a hidden citation never enter a refusal's list or match counts.
+  const visibleScan = hiddenRanges.length
+    ? scanMarkdownSectionsSync(Buffer.from(truthBuf).map((byte, index) =>
+      hiddenRanges.some(range => index >= range.start && index < range.end) && byte !== 0x0a && byte !== 0x0d ? 0x20 : byte), {
+      targetHeading: section.heading,
+      skipProtectedFences: true,
+      maxScanBytes,
+      onScanLimitExceeded: (scanned, cap) => scanCeilingError(scanned, cap),
+    })
+    : scan;
+  const rep = resolveSectionReplacement(page.slug, visibleScan, section, protectedRanges, maxGrowthBytes, hiddenRanges);
   const newTruthBuf = Buffer.concat([truthBuf.subarray(0, rep.start), rep.bytes, truthBuf.subarray(rep.end)]);
   const newTruth = newTruthBuf.toString('utf8');
   const afterSegments = pageSegments({ ...page, compiled_truth: newTruth }, tags, remote, omitRows, hiddenSources);
