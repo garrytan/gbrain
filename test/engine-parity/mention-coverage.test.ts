@@ -21,20 +21,21 @@
  *    written-since count and the recount's compare-and-set) are pinned per engine by
  *    test/mention-coverage-members.test.ts.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
 import type { Notice } from '../../src/core/agent-output.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { operations } from '../../src/core/operations.ts';
-import { createSource, parityArms } from './harness.ts';
+import { createSource, parityArms, resetArm } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { readMentionCoverage } from '../../src/core/mentions/coverage.ts';
 import { MENTION_EXTRACTOR_VERSION } from '../../src/core/mentions/pass.ts';
 import { buildEntityCard } from '../../src/core/verbs/entity-card.ts';
 import { lookupEntityNames } from '../../src/core/verbs/entity-names.ts';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, arms } = parityArms(testBackends());
 
 const ACME = 'companies/acme-example';
 
@@ -61,7 +62,19 @@ async function seed(engine: BrainEngine, backend: Parameters<typeof createSource
     link_source: 'manual', from_source_id: 'default', to_source_id: 'default' })));
 }
 
-const PENDING_DEFAULT = { state: 'pending' as const, pending_pages: 4, last_pass_at: null, degraded: true as const };
+const PENDING_DEFAULT = { state: 'pending' as const, pending_pages: 4, last_pass_at: null, degraded: true as const, pending_sources: ['default'] };
+
+for (const backend of [...testBackends(), ...(rustArmRequested() ? ['rust' as const] : [])]) {
+  test(`coverage response contract: ${backend} names only pending sources`, async () => {
+    const arm = arms().find(arm => arm.backend === backend);
+    if (!arm) throw new Error(`required coverage arm missing: ${backend}`);
+    await resetArm(arm);
+    await seed(arm.engine, backend);
+    expect(await readMentionCoverage(arm.engine, ['default', 'other', 'ghost'])).toEqual({
+      ...PENDING_DEFAULT, pending_pages: 6, pending_sources: ['default', 'other'],
+    });
+  });
+}
 
 function ctxFor(engine: BrainEngine, notices: Notice[]): OperationContext {
   return { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default',
@@ -102,7 +115,7 @@ describe('engine parity: mention-index coverage', () => {
       expect(out).toEqual({
         on: {
           default: PENDING_DEFAULT,
-          all: { ...PENDING_DEFAULT, pending_pages: 6 },
+          all: { ...PENDING_DEFAULT, pending_pages: 6, pending_sources: ['default', 'other'] },
           ghost: { state: 'complete', pending_pages: 0, last_pass_at: null },
           none: { state: 'complete', pending_pages: 0, last_pass_at: null },
         },
@@ -161,7 +174,7 @@ describe('engine parity: mention-index coverage', () => {
       expect(out).toEqual({
         live: { default: 6, other: 3, ghost: 0 },
         since: { default: 6, other: 3 },
-        coverage: { ...PENDING_DEFAULT, pending_pages: 9 },
+        coverage: { ...PENDING_DEFAULT, pending_pages: 9, pending_sources: ['default', 'other'] },
       });
       return out;
     },

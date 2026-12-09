@@ -29,14 +29,35 @@
  * the answers compared across arms fold null into ''. The Rust arm opens a fresh brain for every case, so each case
  * also checks the exact null-or-'' answer there.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { parityArms } from './harness.ts';
+import { parityArms, resetArm } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { currentWriteTrust } from '../../src/core/persistence/context.ts';
 import { WRITE_CONTEXT_SETTINGS } from '../../src/core/engine-sql/transaction-settings.ts';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, arms } = parityArms(testBackends());
+
+for (const backend of [...testBackends(), ...(rustArmRequested() ? ['rust' as const] : [])]) {
+  test(`marker after a read rejects the next write with 25006: ${backend}`, async () => {
+    const arm = arms().find(arm => arm.backend === backend);
+    if (!arm) throw new Error(`required marker arm missing: ${backend}`);
+    await resetArm(arm);
+    const engine = arm.engine;
+    await engine.putPage('snap/marker-kept', { type: 'note', title: 'Kept', compiled_truth: 'body' });
+    const result = await engine.transaction(async tx => {
+      await tx.getPage('snap/marker-kept');
+      try {
+        await tx.markTransactionReadOnly();
+        await tx.putPage('snap/marker-refused', { type: 'note', title: 'Refused', compiled_truth: 'body' });
+        return null;
+      } catch (error) { return (error as { code?: string }).code; }
+    });
+    expect(result).toBe('25006');
+    expect(await engine.getPage('snap/marker-refused')).toBeNull();
+  });
+}
 
 const TIER = 'gbrain.write_trust_tier';
 const ORIGIN = 'gbrain.write_origin';
