@@ -40,6 +40,7 @@ import { TurnMemory, type PromptCacheMode, type TurnTailCoordinator } from './co
 import { assembleTurn, type CheckpointState, type MemoizedTurnBundle } from './context/assemble-turn.ts';
 import { TURN_CONTEXT_ENVELOPE } from './context/turn-context-envelope.ts';
 import { loadContextModule } from './context/load-warning.ts';
+import { extractMessageText as messageText, getPriorContextText } from './context/prior-context.ts';
 import { hookSessionCwd } from './session-cwd.ts';
 // Types inlined from openclaw/plugin-sdk to avoid hard dependency during development.
 // At runtime inside OpenClaw, the real SDK is available; these types ensure build compat.
@@ -228,22 +229,6 @@ function sanitizeForPrompt(s: string, maxLen: number = 100): string {
   return s.replace(/[\n\r\t\x00-\x1F\x7F]/g, ' ').slice(0, maxLen).trim();
 }
 
-/**
- * Coerce a message's `content` (string or structured block array) to plain text
- * for the Retrieval Reflex extractor / suppression scan. Best-effort: pulls
- * `.text` out of content blocks, ignores non-text parts.
- */
-function messageText(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((b) => (b && typeof b === 'object' && typeof (b as any).text === 'string' ? (b as any).text : ''))
-      .filter(Boolean)
-      .join(' ');
-  }
-  return '';
-}
-
 /** Text of the current turn = the LAST user-role message. '' if none. */
 function getLastUserText(messages: AgentMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -273,26 +258,6 @@ function getWindowTurns(messages: AgentMessage[]): Array<{ role: 'user' | 'assis
     out.push({ role: m.role, text });
   }
   return out.reverse();
-}
-
-/**
- * Joined text of everything the agent has ALREADY seen — every message EXCEPT
- * the current turn (the last user message). Used for "already in context"
- * suppression; MUST exclude the current turn or the triggering mention would
- * suppress its own pointer (eng-review/Codex fix). Capped for scan cost.
- */
-function getPriorContextText(messages: AgentMessage[]): string {
-  let lastUserIdx = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role === 'user') { lastUserIdx = i; break; }
-  }
-  const parts: string[] = [];
-  for (let i = 0; i < messages.length; i++) {
-    if (i === lastUserIdx) continue;
-    const t = messageText(messages[i]?.content);
-    if (t) parts.push(t);
-  }
-  return parts.join('\n').slice(-20_000);
 }
 
 /** Common airport → timezone mapping */

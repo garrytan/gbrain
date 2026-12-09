@@ -34,6 +34,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { PageTwinRow } from '../engine-sql/search-reads.ts';
 import type { SearchResult } from '../types.ts';
 import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
+import { truncateUtf8 } from '../text-safe.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { type IdentityTierOpts, isExcludedIdentity } from './alias-hop.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
@@ -205,7 +206,7 @@ async function readTarget(engine: BrainEngine, sourceId: string, slug: string, s
     if (!lead.trim()) return null;
     return {
       page_id: page.id, slug: page.slug, title: page.title, type: page.type, source_id: page.source_id ?? sourceId,
-      chunk_text: lead.slice(0, INJECTED_LEAD_CHARS), chunk_source: 'compiled_truth', chunk_id: 0, chunk_index: 0,
+      chunk_text: truncateUtf8(lead, INJECTED_LEAD_CHARS), chunk_source: 'compiled_truth', chunk_id: 0, chunk_index: 0,
       score, base_score: score, stale: false,
     };
   } catch {

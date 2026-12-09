@@ -918,7 +918,7 @@ function cutToFit(b: Block, remaining: number, titleMax: number, tokenizer: 'cl1
     }
     if (b.selected.size === 0) {
       const p = b.doc.pieces[i];
-      p.text = sliceToTokenCount(p.text.slice(0, atomicRedactionSplit(p.text, EVIDENCE_BLOCK_CHAR_CAP)), remaining, tokenizer);
+      p.text = sliceToTokenCount(p.text.slice(0, safeSplitIndex(p.text, atomicRedactionSplit(p.text, EVIDENCE_BLOCK_CHAR_CAP))), remaining, tokenizer);
       p.end = p.start + p.text.length;
       p.tok = pieceTokens(p.text, tokenizer);
       b.selected.add(i);
@@ -1045,7 +1045,7 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
       let title = firstChunk.title;
       if (countEvidenceTokens(title, tokenizer) > room - CUT_BODY_MIN) title = sliceToTokenCount(title, Math.max(0, room - CUT_BODY_MIN), tokenizer);
       const bodyRoom = room - countEvidenceTokens(title, tokenizer);
-      const source = firstChunk.text.slice(0, atomicRedactionSplit(firstChunk.text, EVIDENCE_BLOCK_CHAR_CAP));
+      const source = firstChunk.text.slice(0, safeSplitIndex(firstChunk.text, atomicRedactionSplit(firstChunk.text, EVIDENCE_BLOCK_CHAR_CAP)));
       let end = 0;
       let used = 0;
       for (const piece of splitPieces(source)) {
@@ -1054,7 +1054,7 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
         used += t;
         end = piece.end;
       }
-      const body = end > 0 ? source.slice(0, atomicRedactionSplit(source, end)).replace(/\s+$/, '') : sliceToTokenCount(source, Math.max(0, bodyRoom), tokenizer);
+      const body = end > 0 ? source.slice(0, safeSplitIndex(source, atomicRedactionSplit(source, end))).replace(/\s+$/, '') : sliceToTokenCount(source, Math.max(0, bodyRoom), tokenizer);
       Object.assign(firstChunk, { title, text: body + EVIDENCE_CUT_MARKER, cut: true });
       remaining -= chunkCost(firstChunk);
     }
@@ -1564,7 +1564,7 @@ export function capDeliveredSnippets<T extends SearchResult & { delivered?: Deli
   let markerOmitted = false;
   const out = results.map(r => {
     if (typeof r.chunk_text !== 'string' || r.chunk_text.length <= cap || r.delivered?.reason === 'long_page') return r;
-    let keep = atomicRedactionSplit(r.chunk_text, cap, { keepLeading: true }); if (keep >= r.chunk_text.length) return r;
+    let keep = safeSplitIndex(r.chunk_text, atomicRedactionSplit(r.chunk_text, cap, { keepLeading: true })); if (keep >= r.chunk_text.length) return r;
     any = true;
     let text = r.chunk_text.slice(0, keep) + buildSnippetMarker(r.slug, r.chunk_text.length - keep, r.follow_up);
     if (delivery.auto_packing) {
