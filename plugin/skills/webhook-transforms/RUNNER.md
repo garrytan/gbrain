@@ -24,6 +24,9 @@ const BASE = process.env.WEBHOOK_STATE_DIR || path.join(process.env.GBRAIN_HOME 
 const LOCK_STALE_MS = 10 * 60 * 1000;
 const GBRAIN_TIMEOUT_MS = Number(process.env.WEBHOOK_GBRAIN_TIMEOUT_MS || 15000);
 const SYNC_TIMEOUT_MS = Number(process.env.WEBHOOK_SYNC_TIMEOUT_MS || 60000);
+const RECONCILE_MAX_RETRIES = Math.max(1, Number(process.env.WEBHOOK_RECONCILE_MAX_RETRIES || 5));
+const RECONCILE_BACKOFF_BASE_MS = Math.max(1000, Number(process.env.WEBHOOK_RECONCILE_BACKOFF_BASE_MS || 30_000));
+const RECONCILE_BACKOFF_MAX_MS = Math.max(RECONCILE_BACKOFF_BASE_MS, Number(process.env.WEBHOOK_RECONCILE_BACKOFF_MAX_MS || 15 * 60 * 1000));
 
 function eventKey(source, eventId) {
   return crypto.createHash("sha256").update(`${source}:${eventId}`).digest("hex");
@@ -67,51 +70,119 @@ function appendLedger(source, rec) {
   fs.appendFileSync(f, JSON.stringify({ ...rec, updatedAt: new Date().toISOString() }) + "\n", { mode: 0o600 });
 }
 
+function writePendingRecord(pendingPath, meta) {
+  writeFileAtomic(pendingPath, JSON.stringify(meta) + "\n");
+}
+
 function archiveReplay(pendingPath, source, eventId) {
   if (!pendingPath || !fs.existsSync(pendingPath)) return null;
-  const dst = path.join(BASE, "dead-letter", `replay-${Date.now()}-${eventKey(source, eventId).slice(0, 16)}.json`);
+  const dst = path.join(BASE, "dead-letter", `replay-${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${eventKey(source, eventId).slice(0, 16)}.json`);
   fs.renameSync(pendingPath, dst);
   return dst;
 }
 
 function writeDeadLetter(source, eventId, errorCode, extra = {}) {
-  const file = path.join(BASE, "dead-letter", `${Date.now()}-${eventKey(source, eventId).slice(0, 16)}.json`);
+  const file = path.join(BASE, "dead-letter", `${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${eventKey(source, eventId).slice(0, 16)}.json`);
   const body = { source, eventId, error_code: errorCode, failedAt: new Date().toISOString(), ...extra };
   writeFileAtomic(file, JSON.stringify(body, null, 2) + "\n");
   return file;
 }
 
 function classifyError(err) {
-  if (err?.code === "ETIMEDOUT") return { http: 503, code: "gbrain_timeout" };
+  if (err?.code === "ETIMEDOUT") return { http: 503, code: "gbrain_timeout", permanent: false };
   const raw = `${err?.stdout || ""}\n${err?.stderr || ""}`;
-  if (/\b(confirmation_required|exit 3)\b/i.test(raw) || err?.status === 3) return { http: 422, code: "confirmation_required" };
-  if (/\b(permission_denied|forbidden|auth|unauthorized)\b/i.test(raw)) return { http: 403, code: "auth_or_scope_refused" };
-  if (/\b(invalid_|usage|unknown option)\b/i.test(raw) || err?.status === 2) return { http: 503, code: "cli_usage" };
-  return { http: 503, code: err?.status ? `gbrain_exit_${err.status}` : "internal_error" };
+  if (/\b(confirmation_required|exit 3)\b/i.test(raw) || err?.status === 3) return { http: 422, code: "confirmation_required", permanent: true };
+  if (/\b(permission_denied|forbidden|auth|unauthorized|source_binding_required|insufficient_scope)\b/i.test(raw)) return { http: 403, code: "auth_or_scope_refused", permanent: true };
+  if (/\b(invalid_|usage|unknown option)\b/i.test(raw) || err?.status === 2) return { http: 503, code: "cli_usage", permanent: true };
+  return { http: 503, code: err?.status ? `gbrain_exit_${err.status}` : "internal_error", permanent: false };
+}
+
+function openExclusiveLock(lockPath, owner) {
+  const fd = fs.openSync(lockPath, "wx", 0o600);
+  try {
+    fs.writeSync(fd, owner);
+    fs.fsyncSync(fd);
+    const ino = fs.fstatSync(fd).ino;
+    return { fd, owner, ino };
+  } catch (e) {
+    try { fs.closeSync(fd); } catch {}
+    try { fs.unlinkSync(lockPath); } catch {}
+    throw e;
+  }
 }
 
 function acquireLock(lockPath) {
   const owner = `${process.pid}:${crypto.randomUUID()}`;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  try {
+    return openExclusiveLock(lockPath, owner);
+  } catch (e) {
+    if (e.code !== "EEXIST") throw e;
+  }
+  let staleStat;
+  try {
+    staleStat = fs.statSync(lockPath);
+  } catch {
+    return null;
+  }
+  if (Date.now() - staleStat.mtimeMs <= LOCK_STALE_MS) return null;
+
+  // Serialize stale-lock takeover behind an exclusive .reclaim guard and re-verify
+  // inode + staleness so concurrent reclaimers can never unlink each other's fresh lock.
+  const reclaimPath = `${lockPath}.reclaim`;
+  const reclaimOwner = `${process.pid}:${crypto.randomUUID()}`;
+  let reclaimLock = null;
+  for (let attempt = 0; attempt < 2 && !reclaimLock; attempt++) {
     try {
-      const fd = fs.openSync(lockPath, "wx", 0o600);
-      fs.writeSync(fd, owner);
-      return { fd, owner };
+      reclaimLock = openExclusiveLock(reclaimPath, reclaimOwner);
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
       try {
-        if (Date.now() - fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS) fs.rmSync(lockPath, { force: true });
-        else return null;
-      } catch { return null; }
+        const rStat = fs.statSync(reclaimPath);
+        if (Date.now() - rStat.mtimeMs > LOCK_STALE_MS && attempt === 0) {
+          try { fs.unlinkSync(reclaimPath); } catch {}
+          continue;
+        }
+      } catch {}
+      return null;
     }
   }
-  return null;
+  if (!reclaimLock) return null;
+
+  try {
+    let curStat;
+    try {
+      curStat = fs.statSync(lockPath);
+    } catch (e) {
+      if (e.code === "ENOENT") {
+        try { return openExclusiveLock(lockPath, owner); } catch (e2) { if (e2.code === "EEXIST") return null; throw e2; }
+      }
+      return null;
+    }
+    if (curStat.ino !== staleStat.ino || Date.now() - curStat.mtimeMs <= LOCK_STALE_MS) return null;
+    fs.unlinkSync(lockPath);
+    try {
+      const fresh = openExclusiveLock(lockPath, owner);
+      if (fs.statSync(lockPath).ino !== fresh.ino || fs.readFileSync(lockPath, "utf8") !== owner) {
+        releaseLock(lockPath, fresh);
+        return null;
+      }
+      return fresh;
+    } catch (e) {
+      if (e.code === "EEXIST") return null;
+      throw e;
+    }
+  } finally {
+    releaseLock(reclaimPath, reclaimLock);
+  }
 }
 
 function releaseLock(lockPath, lock) {
   try { fs.closeSync(lock.fd); } catch {}
   try {
-    if (fs.readFileSync(lockPath, "utf8") === lock.owner) fs.rmSync(lockPath, { force: true });
+    const st = fs.statSync(lockPath);
+    if (st.ino === lock.ino && fs.readFileSync(lockPath, "utf8") === lock.owner) {
+      fs.unlinkSync(lockPath);
+    }
   } catch {}
 }
 
@@ -140,8 +211,9 @@ export function ingest(routeSource, rawBodyBuf, headers) {
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gbrain-wh-"));
+  let prev = null;
   try {
-    const prev = readLedger(doc.source).get(doc.eventId) || { eventId: doc.eventId, status: "new", timeline_done: [] };
+    prev = readLedger(doc.source).get(doc.eventId) || { eventId: doc.eventId, status: "new", timeline_done: [] };
     if (prev.status === "complete") return { http: 200, status: "duplicate_noop", slug: doc.slug };
     if (prev.status === "dead_lettered") {
       // Never auto-complete or silently retry a dead-lettered write; require explicit requeueDeadLetter() after inspection.
@@ -180,6 +252,8 @@ export function ingest(routeSource, rawBodyBuf, headers) {
       }
       if (st.state !== "committed") return { http: 202, status: "write_pending", request_id: prev.request_id };
       prev.status = "page_written";
+      prev.timeline_date = prev.timeline_date || new Date().toISOString().slice(0, 10);
+      writePendingRecord(pendingPath, { source: doc.source, eventId: doc.eventId, slug: doc.slug, contacts: doc.contacts, request_id: prev.request_id, status: "page_written", sync_source: syncSource, timeline_date: prev.timeline_date, retry_count: 0, next_retry_at: 0 });
       appendLedger(doc.source, prev);
     }
 
@@ -199,7 +273,7 @@ export function ingest(routeSource, rawBodyBuf, headers) {
             return { http: 503, status: "dead_lettered", error_code: "write_request_missing_id", dead_letter: dl };
           }
           // Persist private 0600 continuation + replay copy atomically until committed and synced
-          writeFileAtomic(pendingPath, JSON.stringify({ source: doc.source, eventId: doc.eventId, slug: doc.slug, contacts: doc.contacts, request_id: reqId, sync_source: syncSource, markdown: doc.markdown }) + "\n");
+          writePendingRecord(pendingPath, { source: doc.source, eventId: doc.eventId, slug: doc.slug, contacts: doc.contacts, request_id: reqId, status: "write_pending", sync_source: syncSource, markdown: doc.markdown, retry_count: 0, next_retry_at: 0 });
           appendLedger(doc.source, { ...prev, status: "write_pending", request_id: reqId, sync_source: syncSource });
           return { http: 202, status: "write_pending", request_id: reqId };
         }
@@ -207,16 +281,33 @@ export function ingest(routeSource, rawBodyBuf, headers) {
       }
       prev.status = "page_written";
       prev.sync_source = syncSource;
+      prev.timeline_date = prev.timeline_date || new Date().toISOString().slice(0, 10);
+      // Persist pending continuation record BEFORE post-put timeline/sync so a
+      // sync failure never strands a delivery in page_written without recovery.
+      writePendingRecord(pendingPath, { source: doc.source, eventId: doc.eventId, slug: doc.slug, contacts: doc.contacts, request_id: null, status: "page_written", sync_source: syncSource, timeline_date: prev.timeline_date, retry_count: 0, next_retry_at: 0 });
       appendLedger(doc.source, prev);
     }
 
     if (prev.status !== "page_written") {
       throw new Error(`unexpected_ledger_state:${prev.status}`);
     }
+    if (!fs.existsSync(pendingPath)) {
+      prev.timeline_date = prev.timeline_date || new Date().toISOString().slice(0, 10);
+      writePendingRecord(pendingPath, { source: doc.source, eventId: doc.eventId, slug: doc.slug, contacts: doc.contacts, request_id: prev.request_id ?? null, status: "page_written", sync_source: syncSource, timeline_date: prev.timeline_date, retry_count: 0, next_retry_at: 0 });
+    }
     return finishPageAndSync({ ...doc, sync_source: syncSource }, prev, pendingPath);
   } catch (err) {
     const c = classifyError(err);
-    const dl = writeDeadLetter(doc.source, doc.eventId, c.code);
+    if (prev?.status === "page_written" && !c.permanent) {
+      // Keep the pending replay record on disk so reconcilePending() or a retry
+      // finishes timeline-add + sync without dead-letter flooding or stranding.
+      return { http: c.http, status: "retry_pending", error_code: c.code };
+    }
+    const replay = archiveReplay(pendingPath, doc.source, doc.eventId);
+    const dl = writeDeadLetter(doc.source, doc.eventId, c.code, replay ? { replay_path: replay } : {});
+    if (c.permanent && prev) {
+      appendLedger(doc.source, { ...prev, status: "dead_lettered", request_id: null });
+    }
     return { http: c.http, status: "dead_lettered", error_code: c.code, dead_letter: dl };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -227,10 +318,15 @@ export function ingest(routeSource, rawBodyBuf, headers) {
 function finishPageAndSync(doc, prev, pendingPath) {
   const syncSource = doc.sync_source ?? resolveSyncSource();
   const env = gbrainEnv(syncSource);
-  // 2. Exact-match person resolution & timeline-add bound to the same GBRAIN_SOURCE
-  const today = new Date().toISOString().slice(0, 10);
+  // 2. Exact-match person resolution & idempotent timeline-add bound to GBRAIN_SOURCE
+  if (!prev.timeline_date) {
+    prev.timeline_date = doc.timeline_date || new Date().toISOString().slice(0, 10);
+    appendLedger(doc.source, prev);
+  }
+  const entryDate = prev.timeline_date;
+  if (!Array.isArray(prev.timeline_done)) prev.timeline_done = [];
   const doneSlugs = new Set(prev.timeline_slugs || []);
-  for (const contact of doc.contacts) {
+  for (const contact of doc.contacts || []) {
     if (prev.timeline_done.includes(contact)) continue;
     const whoRaw = execFileSync("gbrain", ["whois", "--", contact, "--json"], { env, encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
     const who = JSON.parse(whoRaw || "{}");
@@ -238,7 +334,12 @@ function finishPageAndSync(doc, prev, pendingPath) {
     const sameSource = !syncSource || !match?.source_id || match.source_id === syncSource;
     const slug = (match?.slug && sameSource) ? match.slug : null;
     if (slug && !doneSlugs.has(slug)) {
-      execFileSync("gbrain", ["timeline-add", slug, today, `Inbound ${doc.source} (${doc.eventId}) -> ${doc.slug}`], { env, timeout: GBRAIN_TIMEOUT_MS, stdio: "pipe" });
+      const tlReqId = `wt-tl-${crypto.createHash("sha256").update(`${doc.source}:${doc.eventId}:${slug}`).digest("hex").slice(0, 32)}`;
+      execFileSync(
+        "gbrain",
+        ["timeline-add", slug, entryDate, `Inbound ${doc.source} (${doc.eventId}) -> ${doc.slug}`, "--request-id", tlReqId, "--json"],
+        { env, encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] },
+      );
       doneSlugs.add(slug);
     }
     prev.timeline_done.push(contact);
@@ -277,29 +378,60 @@ export function requeueDeadLetter(source, eventId) {
   }
 }
 
-// Local reconciler for write_pending deliveries (isolated per file; not_found scoped ONLY to write-request)
+// Local reconciler for write_pending and page_written deliveries (isolated per file; never deletes on read error)
 export function reconcilePending() {
   ensureDirs();
   const pendingDir = path.join(BASE, "pending");
   const results = [];
   for (const file of fs.readdirSync(pendingDir).filter((f) => f.endsWith(".json"))) {
     const p = path.join(pendingDir, file);
+    let rawText;
+    try {
+      rawText = fs.readFileSync(p, "utf8");
+    } catch (err) {
+      if (err?.code === "ENOENT") continue;
+      // Keep transient I/O/read errors pending for retry; never delete the replay record.
+      results.push({ file, status: "retry_pending", error_code: "pending_read_error" });
+      continue;
+    }
     let meta;
     try {
-      meta = JSON.parse(fs.readFileSync(p, "utf8"));
-      if (!meta?.source || !meta?.eventId || !meta?.request_id) throw new Error("invalid_pending_meta");
+      meta = JSON.parse(rawText);
+      const validMeta = meta && typeof meta === "object" && !Array.isArray(meta)
+        && typeof meta.source === "string" && meta.source
+        && typeof meta.eventId === "string" && meta.eventId
+        && (meta.request_id || meta.status === "page_written");
+      if (!validMeta) throw new Error("invalid_pending_meta");
     } catch {
-      writeDeadLetter("reconcile", file.replace(/\.json$/, ""), "corrupt_pending_record");
-      fs.rmSync(p, { force: true });
-      results.push({ file, status: "dead_lettered", error_code: "corrupt_pending_record" });
+      const fileStem = file.replace(/\.json$/, "");
+      try {
+        const replay = archiveReplay(p, "reconcile", fileStem);
+        writeDeadLetter("reconcile", fileStem, "corrupt_pending_record", replay ? { replay_path: replay } : {});
+        results.push({ file, status: "dead_lettered", error_code: "corrupt_pending_record", ...(replay ? { replay_path: replay } : {}) });
+      } catch {
+        results.push({ file, status: "retry_pending", error_code: "quarantine_failed" });
+      }
+      continue;
+    }
+    if (typeof meta.next_retry_at === "number" && Date.now() < meta.next_retry_at) {
+      results.push({ eventId: meta.eventId, status: "backoff", next_retry_at: meta.next_retry_at });
       continue;
     }
     const key = eventKey(meta.source, meta.eventId);
     const lockPath = path.join(BASE, "locks", `${key}.lock`);
     const lock = acquireLock(lockPath);
     if (lock === null) continue;
+    let prev = null;
     try {
-      const prev = readLedger(meta.source).get(meta.eventId) || { eventId: meta.eventId, status: "write_pending", request_id: meta.request_id, sync_source: meta.sync_source ?? null, timeline_done: [], timeline_slugs: [] };
+      prev = readLedger(meta.source).get(meta.eventId) || {
+        eventId: meta.eventId,
+        status: meta.status === "page_written" ? "page_written" : "write_pending",
+        request_id: meta.request_id ?? null,
+        sync_source: meta.sync_source ?? null,
+        timeline_date: meta.timeline_date ?? null,
+        timeline_done: [],
+        timeline_slugs: [],
+      };
       if (prev.status === "complete") { fs.rmSync(p, { force: true }); continue; }
       if (prev.status !== "write_pending" && prev.status !== "page_written") {
         const replay = archiveReplay(p, meta.source, meta.eventId);
@@ -335,14 +467,26 @@ export function reconcilePending() {
           continue;
         }
         prev.status = "page_written";
+        prev.timeline_date = prev.timeline_date || new Date().toISOString().slice(0, 10);
+        writePendingRecord(p, { ...meta, status: "page_written", timeline_date: prev.timeline_date, retry_count: 0, next_retry_at: 0 });
         appendLedger(meta.source, prev);
       }
-      // Only confirmed page_written reaches finishPageAndSync; downstream errors keep pending for retry
+      // Only confirmed page_written reaches finishPageAndSync; downstream errors schedule bounded retries
       if (prev.status === "page_written") results.push(finishPageAndSync(meta, prev, p));
     } catch (err) {
       const c = classifyError(err);
-      writeDeadLetter(meta.source, meta.eventId, c.code);
-      results.push({ eventId: meta.eventId, status: "error", error_code: c.code });
+      const retries = (Number(meta.retry_count) || 0) + 1;
+      if (c.permanent || retries >= RECONCILE_MAX_RETRIES) {
+        const replay = archiveReplay(p, meta.source, meta.eventId);
+        writeDeadLetter(meta.source, meta.eventId, c.code, { retries, ...(replay ? { replay_path: replay } : {}) });
+        if (prev) appendLedger(meta.source, { ...prev, status: "dead_lettered", request_id: null });
+        results.push({ eventId: meta.eventId, status: "dead_lettered", error_code: c.code, retries });
+      } else {
+        const delayMs = Math.min(RECONCILE_BACKOFF_BASE_MS * (2 ** (retries - 1)), RECONCILE_BACKOFF_MAX_MS);
+        const nextRetryAt = Date.now() + delayMs;
+        writePendingRecord(p, { ...meta, status: prev?.status || meta.status, retry_count: retries, next_retry_at: nextRetryAt, last_error_code: c.code });
+        results.push({ eventId: meta.eventId, status: "retry_scheduled", error_code: c.code, retries, next_retry_at: nextRetryAt });
+      }
     } finally {
       releaseLock(lockPath, lock);
     }
@@ -351,7 +495,7 @@ export function reconcilePending() {
 }
 
 // Loopback HTTP listener enforcing route allowlist & streaming <= 1 MiB cap BEFORE buffering
-export function createServer() {
+export function createServer(ingestFn = ingest) {
   return http.createServer((req, res) => {
     const m = /^\/webhooks\/([a-z0-9_-]+)$/.exec(String(req.url || "").split("?")[0]);
     if (req.method !== "POST" || !m || !ALLOWED_SOURCES.has(m[1])) {
@@ -361,20 +505,35 @@ export function createServer() {
     const routeSource = m[1];
     const chunks = [];
     let bytes = 0, aborted = false;
+    req.on("error", (err) => {
+      aborted = true;
+      const code = typeof err?.code === "string" && /^[A-Z0-9_]+$/i.test(err.code) ? err.code : "stream_error";
+      console.error(`[webhook-transforms] request stream error (${routeSource}): ${code}`);
+      if (!res.headersSent) res.writeHead(400, { "content-type": "application/json" }).end('{"error":"request_stream_error"}\n');
+    });
     req.on("data", (c) => {
+      if (aborted) return;
       bytes += c.length;
       if (bytes > MAX_BYTES) {
         aborted = true;
-        res.writeHead(413, { "content-type": "application/json" }).end('{"error":"payload_too_large"}\n');
-        req.destroy();
+        res.writeHead(413, { "content-type": "application/json" }).end('{"error":"payload_too_large"}\n', () => req.destroy());
         return;
       }
       chunks.push(c);
     });
     req.on("end", () => {
       if (aborted) return;
-      const out = ingest(routeSource, Buffer.concat(chunks), req.headers);
-      res.writeHead(out.http, { "content-type": "application/json" }).end(JSON.stringify(out) + "\n");
+      Promise.resolve()
+        .then(() => ingestFn(routeSource, Buffer.concat(chunks), req.headers))
+        .then((out) => {
+          const status = Number.isInteger(out?.http) ? out.http : 500;
+          if (!res.headersSent) res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(out) + "\n");
+        })
+        .catch((err) => {
+          const code = typeof err?.code === "string" && /^[A-Z0-9_]+$/i.test(err.code) ? err.code : "internal_error";
+          console.error(`[webhook-transforms] unhandled ingest error (${routeSource}): ${code}`);
+          if (!res.headersSent) res.writeHead(503, { "content-type": "application/json" }).end('{"http":503,"status":"error","error_code":"internal_error"}\n');
+        });
     });
   });
 }

@@ -251,8 +251,9 @@ emit = sys.argv[3] if len(sys.argv) > 3 and sys.argv[2] == "--emit" else None
 now = datetime.datetime.now(datetime.timezone.utc)
 today = now.strftime("%Y%m%d")
 cutoff = (now - datetime.timedelta(days=90)).strftime("%Y%m%d")
-kept, recurring_kept, recurring_skipped, sample, records = 0, 0, 0, [], []
+kept, recurring_kept, recurring_skipped, cancelled_skipped, sample, records = 0, 0, 0, 0, [], []
 in_ev, buf = False, []
+masters, master_by_uid, overrides, override_dates_by_uid = [], {}, {}, {}
 def expand_dates(d0, rr, exdates):
     if not rr: return ([d0] if cutoff <= d0 <= today and d0 not in exdates else []), False
     parts = dict(kv.split("=", 1) for kv in rr.strip().split(";") if "=" in kv)
@@ -270,33 +271,65 @@ def expand_dates(d0, rr, exdates):
         if s >= cutoff and s not in exdates: out.append(s)
         cur += datetime.timedelta(days=step * iv); n += 1
     return out, False
-def flush(lines):
-    global kept, recurring_kept, recurring_skipped
+def parse_event(lines):
     blk = re.sub(r"\r?\n[ \t]", "", "\n".join(lines))
-    dt = re.search(r"DTSTART[^:]*:(\d{8})", blk)
+    uid = (re.search(r"^UID[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
+    status = (re.search(r"^STATUS[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip().upper()
+    dt = re.search(r"^DTSTART[^:]*:(\d{8})", blk, re.M)
+    rec_m = re.search(r"^RECURRENCE-ID[^:]*:(\d{8})", blk, re.M)
+    if not dt and status != "CANCELLED": return
+    seq_m = re.search(r"^SEQUENCE[^:]*:(\d+)", blk, re.M)
     rrule = re.search(r"^RRULE:(.*)$", blk, re.M)
-    if not dt: return
     exd = {d for m in re.findall(r"^EXDATE[^:]*:(.*)$", blk, re.M) for d in re.findall(r"\d{8}", m)}
-    dates, skipped = expand_dates(dt.group(1), rrule.group(1) if rrule else None, exd)
-    if skipped: recurring_skipped += 1; return
-    if not dates: return
-    if rrule: recurring_kept += len(dates)
     title = (re.search(r"^SUMMARY[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
     attendees = re.findall(r"^ATTENDEE[^\n]*?:mailto:([^\s;\r\n]+)", blk, re.I | re.M)
-    for d in dates:
-        kept += 1; records.append({"date": d, "title": title, "recurring": bool(rrule), "attendees": attendees})
-        if len(sample) < 5: sample.append({"date": d, "recurring": bool(rrule), "attendee_count": len(attendees)})
+    ev = {
+        "uid": uid, "status": status, "rec_date": rec_m.group(1) if rec_m else None,
+        "seq": int(seq_m.group(1)) if seq_m else 0, "dt": dt.group(1) if dt else None,
+        "rrule": rrule.group(1) if rrule else None, "exd": exd, "title": title, "attendees": attendees,
+    }
+    if uid and ev["rec_date"]:
+        key = (uid, ev["rec_date"])
+        override_dates_by_uid.setdefault(uid, set()).add(ev["rec_date"])
+        if key not in overrides or ev["seq"] >= overrides[key]["seq"]:
+            overrides[key] = ev
+    elif uid:
+        if uid not in master_by_uid or ev["seq"] >= master_by_uid[uid]["seq"]:
+            master_by_uid[uid] = ev
+    else:
+        masters.append(ev)
 with open(src, encoding="utf-8", errors="replace") as f:
     for line in f:
         s = line.rstrip("\r\n")
         if s == "BEGIN:VEVENT": in_ev, buf = True, []
-        elif s == "END:VEVENT" and in_ev: flush(buf); in_ev, buf = False, []
+        elif s == "END:VEVENT" and in_ev: parse_event(buf); in_ev, buf = False, []
         elif in_ev: buf.append(s)
+cancelled_uids = set()
+for ev in list(master_by_uid.values()) + masters:
+    if ev["status"] == "CANCELLED":
+        cancelled_skipped += 1
+        if ev["uid"]: cancelled_uids.add(ev["uid"])
+        continue
+    exd = ev["exd"] | override_dates_by_uid.get(ev["uid"], set())
+    dates, skipped = expand_dates(ev["dt"], ev["rrule"], exd)
+    if skipped: recurring_skipped += 1; continue
+    if not dates: continue
+    if ev["rrule"]: recurring_kept += len(dates)
+    for d in dates:
+        kept += 1; records.append({"date": d, "uid": ev["uid"], "title": ev["title"], "recurring": bool(ev["rrule"]), "attendees": ev["attendees"]})
+        if len(sample) < 5: sample.append({"date": d, "recurring": bool(ev["rrule"]), "attendee_count": len(ev["attendees"])})
+for ov in overrides.values():
+    if ov["status"] == "CANCELLED" or ov["uid"] in cancelled_uids:
+        cancelled_skipped += 1; continue
+    if ov["dt"] and cutoff <= ov["dt"] <= today:
+        kept += 1; recurring_kept += 1
+        records.append({"date": ov["dt"], "uid": ov["uid"], "title": ov["title"], "recurring": True, "attendees": ov["attendees"]})
+        if len(sample) < 5: sample.append({"date": ov["dt"], "recurring": True, "attendee_count": len(ov["attendees"])})
 if emit:
     fd = os.open(emit, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as out:
         for r in records: out.write(json.dumps(r) + "\n")
-print(json.dumps({"events_in_window": kept, "recurring_active": recurring_kept, "recurring_skipped_complex": recurring_skipped, "emitted_jsonl": emit, "masked_sample": sample}, indent=2))
+print(json.dumps({"events_in_window": kept, "recurring_active": recurring_kept, "recurring_skipped_complex": recurring_skipped, "cancelled_skipped": cancelled_skipped, "emitted_jsonl": emit, "masked_sample": sample}, indent=2))
 PY
 ```
 
@@ -410,27 +443,68 @@ import json, os, sys
 src = sys.argv[1]
 emit = sys.argv[3] if len(sys.argv) > 3 and sys.argv[2] == "--emit" else None
 data = json.load(open(src, encoding="utf-8"))
-items = data if isinstance(data, list) else data.get("conversations", [])
+if isinstance(data, list):
+    items = data
+elif isinstance(data, dict) and isinstance(data.get("conversations"), list):
+    items = data["conversations"]
+else:
+    sys.stderr.write("Unsupported conversation export schema: expected JSON list or {conversations: [...]}\n")
+    sys.exit(1)
+def msg_text(msg):
+    content = msg.get("content")
+    if isinstance(content, str) and content.strip():
+        return content.strip()
+    if isinstance(content, list):
+        parts = []
+        for b in content:
+            if isinstance(b, str) and b.strip():
+                parts.append(b.strip())
+            elif isinstance(b, dict) and b.get("type", "text") == "text" and isinstance(b.get("text"), str) and b["text"].strip():
+                parts.append(b["text"].strip())
+        if parts:
+            return "\n".join(parts)
+    if isinstance(content, dict) and isinstance(content.get("parts"), list):
+        t = " ".join(str(p) for p in content["parts"] if isinstance(p, str)).strip()
+        if t:
+            return t
+    t = msg.get("text")
+    return t.strip() if isinstance(t, str) else ""
 def extract_turns(c):
-    if isinstance(c.get("messages"), list):
-        return [m for m in c["messages"] if isinstance(m, dict) and (m.get("role") or m.get("sender")) in ("user", "assistant", "human")]
-    m = c.get("mapping") or {}
-    if not isinstance(m, dict): return []
-    cur, seen, chain = c.get("current_node"), set(), []
-    while cur and cur not in seen and cur in m:
-        seen.add(cur); chain.append(m[cur]); cur = (m[cur] or {}).get("parent")
-    turns = []
-    for node in reversed(chain):
-        msg = (node or {}).get("message") or {}
-        role = ((msg.get("author") or {}).get("role")) or ""
-        text = " ".join(str(p) for p in ((msg.get("content") or {}).get("parts") or []) if isinstance(p, str)).strip()
-        if role in ("user", "assistant") and text: turns.append({"role": role, "text": text})
-    return turns
+    if not isinstance(c, dict):
+        raise ValueError("Conversation entry must be a JSON object")
+    if isinstance(c.get("chat_messages"), list) or isinstance(c.get("messages"), list):
+        raw_msgs = c["chat_messages"] if isinstance(c.get("chat_messages"), list) else c["messages"]
+        turns = []
+        for m in raw_msgs:
+            if not isinstance(m, dict): continue
+            raw_role = str(m.get("role") or m.get("sender") or "").lower()
+            if raw_role not in ("user", "assistant", "human"): continue
+            role = "user" if raw_role == "human" else raw_role
+            text = msg_text(m)
+            if text: turns.append({"role": role, "text": text})
+        return turns
+    if isinstance(c.get("mapping"), dict):
+        m = c["mapping"]
+        cur, seen, chain = c.get("current_node"), set(), []
+        while cur and cur not in seen and cur in m:
+            seen.add(cur); chain.append(m[cur]); cur = (m[cur] or {}).get("parent")
+        turns = []
+        for node in reversed(chain):
+            msg = (node or {}).get("message") or {}
+            role = str((msg.get("author") or {}).get("role") or "").lower()
+            text = msg_text(msg)
+            if role in ("user", "assistant") and text: turns.append({"role": role, "text": text})
+        return turns
+    raise ValueError(f"Unrecognized conversation export schema (expected chat_messages, messages, or mapping; saw keys {sorted(c.keys())[:10]})")
 subs = []
 for idx, c in enumerate(items):
-    turns = extract_turns(c)
+    try:
+        turns = extract_turns(c)
+    except ValueError as e:
+        sys.stderr.write(f"Conversation #{idx}: {e}\n")
+        sys.exit(1)
     if len(turns) >= 6:
-        subs.append({"index": idx, "id": str(c.get("id", "")), "title": str(c.get("title") or ""), "turn_count": len(turns), "turns": turns})
+        subs.append({"index": idx, "id": str(c.get("id") or c.get("uuid") or ""), "title": str(c.get("title") or c.get("name") or ""), "turn_count": len(turns), "turns": turns})
 sample = [{"record": i + 1, "turn_count": s["turn_count"], "title_chars": len(s["title"])} for i, s in enumerate(subs[:5])]
 if emit:
     fd = os.open(emit, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

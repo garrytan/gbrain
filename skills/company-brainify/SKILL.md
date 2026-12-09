@@ -175,12 +175,14 @@ decides):
 - **Never use `gbrain forget` for sanitization:** it leaves Markdown intact.
   Delete the underlying Markdown row/section and run `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>` when autopilot is live) then `gbrain sweep --once`.
 
-### Run Setup (Persisted via Fixed Pointer for Stateless Shells)
+### Run Setup (Run-Specific Env File — No Mutable Singleton)
 
-Write a fixed pointer file `BRAINIFY_CURRENT="${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"`
-(mode `0600`) so **every subsequent shell block** finds the active run with
-zero unbound variables (note: `GBRAIN_HOME` is the parent directory whose
-`.gbrain/` holds config; default is `$HOME`):
+Write a **run-specific** env file `BRAINIFY_RUN_ENV="$RUN_DIR/env.sh"` (mode
+`0600`) inside an exclusive `0700` run directory — **never** a shared mutable
+singleton pointer — so concurrent or interleaved runs for different companies
+can never overwrite each other's staging path, manifest, or remote binding
+(note: `GBRAIN_HOME` is the parent directory whose `.gbrain/` holds config;
+default is `$HOME`):
 
 ```bash
 set -euo pipefail
@@ -207,15 +209,17 @@ fi
 SOURCE_REV="$(git -C "$SOURCE_REPO" rev-parse HEAD 2>/dev/null || true)"
 
 STATE_ROOT="$CONFIG_DIR/backups"
-RUN_ID="$(date -u +%Y%m%d-%H%M%SZ)-$$"
+RUN_ID="$(date -u +%Y%m%d-%H%M%SZ)-$$-$RANDOM"
 RUN_DIR="$STATE_ROOT/brainify-$RUN_ID"
-(umask 077; mkdir -p "$RUN_DIR/meta" "$RUN_DIR/staging")
+(umask 077; mkdir -p "$STATE_ROOT" && mkdir "$RUN_DIR" && mkdir -p "$RUN_DIR/meta" "$RUN_DIR/staging")
+BRAINIFY_RUN_ENV="$RUN_DIR/env.sh"
 
 # One canonical sensitive regex shared across Phases 1, 2, and 4 (avoids false-matching "pipeline")
 SENSITIVE_RE='salary|equity|carry|comp change|bonus|departure|considering leaving|flight risk|retention|underperform|picking up slack|performance review|performance improvement plan|management risk|hard conversation|nervou|score: *[0-9]|firing|fired|probation|weakness|home address|wife|medical|diagnos|lawsuit|custody'
 SCAN_DIRS="people meetings daily companies projects analysis"
 
-(umask 077; cat > "$RUN_DIR/env.sh" <<EOF
+(umask 077; cat > "$BRAINIFY_RUN_ENV" <<EOF
+BRAINIFY_RUN_ENV=$(printf '%q' "$BRAINIFY_RUN_ENV")
 RUN_ID=$(printf '%q' "$RUN_ID")
 MODE=$(printf '%q' "$MODE")
 COMPANY_SLUG=$(printf '%q' "$COMPANY_SLUG")
@@ -235,18 +239,17 @@ REVIEW_MANIFEST=$(printf '%q' "$RUN_DIR/meta/reviewed.sha256")
 SCAN_DIRS=$(printf '%q' "$SCAN_DIRS")
 SENSITIVE_RE=$(printf '%q' "$SENSITIVE_RE")
 EOF
-printf 'if [ -z "${TEAM_BRAIN_HOME:-}" ]; then TEAM_BRAIN_HOME=%q; fi\n' "$TEAM_BRAIN_HOME" >> "$RUN_DIR/env.sh"
-printf 'if [ -z "${SHARED_REPO_URL:-}" ]; then SHARED_REPO_URL=%q; fi\n' "$SHARED_REPO_URL" >> "$RUN_DIR/env.sh"
-cat >> "$RUN_DIR/env.sh" <<'EOF'
+printf 'if [ -z "${TEAM_BRAIN_HOME:-}" ]; then TEAM_BRAIN_HOME=%q; fi\n' "$TEAM_BRAIN_HOME" >> "$BRAINIFY_RUN_ENV"
+printf 'if [ -z "${SHARED_REPO_URL:-}" ]; then SHARED_REPO_URL=%q; fi\n' "$SHARED_REPO_URL" >> "$BRAINIFY_RUN_ENV"
+cat >> "$BRAINIFY_RUN_ENV" <<'EOF'
 norm_url() {
   printf '%s' "$1" | sed -E 's#/*$##; s#\.git$##; s#^(ssh|https?)://([^@]+@)?##; s#^[^@]+@([^:]+):#\1/#; s#^([^:/]+):22/#\1/#' | tr '[:upper:]' '[:lower:]'
 }
 hash_one() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
 verify_manifest() { if command -v sha256sum >/dev/null; then sha256sum -c "$1" --quiet; else shasum -a 256 -c "$1" >/dev/null; fi; }
 EOF
-printf 'source %q\n' "$RUN_DIR/env.sh" > "$STATE_ROOT/brainify-current.env"
 )
-echo "Run initialized: $RUN_DIR (pointer: $STATE_ROOT/brainify-current.env)"
+echo "Run initialized: $RUN_DIR (BRAINIFY_RUN_ENV=$BRAINIFY_RUN_ENV)"
 ```
 
 ---
@@ -262,7 +265,8 @@ medical topics are **never** pulled into a `new-export` staging list:
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+source "$BRAINIFY_RUN_ENV"
 cd "$SOURCE_REPO"
 (umask 077; : > "$SCOPE_FILE"; : > "$CANDIDATES_FILE")
 
@@ -315,7 +319,8 @@ Review `$SCOPE_FILE` with the user (adding any company docs without a
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+source "$BRAINIFY_RUN_ENV"
 cd "$SOURCE_REPO"
 (umask 077; : > "$TRIAGE_FILE")
 while IFS= read -r f; do
@@ -340,7 +345,8 @@ run `CLEAN` without full-file review), and exit.
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+source "$BRAINIFY_RUN_ENV"
 [ "$MODE" != "report-only" ] || { echo "report-only skips Phase 3"; exit 0; }
 [ -d "$STAGING" ] || { echo "STAGING missing — ABORT"; exit 1; }
 if [ "$MODE" = "new-export" ]; then
@@ -369,12 +375,15 @@ cd "$STAGING"
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+source "$BRAINIFY_RUN_ENV"
 cd "$STAGING"
 (umask 077; : > "$REVIEW_MANIFEST")
 while IFS= read -r f; do
   hash_one "$f" >> "$REVIEW_MANIFEST"
 done < "$EXPORT_LIST"
+MANIFEST_SHA256="$(hash_one "$REVIEW_MANIFEST" | awk '{print $1}')"
+echo "Review manifest locked: $REVIEW_MANIFEST (MANIFEST_SHA256=$MANIFEST_SHA256)"
 ```
 
 ---
@@ -383,7 +392,8 @@ done < "$EXPORT_LIST"
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+source "$BRAINIFY_RUN_ENV"
 TARGET_DIR="$STAGING"
 if [ "$MODE" = "report-only" ]; then TARGET_DIR="$SOURCE_REPO"; fi
 cd "$TARGET_DIR"
@@ -438,16 +448,41 @@ If `MODE=report-only`, emit the report below and **EXIT HERE**.
 #### Path A — Fresh Export to a Verified-Empty Team Repo (`new-export`)
 
 **STOP before pushing:** verify `TEAM_REPO_URL` is NOT the personal remote and
-is completely empty, show the user the URL, visibility, file count, and Phase 4
-results, and wait for explicit confirmation:
+is completely empty, present an explicit approval summary binding **all three**
+of `(APPROVED_RUN_ENV, APPROVED_MANIFEST_SHA256, APPROVED_TEAM_REPO_URL)`
+alongside `RUN_ID`, `COMPANY_SLUG`, repo visibility, file count, and Phase 4
+results:
+
+```text
+EXPORT PUBLISH — Approval Required
+  RUN_ID:                   $RUN_ID
+  COMPANY_SLUG:             $COMPANY_SLUG
+  APPROVED_RUN_ENV:         $BRAINIFY_RUN_ENV
+  APPROVED_MANIFEST_SHA256: $MANIFEST_SHA256
+  APPROVED_TEAM_REPO_URL:   $TEAM_REPO_URL
+```
+
+Wait for explicit confirmation, then pass all three approved bindings into the
+push command (refuses loudly if any of the three differ):
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+: "${APPROVED_RUN_ENV:?set APPROVED_RUN_ENV from the approved Phase 5 summary}"
+: "${APPROVED_MANIFEST_SHA256:?set APPROVED_MANIFEST_SHA256 from the approved Phase 5 summary}"
+: "${APPROVED_TEAM_REPO_URL:?set APPROVED_TEAM_REPO_URL from the approved Phase 5 summary}"
 : "${TEAM_REPO_URL:?set TEAM_REPO_URL to the new empty team repository URL}"
+CALLED_RUN_ENV="$(realpath "$BRAINIFY_RUN_ENV")"
+EXPECTED_RUN_ENV="$(realpath "$APPROVED_RUN_ENV")"
+[ "$CALLED_RUN_ENV" = "$EXPECTED_RUN_ENV" ] || { echo "BRAINIFY_RUN_ENV mismatch ($CALLED_RUN_ENV != $EXPECTED_RUN_ENV) — ABORT"; exit 1; }
+source "$BRAINIFY_RUN_ENV"
+[ "$(realpath "$BRAINIFY_RUN_ENV")" = "$EXPECTED_RUN_ENV" ] || { echo "sourced BRAINIFY_RUN_ENV mismatch ($BRAINIFY_RUN_ENV != $EXPECTED_RUN_ENV) — ABORT"; exit 1; }
+[ "$(norm_url "$TEAM_REPO_URL")" = "$(norm_url "$APPROVED_TEAM_REPO_URL")" ] || { echo "TEAM_REPO_URL mismatch ($TEAM_REPO_URL != $APPROVED_TEAM_REPO_URL) — ABORT"; exit 1; }
 if [ -n "$PERSONAL_ORIGIN" ] && [ "$(norm_url "$TEAM_REPO_URL")" = "$(norm_url "$PERSONAL_ORIGIN")" ]; then
   echo "TEAM_REPO_URL matches personal brain origin — ABORT"; exit 1
 fi
+ACTUAL_MANIFEST_SHA256="$(hash_one "$REVIEW_MANIFEST" | awk '{print $1}')"
+[ "$ACTUAL_MANIFEST_SHA256" = "$APPROVED_MANIFEST_SHA256" ] || { echo "MANIFEST_SHA256 mismatch ($ACTUAL_MANIFEST_SHA256 != $APPROVED_MANIFEST_SHA256) — ABORT"; exit 1; }
 REMOTE_REFS="$(git ls-remote "$TEAM_REPO_URL")" || { echo "git ls-remote failed — ABORT"; exit 1; }
 if [ -n "$REMOTE_REFS" ]; then
   echo "TEAM_REPO_URL already has refs (not empty); use Path B (HISTORY-PURGE.md) or a new repo — ABORT"; exit 1
@@ -483,7 +518,8 @@ Read and follow [HISTORY-PURGE.md](HISTORY-PURGE.md) in full before Step 1.
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+source "$BRAINIFY_RUN_ENV"
 : "${TEAM_BRAIN_HOME:?export TEAM_BRAIN_HOME to the team brain GBrain home}"
 : "${EXPECTED_TEAM_SLUG:?set EXPECTED_TEAM_SLUG to a known exported page slug}"
 TEAM_REPO="$(realpath "$(GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain config get sync.repo_path)")"
