@@ -1376,7 +1376,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'findCardRows': OOS.listReads,
   'listSourcePathRows': 'sources',
   'setSourceChunkerVersion': 'sources', 'isSourceClaimed': 'sources',
-  'countSourcePages': 'sources', 'insertSource': 'sources', 'deleteSourceRecord': 'sources',
+  'countSourcePages': 'sources', 'readSourcesNotReadable': 'sources', 'insertSource': 'sources', 'deleteSourceRecord': 'sources',
   'advanceSourceCommit': 'sources', 'listSourcePathPages': 'sources', 'listQuarantinedSlugs': 'sources', 'readRenameIdentityRows': 'sources', 'readLiveIdentityHolders': 'sources', 'readPageSizeRows': 'sources', 'holdPageEmbedding': 'sources', 'readReasonPurgeTombstones': 'sources',
   'listSourceIds': 'sources', 'readSoleSourceId': 'sources', 'readFirstSourceId': 'sources', 'lockAllSourceRows': 'sources',
   'readSourceLastCommit': 'sources', 'advanceSourcePurgeEpoch': 'sources', 'readPageIdentity': 'sources', 'writeSourceSyncHeartbeat': 'sources',
@@ -2337,6 +2337,12 @@ export const SQL_CASES: SqlCase[] = [
   ...variants('readSourceLastCommit', [['default', (e) => e.readSourceLastCommit(SRC)]]),
   ...variants('setSourceChunkerVersion', [['default', (e) => e.setSourceChunkerVersion(SRC, '7')]]),
   ...variants('countSourcePages', [['default', (e) => e.countSourcePages(SRC)], ['includeDeleted', (e) => e.countSourcePages(SRC, { includeDeleted: true })]]),
+  // The remote source-read guard is intentionally unscoped on master. Keep a bare-page call and the combined
+  // world-fact/private-floor call in the runtime inventory so RLS captures observe both SQL branches.
+  ...variants('readSourcesNotReadable', [
+    ['default', (e) => e.readSourcesNotReadable([SRC], { facts: false, excludePrivate: false })],
+    ['factsFloor', (e) => e.readSourcesNotReadable([SRC, 'other'], { facts: true, excludePrivate: true })],
+  ]),
   ...variants('readPageIdentity', [['default', (e) => e.readPageIdentity(1)]]),
   ...variants('writeSourceSyncHeartbeat', [['default', (e) => e.writeSourceSyncHeartbeat(SRC)]]),
   ...variants('writeSourceUpstreamObservation', [['default', (e) => e.writeSourceUpstreamObservation(SRC, { checkedAt: '2026-01-02T03:04:05.000Z', commit: 'c1', behind: 2 })]]),
