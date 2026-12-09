@@ -10,16 +10,17 @@
 import { createHash } from 'node:crypto';
 import type { RateLimiter } from '../mcp/rate-limit.ts';
 import { relaySanitize, type RelaySanitizeOpts } from './sanitize.ts';
-import { RELAY_FROZEN_TOOL_DEFINITIONS, RELAY_INTENT_SHAPES, isRfc3339DateTime, validateIntentPayload, validateRelayToolInput, validateRelayToolOutput } from './schema.ts';
+import { RELAY_ALL_INTENT_SHAPES, RELAY_FROZEN_TOOL_DEFINITIONS, isRfc3339DateTime, validateIntentPayload, validateRelayToolInput, validateRelayToolOutput } from './schema.ts';
 import {
+  RELAY_ALL_INTENTS,
   RELAY_ALLOWED_TOOLS,
   RELAY_DEFAULT_RESULT_CHUNK_BYTES,
   RELAY_INTENTS,
   RELAY_MAX_BODY_BYTES,
+  type RelayAnyIntentName,
   type RelayCancelInput,
   type RelayEvent,
   type RelayHistoryInput,
-  type RelayIntentName,
   type RelayMessageRecord,
   type RelayPollInput,
   type RelayPollOutput,
@@ -252,14 +253,17 @@ function sendOutputOf(record: RelayMessageRecord): RelaySendOutput {
   };
 }
 
-function supportedIntentsFor(ctx: RelayToolContext): RelayIntentName[] {
+function supportedIntentsFor(ctx: RelayToolContext): RelayAnyIntentName[] {
   const advertised = ctx.store.getAdvertisedIntents(clock(ctx));
-  const allowed = advertised ? new Set<RelayIntentName>([...advertised, WATCH_SEED_INTENT]) : null;
   const certified = isAskDadCertified(ctx);
-  return RELAY_INTENTS.filter((intent) => {
+  if (advertised === null) {
+    // Preserve frozen v1.0.0 baseline when no upstream listener has registered yet.
+    return RELAY_INTENTS.filter((intent) => intent !== ASK_DAD_INTENT || certified);
+  }
+  const allowed = new Set<RelayAnyIntentName>([...advertised, WATCH_SEED_INTENT]);
+  return RELAY_ALL_INTENTS.filter((intent) => {
     if (intent === ASK_DAD_INTENT && !certified) return false;
-    if (allowed !== null && !allowed.has(intent)) return false;
-    return true;
+    return allowed.has(intent);
   });
 }
 
@@ -271,9 +275,17 @@ function refuseSend(input: RelaySendInput, ctx: RelayToolContext): RelayToolResu
   } else {
     if (input.intent === undefined || input.text !== undefined) return fail('invalid_params');
     if (input.intent === ASK_DAD_INTENT && !isAskDadCertified(ctx)) return fail('intent_not_enabled');
-    if (!supportedIntentsFor(ctx).includes(input.intent)) return fail('intent_not_enabled');
+    const advertised = ctx.store.getAdvertisedIntents(clock(ctx));
+    if (advertised !== null && !supportedIntentsFor(ctx).includes(input.intent)) return fail('intent_not_enabled');
     const typed = validateIntentPayload(input.intent, 'request', input.payload);
     if (!typed.ok) return fail('invalid_params', typed.message);
+    if (
+      input.intent === 'bobochang.karma.sync.v1' &&
+      typeof input.payload?.child_id === 'string' &&
+      input.payload.child_id !== ctx.principal.child_id
+    ) {
+      return fail('relay_forbidden');
+    }
   }
   const { idempotency_key: _key, ...scanned } = input;
   return relaySanitize(scanned, 'inbound', sanitizeOpts(ctx)).ok ? null : fail('secret_or_path_blocked');
@@ -285,7 +297,7 @@ async function relaySend(args: Record<string, unknown>, ctx: RelayToolContext): 
   if (refusal) return refusal;
   const { store, principal } = ctx;
   const child = principal.child_id;
-  const intent: RelayIntentName | null = input.intent ?? null;
+  const intent: RelayAnyIntentName | null = input.intent ?? null;
   const channelId = intent === CHANNEL_REQUEST_INTENT ? (input.payload!.channel_id as string) : null;
   const channelLimits = (): { pending: boolean; overLimit: boolean } => ({
     pending: channelId !== null && store.hasPendingChannelRequest(child, channelId, clock(ctx)),
@@ -300,7 +312,14 @@ async function relaySend(args: Record<string, unknown>, ctx: RelayToolContext): 
     }
   }
   const immediate = intent === WATCH_SEED_INTENT ? catalogAnswer(ctx, input.payload) : null;
-  const fetchLike = intent !== null && (RELAY_INTENT_SHAPES[intent] === 'response_flat' || intent === WATCH_SEED_INTENT || intent === 'bobochang.schedule.sync.v1' || intent === 'bobochang.rewards.balance.v1');
+  const fetchLike =
+    intent !== null &&
+    (RELAY_ALL_INTENT_SHAPES[intent] === 'response_flat' ||
+      intent === WATCH_SEED_INTENT ||
+      intent === 'bobochang.schedule.sync.v1' ||
+      intent === 'bobochang.rewards.balance.v1' ||
+      intent === 'bobochang.homework.sync.v1' ||
+      intent === 'bobochang.karma.sync.v1');
 
   const outcome = store.createMessage(
     {
