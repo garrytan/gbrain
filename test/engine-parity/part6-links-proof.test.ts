@@ -176,11 +176,12 @@ describe('Part 6a links capability proof', () => {
   );
 
   parityTest(
-    'page-status references preserve repeated inputs in the SQL unnest row order',
+    'page-status references sort bytewise while preserving duplicate references',
     { methods: ['listPageStatusByRef'] },
     async engine => {
-      const first = await engine.putPage('links/status-first', note('First', { frontmatter: { status: 'first' } }));
-      const second = await engine.putPage('links/status-second', note('Second', { frontmatter: { status: 'second' } }));
+      // Insert in the opposite order so an unordered SQL scan cannot happen to match the Rust store's byte sort.
+      const second = await engine.putPage('links/status-z-second', note('Second', { frontmatter: { status: 'second' } }));
+      const first = await engine.putPage('links/status-a-first', note('First', { frontmatter: { status: 'first' } }));
       const status = await engine.listPageStatusByRef([
         { source_id: 'default', slug: first.slug },
         { source_id: 'default', slug: second.slug },
