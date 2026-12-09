@@ -17,7 +17,8 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, renameSync, writ
 import { join } from 'node:path';
 import { execFileSync } from '../../core/spawn.ts';
 import { sanitizePlainText } from '../sanitize.ts';
-import type { RelayIntentName, RelayUpstreamWorkItem } from '../types.ts';
+import type { RelayAnyIntentName, RelayUpstreamWorkItem } from '../types.ts';
+import type { VideoPermissionPolicyVerdict } from '../video-permission-policy.ts';
 import { readGHomeResolvedFile } from './ghome-reconciler.ts';
 import type {
   HarnessHealth,
@@ -56,8 +57,11 @@ function strArrayField(obj: Record<string, unknown> | null, key: string, maxItem
  * Deterministically build a GHome Triage `binary_decision` card from a leased
  * relay work item. Never invokes an LLM and never includes `channel.description`.
  */
-export function buildTriageCardFromWork(work: RelayUpstreamWorkItem): RelayTriageCard {
-  const intent = work.intent as RelayIntentName;
+export function buildTriageCardFromWork(
+  work: RelayUpstreamWorkItem,
+  aiAudit?: VideoPermissionPolicyVerdict,
+): RelayTriageCard {
+  const intent = work.intent as RelayAnyIntentName;
   const payload = work.payload;
   let title = 'Child request';
   let summary = '';
@@ -166,6 +170,79 @@ export function buildTriageCardFromWork(work: RelayUpstreamWorkItem): RelayTriag
         action,
         target_id: targetId,
         reason_code: reasonCode,
+      };
+      break;
+    }
+    case 'bobochang.youtube.video_permission.v1': {
+      const requestId = strField(payload, 'request_id', 64);
+      const videoId = strField(payload, 'video_id', 11);
+      const videoTitle = strField(payload, 'video_title', 160) || 'Untitled video';
+      const channelTitle = strField(payload, 'channel_title', 100) || 'Channel';
+      const mode = strField(payload, 'explanation_mode', 24) || 'written';
+      const explanation = strField(payload, 'explanation_text', 500);
+      const safety = (payload?.safety_scan && typeof payload.safety_scan === 'object'
+        ? (payload.safety_scan as Record<string, unknown>)
+        : null);
+      const riskLevel = strField(safety, 'risk_level', 16) || 'medium';
+      const profanityCount = numField(safety, 'profanity_count');
+      const flags = strArrayField(safety, 'flags', 16, 32);
+      const prefix = aiAudit && aiAudit.action !== 'escalate'
+        ? `Video permission (${aiAudit.decision})`
+        : 'Video permission request';
+      title = sanitizePlainText(`${prefix}: ${videoTitle}`, 120);
+      summary = sanitizePlainText(
+        `Channel: ${channelTitle} | Risk: ${riskLevel} (profanity: ${profanityCount}${flags.length ? `, flags: ${flags.join(', ')}` : ''}) | Mode: ${mode} | Reason: ${explanation}`,
+        560,
+      );
+      metadata = {
+        ...metadata,
+        request_id: requestId,
+        video_id: videoId,
+        channel_title: channelTitle,
+        explanation_mode: mode,
+        risk_level: riskLevel,
+        profanity_count: profanityCount,
+        intelligibility_score: numField(payload, 'intelligibility_score'),
+        ...(aiAudit && aiAudit.action !== 'escalate'
+          ? {
+              ai_decision: aiAudit.decision,
+              decided_by: aiAudit.decided_by,
+              undoable_until: aiAudit.undoable_until,
+              requires_parent_pin: aiAudit.requires_parent_pin,
+              audit_only: true,
+            }
+          : {}),
+      };
+      break;
+    }
+    case 'bobochang.activity.detailed_digest.v1': {
+      const digestId = strField(payload, 'digest_id', 64);
+      const ageBand = strField(payload, 'child_age_band', 16);
+      const totalMinutes = numField(payload, 'total_watch_minutes');
+      const watchedCount = Array.isArray(payload?.watched_items) ? payload.watched_items.length : 0;
+      const emergingRaw = Array.isArray(payload?.emerging_interests) ? payload.emerging_interests : [];
+      const interestTopics = emergingRaw
+        .slice(0, 8)
+        .map((item) => (item && typeof item === 'object' ? sanitizePlainText(String((item as Record<string, unknown>).topic ?? ''), 48) : ''))
+        .filter(Boolean);
+      const mod = (payload?.blocked_moderation_summary && typeof payload.blocked_moderation_summary === 'object'
+        ? (payload.blocked_moderation_summary as Record<string, unknown>)
+        : null);
+      const totalBlocked = numField(mod, 'total_blocked');
+      const sampleBlocked = strArrayField(mod, 'sample_blocked_titles', 5, 80);
+      title = sanitizePlainText(`Activity digest (${ageBand || 'child'}): ${totalMinutes} min`, 100);
+      summary = sanitizePlainText(
+        `Watched ${watchedCount} items (${totalMinutes} min). Interests: ${interestTopics.join(', ') || 'none'}. Blocked: ${totalBlocked}${sampleBlocked.length ? ` (e.g. ${sampleBlocked.join('; ')})` : ''}.`,
+        480,
+      );
+      metadata = {
+        ...metadata,
+        digest_id: digestId,
+        child_age_band: ageBand,
+        total_watch_minutes: totalMinutes,
+        watched_count: watchedCount,
+        total_blocked: totalBlocked,
+        digest_card: true,
       };
       break;
     }
