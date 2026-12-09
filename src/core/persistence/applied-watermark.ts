@@ -87,9 +87,9 @@ export const readGitFilesBehind: FilesBehindReader = async (root, from) => {
 export async function readWriteWatermark(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, now = Date.now()): Promise<WriteWatermark> {
   const [row] = await engine.executeRaw<{ last_commit: string | null; last_sync_at: unknown; pending_min: number | string | null;
     pending_count: number | string; pending_since: unknown; newest_sequence: number | string | null }>(`SELECT s.last_commit, s.last_sync_at, p.pending_min, p.pending_count, p.pending_since
-    , CASE WHEN p.pending_min IS NULL THEN (SELECT max(sequence) FROM persistence_requests) END AS newest_sequence
-    FROM sources s LEFT JOIN LATERAL (SELECT min(r.sequence) AS pending_min, count(*) AS pending_count, min(r.created_at) AS pending_since FROM persistence_requests r
-      WHERE r.source_id=s.id AND r.source_incarnation=s.incarnation AND r.state IN ('queued','deferred','running','recovering')) p ON true WHERE s.id=$1`, [sourceId]);
+    , n.newest_sequence FROM (SELECT 1) base LEFT JOIN sources s ON s.id=$1 LEFT JOIN LATERAL (SELECT min(r.sequence) AS pending_min, count(*) AS pending_count, min(r.created_at) AS pending_since FROM persistence_requests r
+      WHERE r.source_id=s.id AND r.source_incarnation=s.incarnation AND r.state IN ('queued','deferred','running','recovering')) p ON true LEFT JOIN LATERAL
+      (SELECT max(sequence) AS newest_sequence FROM persistence_requests WHERE p.pending_min IS NULL) n ON true`, [sourceId]);
   const through = row?.pending_min != null ? Number(row.pending_min) - 1 : row?.newest_sequence == null ? null : Number(row.newest_sequence);
   return {
     source_id: sourceId,

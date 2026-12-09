@@ -13,9 +13,11 @@ export interface SourceCheckoutRoot { incarnation: string | null; root: string |
 export interface UnembeddedPageSummary { pages: number | string; oldest: unknown; held: number | string }
 
 export const WRITE_WATERMARK_SQL = `SELECT s.last_commit, s.last_sync_at, p.pending_min, p.pending_count, p.pending_since
-    , CASE WHEN p.pending_min IS NULL THEN (SELECT max(sequence) FROM persistence_requests) END AS newest_sequence
-    FROM sources s LEFT JOIN LATERAL (SELECT min(r.sequence) AS pending_min, count(*) AS pending_count, min(r.created_at) AS pending_since FROM persistence_requests r
-      WHERE r.source_id=s.id AND r.source_incarnation=s.incarnation AND r.state IN ('queued','deferred','running','recovering')) p ON true WHERE s.id=$1`;
+    , n.newest_sequence FROM (SELECT 1) base LEFT JOIN sources s ON s.id=$1 LEFT JOIN LATERAL (SELECT min(r.sequence) AS pending_min, count(*) AS pending_count, min(r.created_at) AS pending_since FROM persistence_requests r
+      WHERE r.source_id=s.id AND r.source_incarnation=s.incarnation AND r.state IN ('queued','deferred','running','recovering')) p ON true LEFT JOIN LATERAL
+      (SELECT max(sequence) AS newest_sequence FROM persistence_requests WHERE p.pending_min IS NULL) n ON true`;
+
+export const NEWEST_REQUEST_SEQUENCE_SQL = 'SELECT max(sequence) AS sequence FROM persistence_requests';
 
 export const SOURCE_CHECKOUT_ROOT_SQL = `SELECT s.incarnation::text AS incarnation,
       COALESCE((SELECT h.local_path FROM persistence_host_bindings h JOIN persistence_source_bindings b ON b.worktree_id=h.worktree_id
