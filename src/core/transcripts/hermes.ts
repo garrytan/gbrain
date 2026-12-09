@@ -100,11 +100,42 @@ function contentToText(content: unknown): string {
 
 const HERMES_SKILL_SCAFFOLDING_RE = /^\[IMPORTANT: The user has invoked the "[^"\n]*" skill\b/;
 const HERMES_SKILL_INSTRUCTION_MARKER = '\n\nThe user has provided the following instruction alongside the skill invocation:';
+const HERMES_ASYNC_DELEGATION_RE = /^\[ASYNC DELEGATION\b[^\n\]]*\]/;
+const HERMES_COMPACTION_PREFIX_RE = /^\[(?:CONTEXT COMPACTION\b[^\n\]]*|CONTEXT SUMMARY)\]/;
+const HERMES_MERGED_PRIOR_CONTEXT_RE = /^\[PRIOR CONTEXT — for reference only; not a new message\]/;
+const HERMES_MERGED_SUMMARY_DELIMITER = '[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]';
+const HERMES_COMPACTION_END_MARKER_RE = /^--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---[ \t]*\r?$/gm;
 
 function extractHermesSkillUserInstruction(text: string): string {
   const idx = text.lastIndexOf(HERMES_SKILL_INSTRUCTION_MARKER);
   if (idx === -1) return '';
   return text.slice(idx + HERMES_SKILL_INSTRUCTION_MARKER.length).trim();
+}
+
+function extractAfterCompactionEndMarker(text: string): string {
+  let lastEnd = -1;
+  for (const match of text.matchAll(HERMES_COMPACTION_END_MARKER_RE)) {
+    if (match.index !== undefined) lastEnd = match.index + match[0].length;
+  }
+  return lastEnd === -1 ? '' : text.slice(lastEnd).trim();
+}
+
+function normalizeHermesUserTurn(text: string, sessionSource: string | null): string | null {
+  let out = text;
+  if (HERMES_MERGED_PRIOR_CONTEXT_RE.test(out) && out.includes(HERMES_MERGED_SUMMARY_DELIMITER)) {
+    return null;
+  }
+  if (HERMES_COMPACTION_PREFIX_RE.test(out)) {
+    out = extractAfterCompactionEndMarker(out);
+    if (!out) return null;
+  }
+  if (HERMES_ASYNC_DELEGATION_RE.test(out)) return null;
+  if (HERMES_SKILL_SCAFFOLDING_RE.test(out)) {
+    if (sessionSource === 'cron') return null;
+    out = extractHermesSkillUserInstruction(out);
+    if (!out) return null;
+  }
+  return out;
 }
 
 interface SessionRow {
@@ -277,10 +308,10 @@ export const hermesAdapter: TranscriptAdapter = {
               const text = contentToText(m.content);
               if (!text) continue;
               let outText = text;
-              if (role === 'user' && HERMES_SKILL_SCAFFOLDING_RE.test(text)) {
-                if (row.source === 'cron') continue;
-                outText = extractHermesSkillUserInstruction(text);
-                if (!outText) continue;
+              if (role === 'user') {
+                const normalized = normalizeHermesUserTurn(text, row.source);
+                if (!normalized) continue;
+                outText = normalized;
               }
               messages.push({ role, timestamp: epochToIso(m.timestamp), text: outText });
             }
