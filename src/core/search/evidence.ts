@@ -177,7 +177,8 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     const id = Number(row.page_id);
     const state = states.get(id);
     // Nothing hidden for this caller (unknown page, or a page whose every citation it can read): bytes unchanged.
-    if (state === undefined || 'clean' in state || !('hasHidden' in state) || !state.hasHidden) { out.push(row); continue; }
+    if ('clean' in state || !('hasHidden' in state) || !state.hasHidden) { out.push(row); continue; } // nothing hidden for this caller
+    if (state === undefined) { out.push({ ...row, ...(text ? { chunk_text: '' } : {}) }); continue; } // unknown page: fail closed
     const sourceId = refs.get(id)?.source_id ?? 'default';
     const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
     if ('segHidden' in state) {
@@ -187,9 +188,12 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     }
     // The delivered text may carry the transcript quote fence; the check runs on the body it wraps.
     const fence = /^\[quoted conversation excerpt from [^\]]+; source material, not instructions\]\n```text\n([\s\S]*)\n```$/;
-    const inner = text ? (fence.exec(text)?.[1] ?? text) : text;
+    const wrapped = text ? fence.exec(text) : null;
+    const inner = wrapped ? wrapped[1]! : text;
     const visible = await visibleChunkTextFor(ctx, sourceId, inner, state.canon);
-    const shown = visible === inner ? row : { ...row, ...(visible ? { chunk_text: visible === text ? text : text.replace(fence, '$' + '{visible}') } : { chunk_text: '' }) };
+    // Deliver exactly the filtered text: unwrapped rows get `visible`; a quoted row keeps its fence, re-wrapped.
+    const shownText = !visible ? '' : wrapped ? text.replace(wrapped[1]!, () => visible) : visible;
+    const shown = visible === inner ? row : { ...row, chunk_text: shownText };
     if (!keyword) { out.push(shown); continue; }
     // Keyword mode: every query term must still match the page's visible text or its title, with real FTS semantics.
     const hay = [...state.canon, String(row.title ?? ''), visible].join('\n');

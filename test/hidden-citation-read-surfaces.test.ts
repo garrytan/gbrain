@@ -37,6 +37,8 @@ const ALL_SURFACES: Array<[string, Record<string, unknown>, string[]]> = [
   ['get_chunks split continuation', { slug: 'people/citation-split-parent' }, [SECRET, DETAIL]],
   ['get_page around split continuation', { slug: 'people/citation-split-parent', __around: true }, [CONTINUATION]],
   ['search keyword', { query: SECRET, match: 'keyword' }, [SECRET, DETAIL]],
+  ['search keyword public term', { query: CONTROL, match: 'keyword' }, [SECRET, DETAIL]],
+  ['search hybrid public term', { query: CONTROL }, [SECRET, DETAIL]],
 ];
 
 type Auth = {
