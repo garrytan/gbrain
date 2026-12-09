@@ -98,12 +98,10 @@ export function renderPlanText(p: SwapPlan): string {
     p.shadow ? '' : 'No shadow runs for this brain, so there is no readiness evidence yet. Seed one with `gbrain engine shadow seed`, then start it with `gbrain engine shadow start`.',
     'Worktree refreshes: none unfinished.',
     'Readiness:',
-    `Readiness policy: ${p.policy.text} (hash ${p.policy.hash})`,
     ...p.criteria.flatMap(c => [`  ${String(c.n).padStart(2)}. [${c.state}] ${c.name}: ${c.detail}`, ...(c.lines ?? []).map(l => `       ${l}`)]),
     `Engine-selecting variables set (names only): ${p.routes.env.length ? p.routes.env.join(', ') : 'none'}`,
     `Service definitions: ${p.routes.services.length ? p.routes.services.map(s => `${s.name} (${s.kind}${s.unread ? '; unreadable, names unknown' : s.sets.length ? `; sets ${s.sets.join(', ')}` : ''})`).join('; ') : 'none found'}`,
     `Free disk at ${p.disk.path || '(unknown)'}: ${p.disk.free_bytes === null ? 'unknown' : `${(p.disk.free_bytes / 2 ** 30).toFixed(1)} GiB`}`,
-    `Readiness policy: ${p.policy.text} (policy ${p.policy.hash})`,
     ...(p.policy.brain_ref ? [`Brain reference (binds a dated override): ${p.policy.brain_ref}`] : []),
     `Capability report: Rust serves ${p.capability_report.served.length} capabilities; ${p.capability_report.lost.length ? `not served: ${p.capability_report.lost.map(l => `${l.capability} (${l.members.length} member(s))`).join(', ')}` : 'nothing this brain uses is lost'}`,
     p.seed.gaps.source === 'fresh'
