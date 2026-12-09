@@ -25,6 +25,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const STALE = 'stale-owner-a';
+const MASTER_V349_MIGRATION_COUNT = 344;
 
 for (const backend of testBackends()) describe(`[${backend}] needs_rederive source repair across the v348 / v354 order`, () => {
   let engine: BrainEngine;
@@ -63,11 +64,13 @@ for (const backend of testBackends()) describe(`[${backend}] needs_rederive sour
   const HOME_OWNERS = ['facts=default', 'pages=default', 'takes=default'];
   const stamp = async (version: number) => { await engine.setConfig('version', String(version)); };
 
-  test('(d) the registry and latest.generated.ts name v348 and v354, with no v349, and the latest is the highest registered', () => {
+  test('(d) the registry and latest.generated.ts name v348, v349 and v354, and the latest is the highest registered', () => {
+    // Master v349 is the externally counted base. The Part 8 migrations above it are intentional.
+    expect(MIGRATIONS.filter(m => m.version <= 349)).toHaveLength(MASTER_V349_MIGRATION_COUNT);
     const versions = MIGRATIONS.map(m => m.version);
     expect(versions).toContain(348);
     expect(versions).toContain(354);
-    expect(versions).not.toContain(349);
+    expect(versions).toContain(349);
     expect(Math.max(...versions)).toBe(LATEST_SCHEMA_VERSION);
     expect(LATEST_SCHEMA_VERSION).toBe(354);
     const v348 = MIGRATIONS.find(m => m.version === 348)!;
@@ -86,9 +89,9 @@ for (const backend of testBackends()) describe(`[${backend}] needs_rederive sour
     const marks = await seed();
     await stamp(347);
     const run = await runMigrations(engine);
-    // v348, v350, v351, v352, v353 and v354: the repair runs and the brain ends at the latest.
+    // v348, v349, v350, v351, v352, v353 and v354: the repair runs and the brain ends at the latest.
     expect(run.applied).toBe(MIGRATIONS.filter(m => m.version > 347).length);
-    expect(run.applied).toBe(6);
+    expect(run.applied).toBe(7);
     expect(await owners(marks.ids)).toEqual(HOME_OWNERS);
     expect(await weight(marks.pageId)).toBe(0);
     expect(await engine.getConfig('version')).toBe(String(LATEST_SCHEMA_VERSION));
@@ -121,7 +124,7 @@ for (const backend of testBackends()) describe(`[${backend}] needs_rederive sour
     await stamp(348);
     const run = await runMigrations(engine);
     expect(run.applied).toBe(MIGRATIONS.filter(m => m.version > 348).length);
-    expect(run.applied).toBe(5);
+    expect(run.applied).toBe(6);
     expect(await owners(marks.ids)).toEqual(HOME_OWNERS);
     expect(await owners(['2000000000'])).toEqual([`pages=${STALE}`]);
     expect(await engine.getConfig('version')).toBe(String(LATEST_SCHEMA_VERSION));

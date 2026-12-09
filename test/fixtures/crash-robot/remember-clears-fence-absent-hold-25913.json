@@ -1,0 +1,34 @@
+{
+  "description": "Nightly seed=25913 (GST-5993): put_page drops people/pat-example's ## Facts section (recording a fact_fence fence_absent hold), then remember recreates ## Facts with the held row and the new fact through prepareFenceFactAppend (unprojected). Because prepareFenceFactAppend never called clearFenceHold, the parsed facts fence stayed paired with a stale fence_absent hold (projection_drift on r14..drained, both without a crash and across consumer:claiming#2 / publication:after_commit#22). Fixed by clearing the fact_fence fence_absent hold atomically inside the unprojected fence-append/entity-fact publication transaction when a previously unparsed fence now parses cleanly.",
+  "engine": "pglite",
+  "shrunk_from": 24,
+  "reproduced_before_fix": "3/3 on shrunk [r0,r5,r9,r14] (2 projection_drift violations each) and 2/2 on full random-25913 (no crash: 9 violations, consumer:claiming#2: 9 violations)",
+  "failing_runs": [
+    {
+      "schedule": "random-25913",
+      "seed": 25913,
+      "length": 24,
+      "ops": [
+        "r0",
+        "r5",
+        "r9",
+        "r14"
+      ],
+      "crashed": false,
+      "violations": [],
+      "duration_ms": 0
+    },
+    {
+      "schedule": "random-25913",
+      "seed": 25913,
+      "length": 24,
+      "fault": {
+        "point": "consumer:claiming",
+        "nth": 2
+      },
+      "crashed": true,
+      "violations": [],
+      "duration_ms": 0
+    }
+  ]
+}

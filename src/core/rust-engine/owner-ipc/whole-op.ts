@@ -76,6 +76,7 @@ function refuseUntrustedCaller(name: string): void {
 /** The owner writes through its persistence journal; without it, a whole operation is refused before it is sent. */
 function requireOwnerJournal(connection: OwnerConnection, name: string): void {
   if (NO_JOURNAL.has(name as WholeOperationName)) return;
+  if (connection.hello.kind !== 'rust') return;
   if (!rustOwnerServesPersistence(connection.hello.capabilities)) throw capabilityMissing('persistence_journal', name);
 }
 

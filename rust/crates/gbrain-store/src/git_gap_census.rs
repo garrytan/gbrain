@@ -10,7 +10,7 @@ use crate::cli_reads::entities::arrow_text;
 use crate::error::{Result, StoreError};
 use crate::facts::privacy_allows;
 use crate::kv::{KvRead, scan_prefix};
-use crate::pages::{PageRecord, all_pages};
+use crate::pages::{PageRecord, all_pages, rederive_hidden};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
@@ -31,7 +31,7 @@ fn live_pages(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRecord>> {
 fn eligible_pages(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRecord>> {
     let mut pages = Vec::new();
     for page in live_pages(read, source_id)? {
-        if !crate::generations::needs_rederive::page_marked(read, page.id)? {
+        if !rederive_hidden(read, page.id)? {
             pages.push(page);
         }
     }
@@ -73,7 +73,7 @@ impl Store {
         }
         let mut hidden = 0u64;
         for page in &live {
-            if crate::generations::needs_rederive::page_marked(&*read, page.id)? {
+            if rederive_hidden(&*read, page.id)? {
                 hidden += 1;
             }
         }

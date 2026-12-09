@@ -256,7 +256,8 @@ async function resolveNerInferenceCapability(
     const pack = await loadActivePackForLocalEngine(engine);
     if (!pack) return 'unresolved';
     return packSupportsNerInference(pack) ? 'supported' : 'no_rules';
-  } catch {
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
     return 'unresolved';
   }
 }
@@ -400,7 +401,10 @@ export async function checkTimelineCoverage(
     // Only recommend meeting-derived timeline extraction if there are dated
     // meeting pages to extract FROM — otherwise the job creates 0 entries
     // (it skips meetings without effective_date) and the rec never clears.
-    const datableMeetings = await engine.countDatedMeetingPages().catch(() => 0);
+    const datableMeetings = await engine.countDatedMeetingPages().catch(error => {
+      rethrowCapabilityRefusal(error);
+      return 0;
+    });
     if (datableMeetings > 0) {
       remediations.push(makeRemediationStep({
         id: 'onboard.extract_timeline_from_meetings',
@@ -443,7 +447,8 @@ export async function checkTakesCount(
   try {
     const cfg = await engine.getConfig('takes.bootstrap_enabled');
     bootstrapEnabled = cfg === 'true' || cfg === '1';
-  } catch {
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
     bootstrapEnabled = false;
   }
 
@@ -537,9 +542,12 @@ export async function checkPackUpgradeAvailable(
     let dbConfig: string | undefined;
     try {
       dbConfig = (await engine.getConfig('schema_pack')) ?? undefined;
-    } catch { /* engine.config may not exist on very old brains */ }
+    } catch (error) { rethrowCapabilityRefusal(error); /* engine.config may not exist on very old brains */ }
     const active = await loadActivePack({ cfg: loadConfigFileOnly(), remote: false, dbConfig })
-      .catch(() => null);
+      .catch(error => {
+        rethrowCapabilityRefusal(error);
+        return null;
+      });
     if (!active) {
       return {
         check: { name: 'pack_upgrade_available', status: 'ok', message: 'No active pack' },

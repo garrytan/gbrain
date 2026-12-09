@@ -1033,6 +1033,13 @@ jobs:
           lane engine-swap-run-3of3 "env $nosnap $arm bun test --timeout=120000 test/engine-swap-run.serial.test.ts --test-name-pattern='3/3'"
           lane mcp-receipts "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=150000 test/rust-mcp-receipts.serial.test.ts"
           lane managed-holds "env $nosnap $arm bun test --timeout=120000 test/rust-managed-hold.test.ts test/rust-managed-recovery-hold.test.ts test/rust-skill-activation-serialized.test.ts"
+          lane addon-history-guards "env $arm $req bash scripts/run-with-receipt.sh rust-store addon-history-guards -- bun test --timeout=120000 test/belief-history-master-oracle.test.ts test/facts-slot-history-gbra574.test.ts test/git-gap-provider-three-engine.test.ts test/questions-rust-stops.test.ts test/rust-engine-chronicle-master-guards.test.ts test/rust-engine-fact-entity-first-guards.test.ts test/rust-engine-fact-entity-first-standalone-guards.test.ts"
+          lane addon-derived-links "env $arm $req bash scripts/run-with-receipt.sh rust-store addon-derived-links -- bun test --timeout=120000 test/rust-engine-admission-and-derived-links.test.ts test/rust-engine-derived-links-on-clone.test.ts"
+          lane addon-generation-fences "env $arm $req bash scripts/run-with-receipt.sh rust-store addon-generation-fences -- bun test --timeout=120000 test/rust-derived-generations.test.ts test/rust-fence-generations.test.ts test/rust-generation-fence-evidence.test.ts test/rust-generation-fence-restore.test.ts test/rust-generation-publish.test.ts test/rust-generation-repair.test.ts test/rust-generation-scrub.test.ts"
+          lane addon-init-embedding "env $arm $req bash scripts/run-with-receipt.sh rust-store addon-init-embedding -- bun test --timeout=120000 test/init-rust.test.ts test/rust-embedding-effect.test.ts test/rust-embedding-install-column.test.ts test/rust-init-embedding-config.test.ts test/rust-receipt-compaction-refusal.test.ts test/rust-withdrawal-effects.test.ts"
+          lane addon-rust-serial "env $nosnap $arm $req bash scripts/run-with-receipt.sh rust-store addon-rust-serial -- bun test --timeout=900000 test/extract-mentions-engines.serial.test.ts test/managed-commands-over-owner-socket.serial.test.ts test/rust-init-embedding-width.serial.test.ts test/rust-init-first-run-migrations.serial.test.ts test/rust-jsonb-key-order.serial.test.ts test/rust-remember-embedding-config.serial.test.ts test/rust-vector-search-cli.serial.test.ts test/rust-writer-failures-source-check.serial.test.ts test/single-consumer-second-process.serial.test.ts"
+          lane addon-managed-refresh "env $nosnap $arm $req bash scripts/run-with-receipt.sh rust-store addon-managed-refresh -- bun test --timeout=120000 test/rust-managed-refresh-hold.test.ts"
+          lane addon-page-purge "env $arm $req bash scripts/run-with-receipt.sh rust-store addon-page-purge -- bun test --timeout=120000 test/page-purge-rust-refusal.test.ts test/rust-write-gate-hold-codec.test.ts"
           lane write-compare "env $req bash scripts/run-with-receipt.sh rust-store write-compare -- $t test/shadow-write-compare.test.ts"   # 182
           lane cli-parity "env $req bash scripts/run-with-receipt.sh rust-cli parity -- $t test/rust-cli-parity.serial.test.ts"   # 147
           lane private-reads "env $req bash scripts/run-with-receipt.sh rust-private-reads private-reads -- $t test/rust-engine-private-reads.test.ts"
@@ -1524,4 +1531,3 @@ jobs:
             exit 1
           fi
           grep -q 'cargo was not found' rust-build.log
-

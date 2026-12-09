@@ -93,6 +93,7 @@ for (const backend of testBackends()) {
           expect((await facts(engine, slug)).map(f => [f.fact, f.row_num, f.expired])).toEqual([[FACT_A, 1, false]]);
           await remember(ctx, slug, FACT_B);
           expect(await fenceFacts(engine, slug)).toEqual([FACT_A, FACT_B].sort());
+          expect(await held(engine, slug)).toEqual([]);
           await followUp(ctx, slug);
           expect((await facts(engine, slug)).map(f => [f.fact, f.row_num, f.expired])).toEqual([[FACT_A, 1, false], [FACT_B, 2, false]]);
           expect(await fenceFacts(engine, slug)).toEqual([FACT_A, FACT_B].sort());
@@ -109,6 +110,7 @@ for (const backend of testBackends()) {
         await publishManagedEntityFacts(engine, 'default', slug, [{ fact: FACT_B, kind: 'fact', notability: 'medium', source: 'test-extractor',
           visibility: 'world', validFrom: new Date('2026-01-01'), sessionId: null, confidence: 1 } as never]);
         expect(await fenceFacts(engine, slug)).toEqual([FACT_A, FACT_B].sort());
+        expect(await held(engine, slug)).toEqual([]);
         await op(ctx, 'add_tag', { slug, tag: 'example' });
         expect((await facts(engine, slug)).map(f => [f.fact, f.row_num, f.expired])).toEqual([[FACT_A, 1, false], [FACT_B, 2, false]]);
         expect(await held(engine, slug)).toEqual([]);
@@ -124,6 +126,7 @@ for (const backend of testBackends()) {
           visibility: 'world', source: 'chat' } as never, { source_id: 'default' }), TEST_WRITE_ATTRIBUTION));
         expect((await runFactsRelink(engine, { sourceId: 'default', config: ctx.config, llm: false })).linked).toBe(1);
         expect(await fenceFacts(engine, slug)).toEqual([FACT_A, FACT_B].sort());
+        expect(await held(engine, slug)).toEqual([]);
         await op(ctx, 'add_tag', { slug, tag: 'example' });
         expect((await facts(engine, slug)).map(f => [f.fact, f.expired])).toEqual([[FACT_A, false], [FACT_B, false]]);
         expect(await held(engine, slug)).toEqual([]);
@@ -143,6 +146,7 @@ for (const backend of testBackends()) {
         writeFileSync(join(root, 'alice.md'), serializePageToMarkdown(phantom.page, phantom.tags));
         expect(await redirectManagedPhantom(engine, phantom.page, slug, 'default')).toEqual({ outcome: 'redirected', canonical: slug });
         expect(await fenceFacts(engine, slug)).toEqual([FACT_A, FACT_B].sort());
+        expect(await held(engine, slug)).toEqual([]);
         await op(ctx, 'add_tag', { slug, tag: 'example' });
         expect((await facts(engine, slug)).filter(f => !f.expired).map(f => f.fact).sort()).toEqual([FACT_A, FACT_B].sort());
         expect(await held(engine, slug)).toEqual([]);
@@ -205,4 +209,64 @@ for (const backend of testBackends()) {
       }, opts), 180_000);
     });
   }
+
+  describe(`malformed-fence and retirement hold clearing (${backend})`, () => {
+    const opts = { databaseUrl };
+    const plantMalformedBody = async (engine: BrainEngine, root: string, slug: string, compiledTruth: string) => {
+      const trimmed = compiledTruth.trim();
+      const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'],
+        () => tx.executeRaw("UPDATE pages SET compiled_truth=$1 WHERE source_id='default' AND slug=$2", [trimmed, slug]),
+        TEST_WRITE_ATTRIBUTION));
+      const updated = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      writeFileSync(join(root, `${slug}.md`), serializePageToMarkdown(updated.page, updated.tags));
+    };
+
+    test('remember repairs a malformed paired facts table and clears an outstanding fact_fence hold', () => managedBrain(async ({ engine, ctx, root }) => {
+      const slug = 'people/alice-example';
+      await put(ctx, slug, PERSON('Alice v1.\n'));
+      await remember(ctx, slug, FACT_A);
+      await put(ctx, slug, PERSON('Alice v2, rewritten without the facts section.\n'));
+      expect(await held(engine, slug)).toEqual([{ kind: 'fact_fence' }]);
+      const malformed = `# Alice Example\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n`
+        + `| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n`
+        + `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n`
+        + `| 1 | ${FACT_A} | signal | 1.0 | world | medium | 2026-01-01 |  | chat |  |\n<!--- gbrain:facts:end -->\n`;
+      await plantMalformedBody(engine, root, slug, malformed);
+      await remember(ctx, slug, FACT_B);
+      expect(await fenceFacts(engine, slug)).toEqual([FACT_A, FACT_B].sort());
+      expect(await held(engine, slug)).toEqual([]);
+    }, opts), 180_000);
+
+    test('linking an unattributed fact retires its holding-page row via prepareFenceRowRetirement and clears an outstanding fact_fence hold', () => managedBrain(async ({ engine, ctx, root }) => {
+      const holding = 'memory/unattributed';
+      const slug = 'people/alice-example';
+      await op(ctx, 'remember', { fact: FACT_A, provenance: 'chat', visibility: 'world' });
+      await op(ctx, 'add_tag', { slug: holding, tag: 'example' });
+      const initial = (await engine.readPageSnapshot(holding, { sourceId: 'default' }))!;
+      await put(ctx, holding, `---\ntype: note\ntitle: Unattributed memory\n---\n\n# Unattributed memory\n\nRewritten without the facts section.\n`);
+      expect(await held(engine, holding)).toEqual([{ kind: 'fact_fence' }]);
+      await plantMalformedBody(engine, root, holding, initial.page.compiled_truth);
+      await put(ctx, slug, PERSON('Alice v1.\n'));
+      await remember(ctx, slug, FACT_A);
+      expect(await held(engine, holding)).toEqual([]);
+      expect((await facts(engine, holding)).map(f => [f.fact, f.expired])).toEqual([[FACT_A, true]]);
+    }, opts), 180_000);
+
+    test('takes_add normalizing a partial unclosed takes fence keeps the take_fence hold while rows are unreconciled', () => managedBrain(async ({ engine, ctx, root }) => {
+      const slug = 'companies/acme-example';
+      await put(ctx, slug, COMPANY('Acme v1.\n'));
+      await op(ctx, 'takes_add', { slug, claim: TAKE_A, kind: 'bet', holder: 'world' });
+      await op(ctx, 'takes_add', { slug, claim: TAKE_B, kind: 'bet', holder: 'world' });
+      await put(ctx, slug, COMPANY('Acme v2, rewritten without the takes section.\n'));
+      expect(await held(engine, slug)).toEqual([{ kind: 'take_fence' }]);
+      const partialUnclosed = `# Acme Example\n\n## Takes\n\n<!--- gbrain:takes:begin -->\n`
+        + `| # | claim | kind | who | weight | since | source |\n`
+        + `|---|-------|------|-----|--------|-------|--------|\n`
+        + `| 1 | ${TAKE_A} | bet | world | 0.5 | 2026-01-01 | manual |\n`;
+      await plantMalformedBody(engine, root, slug, partialUnclosed);
+      await op(ctx, 'takes_add', { slug, claim: 'Acme Example launches v2 in Q3', kind: 'bet', holder: 'world' });
+      expect(await held(engine, slug)).toEqual([{ kind: 'take_fence' }]);
+    }, opts), 180_000);
+  });
 }

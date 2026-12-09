@@ -1326,10 +1326,13 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     if (gmailSweepOk && !managed) {
       try {
         await engine.markSourceSynced(sourceId, { newestContentAt: new Date(state.gmail_newest_ms ?? Date.now()).toISOString() });
-      } catch { /* best-effort */ }
+      } catch (error) { rethrowConnectorWriteError(error); /* best-effort */ }
     }
 
-    if (!opts.signal?.aborted) await import('../onboard/propose.ts').then(m => m.refreshProposalCache(engine)).catch(() => null); // lane 5 O2: the first-session job, cached off the session-start path (no-op unless armed)
+    if (!opts.signal?.aborted) await import('../onboard/propose.ts').then(m => m.refreshProposalCache(engine)).catch(error => {
+      rethrowConnectorWriteError(error);
+      return null;
+    }); // lane 5 O2: the first-session job, cached off the session-start path (no-op unless armed)
 
     const changed = summary.added + summary.modified + summary.deleted > 0;
     if (activeServices.includes('gmail')) {

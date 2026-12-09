@@ -44,6 +44,7 @@ beforeAll(async () => {
     putPage: async (slug: unknown) => { ran.push(`putPage:${String(slug)}`); return { slug }; },
     executeRaw: async () => { ran.push('executeRaw'); return []; },
     listLocalWriters: async () => { ran.push('listLocalWriters'); return []; },
+    readSourcesNotReadable: async () => { ran.push('readSourcesNotReadable'); return false; },
     importFromContent: async () => { ran.push('importFromContent'); return {}; },
   } as unknown as BrainEngine;
   server = (await serveOwnerEngine(owner, join(dir, 'owner.sock'), {
@@ -99,6 +100,13 @@ describe('a client of the owner, for a remote caller', () => {
     ran.length = 0;
     expect(await withRemoteCaller(true, () => client.getPage!('remote/page'))).toEqual({ slug: 'remote/page' });
     expect(ran).toEqual(['getPage:remote/page']);
+  });
+
+  test('readSourcesNotReadable is a remote read, while writes remain refused', async () => {
+    ran.length = 0;
+    await withRemoteCaller(true, () => client.readSourcesNotReadable!(['default'], { facts: false, excludePrivate: true }));
+    expect(ran.map(call => call.split(':')[0])).toEqual(['readSourcesNotReadable']);
+    expect(await refusal(withRemoteCaller(true, () => client.markSourceSynced!('default')))).toMatchObject({ code: 'engine_capability_missing' });
   });
 
   test('a job whose submission authority is not the application is a remote caller too', async () => {

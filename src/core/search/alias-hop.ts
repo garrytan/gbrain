@@ -7,6 +7,7 @@
 import type { SearchResult } from '../types.ts';
 import { isHardExcludedSlug } from './source-boost.ts';
 import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
+import { truncateUtf8 } from '../text-safe.ts';
 import { isIdentityEntity } from '../entities/resolve.ts';
 import { normalizeAlias } from './alias-normalize.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
@@ -437,7 +438,7 @@ async function aliasInjectedRow(
     type: page.type,
     source_id: page.source_id ?? ref.source_id,
     // Large pages: a bounded, withdrawal-overlaid prefix is sanitized, never the whole body.
-    chunk_text: (await projectedLead(engine, { slug: page.slug, source_id: page.source_id ?? ref.source_id, compiled_truth: leadSource !== undefined ? leadSource : await pageLeadSource(engine, page) })).slice(0, 200),
+    chunk_text: truncateUtf8(await projectedLead(engine, { slug: page.slug, source_id: page.source_id ?? ref.source_id, compiled_truth: leadSource !== undefined ? leadSource : await pageLeadSource(engine, page) }), 200),
     chunk_index: 0,
     chunk_id: 0,
     score,

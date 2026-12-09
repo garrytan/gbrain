@@ -23,7 +23,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
-import { withConnectorSync, pendingConnectorResult, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
+import { withConnectorSync, pendingConnectorResult, rethrowConnectorWriteError, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { connectorAccountChanged } from '../persistence/connector-errors.ts';
 import { sameConnectorAccount, type ConnectorAccount } from '../persistence/connector-state.ts';
@@ -314,7 +314,9 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     await save(true);
     await holds.complete();
     if (!managed) {
-      await engine.markSourceSynced(sourceId, { newestContentAt: newest() }).catch(() => undefined);
+      await engine.markSourceSynced(sourceId, { newestContentAt: newest() }).catch(error => {
+        rethrowConnectorWriteError(error);
+      });
     }
   } catch (error) {
     if (error instanceof ConnectorRateLimitedError && error.retryAt) await recordRateLimit(engine, sourceId, error.retryAt);

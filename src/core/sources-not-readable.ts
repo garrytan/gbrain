@@ -25,6 +25,7 @@ import { opError } from './ops/contract.ts';
 import { federatedSearchScope } from './ops/context.ts';
 import { hostFix } from './ops/op-fix.ts';
 import { resolveExcludePrivatePages } from './search/private-visibility.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 
 const UNSCOPED_READ_OPS: ReadonlySet<string> = new Set(['search', 'query', 'recall', 'list_pages', 'known_names']);
 
@@ -40,10 +41,16 @@ export async function assertUnscopedReadReachesPages(op: string, params: Record<
   const scope = federatedSearchScope(ctx);
   const readable = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
   if (!readable) return;
-  const refuse = await ctx.engine.readSourcesNotReadable(readable, {
-    facts: op === 'recall' || op === 'query',
-    excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
-  });
+  let refuse: boolean;
+  try {
+    refuse = await ctx.engine.readSourcesNotReadable(readable, {
+      facts: op === 'recall' || op === 'query',
+      excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
+    });
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
+    return;
+  }
   if (!refuse) return;
   throw opError('sources_not_readable',
     `This connection reads only the default source and federated sources, none of them holds a page every reader of its source can read (pages kept to named readers, or private, do not count), and other sources hold pages, so this ${op} came back empty.`,

@@ -16,7 +16,7 @@
  * sources.rs).
  */
 import type { SourceRecordRow } from '../../engine.ts';
-import type { ActiveSourceConfigRow, DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, RenameIdentityRow, SourceCheckRow, SourceDeleteImpact, SourceDeleteResult, SourceInsert, SourceRoutingRow, SourcesNotReadableOpts, SourceUpstreamObservation, SourcePathRow } from '../../engine-sql/sources.ts';
+import type { ActiveSourceConfigRow, DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PageIdentityRow, PageSizeRow, PlainSyncSourceRow, ReasonPurgeTombstone, RenameIdentityRow, SourceCheckRow, SourceDeleteImpact, SourceDeleteResult, SourceInsert, SourcePathPageRow, SourceRoutingRow, SourcesNotReadableOpts, SourceUpstreamObservation, SourcePathRow } from '../../engine-sql/sources.ts';
 import { remoteReadFloorSql } from '../../search/private-visibility.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
@@ -42,6 +42,10 @@ export const readOwnerOnlySourceConfig: StoreMember<[sourceId: string], { config
 
 export const listLocalPathSources: StoreMember<[], LocalPathSourceRow[]> = async (brain) =>
   (await storeCall({ member: 'listLocalPathSources' }, () => brain.listLocalPathSources())) as LocalPathSourceRow[];
+
+/** The live source row a plain-directory sync reads, or null when absent or archived. */
+export const readPlainSyncSource: StoreMember<[sourceId: string], PlainSyncSourceRow | null> = async (brain, sourceId) =>
+  (await storeCall({ member: 'readPlainSyncSource', sourceId }, () => brain.readPlainSyncSource(sourceId))) as PlainSyncSourceRow | null;
 
 /** Every source with a local path as `{ id, local_path }`: the store's local-path source rows without `archived`. */
 export const listSourcePathRows: StoreMember<[], SourcePathRow[]> = async (brain) =>
@@ -107,6 +111,16 @@ export const lockSourceForUpdate: StoreMember<[sourceId: string], void> = async 
 
 export const countSourcePages: StoreMember<[sourceId: string, opts?: { includeDeleted?: boolean }], number> = async (brain, sourceId, opts) =>
   Number(await storeCall({ member: 'countSourcePages', sourceId }, () => brain.countSourcePages(sourceId, opts?.includeDeleted === true)));
+
+/** Adds one to the source purge epoch, or null when the source is unknown. */
+export const advanceSourcePurgeEpoch: StoreMember<[sourceId: string], string | number | null> = async (brain, sourceId) => {
+  const epoch = await storeCall({ member: 'advanceSourcePurgeEpoch', sourceId }, () => brain.advanceSourcePurgeEpoch(sourceId));
+  return epoch === null ? null : Number(epoch);
+};
+
+/** The source's live pages with a file origin. */
+export const listSourcePathPages: StoreMember<[sourceId: string], SourcePathPageRow[]> = async (brain, sourceId) =>
+  (await storeCall({ member: 'listSourcePathPages', sourceId }, () => brain.listSourcePathPages(sourceId))) as SourcePathPageRow[];
 
 /** The bounded unscoped-read refusal check, with the same remote page floor as the SQL engines. */
 export const readSourcesNotReadable: StoreMember<[readable: readonly string[], opts: SourcesNotReadableOpts], boolean> = async (brain, readable, opts) => {

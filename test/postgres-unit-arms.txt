@@ -11,6 +11,7 @@
 # file is a one-line edit: insert its path in sorted order. Shards balance
 # other Postgres lane runs. The unit, serial and slow lanes unset
 # themselves from cached postgres-arm-weights.json (cold fallback: uniform).
+
 test/access-archived-personal-source.test.ts
 test/access-as.test.ts
 test/access-audience-members.test.ts
@@ -62,6 +63,7 @@ test/backlinks-type-exists-gbra449.test.ts
 test/backstop-same-page-shadow-managed-6333.test.ts
 test/backup-restore-brain-id.test.ts
 test/behavior-change-notice.test.ts
+test/belief-history-master-oracle.test.ts
 test/belief-ledger-append-owner.test.ts
 test/belief-ledger-coverage.test.ts
 test/belief-ledger-fingerprint-v3.test.ts
@@ -432,6 +434,7 @@ test/engine-parity/op-checkpoint.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/open-pages.test.ts
 test/engine-parity/orphan-lifetimes.test.ts
+test/engine-parity/owned-content-failclosed.test.ts
 test/engine-parity/owned-content-reads.test.ts
 test/engine-parity/owner-fact-reads.test.ts
 test/engine-parity/owner-lineage-plain-fact-forms.test.ts
@@ -491,9 +494,6 @@ test/engine-parity/reason-tombstones.test.ts
 test/engine-parity/recall-members.test.ts
 test/engine-parity/rechunk-chunk-ids.test.ts
 test/engine-parity/referrer-reads.test.ts
-<<<<<<< HEAD
-test/engine-parity/unfenced-facts.test.ts
-=======
 test/engine-parity/refusal-swallow-sites.test.ts
 test/engine-parity/relational-reads.test.ts
 test/engine-parity/remember-supersede.test.ts
@@ -552,6 +552,7 @@ test/engine-parity/stats.test.ts
 test/engine-parity/stored-slug-spellings.test.ts
 test/engine-parity/sync-aliases.test.ts
 test/engine-parity/sync-checkpoint-callers.test.ts
+test/engine-parity/sync-file-dispatch.test.ts
 test/engine-parity/sync-import-provenance.test.ts
 test/engine-parity/sync-pass-row-first-lease.test.ts
 test/engine-parity/sync-restored-file-holds.test.ts
@@ -564,6 +565,7 @@ test/engine-parity/take-proposals.test.ts
 test/engine-parity/take-purge-ledger.test.ts
 test/engine-parity/take-purge-loop-mute-keys.test.ts
 test/engine-parity/take-purge-overlay.test.ts
+test/engine-parity/take-trust-checkpoints.test.ts
 test/engine-parity/take-trust-fields.test.ts
 test/engine-parity/take-trust-reads.test.ts
 test/engine-parity/take-vector-search.test.ts
@@ -587,6 +589,7 @@ test/engine-parity/trust-floor-refusal.test.ts
 test/engine-parity/trust-proposals.test.ts
 test/engine-parity/trust-raise-refusal.test.ts
 test/engine-parity/trust-tier-reads.test.ts
+test/engine-parity/unfenced-facts.test.ts
 test/engine-parity/unrestricted-caller-reads.test.ts
 test/engine-parity/unrestricted-fact-list-reads.test.ts
 test/engine-parity/unrestricted-member-page-reads.test.ts
@@ -702,6 +705,7 @@ test/git-door-strict-gbra133.test.ts
 test/git-door-write-cost.test.ts
 test/git-gap-census.test.ts
 test/git-gap-direction-evidence-d4.test.ts
+test/git-gap-provider-three-engine.test.ts
 test/google-classic-purged-item-8644.test.ts
 test/google-connector-facts-fence-7292.test.ts
 test/google-withdrawn-fence-carry-8645.test.ts
@@ -1085,6 +1089,7 @@ test/persistence-bounded-read-session.test.ts
 test/persistence-capacity-forecast.test.ts
 test/persistence-capacity-notices.test.ts
 test/persistence-commit-durability.test.ts
+test/persistence-crash-robot-seed-25913.test.ts
 test/persistence-deactivate.test.ts
 test/persistence-diagnostics.test.ts
 test/persistence-drift-classifier.test.ts
@@ -1240,6 +1245,9 @@ test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
 test/run-child-engine-scope.test.ts
 test/rust-derived-generations.test.ts
+test/rust-engine-chronicle-master-guards.test.ts
+test/rust-engine-fact-entity-first-guards.test.ts
+test/rust-engine-fact-entity-first-standalone-guards.test.ts
 test/rust-fence-generations.test.ts
 test/rust-generation-fence-evidence.test.ts
 test/rust-generation-fence-restore.test.ts
@@ -1451,5 +1459,3 @@ test/write-through-leak-guard-alias-7203.test.ts
 test/writer-admin-state-embed-lease.test.ts
 test/writer-status-movement-not-read-gbra130.test.ts
 test/writer-status-owner-backends.test.ts
-test/engine-parity/take-trust-checkpoints.test.ts
->>>>>>> vorflux/parts89-successor-86

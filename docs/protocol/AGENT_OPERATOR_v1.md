@@ -774,7 +774,7 @@ interface RenderedNotice {
   fix?: RenderedAction;
   user_message?: string;
   decisions?: { id: string; question: string; options: { id: string; label: string; argv?: string[] }[];
-                default: string; default_reason: string }[];
+                default: string; default_reason: string; recommended?: string }[];
   contract_version: 1;
 }
 ```
@@ -1328,19 +1328,23 @@ stays up on its port in status-only mode instead of exiting:
 `gbrain init` applies its defaults and exits 0. It emits a `harness_wiring`
 notice when no agent is connected yet, and one bundle of the settings in
 effect: an `[AGENT]` block in human output, and a notice of kind `ask` in
-`init --json`. Nothing in the bundle waits for an answer.
+`init --json`. None of the settings blocks memory.
 
 | Setting | Options | In effect |
 |---|---|---|
 | `search_mode` | `conservative`, `balanced`, `tokenmax`, with the cost matrix | applied at init, with the reason |
 | `writeback` | `off`, `salient`, `all` | `off`; gbrain recommends `salient` (the user opts in) |
 | `skills_scaffold` | optional | skip |
+| `telemetry` | `community` (recommended), `anonymous`, `off`, `unanswered` | `unanswered` (`off`); ask once via the 2-step prompt |
 | `upkeep` | `on`, `off` | `on` (free tier only without a key) |
 
 Connect first, then report the install and relay the bundle's `user_message`
 in that reply: the settings in effect, the cost matrix and how to change each.
-Don't end the install on a question. Apply an answer with the option's `argv`
-whenever the user gives one. Nothing paid turns on from these settings without
+When the bundle includes `telemetry`, ask the 2-step opt-in question once in
+that reply (Step 1 recommends `community`; if "No thanks", ask Step 2 for
+`anonymous` vs `off`) without blocking memory or answering for the user;
+otherwise don't end the install on a question. Apply an answer with the
+option's `argv` whenever the user gives one. Nothing paid turns on from these settings without
 a key the user supplied. The steps:
 
 1. Register gbrain with the harness using the `harness_wiring` fix. The

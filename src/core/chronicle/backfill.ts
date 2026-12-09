@@ -29,7 +29,7 @@ import { chronicleJudgeMaxTokens } from './extract-events.ts';
 import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, RUN_NOW_COMMAND } from './contract.ts';
 import { chronicleSettings } from './config.ts';
 import { CHRONICLE_TYPES, RESCUE_SLUG_PREFIXES, chroniclePageDate, isChronicleEligible } from './eligibility.ts';
-import { upsertChronicleRow } from './ledger.ts';
+import { SUPERSEDED_EXTRACTION_SQL, upsertChronicleRow } from './ledger.ts';
 
 export interface ChronicleBackfillOpts {
   /** Only pages updated on/after this date (YYYY-MM-DD). */

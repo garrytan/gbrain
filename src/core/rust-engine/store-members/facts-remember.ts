@@ -109,6 +109,13 @@ export const readPairFactRow: Member<'readPairFactRow'> = async (brain, id, lock
   return row ? withDates(row, ['expired_at', 'valid_from', 'valid_until']) : null;
 };
 
+export const expireSupersededFact: Member<'expireSupersededFact'> = async (brain, q) => {
+  wholeId('expireSupersededFact', q.oldId);
+  wholeId('expireSupersededFact', q.newId);
+  const until = pgInstant('expireSupersededFact', 'an until', q.until);
+  return Number(await storeCall({ member: 'expireSupersededFact', sourceId: q.sourceId }, () => brain.expireSupersededFact({ ...q, until })));
+};
+
 export const restoreSupersededFact: Member<'restoreSupersededFact'> = async (brain, q) => {
   wholeId('restoreSupersededFact', q.oldId);
   wholeId('restoreSupersededFact', q.supersededBy);
