@@ -97,18 +97,17 @@ const purgeReceipts = new Map<string, { receipt: Record<string, unknown>; purge:
 const PAGE_FACTS = `(source_markdown_slug=$2 OR ${extractedFromPageSql('facts', '$2')})`;
 
 /** The page's claims (facts filed on it, its takes) that the journal sweep searches for, bounded, trimmed, deduplicated. */
-export async function readPurgeClaims(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, pageId: number) {
-  const factRows = await engine.executeRaw<{ id: number; fact: string; source: string | null }>(`SELECT id,fact,source FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} ORDER BY id LIMIT 1000`, [sourceId, slug]);
-  const takeRows = await engine.executeRaw<{ id: number; claim: string }>('SELECT id,claim FROM takes WHERE page_id=$1 ORDER BY id LIMIT 1000', [pageId]);
+export async function readPurgeClaims(engine: Pick<BrainEngine, 'listPurgeClaimFacts' | 'listPurgeClaimTakes'>, sourceId: string, slug: string, pageId: number) {
+  const factRows = await engine.listPurgeClaimFacts(sourceId, slug);
+  const takeRows = await engine.listPurgeClaimTakes(pageId);
   const needles = [...new Set([...factRows.filter(f => !isOutcomeMarker(f)).map(f => f.fact), ...takeRows.map(t => t.claim)].map(t => t.trim()).filter(t => t.length >= 8))].slice(0, 32);
   return { factRows, takeRows, needles };
 }
 
 /** Every claim of the page (its facts, withdrawn ones included, and its takes), trimmed and deduplicated, unbounded: the segment-text sweep's needles. */
-export async function readSegmentClaims(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, pageId: number): Promise<string[]> {
-  const rows = await engine.executeRaw<{ c: string }>(`SELECT fact AS c FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} AND NOT ${outcomeMarkerSql('facts')} UNION SELECT claim FROM takes WHERE page_id=$3`,
-    [sourceId, slug, pageId]);
-  return [...new Set(rows.map(r => r.c.trim()).filter(t => t.length >= 8))];
+export async function readSegmentClaims(engine: Pick<BrainEngine, 'listPurgeSegmentClaims'>, sourceId: string, slug: string, pageId: number): Promise<string[]> {
+  const claims = await engine.listPurgeSegmentClaims(sourceId, slug, pageId);
+  return [...new Set(claims.map(c => c.trim()).filter(t => t.length >= 8))];
 }
 
 /** #6884: how many queued purges of the source one preparation's journal sweep covers at most, this one included. */
@@ -576,16 +575,14 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
 export const PAGE_PURGE_TOMBSTONES_SQL = 'SELECT content_hash,slug FROM page_purges WHERE source_id=$1 ORDER BY purged_at DESC LIMIT $2';
 /** Prefetch for import screens: every page tombstone of a source, content hash -> slug (bounded). */
 export async function readPagePurgeTombstones(engine: BrainEngine, sourceId: string, limit = 10_000): Promise<Map<string, string>> {
-  const rows = await engine.executeRaw<{ content_hash: string; slug: string }>(PAGE_PURGE_TOMBSTONES_SQL, [sourceId, limit]);
+  const rows = await engine.listPagePurgeTombstones(sourceId, limit);
   return new Map(rows.map(r => [r.content_hash, r.slug]));
 }
 
 export async function listPagePurges(ctx: OperationContext, p: Record<string, unknown>): Promise<Record<string, unknown>> {
   if (ctx.remote !== false) throw hostOnly('gbrain pages purges list');
   const limit = Math.max(1, Math.min(1000, Number(p.limit ?? 100) || 100));
-  const rows = await ctx.engine.executeRaw<{ source_id: string; slug: string; content_hash: string; request_id: string | null; purged_at: string }>(`SELECT source_id,slug,
-      content_hash,request_id::text,purged_at FROM page_purges WHERE ($1::text IS NULL OR source_id=$1) ORDER BY purged_at DESC LIMIT $2`,
-  [typeof p.source_id === 'string' ? p.source_id : null, limit]);
+  const rows = await ctx.engine.listPagePurgeRows(typeof p.source_id === 'string' ? p.source_id : null, limit);
   return { purges: rows.map(r => ({ source_id: r.source_id, slug: r.slug, content_hash8: r.content_hash.slice(0, 8), request_id: r.request_id,
     purged_at: new Date(r.purged_at).toISOString() })), next: rows.length ? 'Clear one with gbrain pages unpurge <slug> [--source <id>].' : 'No page purge tombstones.' };
 }
@@ -597,22 +594,13 @@ export async function unpurgePage(ctx: OperationContext, p: Record<string, unkno
   const slug = typeof p.slug === 'string' ? p.slug : '';
   if (!slug) throw opError('invalid_params', 'unpurge needs a slug.', 'Pass the slug gbrain pages purges list shows.');
   const sourceId = typeof p.source_id === 'string' ? p.source_id : ctx.sourceId ?? 'default';
-  const scoped = scope !== undefined;
-  const hashes = scope?.contentHashes?.length ? [...scope.contentHashes] : null;
   return ctx.engine.transaction(async tx => {
-    await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR UPDATE', [sourceId]);
-    const cleared = await tx.executeRaw<{ request_id: string | null; by_request: boolean }>(
-      `DELETE FROM page_purges WHERE source_id=$1 AND slug=$2
-        AND (NOT $3::boolean
-          OR ($4::uuid IS NOT NULL AND (request_id=$4::uuid OR request_id IN (SELECT id FROM persistence_requests WHERE source_id=$1 AND request_id=$4::uuid)))
-          OR ($5::text[] IS NOT NULL AND content_hash=ANY($5::text[])))
-      RETURNING request_id::text,
-        ($4::uuid IS NOT NULL AND (request_id=$4::uuid OR request_id IN (SELECT id FROM persistence_requests WHERE source_id=$1 AND request_id=$4::uuid))) AS by_request`,
-      [sourceId, slug, scoped, scope?.requestId ?? null, hashes],
-    );
-    const requests = [...new Set(cleared.filter(r => !scoped || r.by_request).map(r => r.request_id).filter((id): id is string => !!id))];
-    const facts = requests.length ? (await tx.executeRaw('DELETE FROM fact_purges WHERE source_id=$1 AND request_id=ANY($2::uuid[]) RETURNING 1', [sourceId, requests])).length : 0;
-    const takes = requests.length ? (await tx.executeRaw('DELETE FROM take_purges WHERE source_id=$1 AND request_id=ANY($2::uuid[]) RETURNING 1', [sourceId, requests])).length : 0;
+    await tx.lockSourceRow(sourceId);
+    const cleared = await tx.deletePagePurgeTombstones(sourceId, slug, scope);
+    // A scoped clear reports an id only for a tombstone its request matched; one cleared by content hash alone reports null.
+    const requests = [...new Set(cleared.filter((id): id is string => !!id))];
+    const facts = requests.length ? await tx.deleteFactPurgesByRequests(sourceId, requests) : 0;
+    const takes = requests.length ? await tx.deleteTakePurgesByRequests(sourceId, requests) : 0;
     return { slug, source_id: sourceId, cleared: cleared.length, fact_tombstones_cleared: facts, take_tombstones_cleared: takes,
       next: cleared.length ? `The next import of ${slug} with its old content is accepted (gbrain sync --source ${sourceId} --no-pull). Nothing was restored.` : `No purge tombstone is recorded for ${slug} in source ${sourceId}.` };
   });
