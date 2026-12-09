@@ -152,7 +152,7 @@ Strip from every page, frontmatter, take, and timeline entry (regex triages; ful
 - **Performance & risk:** ratings, scores, PIPs, probation, firing, "struggling", "picking up slack", weaknesses.
 - **Retention:** considering leaving, flight risk, departure rumors, counter-offers.
 - **Private PII:** health/medical, family, home addresses, personal phones, credentials, diary notes.
-- **Never use `gbrain forget`:** it leaves Markdown intact. Delete the Markdown section, then run `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>`) and `gbrain sweep --once`.
+- **Never use `gbrain forget`:** it leaves Markdown intact. Delete the Markdown section, then run `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>` when autopilot is live) and `gbrain sweep --once`.
 
 ### Run Setup (Run-Specific Env File — No Mutable Singleton)
 
@@ -560,7 +560,7 @@ Schedule a weekly `MODE=report-only` run against `TEAM_BRAIN_HOME` via `cron-sch
 ## Contract
 
 - **Inputs:** explicit mode (`report-only`, `new-export`, `remediate-existing`), `COMPANY_SLUG` or dedicated `TEAM_BRAIN_HOME`, and `CLEAN_CONTROL_QUERY`.
-- **Guarantees:** stages only `$EXPORT_LIST` in `0700` dir, requires full read + SHA-256 manifest lock, verifies clean via sweeps + isolated PGLite retrieval with positive control, refuses unleased force pushes or non-empty `new-export` remotes, never mutates personal brain.
+- **Guarantees:** stages only `$EXPORT_LIST` in `0700` dir, requires full per-file review + SHA-256 manifest lock before publishing, verifies clean via sweeps + isolated PGLite retrieval with positive control, refuses unleased force pushes or non-empty `new-export` remotes, never mutates personal brain.
 
 ## Anti-Patterns
 
@@ -573,7 +573,7 @@ Schedule a weekly `MODE=report-only` run against `TEAM_BRAIN_HOME` via `cron-sch
 ## When it fails
 
 Follow the [agent operator protocol](../conventions/agent-operator-protocol.md). Skill-specific:
-- **`write_pending` (exit `10`):** poll `gbrain write-request <request_id>`; never retry via `gbrain forget`.
+- **`write_pending` (exit `10`):** poll `gbrain write-request <request_id>`; never retry sanitization via `gbrain forget` or replay duplicate commits.
 - **`git_push_unavailable` / remote moved:** stop and report; never override failed lease or non-empty checks.
 
 ## Output Format
