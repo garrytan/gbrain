@@ -315,9 +315,12 @@ const get_versions: Operation = {
     const versions = canReadWriteAttribution(ctx) ? await attributeVersions(ctx.engine, plain) : plain;
     // Wave B: a segmented version's body is never returned whole; body_ref names its size (no read serves an older segmented body yet, #7800).
     const out = [];
-    const snapshotTiers = ctx.remote === false || versions.length === 0 ? new Map<number, unknown>() : new Map((await ctx.engine.listVersionTrustTiers(versions.map(v => Number(v.id)))).map(r => [r.id, r.trust_tier] as const));
+    // A member preview (`--as`, remote false with applyRemoteReadPolicy) answers through the same body
+    // projection a remote reader gets — chronicle.ts's asRemote pattern (mirror of claims.ts / find-pages.ts).
+    const asRemote = ctx.remote !== false || caller.applyRemoteReadPolicy === true;
+    const snapshotTiers = !asRemote || versions.length === 0 ? new Map<number, unknown>() : new Map((await ctx.engine.listVersionTrustTiers(versions.map(v => Number(v.id)))).map(r => [r.id, r.trust_tier] as const));
     const reason = await remoteReasons(ctx, String(p.slug), versions);
-    const versionRows = ctx.remote === false || versions.length === 0 ? [] : await ctx.engine.executeRaw<{ version_id: number | string | null; id: number | string; slug: string; source_id: string; frontmatter: Record<string, unknown>; write_origin: unknown }>(
+    const versionRows = !asRemote || versions.length === 0 ? [] : await ctx.engine.executeRaw<{ version_id: number | string | null; id: number | string; slug: string; source_id: string; frontmatter: Record<string, unknown>; write_origin: unknown }>(
       'SELECT pv.id AS version_id, p.id, p.slug, p.source_id, p.frontmatter, pv.write_origin FROM pages p LEFT JOIN page_versions pv ON pv.page_id = p.id AND pv.id = ANY($2::bigint[]) WHERE p.id = ANY($1::bigint[])',
       [[...new Set(versions.map(v => Number(v.page_id)))], versions.map(v => Number(v.id))]);
     const lives = new Map(versionRows.map(row => [Number(row.id), row] as const));
@@ -336,7 +339,7 @@ const get_versions: Operation = {
         out.push({ ...rest, ...reason(v), ...('body_unreadable' in sized ? {} : { body_ref: { version_id: v.id, total_bytes: 'total_bytes' in sized ? sized.total_bytes : pageBodyBytes(v) } }) });
         continue;
       }
-      if (ctx.remote === false) { out.push(v); continue; }
+      if (asRemote === false) { out.push(v); continue; }
       // #8042: a third-party page's version reaches an untrusted reader quoted, as get_page's current body does;
       // GST-687: so does one whose snapshot tier is below the owner's (a version with no snapshot reads as unknown).
       // GST-4961: a version verified as the operator's own meeting notes (its stored text, its own write_origin, and the live page's trust) is quoted by tier alone.
@@ -345,13 +348,16 @@ const get_versions: Operation = {
       const live = lives.get(Number(v.page_id));
       const sourceId = live?.source_id ?? (ctx.sourceId === ALL_SOURCES ? undefined : ctx.sourceId);
       const omitRows = sourceId !== undefined
-        ? await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId, slug: live?.slug ?? String(p.slug), compiled_truth: v.compiled_truth, timeline: v.timeline })
-        : worldOnlyFacts(ctx.remote) ? new Set([...worldFenceRows(v.compiled_truth), ...worldFenceRows(v.timeline)].map(row => row.rowNum)) : undefined;
+        ? await heldRowsForCaller(ctx.engine, asRemote, { sourceId, slug: live?.slug ?? String(p.slug), compiled_truth: v.compiled_truth, timeline: v.timeline })
+        : worldOnlyFacts(asRemote) ? new Set([...worldFenceRows(v.compiled_truth), ...worldFenceRows(v.timeline)].map(row => row.rowNum)) : undefined;
       const body = async (text: string) => {
         const clean = sanitizeRemoteBody(text, { omitRows });
         // The version body answers through the same hidden-source filter as the live page (ops/pages.ts): a public
         // parent's citation of a page this caller cannot read never reaches a remote reader through history either.
-        const visible = typeof sourceId === 'string' ? await withoutHiddenSourceBullets(ctx, sourceId, clean) : clean;
+        // Purge race (declared fail-closed): this body branch only runs for a remote-equivalent caller, and when
+        // the page's row is already gone under a federated scope no source resolves to filter against — the body
+        // blanks instead of returning the raw stored text.
+        const visible = typeof sourceId === 'string' ? await withoutHiddenSourceBullets(ctx, sourceId, clean) : '';
         return quote && visible ? fenceTranscriptText(visible, String(p.slug)) : visible;
       };
       out.push({ ...v, compiled_truth: await body(v.compiled_truth), ...reason(v),

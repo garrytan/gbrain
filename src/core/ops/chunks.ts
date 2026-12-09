@@ -84,7 +84,9 @@ const get_chunks: Operation = {
     // MUST (carbon 5 / neon NOTE 6): a remote reader's chunks answer through the same hidden-source filter as the
     // page body. A chunk is checked against its page's visible canonical body, so a continuation chunk of a hidden
     // citation never slips through as standalone text.
-    const visible = ctx.remote === false ? stamped : await (async () => {
+    // A member preview (`--as`, remote false with applyRemoteReadPolicy) answers through the same
+    // hidden-citation filter a remote reader gets (mirror of claims.ts / find-pages.ts).
+    const visible = ctx.remote === false && ctx.applyRemoteReadPolicy !== true ? stamped : await (async () => {
       const { visibleCanon, visibleChunkTextFor, segmentedDocHidden } = await import('./timeline-quote.ts');
       const states = new Map<number, { canon: string[] | null; hasHidden: boolean }>();
       for (const pageId of [...new Set(stamped.map(c => Number(c.page_id)))]) {

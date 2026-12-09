@@ -206,7 +206,7 @@ const get_page: Operation = {
     // Only explicitly trusted local reads and the brain owner's own credential
     // retain protected body sections (GST-3058). Holder grants and
     // page-visibility opt-outs do not bypass this boundary.
-    const isUntrustedReader = ctx.remote !== false;
+    const isUntrustedReader = ctx.remote !== false || ctx.applyRemoteReadPolicy === true;
     const visibleBody = isUntrustedReader && page.body_storage !== 'segmented' ? await stripPrivacyFencesForRemoteReader(ctx, page) : page;
     // v0.42 (#1699) agent-warning channel: surface the page's content_flag
     // marker as a top-level field (parallel to SearchResult.content_flag) so

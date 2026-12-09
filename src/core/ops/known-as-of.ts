@@ -132,7 +132,7 @@ async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInt
   const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { ...(i.live ?? { sourceId, slug: i.slug }), compiled_truth: i.page.compiled_truth ?? '', timeline: i.page.timeline });
   const clean = async (s: string | null) => {
     if (s == null) return null;
-    if (ctx.remote === false) return s;
+    if (ctx.remote === false && ctx.applyRemoteReadPolicy !== true) return s;
     const safe = sanitizeRemoteBody(s, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: i.ownerRead ? ownerFenceView(readHolders(ctx)) : undefined });
     // The recorded interval answers through the same hidden-source filter as the live page: a citation of a page
     // this caller cannot read never reaches a remote reader through known_as_of either.
