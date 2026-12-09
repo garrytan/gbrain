@@ -7,11 +7,12 @@
  *
  * Synthetic mailbox only: example.invalid addresses, no network.
  */
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { createConnectorFixture, options, json, googleConfig, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 
 const { engines, env, source, setup, teardown } = createConnectorFixture();
 beforeAll(setup, 120_000);
@@ -116,5 +117,28 @@ test('a thread already in the brain keeps updating after it ages out of the wind
     expect((await run()).status).not.toBe('partial');
     expect(await imports()).toBe(2);
     await disposePersistenceConsumer(engine);
+  }
+}), 120_000);
+
+test('a typed source marker refusal stops instead of reporting Gmail sync success', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const config = { ...googleConfig, g_services: 'gmail', g_history_days: 30 };
+    const f = await source(engine, config);
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    const fetcher = async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/settings/sendAs')) return json({ sendAs: [] });
+      if (path.endsWith('/users/me/profile')) return json({ emailAddress: cfg.account, historyId: '5000' });
+      if (path.endsWith('/users/me/messages')) return json({ messages: [] });
+      if (path.endsWith('/users/me/history')) return json({ historyId: '5000', history: [] });
+      return json({ error: { message: 'unexpected fixture route' } }, 400);
+    };
+    const marker = spyOn(engine, 'markSourceSynced').mockRejectedValue(capabilityMissing('sources', 'markSourceSynced'));
+    try {
+      await expect(runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetcher, cfg.account))).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    } finally {
+      marker.mockRestore();
+      await disposePersistenceConsumer(engine);
+    }
   }
 }), 120_000);
