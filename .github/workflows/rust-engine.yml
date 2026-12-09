@@ -602,7 +602,7 @@ jobs:
           else
             echo "::warning title=Compiler cache off::sccache is off (GBRAIN_CI_SCCACHE=${GBRAIN_CI_SCCACHE:-unset}) or did not install or start; building with plain cargo."
           fi
-          bun run rust:build
+          bun run rust:build --test-hooks
           if [ -n "${RUSTC_WRAPPER:-}" ]; then sccache --show-stats || true; fi
       - name: Hand the addon to this run's Linux jobs
         timeout-minutes: 5
@@ -808,7 +808,7 @@ jobs:
           else
             echo "::warning title=Compiler cache off::sccache is off (GBRAIN_CI_SCCACHE=${GBRAIN_CI_SCCACHE:-unset}) or did not install or start; building with plain cargo."
           fi
-          bun run rust:build
+          bun run rust:build --test-hooks
           if [ -n "${RUSTC_WRAPPER:-}" ]; then sccache --show-stats || true; fi
       - name: Hand the addon to this run's macOS jobs
         timeout-minutes: 5

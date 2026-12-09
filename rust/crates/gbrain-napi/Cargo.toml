@@ -10,6 +10,9 @@ description = "Node-API binding for the gbrain Rust engine; the only crate that 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+test-hooks = []
+
 [dependencies]
 napi = { version = "3", features = ["napi8", "serde-json"] }
 gbrain-store = { path = "../gbrain-store" }

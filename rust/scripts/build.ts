@@ -59,7 +59,8 @@ if (!target) {
 // CARGO_BUILD_TARGET or build.target setting cannot send the build elsewhere while the copy below
 // picks up an older library. With --target, cargo always writes to target/<host>/release.
 const build = Bun.spawnSync(
-  ['cargo', 'build', '--release', '-p', 'gbrain-napi', '--target', host, '--target-dir', join(rustDir, 'target')],
+  ['cargo', 'build', '--release', '-p', 'gbrain-napi', '--target', host, '--target-dir', join(rustDir, 'target'),
+    ...(process.argv.includes('--test-hooks') ? ['--features', 'test-hooks'] : [])],
   {
     cwd: rustDir,
     stdout: 'inherit',

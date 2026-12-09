@@ -322,6 +322,38 @@ impl CancelToken {
 // The worker pool
 // ---------------------------------------------------------------------------------------------
 
+/// Explicit-release worker hold for queue tests, absent from default builds.
+#[cfg(feature = "test-hooks")]
+#[napi]
+pub struct PoolTestLatch {
+    state: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+#[cfg(feature = "test-hooks")]
+#[napi]
+impl PoolTestLatch {
+    #[napi(constructor)]
+    pub fn new() -> Self {
+        Self {
+            state: std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
+        }
+    }
+
+    #[napi]
+    pub fn release(&self) {
+        let (lock, changed) = &*self.state;
+        *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        changed.notify_all();
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+impl Drop for PoolTestLatch {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 type Resolver<T> = Box<dyn FnOnce(Env) -> napi::Result<T> + Send>;
 type Work<T> = Box<dyn FnOnce() -> TaskResult<T> + Send>;
 
@@ -417,6 +449,29 @@ pub struct ShutdownReport {
 #[napi]
 pub struct Pool {
     pub(crate) pool: pool::Pool,
+}
+
+#[cfg(feature = "test-hooks")]
+#[napi]
+impl Pool {
+    /// Queue a test-controlled hold without changing ordinary task admission or scheduling.
+    #[cfg(feature = "test-hooks")]
+    #[napi]
+    pub fn hold_for_test<'env>(
+        &self,
+        env: &'env Env,
+        latch: &PoolTestLatch,
+    ) -> napi::Result<Object<'env>> {
+        let state = std::sync::Arc::clone(&latch.state);
+        spawn(env, &self.pool, move || {
+            let (lock, changed) = &*state;
+            let mut released = lock.lock().unwrap_or_else(|p| p.into_inner());
+            while !*released {
+                released = changed.wait(released).unwrap_or_else(|p| p.into_inner());
+            }
+            Ok(())
+        })
+    }
 }
 
 #[napi]
