@@ -107,6 +107,14 @@ const OOS = {
   segmentedPurgeWrites: 'out-of-scope:segmented-purge-writes (born in engine-sql/segmented-purge-writes.ts; pinned byte-identical by test/segmented-purge-writes-sql-pin.test.ts and test/engine-parity/segmented-purge-writes.test.ts)',
   contradictionsCycle: 'out-of-scope:contradictions-cycle (born in engine-sql/contradictions-cycle.ts; pinned byte-identical by test/family-tail-sites-sql-pin.test.ts and test/engine-parity/family-tail-sites.test.ts)',
   trustScan: 'out-of-scope:trust-scan (born in engine-sql/trust-scan.ts; pinned by test/engine-parity/trust-tier-reads.test.ts)',
+  // Concrete families for the 28 actual A1 prototype additions only.
+  a1_link_temporal: "out-of-scope:link-temporal (A1 typed link relationship, transition, referrer and metadata members; not a W1 domain)",
+  a1_cli_guest: "out-of-scope:cli-guest (A1 typed guest-source presence read; not a W1 domain)",
+  a1_entity_identities: "out-of-scope:entity-identities (A1 typed identity row read; not a W1 domain)",
+  a1_global_purge_withdrawals: "out-of-scope:global-purge-withdrawals (A1 typed remirror-effects withdrawal read; not a W1 domain)",
+  a1_link_slug_reads: "out-of-scope:link-slug-reads (A1 typed source slug probes and live aliases; not a W1 domain)",
+  a1_manual_links: "out-of-scope:manual-links (A1 typed manual-link store facade; not a W1 domain)",
+
 } as const;
 
 export const DOMAIN_OF: Record<string, string> = {
@@ -595,6 +603,36 @@ export const DOMAIN_OF: Record<string, string> = {
   'logEvalCaptureFailure': OOS.eval, 'listEvalCaptureFailures': OOS.eval,
   'getDreamVerdict': OOS.dream, 'putDreamVerdict': OOS.dream, 'sweepDreamVerdicts': OOS.dream,
   'putRawData': OOS.raw, 'getRawData': OOS.raw,
+  // Actual A1 additions only; inherited Part5 census remains separately owned.
+  'applyLinkTemporalRows': OOS.a1_link_temporal,
+  'countLivePagesInSource': OOS.entityReads,
+  'countMentionDueSince': OOS.entityReads,
+  'countPagesDueForMentions': OOS.entityReads,
+  'countPagesDueForMentionsAt': OOS.entityReads,
+  'countReferrerRows': OOS.a1_link_temporal,
+  'entityIdentityRead': OOS.helper,
+  'hasGuestSource': OOS.a1_cli_guest,
+  'linkRelationshipKeysForOrigin': OOS.a1_link_temporal,
+  'linkTemporal': OOS.helper,
+  'listEntityIdentityRows': OOS.a1_entity_identities,
+  'listGlobalPurgeWithdrawals': OOS.a1_global_purge_withdrawals,
+  'listLinkEndpointPages': OOS.linkReads,
+  'listPageStatusByRef': OOS.a1_link_temporal,
+  'listRecordMetadataRows': OOS.a1_link_temporal,
+  'listReferrerTargetSources': OOS.a1_link_temporal,
+  'lockingPreparationRead': OOS.helper,
+  'manualLinkStore': OOS.a1_manual_links,
+  'readLiveSlugAliases': OOS.a1_link_slug_reads,
+  'readMentionIndexStatus': OOS.entityReads,
+  'readReferrerPageDetails': OOS.a1_link_temporal,
+  'readReferrerRows': OOS.a1_link_temporal,
+  'readReferrerTypes': OOS.a1_link_temporal,
+  'readSourceSlugProbe': OOS.a1_link_slug_reads,
+  'recountMentionIndexStatus': OOS.entityReads,
+  'removeManualLinkTransitions': OOS.a1_link_temporal,
+  'writeLinkRelationshipState': OOS.a1_link_temporal,
+  'writeManualLinkTransitions': OOS.a1_link_temporal,
+
 };
 
 /** Every own member of PostgresEngine.prototype (methods + accessors), sorted. */
