@@ -509,3 +509,19 @@ test/backup-rust-cli.serial.test.ts	R1	R1: mutates GBRAIN_HOME and GBRAIN_RUST_E
 test/known-names-thin-client.serial.test.ts	R2	R2: mock.module(../src/core/mcp-client.ts) replaces the module for every file in the process
 test/real-repo-onboarding-fixes.serial.test.ts	global-state	global-state: R3 constructs PGLiteEngine inside tests; mutates process-wide AI gateway via configureGateway and __setEmbedTransportForTests; withEnv scopes GBRAIN_HOME and GBRAIN_GIT_ALLOW_FILE_TRANSPORT
 test/remote-postgres-hook-budgets.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME, and GBRAIN_HOOKS and binds local resolve IPC sockets under a temp home; restored in afterEach
+test/apply-migrations-rust-client-conflict.serial.test.ts	global-state	global-state: runs real gbrain CLI children and a Rust serve owner with process sockets and temp HOME state
+test/apply-migrations-rust-owner.serial.test.ts	global-state	global-state: runs real gbrain CLI children against Rust and PGLite migration homes and process owner locks
+test/apply-migrations-rust-skill-adoption.serial.test.ts	global-state	global-state: runs real gbrain CLI children and rewrites migration ledger fixture files under a shared temp home
+test/apply-migrations-rust-swap.serial.test.ts	global-state	global-state: runs real gbrain CLI children over swapped Rust and PGLite homes with migration ledger state
+test/belief-ledger-restore.serial.test.ts	global-state	global-state: installs module-level belief replay and emitter fault seams and restores them after each test
+test/cli-page-writes.serial.test.ts	global-state	global-state: spawns real gbrain CLI children and creates oversized page fixtures with persistence consumers
+test/extract-mentions-engines.serial.test.ts	global-state	global-state: starts real CLI processes across PGLite Postgres and Rust with shared addon and local fixture roots
+test/managed-commands-over-owner-socket.serial.test.ts	global-state	global-state: spawns real gbrain serve and CLI children with owner sockets Git remotes and temp HOME
+test/rust-init-embedding-width.serial.test.ts	global-state	global-state: starts a local embedding server and real CLI children across all engine homes
+test/rust-init-first-run-migrations.serial.test.ts	global-state	global-state: runs real init CLI children and migration ledgers across PGLite Postgres and Rust
+test/rust-mcp-receipts.serial.test.ts	global-state	global-state: starts real stdio gbrain serve children and holds Rust owner sockets during MCP calls
+test/rust-remember-embedding-config.serial.test.ts	global-state	global-state: starts local embedding and MCP servers plus real CLI children across all engine homes
+test/rust-vector-search-cli.serial.test.ts	global-state	global-state: starts a local embedding server and real Rust and PGLite CLI children in temp homes
+test/rust-writer-failures-source-check.serial.test.ts	global-state	global-state: runs real CLI children across PGLite Postgres and Rust with scratch databases
+test/search/coverage-capped-count.serial.test.ts	global-state	global-state: constructs PGLiteEngine in beforeAll and opens isolated Postgres persistence state
+test/single-consumer-second-process.serial.test.ts	global-state	global-state: starts real serve and jobs worker CLI children that contend for one engine owner and consumer
