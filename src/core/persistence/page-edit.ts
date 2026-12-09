@@ -343,6 +343,19 @@ export async function hiddenCitations(engine: BrainEngine, sourceId: string, bod
   return out.size ? out : undefined;
 }
 
+/** Publication re-checks an edit's citations on the locked snapshot: a page the edit quotes that was revoked while the
+ * request waited refuses the publication (GIT_CANONICAL_MEMORY.md: live authorization inside the publication transaction). */
+export async function assertEditCitationsStillReadable(tx: BrainEngine, row: WriteRequest, preparedHidden: ReadonlySet<string> | undefined): Promise<void> {
+  if (row.operation !== 'edit_page' || !row.authority.remote) return;
+  const locked = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
+  if (!locked || locked.page.deleted_at || isSegmentedPage(locked.page)) return;
+  const nowHidden = await hiddenCitationSources(tx, row.authority, `${locked.page.compiled_truth ?? ''}\n${locked.page.timeline ?? ''}`, row.slug);
+  for (const source of nowHidden ?? []) if (!preparedHidden?.has(source)) {
+    throw new OperationError('permission_denied', 'A page this edit quotes is no longer readable by this connection, so it was not published.',
+      'Read the page again, then submit the edit with a new request_id.');
+  }
+}
+
 /** One remote edit checks at most this many distinct citation sources; a page citing more is refused whole. */
 export const MAX_CITED_SOURCES_CHECKED = 512;
 

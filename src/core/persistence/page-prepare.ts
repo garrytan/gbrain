@@ -97,7 +97,7 @@ import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { readSlugRootMode } from '../sync-anchor.ts';
-import { applyPageEdits, applyPageSectionEdit, editDiff, hiddenCitationSources, parseEditTarget, prepareSegmentedEditMutation } from './page-edit.ts';
+import { applyPageEdits, applyPageSectionEdit, assertEditCitationsStillReadable, editDiff, hiddenCitationSources, parseEditTarget, prepareSegmentedEditMutation } from './page-edit.ts';
 import { carryCoreMarking, prepareCoreGuard } from './core-guard.ts';
 import { assertRetirementStampUnchanged } from './derived-retirement-hold.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
@@ -1475,21 +1475,6 @@ async function editLockedPage(engine: BrainEngine, row: WriteRequest, snapshot: 
     : applyPageSectionEdit(snapshot.page, snapshot.tags, remoteView, target.section, omitRows, undefined, hidden)), hiddenSources: hidden };
 }
 
-/**
- * Publication re-checks an edit's citation visibility on the locked snapshot: a page the edit quotes that was revoked
- * while the request waited refuses the publication (docs/designs/GIT_CANONICAL_MEMORY.md: the owner re-authorizes
- * against the live grant inside the publication transaction).
- */
-async function assertEditCitationsStillReadable(tx: BrainEngine, row: WriteRequest, preparedHidden: ReadonlySet<string> | undefined): Promise<void> {
-  if (row.operation !== 'edit_page' || !row.authority.remote) return;
-  const locked = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
-  if (!locked || locked.page.deleted_at || isSegmentedPage(locked.page)) return;
-  const nowHidden = await hiddenCitationSources(tx, row.authority, `${locked.page.compiled_truth ?? ''}\n${locked.page.timeline ?? ''}`, row.slug);
-  for (const source of nowHidden ?? []) if (!preparedHidden?.has(source)) {
-    throw opError('permission_denied', 'A page this edit quotes is no longer readable by this connection, so it was not published.',
-      'Read the page again, then submit the edit with a new request_id.');
-  }
-}
 
 /**
  * A guest note's publication with the guest checks of guests/admission.ts added to its validate and apply. Any other

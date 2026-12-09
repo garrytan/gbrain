@@ -891,6 +891,7 @@ src/core/persistence/ownership.ts	execute_raw	1
 src/core/persistence/page-advisories.ts	execute_raw	1
 src/core/persistence/page-append.ts	execute_raw	3
 src/core/persistence/page-batch.ts	execute_raw	2
+src/core/persistence/page-edit.ts	execute_raw	2	writerCannotRead reads a cited page's trust tier and re-derivation hold, and the credential's live min_trust floor, once per distinct citation of a remote write; typed engine methods do not exist for these reads yet
 src/core/persistence/page-mutations.ts	execute_raw	6
 src/core/persistence/page-prepare.ts	execute_raw	11
 src/core/persistence/page-purge.ts	execute_raw	30

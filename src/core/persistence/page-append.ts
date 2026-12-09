@@ -227,18 +227,27 @@ async function segmentedRegionTail(engine: BrainEngine, sourceId: string, slug: 
   const tail: typeof rows = [];
   for (let i = 0, bytes = 0; i < rows.length && bytes < APPEND_TAIL_BYTES; i++) { tail.unshift(rows[i]!); bytes += Number(rows[i]!.byte_len); }
   if (!tail.length) return { region, bytes: new Uint8Array(), guarded: false };
-  const texts = await engine.readSegmentTexts(sourceId, tail.map(r => r.sha256));
+  // A tail row that begins mid-line (`entry_state.at: 'mid'`) has no line start to classify, so join the row before it:
+  // the citation scanner then sees the whole line and only a citation the caller cannot read that reaches the window
+  // guards the tail. A caller who can read every cited page keeps its digest. A line that spans past the fetched rows
+  // stays unclassifiable, so remote hash grading fails closed rather than turn hidden text into an oracle.
+  const earliest = tail[0]!;
+  const midLine = readEntryState(earliest.entry_state)?.at === 'mid';
+  const before = midLine ? rows[tail.length] : undefined;
+  const texts = await engine.readSegmentTexts(sourceId, midLine && before ? [...tail.map(r => r.sha256), before.sha256] : tail.map(r => r.sha256));
   const raw = Buffer.concat(tail.map(r => {
     const text = texts.get(Buffer.from(r.sha256).toString('hex'));
     if (!text) throw new Error(`Segment text ${Buffer.from(r.sha256).toString('hex')} of page ${page.id} is missing.`);
     return text;
   }));
-  // A forced segment boundary may split one oversized citation line. Its tail has no reliable header or indentation to
-  // classify, so remote hash grading must fail closed rather than turn that hidden text into an oracle: a row that
-  // begins mid-line (`entry_state.at: 'mid'`) may continue a citation that began in an earlier row, and a row the
-  // selection cuts short (`cut_kind: 'forced'`) may continue into a later one.
-  const continuation = tail.some(row => row.cut_kind === 'forced') || readEntryState(tail[0]!.entry_state)?.at === 'mid';
-  const guarded = tail.some(r => r.guarded) || (!!hidden && (continuation || await tailCitesHidden(engine, sourceId, slug, raw.toString('utf8'), true, hidden)));
+  let unclassifiable = false;
+  let scan = raw.toString('utf8');
+  if (midLine) {
+    const text = before ? texts.get(Buffer.from(before.sha256).toString('hex')) : undefined;
+    if (before && readEntryState(before.entry_state)?.at !== 'mid' && text) scan = Buffer.from(text).toString('utf8') + scan;
+    else unclassifiable = true;
+  }
+  const guarded = tail.some(r => r.guarded) || (!!hidden && (unclassifiable || await tailCitesHidden(engine, sourceId, slug, scan, true, hidden)));
   return { region, bytes: raw.subarray(Math.max(0, raw.length - APPEND_TAIL_BYTES)), guarded };
 }
 
