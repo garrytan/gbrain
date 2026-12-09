@@ -12,6 +12,7 @@ import { authorizedSlug, type Principal, type SqlEngine, type WriteAuthority, ty
 import { authorizePageVisibility, excludesPrivateWritesAtAdmission } from './page-visibility.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
+import { memberIdentityFor } from '../access/caller.ts';
 import { ownerSpeaksForItself, sameAttestedActor } from '../access/member-facts.ts';
 import { perCallWriteSource, storedPerCallWriteSource } from '../access/attest-sources.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
@@ -92,9 +93,23 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   if (owner && OWNER_PRIVATE_WRITES.has(operation) && hasScope(a.scopes, 'write') && ownerSpeaksForItself(ctx)) a.ownerWrite = `member:${owner}`;
   if (ctx.auth?.sourceId != null && ctx.auth.sourceId !== sourceId && !a.attestedSource) deny('The source is outside this writer grant.');
   if (!prefixAllowed(a.slugPrefixes, slug)) deny('The target is outside this writer grant.');
+  await assertSnapshotMemberLive(ctx);
   await authorizeWrite(ctx.engine, a, operation, slug);
   if (!skillWrite(operation)) await authorizePageVisibility(ctx.engine, a, slug);
   return a;
+}
+
+/**
+ * A caller snapshot that names a member (or no member) must still match the member its credential is bound to now.
+ * Admission and publication re-resolve the member from the stored credential, so a snapshot taken before a rebind
+ * would otherwise write as the replacement member. A snapshot that carries no member claim is not compared.
+ */
+async function assertSnapshotMemberLive(ctx: OperationContext): Promise<void> {
+  const principal = ctx.auth?.principal;
+  if (ctx.auth?.member === undefined || (principal?.kind !== 'legacy_token' && principal?.kind !== 'oauth_client')) return;
+  const claimed = ctx.auth.member?.id ?? null;
+  const live = (await memberIdentityFor(ctx.engine, { principal })).find(p => p.startsWith('member:'))?.slice('member:'.length) ?? null;
+  if (claimed !== live) deny('The caller snapshot names a member this credential is no longer bound to.');
 }
 
 /**

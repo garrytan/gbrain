@@ -32,7 +32,9 @@ import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { stageBatchBytes } from '../page-body/limits.ts';
 import { readEntryState } from '../page-body/entry-state.ts';
 import { hiddenBefore, openSegmentedBody, projectedLayout, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
-import { storedWriterReadsHeld } from './page-visibility.ts';
+import { authorizePageVisibility, storedWriterReadsHeld } from './page-visibility.ts';
+import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-citations.ts';
+import { findTimelineSourceDelimiter } from '../link-extraction.ts';
 import { ledgerApplies, type BodyLedger } from '../page-body/segment-ledger.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { HEADING, HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
@@ -45,7 +47,7 @@ import {
   type ScanSectionsResult,
 } from '../markdown-sections.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
-import type { WriteRequest } from './model.ts';
+import type { WriteAuthority, WriteRequest } from './model.ts';
 import type { PreparedMutation } from './coordinator.ts';
 
 export const EDIT_PAGE_MAX_EDITS = 50;
@@ -80,7 +82,8 @@ export type ParsedEditTarget =
 export interface EditWorkLimits { maxScanBytes?: number; maxGrowthBytes?: number; }
 /** A stored-body byte range (truth bytes then timeline bytes, as get_page window reads return it in `edit_target`) that every match must lie in. */
 export interface EditWithin { byte_start: number; byte_end: number; }
-interface Segment { canonical: string; view: string; editable: boolean; }
+/** `hiddenSource`: a citation block whose cited page the writer cannot read. It renders as nothing and no edit reaches into or across it. */
+interface Segment { canonical: string; view: string; editable: boolean; hiddenSource?: boolean; }
 
 const MARKERS = [FACTS_FENCE_BEGIN, FACTS_FENCE_END, TAKES_FENCE_BEGIN, TAKES_FENCE_END];
 const MARKER_PATTERN = new RegExp(MARKERS.map(m => m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
@@ -302,7 +305,50 @@ async function assertSegmentedWithinVisible(engine: BrainEngine, page: { pageId:
   if (await hiddenBefore(engine, await openSegmentedBody(engine, page), within.byte_end, 'stored')) throw hiddenWithinError();
 }
 
-function bodySegments(body: string, remote: boolean, segmented: boolean, omitRows?: ReadonlySet<number>): Segment[] {
+/**
+ * The body's lines grouped as the read path groups citations: a dated `|` bullet names its source (the text before
+ * the `Source — Summary` dash, '' when none) and indented lines after a sourced bullet belong to it.
+ */
+export function citationBlocks(body: string): Array<{ source: string; text: string }> {
+  const blocks: Array<{ source: string; text: string }> = [];
+  for (const line of body.split('\n')) {
+    const en = TIMELINE_LINE_RE.exec(line), cn = en ? null : TIMELINE_LINE_RE_CN.exec(line);
+    const rest = en ? (en[2]!.includes('|') ? en[3]! : '') : cn ? (cn[4]!.includes('|') ? cn[5]! : '') : '';
+    const at = findTimelineSourceDelimiter(rest);
+    const prior = blocks.at(-1);
+    if (!en && !cn && prior?.source && /^\s+\S/.test(line)) prior.text += `\n${line}`;
+    else blocks.push({ source: at > 0 ? rest.slice(0, at).trim() : '', text: line });
+  }
+  return blocks;
+}
+
+/**
+ * The citation sources in `body` whose cited page (resolved in `sourceId`, aliases included) `hidden` reports hidden.
+ * A failure of `hidden` is thrown, never read as visible.
+ */
+export async function hiddenCitations(engine: BrainEngine, sourceId: string, body: string, hidden: (slug: string) => Promise<boolean>): Promise<ReadonlySet<string> | undefined> {
+  if (!body.includes('|')) return undefined;
+  const out = new Set<string>();
+  for (const source of new Set(citationBlocks(body).map(block => block.source).filter(Boolean))) {
+    if (await hidden(await engine.resolveSlugWithAlias(source, sourceId))) out.add(source);
+  }
+  return out.size ? out : undefined;
+}
+
+/** Whether the stored writer cannot read `slug`, by the same check the write's own target gets; a missing page is not hidden. */
+export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority): (slug: string) => Promise<boolean> {
+  return slug => authorizePageVisibility(engine, authority, slug).then(() => false, (error: unknown) => {
+    if (error instanceof OperationError && error.code === 'page_not_found') return true;
+    throw error;
+  });
+}
+
+/** The citation sources in a page body the stored remote writer cannot read (none for a trusted local writer). */
+export async function hiddenCitationSources(engine: BrainEngine, authority: WriteAuthority, body: string): Promise<ReadonlySet<string> | undefined> {
+  return authority.remote ? hiddenCitations(engine, authority.sourceId, body, writerCannotRead(engine, authority)) : undefined;
+}
+
+function bodySegments(body: string, remote: boolean, segmented: boolean, omitRows?: ReadonlySet<number>, hiddenSources?: ReadonlySet<string>): Segment[] {
   if (remote && sanitizeText(body) !== body) {
     throw editError('edit_invalid', 'This page contains bytes the remote view cannot reproduce.',
       'Edit it from the brain host with put_page or the local CLI.');
@@ -326,7 +372,28 @@ function bodySegments(body: string, remote: boolean, segmented: boolean, omitRow
   }
   if (open) throw unrepairedFence();
   if (cursor < body.length) segments.push(text(body.slice(cursor)));
-  return segments;
+  return hiddenSources?.size ? segments.flatMap(segment => segment.editable ? hideCitations(segment.canonical, hiddenSources) : [segment]) : segments;
+}
+
+/**
+ * Splits editable text at its hidden citation blocks. A block's joining newline rides on the block after it, so a
+ * hidden block takes its leading newline with it and the view equals the visible blocks joined by newlines. When
+ * hidden blocks open the text, the first visible block's newline becomes a zero-view piece so the view starts at it.
+ */
+function hideCitations(body: string, hiddenSources: ReadonlySet<string>): Segment[] {
+  const pieces: Segment[] = [];
+  let sawVisible = false;
+  citationBlocks(body).forEach((block, index) => {
+    const lead = index > 0 ? '\n' : '';
+    if (hiddenSources.has(block.source)) {
+      pieces.push({ canonical: lead + block.text, view: '', editable: false, hiddenSource: true });
+      return;
+    }
+    if (lead && !sawVisible) pieces.push({ canonical: lead, view: '', editable: false, hiddenSource: true });
+    pieces.push(text((sawVisible ? lead : '') + block.text));
+    sawVisible = true;
+  });
+  return pieces;
 }
 
 function text(value: string): Segment { return { canonical: value, view: value, editable: true }; }
@@ -340,14 +407,14 @@ function unrepairedFence(): OperationError {
  * `content`; adjacent editable pieces coalesce so a match may span the
  * frontmatter, body and timeline sentinel like any ordinary text.
  */
-function pageSegments(page: Page, tags: string[], remote: boolean, omitRows?: ReadonlySet<number>): Segment[] {
+function pageSegments(page: Page, tags: string[], remote: boolean, omitRows?: ReadonlySet<number>, hiddenSources?: ReadonlySet<string>): Segment[] {
   const head = serializePageToMarkdown({ ...page, compiled_truth: '', timeline: '' }, tags).slice(0, -1);
   const segmented = isSegmentedPage(page);
-  const timeline = bodySegments(page.timeline ?? '', remote, segmented, omitRows);
+  const timeline = bodySegments(page.timeline ?? '', remote, segmented, omitRows, hiddenSources);
   const sentinel = '\n\n<!-- timeline -->\n\n';
   // A remote view whose whole timeline is protected has no sentinel either.
   const sentinelSegment = timeline.some(segment => segment.view.length > 0) ? text(sentinel) : { canonical: sentinel, view: '', editable: false };
-  const pieces = [text(head), ...bodySegments(page.compiled_truth ?? '', remote, segmented, omitRows),
+  const pieces = [text(head), ...bodySegments(page.compiled_truth ?? '', remote, segmented, omitRows, hiddenSources),
     ...(page.timeline ? [sentinelSegment, ...timeline] : needsEmptyTimelineSentinel(page.compiled_truth ?? '') ? [text('\n\n<!-- timeline -->')] : []), text('\n')];
   return pieces.reduce<Segment[]>((out, piece) => {
     const last = out[out.length - 1];
@@ -386,12 +453,13 @@ function scanCeilingError(scannedBytes: number, maxScanBytes: number): Operation
  * view before and after (the only text a diff or receipt may show). `omitRows` are the fence rows held from a
  * world-only caller (GST-2891), left out of its view as get_page leaves them out.
  */
-export function applyPageEdits(page: Page, tags: string[], remote: boolean, edits: PageEdit[], within?: EditWithin, omitRows?: ReadonlySet<number>, limits?: EditWorkLimits): { content: string; before: string; after: string } {
+export function applyPageEdits(page: Page, tags: string[], remote: boolean, edits: PageEdit[], within?: EditWithin, omitRows?: ReadonlySet<number>, limits?: EditWorkLimits,
+  hiddenSources?: ReadonlySet<string>): { content: string; before: string; after: string } {
   // #6188 (D19): edit_page never rewrites a fence; a stored fence that does not compile refuses typed, location only.
   const [defect] = scanCanonicalFences(page).defects;
   if (defect) throw targetFenceRefusal(defect, page.slug, page.source_id);
   const maxGrowthBytes = limits?.maxGrowthBytes ?? EDIT_PAGE_MAX_GROWTH_BYTES;
-  let segments = pageSegments(page, tags, remote, omitRows);
+  let segments = pageSegments(page, tags, remote, omitRows, hiddenSources);
   const before = join(segments, 'view');
   // `within` is in stored-body bytes of the page as read: canonical positions map back through the edits applied so far.
   const head = serializePageToMarkdown({ ...page, compiled_truth: '', timeline: '' }, tags).slice(0, -1).length;
@@ -499,28 +567,30 @@ function resolveSectionReplacement(
   section: PageSectionEdit,
   protectedRanges: ReadonlyArray<{ start: number; end: number }>,
   maxGrowthBytes: number,
+  hiddenRanges: ReadonlyArray<{ start: number; end: number }> = [],
 ): BodyReplacement {
   const bodyText = section.content.replace(/^(?:\r?\n)+/, '').replace(/(?:\r?\n)+$/, '');
   const { matches, listedHeadings, totalHeadings, truthEndByte, truthTailBytes, sawTimeline } = scan;
-
-  if (matches.length === 0) {
+  const notFound = (): never => {
     if (section.occurrence !== undefined && section.occurrence > 1) {
       throw editError('edit_no_match',
         `Heading ${JSON.stringify(clip(section.heading, HEADING_MAX_CHARS))} has 0 sections on page ${slug}, so occurrence ${section.occurrence} does not exist.`,
         'Omit section.occurrence and set create_if_missing: true to append a new section, or pass an existing heading.',
         `occurrence=${section.occurrence} match_count=0`);
     }
-    if (section.create_if_missing !== true) {
-      // Redact stored heading text before embedding in error message/detail persisted on failed write receipts.
-      const safeHeadings = listedHeadings.length
-        ? redactRetrievalOutput(listedHeadings.map(text => ({ text })), {}).results.map(r => r.text)
-        : [];
-      const more = totalHeadings > safeHeadings.length ? ` (first ${safeHeadings.length} of ${totalHeadings})` : '';
-      throw editError('edit_no_match',
-        `Section ${JSON.stringify(clip(section.heading, HEADING_MAX_CHARS))} was not found on page ${slug}. ${totalHeadings ? `Headings${more}: ${safeHeadings.map(t => JSON.stringify(t)).join(', ')}.` : 'The page has no headings.'}`,
-        'Pass section.heading as one of the listed headings (case-insensitive), or set create_if_missing: true to append a new section.',
-        JSON.stringify({ headings: safeHeadings, total_headings: totalHeadings }));
-    }
+    // Redact stored heading text before embedding in error message/detail persisted on failed write receipts.
+    const safeHeadings = listedHeadings.length
+      ? redactRetrievalOutput(listedHeadings.map(text => ({ text })), {}).results.map(r => r.text)
+      : [];
+    const more = totalHeadings > safeHeadings.length ? ` (first ${safeHeadings.length} of ${totalHeadings})` : '';
+    throw editError('edit_no_match',
+      `Section ${JSON.stringify(clip(section.heading, HEADING_MAX_CHARS))} was not found on page ${slug}. ${totalHeadings ? `Headings${more}: ${safeHeadings.map(t => JSON.stringify(t)).join(', ')}.` : 'The page has no headings.'}`,
+      'Pass section.heading as one of the listed headings (case-insensitive), or set create_if_missing: true to append a new section.',
+      JSON.stringify({ headings: safeHeadings, total_headings: totalHeadings }));
+  };
+
+  if (matches.length === 0) {
+    if ((section.occurrence !== undefined && section.occurrence > 1) || section.create_if_missing !== true) notFound();
     const explicitHash = /^\s*(#{1,6})[ \t]+(.+)$/.exec(section.heading.trim());
     const headingLine = explicitHash ? `${explicitHash[1]} ${explicitHash[2]!.trim()}` : `## ${stripLeadingHeadingHashes(section.heading)}`;
     if (scan.truthEndsWithDash && isTimelineHeadingAfterDash(headingLine)) {
@@ -561,6 +631,8 @@ function resolveSectionReplacement(
       'Use edit_page with edits (quoting ordinary prose outside the fence), or use remember/forget/takes_* to change facts and takes.',
       `heading=${JSON.stringify(span.heading)}`);
   }
+  // A section holding a citation the writer cannot read is refused exactly as a section that does not exist.
+  if (hiddenRanges.some(g => g.start < span.byteEnd && span.byteStart < g.end)) notFound();
 
   // On replace, if the caller echoed the section's own heading line (as get_page section: returns it), strip that
   // redundant leading heading so the page never ends up with duplicate consecutive headings.
@@ -639,12 +711,13 @@ export function applyPageSectionEdit(
   section: PageSectionEdit,
   omitRows?: ReadonlySet<number>,
   limits?: EditWorkLimits,
+  hiddenSources?: ReadonlySet<string>,
 ): { content: string; before: string; after: string } {
   const [defect] = scanCanonicalFences(page).defects;
   if (defect) throw targetFenceRefusal(defect, page.slug, page.source_id);
   const maxGrowthBytes = limits?.maxGrowthBytes ?? EDIT_PAGE_MAX_GROWTH_BYTES;
   const maxScanBytes = limits?.maxScanBytes ?? EDIT_PAGE_MAX_SCAN_BYTES;
-  const beforeSegments = pageSegments(page, tags, remote, omitRows);
+  const beforeSegments = pageSegments(page, tags, remote, omitRows, hiddenSources);
   const before = join(beforeSegments, 'view');
 
   const truth = page.compiled_truth ?? '';
@@ -656,20 +729,20 @@ export function applyPageSectionEdit(
     onScanLimitExceeded: (scanned, cap) => scanCeilingError(scanned, cap),
   });
 
-  // Compute canonical protected byte ranges inside compiled_truth (takes/facts fences).
-  const truthSegs = bodySegments(truth, false, false);
-  const protectedRanges: Array<{ start: number; end: number }> = [];
+  // Compute canonical protected byte ranges inside compiled_truth (takes/facts fences), and the hidden citation blocks.
+  const truthSegs = bodySegments(truth, false, false, undefined, remote ? hiddenSources : undefined);
+  const protectedRanges: Array<{ start: number; end: number }> = [], hiddenRanges: Array<{ start: number; end: number }> = [];
   let bytePos = 0;
   for (const seg of truthSegs) {
     const len = Buffer.byteLength(seg.canonical, 'utf8');
-    if (!seg.editable) protectedRanges.push({ start: bytePos, end: bytePos + len });
+    if (!seg.editable) (seg.hiddenSource ? hiddenRanges : protectedRanges).push({ start: bytePos, end: bytePos + len });
     bytePos += len;
   }
 
-  const rep = resolveSectionReplacement(page.slug, scan, section, protectedRanges, maxGrowthBytes);
+  const rep = resolveSectionReplacement(page.slug, scan, section, protectedRanges, maxGrowthBytes, hiddenRanges);
   const newTruthBuf = Buffer.concat([truthBuf.subarray(0, rep.start), rep.bytes, truthBuf.subarray(rep.end)]);
   const newTruth = newTruthBuf.toString('utf8');
-  const afterSegments = pageSegments({ ...page, compiled_truth: newTruth }, tags, remote, omitRows);
+  const afterSegments = pageSegments({ ...page, compiled_truth: newTruth }, tags, remote, omitRows, hiddenSources);
   return { content: join(afterSegments, 'canonical'), before, after: join(afterSegments, 'view') };
 }
 
@@ -1266,6 +1339,30 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
  * the touched range through the generation flip (persistence/page-append.ts prepareSegmentedSpliceMutation). Null
  * declines to the whole-body path (locateSegmentedEdits, or a splice that does not apply).
  */
+/**
+ * A segmented page is edited in segments, where a hidden citation block cannot be carried as a zero-view piece, so a
+ * remote writer who cannot read a page it cites is refused the edit whole (as get_page refuses its partial reads).
+ */
+async function assertSegmentedCitationsReadable(engine: BrainEngine, authority: WriteAuthority, page: Pick<SplicePage, 'id' | 'generation'>): Promise<void> {
+  const sources = new Set<string>();
+  const decoder = new TextDecoder('utf-8');
+  let carry = '';
+  const scan = (text: string) => { for (const block of citationBlocks(text)) if (block.source) sources.add(block.source); };
+  for await (const [, bytes] of rowTexts(engine, authority.sourceId, await engine.readManifest(page.id, { generation: page.generation }))) {
+    const lines = (carry + decoder.decode(bytes, { stream: true })).split('\n');
+    carry = lines.pop() ?? '';
+    scan(lines.join('\n'));
+  }
+  scan(carry + decoder.decode());
+  const cannotRead = writerCannotRead(engine, authority);
+  for (const source of sources) {
+    if (await cannotRead(await engine.resolveSlugWithAlias(source, authority.sourceId))) {
+      throw editError('edit_protected_span', 'This page cites a page this connection cannot read, so it cannot be edited here.',
+        'Ask the owner to share the cited page, or edit the page from a connection that can read every page it cites.');
+    }
+  }
+}
+
 export async function prepareSegmentedEditMutation(engine: BrainEngine, row: WriteRequest, stored: PageSnapshot): Promise<PreparedMutation | null> {
   assertEditRevision(stored.revision, row.intent?.expected_revision);
   const target = parseEditTarget(row.intent);
@@ -1273,6 +1370,7 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
   const head = serializePageToMarkdown({ ...withoutBody(stored.page), compiled_truth: '', timeline: '' } as Page, stored.tags).slice(0, -1);
   const readsHeld = await storedWriterReadsHeld(engine, row.authority);
   return prepareSegmentedSpliceMutation(engine, row, stored, { replacements: async page => {
+    if (row.authority.remote) await assertSegmentedCitationsReadable(engine, row.authority, page);
     const ledger = snapshotLedger(stored);
     const omitRows = readsHeld ? undefined
       : (await projectedLayout(engine, await openSegmentedBody(engine, { pageId: page.id, generation: page.generation, ledger, hideHeld: true }))).overlay?.held;
