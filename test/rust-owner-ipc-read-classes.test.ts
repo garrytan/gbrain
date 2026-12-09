@@ -39,6 +39,9 @@
  *
  * Limits (no_claim): a write behind a call this scan cannot resolve (a function passed as an argument, three or more
  * same-named functions in other files) is not seen; names decide nothing, but resolution does.
+ * Local class construction follows all executable bodies conservatively (including unused methods), with constructor
+ * `brain` parameter properties followed. Unknown class storage, inheritance, dynamic brain access and instance escapes
+ * fail even beside a resolvable native read. This source proof says nothing about atomicity across separate reads.
  */
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -427,17 +430,63 @@ function rustWrites(fns: Map<string, RustFn[]>, start: string, member: string): 
 
 // ------------------------------------------------------------------------------------------------ store members (TS)
 
-interface Decl { calls: Set<string>; brainMethods: Set<string>; usesBrain: boolean }
+interface Decl { calls: Set<string>; brainMethods: Set<string>; usesBrain: boolean; unresolved: Set<string> }
 
-function buildStoreDecls(): Map<string, Decl[]> {
+function buildStoreDecls(sources?: ReadonlyMap<string, string>): Map<string, Decl[]> {
   const decls = new Map<string, Decl[]>();
-  for (const file of listFiles(join(ROOT, 'src/core/rust-engine/store-members'), '.ts')) {
-    const sf = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
-    const add = (name: string, body: ts.Node) => {
-      const d: Decl = { calls: new Set(), brainMethods: new Set(), usesBrain: false };
+  for (const file of sources?.keys() ?? listFiles(join(ROOT, 'src/core/rust-engine/store-members'), '.ts')) {
+    const sf = ts.createSourceFile(file, sources?.get(file) ?? readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    // Construction resolves only within its own file. Do not borrow a same-named class from an unrelated module.
+    // Scan ALL executable members, not just the invoked method: conservative for the current Snapshot helper.
+    const classes = new Map(sf.statements.filter(ts.isClassDeclaration).flatMap(c => c.name ? [[c.name.text, c] as const] : []));
+    const classKey = (name: string) => `${file}#class:${name}`;
+    const add = (name: string, bodies: readonly ts.Node[], owner?: ts.ClassDeclaration) => {
+      const d: Decl = { calls: new Set(), brainMethods: new Set(), usesBrain: false, unresolved: new Set() };
+      const instances = new Map<string, ts.ClassDeclaration>();
+      const findInstances = (n: ts.Node): void => {
+        if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && ts.isNewExpression(n.initializer)
+          && ts.isIdentifier(n.initializer.expression)) {
+          const local = classes.get(n.initializer.expression.text);
+          if (local) instances.set(n.name.text, local);
+        }
+        ts.forEachChild(n, findInstances);
+      };
+      for (const body of bodies) findInstances(body);
+      const knownInstanceCall = (node: ts.Node, local: ts.ClassDeclaration): boolean => {
+        const p = node.parent;
+        return !!(p && ts.isPropertyAccessExpression(p) && p.expression === node
+          && p.parent && ts.isCallExpression(p.parent) && p.parent.expression === p
+          && local.members.some(m => ts.isMethodDeclaration(m) && ts.isIdentifier(m.name) && m.name.text === p.name.text));
+      };
+      const fields = new Set(owner?.members.flatMap(m => m.name && ts.isIdentifier(m.name) ? [m.name.text] : []) ?? []);
+      const instanceMethods = new Set(owner?.members.filter(ts.isMethodDeclaration).flatMap(m => ts.isIdentifier(m.name) ? [m.name.text] : []) ?? []);
+      for (const m of owner?.members ?? []) {
+        if (ts.isConstructorDeclaration(m)) {
+          for (const p of m.parameters) if (ts.isIdentifier(p.name)) fields.add(p.name.text);
+        }
+      }
       const isBrain = (e: ts.Expression) => (ts.isIdentifier(e) && (e.text === 'brain' || e.text === '_brain'))
         || (ts.isPropertyAccessExpression(e) && e.name.text === 'brain');
       const walk = (n: ts.Node): void => {
+        if (ts.isNewExpression(n)) {
+          if (ts.isIdentifier(n.expression) && classes.has(n.expression.text)) {
+            const local = classes.get(n.expression.text)!;
+            d.calls.add(classKey(n.expression.text));
+            if (!(n.parent && ts.isVariableDeclaration(n.parent) && ts.isIdentifier(n.parent.name)) && !knownInstanceCall(n, local)) {
+              d.unresolved.add('unresolved constructed instance escape or method');
+            }
+            const constructor = local.members.find(ts.isConstructorDeclaration);
+            for (const [index, argument] of (n.arguments ?? []).entries()) {
+              if (!isBrain(argument)) continue;
+              const parameter = constructor?.parameters[index];
+              if (!parameter || !ts.isIdentifier(parameter.name) || parameter.name.text !== 'brain'
+                || !parameter.modifiers?.some(m => [ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.ProtectedKeyword, ts.SyntaxKind.ReadonlyKeyword].includes(m.kind))) {
+                d.unresolved.add('unresolved constructor brain storage (only a brain parameter property is followed)');
+              }
+            }
+          }
+          else if (n.arguments?.some(isBrain)) d.unresolved.add('unresolved constructor receiving brain');
+        }
         if (ts.isCallExpression(n)) {
           const e = n.expression;
           if (ts.isIdentifier(e)) d.calls.add(e.text);
@@ -446,27 +495,52 @@ function buildStoreDecls(): Map<string, Decl[]> {
             // `helper.call(this, brain, ...)` calls `helper`.
             if (['call', 'apply', 'bind'].includes(e.name.text) && ts.isIdentifier(e.expression)) d.calls.add(e.expression.text);
             d.calls.add(e.name.text);
+            if (owner && e.expression.kind === ts.SyntaxKind.ThisKeyword && !instanceMethods.has(e.name.text)) {
+              d.unresolved.add(`unresolved instance method this.${e.name.text}`);
+            }
           }
         }
         if (isBrain(n as ts.Expression) && ts.isExpression(n)) {
           const p = n.parent;
           // `brain.method(...)` is a call this test follows; any other use hands the handle on.
           const memberCall = p && ts.isPropertyAccessExpression(p) && p.expression === n && p.parent && ts.isCallExpression(p.parent) && p.parent.expression === p;
-          if (!memberCall && !(p && ts.isPropertyAccessExpression(p) && p.name === n)) d.usesBrain = true;
+          if (!memberCall && !(p && ts.isPropertyAccessExpression(p) && p.name === n)) {
+            d.usesBrain = true;
+            if (owner) d.unresolved.add('unresolved brain use in class body');
+          }
+        }
+        if (owner && n.kind === ts.SyntaxKind.ThisKeyword) {
+          const p = n.parent;
+          if (!p || !ts.isPropertyAccessExpression(p) || p.expression !== n || !fields.has(p.name.text)) {
+            d.unresolved.add('unresolved class instance escape or dynamic property');
+          }
+        }
+        if (ts.isIdentifier(n) && instances.has(n.text)) {
+          const declaration = n.parent && ts.isVariableDeclaration(n.parent) && n.parent.name === n;
+          if (!declaration && !knownInstanceCall(n, instances.get(n.text)!)) d.unresolved.add('unresolved local instance escape or method');
         }
         ts.forEachChild(n, walk);
       };
-      walk(body);
+      for (const body of bodies) walk(body);
       const l = decls.get(name);
       if (l) l.push(d); else decls.set(name, [d]);
     };
     for (const st of sf.statements) {
-      if (ts.isFunctionDeclaration(st) && st.name && st.body) add(st.name.text, st.body);
+      if (ts.isClassDeclaration(st) && st.name) {
+        const bodies: ts.Node[] = [];
+        for (const m of st.members) {
+          if ((ts.isMethodDeclaration(m) || ts.isConstructorDeclaration(m) || ts.isGetAccessorDeclaration(m) || ts.isSetAccessorDeclaration(m)) && m.body) bodies.push(m.body);
+          if (ts.isPropertyDeclaration(m) && m.initializer) bodies.push(m.initializer);
+        }
+        add(classKey(st.name.text), bodies, st);
+        if (st.heritageClauses?.length) decls.get(classKey(st.name.text))![0]!.unresolved.add('unresolved class inheritance');
+      }
+      else if (ts.isFunctionDeclaration(st) && st.name && st.body) add(st.name.text, [st.body]);
       else if (ts.isVariableStatement(st)) {
         for (const d of st.declarationList.declarations) {
           if (!ts.isIdentifier(d.name) || !d.initializer) continue;
           const init = d.initializer;
-          add(d.name.text, ts.isArrowFunction(init) || ts.isFunctionExpression(init) ? init.body : init);
+          add(d.name.text, [ts.isArrowFunction(init) || ts.isFunctionExpression(init) ? init.body : init]);
         }
       }
     }
@@ -475,24 +549,156 @@ function buildStoreDecls(): Map<string, Decl[]> {
 }
 
 /** The brain methods a store member calls, helpers in store-members/ followed; `handedOn` when the handle goes elsewhere. */
-function brainMethodsOf(decls: Map<string, Decl[]>, member: string): { methods: Set<string>; found: boolean; handedOn: boolean } {
+function brainMethodsOf(decls: Map<string, Decl[]>, member: string): { methods: Set<string>; found: boolean; handedOn: boolean; unresolved: Set<string> } {
   const methods = new Set<string>();
   const seen = new Set<string>();
   let handedOn = false;
+  const unresolved = new Set<string>();
   const visit = (name: string): void => {
     if (seen.has(name)) return;
     seen.add(name);
     for (const d of decls.get(name) ?? []) {
       for (const m of d.brainMethods) methods.add(m);
       if (d.usesBrain) handedOn = true;
+      for (const reason of d.unresolved) unresolved.add(reason);
       for (const c of d.calls) if (decls.has(c)) visit(c);
     }
   };
   visit(member);
-  return { methods, found: decls.has(member), handedOn };
+  return { methods, found: decls.has(member), handedOn, unresolved };
 }
 
 const snake = (s: string) => s.replace(/(?<!^)([A-Z])/g, (_, c: string) => '_' + c.toLowerCase()).toLowerCase();
+
+/** The same resolution and write checks for real members and the in-memory fault controls below. */
+function rustMemberProblems(decls: Map<string, Decl[]>, rust: Map<string, RustFn[]>, member: string): string[] {
+  const problems: string[] = [];
+  const { methods, found, handedOn, unresolved } = brainMethodsOf(decls, member);
+  for (const reason of unresolved) problems.push(`${member}: ${reason}`);
+  if (!found && !(member in UNRESOLVED_OK)) return [`${member}: served, but no declaration of it was found in rust-engine/store-members/`];
+  if (methods.size === 0 && handedOn && !(member in UNRESOLVED_OK)) {
+    return [`${member}: its store member hands the brain handle to code this test does not follow`];
+  }
+  for (const method of methods) {
+    const fn = snake(method);
+    const defs = rust.get(fn) ?? [];
+    if (!defs.some(d => d.napi) && !(member in UNRESOLVED_OK)) { problems.push(`${member}: brain.${method} has no napi function ${fn}`); continue; }
+    for (const h of rustWrites(rust, fn, member)) {
+      problems.push(`${h.member}: ${h.sql} at ${h.at} (via ${h.chain.join(' > ')})`);
+    }
+  }
+  return problems;
+}
+
+describe('the Rust read scan follows local constructor-held brain helpers', () => {
+  const rust = buildRustIndex();
+  const fixture = (body: string, extra = '') => buildStoreDecls(new Map([
+    ['/fixtures/member.ts', `import { helper } from './helper'; export const fixtureRead = (brain) => helper(brain);`],
+    ['/fixtures/helper.ts', `export function helper(brain) { return new Snapshot(brain).read(); }
+      class Snapshot {
+        constructor(private readonly brain) {}
+        read() { return this.recurse(); }
+        recurse() { return this.readAgain(); }
+        readAgain() { ${body} }
+        ${extra}
+      }`],
+  ]));
+
+  // Value: protects=imported helper -> local class -> recursive this.method -> constructor property stays in the read scan;
+  // fails_when=class bodies or construction edges are ignored; seam=in-memory source, actual Rust scanner/index; no addon/DB.
+  test('follows imported helpers, constructor properties and recursive instance calls', () => {
+    const decls = fixture('return this.brain.readOpCheckpointRecord("op", "key", null);');
+    expect([...brainMethodsOf(decls, 'fixtureRead').methods]).toEqual(['readOpCheckpointRecord']);
+    expect(rustMemberProblems(decls, rust, 'fixtureRead')).toEqual([]);
+  });
+
+  test('detects an injected write in a class method even when another method reads', () => {
+    const decls = fixture('return this.brain.readOpCheckpointRecord();',
+      'unused() { return this.brain.writeOpCheckpointRecord({}); }');
+    const problems = rustMemberProblems(decls, rust, 'fixtureRead').join('\n');
+    expect(problems).toMatch(/self\.write|put_json|\.put\(/);
+  });
+
+  test('keeps an injected missing binding unresolved beside an existing native read', () => {
+    const decls = fixture('this.brain.readOpCheckpointRecord("op", "key", null); return this.brain.notARealNativeRead();');
+    expect(rustMemberProblems(decls, rust, 'fixtureRead').join('\n')).toContain('brain.notARealNativeRead has no napi function');
+  });
+
+  test('scans constructor and field initializer bodies, not only instance methods', () => {
+    const decls = buildStoreDecls(new Map([['/fixtures/member.ts', `
+      export const fixtureRead = brain => new Snapshot(brain).read();
+      class Snapshot {
+        cached = this.brain.notARealNativeRead();
+        constructor(private readonly brain) { brain.writeOpCheckpointRecord({}); }
+        read() { return this.brain.readOpCheckpointRecord(); }
+      }`]]));
+    const problems = rustMemberProblems(decls, rust, 'fixtureRead').join('\n');
+    expect(problems).toContain('brain.notARealNativeRead has no napi function');
+    expect(problems).toMatch(/self\.write|put_json|\.put\(/);
+  });
+
+  test('does not mistake unsupported constructor storage for the known brain property', () => {
+    const decls = buildStoreDecls(new Map([['/fixtures/member.ts', `
+      export const fixtureRead = brain => { brain.readOpCheckpointRecord(); return new Snapshot(brain).read(); };
+      class Snapshot { constructor(private readonly native) {} read() { return this.native.unknownNative(); } }`]]));
+    expect(rustMemberProblems(decls, rust, 'fixtureRead').join('\n')).toContain('unresolved constructor brain storage');
+  });
+
+  for (const expression of ['opaque(snap)', 'snap[method]()', 'snap.unknown()', 'snap.read']) {
+    test(`fails closed on a constructed local instance used as ${expression}`, () => {
+      const decls = buildStoreDecls(new Map([['/fixtures/member.ts', `
+        export function fixtureRead(brain) { const snap = new Snapshot(brain); snap.read(); return ${expression}; }
+        class Snapshot { constructor(private readonly brain) {} read() { return this.brain.readOpCheckpointRecord(); } }`]]));
+      expect(rustMemberProblems(decls, rust, 'fixtureRead').join('\n')).toContain('unresolved local instance');
+    });
+  }
+
+  for (const [label, body] of [
+    ['unknown helper', 'this.brain.readOpCheckpointRecord(); return opaque(this.brain);'],
+    ['dynamic native call', 'this.brain.readOpCheckpointRecord(); return this.brain[method]();'],
+    ['escaped instance', 'this.brain.readOpCheckpointRecord(); return opaque(this);'],
+    ['unknown instance method', 'this.brain.readOpCheckpointRecord(); return this.opaque();'],
+  ]) {
+    test(`fails closed on ${label}, not cleared by an unrelated native read`, () => {
+      expect(rustMemberProblems(fixture(body!), rust, 'fixtureRead').join('\n')).toMatch(/unresolved|does not follow/);
+    });
+  }
+
+  test('does not borrow a same-named class from another file for an unknown constructor', () => {
+    const decls = buildStoreDecls(new Map([
+      ['/fixtures/member.ts', 'export function fixtureRead(brain) { brain.readOpCheckpointRecord(); return new Snapshot(brain).read(); }'],
+      ['/fixtures/unrelated.ts', 'class Snapshot { constructor(private readonly brain) {} read() { return this.brain.readOpCheckpointRecord(); } }'],
+    ]));
+    expect(rustMemberProblems(decls, rust, 'fixtureRead').join('\n')).toMatch(/unresolved|does not follow/);
+  });
+
+  test('resolves both current Doctor wrappers to all six concrete read-only native paths', () => {
+    const decls = buildStoreDecls();
+    for (const member of ['listDurableManagedSyncFailureKeys', 'listManagedSyncOrphanRowsets']) {
+      expect([...brainMethodsOf(decls, member).methods].sort()).toEqual([
+        'listOpCheckpointRecords', 'listSourceRecords', 'listSourceRequestRows', 'readLocalWriter',
+        'readOpCheckpointRecord', 'readSourceIncarnation',
+      ]);
+      expect(rustMemberProblems(decls, rust, member)).toEqual([]);
+    }
+  });
+
+  for (const [method, fault] of [['writeOpCheckpointRecord', /self\.write|put_json|\.put\(/],
+    ['notARealNativeRead', /has no napi function/]] as const) {
+    test(`detects ${method} injected in the actual Snapshot helper, through both Doctor wrappers`, () => {
+      const files = listFiles(join(ROOT, 'src/core/rust-engine/store-members'), '.ts');
+      const sources = new Map(files.map(file => [file, readFileSync(file, 'utf8')]));
+      const helper = join(ROOT, 'src/core/rust-engine/store-members/managed-sync-orphans.ts');
+      const original = sources.get(helper)!;
+      expect(original.match(/this\.brain\.readOpCheckpointRecord\(/g)).toHaveLength(1);
+      sources.set(helper, original.replace('this.brain.readOpCheckpointRecord(', `this.brain.${method}(`));
+      const decls = buildStoreDecls(sources);
+      for (const member of ['listDurableManagedSyncFailureKeys', 'listManagedSyncOrphanRowsets']) {
+        expect(rustMemberProblems(decls, rust, member).join('\n')).toMatch(fault);
+      }
+    });
+  }
+});
 
 // ------------------------------------------------------------------------------------------------ the tests
 
@@ -551,18 +757,7 @@ describe('every member listed as an owner-socket read runs no write', () => {
     for (const member of reads) {
       if (!(member in STORE_MEMBERS)) continue;
       served++;
-      const { methods, found, handedOn } = brainMethodsOf(decls, member);
-      if (!found && !(member in UNRESOLVED_OK)) { problems.push(`${member}: served, but no declaration of it was found in rust-engine/store-members/`); continue; }
-      if (methods.size === 0 && handedOn && !(member in UNRESOLVED_OK)) {
-        problems.push(`${member}: its store member hands the brain handle to code this test does not follow`);
-        continue;
-      }
-      for (const method of methods) {
-        const fn = snake(method);
-        const defs = rust.get(fn) ?? [];
-        if (!defs.some(d => d.napi) && !(member in UNRESOLVED_OK)) { problems.push(`${member}: brain.${method} has no napi function ${fn}`); continue; }
-        for (const h of rustWrites(rust, fn, member)) problems.push(fmt(h));
-      }
+      problems.push(...rustMemberProblems(decls, rust, member));
     }
     expect(served).toBeGreaterThan(300);
     expect(problems.join('\n')).toBe('');
