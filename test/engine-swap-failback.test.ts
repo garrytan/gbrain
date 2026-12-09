@@ -20,6 +20,7 @@ import { OperationError } from '../src/core/ops/contract.ts';
 import { primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { readSwapRecord, writeSwapRecord } from '../src/core/engine-swap/record.ts';
 import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
+import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import {
   FAILBACK_ACCEPTED_LOSSES, planFailback, runFailback, verifyFailback, type FailbackDeps,
 } from '../src/core/engine-swap/failback.ts';
@@ -82,6 +83,14 @@ for (const arm of arms) {
 
     scenario('swap, write on Rust, failback: every write is copied back and verified by the same reads on both engines', undefined, async w => {
       await writeAfterSwap(w.rust);
+      // Failback is a replay, not new authorship: high-trust rows and their
+      // JSON origins must survive the primary's write triggers unchanged.
+      await w.rust.transaction(tx => withTrustPromotion(tx, 'user_confirmed', async () => {
+        await tx.executeRaw(`UPDATE facts SET trust_tier = 'user_confirmed', write_origin = $1::text::jsonb WHERE fact = 'Alice prefers mornings'`,
+          [JSON.stringify({ channel: 'test', imported: true })]);
+        await tx.executeRaw(`UPDATE takes SET trust_tier = 'operator_curated', write_origin = $1::text::jsonb WHERE claim = 'It will grow'`,
+          [JSON.stringify({ channel: 'test', imported: true })]);
+      }));
       const plan = await inHome(w, () => planFailback(w.deps));
       const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
       expect(done.failback!.state).toBe('succeeded');
@@ -99,6 +108,10 @@ for (const arm of arms) {
       const facts = await w.primary.listFactsKeyset('default', null, { activeOnly: false });
       expect(facts.map(f => f.fact)).toEqual(['Alice prefers mornings']);
       expect(facts[0]!.expired_at).not.toBeNull();
+      expect((await w.primary.executeRaw<{ trust_tier: string; write_origin: unknown }>(
+        `SELECT trust_tier, write_origin FROM facts WHERE fact = 'Alice prefers mornings'`))[0]).toEqual({ trust_tier: 'user_confirmed', write_origin: { channel: 'test', imported: true } });
+      expect((await w.primary.executeRaw<{ trust_tier: string; write_origin: unknown }>(
+        `SELECT trust_tier, write_origin FROM takes WHERE claim = 'It will grow'`))[0]).toEqual({ trust_tier: 'operator_curated', write_origin: { channel: 'test', imported: true } });
       expect(await w.primary.getConfig('example.setting')).toBe('after');
       expect((await w.primary.listOpenLoops()).map(l => l.summary)).toEqual(['Send the deck']);
       // Authority is back on the old engine, the fence is gone, and the graduation row closed the run.

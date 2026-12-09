@@ -189,7 +189,9 @@ export interface EngineSwapCliDeps extends Pick<SwapPlanInputs, 'readShadowStatu
 }
 
 function loadedConfig(): GBrainConfig {
-  const config = loadConfig();
+  // A swap's route is its persisted configuration. In particular, a resume
+  // must not let an ambient DATABASE_URL replace the fenced primary it records.
+  const config = loadConfigFileOnly();
   if (!config) throw noBrainError();
   return config;
 }
@@ -440,6 +442,16 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
   /** The graduation custody a run resumed from the Rust route carries in this process; released when the command ends. */
   let releaseCustody: (() => void) | null = null;
   try {
+    const env = deps.env ?? process.env;
+    const home = deps.home ?? env.HOME ?? '';
+    const envNames = ENGINE_SELECTING_ENV.filter(v => (env[v] ?? '') !== '');
+    const services = home ? serviceDefinitions(home) : [];
+    // Refuse an ambient route before any opener can use it. Test seams receive
+    // the same guard so callers cannot accidentally make it production-only.
+    if (running) {
+      const override = routeOverrideRefusal(envNames, services);
+      if (override) throw override;
+    }
     const loaded = running ? loadedConfig() : null;
     // A run killed after its switch was published resumes from the Rust route: the old engine, brain key, shadow
     // directory and store come from its record, and no new plan runs against the Rust brain.
@@ -483,12 +495,8 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
       throw swapRefusal('brain_in_use', 'another gbrain process is connected to this brain\'s database (a gbrain serve, a worker, a shadow-serving process or a running command).',
         'The write fence refuses their writes for the whole run, so stop them first (gbrain serve, gbrain jobs work, autopilot), then run the swap again.');
     }
-    const env = deps.env ?? process.env;
-    const home = deps.home ?? env.HOME ?? '';
     const dataDir = deps.dataDir ?? home;
-    const envNames = ENGINE_SELECTING_ENV.filter(v => (env[v] ?? '') !== '');
-    const services = home ? serviceDefinitions(home) : [];
-    const configured = config ?? loadConfig();
+    const configured = config ?? loadConfigFileOnly();
     const brainKey = resumed ? resumed.record.brain.key : configured ? shadowBrainKey(toEngineConfig(configured)) : null;
     const shadowDir = resumed ? resumed.record.shadow_dir : brainKey ? shadowDirFor(brainKey) : '';
     const primary = engine;
