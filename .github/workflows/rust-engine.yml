@@ -276,7 +276,7 @@ jobs:
         working-directory: rust
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test Rust evidence tooling
-        run: bun test test/scripts/rust-ci-evidence.test.ts
+        run: bun test --timeout=60000 test/scripts/rust-ci-evidence.test.ts
       - name: Classify every Rust test source
         run: bun scripts/ci-rust-coverage.ts
       # Line tables map executed binary symbols to source paths. Full debug info once

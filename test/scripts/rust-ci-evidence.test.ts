@@ -70,8 +70,18 @@ test('fixture exclusions require a fixture directory', () => {
 import { mkdirSync } from 'node:fs';
 import { buildManifest } from '../../scripts/ci-manifest.ts';
 import { loadReceiptDir } from '../../scripts/ci-executed-counts.ts';
-const hasRustc = spawnSync('rustc', ['--version'], { encoding: 'utf8' }).status === 0;
-test.skipIf(!hasRustc)('a real Rust binary produces passing, failing and skipped receipts with debug source paths', () => {
+function binaryProbeSkipReason(platform: string, available: (tool: string) => boolean): string | undefined {
+  if (platform !== 'linux') return 'Linux ELF symbolization requires Linux';
+  for (const tool of ['rustc', 'python3', 'nm', 'addr2line']) {
+    if (!available(tool)) return `Linux execution evidence requires ${tool}`;
+  }
+  return undefined;
+}
+const probeSkipReason = binaryProbeSkipReason(process.platform,
+  tool => spawnSync(tool, ['--version'], { encoding: 'utf8' }).status === 0);
+if (probeSkipReason) console.warn(`RUST_EVIDENCE_PROBE_SKIPPED: ${probeSkipReason}`);
+const probeName = 'a real Rust binary produces passing, failing and skipped receipts with debug source paths';
+test.skipIf(!!probeSkipReason)(probeSkipReason ? `${probeName} [skip: ${probeSkipReason}]` : probeName, () => {
   const dir = mkdtempSync('/var/tmp/rust-execution-test-');
   try {
     mkdirSync(join(dir, 'rust'));
@@ -105,4 +115,13 @@ test('included fixture-directory tests cannot be classified away', () => {
   const file = 'rust/crates/example/tests/fixtures/live.rs';
   expect(inventory([file], () => '#[test] fn works() {}', [{ file, kind: 'fixture', reason: 'Sample input.' }]).errors)
     .toEqual([`fixture classification is not a non-Cargo input: ${file}`]);
+});
+
+
+test('the binary probe names unsupported platforms and missing Linux tools', () => {
+  expect(binaryProbeSkipReason('darwin', () => true)).toBe('Linux ELF symbolization requires Linux');
+  for (const tool of ['rustc', 'python3', 'nm', 'addr2line']) {
+    expect(binaryProbeSkipReason('linux', available => available !== tool)).toBe(`Linux execution evidence requires ${tool}`);
+  }
+  expect(binaryProbeSkipReason('linux', () => true)).toBeUndefined();
 });
