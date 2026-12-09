@@ -33,7 +33,7 @@ ${routing}export GBRAIN_SKIP_STARTUP_HOOKS=1
 # Empty, present keys also prevent .gbrain/.env from redirecting this installation.
 export DATABASE_URL='' GBRAIN_DATABASE_URL=''
 cd ${shellQuote(p.root)}
-if [[ ${missing} ]]; then
+${p.mode === 'thin-client' ? 'export GBRAIN_LAUNCHER_ROOT="$(pwd -P)"\n' : ''}if [[ ${missing} ]]; then
   printf '%s\\n' ${shellQuote(`GBrain runtime is missing. ${repair}`)} >&2
   exit 1
 fi

@@ -667,12 +667,12 @@ export async function runPublish(args: string[]) {
 
   if (markdownOnly && pwIdx >= 0) throw opError('invalid_params', '--password encrypts the HTML page, and --markdown writes plain markdown, so nothing was written.', 'Drop --password to write the stripped markdown, or drop --markdown to publish encrypted HTML.');
 
-  const resolvedInput = resolveCallerPath(inputPath, process.env);
+  const resolvedInput = resolveCallerPath(inputPath, process.env, process.cwd());
   const raw = readFileSync(resolvedInput, 'utf-8');
   const cleaned = makeShareable(raw);
 
   if (markdownOnly) {
-    const outPath = resolveCallerPath(outIdx >= 0 ? args[outIdx + 1] : basename(resolvedInput, '.md') + '.shared.md', process.env);
+    const outPath = resolveCallerPath(outIdx >= 0 ? args[outIdx + 1] : basename(resolvedInput, '.md') + '.shared.md', process.env, process.cwd());
     refuseOutOverPage(resolvedInput, outPath);
     mkdirSync(dirname(outPath), { recursive: true });
     try {
@@ -700,7 +700,7 @@ export async function runPublish(args: string[]) {
   const html = generateHtml({ title, markdown: cleaned, encrypted });
 
   // Determine output path
-  const outPath = resolveCallerPath(outIdx >= 0 ? args[outIdx + 1] : basename(resolvedInput, '.md') + '.html', process.env);
+  const outPath = resolveCallerPath(outIdx >= 0 ? args[outIdx + 1] : basename(resolvedInput, '.md') + '.html', process.env, process.cwd());
   refuseOutOverPage(resolvedInput, outPath);
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, html);

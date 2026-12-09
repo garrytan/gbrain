@@ -3,10 +3,11 @@ import { createServer, type Server } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { installHarnessConnection } from '../src/core/harness/install.ts';
+import { installHarnessConnection, redactCredentialSecrets } from '../src/core/harness/install.ts';
 import { writeCredentials, type HarnessCredentials } from '../src/core/harness/credentials.ts';
 import { sha256 } from '../src/core/agent-install/state.ts';
-import { clearRecallCursorsAt } from '../src/core/recall-cursor-state.ts';
+import { clearRecallCursorsAt, readRecallCursor, writeCursor } from '../src/core/recall-cursor-state.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const fixtureCredential = (tag: string) => ['fixture', 'cred', tag].join('-');
 const ALPHA_CRED = fixtureCredential('alpha-111');
@@ -21,6 +22,9 @@ interface MockServerState {
   linkableCount: number;
   whoamiCalls: Record<string, number>;
   failWhoamiAfterCall?: Record<string, number>;
+  delayWhoamiMs?: Record<string, number>;
+  onWhoamiRequest?: (clientId: string) => void;
+  echoBareTokenOnError?: Record<string, boolean>;
 }
 
 function startMockMcpServer(state: MockServerState): Promise<{ server: Server; url: string; issuer: string }> {
@@ -91,17 +95,27 @@ function startMockMcpServer(state: MockServerState): Promise<{ server: Server; u
           const rec = state.validClients[clientId]!;
           if (tool === 'whoami') {
             state.whoamiCalls[clientId] = (state.whoamiCalls[clientId] ?? 0) + 1;
-            const failAfter = state.failWhoamiAfterCall?.[clientId];
-            if (failAfter !== undefined && state.whoamiCalls[clientId]! > failAfter) {
-              res.statusCode = 401;
-              res.end(JSON.stringify({ error: 'unauthorized', leaked_attempt: rec.secret }));
-              return;
-            }
-            res.end(JSON.stringify({
-              jsonrpc: '2.0',
-              id: parsed.id,
-              result: { content: [{ type: 'text', text: JSON.stringify(rec.whoami) }] },
-            }));
+            state.onWhoamiRequest?.(clientId);
+            const sendWhoami = () => {
+              const failAfter = state.failWhoamiAfterCall?.[clientId];
+              if (failAfter !== undefined && state.whoamiCalls[clientId]! > failAfter) {
+                res.statusCode = 500;
+                const pad = 'x'.repeat(390);
+                const leakPayload = state.echoBareTokenOnError?.[clientId]
+                  ? `${pad}${token} ${rec.secret}`
+                  : `${pad}${rec.secret}`;
+                res.end(JSON.stringify({ error: 'internal_error', detail: leakPayload }));
+                return;
+              }
+              res.end(JSON.stringify({
+                jsonrpc: '2.0',
+                id: parsed.id,
+                result: { content: [{ type: 'text', text: JSON.stringify(rec.whoami) }] },
+              }));
+            };
+            const delayMs = state.delayWhoamiMs?.[clientId] ?? 0;
+            if (delayMs > 0) setTimeout(sendWhoami, delayMs);
+            else sendWhoami();
             return;
           }
           if (tool === 'find_orphans') {
@@ -212,6 +226,7 @@ beforeAll(async () => {
         joinBrainId: 'brain-a',
         whoami: {
           transport: 'oauth',
+          client_id: 'client_alpha',
           scopes: ['read', 'write'],
           profile: 'memory-writer',
           write_source: 'default',
@@ -226,6 +241,7 @@ beforeAll(async () => {
         joinBrainId: 'brain-a',
         whoami: {
           transport: 'oauth',
+          client_id: 'client_alpha_rotated',
           scopes: ['read', 'write'],
           profile: 'memory-writer',
           write_source: 'default',
@@ -239,10 +255,44 @@ beforeAll(async () => {
         scope: 'read write',
         whoami: {
           transport: 'oauth',
+          client_id: 'client_flaky_launcher',
           scopes: ['read', 'write'],
           write_source: 'default',
           read_sources: ['default'],
           available_operations: ['whoami', 'query'],
+        },
+      },
+      client_legacy_transport: {
+        secret: fixtureCredential('legacy-555'),
+        scope: 'read',
+        whoami: { transport: 'legacy', scopes: ['read'], read_sources: ['default'] },
+      },
+      client_wrong_id: {
+        secret: fixtureCredential('wrongid-666'),
+        scope: 'read',
+        whoami: { transport: 'oauth', client_id: 'someone_else', scopes: ['read'], read_sources: ['default'] },
+      },
+      client_refused_scope: {
+        secret: fixtureCredential('refused-777'),
+        scope: 'read',
+        whoami: {
+          transport: 'oauth',
+          client_id: 'client_refused_scope',
+          scopes: ['read'],
+          read_sources: ['default'],
+          access: { requester_scope: { state: 'refused', reason: 'created_after' } },
+        },
+      },
+      client_empty_sources: {
+        secret: fixtureCredential('emptysrc-888'),
+        scope: 'read',
+        whoami: {
+          transport: 'oauth',
+          client_id: 'client_empty_sources',
+          scopes: ['read'],
+          write_source: null,
+          read_sources: [],
+          read_shared: false,
         },
       },
     },
@@ -258,6 +308,7 @@ beforeAll(async () => {
         joinBrainId: 'brain-b',
         whoami: {
           transport: 'oauth',
+          client_id: 'client_beta',
           scopes: ['read', 'write'],
           profile: 'memory-writer',
           write_source: 'default',
@@ -275,8 +326,14 @@ beforeAll(async () => {
 afterEach(() => {
   stateA.whoamiCalls = {};
   stateA.failWhoamiAfterCall = undefined;
+  stateA.delayWhoamiMs = undefined;
+  stateA.onWhoamiRequest = undefined;
+  stateA.echoBareTokenOnError = undefined;
   stateB.whoamiCalls = {};
   stateB.failWhoamiAfterCall = undefined;
+  stateB.delayWhoamiMs = undefined;
+  stateB.onWhoamiRequest = undefined;
+  stateB.echoBareTokenOnError = undefined;
   stateA.validClients.client_alpha!.secret = ALPHA_CRED;
 });
 
@@ -478,8 +535,8 @@ describe('safe --replace across grok-bot, openclaw, and muse', () => {
     expect(existsSync(join(cursorsDir, 'default.json'))).toBe(true);
   });
 
-  test('--replace atomically rolls back files and preserves cursors/shared-skills if post-install launcher verification fails', async () => {
-    const dir = makeTemp('gbrain-replace-rollback-');
+  test('--replace verifies candidate in isolated staging BEFORE touching live config/token cache, redacts secrets straddling byte 400, and preserves prior install on failure', async () => {
+    const dir = makeTemp('gbrain-replace-staged-');
     const root = join(dir, 'root');
     const cGood = credsFor(srvA, 'client_alpha', ALPHA_CRED, { shared_skills: { follow: true } });
     const cFlaky = credsFor(srvA, 'client_flaky_launcher', FLAKY_CRED);
@@ -494,9 +551,18 @@ describe('safe --replace across grok-bot, openclaw, and muse', () => {
     const instructionsBefore = readFileSync(join(root, 'GBRAIN-INSTRUCTIONS.md'), 'utf8');
     const receiptBefore = readFileSync(join(root, '.gbrain', 'harness-connection.json'), 'utf8');
     const ssReceiptBefore = readFileSync(join(root, '.gbrain', 'shared-skills', 'receipt.json'), 'utf8');
+    const tokensDir = join(root, '.gbrain', 'remote-tokens');
+    const tokenFilesBefore = existsSync(tokensDir) ? Array.from(new Bun.Glob('*.json').scanSync(tokensDir)).sort() : [];
 
-    // Candidate pre-check (call #1) passes, post-install launcher whoami (call #2) fails with 401!
-    stateA.failWhoamiAfterCall = { client_flaky_launcher: 1 };
+    // Observe live config.json DURING the candidate's whoami RPC: live config MUST still hold client_alpha!
+    let liveConfigDuringVerify = '';
+    stateA.onWhoamiRequest = (clientId) => {
+      if (clientId === 'client_flaky_launcher') {
+        liveConfigDuringVerify = readFileSync(join(root, '.gbrain', 'config.json'), 'utf8');
+      }
+    };
+    stateA.failWhoamiAfterCall = { client_flaky_launcher: 0 };
+    stateA.echoBareTokenOnError = { client_flaky_launcher: true };
 
     let errMsg = '';
     try {
@@ -506,14 +572,169 @@ describe('safe --replace across grok-bot, openclaw, and muse', () => {
     }
     expect(errMsg).toContain('verification_failed');
     expect(errMsg).not.toContain(FLAKY_CRED);
+    expect(errMsg).not.toContain(FLAKY_CRED.slice(0, 8));
+    expect(errMsg).not.toContain('tok-client_flaky_launcher');
 
-    // Exact atomic rollback of all owned files + preserved cursors & shared-skills.
+    // Live config was NEVER overwritten while candidate verification was in flight.
+    expect(liveConfigDuringVerify).toBe(configBefore);
+
+    // Exact preservation of all owned files, cursors, shared-skills, and live remote-tokens (no leaked candidate bearer).
     expect(readFileSync(join(root, '.gbrain', 'config.json'), 'utf8')).toBe(configBefore);
     expect(readFileSync(join(root, 'bin', 'gbrain'), 'utf8')).toBe(launcherBefore);
     expect(readFileSync(join(root, 'GBRAIN-INSTRUCTIONS.md'), 'utf8')).toBe(instructionsBefore);
     expect(readFileSync(join(root, '.gbrain', 'harness-connection.json'), 'utf8')).toBe(receiptBefore);
     expect(existsSync(join(cursorsDir, 'default.json'))).toBe(true);
     expect(readFileSync(join(root, '.gbrain', 'shared-skills', 'receipt.json'), 'utf8')).toBe(ssReceiptBefore);
+    const tokenFilesAfter = existsSync(tokensDir) ? Array.from(new Bun.Glob('*.json').scanSync(tokensDir)).sort() : [];
+    expect(tokenFilesAfter).toEqual(tokenFilesBefore);
+  });
+
+  test('same-client secret rotation without --replace preserves working install when rotated secret fails verification', async () => {
+    const dir = makeTemp('gbrain-rotate-preserve-');
+    const root = join(dir, 'root');
+    const cGood = credsFor(srvA, 'client_alpha', ALPHA_CRED);
+    const cBadSecret = credsFor(srvA, 'client_alpha', 'bad-rotated-secret-never-overwrite');
+
+    await installHarnessConnection(cGood, { harness: 'grok-bot', root, verify: true });
+    const configBefore = readFileSync(join(root, '.gbrain', 'config.json'), 'utf8');
+    const receiptBefore = readFileSync(join(root, '.gbrain', 'harness-connection.json'), 'utf8');
+
+    await expect(installHarnessConnection(cBadSecret, { harness: 'grok-bot', root, verify: true })).rejects.toThrow('verification_failed');
+    expect(readFileSync(join(root, '.gbrain', 'config.json'), 'utf8')).toBe(configBefore);
+    expect(readFileSync(join(root, '.gbrain', 'harness-connection.json'), 'utf8')).toBe(receiptBefore);
+  });
+
+  test.each([
+    ['unexpected_transport', 'client_legacy_transport', fixtureCredential('legacy-555'), 'unexpected transport=legacy'],
+    ['client_id_mismatch', 'client_wrong_id', fixtureCredential('wrongid-666'), 'client_id=someone_else'],
+    ['requester_scope_required', 'client_refused_scope', fixtureCredential('refused-777'), 'requester_scope_required'],
+    ['empty_read_sources', 'client_empty_sources', fixtureCredential('emptysrc-888'), 'read_sources is empty'],
+  ] as const)('--replace rejects candidate when whoami fails %s and preserves prior install', async (_label, clientId, secret, expectedFragment) => {
+    const dir = makeTemp(`gbrain-replace-gate-${_label}-`);
+    const root = join(dir, 'root');
+    await installHarnessConnection(credsFor(srvA, 'client_alpha', ALPHA_CRED), { harness: 'grok-bot', root, verify: true });
+    const configBefore = readFileSync(join(root, '.gbrain', 'config.json'), 'utf8');
+    const receiptBefore = readFileSync(join(root, '.gbrain', 'harness-connection.json'), 'utf8');
+
+    let errMsg = '';
+    try {
+      await installHarnessConnection(credsFor(srvA, clientId, secret), { harness: 'grok-bot', root, replace: true, verify: true });
+    } catch (e) {
+      errMsg = e instanceof Error ? e.message : String(e);
+    }
+    expect(errMsg).toContain('verification_failed');
+    expect(errMsg).toContain(expectedFragment);
+    expect(readFileSync(join(root, '.gbrain', 'config.json'), 'utf8')).toBe(configBefore);
+    expect(readFileSync(join(root, '.gbrain', 'harness-connection.json'), 'utf8')).toBe(receiptBefore);
+  });
+
+  test('--replace enforces --timeout-ms when launcher whoami stalls and preserves prior install', async () => {
+    const dir = makeTemp('gbrain-replace-timeout-');
+    const root = join(dir, 'root');
+    await installHarnessConnection(credsFor(srvA, 'client_alpha', ALPHA_CRED), { harness: 'grok-bot', root, verify: true });
+    const configBefore = readFileSync(join(root, '.gbrain', 'config.json'), 'utf8');
+    stateA.delayWhoamiMs = { client_beta: 5000 };
+    stateB.delayWhoamiMs = { client_beta: 5000 };
+
+    const t0 = Date.now();
+    await expect(installHarnessConnection(credsFor(srvB, 'client_beta', BETA_CRED), {
+      harness: 'grok-bot',
+      root,
+      replace: true,
+      verify: true,
+      verifyTimeoutMs: 1000,
+    })).rejects.toThrow('timed out after 1000ms');
+    expect(Date.now() - t0).toBeLessThan(4500);
+    expect(readFileSync(join(root, '.gbrain', 'config.json'), 'utf8')).toBe(configBefore);
+  });
+
+  test('interrupted --replace with pending_principal_cleanup finishes cursor & shared-skills cleanup on same-client retry', async () => {
+    const dir = makeTemp('gbrain-replace-resume-');
+    const root = join(dir, 'root');
+    const c1 = credsFor(srvA, 'client_alpha', ALPHA_CRED, { shared_skills: { follow: true } });
+    const c2 = credsFor(srvB, 'client_beta', BETA_CRED, { shared_skills: { follow: true } });
+
+    await installHarnessConnection(c1, { harness: 'grok-bot', root, verify: true });
+    const cursorsDir = join(root, '.gbrain', 'recall-cursors');
+    mkdirSync(cursorsDir, { recursive: true });
+    writeFileSync(join(cursorsDir, 'default.json'), '{"schema_version":1,"last_run_iso":"2026-12-01T00:00:00.000Z"}\n');
+
+    // Simulate a crash right after live files switched to client_beta, before cleanup ran.
+    const receiptPath = join(root, '.gbrain', 'harness-connection.json');
+    await installHarnessConnection(c2, { harness: 'grok-bot', root, replace: true, verify: false });
+    // Restore old cursor & inject pending_principal_cleanup as if process died before cleanup completed.
+    writeFileSync(join(cursorsDir, 'stale-old.json'), '{"schema_version":1,"last_run_iso":"2026-12-01T00:00:00.000Z"}\n');
+    const interruptedReceipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    interruptedReceipt.pending_principal_cleanup = {
+      prior_client_id: 'client_alpha',
+      prior_mcp_url: srvA.url,
+      prior_token_cache_key: null,
+      started_at: new Date().toISOString(),
+    };
+    writeFileSync(receiptPath, JSON.stringify(interruptedReceipt, null, 2) + '\n');
+
+    // Re-running with the same new principal completes the pending cleanup and removes the marker.
+    const resumed = await installHarnessConnection(c2, { harness: 'grok-bot', root, verify: true }) as Record<string, any>;
+    expect(resumed.status).toBe('installed');
+    expect(resumed.replaced?.prior_client_id).toBe('client_alpha');
+    expect(resumed.replaced?.recall_cursors_cleared).toBe(1);
+    expect(existsSync(join(cursorsDir, 'stale-old.json'))).toBe(false);
+    const finalReceipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    expect(finalReceipt.pending_principal_cleanup).toBeUndefined();
+  });
+
+  test('--replace rejects symlink in recall-cursors before mutating live config', async () => {
+    const dir = makeTemp('gbrain-replace-cursor-symlink-');
+    const root = join(dir, 'root');
+    await installHarnessConnection(credsFor(srvA, 'client_alpha', ALPHA_CRED), { harness: 'grok-bot', root, verify: false });
+    const cursorsDir = join(root, '.gbrain', 'recall-cursors');
+    mkdirSync(cursorsDir, { recursive: true });
+    const outside = join(dir, 'outside.json');
+    writeFileSync(outside, '{}');
+    symlinkSync(outside, join(cursorsDir, 'linked.json'));
+    const cfgBefore = readFileSync(join(root, '.gbrain', 'config.json'), 'utf8');
+
+    await expect(installHarnessConnection(credsFor(srvB, 'client_beta', BETA_CRED), {
+      harness: 'grok-bot', root, replace: true, verify: false,
+    })).rejects.toThrow();
+    expect(readFileSync(join(root, '.gbrain', 'config.json'), 'utf8')).toBe(cfgBefore);
+    expect(existsSync(outside)).toBe(true);
+  });
+
+  test('recall cursors are isolated per remote principal and fence mid-run writes across --replace', async () => {
+    const dir = makeTemp('gbrain-cursor-fence-');
+    const root = join(dir, 'root');
+    await installHarnessConnection(credsFor(srvA, 'client_alpha', ALPHA_CRED), { harness: 'grok-bot', root, verify: false });
+
+    await withEnv({ GBRAIN_HOME: root, GBRAIN_CONFIG: undefined }, async () => {
+      // Seed cursor under Principal A.
+      const tA = new Date(Date.now() - 60_000);
+      writeCursor('default', tA, 'briefing');
+      expect(readRecallCursor('default', 'briefing')?.since.toISOString()).toBe(tA.toISOString());
+
+      // Simulate an in-flight recall started before --replace to Principal B.
+      const inFlightStartBeforeReplace = new Date(Date.now() - 2_000);
+      await installHarnessConnection(credsFor(srvB, 'client_beta', BETA_CRED), { harness: 'grok-bot', root, replace: true, verify: false });
+
+      // Stale late write from Principal A (started before replaced_at) is fenced and must NOT populate Principal B's cursor!
+      writeCursor('default', inFlightStartBeforeReplace, 'briefing');
+      expect(readRecallCursor('default', 'briefing')).toBeNull();
+
+      // Fresh recall started AFTER replacement writes cleanly under Principal B's connection key.
+      const tB = new Date(Date.now() + 500);
+      writeCursor('default', tB, 'briefing');
+      expect(readRecallCursor('default', 'briefing')?.since.toISOString()).toBe(tB.toISOString());
+    });
+  });
+
+  test('redactCredentialSecrets removes secret and extra minted tokens cleanly before truncation', () => {
+    const secret = 'client-secret-boundary-9999';
+    const minted = 'minted-bare-token-8888';
+    const raw = `${'a'.repeat(390)}${secret} ${minted}`;
+    const redacted = redactCredentialSecrets(raw, { client_secret: secret }, [minted]).slice(0, 400);
+    expect(redacted).not.toContain(secret.slice(0, 6));
+    expect(redacted).not.toContain(minted.slice(0, 6));
+    expect(redacted).toContain('[REDACTED]');
   });
 
   test('--replace refuses edited owned files, unowned roots, local DBs, and edited shared-skills files', async () => {

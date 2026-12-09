@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { createServer, type Server } from 'node:http';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { renderAgentLauncher } from '../src/core/agent-install/launcher.ts';
@@ -74,6 +74,7 @@ beforeAll(async () => {
           const payloads: Record<string, unknown> = {
             whoami: {
               transport: 'oauth',
+              client_id: 'gbrain_cl_zero_home',
               scopes: ['read', 'write'],
               profile: 'memory-writer',
               surface: 'full',
@@ -144,26 +145,53 @@ describe('caller-path helper', () => {
     expect(callerCwd({ GBRAIN_CALLER_CWD: '/work/project' }, '/root')).toBe('/work/project');
     expect(callerCwd({}, '/root')).toBe('/root');
   });
+
+  test('preserves trailing whitespace in caller cwd, preserves symlink-before-.. resolution, and ignores stale inherited GBRAIN_CALLER_CWD after child chdir', () => {
+    const base = makeTemp('gbrain-caller-edge-');
+    const spacedDir = join(base, 'dir with trailing space ');
+    const targetParent = join(base, 'real-target-parent');
+    const targetSub = join(targetParent, 'sub');
+    mkdirSync(spacedDir, { recursive: true });
+    mkdirSync(targetSub, { recursive: true });
+    writeFileSync(join(spacedDir, 'note.md'), 'spaced-note');
+    writeFileSync(join(spacedDir, 'target.txt'), 'caller-parent-wrong');
+    writeFileSync(join(targetParent, 'target.txt'), 'symlink-parent-right');
+    symlinkSync(targetSub, join(spacedDir, 'link'));
+
+    // Trailing whitespace in GBRAIN_CALLER_CWD must not be trimmed.
+    const spacedFile = resolveCallerPath('note.md', { GBRAIN_CALLER_CWD: spacedDir });
+    expect(readFileSync(spacedFile, 'utf8')).toBe('spaced-note');
+
+    // Relative path traversing symlink/.. must let the OS resolve the symlink first.
+    const throughSymlink = resolveCallerPath('link/../target.txt', { GBRAIN_CALLER_CWD: spacedDir });
+    expect(readFileSync(throughSymlink, 'utf8')).toBe('symlink-parent-right');
+
+    // Inherited GBRAIN_CALLER_CWD is ignored when child process chdir'd away from GBRAIN_LAUNCHER_ROOT.
+    const envWithRoot = { GBRAIN_CALLER_CWD: spacedDir, GBRAIN_LAUNCHER_ROOT: '/managed/root' };
+    expect(resolveCallerPath('note.md', envWithRoot, '/managed/root')).toBe(join(spacedDir, 'note.md'));
+    expect(resolveCallerPath('note.md', envWithRoot, '/other/child/cwd')).toBe('note.md');
+    expect(callerCwd(envWithRoot, '.', '/other/child/cwd')).toBe('.');
+  });
 });
 
 describe('renderAgentLauncher GBRAIN_CALLER_CWD & cd <root> isolation', () => {
-  test('keeps cd <root>, strips spoofed GBRAIN_CALLER_CWD, and exports true caller PWD', async () => {
+  test('keeps cd <root>, strips spoofed GBRAIN_CALLER_CWD/GBRAIN_LAUNCHER_ROOT, and exports true caller PWD', async () => {
     const root = makeTemp('gbrain-launcher-root-');
     const callerDir = makeTemp('gbrain-launcher-caller-');
     const probe = join(root, 'probe');
-    writeFileSync(probe, '#!/usr/bin/env bash\nprintf "%s\\n" "$PWD" "$GBRAIN_HOME" "$GBRAIN_CALLER_CWD"\n', { mode: 0o700 });
+    writeFileSync(probe, '#!/usr/bin/env bash\nprintf "%s\\n" "$PWD" "$GBRAIN_HOME" "$GBRAIN_CALLER_CWD" "$GBRAIN_LAUNCHER_ROOT"\n', { mode: 0o700 });
     const launcher = join(root, 'gbrain');
     writeFileSync(launcher, renderAgentLauncher({ root, bunPath: probe, mode: 'thin-client' }), { mode: 0o700 });
 
     const child = Bun.spawn(['bash', launcher], {
       cwd: callerDir,
-      env: { ...process.env, GBRAIN_HOME: '/tmp/spoofed', GBRAIN_CALLER_CWD: '/tmp/spoofed-cwd' },
+      env: { ...process.env, GBRAIN_HOME: '/tmp/spoofed', GBRAIN_CALLER_CWD: '/tmp/spoofed-cwd', GBRAIN_LAUNCHER_ROOT: '/tmp/spoofed-root' },
       stdout: 'pipe',
       stderr: 'pipe',
     });
     const out = await new Response(child.stdout).text();
     expect(await child.exited).toBe(0);
-    expect(out.split('\n')).toEqual([root, root, callerDir, '']);
+    expect(out.split('\n')).toEqual([root, root, callerDir, root, '']);
   });
 });
 

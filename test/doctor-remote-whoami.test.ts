@@ -13,6 +13,7 @@ let mcpAuthFail = false;
 let whoamiResult: { isError?: boolean; payload: unknown } = {
   payload: {
     transport: 'oauth',
+    client_id: 'gbrain_cl_doctor_fixture',
     scopes: ['read', 'write'],
     profile: 'memory-writer',
     write_source: 'default',
@@ -169,18 +170,34 @@ describe('buildWhoamiCapabilitiesCheck', () => {
     expect(check.detail?.requester_scope_state).toBe('refused');
   });
 
-  test('empty read_sources without read_shared warns clearly', () => {
+  test('empty read_sources without read_shared fails consistently with install verification', () => {
     const check = buildWhoamiCapabilitiesCheck({
       transport: 'oauth',
+      client_id: 'cl_1',
       scopes: ['read'],
       write_source: null,
       read_sources: [],
       read_shared: false,
       available_operations: ['whoami'],
     });
-    expect(check.status).toBe('warn');
+    expect(check.status).toBe('fail');
     expect(check.message).toContain('read_sources');
     expect(check.detail?.empty_read_sources).toBe(true);
+  });
+
+  test('mismatched OAuth client_id fails when expectedClientId is enforced', () => {
+    const check = buildWhoamiCapabilitiesCheck({
+      transport: 'oauth',
+      client_id: 'cl_wrong',
+      scopes: ['read'],
+      write_source: null,
+      read_sources: ['default'],
+      read_shared: false,
+      available_operations: ['whoami'],
+    }, { requireOAuth: true, expectedClientId: 'cl_expected' });
+    expect(check.status).toBe('fail');
+    expect(check.message).toContain('client_id=cl_wrong');
+    expect(check.detail?.expected_client_id).toBe('cl_expected');
   });
 
   test('older host omitting available_operations reports ok with null count', () => {
@@ -202,6 +219,7 @@ describe('runWhoamiCapabilitiesCheck & collectRemoteDoctorReport live HTTP probe
     whoamiResult = {
       payload: {
         transport: 'oauth',
+        client_id: 'gbrain_cl_doctor_fixture',
         scopes: ['read', 'write'],
         profile: 'memory-writer',
         write_source: 'default',

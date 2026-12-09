@@ -244,7 +244,7 @@ function refuseUploadFlags(parsed: AppendArgs, cap: number, size: string): void 
  */
 async function readAppendInput(parsed: AppendArgs, cap: number): Promise<{ text: string } | { body: UploadBody }> {
   if (parsed.file) {
-    const filePath = resolveCallerPath(parsed.file, process.env);
+    const filePath = resolveCallerPath(parsed.file, process.env, process.cwd());
     let size: number;
     try { size = statSync(filePath).size; } catch (error) {
       throw usageError(`Cannot read ${parsed.file}: ${error instanceof Error ? error.message : String(error)}`, 'Pass --file a readable text file.');
@@ -373,7 +373,7 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
   const connect = () => engine ??= opts.connect();
   try {
     if (!path) throw usageError('--file requires a value.', 'Pass --file a readable text file.');
-    const resolvedPath = resolveCallerPath(path, process.env);
+    const resolvedPath = resolveCallerPath(path, process.env, process.cwd());
     params = opts.parse(op as never, rest);
     let size: number;
     try { size = statSync(resolvedPath).size; } catch (error) {

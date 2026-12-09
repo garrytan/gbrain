@@ -1,10 +1,8 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, mkdirSync, lstatSync, statSync, unlinkSync, readdirSync, rmdirSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, lstatSync, statSync, unlinkSync, readdirSync, rmdirSync, rmSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
 import { claudeUserMcpConfigPath, codexConfigPath, opencodeGlobalConfigPath, opencodeGlobalSiblingPath, CODEX_TOML_BLOCK_BEGIN } from '../bootstrap/host-specs.ts';
@@ -19,9 +17,10 @@ import { credentialAccessToken, credentialReceipt, type HarnessCredentials } fro
 import { assertNoSymlinks, checkedRoot, confinedPath, sha256, privateWrite } from '../agent-install/state.ts';
 import { installSharedSkillsConnection } from './shared-skills.ts';
 import type { SharedSkillsLocalReceipt, SharedSkillsToolCaller } from '../shared-skills/adapter.ts';
-import { resultBodyText } from '../connect-probe.ts';
-import { clearRecallCursorsAt } from '../recall-cursor-state.ts';
+import { acquireNativeLock } from '../persistence/native-lock.ts';
+import { clearRecallCursorsAt, preflightRecallCursorsAt } from '../recall-cursor-state.ts';
 import { tokenCacheKey } from '../remote-token-cache.ts';
+import { evaluateRemoteWhoami } from '../doctor-remote.ts';
 import { harnessSharedSkillsRoot } from './status.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { installerTurnHook, turnHookFix } from '../setup/turn-hook-check.ts';
@@ -176,9 +175,10 @@ export async function installHarnessConnection(c: HarnessCredentials, opts: Inst
   if (adapter.connection === 'thin-cli') {
     const installed = await installThinClient(c, opts, common);
     if ('verification' in installed && installed.verification?.status === 'failed') {
+      const shared_skills = deactivated ?? { status: 'pending', reason: 'verification_failed', native: 'unverified' };
       return { ...installed, native_harness_verified: false,
-        shared_skills: { status: 'pending', reason: 'verification_failed', native: 'unverified' },
-        remote_membership_pending: false };
+        shared_skills,
+        remote_membership_pending: 'remote_membership_pending' in shared_skills && shared_skills.remote_membership_pending === true };
     }
     const shared_skills = deactivated ?? await installSharedSkillsConnection(c, { ...opts, root: join(opts.root!, '.gbrain'), launcher: join(opts.root!, 'bin', 'gbrain') });
     return { ...installed, native_harness_verified: false, shared_skills,
@@ -259,9 +259,14 @@ export async function installHarnessConnection(c: HarnessCredentials, opts: Inst
 
 const DEFAULT_VERIFY_TIMEOUT_MS = 15_000;
 
-export function redactCredentialSecrets(text: string, c?: Pick<HarnessCredentials, 'client_secret' | 'access_token'>): string {
+export function redactCredentialSecrets(
+  text: string,
+  c?: Pick<HarnessCredentials, 'client_secret' | 'access_token'>,
+  extraSecrets?: readonly (string | undefined)[],
+): string {
   let out = text;
-  for (const secret of [c?.client_secret, c?.access_token]) {
+  const secrets = [c?.client_secret, c?.access_token, ...(extraSecrets ?? [])];
+  for (const secret of secrets) {
     if (typeof secret === 'string' && secret.length > 0) out = out.split(secret).join('[REDACTED]');
   }
   return out
@@ -270,95 +275,135 @@ export function redactCredentialSecrets(text: string, c?: Pick<HarnessCredential
     .replace(/client_secret=[^&\s"']+/gi, 'client_secret=[REDACTED]');
 }
 
-function validateWhoamiPayload(payload: unknown): ThinClientVerification {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return { status: 'failed', via: 'launcher_whoami', reason: 'invalid_response', message: 'whoami returned a non-object JSON payload' };
+function validateWhoamiPayload(payload: unknown, expectedClientId: string): ThinClientVerification {
+  const checked = evaluateRemoteWhoami(payload, { requireOAuth: true, expectedClientId });
+  if (checked.status === 'fail') {
+    return {
+      status: 'failed',
+      via: 'launcher_whoami',
+      reason: checked.reason ?? 'invalid_response',
+      message: checked.message,
+    };
   }
-  const p = payload as Record<string, unknown>;
-  const transport = typeof p.transport === 'string' ? p.transport : null;
-  if (transport !== 'oauth' && transport !== 'legacy') {
-    return { status: 'failed', via: 'launcher_whoami', reason: 'unexpected_transport', message: `whoami returned transport=${transport ?? 'missing'} (expected oauth or legacy)` };
-  }
-  const reqScope = (p.access as { requester_scope?: { state?: unknown } } | undefined)?.requester_scope;
-  if (reqScope?.state === 'refused') {
-    return { status: 'failed', via: 'launcher_whoami', reason: 'requester_scope_required', message: 'whoami reported requester_scope_required: bind this connection to a member on the brain host' };
-  }
-  const readSources = Array.isArray(p.read_sources) ? p.read_sources.filter((s): s is string => typeof s === 'string') : undefined;
-  if (readSources !== undefined && readSources.length === 0 && p.read_shared !== true) {
-    return { status: 'failed', via: 'launcher_whoami', reason: 'empty_read_sources', message: 'whoami reported empty read_sources with read_shared disabled' };
-  }
-  const scopes = Array.isArray(p.scopes) ? p.scopes.filter((s): s is string => typeof s === 'string') : undefined;
-  const writeSource = typeof p.write_source === 'string' ? p.write_source : null;
-  const availableOpsCount = Array.isArray(p.available_operations) ? p.available_operations.length : null;
   return {
     status: 'passed',
     via: 'launcher_whoami',
-    transport,
-    ...(scopes ? { scopes } : {}),
-    ...(readSources ? { read_sources: readSources } : {}),
-    write_source: writeSource,
-    available_operations_count: availableOpsCount,
+    ...(checked.transport ? { transport: checked.transport } : {}),
+    ...(checked.scopes ? { scopes: checked.scopes } : {}),
+    ...(checked.read_sources ? { read_sources: checked.read_sources } : {}),
+    write_source: checked.write_source,
+    available_operations_count: checked.available_operations_count,
   };
 }
 
-async function verifyCandidateCredential(c: HarnessCredentials, timeoutMs: number): Promise<void> {
-  const signal = AbortSignal.timeout(timeoutMs);
-  let client: Client | undefined;
+function readCachedTokensAt(tokenCacheDir: string | undefined): string[] {
+  if (!tokenCacheDir || !existsSync(tokenCacheDir)) return [];
+  const found: string[] = [];
   try {
-    const token = await credentialAccessToken({ ...c, access_token: undefined }, signal);
-    client = new Client({ name: 'gbrain-connect-verify', version: '1' }, { capabilities: {} });
-    const transport = new StreamableHTTPClientTransport(new URL(c.mcp_url), {
-      requestInit: { headers: { Authorization: `Bearer ${token}` }, signal },
-    });
-    await client.connect(transport);
-    const result = await client.callTool({ name: 'whoami', arguments: {} }, undefined, { timeout: timeoutMs });
-    const text = resultBodyText(result.content);
-    let parsed: unknown;
-    try { parsed = JSON.parse(text); } catch {
-      throw new Error('whoami returned non-JSON output');
+    assertNoSymlinks(tokenCacheDir);
+    if (!lstatSync(tokenCacheDir).isDirectory()) return [];
+    for (const entry of readdirSync(tokenCacheDir)) {
+      if (!entry.endsWith('.json')) continue;
+      const target = join(tokenCacheDir, entry);
+      assertNoSymlinks(target);
+      if (!lstatSync(target).isFile()) continue;
+      const parsed = JSON.parse(readFileSync(target, 'utf8')) as { access_token?: unknown };
+      if (typeof parsed?.access_token === 'string' && parsed.access_token.length > 0) {
+        found.push(parsed.access_token);
+      }
     }
-    if (result.isError) {
-      const errMsg = typeof (parsed as { message?: unknown })?.message === 'string' ? (parsed as { message: string }).message : text;
-      throw new Error(`whoami tool error: ${errMsg}`);
-    }
-    const checked = validateWhoamiPayload(parsed);
-    if (checked.status !== 'passed') throw new Error(checked.message ?? checked.reason ?? 'whoami validation failed');
-  } catch (error) {
-    const raw = error instanceof Error ? error.message : String(error);
-    throw new Error(`verification_failed: candidate credential verification failed (${redactCredentialSecrets(raw, c)}); previous installation preserved`);
-  } finally {
-    // silent-read-ok: best-effort close of ephemeral verification MCP client
-    if (client) await client.close().catch(() => {});
+  } catch { // silent-read-ok: best-effort extraction of freshly cached tokens for error redaction
   }
+  return found;
 }
 
-async function verifyInstalledLauncher(launcher: string, c: HarnessCredentials, timeoutMs: number): Promise<ThinClientVerification> {
-  const proc = Bun.spawn([launcher, 'whoami', '--json'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    try { proc.kill('SIGKILL'); } catch { /* exited */ }
-  }, timeoutMs);
+async function verifyInstalledLauncher(
+  launcher: string,
+  c: HarnessCredentials,
+  timeoutMs: number,
+  tokenCacheDir?: string,
+): Promise<ThinClientVerification> {
+  let proc: ReturnType<typeof Bun.spawn>;
   try {
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
+    proc = Bun.spawn([launcher, 'whoami', '--json'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  } catch (error) {
+    const raw = error instanceof Error ? error.message : String(error);
+    return {
+      status: 'failed',
+      via: 'launcher_whoami',
+      reason: 'spawn_error',
+      message: redactCredentialSecrets(raw, c).slice(0, 400),
+    };
+  }
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancelStreams = () => {
+    try {
+      // silent-read-ok: cancelling stream readers on timeout or exit grace avoids hanging on grandchild descriptors
+      if (proc.stdout && typeof proc.stdout !== 'number') void proc.stdout.cancel().catch(() => {});
+    } catch {
+      // silent-read-ok: stdout stream already closed or locked
+    }
+    try {
+      // silent-read-ok: cancelling stream readers on timeout or exit grace avoids hanging on grandchild descriptors
+      if (proc.stderr && typeof proc.stderr !== 'number') void proc.stderr.cancel().catch(() => {});
+    } catch {
+      // silent-read-ok: stderr stream already closed or locked
+    }
+  };
+  const timeoutPromise = new Promise<'timeout'>((resolvePromise) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      try { proc.kill('SIGKILL'); } catch {
+        // silent-read-ok: launcher process may have already exited
+      }
+      cancelStreams();
+      resolvePromise('timeout');
+    }, timeoutMs);
+  });
+  const stdoutPromise = proc.stdout && typeof proc.stdout !== 'number'
+    ? new Response(proc.stdout).text().catch(() => '') // silent-read-ok: stream cancelled on timeout
+    : Promise.resolve('');
+  const stderrPromise = proc.stderr && typeof proc.stderr !== 'number'
+    ? new Response(proc.stderr).text().catch(() => '') // silent-read-ok: stream cancelled on timeout
+    : Promise.resolve('');
+  try {
+    const outcome = await Promise.race([
+      proc.exited.then(code => ({ kind: 'exited' as const, code })),
+      timeoutPromise.then(() => ({ kind: 'timeout' as const, code: -1 })),
     ]);
-    if (timedOut) {
+    if (outcome.kind === 'timeout' || timedOut) {
       return { status: 'failed', via: 'launcher_whoami', reason: 'timeout', message: `launcher whoami timed out after ${timeoutMs}ms` };
     }
-    if (exitCode !== 0) {
-      const detail = (stderr.trim() || stdout.trim() || `exit code ${exitCode}`).slice(0, 400);
-      return { status: 'failed', via: 'launcher_whoami', reason: 'nonzero_exit', message: redactCredentialSecrets(detail, c) };
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+    const drainGraceMs = Math.min(1000, Math.max(100, timeoutMs));
+    const [stdout, stderr] = await Promise.race([
+      Promise.all([stdoutPromise, stderrPromise]),
+      new Promise<[string, string]>((resolvePromise) => {
+        drainTimer = setTimeout(() => {
+          cancelStreams();
+          resolvePromise(['', '']);
+        }, drainGraceMs);
+      }),
+    ]);
+    if (drainTimer) clearTimeout(drainTimer);
+    const extraSecrets = readCachedTokensAt(tokenCacheDir);
+    if (outcome.code !== 0) {
+      const fullDetail = stderr.trim() || stdout.trim() || `exit code ${outcome.code}`;
+      return {
+        status: 'failed',
+        via: 'launcher_whoami',
+        reason: 'nonzero_exit',
+        message: redactCredentialSecrets(fullDetail, c, extraSecrets).slice(0, 400),
+      };
     }
     let parsed: unknown;
     try { parsed = JSON.parse(stdout.trim()); } catch {
       return { status: 'failed', via: 'launcher_whoami', reason: 'invalid_json', message: 'launcher whoami did not return valid JSON' };
     }
-    return validateWhoamiPayload(parsed);
+    return validateWhoamiPayload(parsed, c.client_id);
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -369,14 +414,7 @@ interface PriorSharedSkillsPlan {
   dirs: string[];
 }
 
-function preflightPriorSharedSkills(stateDir: string): PriorSharedSkillsPlan {
-  const ssDir = join(stateDir, 'shared-skills');
-  assertNoSymlinks(ssDir);
-  if (!existsSync(ssDir)) return { exists: false, receiptPath: '', files: [], dirs: [] };
-  const dirStat = lstatSync(ssDir);
-  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
-    throw new Error('configuration_conflict: shared-skills path is not a regular directory');
-  }
+function collectVerifiedSharedSkills(ssDir: string): PriorSharedSkillsPlan {
   const receiptPath = join(ssDir, 'receipt.json');
   const topEntries = readdirSync(ssDir).filter(e => e !== 'adapter.lock');
   if (!existsSync(receiptPath)) {
@@ -422,30 +460,72 @@ function preflightPriorSharedSkills(stateDir: string): PriorSharedSkillsPlan {
   return { exists: true, receiptPath, files, dirs };
 }
 
-function cleanPriorSharedSkills(plan: PriorSharedSkillsPlan): void {
-  if (!plan.exists) return;
-  for (const file of plan.files) {
-    if (existsSync(file)) unlinkSync(file);
+async function withSharedSkillsLock<T>(stateDir: string, fn: (ssDir: string) => T): Promise<T | null> {
+  const ssDir = join(stateDir, 'shared-skills');
+  assertNoSymlinks(ssDir);
+  if (!existsSync(ssDir)) return null;
+  const dirStat = lstatSync(ssDir);
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+    throw new Error('configuration_conflict: shared-skills path is not a regular directory');
   }
-  if (existsSync(plan.receiptPath)) unlinkSync(plan.receiptPath);
-  for (const dir of [...plan.dirs].reverse()) {
-    try { rmdirSync(dir); } catch { /* ignore non-empty or already removed */ }
+  const lock = await acquireNativeLock(join(ssDir, 'adapter.lock'), { timeoutMs: 5000 });
+  if (!lock) {
+    throw new Error('configuration_conflict: another shared-skills update is in progress; retry after it finishes');
+  }
+  try {
+    return fn(ssDir);
+  } finally {
+    await lock.release();
   }
 }
 
-function dropPriorCachedToken(stateDir: string, priorRemote: Record<string, unknown> | undefined): void {
+async function preflightPriorSharedSkillsLocked(stateDir: string): Promise<boolean> {
+  const plan = await withSharedSkillsLock(stateDir, ssDir => collectVerifiedSharedSkills(ssDir));
+  return Boolean(plan?.exists);
+}
+
+async function cleanPriorSharedSkillsLocked(stateDir: string): Promise<boolean> {
+  const cleaned = await withSharedSkillsLock(stateDir, (ssDir) => {
+    const plan = collectVerifiedSharedSkills(ssDir);
+    if (!plan.exists) return false;
+    for (const file of plan.files) {
+      if (existsSync(file)) unlinkSync(file);
+    }
+    if (existsSync(plan.receiptPath)) unlinkSync(plan.receiptPath);
+    for (const dir of [...plan.dirs].reverse()) {
+      try { rmdirSync(dir); } catch {
+        // silent-read-ok: directory may be non-empty or already removed
+      }
+    }
+    return true;
+  });
+  return cleaned === true;
+}
+
+function computeRemoteTokenCacheKey(priorRemote: Record<string, unknown> | undefined): string | null {
   if (!priorRemote || typeof priorRemote.issuer_url !== 'string' || typeof priorRemote.mcp_url !== 'string'
-    || typeof priorRemote.oauth_client_id !== 'string' || typeof priorRemote.oauth_client_secret !== 'string') return;
-  const key = tokenCacheKey(
+    || typeof priorRemote.oauth_client_id !== 'string' || typeof priorRemote.oauth_client_secret !== 'string') return null;
+  return tokenCacheKey(
     { issuer_url: priorRemote.issuer_url, mcp_url: priorRemote.mcp_url, oauth_client_id: priorRemote.oauth_client_id },
     priorRemote.oauth_client_secret,
   );
+}
+
+function dropCachedTokenByKey(stateDir: string, key: string | null | undefined): void {
+  if (!key) return;
   const path = join(stateDir, 'remote-tokens', `${key}.json`);
   try {
     assertNoSymlinks(path);
     if (existsSync(path) && lstatSync(path).isFile()) unlinkSync(path);
   } catch { // silent-read-ok: best-effort cleanup of replaced principal's cached token file
   }
+}
+
+interface PendingPrincipalCleanup {
+  prior_client_id: string;
+  prior_mcp_url: string;
+  prior_token_cache_key: string | null;
+  started_at: string;
 }
 
 interface FileSnapshot { target: string; existed: boolean; content?: string; mode: number }
@@ -463,7 +543,9 @@ function restoreSnapshot(snapshots: FileSnapshot[]): void {
     if (snap.existed && snap.content !== undefined) {
       privateWrite(snap.target, snap.content, snap.mode);
     } else if (!snap.existed && existsSync(snap.target)) {
-      try { unlinkSync(snap.target); } catch { /* best-effort cleanup */ }
+      try { unlinkSync(snap.target); } catch {
+        // silent-read-ok: best-effort rollback removal of newly created file
+      }
     }
   }
 }
@@ -502,6 +584,71 @@ function assertThinClientIdentity(
   return { isPrincipalChange: false };
 }
 
+function renderThinClientFiles(p: {
+  root: string;
+  config: Record<string, unknown>;
+  c: HarnessCredentials;
+  opts: InstallOptions;
+  sourceCli: string;
+  sourceTree: string;
+  brainFirst: string;
+  skillLoading: SkillLoading;
+}): Array<{ path: string; text: string; mode: number }> {
+  const launcher = join(p.root, 'bin', 'gbrain');
+  const rerun = `gbrain connect ${shellQuote(p.c.mcp_url)} --harness ${shellQuote(p.opts.harness)} --credentials-file <private-handoff-file> --root ${shellQuote(p.root)} --install`;
+  const skillsIndex = p.skillLoading === 'spring' ? renderSkillsSnippet(p.opts.harness, launcher, 'downstream', { refresh: rerun, optOut: `${rerun} --skill-loading off` }) : '';
+  const instructionsHead = `${p.brainFirst === 'declined' ? '' : renderBrainFirstSnippet(p.opts.harness, { kind: 'cli', launcher }, 're-run gbrain connect with --no-instructions')}${skillsIndex}`;
+  return [
+    { path: '.gbrain/config.json', text: `${JSON.stringify(p.config, null, 2)}\n`, mode: 0o600 },
+    { path: 'bin/gbrain', text: renderAgentLauncher({ root: p.root, bunPath: process.execPath, cliPath: p.sourceCli.includes('$bunfs') ? undefined : p.sourceCli, mode: 'thin-client',
+      dependencies: !p.sourceCli.includes('$bunfs') && existsSync(join(p.sourceTree, 'bun.lock')) && existsSync(join(p.sourceTree, 'node_modules')) ? p.sourceTree : undefined,
+      repairHint: `Reinstall GBrain in this environment, then repeat: gbrain connect ${shellQuote(p.c.mcp_url)} --harness ${shellQuote(p.opts.harness)} --credentials-file <private-handoff-file> --root ${shellQuote(p.root)} --install` }), mode: 0o700 },
+    { path: 'GBRAIN-INSTRUCTIONS.md', text: `${instructionsHead ? `${instructionsHead}\n` : ''}${GBRAIN_MCP_INSTRUCTIONS}\n\nRun commands with the absolute launcher: ${launcher}\nThis is a hosted connection. The host grant controls sources and permissions.\n`, mode: 0o600 },
+  ];
+}
+
+async function verifyCandidateInStaging(p: {
+  state: string;
+  config: Record<string, unknown>;
+  c: HarnessCredentials;
+  opts: InstallOptions;
+  sourceCli: string;
+  sourceTree: string;
+  brainFirst: string;
+  skillLoading: SkillLoading;
+  timeoutMs: number;
+}): Promise<ThinClientVerification> {
+  assertNoSymlinks(p.state);
+  mkdirSync(p.state, { recursive: true, mode: 0o700 });
+  const stageRoot = join(p.state, `.verify-staging-${process.pid}-${randomBytes(4).toString('hex')}`);
+  mkdirSync(stageRoot, { recursive: true, mode: 0o700 });
+  try {
+    const stagedFiles = renderThinClientFiles({
+      root: stageRoot,
+      config: p.config,
+      c: p.c,
+      opts: p.opts,
+      sourceCli: p.sourceCli,
+      sourceTree: p.sourceTree,
+      brainFirst: p.brainFirst,
+      skillLoading: p.skillLoading,
+    });
+    for (const file of stagedFiles) {
+      privateWrite(confinedPath(stageRoot, file.path), file.text, file.mode);
+    }
+    return await verifyInstalledLauncher(
+      join(stageRoot, 'bin', 'gbrain'),
+      p.c,
+      p.timeoutMs,
+      join(stageRoot, '.gbrain', 'remote-tokens'),
+    );
+  } finally {
+    try { rmSync(stageRoot, { recursive: true, force: true }); } catch {
+      // silent-read-ok: best-effort cleanup of ephemeral verification staging directory
+    }
+  }
+}
+
 async function installThinClient(c: HarnessCredentials, opts: InstallOptions, common: Record<string, unknown>) {
   if (!opts.root) throw new Error('storage_root_unverified: pass --root with a verified absolute persistent directory');
   const root = checkedRoot(opts.root);
@@ -515,6 +662,9 @@ async function installThinClient(c: HarnessCredentials, opts: InstallOptions, co
     const existing = readJson(configPath);
     const prior = readJson(receiptPath);
     const { isPrincipalChange } = assertThinClientIdentity(c, opts, root, state, existing, prior);
+    const hasExistingInstall = Boolean(prior.client_id);
+    const priorPendingCleanup = prior.pending_principal_cleanup as PendingPrincipalCleanup | undefined;
+    const needsPrincipalCleanup = Boolean((opts.replace && isPrincipalChange) || priorPendingCleanup);
     const config = { engine: 'postgres', remote_mcp: { issuer_url: c.issuer_url, mcp_url: c.mcp_url,
       oauth_client_id: c.client_id, oauth_client_secret: c.client_secret } };
     const sourceCli = fileURLToPath(new URL('../../cli.ts', import.meta.url));
@@ -522,16 +672,7 @@ async function installThinClient(c: HarnessCredentials, opts: InstallOptions, co
     const launcher = join(root, 'bin', 'gbrain');
     const brainFirst = resolveBrainFirstDecision(opts.instructions, prior.brain_first_instructions === 'declined' ? { status: 'declined' } : undefined).value;
     const skillLoading = opts.remove || brainFirst === 'declined' ? 'off' : resolveSkillLoading(opts.skillLoading, isSkillLoading(prior.skill_loading) ? { mode: prior.skill_loading } : undefined).value;
-    const rerun = `gbrain connect ${shellQuote(c.mcp_url)} --harness ${shellQuote(opts.harness)} --credentials-file <private-handoff-file> --root ${shellQuote(root)} --install`;
-    const skillsIndex = skillLoading === 'spring' ? renderSkillsSnippet(opts.harness, launcher, 'downstream', { refresh: rerun, optOut: `${rerun} --skill-loading off` }) : '';
-    const instructionsHead = `${brainFirst === 'declined' ? '' : renderBrainFirstSnippet(opts.harness, { kind: 'cli', launcher }, 're-run gbrain connect with --no-instructions')}${skillsIndex}`;
-    const files = [
-      { path: '.gbrain/config.json', text: `${JSON.stringify(config, null, 2)}\n`, mode: 0o600 },
-      { path: 'bin/gbrain', text: renderAgentLauncher({ root, bunPath: process.execPath, cliPath: sourceCli.includes('$bunfs') ? undefined : sourceCli, mode: 'thin-client',
-        dependencies: !sourceCli.includes('$bunfs') && existsSync(join(sourceTree, 'bun.lock')) && existsSync(join(sourceTree, 'node_modules')) ? sourceTree : undefined,
-        repairHint: `Reinstall GBrain in this environment, then repeat: gbrain connect ${shellQuote(c.mcp_url)} --harness ${shellQuote(opts.harness)} --credentials-file <private-handoff-file> --root ${shellQuote(root)} --install` }), mode: 0o700 },
-      { path: 'GBRAIN-INSTRUCTIONS.md', text: `${instructionsHead ? `${instructionsHead}\n` : ''}${GBRAIN_MCP_INSTRUCTIONS}\n\nRun commands with the absolute launcher: ${launcher}\nThis is a hosted connection. The host grant controls sources and permissions.\n`, mode: 0o600 },
-    ];
+    const files = renderThinClientFiles({ root, config, c, opts, sourceCli, sourceTree, brainFirst, skillLoading });
     const owned: Record<string, string> = { ...(prior.owned_files ?? {}) };
     const pending: Record<string, { before: string | null; after: string }> = { ...(prior.pending_files ?? {}) };
     // Preflight EVERY owned file before any network call or file mutation.
@@ -541,9 +682,10 @@ async function installThinClient(c: HarnessCredentials, opts: InstallOptions, co
         throw new Error('configuration_conflict: refusing to replace or remove an unowned or edited thin-client file');
       }
     }
-    const priorSharedSkills = opts.replace && isPrincipalChange
-      ? preflightPriorSharedSkills(state)
-      : { exists: false, receiptPath: '', files: [], dirs: [] };
+    if (needsPrincipalCleanup) {
+      preflightRecallCursorsAt(state);
+      await preflightPriorSharedSkillsLocked(state);
+    }
     if (opts.remove) {
       for (const file of files) { const path = confinedPath(root, file.path); if (existsSync(path)) unlinkSync(path); }
       privateWrite(receiptPath, `${JSON.stringify({ ...common, root, status: 'removed', owned_files: {} }, null, 2)}\n`);
@@ -551,17 +693,56 @@ async function installThinClient(c: HarnessCredentials, opts: InstallOptions, co
     }
     const shouldVerify = opts.verify === true || (opts.replace === true && opts.verify !== false);
     const timeoutMs = opts.verifyTimeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS;
-    if (opts.replace && shouldVerify) {
-      await verifyCandidateCredential(c, timeoutMs);
+    let verification: ThinClientVerification;
+    // For any existing install (--replace OR same-client secret rotation), verify the
+    // candidate inside an isolated staging root BEFORE touching any live file so
+    // concurrent launcher calls never see unverified config and failed candidates
+    // never pollute the live token cache.
+    if (shouldVerify && hasExistingInstall) {
+      verification = await verifyCandidateInStaging({
+        state, config, c, opts, sourceCli, sourceTree, brainFirst, skillLoading, timeoutMs,
+      });
+      if (verification.status !== 'passed') {
+        throw new Error(`verification_failed: candidate launcher verification failed (${verification.message ?? verification.reason ?? 'unknown'}); previous installation preserved`);
+      }
+    } else if (!shouldVerify) {
+      verification = { status: 'skipped', reason: 'no_verify' };
+    } else {
+      verification = { status: 'skipped', reason: 'pending_fresh_verify' };
     }
+
+    const pendingCleanupRecord: PendingPrincipalCleanup | undefined = needsPrincipalCleanup
+      ? (priorPendingCleanup ?? {
+          prior_client_id: String(prior.client_id),
+          prior_mcp_url: String(prior.mcp_url),
+          prior_token_cache_key: computeRemoteTokenCacheKey(existing.remote_mcp),
+          started_at: new Date().toISOString(),
+        })
+      : undefined;
+
     const snapshots = snapshotFiles([
       ...files.map(file => ({ target: confinedPath(root, file.path), defaultMode: file.mode })),
       { target: receiptPath, defaultMode: 0o600 },
     ]);
-    const receipt = {
-      ...common, root, launcher, config_path: configPath, status: 'prepared' as string,
+    const receipt: {
+      [key: string]: unknown;
+      root: string;
+      launcher: string;
+      config_path: string;
+      status: string;
+      native_instructions: string;
+      brain_first_instructions: string;
+      skill_loading: SkillLoading;
+      owned_files: Record<string, string>;
+      pending_files: Record<string, { before: string | null; after: string }>;
+      pending_principal_cleanup?: PendingPrincipalCleanup;
+      replaced_at?: string;
+    } = {
+      ...common, root, launcher, config_path: configPath, status: 'prepared',
       native_instructions: 'pending', brain_first_instructions: brainFirst, skill_loading: skillLoading,
       owned_files: owned, pending_files: pending,
+      ...(pendingCleanupRecord ? { pending_principal_cleanup: pendingCleanupRecord, replaced_at: pendingCleanupRecord.started_at } : {}),
+      ...(!pendingCleanupRecord && typeof prior.replaced_at === 'string' ? { replaced_at: prior.replaced_at } : {}),
     };
     const save = () => privateWrite(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
     try {
@@ -577,29 +758,24 @@ async function installThinClient(c: HarnessCredentials, opts: InstallOptions, co
       restoreSnapshot(snapshots);
       throw error;
     }
-    let verification: ThinClientVerification;
-    if (shouldVerify) {
-      verification = await verifyInstalledLauncher(launcher, c, timeoutMs);
-      if (verification.status === 'failed' && opts.replace) {
-        restoreSnapshot(snapshots);
-        throw new Error(`verification_failed: installed launcher verification failed (${verification.message ?? verification.reason ?? 'unknown'}); previous installation restored`);
-      }
-    } else {
-      verification = { status: 'skipped', reason: 'no_verify' };
+
+    // Fresh installs verify through the newly installed live launcher so enrollment
+    // (status: 'installed') and connectivity (verification.status) stay distinct.
+    if (shouldVerify && !hasExistingInstall) {
+      verification = await verifyInstalledLauncher(launcher, c, timeoutMs, join(state, 'remote-tokens'));
     }
+
     let replaced: ThinClientReplaceReceipt | undefined;
-    if (opts.replace && isPrincipalChange && verification.status !== 'failed') {
+    if (pendingCleanupRecord && verification.status !== 'failed') {
       const recallCursorsCleared = clearRecallCursorsAt(state);
-      let sharedSkillsCleaned = false;
-      if (priorSharedSkills.exists) {
-        cleanPriorSharedSkills(priorSharedSkills);
-        sharedSkillsCleaned = true;
-      }
-      dropPriorCachedToken(state, existing.remote_mcp);
-      const revokePrior = `gbrain mcp admin revoke ${shellQuote(String(prior.client_id))} --url ${shellQuote(String(prior.mcp_url))} --admin-token-file <owner-admin-token-file>`;
+      const sharedSkillsCleaned = await cleanPriorSharedSkillsLocked(state);
+      dropCachedTokenByKey(state, pendingCleanupRecord.prior_token_cache_key);
+      delete receipt.pending_principal_cleanup;
+      save();
+      const revokePrior = `gbrain mcp admin revoke ${shellQuote(pendingCleanupRecord.prior_client_id)} --url ${shellQuote(pendingCleanupRecord.prior_mcp_url)} --admin-token-file <owner-admin-token-file>`;
       replaced = {
-        prior_client_id: String(prior.client_id),
-        prior_mcp_url: String(prior.mcp_url),
+        prior_client_id: pendingCleanupRecord.prior_client_id,
+        prior_mcp_url: pendingCleanupRecord.prior_mcp_url,
         recall_cursors_cleared: recallCursorsCleared,
         shared_skills_cleaned: sharedSkillsCleaned,
         revoke_prior_client: revokePrior,

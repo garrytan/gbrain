@@ -456,7 +456,7 @@ export function parseBacklinksArgs(args: string[]): ParsedBacklinksArgs {
   const explicitDir = flagDir ?? positionalDir;
   return {
     subcommand,
-    brainDir: explicitDir !== undefined ? resolveCallerPath(explicitDir, process.env) : (process.env.GBRAIN_CALLER_CWD?.trim() ? callerCwd(process.env, '.') : '.'),
+    brainDir: explicitDir !== undefined ? resolveCallerPath(explicitDir, process.env, process.cwd()) : callerCwd(process.env, '.', process.cwd()),
     dryRun,
   };
 }

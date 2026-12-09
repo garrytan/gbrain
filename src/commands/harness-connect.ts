@@ -21,6 +21,7 @@ export async function runHarnessConnect(args: string[]): Promise<void> {
     const agent = value('--harness') ?? value('--agent') ?? 'claude-code';
     return `gbrain connect ${args[0] && !args[0].startsWith('--') ? args[0] : '<mcp-url>'} --agent ${['claude-code', 'codex', 'opencode', 'perplexity'].includes(agent) ? agent : 'generic'} ${key}--install`;
   };
+  let c: HarnessCredentials | undefined;
   try {
     if (args.includes('--token')) {
       throw new Error(`--token is the bearer-token form; --harness takes a --credentials-file handoff from gbrain mcp grant. For a bearer key run: ${bearerForm('--token <key> ')} (or set GBRAIN_REMOTE_TOKEN instead of passing --token, which keeps the key out of shell history).`);
@@ -50,8 +51,7 @@ export async function runHarnessConnect(args: string[]): Promise<void> {
     if (skillLoading !== undefined && !isSkillLoading(skillLoading)) throw new Error(`Unknown --skill-loading '${skillLoading}'; pass off or spring`);
     const rawPath = value('--credentials-file');
     if (!rawPath) throw new Error('--credentials-file is required; create the private handoff with gbrain mcp grant on the brain host');
-    const path = resolveCallerPath(rawPath, process.env);
-    let c: HarnessCredentials;
+    const path = resolveCallerPath(rawPath, process.env, process.cwd());
     try { c = readCredentials(path); } catch (error) {
       if (!(error instanceof PlainBearerKeyFile)) throw error;
       throw new Error(`${path} holds a plain bearer key (like the member keys gbrain setup writes under member-keys/ for a brain that serves several people), not a credential handoff from gbrain mcp grant. Install it with the bearer-token form: GBRAIN_REMOTE_TOKEN="$(cat ${shellQuote(path)})" ${bearerForm('')}`);
@@ -101,7 +101,7 @@ export async function runHarnessConnect(args: string[]): Promise<void> {
     } else if (result.status === 'pending' || 'remote_membership_pending' in result && result.remote_membership_pending) setCliExitVerdict(2);
   } catch (error) {
     const rawMsg = error instanceof Error ? error.message : 'Connection setup failed';
-    console.log(JSON.stringify({ status: 'error', reason: 'connection_setup_failed', message: redactCredentialSecrets(rawMsg) }));
+    console.log(JSON.stringify({ status: 'error', reason: 'connection_setup_failed', message: redactCredentialSecrets(rawMsg, c) }));
     setCliExitVerdict(1);
   }
 }

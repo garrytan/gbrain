@@ -1,12 +1,41 @@
 import { isAbsolute, resolve } from 'node:path';
 
 /** Environment variable exported by thin-client launchers before `cd <root>`. */
-export const GBRAIN_CALLER_CWD_ENV = 'GBRAIN_CALLER_CWD';
+export const CALLER_CWD_ENV = 'GBRAIN_CALLER_CWD';
 
-function validCallerCwd(env: Record<string, string | undefined>): string | null {
-  const raw = env[GBRAIN_CALLER_CWD_ENV]?.trim();
-  if (!raw || raw.includes('\0') || !isAbsolute(raw)) return null;
+/**
+ * Physical working directory (`pwd -P`) the thin-client launcher `cd`'d into.
+ * When present alongside `currentCwd`, lets us ignore an inherited
+ * `GBRAIN_CALLER_CWD` if a child process `cd`'d away from the launcher root.
+ */
+export const LAUNCHER_ROOT_ENV = 'GBRAIN_LAUNCHER_ROOT';
+
+function stripTrailingSlashes(p: string): string {
+  if (p === '/') return p;
+  return p.replace(/[\\/]+$/, '') || '/';
+}
+
+function validCallerCwd(
+  env: Record<string, string | undefined>,
+  currentCwd?: string,
+): string | null {
+  const raw = env[CALLER_CWD_ENV];
+  if (typeof raw !== 'string' || raw.length === 0 || raw.includes('\0') || !isAbsolute(raw)) return null;
+  const launcherRoot = env[LAUNCHER_ROOT_ENV];
+  if (
+    typeof launcherRoot === 'string'
+    && launcherRoot.length > 0
+    && currentCwd
+    && isAbsolute(currentCwd)
+    && stripTrailingSlashes(currentCwd) !== stripTrailingSlashes(launcherRoot)
+  ) {
+    return null;
+  }
   return raw;
+}
+
+function hasParentTraversal(filePath: string): boolean {
+  return /(^|[\\/])\.\.([\\/]|$)/.test(filePath);
 }
 
 /**
@@ -15,17 +44,26 @@ function validCallerCwd(env: Record<string, string | undefined>): string | null 
  * changes cwd to the managed root (`GBRAIN_CALLER_CWD`).
  *
  * Callers pass their own `env` (typically `process.env` from `src/cli/` or
- * `src/commands/`) so `src/core` stays free of ambient process reads.
- * Absolute paths, `'-'` (stdin), and calls without a valid `GBRAIN_CALLER_CWD`
- * are returned unchanged so direct CLI invocations preserve exact path wording.
+ * `src/commands/`) and optional `currentCwd` (`process.cwd()`) so `src/core`
+ * stays free of ambient process reads.
+ *
+ * Preserves trailing whitespace on valid directory names and preserves OS
+ * symlink-before-`..` resolution by avoiding lexical `path.resolve` whenever
+ * `filePath` contains a `..` segment.
  */
 export function resolveCallerPath(
   filePath: string,
   env: Record<string, string | undefined>,
+  currentCwd?: string,
 ): string {
   if (!filePath || filePath === '-' || isAbsolute(filePath)) return filePath;
-  const base = validCallerCwd(env);
-  return base ? resolve(base, filePath) : filePath;
+  const base = validCallerCwd(env, currentCwd);
+  if (!base) return filePath;
+  if (hasParentTraversal(filePath)) {
+    const prefix = base === '/' ? '' : base.replace(/\/+$/, '');
+    return `${prefix}/${filePath}`;
+  }
+  return resolve(base, filePath);
 }
 
 /**
@@ -35,6 +73,7 @@ export function resolveCallerPath(
 export function callerCwd(
   env: Record<string, string | undefined>,
   fallbackCwd: string,
+  currentCwd?: string,
 ): string {
-  return validCallerCwd(env) ?? fallbackCwd;
+  return validCallerCwd(env, currentCwd ?? fallbackCwd) ?? fallbackCwd;
 }

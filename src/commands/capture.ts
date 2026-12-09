@@ -296,7 +296,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     console.log(HELP);
     return;
   }
-  if (parsed.filePath) parsed.filePath = resolveCallerPath(parsed.filePath, process.env);
+  if (parsed.filePath) parsed.filePath = resolveCallerPath(parsed.filePath, process.env, process.cwd());
 
   // v0.39.3.0 CV7: thin-client installs cannot scope --source via put_page
   // params. The server's auth/transport layer (OAuth client registration's
