@@ -1790,6 +1790,8 @@ export interface TimelineInput {
 
 export interface TimelineOpts extends PageReadScope {
   limit?: number;
+  /** A remote read drops an entry whose free-text source names a page this caller cannot read, before the limit. */
+  hideSourceMentions?: 'read' | 'access';
   /** #5575 read eligibility (eligibility/sql.ts) for read ops. */
   eligibility?: import('./eligibility/policy.ts').ReadEligibility;
   after?: string;
@@ -1828,6 +1830,8 @@ export interface ChronicleTimelineRow {
 }
 
 export interface ChronicleTimelineOpts extends PageReadScope {
+  /** As TimelineOpts.hideSourceMentions: a hidden source mention never consumes the limit. */
+  hideSourceMentions?: 'read' | 'access';
   /** getTimelineForDate: expand to the ISO week (Mon–Sun) containing `date`. */
   week?: boolean;
   /** getSince: filter event projections by `event.kind`. */

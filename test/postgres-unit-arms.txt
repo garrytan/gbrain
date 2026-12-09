@@ -342,6 +342,7 @@ test/hidden-citation-keyword-recall.test.ts
 test/hidden-citation-known-as-of.test.ts
 test/hidden-citation-read-surfaces.test.ts
 test/hidden-citation-segmented-read.test.ts
+test/hidden-citation-timeline.test.ts
 test/hold-action-chain-6712.test.ts
 test/hold-page-id-bind-in-insert.test.ts
 test/hold-page-id-lifecycle.test.ts

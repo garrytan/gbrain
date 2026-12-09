@@ -17,7 +17,7 @@ import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { scopedRawRead } from './scoped-raw-read.ts';
 import { invalidParam } from './op-fix.ts';
 import { legacySpellings } from './slug-params.ts';
-import { quoteTimelineRows } from './timeline-quote.ts';
+import { quoteTimelineRows, sourceMentionPolicy } from './timeline-quote.ts';
 import { quoteFacts, quotePageText, quotesStored, unquoteAnyTranscriptText, unquoteFactText } from '../search/transcript-quote.ts';
 import { hasUnambiguousTranscriptLine, loadOperatorMeetingsByIds } from '../search/operator-meetings.ts';
 
@@ -42,7 +42,7 @@ function redactDiaryTimeline<
  * and an event projection's `kind` (its event page's frontmatter) quoted by that event page's type and tier (#8384).
  */
 async function remoteTimeline(ctx: OperationContext, rows: ChronicleTimelineRow[]) {
-  const quoted = await quoteTimelineRows(ctx, r => r.page_slug, redactDiaryTimeline(ctx, rows));
+  const quoted = await quoteTimelineRows(ctx, r => r.page_slug, redactDiaryTimeline(ctx, rows), { sourcesFiltered: true });
   const events = quoted.flatMap(r => (r.kind ? [Number(r.event_page_id)] : []));
   if (ctx.remote === false || events.length === 0) return quoted;
   const pages = new Map((await ctx.engine.executeRaw<{ id: number | string; type: string | null; trust_tier: string | null }>(
@@ -88,6 +88,7 @@ const chronicle_day: Operation = {
       week: p.week === true,
       limit: typeof p.limit === 'number' ? p.limit : undefined,
       ...await readPolicyOpts(ctx),
+      ...await sourceMentionPolicy(ctx),
     }));
     if (p.narrative === true) {
       const { renderTimelineNarrative } = await import('../chronicle/narrative.ts');
@@ -115,6 +116,7 @@ const chronicle_on_this_day: Operation = {
     date: typeof p.date === 'string' ? p.date : undefined,
     limit: typeof p.limit === 'number' ? p.limit : undefined,
     ...await readPolicyOpts(ctx),
+    ...await sourceMentionPolicy(ctx),
   })),
   cliHints: { name: 'on-this-day' },
 };
@@ -138,6 +140,7 @@ const chronicle_since: Operation = {
       kind: typeof p.kind !== 'string' ? undefined : ctx.remote === false ? p.kind : unquoteAnyTranscriptText(p.kind),
       limit: typeof p.limit === 'number' ? p.limit : undefined,
       ...await readPolicyOpts(ctx),
+      ...await sourceMentionPolicy(ctx),
     }));
   },
   cliHints: { name: 'since', positional: ['date'] },

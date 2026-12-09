@@ -211,6 +211,11 @@ export async function remoteReadPolicySql(engine: BrainEngine, pageAlias: string
   return await resolveExcludePrivatePages(engine, true) ? privatePagesFilterForCaller(pageAlias) : callerAccessAllowedSql(pageAlias);
 }
 
+/** Which part of the page policy remoteReadPolicySql applies, for the typed visibility reads. */
+export async function remoteReadPolicyPart(engine: BrainEngine): Promise<'read' | 'access'> {
+  return await resolveExcludePrivatePages(engine, true) ? 'read' : 'access';
+}
+
 /**
  * Whether an existing page is hidden from the current remote caller (never for a trusted local caller). GBRA-431: the
  * full read policy, so a `visibility: private` page answers like a missing one as well as a page whose readers omit
