@@ -67,7 +67,6 @@ import type {
   AdjacencyRow,
   EnrichCandidatesOpts, EnrichCandidate,
 } from './types.ts';
-
 /**
  * v0.27.1: file row for binary-asset metadata. Mirrors the `files` table
  * shape on both engines (Postgres has had it since v0.18; PGLite gets it
@@ -97,7 +96,6 @@ export interface SourceRow {
   last_sync_at: Date | null;
   config: Record<string, unknown>;
 }
-
 /** One `sources` row with the columns import and contextual retrieval read (`BrainEngine.getSource`); values as the driver returns them. */
 export interface SourceDetailRow {
   id: string;
