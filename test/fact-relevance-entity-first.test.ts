@@ -36,7 +36,7 @@ function spyEngine(engine: PGLiteEngine): {
       if (prop === 'listSlotRows' || prop === 'listCallOffCueFacts') {
         return (...args: unknown[]) => {
           members.push({ name: prop, args });
-          return Reflect.get(target, prop, target).apply(target, args);
+          return Reflect.apply(Reflect.get(target, prop, target), target, args);
         };
       }
       const value = Reflect.get(target, prop, target);
