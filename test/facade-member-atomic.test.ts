@@ -1,11 +1,11 @@
 /**
- * Multi-statement facade writes keep their first real write when a later statement fails only inside the surrounding transaction.
+ * Multi-statement facade writes roll back their first real write when a later statement fails.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
-import { openRustBrain, type RustBrainDir } from './engine-parity/rust-arm.ts';
+import { openRustBrain, removeBrainDir, type RustBrainDir } from './engine-parity/rust-arm.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { publishSegmentedPage, segmentText } from './helpers/page-body-fixtures.ts';
@@ -27,7 +27,7 @@ async function open(backend: Backend): Promise<Opened> {
   }
   if (backend === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
   const rust: RustBrainDir = await openRustBrain();
-  return { engine: rust.engine as unknown as BrainEngine, close: async () => { await rust.engine.disconnect(); } };
+  return { engine: rust.engine as unknown as BrainEngine, close: async () => { await rust.engine.disconnect(); removeBrainDir(rust.dir); } };
 }
 
 function injectSecondStatement(engine: BrainEngine, marker: string) {

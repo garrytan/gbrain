@@ -1,7 +1,6 @@
 /** Populated regression: global owner-only closure must never expose derived page, fact or wanted-link rows. */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
@@ -18,7 +17,7 @@ const slug = 'notes/derived-note';
 const query = { sources: ['default'], terms: ['alpha', 'beta'], pats: [null, null],
   cue: String.raw`\m(correction|${RETRACTION})\M`, supersede: false, excludePrivate: true, worldOnly: false };
 const reads: Array<[string, (e: BrainEngine) => Promise<unknown>, unknown]> = [
-  ['scanExactBatch', e => e.scanExactBatch({ phrase: 'alpha', caseSensitive: false, excludeSlugPrefixes: [], excludePrivate: true }, 0, 100, 10_000), []],
+  ['scanExactBatch', e => e.scanExactBatch({ phrase: 'alpha', caseSensitive: false, excludeSlugPrefixes: [], excludePrivate: true, remote: false, limit: 100, deadlineMs: Date.now() + 60_000 }, 0, 100, 10_000), []],
   ['listWantedPages', e => e.listWantedPages({ excludePrivate: true, limit: 100, offset: 0 }), { total: 0, rows: [] }],
   ['matchSavedFacts', e => e.matchSavedFacts(query), []],
   ['listUnattributedFacts', e => e.listUnattributedFacts({ sourceIds: ['default'], worldOnly: false,
