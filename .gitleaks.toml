@@ -139,3 +139,11 @@ condition = "AND"
 paths = ['''^\.github/workflows/(test|e2e|persistence-validation|stress)\.yml$''']
 regexTarget = "secret"
 regexes = ['''^shard-weights-v1-(unit|serial|e2e|pg-arms|stress)-$''']
+
+[[allowlists]]
+description = "Boolean variable assignment in test/locked-skills-bm25f-prefix.test.ts misclassified as LinkedIn client secret"
+targetRules = ["linkedin-client-secret"]
+condition = "AND"
+paths = ['''^test/locked-skills-bm25f-prefix\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^hasTailHardening$''']

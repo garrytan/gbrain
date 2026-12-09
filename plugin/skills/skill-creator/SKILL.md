@@ -55,3 +55,41 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 - A second skill when check reports overlap (violates MECE)
 - Activating over an advisory without reading it
 - Skipping manifest.json and RESOLVER.md in a project folder, or writing them into a harness folder
+
+## Composable Skills (`composes:` factoring)
+
+When a new or evolved skill depends on >= 300 tokens of reusable normative
+domain rules (standards, rubrics, lookup tables, tolerances) that apply across
+>= 2 workflows or standalone domain queries, factor them into a **Domain-Law
+Leaf** + **Workflow/Generator Parent** pair instead of copy-pasting rules:
+
+- **When NOT to split:** Keep rules inline when they are < 300 tokens, used by
+  only one workflow, and never queried standalone.
+- **Domain-Law Leaf (`mutating: false`):** Owns the normative rules, uses
+  numbered ATX headings (`## §1 ...`, `## §2 ...`) for stable section anchors,
+  includes a `## Composability Contract` section, and defines standalone
+  triggers so direct domain queries route to the leaf without loading any parent.
+- **Workflow/Generator Parent:** Declares canonical `composes:` frontmatter
+  (never deprecated `uses:`; max 8 direct entries, acyclic DAG, transitive
+  depth <= 2 [OpenClaw <= 1], unique children <= 6 [OpenClaw <= 2], required
+  closure <= 6,000 tokens):
+  ```yaml
+  composes:
+    - skill: open-drafting-standard
+      mode: required
+      sections: ["§1", "§4"]
+      role: "normative drafting and tolerance rules"
+  ```
+- **No duplication & hookless fallback:** Keep parent prose free of copied
+  normative rules (< 15% 5-gram overlap and < 3 verbatim normative lines), and
+  include a concise `## Composed Skills` section naming every required target
+  so hookless harnesses stay explicit.
+- **Closure & routing discipline:** Respect set, `brain_mode`, `audience: owner`,
+  and `mutating:` boundaries on `mode: required` edges. When editing an
+  existing skill, keep calibrated `description`, `triggers`, and the first
+  4,096 UTF-8 bytes of the body intact unless intentionally recalibrating
+  routing.
+- **Verify before activating:** Run `gbrain skills check {skill-name}` plus
+  `gskills mine lint <dir>`, `gskills skills tree <slug>`, and
+  `gskills skills resolve <slug>` (when `gskills` is installed) to confirm 0
+  cycles, valid section anchors, and clean token budgets.

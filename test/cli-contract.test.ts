@@ -136,6 +136,8 @@ const JSON_ROWS: Record<string, JsonRow> = {
   value: { ok: ['value', '--json'], fail: ['value', '--json'] },
   // Opt-in telemetry: status reads local settings only; with no telemetry address the pulse is a telemetry_pulse_unavailable envelope.
   telemetry: { ok: ['telemetry', '--json'], fail: ['telemetry', 'pulse', '--json'], okOnEmpty: true },
+  // Local usage ledger (GST-5756): status reads sidecar metadata only; unsupported contract fails closed with usage_contract_mismatch.
+  usage: { ok: ['usage', 'status', '--json', '--contract', 'v1'], fail: ['usage', 'summary', '--contract', 'v99', '--json'], okOnEmpty: true },
   // Standalone engine-free MCP relay surface (GST-5687): all subcommands run pre-connect without a brain.
   'relay status': { ok: ['relay', 'status', '--json'], fail: ['relay', 'status', '--port', 'bogus', '--json'], okOnEmpty: true },
   'relay canary': { ok: ['relay', 'canary', '--no-record', '--json'], fail: ['relay', 'canary', '--port', 'bogus', '--json'], okOnEmpty: true },

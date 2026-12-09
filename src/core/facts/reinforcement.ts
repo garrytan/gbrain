@@ -37,10 +37,11 @@ export const DEFAULT_LOOKBACK_DAYS = 90;
 /** Fraction of topK reserved for the protected newest-first recency head. */
 export const RECENCY_HEAD_RATIO = 0.25;
 
-/** DB-plane runtime switch (default 'recent' — 100% byte-identical legacy). */
+/** DB-plane runtime switch (default 'recency_head' — GST-5786; 'recent' opts out to legacy 24h-only). */
 export const HOT_MEMORY_RANKING_KEY = 'context.hot_memory.ranking';
 export const HOT_MEMORY_RANKING_MODES = ['recent', 'recency_head', 'reinforced'] as const;
 export type HotMemoryRankingMode = typeof HOT_MEMORY_RANKING_MODES[number];
+export const DEFAULT_HOT_MEMORY_RANKING: HotMemoryRankingMode = 'recency_head';
 export type HotMemoryLane = 'session' | 'recent_head' | 'reinforced';
 export type HotMemoryTailScoring = 'actr' | 'effective_confidence';
 
@@ -91,9 +92,19 @@ export interface SelectHotMemoryOpts {
   tailScoring?: HotMemoryTailScoring;
 }
 
-/** Parse `context.hot_memory.ranking`; unset or unknown values fail safe to legacy 'recent'. */
-export function parseHotMemoryRanking(raw: string | null | undefined): HotMemoryRankingMode {
+/**
+ * Parse `context.hot_memory.ranking`:
+ * - Unset or empty resolves to `defaultMode` ('recency_head' by default).
+ * - Explicit 'recent', 'recency_head', and 'reinforced' select that mode.
+ * - Any other non-empty unrecognized value fails safe to legacy 'recent' so a mistyped opt-out never widens recall.
+ */
+export function parseHotMemoryRanking(
+  raw: string | null | undefined,
+  defaultMode: HotMemoryRankingMode = DEFAULT_HOT_MEMORY_RANKING,
+): HotMemoryRankingMode {
   const norm = raw?.trim().toLowerCase();
+  if (!norm) return defaultMode;
+  if (norm === 'recent') return 'recent';
   if (norm === 'recency_head') return 'recency_head';
   if (norm === 'reinforced') return 'reinforced';
   return 'recent';
