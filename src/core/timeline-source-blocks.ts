@@ -4,7 +4,8 @@ import { TIMELINE_LINE_RE } from './timeline-citations.ts';
 import { findTimelineSourceDelimiter } from './link-extraction.ts';
 import { protectedRegions } from './fence-scan.ts';
 import { PROTECTED_PAIRS } from './remote-body.ts';
-import { parseMarkdown, serializePageToMarkdown } from './markdown.ts';
+import { comparableFrontmatter, parseMarkdown } from './markdown.ts';
+import { inlineExportMarkdown } from './export-snapshot.ts';
 
 /** The read and save paths use the same dated-bullet and indented-detail boundaries. */
 function sourceBlocks(body: string): Array<{ source: string; text: string }> {
@@ -54,5 +55,7 @@ export async function restoreSourceBlocks(engine: BrainEngine, sourceId: string,
       changed = true;
     }
   }
-  return changed ? serializePageToMarkdown({ ...existing, ...parsed, type: parsed.typeExplicit ? parsed.type : existing.type }, parsed.tags) : content;
+  return changed ? inlineExportMarkdown({ page: { ...existing, ...parsed,
+    frontmatter: { ...comparableFrontmatter(parsed.frontmatter), ...(parsed.frontmatter.slug !== undefined ? { slug: parsed.frontmatter.slug } : {}) },
+    type: parsed.typeExplicit ? parsed.type : existing.type }, tags: parsed.tags }) : content;
 }

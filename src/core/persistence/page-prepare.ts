@@ -1,4 +1,6 @@
 import { preservePageHiddenContent } from './preserve-page-hidden-content.ts';
+import { preserveProtectedTakes } from './protected-takes.ts';
+import { assertRetirementStampUnchanged } from './derived-retirement-hold.ts';
 import { isEmbedSkipped } from '../embed-skip.ts';
 import { appendPurgeCommitted } from '../belief/purge-mirror.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
@@ -1218,6 +1220,14 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     }
     content = serializePageToMarkdown(page, tags);
   }
+  if (row.authority.remote && row.operation !== 'remember' && !row.operation.startsWith('takes_') && typeof content === 'string') {
+    const parsed = parseMarkdown(content, row.slug, { activePack });
+    assertRetirementStampUnchanged(row.slug, parsed.frontmatter, snapshot?.page.frontmatter);
+    const compiled_truth = preserveProtectedTakes(parsed.compiled_truth, snapshot?.page.compiled_truth ?? '');
+    const timeline = preserveProtectedTakes(parsed.timeline ?? '', snapshot?.page.timeline ?? '');
+    if (compiled_truth !== parsed.compiled_truth || timeline !== (parsed.timeline ?? '')) content = serializePageToMarkdown({
+      ...(snapshot?.page ?? { id: 0, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...parsed, compiled_truth, timeline }, parsed.tags);
+  }
   content = await preservePageHiddenContent(engine, row, snapshot, content, activePack);
   content = remoteCoreMarkingKept(row, snapshot, content, activePack);
   const projected = !skipsGuestNote('publication_projections', guest.write) && !(options.unprojected || row.operation === 'remember' || row.operation.startsWith('takes_') || (row.operation === 'extract_facts' && p.kind === 'managed_facts_entity'));
@@ -1228,8 +1238,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   enterClaimStep(clock, 'timeline_policy', undefined, 'db');
   if (timelinePolicy && typeof content === 'string') await assertTimelineNotOmitted(engine, { intent: p, remote: row.authority.remote, writer,
     slug: row.slug, sourceId: row.source_id, content, prior: snapshot });
-  // #5567: database-only timeline rows are written back into the page before
-  // the no-op check, digest, rendering and chunking see the body.
+  // #5567: materialize database-only timeline rows before no-op checks, digests, rendering and chunking.
   if (projected && snapshot && !replacesTombstone && typeof content === 'string') {
     const parsed = parseMarkdown(content,row.slug);
     enterClaimStep(clock, 'materialize_timeline', undefined, 'db');
