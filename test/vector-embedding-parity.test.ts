@@ -373,6 +373,7 @@ for (const kind of arms) {
         sourceIds: await sv(q, { sourceIds: ['src-b', 'default'] }),
         sourceIdsWin: await sv(q, { sourceIds: ['src-b'], sourceId: 'default' }),
         sourceIdsEmpty: await sv(q, { sourceIds: [], sourceId: 'src-b' }),
+        sourceIdsEmptyUnscoped: await sv(q, { sourceIds: [] }),
         archivedSource: await sv(q, { sourceId: 'src-arch' }),
         unknownSource: await sv(q, { sourceId: 'nope' }),
         excludeSlugs: await sv(q, { exclude_slugs: ['a-exact'] }),
@@ -392,6 +393,7 @@ for (const kind of arms) {
       expect(cases.sourceIds).toEqual({ ok: ALL });
       expect(cases.sourceIdsWin).toEqual({ ok: ['f-srcb#0 0.0244 src-b'] });
       expect(cases.sourceIdsEmpty).toEqual({ ok: ['f-srcb#0 0.0244 src-b'] });
+      expect(cases.sourceIdsEmptyUnscoped).toEqual({ ok: ALL });
       expect(cases.archivedSource).toEqual({ ok: [] });
       expect(cases.unknownSource).toEqual({ ok: [] });
       expect(cases.excludeSlugs).toEqual({ ok: without('a-exact') });

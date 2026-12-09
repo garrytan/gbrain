@@ -367,6 +367,28 @@ describe('engine parity: versions', () => {
   );
 
   parityTest(
+    'getVersions withholds an owner-visible version reason when its successor is private through an access alias',
+    { methods: ['putPage', 'createVersion', 'getVersions'] },
+    async (engine) => {
+      const slug = 'notes/owner-alias-successor';
+      await engine.putPage(slug, { type: 'note', title: 'World predecessor', compiled_truth: 'World.', timeline: '' });
+      await engine.createVersion(slug, { reason: 'before the aliased successor' });
+      await engine.putPage(slug, { type: 'note', title: 'Aliased successor', compiled_truth: 'Alias.', timeline: '', frontmatter: { access: 'restricted' } });
+      await engine.createVersion(slug, { reason: 'after the aliased successor' });
+      await engine.putPage(slug, { type: 'note', title: 'World live', compiled_truth: 'Live.', timeline: '' });
+      const view = async (includeBody = true) => withCallerAccess({ owner: true, hidePrivate: false }, async () =>
+        (await engine.getVersions(slug, { excludePrivate: true, includeBody })).map((v) => [v.title, v.replaced_because ?? null]));
+      const owner = await view();
+      const ownerMeta = await view(false);
+      const trusted = (await engine.getVersions(slug)).map((v) => [v.title, v.replaced_because ?? null]);
+      expect(owner).toEqual([['Aliased successor', 'after the aliased successor'], ['World predecessor', null]]);
+      expect(ownerMeta).toEqual(owner);
+      expect(trusted).toEqual([['Aliased successor', 'after the aliased successor'], ['World predecessor', 'before the aliased successor']]);
+      return { owner, ownerMeta, trusted };
+    },
+  );
+
+  parityTest(
     'pruneInlineVersionsById deletes exactly the named inline versions of the live page, honors the type fence and keep, and records the history gap',
     { methods: ['putPage', 'getPage', 'createVersion', 'getVersions', 'pruneInlineVersionsById', 'softDeletePage', 'pickValidTimeEdition'] },
     async (engine) => {

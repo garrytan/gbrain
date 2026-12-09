@@ -152,24 +152,58 @@ describe('engine parity: search', () => {
   );
 
   parityTest(
-    'searchKeyword scopes by sourceId and sourceIds',
-    { methods: ['searchKeyword'] },
+    'keyword searches scope a nonempty sourceIds over sourceId, fall back from empty page scopes, and keep empty chunks empty',
+    { methods: ['searchKeyword', 'searchKeywordChunks', 'countKeywordPages', 'searchKeywordPages', 'searchTitles'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'work');
       const body = 'tangerine ledger entry';
-      await seedPage(engine, { slug: 'notes/ledger-default', input: { type: 'note', title: 'Ledger default', compiled_truth: body, timeline: '' }, chunks: [chunk(0, body)] });
-      await seedPage(engine, { slug: 'notes/ledger-work', input: { type: 'note', title: 'Ledger work', compiled_truth: body, timeline: '' }, chunks: [chunk(0, body)] }, { sourceId: 'work' });
+      await seedPage(engine, { slug: 'notes/ledger-default', input: { type: 'note', title: 'Tangerine ledger default', compiled_truth: body, timeline: '' }, chunks: [chunk(0, body)] });
+      await seedPage(engine, { slug: 'notes/ledger-work', input: { type: 'note', title: 'Tangerine ledger work', compiled_truth: body, timeline: '' }, chunks: [chunk(0, body)] }, { sourceId: 'work' });
       const view = async (opts?: Parameters<BrainEngine['searchKeyword']>[1]) => sorted((await engine.searchKeyword('tangerine', opts)).map((r) => `${r.source_id}:${r.slug}`));
       const unscoped = await view();
       const defaultOnly = await view({ sourceId: 'default' });
       const workOnly = await view({ sourceId: 'work' });
       const federated = await view({ sourceIds: ['default', 'work'] });
+      const emptyFallsBack = await view({ sourceIds: [], sourceId: 'work' });
+      const emptyUnscoped = await view({ sourceIds: [] });
       const none = await view({ sourceId: 'no-such-source' });
+      const chunks = async (opts?: Parameters<BrainEngine['searchKeywordChunks']>[1]) =>
+        sorted((await engine.searchKeywordChunks('tangerine', opts)).map((r) => `${r.source_id}:${r.slug}`));
+      const counts = async (opts?: Parameters<BrainEngine['countKeywordPages']>[1]) => engine.countKeywordPages('tangerine', opts);
+      const pages = async (opts?: Parameters<BrainEngine['searchKeywordPages']>[1]) =>
+        sorted((await engine.searchKeywordPages('tangerine', opts, { limit: 10 })).map((r) => `${r.source_id}:${r.slug}`));
+      const titles = async (opts?: Parameters<BrainEngine['searchTitles']>[1]) =>
+        sorted((await engine.searchTitles('tangerine', opts)).map((r) => `${r.source_id}:${r.slug}`));
+      const pageScopes = {
+        chunksEmpty: await chunks({ sourceIds: [], sourceId: 'work' }),
+        chunksScoped: await chunks({ sourceIds: ['work'], sourceId: 'default' }),
+        countFallback: await counts({ sourceIds: [], sourceId: 'work' }),
+        countUnscoped: await counts({ sourceIds: [] }),
+        pagesFallback: await pages({ sourceIds: [], sourceId: 'work' }),
+        pagesUnscoped: await pages({ sourceIds: [] }),
+        titlesFallback: await titles({ sourceIds: [], sourceId: 'work' }),
+        titlesUnscoped: await titles({ sourceIds: [] }),
+      };
       expect(unscoped).toEqual(['default:notes/ledger-default', 'work:notes/ledger-work']);
       expect(defaultOnly).toEqual(['default:notes/ledger-default']);
       expect(workOnly).toEqual(['work:notes/ledger-work']);
+      expect(emptyFallsBack).toEqual(workOnly);
+      expect(emptyUnscoped).toEqual(unscoped);
       expect(none).toEqual([]);
-      return { unscoped, defaultOnly, workOnly, federated, none };
+      // The legacy PostgreSQL chunk primitive falls back from an empty list, while PGLite and the Rust adapter treat
+      // that explicit list as no sources. Keep the page-grain contract cross-engine; this control locks the chunk rule.
+      expect(pageScopes.chunksEmpty).toEqual(backend === 'postgres' ? ['work:notes/ledger-work'] : []);
+      const { chunksEmpty: _chunksEmpty, ...comparablePageScopes } = pageScopes;
+      expect(comparablePageScopes).toEqual({
+        chunksScoped: ['work:notes/ledger-work'],
+        countFallback: 1,
+        countUnscoped: 2,
+        pagesFallback: ['work:notes/ledger-work'],
+        pagesUnscoped: unscoped,
+        titlesFallback: ['work:notes/ledger-work'],
+        titlesUnscoped: unscoped,
+      });
+      return { unscoped, defaultOnly, workOnly, federated, emptyFallsBack, emptyUnscoped, none, pageScopes: comparablePageScopes };
     },
   );
 
