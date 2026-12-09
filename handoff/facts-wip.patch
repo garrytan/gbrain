@@ -1,0 +1,290 @@
+diff --git a/rust/crates/gbrain-napi/src/families/facts_trust.rs b/rust/crates/gbrain-napi/src/families/facts_trust.rs
+index b584c31022..ab89b1d73b 100644
+--- a/rust/crates/gbrain-napi/src/families/facts_trust.rs
++++ b/rust/crates/gbrain-napi/src/families/facts_trust.rs
+@@ -82,6 +82,19 @@ impl Brain {
+         })
+     }
+ 
++    /// `listFactQuotedPageMatches(query)`: resolves each quoted page a fact was taken from, by fact id then page id.
++    #[napi]
++    pub fn list_fact_quoted_page_matches<'env>(
++        &self,
++        env: &'env Env,
++        query: Value,
++    ) -> napi::Result<Object<'env>> {
++        self.run(env, move |s| {
++            let a: QuotedPagesQuery = required(query, "listFactQuotedPageMatches query")?;
++            s.list_fact_quoted_page_matches(&a)
++        })
++    }
++
+     /// `listOwnerTierFacts(query)`: resolves the fact ids at or above the floor, ascending.
+     #[napi]
+     pub fn list_owner_tier_facts<'env>(
+diff --git a/rust/crates/gbrain-store/src/facts/quote.rs b/rust/crates/gbrain-store/src/facts/quote.rs
+index ce8c93de26..fd7ea7f110 100644
+--- a/rust/crates/gbrain-store/src/facts/quote.rs
++++ b/rust/crates/gbrain-store/src/facts/quote.rs
+@@ -1,5 +1,5 @@
+-//! The quote reads of a fact surface (src/core/engine-sql/facts-trust.ts): `listFactsFromQuotedPages`
+-//! and `listOwnerTierFacts`. search/transcript-quote.ts fences the facts these name before a model
++//! The quote reads of a fact surface (src/core/engine-sql/facts-trust.ts): `listFactsFromQuotedPages`,
++//! `listFactQuotedPageMatches` and `listOwnerTierFacts`. search/transcript-quote.ts fences the facts these name before a model
+ //! reads them.
+ //!
+ //! A fact is from a quoted page through the page that holds it (`source_markdown_slug`), the page a
+@@ -10,10 +10,11 @@ use super::{FactRecord, read_fact};
+ use crate::Store;
+ use crate::error::{Result, StoreError};
+ use crate::kv::KvRead;
+-use crate::pages::{read_page, read_page_by_id};
++use crate::pages::{PageRecord, read_page, read_page_by_id, versions_of};
+ use crate::trust::TrustTier;
+ use serde::Deserialize;
+-use std::collections::BTreeSet;
++use serde_json::{Value, json};
++use std::collections::{BTreeMap, BTreeSet};
+ 
+ #[derive(Debug, Clone, Default, Deserialize)]
+ #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+@@ -68,13 +69,23 @@ fn derived_from_quoted_page(read: &dyn KvRead, id: u64, types: &[String]) -> Res
+     Ok(false)
+ }
+ 
+-/// The slug a backstop fact's `source_session` names, when its source is one of `backstop`'s.
++/// The slug a backstop fact's `source_session` names: the first `[source, prefix]` pair of `backstop` whose source is the
++/// fact's and whose prefix starts the session, as the SQL's `CASE WHEN source = .. AND left(session, ..) = prefix ..` reads.
+ fn backstop_slug<'a>(row: &'a FactRecord, backstop: &[(String, String)]) -> Option<&'a str> {
+     let session = row.source_session.as_deref()?;
+     backstop
+         .iter()
+-        .find(|(source, _)| *source == row.source)
+-        .and_then(|(_, prefix)| session.strip_prefix(prefix.as_str()))
++        .filter(|(source, _)| *source == row.source)
++        .find_map(|(_, prefix)| session.strip_prefix(prefix.as_str()))
++}
++
++/// Whether `page` changed after the fact was saved: updated after it, or holding a version taken after it. Every
++/// timestamp is stored (`NOT NULL` in the SQL), so the SQL's `COALESCE(.. > .., true)` for a missing one never applies.
++fn page_changed_since(read: &dyn KvRead, page: &PageRecord, fact_created_us: i64) -> Result<bool> {
++    Ok(page.updated_at_us > fact_created_us
++        || versions_of(read, page.id)?
++            .iter()
++            .any(|v| v.snapshot_at_us > fact_created_us))
+ }
+ 
+ impl Store {
+@@ -103,6 +114,51 @@ impl Store {
+         Ok(out)
+     }
+ 
++    /// `listFactQuotedPageMatches`: for each of `ids` (ascending), every page of a type in `pageTypes` it was taken from
++    /// (the page that holds it, a recorded input page, the page a backstop session names; deleted pages too), once per
++    /// page and ascending by page id, as `{id, page_id, source_id, slug, type, changed}`.
++    pub fn list_fact_quoted_page_matches(&self, q: &QuotedPagesQuery) -> Result<Vec<Value>> {
++        let read = self.read()?;
++        let mut out = Vec::new();
++        for row in fact_rows(&*read, &q.ids)? {
++            let mut pages: BTreeMap<u64, PageRecord> = BTreeMap::new();
++            let mut take = |page: Option<PageRecord>| {
++                if let Some(p) = page.filter(|p| q.page_types.contains(&p.page_type)) {
++                    pages.insert(p.id, p);
++                }
++            };
++            if let Some(slug) = row.source_markdown_slug.as_deref() {
++                take(read_page(&*read, &row.source_id, slug)?);
++            }
++            for (table, input_id) in
++                crate::generations::inputs_of(&*read, "facts", &row.id.to_string())?
++            {
++                if table == "pages"
++                    && !input_id.is_empty()
++                    && input_id.len() <= 18
++                    && input_id.bytes().all(|b| b.is_ascii_digit())
++                    && let Ok(page_id) = input_id.parse::<u64>()
++                {
++                    take(read_page_by_id(&*read, page_id)?);
++                }
++            }
++            if let Some(slug) = backstop_slug(&row, &q.backstop) {
++                take(read_page(&*read, &row.source_id, slug)?);
++            }
++            for page in pages.values() {
++                out.push(json!({
++                    "id": row.id,
++                    "page_id": page.id,
++                    "source_id": page.source_id,
++                    "slug": page.slug,
++                    "type": page.page_type,
++                    "changed": page_changed_since(&*read, page, row.created_at_us)?,
++                }));
++            }
++        }
++        Ok(out)
++    }
++
+     /// `listOwnerTierFacts`: the ids of `ids` whose stored tier ranks at or above `floor`;
+     /// ascending. A floor that names no tier matches nothing (the SQL compares with NULL).
+     pub fn list_owner_tier_facts(&self, q: &OwnerTierQuery) -> Result<Vec<u64>> {
+diff --git a/src/core/engine-members/facts-statements.ts b/src/core/engine-members/facts-statements.ts
+index 3b19e4d385..80268550f1 100644
+--- a/src/core/engine-members/facts-statements.ts
++++ b/src/core/engine-members/facts-statements.ts
+@@ -63,6 +63,8 @@ export interface FactsStatementMembers {
+   readAccessTokenReceiptGrant(tokenId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.ReceiptTokenGrant | undefined>;
+   matchHeadStems(heads: readonly string[], terms: readonly string[]): Promise<FactsTrustSql.HeadStemRow[]>;
+   listFactsForRelevance(q: FactsTrustSql.FactRelevanceQuery): Promise<FactsTrustSql.FactRelevanceRow[]>;
++  /** Each page of one of `pageTypes` a fact of `ids` was taken from, with whether the page changed after the fact was saved (search/transcript-quote.ts). */
++  listFactQuotedPageMatches(opts: Parameters<typeof FactsTrustSql.listFactQuotedPageMatches>[1]): Promise<FactsTrustSql.FactQuotedPageMatch[]>;
+   deletePurgedPageTrustProposals(sourceId: string, pageId: number, factIds: number[], takeIds: number[]): Promise<number>;
+   /** The page's first 1000 facts by id (outcome markers included; the caller drops them): the journal sweep's claims. Reads facts. */
+   listPurgeClaimFacts(sourceId: string, slug: string): Promise<PagePurgeSql.PurgeClaimFactRow[]>;
+diff --git a/src/core/engine-sql/facts-trust.ts b/src/core/engine-sql/facts-trust.ts
+index 777edb8990..25b1eff1be 100644
+--- a/src/core/engine-sql/facts-trust.ts
++++ b/src/core/engine-sql/facts-trust.ts
+@@ -415,6 +415,36 @@ export async function listFactsFromQuotedPages(raw: EngineRawRead,
+   return rows.map(r => Number(r.id));
+ }
+ 
++/** One page a fact was taken from (`listFactQuotedPageMatches`): the page, and whether it changed after the fact was saved. */
++export interface FactQuotedPageMatch { id: number; page_id: number; source_id: string; slug: string; type: string; changed: boolean }
++
++/**
++ * Every page of a type in `pageTypes` that a fact of `ids` was taken from, by the same three routes as
++ * `listFactsFromQuotedPages` (the page that holds the fact, a recorded derivation input, the page a backstop fact's
++ * `source_session` names; any page row counts, a soft-deleted one too). One row per fact and page, by fact id then page
++ * id. `changed`: the page was updated after the fact was saved, or one of its saved versions was taken after it (a missing
++ * timestamp counts as changed). search/transcript-quote.ts does not quote a fact whose every such page is an unchanged,
++ * verified operator-authored meeting.
++ */
++export async function listFactQuotedPageMatches(raw: EngineRawRead,
++  opts: { ids: readonly number[]; pageTypes: readonly string[]; backstop: readonly [readonly [string, string], readonly [string, string]] }): Promise<FactQuotedPageMatch[]> {
++  if (!opts.ids.length) return [];
++  const [[syncSource, syncPrefix], [putSource, putPrefix]] = opts.backstop;
++  const rows = await raw<{ id: number | string; page_id: number | string; source_id: string; slug: string; type: string; changed: boolean }>(
++    `SELECT DISTINCT f.id, m.page_id, m.source_id, m.slug, m.type, m.changed FROM facts f CROSS JOIN LATERAL (
++       SELECT p.id AS page_id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.type = ANY($2::text[])
++       UNION ALL
++       SELECT p.id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM derivation_inputs d JOIN pages p ON p.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
++         WHERE d.derived_table = 'facts' AND d.derived_id = f.id::text AND d.input_table = 'pages' AND p.type = ANY($2::text[])
++       UNION ALL
++       SELECT p.id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM pages p WHERE p.source_id = f.source_id AND p.type = ANY($2::text[]) AND p.slug = (CASE
++         WHEN f.source = $3::text AND left(f.source_session, length($4::text)) = $4::text THEN substr(f.source_session, length($4::text) + 1)
++         WHEN f.source = $5::text AND left(f.source_session, length($6::text)) = $6::text THEN substr(f.source_session, length($6::text) + 1) END)
++     ) m WHERE f.id = ANY($1::bigint[]) ORDER BY f.id, m.page_id`,
++    [[...new Set(opts.ids.map(Number))], [...opts.pageTypes], syncSource, syncPrefix, putSource, putPrefix]);
++  return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), source_id: r.source_id, slug: r.slug, type: r.type, changed: r.changed === true }));
++}
++
+ /** Of `ids`, the facts whose stored tier ranks at or above `floor`; an id with no row is not among them. */
+ export async function listOwnerTierFacts(raw: EngineRawRead, opts: { ids: readonly number[]; floor: TrustTier }): Promise<number[]> {
+   if (!opts.ids.length) return [];
+diff --git a/src/core/rust-engine/members/facts.ts b/src/core/rust-engine/members/facts.ts
+index 49083fb3af..2883f2a847 100644
+--- a/src/core/rust-engine/members/facts.ts
++++ b/src/core/rust-engine/members/facts.ts
+@@ -44,6 +44,7 @@ export const FACTS_MEMBERS = {
+   listArchivedSourceRows: 'sources',
+   archiveSource: 'sources',
+   listFactsForRelevance: 'facts',
++  listFactQuotedPageMatches: 'facts',
+   deletePurgedPageTrustProposals: 'facts',
+   listPurgeClaimFacts: 'facts',
+   listPurgeClaimTakes: 'facts',
+diff --git a/src/core/rust-engine/owner-ipc/routes.ts b/src/core/rust-engine/owner-ipc/routes.ts
+index bfc083184d..c2b1983870 100644
+--- a/src/core/rust-engine/owner-ipc/routes.ts
++++ b/src/core/rust-engine/owner-ipc/routes.ts
+@@ -56,7 +56,7 @@ export const OWNER_IPC_CALLBACK_KEYS: ReadonlySet<string> = new Set([
+  */
+ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
+   'aliasCanonicalRefs', 'batchLoadEmotionalInputs', 'cosinesByChunkIds', 'countChunklessPagesWithContent', 'countPageChunks',
+-  'countEmbeddingHeldPages', 'countPendingProjectionPages', 'countKeywordPages', 'countOnboardSignal', 'countPagesBy', 'countStaleChunks', 'countStaleFrontmatterKeyPages',
++  'countPendingProjectionPages', 'countKeywordPages', 'countOnboardSignal', 'countPagesBy', 'countStaleChunks', 'countStaleFrontmatterKeyPages',
+   'countStalePagesForExtraction', 'countStaleTakes', 'countUnconsolidatedFacts', 'discoverOntologyDimensions',
+   'findAnomalies', 'findByTitleFuzzy', 'findCandidateDuplicates', 'findDuplicatePage', 'findDuplicatePages',
+   'findOntologyConflicts', 'findOrphanPages', 'findPages', 'findTrajectory', 'generatedPagesIn',
+@@ -73,6 +73,7 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
+   'listChunklessPagesWithContent', 'listConfigKeys', 'listCorpusSample', 'listEmbeddingStateRows',
+   'listEnrichCandidates', 'listEntityKeyRows', 'listEvalCandidates', 'listEvalCaptureFailures', 'listFactsByEntity',
+   'listFactsBySession', 'listFactsKeyset', 'listFactsSince', 'listFilesForPage', 'listIdentityDecisions',
++  'listFactQuotedPageMatches',
+   'listKnownNames', 'listLinkSources', 'listPages', 'listPrefixSampledPages', 'listRestrictedIdentityMembers', 'listSourceLocalPaths',
+   'listStaleChunks', 'listStaleFrontmatterKeyPages', 'listStalePagesForExtraction', 'listStaleTakes',
+   'listSupersessions', 'listTakes', 'livePageIdsAt', 'loadContradictionsTrend', 'pageCollapseFacts',
+diff --git a/src/core/rust-engine/store-members/facts-trust.ts b/src/core/rust-engine/store-members/facts-trust.ts
+index a28ccc4bf8..2e85a1b893 100644
+--- a/src/core/rust-engine/store-members/facts-trust.ts
++++ b/src/core/rust-engine/store-members/facts-trust.ts
+@@ -41,5 +41,13 @@ export const readEntityNewestFacts:Member<'readEntityNewestFacts'>=async(brain,q
+ 
+ export const countUncomparableFacts:Member<'countUncomparableFacts'>=async(brain,q)=>{const member='countUncomparableFacts';if(Array.isArray(q.scope.sourceIds)&&q.scope.sourceIds.length===0)return [];if(q.scope.worldOnly)refuseMember(member,'world-only policy not yet ported in this slice');const grep=q.filters?.grep?.trim();const excludePrivate=storePrivacyPolicy(member,q.scope.excludePrivate,()=>privateProvenanceFilterUnderPolicy('facts'),{callerReaders:true});await refuseUnmodelledLineage(brain,member,excludePrivate);const pool={sourceIds:[...new Set(q.scope.sourceIds?.length?q.scope.sourceIds:[q.scope.sourceId??'default'])],worldOnly:false,excludePrivate,minTrust:q.scope.minTrust||null,suppressFlagged:q.scope.suppressFlagged===true,...(q.filters?.entities?{entities:q.filters.entities.map(e=>({sourceId:e.sourceId,slug:e.slug}))}:{}),...(q.filters?.sessionId?{sessionId:q.filters.sessionId}:{}),...(q.filters?.since?{since:q.filters.since.toISOString(),...(q.filters.includeUndated?{includeUndated:true}:{})}:{}),...(grep?{grep:`%${escapeLikePattern(grep)}%`}:{}),includeExpired:q.filters?.includeExpired===true};return storeCall({member},()=>brain.countUncomparableFacts({pool,dims:q.dims,model:q.model,declared:q.declared}));};
+ 
++
++export const listFactQuotedPageMatches: Member<'listFactQuotedPageMatches'> = async (brain, q) => {
++  if (!q.ids.length) return [];
++  const rows: Awaited<ReturnType<BrainEngine['listFactQuotedPageMatches']>> = await storeCall({ member: 'listFactQuotedPageMatches' }, () => brain.listFactQuotedPageMatches({
++    ids: [...new Set(q.ids.map(Number))], pageTypes: [...q.pageTypes], backstop: q.backstop.map(([source, prefix]) => [source, prefix]) }));
++  return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), source_id: r.source_id, slug: r.slug, type: r.type, changed: r.changed === true }));
++};
++
+ const SAVED_MATCH_CUE=String.raw`\m(correction|${RETRACTION})\M`;
+ export const matchSavedFacts:Member<'matchSavedFacts'>=async(brain,q)=>{const member='matchSavedFacts';if(getFtsLanguage()!=='english')refuseMember(member,'a non-English FTS configuration');if(q.cue!==SAVED_MATCH_CUE)refuseMember(member,'an unsupported correction cue');if(q.worldOnly)refuseMember(member,'world-only policy not yet ported in this slice');const excludePrivate=storePrivacyPolicy(member,q.excludePrivate,()=>privateFactFilterForReader('facts'),{callerReaders:true});await refuseUnmodelledLineage(brain,member,excludePrivate);const rows=await storeCall({member},()=>brain.matchSavedFacts({sources:q.sources,terms:q.terms,pats:q.pats,supersede:q.supersede,excludePrivate,worldOnly:false,minTrust:q.minTrust||null,ftsConfig:'english'})) as Array<Record<string,unknown>>;return rows.map(row=>withDates(row,['at','created_at']) as unknown as Awaited<ReturnType<BrainEngine['matchSavedFacts']>>[number]);};
+diff --git a/src/core/search/transcript-quote.ts b/src/core/search/transcript-quote.ts
+index fce063c9d3..275fbcbc13 100644
+--- a/src/core/search/transcript-quote.ts
++++ b/src/core/search/transcript-quote.ts
+@@ -139,7 +139,7 @@ export function isQuotedFactSource(source: string | null | undefined): boolean {
+  * The page the facts backstop names in `source_session` for each provenance it writes: `sync:<slug>` for a synced
+  * page (commands/sync/finalize.ts) and `put_page:<slug>` for a written one (persistence/effect-facts.ts).
+  */
+-const BACKSTOP_SESSION_PREFIXES: ReadonlyArray<readonly [source: string, prefix: string]> = [['sync:import', 'sync:'], ['mcp:put_page', 'put_page:']];
++const BACKSTOP_SESSION_PREFIXES: readonly [readonly [source: string, prefix: string], readonly [source: string, prefix: string]] = [['sync:import', 'sync:'], ['mcp:put_page', 'put_page:']];
+ 
+ /**
+  * Of `ids`, the facts taken from a page whose type holds third-party text, in the fact's own source: the page that
+@@ -149,27 +149,14 @@ const BACKSTOP_SESSION_PREFIXES: ReadonlyArray<readonly [source: string, prefix:
+  * GST-4961: a fact whose every such page is a verified operator-authored meeting (operator-meetings.ts) is not among them;
+  * one other quoted page, an engine without the reads that verify a meeting, or a failed verification keeps it.
+  */
+-export async function factsFromQuotedPages(engine: Pick<BrainEngine, 'executeRaw'> & Partial<MeetingReads>, ids: readonly number[]): Promise<ReadonlySet<number>> {
++export async function factsFromQuotedPages(engine: Pick<BrainEngine, 'listFactQuotedPageMatches'> & Partial<MeetingReads>, ids: readonly number[]): Promise<ReadonlySet<number>> {
+   if (!ids.length) return new Set();
+-  const [[syncSource, syncPrefix], [putSource, putPrefix]] = BACKSTOP_SESSION_PREFIXES;
+-  const changedSql = `(COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true)))`;
+-  const rows = await engine.executeRaw<{ id: number | string; page_id: number | string | null; source_id: string | null; slug: string | null; type: string | null; changed: boolean }>(
+-    `SELECT f.id, m.page_id, m.source_id, m.slug, m.type, m.changed FROM facts f CROSS JOIN LATERAL (
+-       SELECT p.id AS page_id, p.source_id, p.slug, p.type, ${changedSql} AS changed FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.type = ANY($2::text[])
+-       UNION ALL
+-       SELECT p.id, p.source_id, p.slug, p.type, ${changedSql} AS changed FROM derivation_inputs d JOIN pages p ON p.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+-         WHERE d.derived_table = 'facts' AND d.derived_id = f.id::text AND d.input_table = 'pages' AND p.type = ANY($2::text[])
+-       UNION ALL
+-       SELECT p.id, p.source_id, p.slug, p.type, ${changedSql} AS changed FROM pages p WHERE p.source_id = f.source_id AND p.type = ANY($2::text[]) AND p.slug = (CASE
+-         WHEN f.source = $3::text AND left(f.source_session, length($4::text)) = $4::text THEN substr(f.source_session, length($4::text) + 1)
+-         WHEN f.source = $5::text AND left(f.source_session, length($6::text)) = $6::text THEN substr(f.source_session, length($6::text) + 1) END)
+-     ) m WHERE f.id = ANY($1::bigint[])`,
+-    [[...new Set(ids.map(Number))], [...QUOTED_PAGE_TYPES], syncSource, syncPrefix, putSource, putPrefix]);
+-  const quoted = new Set(rows.map(r => Number(r.id)));
+-  const meetings = rows.filter(r => r.type === 'meeting' && r.changed === false && r.page_id !== null && r.page_id !== undefined);
++  const rows = await engine.listFactQuotedPageMatches({ ids, pageTypes: [...QUOTED_PAGE_TYPES], backstop: BACKSTOP_SESSION_PREFIXES });
++  const quoted = new Set(rows.map(r => r.id));
++  const meetings = rows.filter(r => r.type === 'meeting' && !r.changed);
+   if (!meetings.length || !engine.readPageTrustRows || !engine.readPageSnapshotsBatch || !engine.readSourceRow) return quoted;
+-  const verified = await loadOperatorMeetings(engine as MeetingReads, meetings.map(r => ({ type: r.type, page_id: Number(r.page_id), source_id: r.source_id, slug: r.slug })));
+-  return new Set(rows.filter(r => r.type !== 'meeting' || r.changed !== false || r.page_id === null || r.page_id === undefined || !verified.ids.has(Number(r.page_id))).map(r => Number(r.id)));
++  const verified = await loadOperatorMeetings(engine as MeetingReads, meetings.map(r => ({ type: r.type, page_id: r.page_id, source_id: r.source_id, slug: r.slug })));
++  return new Set(rows.filter(r => r.type !== 'meeting' || r.changed || !verified.ids.has(r.page_id)).map(r => r.id));
+ }
+ 
+ /**
+@@ -553,7 +540,7 @@ async function ownerTierFacts(engine: Pick<BrainEngine, 'executeRaw'>, ids: read
+  * live-ingested fact, read from the database, not from the caller's row); any other comes back as it is.
+  */
+ export async function quoteFacts<T extends { id: number; fact: string; source?: string | null; collapsed_ids?: number[] }>(
+-  engine: Pick<BrainEngine, 'executeRaw'>, facts: T[], untrusted = false): Promise<Array<T & { quoted?: 'transcript' }>> {
++  engine: Pick<BrainEngine, 'listFactQuotedPageMatches' | 'executeRaw'> & Partial<MeetingReads>, facts: T[], untrusted = false): Promise<Array<T & { quoted?: 'transcript' }>> {
+   const [fromPages, owners] = await Promise.all([factsFromQuotedPages(engine, facts.flatMap(f => f.collapsed_ids ?? [f.id])),
+     untrusted ? ownerTierFacts(engine, facts.map(f => f.id)) : null]);
+   return facts.map(f => isQuotedFactSource(f.source) || (f.collapsed_ids ?? [f.id]).some(id => fromPages.has(Number(id))) || (owners !== null && !owners.has(Number(f.id)))
