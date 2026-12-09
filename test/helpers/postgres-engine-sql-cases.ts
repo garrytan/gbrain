@@ -612,6 +612,8 @@ export const DOMAIN_OF: Record<string, string> = {
   'rewriteBeliefEventFields': OOS.part5_belief_purge_ledger,
   'runSyncStatement': OOS.part5_managed_sync_store,
   'scanExactBatch': OOS.part5_cli_reads_ops,
+  'readExactSnippetChunks': OOS.part5_cli_reads_ops,
+  'listExactRescanChunks': OOS.part5_cli_reads_ops,
   'selectClaimableLaneHead': OOS.part5_persistence_claims,
   'selectClaimableWrite': OOS.part5_persistence_claims,
   'setAccessMemberDisabled': OOS.part5_access_members,

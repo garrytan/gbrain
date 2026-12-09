@@ -7,7 +7,7 @@
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
-# covered: 792/1032
+# covered: 794/1034
 # dream_config_direct: 4/4
 # wake_forget_direct: 5/5
 # access_credentials_direct: 9/9
@@ -119,7 +119,7 @@
 # relation_probe_direct: 1/1
 # idle_probe_direct: 1/1
 # effect_claim_stamp_direct: 1/1
-# exact_scan_direct: 1/1
+# exact_scan_direct: 3/3
 # git_hold_retry_direct: 1/1
 # purge_takes_plan_direct: 1/1
 # pack_presence_direct: 1/1
@@ -502,7 +502,9 @@ listWantedPages	wanted_pages_direct	yes	3	no	yes	yes	serves
 relationExists	relation_probe_direct	yes	5	no	yes	yes	serves
 probeIdleWork	idle_probe_direct	yes	1	no	yes	yes	serves
 stampEffectClaim	effect_claim_stamp_direct	yes	2	no	yes	yes	serves
-scanExactBatch	exact_scan_direct	yes	4	no	yes	yes	serves
+scanExactBatch	exact_scan_direct	yes	6	no	yes	yes	serves
+readExactSnippetChunks	exact_scan_direct	yes	2	no	yes	yes	serves
+listExactRescanChunks	exact_scan_direct	yes	2	no	yes	yes	serves
 requestGitHoldRetry	git_hold_retry_direct	yes	2	no	yes	yes	serves
 planFactPurgeTakes	purge_takes_plan_direct	yes	2	no	yes	yes	serves
 hasSharedSkillPack	pack_presence_direct	yes	2	no	yes	yes	serves
@@ -854,7 +856,7 @@ getPage	pages	yes	73	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	272	yes	yes	yes	serves
+putPage	pages	yes	274	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -916,7 +918,7 @@ generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
 upsertChunks	chunks	yes	24	yes	yes	yes	serves
-sealChunks	chunks	yes	21	no	yes	yes	serves
+sealChunks	chunks	yes	23	no	yes	yes	serves
 getChunks	chunks	yes	26	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves

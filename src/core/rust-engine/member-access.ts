@@ -172,6 +172,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'relationExists',
   'probeIdleWork',
   'scanExactBatch',
+  'readExactSnippetChunks',
+  'listExactRescanChunks',
   'planFactPurgeTakes',
   'hasSharedSkillPack',
   'resolveChainAnchorRows',

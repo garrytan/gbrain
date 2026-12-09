@@ -157,7 +157,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   relation_probe_direct: ['relationExists'],
   idle_probe_direct: ['probeIdleWork'],
   effect_claim_stamp_direct: ['stampEffectClaim'],
-  exact_scan_direct: ['scanExactBatch'],
+  exact_scan_direct: ['scanExactBatch', 'readExactSnippetChunks', 'listExactRescanChunks'],
   git_hold_retry_direct: ['requestGitHoldRetry'],
   purge_takes_plan_direct: ['planFactPurgeTakes'],
   pack_presence_direct: ['hasSharedSkillPack'],
