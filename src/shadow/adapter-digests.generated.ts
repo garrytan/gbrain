@@ -81,9 +81,9 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/keyword.ts", "f0963c64093a8e5dd3b5ffce7c4099cc57f3ef9eddbcb55f4579e7243cc9de59"],
 
-  ["store-members/link-queries.ts", "2f1fda3cc7de334dd67890f2d1e300dc5cc4fc951a4c88765122690a440b6df3"],
+  ["store-members/link-queries.ts", "eb4ca94a192d72b53d2c78eb0c796dd76a69f9c6fdc699c9f4648dda40ea73e3"],
 
-  ["store-members/links.ts", "8aa9dba952cdf69e080804a0931b42090b2ab8b7d95767435a16f900623a035d"],
+  ["store-members/links.ts", "6313b4a90208722c28f9ac262f028317a0287c5c46fd66b407ba0a18248ef467"],
 
   ["store-members/ontology.ts", "499ee94d628dfbbd3664b4730cee2cd4646cc30a60769e6615cf56cdb1c785d9"],
 

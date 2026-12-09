@@ -183,6 +183,7 @@ test/engine-parity/known-names.test.ts
 test/engine-parity/large-page.test.ts
 test/engine-parity/ledger-reads.test.ts
 test/engine-parity/lifecycle.test.ts
+test/engine-parity/link-refresh.test.ts
 test/engine-parity/links.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
 test/engine-parity/open-loops.test.ts

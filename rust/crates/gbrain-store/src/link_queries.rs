@@ -53,6 +53,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
+pub(crate) mod relationship_refresh;
+pub use relationship_refresh::RefreshContext;
 mod edge_filter;
 use edge_filter::edge_passes;
 pub use edge_filter::{DuringWindow, EdgeTemporalPolicy};
@@ -194,6 +196,7 @@ pub struct KeepPair {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RemoveBySourceOptions {
+    pub refresh: RefreshContext,
     pub link_source: Option<String>,
     pub keep_typed_ner_pairs: Vec<KeepPair>,
 }
@@ -981,6 +984,15 @@ impl Store {
     /// `replaceDerivedLinks` and `replaceDerivedLinksBatch`: every origin in order, in one write
     /// transaction; any failure rolls every origin back. Returns `[{ created, removed }]`.
     pub fn replace_derived_links(&self, items: &[DerivedItem]) -> Result<Vec<Value>> {
+        self.replace_derived_links_with_refresh(items, &RefreshContext::default())
+    }
+
+    /// The served writer's per-call semantics and public classification policy.
+    pub fn replace_derived_links_with_refresh(
+        &self,
+        items: &[DerivedItem],
+        ctx: &RefreshContext,
+    ) -> Result<Vec<Value>> {
         for item in items {
             for row in &item.rows {
                 crate::links::no_nul(
@@ -1007,9 +1019,28 @@ impl Store {
         self.write(|tx| {
             let now = self.env.now_micros();
             let mut out = Vec::with_capacity(items.len());
+            let mut touched = Vec::new();
             for (i, item) in items.iter().enumerate() {
+                let origin = read_page(&*tx, &item.origin.source_id, &item.origin.slug)?;
+                if let Some(p) = &origin {
+                    touched.extend(out_links(&*tx, p.id)?.iter().map(relationship_refresh::key));
+                    touched.extend(
+                        origin_links(&*tx, p.id)?
+                            .iter()
+                            .map(relationship_refresh::key),
+                    );
+                }
                 out.push(publish(tx, i, item, now)?);
+                if let Some(p) = &origin {
+                    touched.extend(out_links(&*tx, p.id)?.iter().map(relationship_refresh::key));
+                    touched.extend(
+                        origin_links(&*tx, p.id)?
+                            .iter()
+                            .map(relationship_refresh::key),
+                    );
+                }
             }
+            relationship_refresh::refresh(tx, touched, ctx, now)?;
             Ok(out)
         })
     }
@@ -1044,6 +1075,7 @@ impl Store {
                 return Ok(0);
             };
             let mut removed = 0u64;
+            let mut touched = Vec::new();
             for from in scope {
                 for link in out_links(&*tx, from)? {
                     if link.link_source.as_deref() != Some(link_source) {
@@ -1054,10 +1086,12 @@ impl Store {
                     {
                         continue;
                     }
+                    touched.push(relationship_refresh::key(&link));
                     delete_link(tx, &link)?;
                     removed += 1;
                 }
             }
+            relationship_refresh::refresh(tx, touched, &options.refresh, self.env.now_micros())?;
             Ok(removed)
         })
     }

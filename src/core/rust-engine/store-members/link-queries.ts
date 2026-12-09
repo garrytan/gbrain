@@ -18,6 +18,7 @@
  * members and a derived-link option that needs state the store does not keep (wanted pages, line-grammar ranges,
  * temporal evidence). See rust/docs/store/link_queries.md.
  */
+import { relationshipRefreshContext } from '../relationship-refresh.ts';
 import {
   DerivedLinkEndpointChangedError, DerivedLinkRepairRequiredError,
   type DerivedLinkBatchItem, type DerivedLinkOrigin, type DerivedLinkReplacementOptions,
@@ -165,7 +166,7 @@ type Counts = { created: number; removed: number };
 /** One store call for every origin (one transaction); a rejection maps onto the error the SQL engines throw. */
 async function publish(brain: StoreBrain, member: string, origins: DerivedLinkOrigin[], items: ReturnType<typeof derivedItem>[]): Promise<Counts[]> {
   try {
-    return await brain.replaceDerivedLinks(items);
+    return await brain.replaceDerivedLinks(items, await relationshipRefreshContext(brain));
   } catch (error) {
     const code = storeErrorCode(error);
     const message = error instanceof Error ? error.message : String(error);
@@ -209,7 +210,8 @@ export const removeLinksByPagesAndSource: StoreMember<[pages: Array<{ slug: stri
     if (pages.length === 0) return 0;
     const options = takeOptions('removeLinksByPagesAndSource', opts, ['linkSource', 'keepTypedNerPairs']);
     const wire = pages.map(p => ({ slug: p.slug, source_id: p.source_id }));
-    return storeCall({ member: 'removeLinksByPagesAndSource' }, () => brain.removeLinksByPagesAndSource(wire, options));
+    const refresh = await relationshipRefreshContext(brain);
+    return storeCall({ member: 'removeLinksByPagesAndSource' }, () => brain.removeLinksByPagesAndSource(wire, { ...options, refresh }));
   };
 
 export const listLinkSources: StoreMember<[opts?: { sourceId?: string; sourceIds?: string[] }], Array<{ link_source: string | null; count: number }>> =
