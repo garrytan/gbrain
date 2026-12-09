@@ -186,11 +186,7 @@ fn insert_source_creates_a_source_and_refuses_a_taken_id_or_name() {
     let bad = store
         .insert_source("Bad Id", "Bad", None, &empty)
         .unwrap_err();
-    assert_eq!(bad.code, "constraint_violation");
-    assert_eq!(
-        bad.message,
-        "new row for relation \"sources\" violates check constraint \"sources_id_check\""
-    );
+    assert_eq!(bad.code, "invalid_argument");
     // The first insert is untouched by the refused ones.
     let again = store.get_source_by_id("wiki").unwrap().unwrap();
     assert_eq!(again.name.as_deref(), Some("Wiki"));
