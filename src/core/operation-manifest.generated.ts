@@ -7610,7 +7610,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "question": {
         "type": "string",
-        "description": "Rank facts by relevance."
+        "description": "Rank facts and search pages (prose)."
       },
       "query": {
         "type": "string",

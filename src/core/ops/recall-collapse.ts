@@ -4,17 +4,18 @@
  * the fresher synced representative instead of returning duplicate rows.
  */
 import type { DegradedStageEntry, SearchOpts, SearchResult } from '../types.ts';
-import type { OperationContext } from './contract.ts';
+import { OperationError, type OperationContext } from './contract.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { dedupResults } from '../search/dedup.ts';
 import { collapseResults } from '../search/collapse.ts';
 import { markKeywordHits } from '../search/evidence.ts';
 import { stampEvidenceSafe } from './context.ts';
 import { stampContentFlags } from '../search/hybrid.ts';
+import { isKeywordSkippedAfterTimeout } from '../postgres-engine/keyword-timeout-cache.ts';
 import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { searchLimitCap } from '../search/eval-pool-depth.ts';
-import { filterExcludedRows, type ParsedQueryOperators } from '../search/query-operators.ts';
+import { filterExcludedRows, sanitizeLiteralWebsearchQuery, type ParsedQueryOperators } from '../search/query-operators.ts';
 
 function hasCrossSourceDuplicateSlug(rows: SearchResult[]): boolean {
   const seen = new Map<string, string>();
@@ -36,18 +37,41 @@ export async function recallKeylessKeywordRows(
   stages: DegradedStageEntry[],
   operators?: ParsedQueryOperators,
 ): Promise<SearchResult[]> {
-  const lexicalQuery = operators ? operators.compiledWebsearchQuery : queryText;
+  // GST-5929: when invoked from natural-language `question` (no parsed query operators), compile literal lexical input consistently with hybrid LITERAL_QUERY_OPERATORS.
+  const lexicalQuery = operators ? operators.compiledWebsearchQuery : sanitizeLiteralWebsearchQuery(queryText);
   const fetchLimit = operators?.hasExclusions ? Math.min(limit * 2, searchLimitCap()) : limit;
   const kwOpts: SearchOpts = {
     limit: fetchLimit,
     excludePrivate,
     requireSafeChunks: ctx.remote !== false,
+    // GST-5929: natural-language question fallback (no explicit query operators) relaxes to OR-of-terms when strict AND finds 0 rows.
+    ...(operators ? {} : { orFallback: true }),
     ...searchScope,
     onKeywordIncomplete: reason => {
       stages.push({ stage: 'keyword_candidates_incomplete', reason });
     },
   };
-  let rows = filterExcludedRows(dedupResults(await ctx.engine.searchKeyword(lexicalQuery, kwOpts)), operators ?? { hasExclusions: false, excludeTerms: [], excludePhrases: [] } as unknown as ParsedQueryOperators);
+  let rawRows: SearchResult[];
+  if (!operators) {
+    try {
+      rawRows = await ctx.engine.searchKeyword(lexicalQuery, kwOpts);
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      if (err instanceof OperationError) throw err;
+      if (isKeywordSkippedAfterTimeout(err)) {
+        stages.push({ stage: 'keyword_arm_failed', reason: 'skipped_after_timeout' });
+        return [];
+      }
+      if (isKeywordStatementTimeout(err)) {
+        stages.push({ stage: 'keyword_arm_failed', reason: 'timeout' });
+        return [];
+      }
+      throw err;
+    }
+  } else {
+    rawRows = await ctx.engine.searchKeyword(lexicalQuery, kwOpts);
+  }
+  let rows = filterExcludedRows(dedupResults(rawRows), operators ?? { hasExclusions: false, excludeTerms: [], excludePhrases: [] } as unknown as ParsedQueryOperators);
   if (rows.length === 0 && operators?.hasExclusions && operators.compiledOrFallbackQuery) {
     rows = filterExcludedRows(
       dedupResults(await ctx.engine.searchKeyword(operators.compiledOrFallbackQuery, { ...kwOpts, orFallback: false })),
@@ -75,4 +99,15 @@ export async function recallKeylessKeywordRows(
   stampEvidenceSafe(rows);
   await stampContentFlags(ctx.engine, rows, { ...searchScope, excludePrivate });
   return rows;
+}
+
+/**
+ * Match genuine PostgreSQL keyword statement_timeout diagnostics only; never
+ * swallow user-initiated query cancellations (`57014: canceling statement due
+ * to user request`) or caller `AbortError`.
+ */
+function isKeywordStatementTimeout(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const msg = err instanceof Error ? err.message : String((err as { message?: unknown }).message ?? '');
+  return /statement_timeout|canceling statement due to statement timeout/i.test(msg);
 }
