@@ -327,8 +327,8 @@ describe('pregate allowlist: the persistence journal claim statement (for the RP
   const rows = policy.allowlist.filter(e => e.paths?.includes(FILE));
   const entry = rows[0]!;
 
-  test('exactly one entry for the file, env.kv, one exact path, no glob, anchored at both ends, and nothing after the Rust entries', () => {
-    expect(policy.allowlist).toHaveLength(ORIGINAL + 29 + 2);
+  test('exactly one entry for the file, env.kv, one exact path, no glob, anchored at both ends, and the original journal entry position', () => {
+    expect(policy.allowlist).toHaveLength(ORIGINAL + 29 + 1 + 9 + 8);
     expect(policy.allowlist[ORIGINAL + 29]).toBe(entry);
     expect(rows).toHaveLength(1);
     expect(entry.finding).toBe('env.kv');
@@ -344,37 +344,140 @@ describe('pregate allowlist: the persistence journal claim statement (for the RP
       `$2::uuid,claim_expires_at=now(),`, `"${secret}",`, pemBody, `'${secret}'`,
     ]) expect({ probe, covered: anchored(entry.pattern, probe) }).toEqual({ probe, covered: false });
     expect(new RegExp(entry.pattern!).test(`execution_token="${secret}",claim_expires_at=now(),`)).toBe(false);
-  });
-});
 
-describe('pregate allowlist: the doctor goldens\' fences/deterministic page slug', () => {
-  // The doctor hot-check goldens hold `"key": "fences/deterministic",` (a page slug); the secrets check reads it as a
-  // secret-named key with a random-looking value. The one entry, the last, is for those two files and that value only.
-  const FILES = ['test/fixtures/goldens/doctor/hot-checks-pglite-json.json', 'test/fixtures/goldens/doctor/hot-checks-postgres-json.json'];
-  const secret = ['sk-live-', '0123456789abcdef', '0123456789abcdef'].join('');
-  const rows = policy.allowlist.filter(e => e.paths?.some(p => FILES.includes(p)));
-  const entry = rows[0]!;
-  const KEY = '"key": "';
-  const tails = FILES.flatMap(f => readFileSync(join(ROOT, f), 'utf8').split('\n').flatMap(line => {
-    const at = line.indexOf(`${KEY}fences/deterministic`);
-    return at < 0 ? [] : [line.slice(at + KEY.length)];
-  }));
+    // Nine exact code and fixture entries cover fourteen findings.
+    const CASES = [
+      {
+        "path": "src/core/engine-sql/persistence-claims.ts",
+        "finding": "env.kv",
+        "value": "$2::uuid,claim_expires_at=now()+($3::double precision*interval '1 millisecond'),",
+        "occurrences": 1
+      },
+      {
+        "path": "src/core/rust-engine/members/access.ts",
+        "finding": "env.kv",
+        "value": "access_control',",
+        "occurrences": 1
+      },
+      {
+        "path": "src/core/rust-engine/owner-ipc/confirming-reads.ts",
+        "finding": "env.kv",
+        "value": "listAccessTokens',",
+        "occurrences": 2
+      },
+      {
+        "path": "src/core/rust-engine/owner-ipc/confirming-reads.ts",
+        "finding": "env.kv",
+        "value": "countOauthAccessTokens',",
+        "occurrences": 1
+      },
+      {
+        "path": "test/engine-parity/wake-forget-direct.test.ts",
+        "finding": "env.kv.js",
+        "value": "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0';",
+        "occurrences": 1
+      },
+      {
+        "path": "test/fixtures/goldens/exports/types.json",
+        "finding": "env.kv",
+        "value": "(nowEpochSeconds: number) => Promise<number>\",",
+        "occurrences": 4
+      },
+      {
+        "path": "test/fixtures/goldens/sql-text/_classification.json",
+        "finding": "env.kv",
+        "value": "out-of-scope:part5 ../engine-sql/access-credentials (typed engine member family; facade extraction preserves the existing call boundary and this census entry)\",",
+        "occurrences": 2
+      },
+      {
+        "path": "test/fixtures/goldens/sql-text/_classification.json",
+        "finding": "env.kv",
+        "value": "out-of-scope:part5 ../engine-sql/access-tokens (typed engine member family; facade extraction preserves the existing call boundary and this census entry)\",",
+        "occurrences": 1
+      },
+      {
+        "path": "test/helpers/postgres-engine-sql-cases.ts",
+        "finding": "env.kv",
+        "value": "out-of-scope:part5 ../engine-sql/access-credentials (typed engine member family; facade extraction preserves the existing call boundary and this census entry)',",
+        "occurrences": 1
+      }
+    ];
 
-  test('exactly one entry, the last, env.kv, the two golden paths, no glob, anchored at both ends', () => {
-    expect(policy.allowlist[policy.allowlist.length - 1]).toBe(entry);
-    expect(rows).toHaveLength(1);
-    expect(entry.finding).toBe('env.kv');
-    expect(entry.paths).toEqual(FILES);
-    expect(entry.pattern!.startsWith('^') && entry.pattern!.endsWith('$')).toBe(true);
-    expect(entry.reason.length).toBeGreaterThan(20);
+    for (const [index, item] of CASES.entries()) {
+        const entry = policy.allowlist[ORIGINAL + 29 + 1 + index]!;
+        expect(entry.finding).toBe(item.finding);
+        expect(entry.paths).toEqual([item.path]);
+        expect(entry.pattern!.startsWith('^') && entry.pattern!.endsWith('$')).toBe(true);
+        expect(entry.reason.startsWith(`${item.occurrences} occurrence`)).toBe(true);
+        expect(entry.reason.length).toBeGreaterThan(20);
+        expect(anchored(entry.pattern, item.value)).toBe(true);
+        for (const value of [
+          `x${item.value}`, `${item.value} x`, `${item.value}${secret}`,
+          `"${secret}", ${item.value}`, `"${secret}",`, secret,
+          item.value.slice(0, -1),
+        ]) expect({ value, covered: anchored(entry.pattern, value) }).toEqual({ value, covered: false });
+    }
   });
 
-  test('covers each golden line with the slug (two per file) and nothing a credential could ride on', () => {
-    expect(tails).toEqual(['fences/deterministic",', 'fences/deterministic",', 'fences/deterministic",', 'fences/deterministic",']);
-    for (const tail of tails) expect({ tail, covered: anchored(entry.pattern, tail) }).toEqual({ tail, covered: true });
-    for (const probe of [
-      'fences/deterministic", x', 'xfences/deterministic",', `fences/deterministic",${secret}`, `fences/deterministic${secret}",`,
-      `${secret}",`, 'fences/deterministic"', 'fences/other",', `"${secret}", fences/deterministic",`,
-    ]) expect({ probe, covered: anchored(entry.pattern, probe) }).toEqual({ probe, covered: false });
-  });
+  const CONTINUATION = [
+    {
+      "path": "src/core/engine-sql/jobs.ts",
+      "finding": "env.kv",
+      "value": "claim_generation + 1,"
+    },
+    {
+      "path": "src/core/persistence/sync-holds.ts",
+      "finding": "env.kv",
+      "value": "fence_repair' | 'content_repair', value: object): Promise<boolean> {"
+    },
+    {
+      "path": "src/core/rust-engine/owner-ipc/typed-member-classes.ts",
+      "finding": "env.kv",
+      "value": "listAccessTokens', setAccessTokenMinTrust: 'listAccessTokens',"
+    },
+    {
+      "path": "src/core/rust-engine/owner-ipc/typed-member-classes.ts",
+      "finding": "env.kv",
+      "value": "countOauthAccessTokens',"
+    },
+    {
+      "path": "src/core/rust-engine/owner-ipc/typed-member-classes.ts",
+      "finding": "env.kv",
+      "value": "listAccessTokens',"
+    },
+    {
+      "path": "test/engine-parity/attest-rights.test.ts",
+      "finding": "env.kv",
+      "value": "shown(await engine.readAccessTokenAttest(live), 'revoked_at'),"
+    },
+    {
+      "path": "test/engine-parity/link-reads.test.ts",
+      "finding": "env.kv",
+      "value": "note:false');"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/vectors.ts",
+      "finding": "env.kv",
+      "value": "storePagePolicy('searchTakesVector', o.excludePrivate, { callerReaders: true }) ?? null,"
+    }
+  ];
+  test.each(CONTINUATION.map((item, index) => ({ ...item, index })))(
+    'covers exact continuation suffix $index in $path and rejects credential extensions',
+    ({ index, ...item }) => {
+      const entry = policy.allowlist[ORIGINAL + 29 + 1 + 9 + index]!;
+      expect(entry).toBeDefined();
+      if (!entry) return;
+      expect(entry.finding).toBe(item.finding);
+      expect(entry.paths).toEqual([item.path]);
+      expect(entry.pattern).toBe(`^${item.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+      expect(entry.reason.length).toBeGreaterThan(20);
+      expect(anchored(entry.pattern, item.value)).toBe(true);
+      for (const value of [
+        `x${item.value}`, `${item.value} x`, `${item.value}${secret}`,
+        `"${secret}", ${item.value}`, `"${secret}", // ${item.value}`, secret,
+        item.value.slice(0, -1),
+      ]) expect({ value, covered: anchored(entry.pattern, value) }).toEqual({ value, covered: false });
+    },
+  );
+
 });

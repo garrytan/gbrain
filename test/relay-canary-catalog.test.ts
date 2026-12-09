@@ -140,7 +140,7 @@ describe('YouTube UULF feed parsing, videos.list enrichment & Ed25519 signing', 
     };
 
     const outPath = join(workDir, 'leo-catalog.json');
-    const nowMs = Date.parse('2026-12-07T20:00:00.000Z');
+    const nowMs = Math.floor(Date.now() / 1000) * 1000;
     const refreshed = await refreshSignedCatalog({
       childId: 'leo',
       ageBand: '6-8',

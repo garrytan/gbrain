@@ -10,7 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**2186 of 2255 members (96.9%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 2180 served by the store. 68 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**2426 of 2472 members (98.1%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 2420 served by the store. 45 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -26,7 +26,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | embeddings | 32 | 32 | yes |
 | entity_identities | 5 | 5 | yes |
 | eval_capture | 44 | 47 | no |
-| facts | 276 | 320 | no |
+| facts | 449 | 464 | no |
 | files | 14 | 15 | no |
 | graph | 9 | 9 | yes |
 | guest_sources | 1 | 1 | yes |
@@ -35,22 +35,22 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | keyword_search | 14 | 14 | yes |
 | links | 60 | 61 | no |
 | managed_persistence | 20 | 20 | yes |
-| minion_queue | 229 | 229 | yes |
+| minion_queue | 231 | 231 | yes |
 | ontology | 7 | 7 | yes |
 | page_body | 51 | 51 | yes |
-| page_versions | 17 | 20 | no |
-| pages | 358 | 364 | no |
-| persistence_journal | 469 | 469 | yes |
+| page_versions | 22 | 25 | no |
+| pages | 369 | 374 | no |
+| persistence_journal | 471 | 471 | yes |
 | raw_data | 2 | 2 | yes |
-| raw_sql | 2 | 8 | no |
+| raw_sql | 40 | 53 | no |
 | salience | 5 | 5 | yes |
 | schema | 4 | 4 | yes |
 | session_state | 7 | 7 | yes |
-| sources | 79 | 81 | no |
+| sources | 83 | 85 | no |
 | tags | 5 | 5 | yes |
 | takes | 52 | 52 | yes |
 | telemetry | 36 | 36 | yes |
-| timeline | 34 | 34 | yes |
+| timeline | 39 | 39 | yes |
 | transactions | 10 | 10 | yes |
 | vector_search | 3 | 3 | yes |
 
