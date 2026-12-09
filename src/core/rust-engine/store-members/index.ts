@@ -169,6 +169,7 @@ import * as writerStatus from './writer-status.ts';
 import * as collateStoreReads from './collate-store-reads.ts';
 import * as writeAttribution from './write-attribution.ts';
 import * as opCheckpoint from './op-checkpoint.ts';
+import * as trustScan from './trust-scan.ts';
 import * as syncRunReads from './sync-run-reads.ts';
 import * as accessPolicy from './access-policy.ts';
 import * as accessSetup from './access-setup.ts';
@@ -360,6 +361,7 @@ export const STORE_MEMBERS = {
   // get_write_attribution's receipt and name reads (rust/docs/store/write_attribution.md).
   ...writeAttribution,
   ...opCheckpoint,
+  ...trustScan,
   ...syncRunReads,
   // Repair bookkeeping: source incarnations, writer bindings, loop facts, connector checkpoints (rust/docs/store/repair-bookkeeping.md).
   ...repairBookkeeping,
@@ -441,6 +443,7 @@ export const STORE_MEMBERS = {
   ...remediationRecords,
   // The source-side reads of `gbrain migrate --to <engine>` (rust/docs/store/engine-migration.md).
   ...engineMigration,
+  ...pinnedQuestions,
   // The synopsis tier's configuration read (rust/docs/store/synopsis-tier.md).
   ...synopsisTier,
   // A source's own contextual-retrieval mode (rust/docs/store/source-cr-mode.md).
