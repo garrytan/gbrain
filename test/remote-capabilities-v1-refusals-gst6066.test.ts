@@ -392,7 +392,7 @@ describe('PR 1B.3: host-only structured Agent Operator v1 refusals', () => {
     const doc = JSON.parse(r.stdout.trim());
     expect(doc.code).toBe('requires_local_engine');
     expect(doc.fix?.actor).toBe('user');
-    expect(doc.fix?.argv).toEqual(['gbrain', 'remote', 'ping']);
+    expect(doc.fix?.argv).toEqual(['gbrain', 'connect', '--harness', 'grok-bot', '--root', launcherRoot, '--status']);
     expect(doc.suggestion).not.toContain('--replace');
     expect(readFileSync(join(launcherRoot, '.gbrain', 'config.json'), 'utf8')).toBe(before);
 
@@ -409,6 +409,7 @@ describe('PR 1B.3: host-only structured Agent Operator v1 refusals', () => {
       expect(rp.exitCode).toBe(1);
       const pdoc = JSON.parse(rp.stdout.trim());
       expect(pdoc.code).toBe('requires_local_engine');
+      expect(pdoc.fix?.argv?.slice(0, 3)).toEqual(['gbrain', 'remote', 'ping']);
       expect(existsSync(join(preparedRoot, '.gbrain', 'config.json'))).toBe(false);
     } finally {
       rmSync(preparedRoot, { recursive: true, force: true });
@@ -878,15 +879,16 @@ describe('PR 1B.5: remote ping defaults to read-only whoami (--sync opt-in)', ()
     expect(JSON.parse(sourceRes.stdout.trim())).toMatchObject({ status: 'error', reason: 'invalid_params' });
     expect(toolCalls).toEqual([]);
 
-    const { setCliOptions, resetCliOptions } = await import('../src/core/cli-options.ts');
-    setCliOptions({ brain: 'other' });
+    const { getCliOptions, setCliOptions } = await import('../src/core/cli-options.ts');
+    const prevOpts = getCliOptions();
+    setCliOptions({ ...prevOpts, brain: 'other' });
     try {
       const brainRes = await invokeRemote(['ping', '--sync', '--json']);
       expect(brainRes.exitCode).toBe(2);
       expect(JSON.parse(brainRes.stdout.trim())).toMatchObject({ status: 'error', reason: 'invalid_params' });
       expect(toolCalls).toEqual([]);
     } finally {
-      resetCliOptions();
+      setCliOptions(prevOpts);
     }
   });
 
