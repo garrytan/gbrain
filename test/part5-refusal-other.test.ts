@@ -1,0 +1,89 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import type { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { isEngineCapabilityRefusal } from '../src/core/engine-capability-refusal.ts';
+import { readUnreviewedSyncTombstones } from '../src/core/persistence/sync-delete-tombstones.ts';
+import { readSynopsisTierConfig } from '../src/core/synopsis-sweep.ts';
+import { closedLoopWithActiveFact } from '../src/core/persistence/loop-fact-retirement.ts';
+import { expandAnchors, hydrateChunks } from '../src/core/search/two-pass.ts';
+import { openTwins } from '../src/core/access/open-twins.ts';
+import { openRustBrain, removeBrainDir, type RustBrainDir } from './engine-parity/rust-arm.ts';
+
+let sql: PGLiteEngine;
+let postgres: PostgresEngine;
+let closePostgres: () => Promise<void>;
+let rust: RustBrainDir;
+const POSTGRES_URL = 'postgres://postgres:postgres@127.0.0.1:5443/part5_refusal_other';
+
+beforeAll(async () => {
+  sql = new PGLiteEngine();
+  await sql.connect({});
+  await sql.initSchema();
+  ({ engine: postgres, close: closePostgres } = await isolatedPersistencePostgres(POSTGRES_URL));
+  rust = await openRustBrain();
+}, 120_000);
+
+afterAll(async () => {
+  await sql.disconnect();
+  await closePostgres?.();
+  await rust?.engine.disconnect();
+  if (rust) removeBrainDir(rust.dir);
+});
+
+interface Refusal { code?: string; reason?: string; detail?: string }
+
+async function refusalOf(run: () => Promise<unknown>): Promise<Refusal> {
+  try {
+    await run();
+  } catch (error) {
+    expect(isEngineCapabilityRefusal(error)).toBe(true);
+    return error as Refusal;
+  }
+  throw new Error('expected the Rust product path to refuse');
+}
+
+function expectRawSqlMember(error: Refusal, member: string): void {
+  expect(error.code).toBe('engine_capability_missing');
+  expect(error.reason).toBe('raw_sql');
+  expect(error.detail).toContain(`member=${member}`);
+  expect(error.detail).toContain('outcome=none written=nothing');
+}
+
+describe('Part 5 legacy refusal product paths', () => {
+  test('sync tombstone scan retains SQL result and names its Rust loss', async () => {
+    expect(await readUnreviewedSyncTombstones(sql, 1)).toEqual([]);
+    expect(await readUnreviewedSyncTombstones(postgres, 1)).toEqual([]);
+    expectRawSqlMember(await refusalOf(() => readUnreviewedSyncTombstones(rust.engine, 1)), 'listUnreviewedSyncTombstones');
+  });
+
+  test('synopsis-tier read retains SQL result and names its Rust loss', async () => {
+    expect(await readSynopsisTierConfig(sql)).toMatchObject({ synopsis_sources: [] });
+    expect(await readSynopsisTierConfig(postgres)).toMatchObject({ synopsis_sources: [] });
+    expectRawSqlMember(await refusalOf(() => readSynopsisTierConfig(rust.engine)), 'readSynopsisTierSources');
+  });
+
+  test('closed-loop retry read retains SQL result and names its Rust loss', async () => {
+    expect(await closedLoopWithActiveFact(sql, null, 1)).toBeNull();
+    expect(await closedLoopWithActiveFact(postgres, null, 1)).toBeNull();
+    expectRawSqlMember(await refusalOf(() => closedLoopWithActiveFact(rust.engine, null, 1)), 'closedLoopWithActiveFact');
+  });
+
+  test('two-pass hydration retains SQL result and names its Rust loss', async () => {
+    expect(await hydrateChunks(sql, [1])).toEqual([]);
+    expect(await hydrateChunks(postgres, [1])).toEqual([]);
+    expectRawSqlMember(await refusalOf(() => hydrateChunks(rust.engine, [1])), 'listWalkChunkRows');
+  });
+
+  test('near-symbol anchors retain SQL result and name their Rust loss', async () => {
+    expect(await expandAnchors(sql, [], { nearSymbol: 'example.symbol' })).toEqual([]);
+    expect(await expandAnchors(postgres, [], { nearSymbol: 'example.symbol' })).toEqual([]);
+    expectRawSqlMember(await refusalOf(() => expandAnchors(rust.engine, [], { nearSymbol: 'example.symbol' })), 'listSymbolChunkIds');
+  });
+
+  test('open-twin scan names its Rust loss before its access reads', async () => {
+    expect(await openTwins(sql, [{ source_id: 'default', slug: 'missing' }], [], () => '')).toEqual({ count: 0, twins: [], commands: [] });
+    expect(await openTwins(postgres, [{ source_id: 'default', slug: 'missing' }], [], () => '')).toEqual({ count: 0, twins: [], commands: [] });
+    expectRawSqlMember(await refusalOf(() => openTwins(rust.engine, [{ source_id: 'default', slug: 'missing' }], [], () => '')), 'listOpenTwinRows');
+  });
+});

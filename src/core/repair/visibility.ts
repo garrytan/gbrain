@@ -65,6 +65,7 @@ import type { PageSnapshot } from '../page-state/types.ts';
 import { loadApprovedSet, previewChangedError, previewHash, retireAfterLastItem, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { createProgress, startHeartbeat } from '../progress.ts';
 import { cliOptsToProgressOptions, getCliOptions } from '../cli-options.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 interface DerivedRow { id: number; source_id: string; slug: string; type: string; visibility: string | null; chars: number }
 interface AtomRow extends DerivedRow { source_slug: string | null; origin_id: number | null; origin_type: string | null; origin_frontmatter: Record<string, unknown> | null; origin_folder_restricted: boolean; origin_moved_private: boolean }
@@ -88,13 +89,14 @@ const bounded = { timeoutMs: PLAN_STATEMENT_MS };
 /** Extracted atoms and synthesized concepts: the only class that reads concept-provenance links. */
 async function planLineage(engine: BrainEngine, sourceIds: string[], only?: { id: number; type: string }) {
   const conceptIds = only === undefined ? null : only.type === 'concept' ? [only.id] : [];
-  const concepts = conceptIds?.length === 0 ? [] : await engine.executeRaw<DerivedRow>(`SELECT c.id,c.source_id,c.slug,c.type,c.frontmatter->>'visibility' AS visibility,
+  const concepts = conceptIds?.length === 0 ? [] : (requireLegacyPart5Sql(engine, 'listConceptLineageRows'), await engine.executeRaw<DerivedRow>(`SELECT c.id,c.source_id,c.slug,c.type,c.frontmatter->>'visibility' AS visibility,
       length(c.compiled_truth) AS chars
     FROM pages c WHERE c.type='concept' AND c.frontmatter->>'synthesized_by' IS NOT NULL AND c.deleted_at IS NULL
-      AND c.source_id=ANY($1::text[]) AND ($2::integer[] IS NULL OR c.id=ANY($2::integer[])) ORDER BY c.id`, [sourceIds, conceptIds], bounded);
+      AND c.source_id=ANY($1::text[]) AND ($2::integer[] IS NULL OR c.id=ANY($2::integer[])) ORDER BY c.id`, [sourceIds, conceptIds], bounded));
   // A member recovered only from an atom's `concepts:` list has no provenance
   // edge, so a later private flip could not reach the concept: it stays private.
   // Set-based: provenance edges by page id, `concepts:` references by a hash join on the concept name.
+  if (concepts.length) requireLegacyPart5Sql(engine, 'listConceptInputRows');
   const inputs = concepts.length ? await engine.executeRaw<InputRow>(`WITH c AS MATERIALIZED (
       SELECT id,source_id,regexp_replace(slug,'^concepts/','') AS name FROM pages WHERE id=ANY($1::integer[])),
     refs AS MATERIALIZED (
@@ -114,6 +116,7 @@ async function planLineage(engine: BrainEngine, sourceIds: string[], only?: { id
     if (list) list.push(row); else inputsByConcept.set(Number(row.concept_id), [row]);
   }
   const atomIds = only === undefined ? null : only.type === 'atom' ? [only.id] : inputs.map(row => Number(row.atom_id));
+  if (atomIds?.length !== 0) requireLegacyPart5Sql(engine, 'listAtomLineageRows');
   const atoms = atomIds?.length === 0 ? [] : await engine.executeRaw<AtomRow>(`SELECT a.id,a.source_id,a.slug,a.type,a.frontmatter->>'visibility' AS visibility,
       length(a.compiled_truth) AS chars, a.frontmatter->>'source_slug' AS source_slug,
       o.id AS origin_id,o.type AS origin_type,o.frontmatter AS origin_frontmatter,
@@ -149,6 +152,7 @@ async function planLineage(engine: BrainEngine, sourceIds: string[], only?: { id
 
 /** Life Chronicle events whose origin is private now. */
 async function planEvents(engine: BrainEngine, sourceIds: string[], only?: number) {
+  requireLegacyPart5Sql(engine, 'listChronicleEventVisibilityRows');
   const events = await engine.executeRaw<EventRow>(`SELECT e.id,e.source_id,e.slug,e.type,e.frontmatter->>'visibility' AS visibility,
       length(e.compiled_truth) AS chars,o.id AS origin_id,o.type AS origin_type,o.frontmatter AS origin_frontmatter,
       (o.id IS NOT NULL AND ${folderRestrictedSql('o')}) AS origin_folder_restricted
@@ -168,6 +172,7 @@ async function planEvents(engine: BrainEngine, sourceIds: string[], only?: numbe
 
 /** Pages marked private by a privacy alias alone. */
 async function planAliases(engine: BrainEngine, sourceIds: string[], only?: number) {
+  requireLegacyPart5Sql(engine, 'listAliasOnlyPrivatePages');
   const rows = await engine.executeRaw<DerivedRow>(`SELECT p.id,p.source_id,p.slug,p.type,NULL::text AS visibility,length(p.compiled_truth) AS chars
     FROM pages p WHERE ${aliasOnlyPagesSql('p')} AND p.source_id=ANY($1::text[]) AND ($2::integer[] IS NULL OR p.id=ANY($2::integer[])) ORDER BY p.id`,
   [sourceIds, only === undefined ? null : [only]], bounded);
@@ -181,6 +186,7 @@ async function planAliases(engine: BrainEngine, sourceIds: string[], only?: numb
  * the guard without a write.
  */
 async function planNamed(engine: BrainEngine, sourceIds: string[], slugs: string[]) {
+  requireLegacyPart5Sql(engine, 'listNamedVisibilityRows');
   const rows = await engine.executeRaw<DerivedRow & { guarded: boolean }>(`SELECT p.id,p.source_id,p.slug,p.type,p.frontmatter->>'visibility' AS visibility,COALESCE(p.body_bytes, 0) AS chars,
       EXISTS (SELECT 1 FROM page_label_guards g WHERE g.page_id = p.id) AS guarded
     FROM pages p WHERE p.deleted_at IS NULL AND p.source_id=ANY($1::text[]) AND p.slug=ANY($2::text[]) ORDER BY p.id`, [sourceIds, slugs], bounded);
@@ -238,9 +244,12 @@ export function aliasOnlyPagesSql(p: string): string {
 export const FACT_VISIBILITY_INTENT = 'managed_maintenance_tighten_fact_visibility';
 
 /** Database-only rows still world and unfenced become private; the compare runs in the UPDATE, which locks the row. */
-const tightenDatabaseFacts = (tx: BrainEngine, sourceId: string, ids: number[]) => tx.executeRaw<{ id: number | string }>(
+const tightenDatabaseFacts = (tx: BrainEngine, sourceId: string, ids: number[]) => {
+  requireLegacyPart5Sql(tx, 'tightenDatabaseFactVisibility');
+  return tx.executeRaw<{ id: number | string }>(
   `UPDATE facts SET visibility='private' WHERE source_id=$1 AND id=ANY($2::bigint[]) AND visibility='world' AND row_num IS NULL AND expired_at IS NULL RETURNING id`,
   [sourceId, ids]);
+};
 
 /** Preparer for `managed_maintenance_tighten_fact_visibility`: makes the named database-only world facts private. */
 export async function prepareFactVisibilityTighten(engine: BrainEngine, row: WriteRequest): Promise<PreparedMutation> {

@@ -66,6 +66,7 @@ import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, sa
 import { PRIVACY_ALIASES, privacyAliasSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
 import { asciiLower } from '../edge-whitespace.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions, type RepairScope, type RepairSettlement } from './core.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export type ClearClass = 'alias' | 'alias-and-visibility' | 'git-publish';
 export type KeepClass = 'pinned_question' | 'derived' | 'strong_alias' | 'explicit_visibility';
@@ -115,6 +116,7 @@ export function classifyPrivateLabel(row: Pick<LabelRow, 'type' | 'frontmatter' 
 
 /** Live pages of the sources that a label makes private, in page id order (`ids` narrows to those pages). */
 async function scanLabelled(engine: BrainEngine, sourceIds: string[], visit: (row: LabelRow) => void, ids?: number[]): Promise<void> {
+  requireLegacyPart5Sql(engine, 'listLabelledPages');
   for (let after = 0; ;) {
     const rows = await engine.executeRaw<LabelRow>(`SELECT p.id, p.source_id, p.slug, p.type, p.frontmatter, p.knowledge_revision::text AS revision,
         COALESCE(p.body_bytes, 0) AS chars, COALESCE(s.config->>'canonical' = 'git', false) AS git
@@ -195,6 +197,7 @@ async function planClear(engine: BrainEngine, scope: RepairScope, selection: Sel
  * other than access or visibility: private, a value that is not a string) is counted unreadable and never planned.
  */
 async function planRestore(engine: BrainEngine, scope: RepairScope, selection: Selection, ledger: PrivateLabelsLedger) {
+  requireLegacyPart5Sql(engine, 'listLiveLabelRows');
   let unreadable = ledger.unreadable;
   const pages = new Set<string>();
   const latest = new Map<string, { removal: LedgerLine; landed?: LedgerLine }>();
@@ -323,6 +326,7 @@ type Dependents = { derived_from: number; atom: number; concept: number; life_ch
  * exposed page ids tied to it: the preview hash binds them, and apply refuses a window that would expose a page outside them.
  */
 async function windowDependents(engine: BrainEngine, window: Approved[]): Promise<{ counts: Dependents; exposes: Map<number, number[]> }> {
+  requireLegacyPart5Sql(engine, 'listClearDependents');
   const counts: Dependents = { derived_from: 0, atom: 0, concept: 0, life_chronicle: 0 };
   const exposes = new Map<number, number[]>();
   const clears = window.filter(entry => entry.mode === 'clear');
@@ -364,9 +368,11 @@ function triedBefore(ledger: PrivateLabelsLedger | undefined, brainId: string): 
 /** GBRA-443: the listed items whose write embeds: a label-only edit keeps every stored vector except on a page stored under per-chunk synopsis; a page with a chunk that has no vector yet is counted too. */
 async function reembedding(engine: BrainEngine, items: LabelsItem[]): Promise<LabelsItem[]> {
   if (!items.length) return [];
+  requireLegacyPart5Sql(engine, 'listContextualRetrievalModes');
   const ids = items.map(item => item.entry.page_id);
   const rows = await engine.executeRaw<{ id: number; mode: string }>(`SELECT id, contextual_retrieval_mode AS mode FROM pages
     WHERE id = ANY($1::integer[]) AND contextual_retrieval_mode IS NOT NULL`, [ids], bounded);
+  requireLegacyPart5Sql(engine, 'listUnembeddedChunkPages');
   const unembedded = await engine.executeRaw<{ id: number }>(`SELECT DISTINCT cc.page_id AS id FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
     WHERE cc.page_id = ANY($1::integer[]) AND cc.embedding IS NULL AND ${chunkGenerationFilter('p', 'cc')}`, [ids], bounded);
   const embeds = new Set([...rows.filter(row => modeRequiresSynopsis(row.mode as Parameters<typeof modeRequiresSynopsis>[0])).map(row => Number(row.id)),

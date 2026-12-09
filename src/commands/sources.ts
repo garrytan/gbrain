@@ -81,6 +81,7 @@ import { isSyncStrategy } from '../core/sync.ts';
 import { pullStrategyOf } from '../core/git-remote.ts';
 import { isValidSourceId } from '../core/source-id.ts';
 import { opError } from '../core/ops/contract.ts';
+import { requireLegacyPart5Sql } from '../core/legacy-part5-surface.ts';
 
 // ── Validation ──────────────────────────────────────────────
 
@@ -914,6 +915,7 @@ async function runSetCrMode(engine: BrainEngine, args: string[]): Promise<void> 
   // Modes "critical gap": pre-v0.40.3.0 there was no surface that wrote to
   // sources.contextual_retrieval_mode, so the silent-no-op via SQL UPDATE
   // matching 0 rows was the failure mode the gap warning called out.
+  requireLegacyPart5Sql(engine, 'setSourceContextualMode');
   const exists = await engine.executeRaw<{ id: string }>(
     `SELECT id FROM sources WHERE id = $1 LIMIT 1`,
     [id],
