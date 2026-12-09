@@ -5,11 +5,13 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { DREAM_INLINE_PRIVATE_QUEUE_PREFIX } from './queue.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 /** Waiting/active now; total/completed/failed/dead among the rows created in the window (the `by_type` semantics). */
 export interface QueueFamilyStats { queue: string; queues: number; waiting_now: number; active_now: number; total: number; completed: number; failed: number; dead: number }
 
 export async function queueFamilyStats(engine: BrainEngine, since: Date): Promise<QueueFamilyStats[]> {
+  requireLegacyPart5Sql(engine, 'readQueueFamilyStats');
   const rows = await engine.executeRaw<Record<string, string>>(
     `SELECT CASE WHEN queue LIKE '${DREAM_INLINE_PRIVATE_QUEUE_PREFIX}%' THEN '${DREAM_INLINE_PRIVATE_QUEUE_PREFIX.slice(0, -1)}' ELSE queue END AS queue,
        count(DISTINCT queue)::text AS queues,
