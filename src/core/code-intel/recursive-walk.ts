@@ -19,6 +19,8 @@ import type { CodeEdgeResult } from '../types.ts';
 import { readEdgeResolution } from '../chunkers/symbol-resolver.ts';
 import { classifySink, type SinkKind } from './sinks/index.ts';
 import { codeReadFilter } from './read-scope.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 
 export type WalkDirection = 'callers' | 'callees';
 
@@ -130,12 +132,13 @@ async function disambiguateSymbol(
  * and a Python `shared_helper` share the qualified name), so the gate must
  * see all of them, not one arbitrary row.
  */
-async function symbolLanguages(
+export async function symbolLanguages(
   engine: BrainEngine,
   qualified: string,
   sourceId: string,
 ): Promise<string[]> {
   try {
+    requireLegacyPart5Sql(engine, 'listSymbolLanguages');
     const rows = await engine.executeRaw<{ language: string | null }>(
       `SELECT DISTINCT content_chunks.language
          FROM content_chunks
@@ -146,7 +149,8 @@ async function symbolLanguages(
       [sourceId, qualified],
     );
     return rows.map((r) => r.language as string);
-  } catch {
+  } catch (error) {
+    rethrowCapabilityMissing(error);
     return [];
   }
 }
@@ -155,8 +159,9 @@ const isSupportedLang = (lang: string): boolean =>
   SUPPORTED_LANGS.includes(lang as (typeof SUPPORTED_LANGS)[number]);
 
 /** Edge origin chunks written in a supported language (one batched read). */
-async function supportedChunkIds(engine: BrainEngine, ids: number[]): Promise<Set<number>> {
+export async function supportedChunkIds(engine: BrainEngine, ids: number[]): Promise<Set<number>> {
   if (ids.length === 0) return new Set();
+  requireLegacyPart5Sql(engine, 'listSupportedChunkIds');
   const rows = await engine.executeRaw<{ id: number }>(
     `SELECT id FROM content_chunks WHERE id = ANY($1::int[]) AND language = ANY($2::text[])`,
     [ids, [...SUPPORTED_LANGS]],

@@ -19,3 +19,19 @@ export async function hasBeliefEvents(exec: LegacyUnscopedRead, sourceId: string
   const [row] = await exec.executeRaw<{ present: boolean }>('SELECT EXISTS (SELECT 1 FROM belief_events WHERE source_id = $1) AS present', [sourceId]);
   return row?.present === true;
 }
+
+export interface PurgeRedactionInsert { sourceId: string; subjectKey: string; field: string; purgeRequest: string; fieldHash: string }
+
+export interface PurgeRedactionRelease { sourceId: string; subjectKey: string; field: string; releasedBy: string; releasedHash: string }
+
+export async function registerPurgeRedaction(exec: SqlExecutor, row: PurgeRedactionInsert): Promise<void> {
+  await exec.executeRaw(`INSERT INTO belief_redactions (source_id, subject_key, field, purge_request, field_hash)
+    SELECT $1, $2, $3, $4::uuid, $5 WHERE NOT EXISTS (SELECT 1 FROM belief_redactions WHERE source_id = $1 AND subject_key = $2 AND field = $3
+      AND purge_request = $4::uuid AND field_hash = $5)`, [row.sourceId, row.subjectKey, row.field, row.purgeRequest, row.fieldHash]);
+}
+
+export async function releasePurgeRedactionsForField(exec: SqlExecutor, row: PurgeRedactionRelease): Promise<string[]> {
+  const rows = await exec.executeRaw<{ purge_request: string }>(`UPDATE belief_redactions SET released_by = $4::uuid, released_hash = $5 WHERE source_id = $1 AND subject_key = $2
+      AND field = $3 AND released_hash IS DISTINCT FROM $5 AND field_hash <> $5 RETURNING purge_request::text AS purge_request`, [row.sourceId, row.subjectKey, row.field, row.releasedBy, row.releasedHash]);
+  return rows.map(r => r.purge_request);
+}

@@ -690,7 +690,6 @@ src/core/backoff.ts#getMemoryUsage	catch_empty	1
 src/core/backup/coverage.ts#brainMaturity	capability_refusal_swallowed	1
 src/core/backup/coverage.ts#computeBackupCoverage	catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
 src/core/backup/coverage.ts#computeBackupCoverage	promise_catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
-src/core/backup/coverage.ts#countLivePages	capability_refusal_swallowed	1
 src/core/backup/coverage.ts#countLivePages	catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
 src/core/backup/coverage.ts#maybeRefreshBackupStatusInProcess	catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
 src/core/backup/coverage.ts#maybeRefreshBackupStatusInProcess	promise_catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
@@ -1385,8 +1384,8 @@ src/core/pace-mode.ts#loadPaceModeConfig>safeGet	catch_empty	1
 src/core/page-body/projection.ts#projectSegmentedPage	capability_refusal_swallowed	1
 src/core/page-body/projection.ts#projectSegmentedPage	promise_catch_empty	1
 src/core/page-body/projection.ts#rebuildPendingSegmentedProjections	capability_refusal_swallowed	1
-src/core/page-body/segment-derive.ts#continueDerivationPurges	capability_refusal_swallowed	2	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
-src/core/page-body/segment-derive.ts#continueDerivationPurges>finishParked	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
+src/core/page-body/segment-derive.ts#runDerivationSweep	capability_refusal_swallowed	2	pure extraction move: the two existing refusal catches moved with the sweep implementation; behavior unchanged
+src/core/page-body/segment-derive.ts#runDerivationSweep>finishParked	capability_refusal_swallowed	1	pure extraction move: the existing finishParked refusal catch moved with the sweep implementation; behavior unchanged
 src/core/page-body/streamed-import.ts#importScanned	promise_catch_empty	1
 src/core/page-body/streamed-import.ts#importScanned>apply	promise_catch_empty	1
 src/core/page-embedding-budget.ts#resolvePageEmbedCapUsd	promise_catch_empty	1
@@ -1400,8 +1399,6 @@ src/core/page-state/projections.ts#rebuildPendingPageProjections>runJob	capabili
 src/core/page-state/rename-alias.ts#recordRenameAlias	capability_refusal_swallowed	2	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/page-state/rename-alias.ts#recordSlugLineAlias	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/page-state/revision-backfill-schema.ts#readState	catch_empty	1
-src/core/page-window/segmented.ts#writeDigest	capability_refusal_swallowed	1
-src/core/page-window/segmented.ts#writeDigest	catch_empty	1
 src/core/persistence/applied-watermark.ts#readAppliedWatermark	promise_catch_empty	3
 src/core/persistence/automatic-sync-policy.ts#automaticGitPullDisabled	promise_catch_empty	1
 src/core/persistence/bounded-reads.ts#BoundedReadSession.close	capability_refusal_swallowed	1
@@ -1724,7 +1721,6 @@ src/core/schema-pack/best-effort.ts#loadActivePackForLocalEngine	catch_empty	1
 src/core/schema-pack/candidate-audit.ts#readRecentCandidates	catch_empty	1
 src/core/schema-pack/entity-types.ts#resolveTypeFilter	capability_refusal_swallowed	1
 src/core/schema-pack/entity-types.ts#resolveTypeFilter	promise_catch_empty	1
-src/core/schema-pack/lint-rules.ts#extractableEmptyCorpus	capability_refusal_swallowed	1
 src/core/schema-pack/lint-rules.ts#extractableEmptyCorpus	catch_empty	1
 src/core/schema-pack/lint-rules.ts#mutationCountAnomaly	catch_empty	1
 src/core/schema-pack/pack-lock.ts#readLockFile	catch_empty	1
@@ -1749,7 +1745,6 @@ src/core/search/collapse.ts#readPageFacts	catch_empty	1
 src/core/search/collapse.ts#readTarget	catch_empty	1
 src/core/search/collapse.ts#resolveBareTarget	catch_empty	1
 src/core/search/decide-stage.ts#calibrationState	promise_catch_empty	1
-src/core/search/dedup.ts#segmentRegions	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/search/dedup.ts#segmentRegions	catch_empty	1
 src/core/search/embedding-column.ts#getEmbeddingColumnRegistry	catch_empty	1
 src/core/search/embedding-column.ts#isCacheSafe	catch_empty	1
@@ -2111,3 +2106,5 @@ src/shadow/state.ts#readShadowState	catch_empty	1	shadow mode code written befor
 src/core/source-resolver.ts#pickSoleNonDefaultSource	catch_empty	1	the sole-source read is a typed engine member now; the handler is unchanged from the raw read it replaced (it rethrows a capability refusal first)
 src/core/rust-engine.ts#RustEngine._forceEnd	promise_catch_empty	2	Rust landing part B (transactions): Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
 src/core/rust-engine.ts#RustEngine._openGatedTransaction	promise_catch_empty	4	Rust landing part B (transactions): Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
+src/core/page-window/segmented.ts#writePageViewDigest	capability_refusal_swallowed	1
+src/core/page-window/segmented.ts#writePageViewDigest	catch_empty	1

@@ -25,6 +25,8 @@ import type { BrainEngine } from '../engine.ts';
 import type { SearchResult } from '../types.ts';
 import { chunkVisibleFilter } from './safe-chunks.ts';
 import { readEdgeResolution } from '../chunkers/symbol-resolver.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 
 const MAX_WALK_DEPTH = 2;
 const NEIGHBOR_CAP_PER_HOP = 50;
@@ -85,6 +87,7 @@ export async function expandAnchors(
   // filter; undefined → cross-source (matches the documented contract).
   if (opts.nearSymbol) {
     try {
+      requireLegacyPart5Sql(engine, 'listSymbolChunkIds');
       const rows = opts.sourceId
         ? await engine.executeRaw<{ id: number }>(
             // chunk-visibility-ok: code symbol anchors: code pages are never segmented (chooseBodyStorage)
@@ -105,7 +108,8 @@ export async function expandAnchors(
           seen.set(r.id, { chunk_id: r.id, score: baseScore, hop: 0, source: 'anchor' });
         }
       }
-    } catch {
+    } catch (error) {
+      rethrowCapabilityMissing(error);
       // Ignore — execution continues without the near-symbol anchors.
     }
   }
@@ -207,6 +211,7 @@ export async function hydrateChunks(
   chunkIds: number[],
 ): Promise<SearchResult[]> {
   if (chunkIds.length === 0) return [];
+  requireLegacyPart5Sql(engine, 'listWalkChunkRows');
   const rows = await engine.executeRaw<{
     slug: string; page_id: number; title: string; type: string; source_id: string;
     chunk_id: number; chunk_index: number; chunk_text: string; chunk_source: string;

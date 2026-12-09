@@ -57,3 +57,13 @@ export async function lockEffectGuard(exec: EffectExec, worktreeId: string | nul
   const [owner] = await exec.executeRaw<EffectWorktreeOwner>(EFFECT_GUARD_WORKTREE_SQL, [worktreeId]);
   return owner ?? null;
 }
+
+export interface EffectClaim { id: EffectId; token: string; ownerJson: string }
+
+export const STAMP_EFFECT_CLAIM_SQL = `UPDATE persistence_effects SET state='running',execution_token=$2::uuid,claim_owner=$3::text::jsonb,
+      claim_expires_at=now()+interval '2 minutes',attempts=attempts+1,updated_at=now() WHERE id=$1 RETURNING *`;
+
+export async function stampEffectClaim<R = Record<string, unknown>>(exec: EffectExec, claim: EffectClaim): Promise<R | null> {
+  const [row] = await exec.executeRaw<R>(STAMP_EFFECT_CLAIM_SQL, [claim.id, claim.token, claim.ownerJson]);
+  return row ?? null;
+}
