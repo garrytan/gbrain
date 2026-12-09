@@ -17,8 +17,10 @@ import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { remoteReadFloorSql } from '../search/private-visibility.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../page-size-policy.ts';
 import { coverageAt } from './coverage-report.ts';
+import { derivedHiddenCutoffSql } from './history.ts';
 
 const INSTANT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
 const DATE_ONLY = /^\d{4}-\d{2}(?:-\d{2})?$/;
@@ -93,6 +95,9 @@ export async function readPageEvents(engine: BrainEngine, sourceId: string, slug
     FROM belief_events e LEFT JOIN belief_commit_marks m ON m.publication_id = e.publication_id
     WHERE e.source_id = $1 AND e.page_lifetime IN (SELECT page_lifetime FROM lt) AND e.subject_kind = 'page' AND e.origin <> 'backfill'
       AND NOT (e.event_type = ANY($4::text[]))
+      AND ${derivedHiddenCutoffSql('e', { pageOnly: true })}
+      AND NOT EXISTS (SELECT 1 FROM belief_page_lifetimes bpl JOIN pages p ON p.id = bpl.page_id
+        WHERE bpl.page_lifetime = e.page_lifetime AND NOT ${rederiveHiddenSql('pages', 'p')})
     ORDER BY e.id`, [sourceId, slug, at.toISOString(), SKIPPED]);
   return rows.map(r => ({ ...r, id: Number(r.id), recorded_at: iso(r.recorded_at)!, observed_at: iso(r.observed_at), source_time: iso(r.source_time),
     value: json(r.value) as PageEventRow['value'], purged: r.purged === true, proven: r.proven === true }));
@@ -194,14 +199,16 @@ async function withBodies(engine: BrainEngine, lifetimes: Array<{ lifetime: stri
   const text = bodies === 'frontmatter' ? 'NULL::text AS compiled_truth, NULL::text AS timeline' : 'compiled_truth, timeline';
   const ids = [...new Set(keep.map(d => d.lifetime))];
   if (!ids.length) return [];
-  const rows = await engine.executeRaw<{ page_lifetime: string; page_id: number | null; ended_at: string | null; revision: string | null; body_storage: string | null; body_bytes: number | null }>(
+  const rows = await engine.executeRaw<{ page_lifetime: string; page_id: number | null; ended_at: string | null; revision: string | null; body_storage: string | null; body_bytes: number | null; rederive_hidden: boolean }>(
     `SELECT l.page_lifetime::text AS page_lifetime, l.page_id, l.ended_at, p.knowledge_revision::text AS revision, p.body_storage,
-       COALESCE(p.body_bytes, octet_length(COALESCE(p.compiled_truth, '')) + octet_length(COALESCE(p.timeline, ''))) AS body_bytes
+       COALESCE(p.body_bytes, octet_length(COALESCE(p.compiled_truth, '')) + octet_length(COALESCE(p.timeline, ''))) AS body_bytes,
+       (p.id IS NOT NULL AND NOT ${rederiveHiddenSql('pages', 'p')}) AS rederive_hidden
      FROM belief_page_lifetimes l LEFT JOIN pages p ON p.id = l.page_id WHERE l.page_lifetime = ANY($1::uuid[])`, [ids]);
   const out: PageInterval[] = [];
   for (const lifetime of ids) {
     const l = lifetimes.find(x => x.lifetime === lifetime)!;
     const row = rows.find(r => r.page_lifetime === lifetime);
+    if (row?.rederive_hidden === true) continue;
     const pageId = row?.page_id == null || row.revision == null ? null : Number(row.page_id);
     const content = l.all.filter(d => d.content);
     const openHead = row && row.ended_at == null && pageId != null ? content[content.length - 1] ?? null : null;
@@ -227,6 +234,7 @@ async function withBodies(engine: BrainEngine, lifetimes: Array<{ lifetime: stri
       if (owner && owner === liveHead) {
         if (!bodies) { out.push({ ...base, body: 'live' }); continue; }
         const page = await livePage(engine, pageId!, bodies !== 'frontmatter');
+        if (!page) continue;
         out.push({ ...base, body: page.segmented ? 'segmented' : 'live', page: page.view });
         continue;
       }
@@ -248,8 +256,9 @@ async function livePage(engine: BrainEngine, pageId: number, withText: boolean) 
   const [row] = await engine.executeRaw<Record<string, unknown>>(`SELECT p.title, p.type, p.frontmatter, p.body_storage, ${withText ? 'p.compiled_truth, p.timeline' : 'NULL::text AS compiled_truth, NULL::text AS timeline'}, p.trust_tier, p.write_origin,
       COALESCE(p.body_bytes, octet_length(COALESCE(p.compiled_truth, '')) + octet_length(COALESCE(p.timeline, ''))) AS body_bytes,
       COALESCE((SELECT json_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id = p.id), '[]'::json) AS tags
-    FROM pages p WHERE p.id = $1`, [pageId]);
-  const segmented = row!.body_storage === 'segmented';
+    FROM pages p WHERE p.id = $1 AND ${rederiveHiddenSql('pages', 'p')}`, [pageId]);
+  if (!row) return null;
+  const segmented = row.body_storage === 'segmented';
   return { segmented, view: { title: (row!.title as string | null) ?? null, type: (row!.type as string | null) ?? null,
     frontmatter: (json(row!.frontmatter) as Record<string, unknown>) ?? {}, tags: (json(row!.tags) as string[]) ?? [],
     compiled_truth: segmented ? null : (row!.compiled_truth as string | null) ?? null, timeline: segmented ? null : (row!.timeline as string | null) ?? null,
@@ -259,7 +268,12 @@ async function livePage(engine: BrainEngine, pageId: number, withText: boolean) 
 /** The page's best-effort history summary (the backfill's `backfill` event), named in a `coverage_from` refusal. */
 async function backfillSummary(engine: BrainEngine, sourceId: string, slug: string): Promise<{ complete: boolean; versions: number; reasons: string[] } | null> {
   const [row] = await engine.executeRaw<{ value: unknown }>(`SELECT e.value FROM belief_events e JOIN sources s ON s.id = e.source_id AND s.incarnation = e.source_incarnation
-    WHERE e.source_id = $1 AND e.slug = $2 AND e.event_type = 'backfill' ORDER BY e.id DESC LIMIT 1`, [sourceId, slug]);
+    WHERE e.source_id = $1 AND e.slug = $2 AND e.event_type = 'backfill'
+      AND NOT EXISTS (SELECT 1 FROM belief_events h WHERE h.source_id = e.source_id AND h.source_incarnation = e.source_incarnation
+        AND h.subject_kind = 'page' AND h.subject_key = e.subject_key AND h.event_type = 'derived.hidden')
+      AND NOT EXISTS (SELECT 1 FROM belief_page_lifetimes bpl JOIN pages p ON p.id = bpl.page_id
+        WHERE bpl.page_lifetime = e.page_lifetime AND NOT ${rederiveHiddenSql('pages', 'p')})
+    ORDER BY e.id DESC LIMIT 1`, [sourceId, slug]);
   const v = row ? json(row.value) as Record<string, unknown> : null;
   return v ? { complete: v.backfill_complete === true, versions: Number(v.versions ?? 0), reasons: (v.reasons as string[] | undefined) ?? [] } : null;
 }
@@ -279,6 +293,6 @@ function coverageRefusal(c: { code: 'coverage_from' | 'coverage_gap'; from: stri
 /** A remote caller reads an interval only when its event was world-visible when recorded and its page is visible now; it fails closed when the page row is gone. */
 export async function remoteMayRead(engine: BrainEngine, pageId: number | null, interval: PageInterval): Promise<boolean> {
   if (pageId == null || interval.event.visibility !== 'world') return false;
-  const [row] = await engine.executeRaw<{ visible: boolean }>(`SELECT ${remoteReadFloorSql('p')} AS visible FROM pages p WHERE p.id = $1 AND p.deleted_at IS NULL`, [pageId]);
+  const [row] = await engine.executeRaw<{ visible: boolean }>(`SELECT ${remoteReadFloorSql('p')} AS visible FROM pages p WHERE p.id = $1 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}`, [pageId]);
   return row?.visible === true;
 }

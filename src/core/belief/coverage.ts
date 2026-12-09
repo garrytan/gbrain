@@ -74,6 +74,13 @@ async function baselinePage(engine: BrainEngine, sourceId: string, slug: string,
       slug, stream: slug, subjectKind: s.kind, subjectKey: s.key, eventType: 'baseline', trustTier: s.kind === 'link' || s.kind === 'link_transition' ? 'unknown' : s.tier,
       tierBasis: s.kind === 'link' || s.kind === 'link_transition' ? 'unknown' : 'row', visibility: s.visibility, value: s.value, stateHash: hash,
       claimFp: s.claimFp, validFrom: s.validFrom, validUntil: s.validUntil, cause: { ...cause, ...(s.rowNum != null ? { row: s.rowNum } : {}), label: s.label } }));
+    const hiddenSubjects = (list: Subject[]) => list.filter(s => s.needsRederive).map((s): BeliefEventDraft => ({
+      sourceId, incarnation: source.incarnation, lifetime: s.dbOnly && !page ? null : lifetime,
+      slug, stream: slug, subjectKind: s.kind, subjectKey: s.key, eventType: 'derived.hidden',
+      trustTier: s.tier || 'unknown', tierBasis: 'row', visibility: s.visibility, value: null, stateHash: hash,
+      claimFp: s.claimFp, validFrom: s.validFrom, validUntil: s.validUntil,
+      cause: { ...cause, ...(s.rowIds[0] != null ? { row: `${s.kind === 'fact' ? 'facts' : 'takes'}:${s.rowIds[0]}` } : {}), label: s.label, reason: 'needs_rederive' },
+    }));
     if (page) {
       const bound = subjects.filter(s => !s.dbOnly);
       const counts = { facts: bound.filter(s => s.kind === 'fact').length, takes: bound.filter(s => s.kind === 'take').length,
@@ -81,9 +88,17 @@ async function baselinePage(engine: BrainEngine, sourceId: string, slug: string,
       drafts.push({ sourceId, incarnation: source.incarnation, lifetime, slug, stream: slug, subjectKind: 'page', subjectKey: pageKey(lifetime!), eventType: 'baseline',
         trustTier: page.tier, visibility: page.visible ? 'world' : 'private', value: { revision_after: page.revision, snapshot: !page.large, counts, ...(page.deleted ? { deleted: true } : {}) },
         stateHash: hash, cause });
+      if (page.needs_rederive) {
+        drafts.push({ sourceId, incarnation: source.incarnation, lifetime, slug, stream: slug, subjectKind: 'page', subjectKey: pageKey(lifetime!), eventType: 'derived.hidden',
+          trustTier: page.tier, tierBasis: 'row', visibility: page.visible ? 'world' : 'private', value: null, stateHash: hash,
+          cause: { ...cause, row: `pages:${page.id}`, reason: 'needs_rederive' } });
+      }
       if (page.large) drafts.push(...perSubject(bound));
+      drafts.push(...hiddenSubjects(bound));
     }
-    drafts.push(...perSubject(subjects.filter(s => s.dbOnly)));
+    const dbOnly = subjects.filter(s => s.dbOnly);
+    drafts.push(...perSubject(dbOnly));
+    drafts.push(...hiddenSubjects(dbOnly));
     return drafts.length ? appendBeliefEvents(tx, drafts, { publicationId, origin: 'baseline', purgesPossible: source.purgesPossible }) : null;
   });
   if (appended) await markBeliefCommits(engine, [publicationId]);

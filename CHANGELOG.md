@@ -10,6 +10,85 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.826.0] - 2026-12-09
+
+**Restored calibrated routing prefixes on 20 bundled skills while keeping all eval-loop safety hardening, and added composable skill authoring guidance to `skill-creator`.**
+
+### Fixed
+- Restored the calibrated `v0.60.781.0` YAML frontmatter and first-4 KB BM25F body prefix byte-for-byte on all 20 bundled skills modified in `#11257` (`academic-verify`, `article-enrichment`, `ask-user`, `blog-ingest`, `brain-pdf`, `briefing`, `bulk-ingestion`, `citation-graph-ingest`, `cold-start`, `company-brainify`, `conversation-archive`, `daily-task-manager`, `daily-task-prep`, `fact-check`, `meeting-ingestion`, `perplexity-research`, `research-compendium`, `two-tier-extraction`, `voice-note-ingest`, and `webhook-transforms`), preserving all `#11257` hardening strictly past byte 4,096 or in companion `hardening.md` files and aligning `skills/RESOLVER.md` and `routing-eval.jsonl` fixtures with the restored triggers.
+- Added `test/locked-skills-bm25f-prefix.test.ts` to pin the calibrated frontmatter and first-4 KB `boundBody` SHA-256 hashes across all 20 locked skills and `skill-creator`.
+
+### Changed
+- Appended the composable skills `composes` factoring guidance to the tail of `skills/skill-creator/SKILL.md` past byte 4,096 so its calibrated routing prefix stays byte-identical.
+- Removed the stale `cold-start` row from `skills/skill-budgets.tsv` now that its `SKILL.md` sits below the 16,384-byte default cap, and regenerated bundled skills, lock files, plugin trees, and `llms-full.txt`.
+
+## [0.60.825.0] - 2026-12-09
+
+**Added the standalone box-local cross-harness usage, spend, and prompt-cache ledger sidecar (`gbrain usage --contract v1`), Claude Code local ingestor, and loopback-only admin HTTP usage routes.**
+<!-- public-surface: no-behavior-change: additive local gbrain usage CLI, loopback admin usage routes, and canonical pricing version constant -->
+
+**Fixed four community-reported bugs across remote MCP transition-row Postgres timeouts, degraded `gbrain serve` startup crashes, `sources git-gap` and `doctor db_ahead_of_git` aborts on `needs_rederive` pages, and missing `--source` flags in advisor `chronicle_coverage_gap` fixes.**
+
+### Added
+- Added the TypeScript-only `src/core/usage-ledger/` sidecar backed by `$GBRAIN_HOME/.gbrain/usage.sqlite` (mode `0600`, WAL, `busy_timeout = 5000`, `secure_delete = ON`, `user_version = 1`) with `usage_events`, `tool_events`, `agent_runs`, `spool_stats`, and `import_watermarks` tables outside `BrainEngine`, `schema.sql`, brain migrations, and the Rust store.
+- Added `CANONICAL_PRICING_VERSION` (`2026-12-07.v1`) to `src/core/model-pricing.ts` and bound usage pricing directly to `CANONICAL_PRICING` and `priceAtPromptSize`, returning `cost_usd: null` and `pricing_status: "unknown"` for unpriced or router-prefixed models and preserving `unknown-legacy` cache markers outside measured cache hit-rate denominators.
+- Added the `gbrain usage` pre-connect CLI (`ingest`, `record`, `import-alphaclaw`, `import-claude-code`, `summary`, `sessions`, `session`, `timeseries`, `cache-health`, `runs`, `status`) with fail-closed per-subcommand flag allowlists, bounded 50 MiB / 7-day crash-safe JSONL spools, WAL-snapshot high-water mark AlphaClaw imports, and local Claude Code JSONL and OTel ingestion with `run_key` deduplication and closed-window reconciliation.
+- Added loopback-only admin HTTP routes under `/admin/api/usage/` gated by `requireAdmin` (`GBRAIN_ADMIN_BOOTSTRAP_TOKEN`) and loopback socket enforcement, plus CI-enforced static and runtime isolation guards guaranteeing zero cross-imports or data leakage between `src/core/usage-ledger/` and `src/core/telemetry/`.
+- Documented the local usage ledger CLI, pricing policy, and loopback HTTP routes in `docs/guides/usage-ledger.md`.
+
+### Fixed
+- Narrowed and materialized index-backed entity and slot candidate rows ahead of privacy anti-joins in `readUnslottedTransitionRows`, `readSlotRows`, and `laterRetractions` (`src/core/search/fact-relevance.ts`) while keeping the full read policy and multi-source confinement intact so remote MCP `search` and `recall` no longer time out on large Postgres brains (#11283, supersedes #11287; reported by @PropFunderBrett, contributed by @Masashi-Ono0611).
+- Attached a rejection handler to the promise returned by dead-engine proxy methods in `src/core/degraded-engine.ts` so fire-and-forget synchronous callers such as `poolHealthSnapshot` / `getPoolDiagnostics` no longer trigger a process-killing `unhandledRejection` during degraded `gbrain serve` startup while awaiting callers keep the exact error and recovery-retry semantics (supersedes #11285; contributed by @sliday).
+- Applied `rederiveHiddenSql` consistently and pinned `REPEATABLE READ READ ONLY` snapshots across `src/commands/sources-git-gap.ts`, `src/core/persistence/git-gap.ts`, and `src/core/persistence/rows-behind.ts` so live pages marked in `needs_rederive` are skipped cleanly during `gbrain sources git-gap`, `doctor db_ahead_of_git`, and `scanRowsBehind` while `planGitConversion` and `recordConversion` refuse `--to git` when `rederive_hidden > 0` (#11284, supersedes #11288; reported by @thebergerking91, contributed by @Masashi-Ono0611).
+- Grouped `chronicle_coverage_gap` findings by active source in `src/core/advisor/collect-chronicle.ts`, scoped remote MCP `advisor` coverage and ontology conflict reads to the caller's granted sources and live/privacy/quarantine/diary policy, emitted explicit `--source <id>` flags for named sources (and for `default` on multi-source brains or remote callers), skipped archived, quarantined, and `needs_rederive` pages, and preserved `--source` in `runChronicleBackfill`'s `next_command` handoff (#11294, supersedes #11297; reported by @helsinglight, contributed by @Masashi-Ono0611).
+
+## [0.60.824.0] - 2026-12-09
+
+**Fixed inline `-word` and `-"phrase"` exclusions across hybrid `search`, `query`, and `recall` via a single-AST query operator parser.**
+
+<!-- public-surface: no-behavior-change: additive standalone gbrain relay command only; no existing CLI command, flag, MCP tool, or exit code changed -->
+Add standalone, engine-free MCP relay surface (`gbrain relay`) serving `POST /relay/mcp` with a 6-tool frozen contract, isolated mode-0600 SQLite WAL `RelayStore`, token-derived per-child auth, JSON-RPC and HTTP fencing, fail-closed secret masking, Unix-socket upstream IPC, deterministic `gbrain relay listen --harness openclaw` adapter with GHome `resolved.json` 10-minute undo-window reconciliation, release-SHA isolation canary, and Ed25519-signed YouTube UULF catalog refresh helper.
+
+**Enforce `needs_rederive` and `derived.hidden` suppression across local and remote `known_as_of` and belief-history reads so purged-derived pages stay hidden until cleanly re-derived.**
+
+**Fixed four community-reported bugs across trust relowering, Postgres extraction-lag JIT timeouts, `facts relink` on reasoning endpoints, and plain-directory `unindexed_files` skips.**
+
+**Keep relay reconciler and security tests passing at any system date.**
+
+**Allow release stamping to update the slim OpenClaw plugin manifest in `.gstack/ship-policy.json`.**
+
+**Ship a slim standalone `plugins/gbrain-context-engine/` OpenClaw plugin directory so OpenClaw 2026.12.4+ startup snapshots 3 files (<1 MB) instead of the entire monorepo.**
+
+### Fixed
+- Added `src/core/search/query-operators.ts` and `src/core/search/operator-errors.ts` so `search`, `query`, `recall`, `hybridSearch`, `filter-hint`, and `term-evidence` share one NFKC and curly-quote aware operator parser instead of splitting negation handling between PostgreSQL `websearch_to_tsquery` and semantic search.
+- Stripped inline `-word` and `-"phrase"` exclusions from `embedQuery`, query expansion, intent classification, reranking, filter hints, and returned-evidence term gap diagnostics while enforcing O(N) Unicode word-boundary and CJK negative filtering across vector, keyword, title, relational, exact-lookup, alias-fanout, saved-facts, facts-arm, and expanded evidence-delivery paths.
+- Distributed exclusions across `OR` branches and keyless OR-fallback queries, normalized degenerate `OR` branches with a `query_operators_normalized` notice, guarded stopword-only branches against bare negated full-corpus scans, bypassed `SemanticQueryCache` on operator queries, and echoed caller-parsed operators under `_meta.retrieval.operators` with fail-closed secret redaction.
+- Preserved leading-dash literals (`-5`, `-3.14`, `-20%`, `--flag`, `-#tag`, `-@handle`, lone `-`) as positive tokens in compiled `websearch_to_tsquery` output so lexical and semantic search agree, and refused Wave 1 `path:` / `-path:` globs and CJK `match: "keyword"` exclusions with `invalid_params` and actionable `find_pages` or hybrid fixes.
+
+<!-- behavior-change: query_operators_exclusions_and_literal_parity -->
+
+- Enforce `pageTrustForRead` before the local caller branch in `readable()` (`src/core/ops/known-as-of.ts`) so local CLI `get_page` and `get_versions` calls with `known_as_of` (both with and without `include_deleted`) hide derived pages awaiting re-derivation after `delete --purge` or `purge_fact` and apply `min_trust` / trust-filter floors consistently with current-time `get_page`, while preserving local private-page, soft-deleted, and directly purged reads (Reported by @Kkkkkuro, Fixes #11212).
+- Keep page and non-page `derived.hidden` cutoffs closed through the first clean unmarked publication across `page-at-time.ts`, `history.ts`, `known-as-of.ts`, and `get-page-body.ts`, stamping `needs_rederive` on edits emitted while a row is still marked so pre-purge history, legacy post-hide `page.deleted` rows, post-hide baselines, and still-marked edits never reopen history, while scoped local federated misses return `page_not_found` instead of falling back to `default`.
+- Persist cross-source `derived.hidden` cutoffs in each derived row's owning source during `delete --purge`, `purge_fact`, ledger-present restore replay (leaving pre-ledger `v248` restore replay intact), and first-time `enableBeliefLedger` baselines of marked rows, stamping each `derived.hidden` event with the post-hide stream `state_hash` so drift scans report zero drift and keeping live `needs_rederive` pages covered by doctor preimage-gap checks.
+
+- Included `managed_sync_import` child rows (`facts`, `takes`, and `timeline_entries`) without an `owner_decision` in `gbrain trust claim-sources --relower` candidate scans, propagation passes, and update guards so imported rows cannot remain above a lowered page and bypass `min_trust` floors (#11217, supersedes #11219; reported by @calebhicks, contributed by @Masashi-Ono0611).
+- Passed `jitOff: true` on both diagnostic census reads in `src/core/extraction-lag.ts` (`readLagRow` and `heldExtractionReport`) so Postgres does not spend over half of the statement timeout in LLVM JIT compilation on large brains (#11243, supersedes #11245; reported by @BurnsedTrucking, contributed by @Masashi-Ono0611).
+- Added safe reasoning output headroom and a single length-truncation retry in `gbrain facts relink`, tolerated fenced JSON, brace-bearing preambles, `<think>` blocks, and truncated arrays during subject parsing, and surfaced actionable secret-redacted batch diagnostics without leaking private fact text (#11241; reported by @bakaschwarz).
+- Skipped plain-directory sources with `sync_not_applicable` in the nightly `unindexed_files` maintenance phase instead of recording an error and marking the phase `warn` on every run (supersedes #11210; contributed by @babyspectrum).
+
+- Anchor relay reconciler test timestamps and resolved file mtimes to the active test clock so queued messages never expire after a calendar date passes.
+- Align relay catalog and security test fixtures to a consistent test clock instead of mixing fixed dates with current system time.
+
+- Added `plugins/gbrain-context-engine/openclaw.plugin.json` to `.gstack/ship-policy.json` `stamp_files` so `gstack-restamp --release` and the pull-request stamp-only unit-suite gate recognize the slim OpenClaw plugin manifest during release cuts.
+- Required `VERSION`, `openclaw.plugin.json`, and `plugins/gbrain-context-engine/openclaw.plugin.json` to bump to the same version together in `scripts/ci-unit-suite-gate.ts` before skipping the unit suite.
+- Added `test/ship-policy-stamp-files.test.ts` to verify every file written by `release-restamp --stamp-only` is listed in `.gstack/ship-policy.json` `stamp_files` and accepted by `scripts/ci-unit-suite-gate.ts` only when synced.
+
+### Added
+- Added a self-contained `plugins/gbrain-context-engine/` context-engine plugin directory (`index.js`, `openclaw.plugin.json`, `package.json`, under 1 MB) generated by `scripts/generate-openclaw-context-engine-plugin.ts` with zero parent-directory, `bun:`, `.node`, or `.wasm` imports, atomic file writes, and non-empty foreign-directory protection.
+- Added a hardened Direct-Postgres engine adapter (`scripts/lib/openclaw-slim-postgres.ts`) and read-only segmented body materializer (`scripts/lib/openclaw-slim-segmented.ts`) over vendored `#postgres`, canonical TLS enforcement, `GBRAIN_POOL_SIZE` and `GBRAIN_RLS_SCOPE_BINDING` support, transaction-pooler pipeline and in-flight watchdog guards, batched snapshot reads, bundled plus user-installed schema-pack entity types, and shared `engine-sql/*` helpers.
+- Spools compaction checkpoints durably across PGLite IPC and Direct Postgres (honoring DB-configured `dream.synthesize.session_corpus_dir`) while deferring Direct Postgres inline LLM fact extraction to `gbrain sweep --once` or `gbrain serve` (`sweep_deferred`) with bounded time-based checkpoint re-polling so the standalone bundle stays under 1 MB without AI SDK dependencies.
+- Wired `build:openclaw-plugin` and `check:openclaw-plugin` into `package.json`, `scripts/regen-all.ts`, `scripts/run-verify-parallel.sh`, `scripts/release-restamp.ts`, and `.gitattributes`, and documented the slim context-engine-only `plugins.load.paths` path in `docs/mcp/OPENCLAW.md` while keeping repo-root `openclaw.plugin.json` backward compatible.
+
 ## [0.60.823.0] - 2026-12-08
 
 **Add off-by-default single-page inline fast-import, three-way Git HEAD fencing, and bounded retryable waits for transient uncommitted local edits.**

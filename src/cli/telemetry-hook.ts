@@ -24,7 +24,7 @@ import {
   awaitingAnswer, countCommand, countCrash, countErrorCode, currentTier, flushCounts, harnessOf, noteRunVersion, recordEvent, shouldSpawnSync, telemetryDir,
 } from '../core/telemetry/client.ts';
 
-const NO_SEND_COMMANDS = new Set(['serve', 'hook', 'mcp', 'telemetry', 'check-update', 'self-upgrade', 'upgrade', 'post-upgrade']);
+const NO_SEND_COMMANDS = new Set(['serve', 'hook', 'mcp', 'telemetry', 'usage', 'check-update', 'self-upgrade', 'upgrade', 'post-upgrade']);
 const UPGRADE_COMMANDS = new Set(['upgrade', 'self-upgrade', 'post-upgrade', 'apply-migrations']);
 
 let known: Set<string> | null = null;
@@ -117,6 +117,8 @@ export function telemetryAfterCli(exitCode: number, crash?: unknown, rawArgv: re
     const waiting = currentTier() === 'off' && awaitingAnswer();
     if (currentTier() === 'off' && !waiting) return;
     const command = cliCommandOf(argv);
+    // Strict isolation (GST-5756): local usage ledger invocations never touch public telemetry.
+    if (command === 'usage') return;
     if (!knownCommands().has(command)) return;
     if (waiting) {
       recordOutcomes(command, argv, exitCode);
