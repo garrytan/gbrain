@@ -2,8 +2,8 @@
  * v0.32 — Per-source last-run cursor for `gbrain recall --since-last-run`.
  *
  * Two cursor variants per source (Codex round 2 #8):
- *   'briefing' → ~/.gbrain/recall-cursors/<source>.json
- *   'watch'    → ~/.gbrain/recall-cursors/<source>.watch.json
+ *   'briefing' → $GBRAIN_HOME/.gbrain/recall-cursors/<source>.json (via configDir())
+ *   'watch'    → $GBRAIN_HOME/.gbrain/recall-cursors/<source>.watch.json (via configDir())
  *
  * Standalone `--since-last-run` reads + writes the briefing cursor. `--watch`
  * ticks write only the watch cursor. Operator who quits a watch session does
@@ -22,10 +22,11 @@
  * repeat, never a skipped fact.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { gbrainPath } from './config.ts';
+import { assertNoSymlinks } from './agent-install/state.ts';
 
 export type CursorVariant = 'briefing' | 'watch';
 
@@ -174,6 +175,32 @@ function writeRecord(sourceId: string, variant: CursorVariant, rec: CursorRecord
     // Best-effort cleanup of the orphaned tmp file.
     try { unlinkSync(tmp); } catch { /* ignore */ }
   }
+}
+
+/**
+ * Clear stored recall cursor files inside a managed `.gbrain` state directory.
+ * Used on principal/host replacement (`gbrain connect --replace`) so a previous
+ * host's timestamps never silently skip records on the new host. Confines to
+ * regular cursor files under `<gbrainStateDir>/recall-cursors` without
+ * following symlinks.
+ */
+export function clearRecallCursorsAt(gbrainStateDir: string): number {
+  const dir = join(gbrainStateDir, CURSOR_DIR_SEGMENT);
+  assertNoSymlinks(dir);
+  if (!existsSync(dir)) return 0;
+  const dirStat = lstatSync(dir);
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return 0;
+  let cleared = 0;
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.json') && !name.includes('.json.tmp.')) continue;
+    const target = join(dir, name);
+    assertNoSymlinks(target);
+    const stat = lstatSync(target);
+    if (!stat.isFile() || stat.isSymbolicLink()) continue;
+    unlinkSync(target);
+    cleared += 1;
+  }
+  return cleared;
 }
 
 /**

@@ -243,6 +243,10 @@ export async function collectRemoteDoctorReport(
   // that don't implement find_orphans on /mcp don't hang. find_orphans
   // is a `read` scope op so even minimal-scope thin-clients can call it.
   if (!skipProbe) {
+    checks.push(await runWhoamiCapabilitiesCheck(config, clientSecret));
+  }
+
+  if (!skipProbe) {
     checks.push(await runOrphanRatioCheck(config));
   }
 
@@ -262,6 +266,197 @@ export async function collectRemoteDoctorReport(
   }
 
   return finalize(remote, checks, tokenRes.token.scope);
+}
+
+export interface WhoamiCapabilitiesPayload {
+  transport?: unknown;
+  scopes?: unknown;
+  profile?: unknown;
+  write_source?: unknown;
+  read_sources?: unknown;
+  read_shared?: unknown;
+  available_operations?: unknown;
+  access?: {
+    requester_scope?: {
+      state?: unknown;
+      refuses_at?: unknown;
+      reason?: unknown;
+      argv?: unknown;
+    };
+  };
+}
+
+function redactRemoteSecrets(text: string, config: GBrainConfig, extraSecret?: string): string {
+  let out = text;
+  const secrets = [
+    extraSecret,
+    config.remote_mcp?.oauth_client_secret,
+  ].filter((s): s is string => typeof s === 'string' && s.length > 0);
+  for (const secret of secrets) {
+    out = out.split(secret).join('[REDACTED]');
+  }
+  return out
+    .replace(/\bBearer\s+(?!key\b|token\b)[A-Za-z0-9._~+\/-]{6,}=*/g, 'Bearer [REDACTED]')
+    .replace(/(authorization\s*:\s*bearer\s+)\S+/gi, '$1[REDACTED]')
+    .replace(/client_secret=[^&\s"']+/gi, 'client_secret=[REDACTED]');
+}
+
+/**
+ * Pure evaluator for the `whoami_capabilities` thin-client doctor check.
+ * Verifies remote transport (`oauth` | `legacy`), surfaces `requester_scope_required`
+ * or empty `read_sources`, and reports `available_operations` count without ever
+ * failing a legitimate read-only grant (`write_source === null`).
+ */
+export function buildWhoamiCapabilitiesCheck(payload: WhoamiCapabilitiesPayload): RemoteCheck {
+  const transport = typeof payload.transport === 'string' ? payload.transport : null;
+  const scopes = Array.isArray(payload.scopes) ? payload.scopes.filter((s): s is string => typeof s === 'string') : null;
+  const profile = typeof payload.profile === 'string' ? payload.profile : null;
+  const writeSource = typeof payload.write_source === 'string' ? payload.write_source : null;
+  const readSources = Array.isArray(payload.read_sources)
+    ? payload.read_sources.filter((s): s is string => typeof s === 'string')
+    : null;
+  const readShared = payload.read_shared === true;
+  const availableOpsCount = Array.isArray(payload.available_operations) ? payload.available_operations.length : null;
+  const reqScope = payload.access?.requester_scope;
+  const reqScopeState = typeof reqScope?.state === 'string' ? reqScope.state : null;
+  const detail: Record<string, unknown> = {
+    transport,
+    scopes,
+    profile,
+    write_source: writeSource,
+    read_sources: readSources,
+    read_shared: readShared,
+    available_operations_count: availableOpsCount,
+    requester_scope_state: reqScopeState,
+  };
+
+  if (transport !== 'oauth' && transport !== 'legacy') {
+    return {
+      name: 'whoami_capabilities',
+      status: 'fail',
+      message: `whoami returned unexpected transport=${transport ?? 'missing'} (expected oauth or legacy)`,
+      detail,
+    };
+  }
+
+  if (reqScopeState === 'refused') {
+    const argv = Array.isArray(reqScope?.argv) ? reqScope.argv.filter((a): a is string => typeof a === 'string').join(' ') : null;
+    return {
+      name: 'whoami_capabilities',
+      status: 'fail',
+      message: `requester_scope_required: reads are refused until the brain host binds this connection to a member${argv ? ` (on host: ${argv})` : ''}.`,
+      detail: { ...detail, requester_scope_reason: typeof reqScope?.reason === 'string' ? reqScope.reason : null },
+    };
+  }
+
+  if (readSources !== null && readSources.length === 0 && !readShared) {
+    return {
+      name: 'whoami_capabilities',
+      status: 'warn',
+      message: `transport=${transport}: read_sources is empty (this connection cannot read any source; ask the brain host operator to grant a read source).`,
+      detail: { ...detail, empty_read_sources: true },
+    };
+  }
+
+  const opsLabel = availableOpsCount !== null ? `available_operations=${availableOpsCount}` : 'available_operations=unknown (older host)';
+  const writeLabel = writeSource ? `write_source=${writeSource}` : 'write_source=none (read-only)';
+  const readLabel = readSources ? `read_sources=[${readSources.join(',')}]` : 'read_sources=unspecified';
+
+  if (reqScopeState === 'grace') {
+    const refusesAt = typeof reqScope?.refuses_at === 'string' ? reqScope.refuses_at : null;
+    return {
+      name: 'whoami_capabilities',
+      status: 'warn',
+      message: `transport=${transport}, ${readLabel}, ${writeLabel}, ${opsLabel}; requester_scope grace period active${refusesAt ? ` (refuses at ${refusesAt})` : ''} — bind this connection on the brain host.`,
+      detail: { ...detail, refuses_at: refusesAt },
+    };
+  }
+
+  if (reqScopeState === 'unknown') {
+    return {
+      name: 'whoami_capabilities',
+      status: 'warn',
+      message: `transport=${transport}, ${readLabel}, ${writeLabel}, ${opsLabel}; host requester_scope policy could not be read.`,
+      detail,
+    };
+  }
+
+  return {
+    name: 'whoami_capabilities',
+    status: 'ok',
+    message: `transport=${transport}, ${readLabel}, ${writeLabel}, ${opsLabel}`,
+    detail,
+  };
+}
+
+/**
+ * Live thin-client capability check via `whoami`. Surfaces auth/unreachable
+ * failures, `requester_scope_required`, empty `read_sources`, and available
+ * operation count while keeping all credentials redacted.
+ */
+export async function runWhoamiCapabilitiesCheck(config: GBrainConfig, extraSecret?: string): Promise<RemoteCheck> {
+  let payload: WhoamiCapabilitiesPayload;
+  try {
+    const raw = await callRemoteTool(config, 'whoami', {}, { timeoutMs: 5000 });
+    payload = unpackToolResult<WhoamiCapabilitiesPayload>(raw);
+  } catch (e) {
+    const rawMsg = e instanceof Error ? e.message : String(e);
+    const message = redactRemoteSecrets(rawMsg, config, extraSecret);
+    if (e instanceof RemoteMcpError) {
+      const code = typeof e.detail?.code === 'string' ? e.detail.code : undefined;
+      const status = typeof e.detail?.status === 'number' ? e.detail.status : null;
+      if (code === 'requester_scope_required') {
+        return {
+          name: 'whoami_capabilities',
+          status: 'fail',
+          message: `requester_scope_required: ${message}`,
+          detail: { reason: 'requester_scope_required', code },
+        };
+      }
+      if (
+        e.reason === 'auth_after_refresh'
+        || status === 401
+        || status === 403
+        || isScopeErrorCode(e.detail?.code, e.detail?.canonical_code, e.detail?.reason)
+      ) {
+        return {
+          name: 'whoami_capabilities',
+          status: 'fail',
+          message: `whoami authentication/authorization failed: ${message}`,
+          detail: { reason: e.reason, ...(status !== null ? { status } : {}), ...(code ? { code } : {}) },
+        };
+      }
+      if (e.reason === 'tool_error' && (/unknown tool|not found|hidden|not allowed/i.test(message) || code === 'method_not_found' || code === 'permission_denied')) {
+        return {
+          name: 'whoami_capabilities',
+          status: 'warn',
+          message: `whoami not available on this host/surface: ${message}`,
+          detail: { reason: 'whoami_unavailable', ...(code ? { code } : {}) },
+        };
+      }
+      return {
+        name: 'whoami_capabilities',
+        status: 'fail',
+        message: `whoami failed (${e.reason}): ${message}`,
+        detail: { reason: e.reason, ...(status !== null ? { status } : {}), ...(code ? { code } : {}) },
+      };
+    }
+    return {
+      name: 'whoami_capabilities',
+      status: 'fail',
+      message: `whoami failed: ${message}`,
+      detail: { reason: 'error' },
+    };
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return {
+      name: 'whoami_capabilities',
+      status: 'fail',
+      message: 'whoami returned a non-object payload',
+      detail: { reason: 'parse' },
+    };
+  }
+  return buildWhoamiCapabilitiesCheck(payload);
 }
 
 /**
