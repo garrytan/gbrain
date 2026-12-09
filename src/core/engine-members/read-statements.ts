@@ -11,7 +11,7 @@ import type {TimelineRepairPage,TimelineHistoryQuery} from '../engine-sql/timeli
 import type {OriginPathPageRow} from '../engine-sql/repair-plan-scans.ts';
 import type {McpLifetimeUsageRow} from '../engine-sql/telemetry.ts';
 import type * as HandoverSql from '../engine-sql/handover-reads.ts';
-import type { SiblingCandidateQuery,SiblingCandidateRow } from '../engine-sql/entity-reads.ts';
+import type { RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery,SiblingCandidateRow } from '../engine-sql/entity-reads.ts';
 import type { FactWithdrawalClaim, FactWithdrawalClaimSpec } from '../engine.ts';
 import type { CallerPageAccessRow, PagePolicyPart } from '../engine-sql/page-visibility.ts';
 import type { PrivateOnlySlugScope } from '../engine-sql/page-visibility.ts';
@@ -90,6 +90,7 @@ export interface ReadStatementMembers {
   readSiblingGroupRows(sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }): Promise<SiblingCandidateRow[]>;
   readIdentitySiblingCandidates(sourceId: string, q: SiblingCandidateQuery): Promise<SiblingCandidateRow[]>;
   findExactSlug(sourceId: string, slugs: readonly string[], opts?: { retired?: boolean }): Promise<string | null>;
+  readRetirementHop(sourceId: string, slug: string, privacy: RetirementPrivacy): Promise<RetirementHopRow | null>;
   readFactWithdrawalClaim(spec: FactWithdrawalClaimSpec): Promise<FactWithdrawalClaim | null>;
   readPageWorldVisible(sourceId: string, slug: string): Promise<boolean>;
   readCallerPageAccess(pages: readonly { source_id: string; slug: string }[], opts: { policy: PagePolicyPart }): Promise<CallerPageAccessRow[]>;

@@ -272,14 +272,7 @@ export async function followRetirement(
   let current: string | null = slug;
   while (current && !seen.has(current) && seen.size <= MAX_RETIREMENT_HOPS) {
     seen.add(current);
-    const [row]: Array<{ slug: string; type: string | null; retired: boolean; target: string | null }> = await engine.executeRaw(
-      `SELECT p.slug, p.type, ${retiredPageSql('p')} AS retired,
-              COALESCE(NULLIF(btrim(p.frontmatter->>'superseded_by'), ''), NULLIF(btrim(p.frontmatter->>'merged_into'), '')) AS target
-         FROM pages p
-        WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL ${privacy}
-        LIMIT 1`,
-      [source_id, current],
-    );
+    const row = await engine.readRetirementHop(source_id, current, privacy ? 'caller' : 'none');
     if (!row) return null;
     if (!row.retired) return { slug: row.slug, type: row.type };
     current = row.target ? redirectSlug(row.target) : null;

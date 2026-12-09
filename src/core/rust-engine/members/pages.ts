@@ -17,6 +17,7 @@ export const PAGES_MEMBERS = {
   readSiblingGroupRows: 'pages',
   readIdentitySiblingCandidates: 'pages',
   findExactSlug: 'pages',
+  readRetirementHop: 'pages',
   findPagesByTitles: 'pages',
   readPageWorldVisible: 'pages',
   readCallerPageAccess: 'pages',

@@ -156,6 +156,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readSiblingGroupRows',
   'readIdentitySiblingCandidates',
   'findExactSlug',
+  'readRetirementHop',
   'readFeedbackStatus',
   'listAccessMemberRows',
   'isAccessStateUnreadable',

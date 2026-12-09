@@ -146,6 +146,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readSiblingGroupRows',
   'readIdentitySiblingCandidates',
   'findExactSlug',
+  'readRetirementHop',
   'readFeedbackStatus',
   'listAccessMemberRows',
   'isAccessStateUnreadable',
