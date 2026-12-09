@@ -663,6 +663,70 @@
       ],
       "pattern": "^out-of-scope:part5 \\.\\./engine-sql/access-credentials \\(typed engine member family; facade extraction preserves the existing call boundary and this census entry\\)',$",
       "reason": "1 occurrence: the SQL test helper describes the access-credentials implementation family, not a credential."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/engine-sql/jobs.ts"
+      ],
+      "pattern": "^claim_generation \\+ 1,$",
+      "reason": "1 occurrence: SQL increments the job claim generation; this is a column expression, not a credential."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/persistence/sync-holds.ts"
+      ],
+      "pattern": "^fence_repair' \\| 'content_repair', value: object\\): Promise<boolean> \\{$",
+      "reason": "1 occurrence: the hold metadata parameter uses two fixed TypeScript union members, not a key value."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/owner-ipc/typed-member-classes.ts"
+      ],
+      "pattern": "^listAccessTokens', setAccessTokenMinTrust: 'listAccessTokens',$",
+      "reason": "1 occurrence: two fixed confirming-read method names share this source line, not token values."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/owner-ipc/typed-member-classes.ts"
+      ],
+      "pattern": "^countOauthAccessTokens',$",
+      "reason": "3 occurrences: the fixed confirming-read method name counts OAuth access tokens, not a credential."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/owner-ipc/typed-member-classes.ts"
+      ],
+      "pattern": "^listAccessTokens',$",
+      "reason": "1 occurrence: the fixed confirming-read method name lists access tokens, not a token value."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "test/engine-parity/attest-rights.test.ts"
+      ],
+      "pattern": "^shown\\(await engine\\.readAccessTokenAttest\\(live\\), 'revoked_at'\\),$",
+      "reason": "1 occurrence: the parity assertion formats an awaited attestation row, not a token value."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "test/engine-parity/link-reads.test.ts"
+      ],
+      "pattern": "^note:false'\\);$",
+      "reason": "1 occurrence: the link-read fixture compares a page kind and boolean, not a private credential."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/store-members/vectors.ts"
+      ],
+      "pattern": "^storePagePolicy\\('searchTakesVector', o\\.excludePrivate, \\{ callerReaders: true \\}\\) \\?\\? null,$",
+      "reason": "1 occurrence: the fixed storePagePolicy call selects private-page filtering for vector search; this is a function expression, not a credential."
     }
   ]
 }

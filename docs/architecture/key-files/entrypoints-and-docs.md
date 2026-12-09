@@ -60,6 +60,8 @@ Current behavior and load-bearing invariants; history belongs in Git and CHANGEL
 
 - `openclaw.plugin.json` — ClawHub bundle manifest with installed/slot ID `gbrain-context-engine`, `kind: context-engine`, declared `contextEngines`, `tools` (`unfold`), and `conversationAccess` (`read`, required by OpenClaw `>= 2026.12.4` for `before_model_request`), valid config JSON Schema and root-level sensitive UI hints for database URL and API key. The `gbrain-context` registration alias does not make an old slot setting valid on current hosts. See `docs/mcp/OPENCLAW.md`.
 
+- `plugins/gbrain-context-engine/` + `scripts/generate-openclaw-context-engine-plugin.ts` + `scripts/lib/openclaw-slim-postgres.ts` — slim, self-contained OpenClaw `gbrain-context-engine` plugin directory (3 files: `index.js`, `openclaw.plugin.json`, `package.json`; under 1 MB; zero parent-directory, `bun:`, `.node`, or `.wasm` imports) designed for OpenClaw `>= 2026.12.4` `plugin-captures/` Gateway startup. Bundles `src/openclaw-context-engine.ts` with a lightweight Direct-Postgres adapter over `#postgres`, `pg-tls.ts`, and shared `engine-sql/*` helpers; defers Rung 3 inline LLM extraction to `gbrain sweep` after durable spooling. Regenerate via `bun run build:openclaw-plugin` (also wired into `bun run regen:all`, `check:openclaw-plugin`, and `scripts/release-restamp.ts`).
+
 - `recipes/` — Integration recipe files (YAML frontmatter + markdown setup instructions)
 
 - `skills/RESOLVER.md` — Skill routing table (based on the agent-fork AGENTS.md pattern) with `skills/manifest.json`: schema-author wired into the dispatcher with the full functional-area trigger list (compressed routing pattern per the dispatcher convention).
