@@ -5,7 +5,7 @@
  * exactly as before. The Rust engine builds the same row from its source members
  * (src/core/rust-engine/store-members/cli-reads-import.ts).
  */
-
+import { SYNC_DISPATCH_SQL as PERSISTENCE_SYNC_DISPATCH_SQL } from './persistence-state.ts';
 
 export interface SyncDispatchRow {
   /** Null when no source has the id. */
@@ -15,12 +15,8 @@ export interface SyncDispatchRow {
   modes: unknown[];
 }
 
-/** $1 is the source id. One row always: the source's columns are null when no source has the id. */
-export const SYNC_DISPATCH_SQL = `SELECT s.id, s.archived, s.config, s.incarnation::text AS incarnation, s.local_path,
-  EXISTS(SELECT 1 FROM persistence_source_bindings b WHERE b.source_id=s.id AND b.source_incarnation=s.incarnation) AS claimed,
-  EXISTS(SELECT 1 FROM source_ingestion_receipts r WHERE r.source_id=s.id AND r.source_incarnation=s.incarnation AND r.profile='company-brain') AS company_receipt,
-  (SELECT COALESCE(jsonb_agg(m.enabled), '[]'::jsonb) FROM (SELECT enabled FROM persistence_brain WHERE singleton=1) m) AS modes
-  FROM (SELECT $1::text AS want) w LEFT JOIN sources s ON s.id=w.want`;
+/** The canonical persistence-state statement, re-exported from the sync-routing member's home. */
+export const SYNC_DISPATCH_SQL = PERSISTENCE_SYNC_DISPATCH_SQL;
 
 /** The routing row of `sourceId`: the source row, its claim and company-brain receipt, and the brain's persistence mode. */
 export async function readSyncDispatchRow(exec: { executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]> }, sourceId: string): Promise<SyncDispatchRow | undefined> {
