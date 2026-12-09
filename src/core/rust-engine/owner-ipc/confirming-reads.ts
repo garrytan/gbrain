@@ -140,6 +140,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listArchivedSourceRows',
   'countSourcePages',
   'listFactsForRelevance',
+  'listFactQuotedPageMatches',
   'readGraduationGateRow',
   'readAccessStoreConfig',
   'listRekeyLosers',

@@ -157,6 +157,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listArchivedSourceRows',
   'countSourcePages',
   'listFactsForRelevance',
+  'listFactQuotedPageMatches',
   'readAccessStoreConfig',
   'listRekeyLosers',
   'readSiblingGroupRows',

@@ -64,6 +64,8 @@ export interface FactsStatementMembers {
   readAccessTokenReceiptGrant(tokenId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.ReceiptTokenGrant | undefined>;
   matchHeadStems(heads: readonly string[], terms: readonly string[]): Promise<FactsTrustSql.HeadStemRow[]>;
   listFactsForRelevance(q: FactsTrustSql.FactRelevanceQuery): Promise<FactsTrustSql.FactRelevanceRow[]>;
+  /** Each page of one of `pageTypes` a fact of `ids` was taken from, with whether the page changed after the fact was saved (search/transcript-quote.ts). */
+  listFactQuotedPageMatches(opts: Parameters<typeof FactsTrustSql.listFactQuotedPageMatches>[1]): Promise<FactsTrustSql.FactQuotedPageMatch[]>;
   deletePurgedPageTrustProposals(sourceId: string, pageId: number, factIds: number[], takeIds: number[]): Promise<number>;
   /** The page's first 1000 facts by id (outcome markers included; the caller drops them): the journal sweep's claims. Reads facts. */
   listPurgeClaimFacts(sourceId: string, slug: string): Promise<PagePurgeSql.PurgeClaimFactRow[]>;

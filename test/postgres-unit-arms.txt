@@ -224,6 +224,7 @@ test/engine-parity/fact-purge-writes-direct.test.ts
 test/engine-parity/fact-relevance-direct.test.ts
 test/engine-parity/fact-subject-reads-direct.test.ts
 test/engine-parity/fact-write-reads-direct.test.ts
+test/engine-parity/facts-quoted-page-matches.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/fence-checkpoint-writes.test.ts
 test/engine-parity/fence-fact-writes-direct.test.ts

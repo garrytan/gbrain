@@ -400,6 +400,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listFactIdsBySourcePrefix': OOS.part5_facts,
   'listFactsAboveWriter': OOS.part5_trust_fence,
   'listFactsForRelevance': OOS.part5_facts_trust,
+  'listFactQuotedPageMatches': OOS.part5_facts_trust,
   'listFenceCandidateRecords': OOS.part5_doctor_checkpoints,
   'listFenceCensusPagesById': OOS.part5_fence_census,
   'listFenceCensusPagesUpdated': OOS.part5_fence_census,

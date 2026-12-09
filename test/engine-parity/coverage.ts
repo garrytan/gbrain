@@ -137,6 +137,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   source_archive_direct: ['archiveSource','listArchivedSourceRows'],
   source_page_count_direct: ['countSourcePages'],
   fact_relevance_direct: ['listFactsForRelevance'],
+  fact_quoted_page_matches: ['listFactQuotedPageMatches'],
   purge_trust_proposals_direct: ['deletePurgedPageTrustProposals'],
   access_member_insert_direct: ['insertAccessMember'],
   rename_alias_direct: ['recordRenameAlias'],

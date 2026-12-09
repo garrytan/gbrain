@@ -45,6 +45,7 @@ export const FACTS_MEMBERS = {
   listArchivedSourceRows: 'sources',
   archiveSource: 'sources',
   listFactsForRelevance: 'facts',
+  listFactQuotedPageMatches: 'facts',
   deletePurgedPageTrustProposals: 'facts',
   listPurgeClaimFacts: 'facts',
   listPurgeClaimTakes: 'facts',
