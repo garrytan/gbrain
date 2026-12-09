@@ -216,16 +216,12 @@ export interface ReferenceGroup {
 export async function readReferrerGroups(engine: BrainEngine, scope: ReferrerScope): Promise<{ total: number; groups: ReferenceGroup[] }> {
   const t = await targetPages(engine, scope);
   const pairs = typeAliasPairs(scope.pack);
-  // Per-type totals by hash aggregate, then a bounded top-N per type (no full sort of the referrers).
-  const raw = await engine.executeRaw<RawRow>(
-    `${referrersCte(scope)},
-     counts AS (SELECT canonical_type, count(*)::int AS n FROM typed GROUP BY canonical_type)
-     SELECT x.id, x.slug, x.source_id, x.type, c.canonical_type, ${dateText('x.d')} AS d, c.n AS gtotal
-       FROM counts c CROSS JOIN LATERAL (
-         SELECT * FROM typed t WHERE t.canonical_type = c.canonical_type ORDER BY t.d DESC NULLS LAST, t.source_id, t.slug LIMIT $6
-       ) x
-      ORDER BY c.canonical_type, x.d DESC NULLS LAST, x.source_id, x.slug`,
-    [t.sources, t.slugs, scope.referrerSources, pairs.stored, pairs.canonical, GROUP_ROW_CAP]);
+  // Per-type totals, then a bounded top-N per type (engine-sql/link-temporal.ts readReferrerGroupRows).
+  const raw: RawRow[] = await engine.readReferrerGroupRows(t, {
+    referrerSources: scope.referrerSources, storedTypes: pairs.stored, canonicalTypes: pairs.canonical,
+    excludePrivate: scope.excludePrivate, eligibility: scope.eligibility, includeQuarantined: scope.includeQuarantined,
+    perGroup: GROUP_ROW_CAP,
+  });
   const byType = new Map<string, RawRow[]>();
   for (const r of raw) byType.set(r.canonical_type, [...(byType.get(r.canonical_type) ?? []), r]);
   const order = [...byType.entries()].sort(([a, x], [b, y]) => (y[0]!.d ?? '').localeCompare(x[0]!.d ?? '') || a.localeCompare(b));
@@ -421,24 +417,16 @@ export async function readTargetReferences(engine: BrainEngine,
   expanded.forEach((e, i) => e.slugs.forEach((slug, j) => { sources.push(e.sources[j]!); slugs.push(slug); idx.push(i); }));
   const pairs = typeAliasPairs(scope.pack);
   const recordTypes = canonicalRecordTypes(opts.recordTypes, scope.pack);
-  const base = [sources, slugs, idx, scope.referrerSources, pairs.stored, pairs.canonical];
   const expired = () => opts.isExpired?.() === true;
-  const counts = await engine.executeRaw<{ i: number; canonical_type: string | null; n: number }>(
-    `${referrersCteBatched(scope)}
-     SELECT i, NULL::text AS canonical_type, count(*)::int AS n FROM typed GROUP BY i
-     UNION ALL
-     SELECT i, canonical_type, count(*)::int AS n FROM typed WHERE canonical_type = ANY($7::text[]) GROUP BY i, canonical_type`,
-    [...base, recordTypes]);
+  // Per-target totals and record-type totals, then the newest records per target (engine-sql/link-temporal.ts
+  // readReferrerTargetCounts, readReferrerRecordCandidates).
+  const target = { sources, slugs, indexes: idx };
+  const countScope = { referrerSources: scope.referrerSources, storedTypes: pairs.stored, canonicalTypes: pairs.canonical,
+    excludePrivate: scope.excludePrivate, eligibility: scope.eligibility, includeQuarantined: scope.includeQuarantined, recordTypes };
+  const counts = await engine.readReferrerTargetCounts(target, countScope);
   if (expired()) throw new ReferencesDeadlineError();
   const perTarget = opts.perTarget ?? RECORD_ROWS_PER_TARGET;
-  const candidates = recordTypes.length ? await engine.executeRaw<RecordCandidate>(
-    `${referrersCteBatched(scope)}
-     SELECT x.i, x.id, x.slug, x.source_id, x.canonical_type, ${dateText('x.d')} AS d
-       FROM (SELECT DISTINCT i FROM tgt) q CROSS JOIN LATERAL (
-         SELECT * FROM typed t WHERE t.i = q.i AND t.canonical_type = ANY($7::text[])
-          ORDER BY t.d DESC NULLS LAST, t.source_id, t.slug LIMIT $8
-       ) x
-      ORDER BY x.i, x.d DESC NULLS LAST, x.source_id, x.slug`, [...base, recordTypes, perTarget]) : [];
+  const candidates: RecordCandidate[] = recordTypes.length ? await engine.readReferrerRecordCandidates(target, { ...countScope, perTarget }) : [];
   if (expired()) throw new ReferencesDeadlineError();
   let left = opts.perCall ?? RECORD_ROWS_PER_CALL;
   const kept: RecordCandidate[] = [];
@@ -476,9 +464,7 @@ async function hydrateRecords(engine: BrainEngine, rows: RecordCandidate[],
   if (!rows.length) return [];
   const ids = [...new Set(rows.map(r => Number(r.id)))];
   const [pages, meta] = await Promise.all([
-    engine.executeRaw<{ id: number; title: string | null; date_source: string }>(
-      `SELECT id, title, CASE WHEN effective_date IS NULL THEN 'updated_at' ELSE COALESCE(effective_date_source, 'effective_date') END AS date_source
-         FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`, [ids]),
+    engine.readReferrerRecordPages(ids),
     readRecordMetadata(engine, ids, scope),
   ]);
   const byId = new Map(pages.map(p => [Number(p.id), p]));

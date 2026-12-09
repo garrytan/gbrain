@@ -285,7 +285,7 @@ export interface FactsStatementMembers {
   /** Marks each derived row of `table` as needing re-derivation; `hiddenNow` names the pages this call just hid (#9653). */
   markNeedsRederive(table: string, ids: string[], sourceId: string, requestId: string | null, reason: string, hiddenNow: string[]): Promise<void>;
   /** Every active conversation slot row of the given slots under the pool read policy, by valid_from, id. */
-  listSlotRows(scope: FactsTrustSql.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>): Promise<FactsRecallSql.SlotFactRow[]>;
+  listSlotRows(scope: FactsTrustSql.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>, opts?: FactsRecallSql.SlotRowsOptions): Promise<FactsRecallSql.SlotFactRow[]>;
 
   /**
    * Declares persistence protocol 2 for the current transaction (`gbrain.persistence_protocol`), with the durable-write
@@ -307,5 +307,9 @@ export interface FactsStatementMembers {
 
   /** Registers a local writer unless its id or credential hash is already registered; true when this call inserted the row. */
   insertLocalWriterRow(row: LocalWriterInsert): Promise<boolean>;
+
+  /** The entity card's exact active-fact count under its visibility, privacy and read eligibility. */
+  countWorldFacts(opts: FactsCycleSql.EntityFactCountOpts): Promise<number>;
+
 
 }

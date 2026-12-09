@@ -113,3 +113,78 @@ export function referrerPageDetailsSql(): string {
             trust_tier, write_origin, ${activationSuppressedSql('pages', 'pages')} AS flagged, frontmatter
        FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`;
 }
+
+
+
+/**
+ * The batched variant of `referrersCte`: the same membership, filters and
+ * date, with a target index `i` on every row so many entities are read in
+ * one statement. Params $1..$3 are the targets (sources, slugs, indexes);
+ * $4 referrer sources; $5/$6 the stored type aliases and their canonical types.
+ */
+export function referrersCteBatched(scope: ReferrerSqlScope): string {
+  const { targetPriv, linkPriv, pagePriv, pageTrust } = referrerFilters(scope);
+  return `WITH tgt AS MATERIALIZED (
+      SELECT k.i, t.id FROM pages t JOIN unnest($1::text[], $2::text[], $3::int[]) AS k(s, g, i) ON t.source_id = k.s AND t.slug = k.g
+       WHERE t.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 't')}${targetPriv}
+    ),
+    refs AS MATERIALIZED (
+      SELECT DISTINCT tg.i, l.from_page_id AS id FROM links l JOIN tgt tg ON l.to_page_id = tg.id WHERE true${linkPriv}
+    ),
+    typed AS MATERIALIZED (
+      SELECT r.i, f.id, f.slug, f.source_id, f.type,
+             COALESCE(f.effective_date, f.updated_at) AS d,
+             COALESCE(($6::text[])[array_position($5::text[], f.type)], NULLIF(f.type, ''), 'untyped') AS canonical_type
+        FROM refs r JOIN pages f ON f.id = r.id
+       WHERE f.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'f')} AND f.source_id = ANY($4::text[])
+         AND NOT EXISTS (SELECT 1 FROM tgt x WHERE x.i = r.i AND x.id = f.id)${pagePriv}${pageTrust}
+    )`;
+}
+
+
+/**
+ * The batched card counts (engine-sql/link-temporal.ts readReferrerTargetCounts): per target index its referrer total
+ * (`canonical_type` NULL) and its total for each record type. Params: the six of `referrersCteBatched`, then $7 the
+ * canonical record types.
+ */
+export function referrerTargetCountsSql(scope: ReferrerSqlScope): string {
+  return `${referrersCteBatched(scope)}
+     SELECT i, NULL::text AS canonical_type, count(*)::int AS n FROM typed GROUP BY i
+     UNION ALL
+     SELECT i, canonical_type, count(*)::int AS n FROM typed WHERE canonical_type = ANY($7::text[]) GROUP BY i, canonical_type`;
+}
+
+
+/**
+ * The batched record candidates: per target index the newest referrers of the record types. Params: the six of
+ * `referrersCteBatched`, then $7 the canonical record types and $8 the rows kept per index.
+ */
+export function referrerRecordCandidatesSql(scope: ReferrerSqlScope): string {
+  return `${referrersCteBatched(scope)}
+     SELECT x.i, x.id, x.slug, x.source_id, x.canonical_type, ${dateText('x.d')} AS d
+       FROM (SELECT DISTINCT i FROM tgt) q CROSS JOIN LATERAL (
+         SELECT * FROM typed t WHERE t.i = q.i AND t.canonical_type = ANY($7::text[])
+          ORDER BY t.d DESC NULLS LAST, t.source_id COLLATE "C", t.slug COLLATE "C" LIMIT $8
+       ) x
+      ORDER BY x.i, x.d DESC NULLS LAST, x.source_id COLLATE "C", x.slug COLLATE "C"`;
+}
+
+
+/** The titles and date sources of the record pages kept (`$1` the page ids, as int[]). */
+export const REFERRER_RECORD_PAGES_SQL = `SELECT id, title, CASE WHEN effective_date IS NULL THEN 'updated_at' ELSE COALESCE(effective_date_source, 'effective_date') END AS date_source
+         FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`;
+
+
+/**
+ * The card's groups: per-type totals by hash aggregate, then a bounded top-N per canonical type (no full sort of the
+ * referrers). Params: the five of `referrersCte`, then $6 the per-group cap.
+ */
+export function referrerGroupsSql(scope: ReferrerSqlScope): string {
+  return `${referrersCte(scope)},
+     counts AS (SELECT canonical_type, count(*)::int AS n FROM typed GROUP BY canonical_type)
+     SELECT x.id, x.slug, x.source_id, x.type, c.canonical_type, ${dateText('x.d')} AS d, c.n AS gtotal
+       FROM counts c CROSS JOIN LATERAL (
+         SELECT * FROM typed t WHERE t.canonical_type = c.canonical_type ORDER BY t.d DESC NULLS LAST, t.source_id COLLATE "C", t.slug COLLATE "C" LIMIT $6
+       ) x
+      ORDER BY c.canonical_type COLLATE "C", x.d DESC NULLS LAST, x.source_id COLLATE "C", x.slug COLLATE "C"`;
+}

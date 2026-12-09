@@ -1,3 +1,4 @@
+import type { BodyManifestOutline } from '../../engine-sql/export-reads.ts';
 import type { NormalizedFenceLines } from '../../engine-sql/export-reads.ts';
 import type { SegmentedPageHead } from '../../engine-sql/export-reads.ts';
 import type { BodyManifestRow } from '../../engine-sql/export-reads.ts';
@@ -48,3 +49,9 @@ export const listForcedCutSeqs: StoreMember<[pageId: number, generation: number]
 /** A segmented body read: the size the newest segmented version of a generation records (`cli_reads::export::read_segmented_version_body_bytes`). */
 export const readSegmentedVersionBodyBytes: StoreMember<[pageId: number, generation: number], number | null> = async (brain, pageId, generation) =>
   (await storeCall({ member: 'readSegmentedVersionBodyBytes' }, () => brain.readSegmentedVersionBodyBytes(pageId, generation))) ?? null;
+
+
+
+/** A segmented outline read: the facts slots and stored outline of the named occurrences in one generation (`cli_reads::export::read_body_manifest_outline`). */
+export const readBodyManifestOutline: StoreMember<[pageId: number, occurrenceIds: readonly number[], generation: number], BodyManifestOutline[]> = (brain, pageId, occurrenceIds, generation) =>
+  storeCall({ member: 'readBodyManifestOutline' }, () => brain.readBodyManifestOutline(pageId, [...occurrenceIds], generation));

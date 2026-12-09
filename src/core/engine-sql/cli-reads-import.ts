@@ -29,100 +29,115 @@ export async function listGuestSourceIds(exec: LegacyUnscopedRead, sourceIds: re
 const CONFIG_GUEST_SQL = "COALESCE(s.config->>'guest' = 'true', false)";
 
 const guestSqlFor = (tableGuest: boolean) => (config: string, id: string): string => (tableGuest ? guestSourceSql(config, id) : `COALESCE(${config}->>'guest' = 'true', false)`);
-
-// C3 (source precedence, eligibility/precedence.ts): each page's class rides with its trust fields.
-const trustColumns = (tableGuest: boolean) => sqlFragment`pages.id, pages.source_id, pages.slug, trust_tier, write_origin, ${trustedSql(activationSuppressedSql('pages', 'pages'))} AS flagged,
-  ${trustedSql(tableGuest ? guestSourceSql('s.config', 'pages.source_id') : CONFIG_GUEST_SQL)} AS guest,
-  ${trustedSql(precedenceSql({ source: 's', sourceId: 'pages.source_id', guest: guestSqlFor(tableGuest)('s.config', 'pages.source_id'), page: 'pages' }))} AS precedence
+const trustColumns = (tableGuest: boolean) => {
+    const guest = guestPredicateSql(tableGuest, 's.config', 'pages.source_id');
+    return sqlFragment `pages.id, pages.source_id, pages.slug, trust_tier, write_origin, ${trustedSql(activationSuppressedSql('pages', 'pages'))} AS flagged,
+  ${trustedSql(guestPredicateSql(tableGuest, 's.config', 'pages.source_id'))} AS guest,
+  ${trustedSql(precedenceSql({ source: 's', sourceId: 'pages.source_id', guest, page: 'pages' }))} AS precedence
   FROM pages LEFT JOIN sources s ON s.id = pages.source_id`;
+};
 
 const ROW_TRUST_TABLES = { facts: 'facts', takes: 'takes', timeline_entries: 'timeline_entries' } as const;
-
 /**
  * The trust rows of fact, take or timeline rows by id: the statement `stampRowTrust` (eligibility/stamp.ts) ran through
- * `executeRaw`. A timeline row has no supersede proposals, so its `contested` is null.
+ * `executeRaw`. A timeline row has no supersede proposals, so its `contested` is null. C3: a fact's `precedence` is its
+ * source's class, or approved when it came from an allowed-claims page (eligibility/precedence.ts); a take or timeline row has
+ * none. A brain whose schema is behind the guest-notes migration reads the guest flag from the config alone.
  */
 export async function readRowTrustRows(exec: LegacyUnscopedRead, lookup: RowTrustLookup): Promise<RowTrustRow[]> {
-  const table = ROW_TRUST_TABLES[lookup.table];
-  if (!table) throw new Error(`readRowTrustRows: unknown table ${JSON.stringify(lookup.table)}`);
-  if (lookup.ids.length === 0) return [];
-  if (table === 'facts') {
-    // C3: a fact's precedence is its source's class, or approved when it came from an allowed-claims page. A brain whose
-    // schema is behind the guest-notes migration reads the guest flag from the config alone, as withGuestSourceSql does.
-    const read = async (tableGuest: boolean): Promise<RowTrustRow[]> => {
-      const { text, params } = renderFragment(sqlFragment`SELECT r.id, r.trust_tier, r.write_origin, ${trustedSql(activationSuppressedSql(table, 'r'))} AS flagged,
-        ${trustedSql(contestedRefSql(table, 'r'))} AS contested, ${trustedSql(precedenceSql({ source: 'rs', sourceId: 'r.source_id', guest: guestSqlFor(tableGuest)('rs.config', 'r.source_id'), page: 'rp' }))} AS precedence
+    const table = ROW_TRUST_TABLES[lookup.table];
+    if (!table)
+        throw new Error(`readRowTrustRows: unknown table ${JSON.stringify(lookup.table)}`);
+    if (lookup.ids.length === 0)
+        return [];
+    const run = async (tableGuest: boolean): Promise<RowTrustRow[]> => {
+        const guest = guestPredicateSql(tableGuest, 'rs.config', 'r.source_id');
+        const { text, params } = renderFragment(table === 'facts'
+            ? sqlFragment `SELECT r.id, r.trust_tier, r.write_origin, ${trustedSql(activationSuppressedSql(table, 'r'))} AS flagged,
+        ${trustedSql(contestedRefSql(table, 'r'))} AS contested,
+        ${trustedSql(precedenceSql({ source: 'rs', sourceId: 'r.source_id', guest, page: 'rp' }))} AS precedence,
+        (r.row_num IS NOT NULL) AS fenced, r.source_markdown_slug
         FROM facts r LEFT JOIN sources rs ON rs.id = r.source_id
-        LEFT JOIN pages rp ON rp.source_id = r.source_id AND rp.slug = r.source_markdown_slug AND rp.deleted_at IS NULL WHERE r.id = ANY(${[...lookup.ids]}::bigint[])`);
-      return (await exec.executeRaw<RowTrustRow>(text, params)).map(row => ({ ...row, id: Number(row.id) }));
+        LEFT JOIN pages rp ON rp.source_id = r.source_id AND rp.slug = r.source_markdown_slug AND rp.deleted_at IS NULL
+        WHERE r.id = ANY(${[...lookup.ids]}::bigint[])`
+            : sqlFragment `SELECT r.id, r.trust_tier, r.write_origin, ${trustedSql(activationSuppressedSql(table, 'r'))} AS flagged,
+        ${trustedSql(table === 'timeline_entries' ? 'NULL' : contestedRefSql(table, 'r'))} AS contested FROM ${trustedSql(table)} r WHERE r.id = ANY(${[...lookup.ids]}::bigint[])`);
+        return (await exec.executeRaw<Omit<RowTrustRow, 'precedence'> & {
+            precedence?: string | null;
+        }>(text, params))
+            .map(row => ({ ...row, id: Number(row.id), precedence: row.precedence ?? null }));
     };
-    try { return await read(true); } catch (e) {
-      if (!isMissingSchemaObject(e, 'table', 'guest_sources')) throw e;
-      return read(false);
+    if (table !== 'facts')
+        return run(true);
+    try {
+        return await run(true);
     }
-  }
-  const { text, params } = renderFragment(sqlFragment`SELECT r.id, r.trust_tier, r.write_origin, ${trustedSql(activationSuppressedSql(table, 'r'))} AS flagged,
-    ${trustedSql(table === 'timeline_entries' ? 'NULL' : contestedRefSql(table, 'r'))} AS contested FROM ${trustedSql(table)} r WHERE r.id = ANY(${[...lookup.ids]}::bigint[])`);
-  return (await exec.executeRaw<RowTrustRow>(text, params)).map(row => ({ ...row, id: Number(row.id) }));
+    catch (e) {
+        if (!isMissingSchemaObject(e, 'table', 'guest_sources'))
+            throw e;
+        return run(false);
+    }
 }
-
 /**
  * The trust rows of pages by id and by (source_id, slug): `byId` marks the rows found by id. A brain whose schema is
  * behind the guest-notes migration reads the guest flag from the config alone, as withGuestSourceSql does.
  */
 export async function readPageTrustRows(exec: LegacyUnscopedRead, lookup: PageTrustLookup): Promise<PageTrustRow[]> {
-  const ids = lookup.ids ?? [];
-  const keys = lookup.keys ?? [];
-  const read = async (tableGuest: boolean): Promise<PageTrustRow[]> => {
-    const found: PageTrustRow[] = [];
-    if (ids.length) {
-      const { text, params } = renderFragment(sqlFragment`SELECT ${trustColumns(tableGuest)} WHERE pages.id = ANY(${[...ids]}::int[])`);
-      for (const row of await exec.executeRaw<Omit<PageTrustRow, 'byId'>>(text, params)) found.push({ ...row, byId: true });
-    }
-    if (keys.length) {
-      const { text, params } = renderFragment(sqlFragment`SELECT ${trustColumns(tableGuest)}
+    const ids = lookup.ids ?? [];
+    const keys = lookup.keys ?? [];
+    const read = async (tableGuest: boolean): Promise<PageTrustRow[]> => {
+        const found: PageTrustRow[] = [];
+        if (ids.length) {
+            const { text, params } = renderFragment(sqlFragment `SELECT ${trustColumns(tableGuest)} WHERE pages.id = ANY(${[...ids]}::int[])`);
+            for (const row of await exec.executeRaw<Omit<PageTrustRow, 'byId'>>(text, params))
+                found.push({ ...row, byId: true });
+        }
+        if (keys.length) {
+            const { text, params } = renderFragment(sqlFragment `SELECT ${trustColumns(tableGuest)}
           WHERE ${trustedSql(lookup.includeDeleted ? '' : 'pages.deleted_at IS NULL AND ')}(pages.source_id, pages.slug) IN (SELECT * FROM unnest(${keys.map(k => k.source_id)}::text[], ${keys.map(k => k.slug)}::text[]))`);
-      for (const row of await exec.executeRaw<Omit<PageTrustRow, 'byId'>>(text, params)) found.push({ ...row, byId: false });
+            for (const row of await exec.executeRaw<Omit<PageTrustRow, 'byId'>>(text, params))
+                found.push({ ...row, byId: false });
+        }
+        return found;
+    };
+    try {
+        return await read(true);
     }
-    return found;
-  };
-  try { return await read(true); } catch (e) {
-    if (!isMissingSchemaObject(e, 'table', 'guest_sources')) throw e;
-    return read(false);
-  }
+    catch (e) {
+        if (!isMissingSchemaObject(e, 'table', 'guest_sources'))
+            throw e;
+        return read(false);
+    }
 }
-
 /**
- * Every source, `default` first, then by id (as `loadAllSources` orders them), with the columns `loadAllSources` reads. A brain whose schema lacks
+ * Every source, `default` first, then by id in byte order (`COLLATE "C"`, on any Postgres locale), with the columns `loadAllSources` reads. A brain whose schema lacks
  * `newest_content_at` (pre-v109) is read again without it, and one that also lacks `archived` (pre-v0.26.5) with the historical minimal columns, so a brain
  * that has `archived` always reports it.
  */
 export async function listSourceRecords(exec: RawQuery, attempt: <T>(run: (exec: RawQuery) => Promise<T>) => Promise<T> = run => run(exec)): Promise<SourceRecordRow[]> {
-  // `attempt` runs one shape as its own read: an engine that reads under a deadline puts each in its own transaction, which a missing-column error would otherwise leave failed for the next shape.
-  const read = (sql: string) => attempt(e => e.executeRaw<SourceRecordRow>(sql));
-  try {
-    return await read(
-      `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at, archived, newest_content_at
+    // `attempt` runs one shape as its own read: an engine that reads under a deadline puts each in its own transaction, which a missing-column error would otherwise leave failed for the next shape.
+    const read = (sql: string) => attempt(e => e.executeRaw<SourceRecordRow>(sql));
+    try {
+        return await read(`SELECT id, name, local_path, last_commit, last_sync_at, config, created_at, archived, newest_content_at
          FROM sources
-       ORDER BY (id = 'default') DESC, id`,
-    );
-  } catch (err) {
-    if (!isUndefinedColumnError(err)) throw err;
-  }
-  try {
-    return await read(
-      `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at, archived
+       ORDER BY (id = 'default') DESC, id COLLATE "C"`);
+    }
+    catch (err) {
+        if (!isUndefinedColumnError(err))
+            throw err;
+    }
+    try {
+        return await read(`SELECT id, name, local_path, last_commit, last_sync_at, config, created_at, archived
          FROM sources
-       ORDER BY (id = 'default') DESC, id`,
-    );
-  } catch (err) {
-    if (!isUndefinedColumnError(err)) throw err;
-  }
-  return read(
-    `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at
+       ORDER BY (id = 'default') DESC, id COLLATE "C"`);
+    }
+    catch (err) {
+        if (!isUndefinedColumnError(err))
+            throw err;
+    }
+    return read(`SELECT id, name, local_path, last_commit, last_sync_at, config, created_at
        FROM sources
-     ORDER BY (id = 'default') DESC, id`,
-  );
+     ORDER BY (id = 'default') DESC, id COLLATE "C"`);
 }
 
 /** One source's config and incarnation, or null for an unknown id (the company-brain profile read). */
@@ -148,13 +163,17 @@ export async function readGuestSourceRow(exec: RawQuery, sourceId: string): Prom
   const [row] = await exec.executeRaw<GuestSourceLookupRow>(text, params);
   return row ?? { hidden: false, source_id: null, writers: null, trust_ceiling: null };
 }
-
 /** Driver-tolerant 42703 detector (the copy sources-load.ts keeps for its single-row read). */
 function isUndefinedColumnError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const e = err as { code?: string; message?: string };
-  if (e.code === '42703') return true;
-  return typeof e.message === 'string' && /column .* does not exist/i.test(e.message);
+    if (!err || typeof err !== 'object')
+        return false;
+    const e = err as {
+        code?: string;
+        message?: string;
+    };
+    if (e.code === '42703')
+        return true;
+    return typeof e.message === 'string' && /column .* does not exist/i.test(e.message);
 }
 /** The database clock as a UTC ISO string with microseconds, independent of the session's DateStyle. */
 export async function readDatabaseClock(exec: LegacyUnscopedRead): Promise<string> {
@@ -188,3 +207,10 @@ export async function hasGuestSource(exec: LegacyUnscopedRead): Promise<boolean>
     }>(`SELECT EXISTS (SELECT 1 FROM sources read_source WHERE ${guestSourceSql('read_source.config', 'read_source.id')}) AS present`);
     return row?.present !== false;
 }
+
+
+/** The guest flag of a brain whose schema is behind the guest-notes migration: the config record alone (guests/marker.ts withGuestSourceSql). */
+const configGuestSql = (config: string) => `COALESCE(${config}->>'guest' = 'true', false)`;
+
+/** The guest predicate over caller-given constant aliases: the table-backed one, or the config record alone. */
+const guestPredicateSql = (tableGuest: boolean, config: string, id: string) => (tableGuest ? guestSourceSql(config, id) : configGuestSql(config));

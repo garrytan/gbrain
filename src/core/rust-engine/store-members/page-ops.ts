@@ -1,3 +1,6 @@
+import { overlayStoreSnapshots } from '../snapshot-overlay.ts';
+import { storeNormalizer } from '../snapshot-overlay.ts';
+import type { StoreSnapshot } from '../snapshot-overlay.ts';
 import { TrustFloorError } from '../../engine-errors.ts';
 import { WHOKNOWS_KEYS } from './private-provenance.ts';
 /**
@@ -64,22 +67,27 @@ export const readPageSnapshotsBatch: StoreMember<
   const { absentIsNull, ...options } = takeOptions('readPageSnapshotsBatch', opts, ['maxBytes', 'includeDeleted', 'absentIsNull']);
   const snapshots = new Map<string, PageSnapshot>();
   if (!refs.length) return { snapshots, covered: 0 };
-  const batch: { covered: number; snapshots: Array<PageSnapshot | null> } = await storeCall({ member: 'readPageSnapshotsBatch' }, () =>
+  const stored = new Map<string, StoreSnapshot>();
+  const batch: { covered: number; snapshots: Array<StoreSnapshot | null> } = await storeCall({ member: 'readPageSnapshotsBatch' }, () =>
     brain.readPageSnapshotsBatch(refs.map((r) => ({ slug: r.slug, sourceId: r.sourceId })), options));
   for (const [i, snapshot] of batch.snapshots.entries()) {
     const ref = refs[i]!;
     const key = pageSnapshotKey(ref.sourceId, ref.slug);
     if (snapshot) {
-      snapshots.set(key, { ...snapshot, page: toGetPage(snapshot.page) });
+      stored.set(key, { ...snapshot, page: toGetPage(snapshot.page) });
       continue;
     }
     // PGLite reads an absent ref again through readPageSnapshot (same exact key), unless absentIsNull; an empty
-    // source id names no source there, while the store would widen it to every source.
+    // source id names no source there, while the store would widen it to every source. `exactSlug` keeps the key exact:
+    // the store would otherwise lowercase it and answer a different page for a slug with capitals.
     if (absentIsNull || ref.sourceId === '') continue;
-    const again: PageSnapshot | null = await storeCall({ member: 'readPageSnapshotsBatch', slug: ref.slug }, () =>
-      brain.readPageSnapshot(ref.slug, { sourceId: ref.sourceId, ...(options.includeDeleted ? { includeDeleted: true } : {}) }));
-    if (again) snapshots.set(key, { ...again, page: toGetPage(again.page) });
+    const again: StoreSnapshot | null = await storeCall({ member: 'readPageSnapshotsBatch', slug: ref.slug }, () =>
+      brain.readPageSnapshot(ref.slug, { sourceId: ref.sourceId, exactSlug: true, ...(options.includeDeleted ? { includeDeleted: true } : {}) }));
+    if (again) stored.set(key, { ...again, page: toGetPage(again.page) });
   }
+  // One overlay of every page, the store normalizing the fence text of those with ledger rows to apply in one call.
+  const overlaid = await overlayStoreSnapshots(storeNormalizer(brain), [...stored.values()]);
+  [...stored.keys()].forEach((key, i) => snapshots.set(key, overlaid[i]!));
   return { snapshots, covered: batch.covered };
 };
 
@@ -297,4 +305,12 @@ export const revertToVersion: StoreMember<[slug: string, versionId: number, opts
     if (storeErrorCode(error) === 'page_body_segmented') throw segmentedRevertRefusal(slug, versionId);
     throw error;
   }
+};
+
+
+
+/** Records now as each page's retrieval time, 5-minute throttled (gbrain-store `page_ops/retrievals.rs`). */
+export const bumpPageRetrievals: StoreMember<[pageIds: number[]], void> = async (brain, ids) => {
+  if (!ids.length) return;
+  await storeCall({ member: 'bumpPageRetrievals' }, () => brain.bumpPageRetrievals(pageIds('bumpPageRetrievals', ids)));
 };

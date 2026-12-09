@@ -1,3 +1,7 @@
+import type { PageTrustLookup } from '../../engine.ts';
+import type { PageTrustRow } from '../../engine.ts';
+import type { RowTrustLookup } from '../../engine.ts';
+import type { RowTrustRow } from '../../engine.ts';
 import type {StoredTimelineRow} from '../../engine.ts';
 import type {CanonicalTimelineRow} from '../../engine-sql/timeline.ts';
 /**
@@ -44,3 +48,15 @@ export const insertCanonicalTimelineRows: StoreMember<[pageId: number, rows: Can
 
 export const hasGuestSource: StoreMember<[], boolean> = (brain) =>
   storeCall({ member: 'hasGuestSource' }, () => brain.hasGuestSource());
+
+
+
+export const readPageTrustRows: StoreMember<[lookup: PageTrustLookup], PageTrustRow[]> = (brain, lookup) =>
+  storeCall({ member: 'readPageTrustRows' }, () => brain.readPageTrustRows({
+    ids: [...(lookup.ids ?? [])], keys: [...(lookup.keys ?? [])], includeDeleted: lookup.includeDeleted === true,
+  }));
+
+
+/** Timeline, fact and take rows read the tier, origin, activation flag and contested reference their writes stamped. */
+export const readRowTrustRows: StoreMember<[lookup: RowTrustLookup], RowTrustRow[]> = (brain, lookup) =>
+  storeCall({ member: 'readRowTrustRows' }, () => brain.readRowTrustRows({ table: lookup.table, ids: [...lookup.ids] }));

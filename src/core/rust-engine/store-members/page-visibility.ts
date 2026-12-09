@@ -1,3 +1,5 @@
+import type { PrivateOnlySlugScope } from '../../engine-sql/page-visibility.ts';
+import { takeOptions } from './common.ts';
 import { privatePagesFilterForCaller } from '../../search/private-visibility.ts';
 import { callerFolders } from './private-provenance.ts';
 import { callerReference } from './private-provenance.ts';
@@ -62,3 +64,22 @@ export const readPageWorldVisible: StoreMember<[sourceId:string,slug:string],boo
   const rows = await storeCall({member:'readPageWorldVisible',sourceId,slug}, () => brain.readCallerPageAccess([{sourceId,slug}],policy)) as CallerPageAccessRow[];
   return rows.some(row => row.source_id === sourceId && row.slug === slug && row.readable === true);
 };
+
+
+
+/**
+ * get_page's fuzzy candidates: the slugs whose every in-scope row the caller's page policy (the `read` part) hides. The
+ * scope keeps the SQL's precedence (a non-empty array, else a non-empty scalar, else every source); the store judges
+ * each row with `page_hidden`. A caller the store's policy cannot express refuses before the read (callerPolicy).
+ */
+export const readPrivateOnlySlugs: StoreMember<[slugs: readonly string[], scope?: PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }], string[]> =
+  async (brain, slugs, scope, opts) => {
+    const taken = takeOptions('readPrivateOnlySlugs', scope, ['sourceId', 'sourceIds']);
+    const { includeDeleted } = takeOptions('readPrivateOnlySlugs', opts, ['includeDeleted']);
+    if (slugs.length === 0) return [];
+    const policy = callerPolicy('readPrivateOnlySlugs', 'read');
+    const sourceIds = Array.isArray(taken.sourceIds) && taken.sourceIds.length > 0 ? [...taken.sourceIds as string[]] : null;
+    const sourceId = sourceIds === null && typeof taken.sourceId === 'string' && taken.sourceId !== '' ? taken.sourceId : null;
+    return storeCall({ member: 'readPrivateOnlySlugs', sourceId: sourceId ?? undefined }, () =>
+      brain.readPrivateOnlySlugs([...slugs], sourceId, sourceIds, includeDeleted === true, policy)) as Promise<string[]>;
+  };

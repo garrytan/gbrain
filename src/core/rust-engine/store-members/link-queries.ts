@@ -1,3 +1,4 @@
+import type { EntityInboundEdgeRow } from '../../engine-sql/link-reads.ts';
 import { DerivedLinkSettingsChangedError } from '../../derived-links.ts';
 import { sanitizeForJsonb } from '../../batch-rows.ts';
 import { effectiveRangesEnabled } from '../../line-grammar.ts';
@@ -493,4 +494,26 @@ export const readLinkContextOriginPages: StoreMember<[ids: readonly number[]], L
     const rows: LinkContextOriginPage[] = await storeCall({ member: 'readLinkContextOriginPages' },
       () => brain.readLinkContextOriginPages(ids.map(Number)));
     return rows.map(r => ({ ...r, id: Number(r.id) }));
+  };
+
+
+
+/** The entity card's backlink count; `excludePrivate` is the page policy (storePagePolicy). */
+export const countInboundLinks: StoreMember<[slug: string, sourceId: string, opts: { excludePrivate: boolean; originSameSource: boolean }], number> =
+  async (brain, slug, sourceId, opts) => {
+    const excludePrivate = storePagePolicy('countInboundLinks', opts.excludePrivate, CALLER_READERS) ?? null;
+    return Number(await storeCall({ member: 'countInboundLinks' },
+      () => brain.countInboundLinks({ slug, sourceId, excludePrivate, originSameSource: !!opts.originSameSource })));
+  };
+
+
+/** The entity card's incoming edges: the links countInboundLinks counts, by link id, with raw temporal columns. */
+export const readEntityInboundEdges: StoreMember<[slug: string, sourceId: string, opts: { excludePrivate: boolean; originSameSource: boolean }], EntityInboundEdgeRow[]> =
+  async (brain, slug, sourceId, opts) => {
+    const excludePrivate = storePagePolicy('readEntityInboundEdges', opts.excludePrivate, CALLER_READERS) ?? null;
+    const rows: EntityInboundEdgeRow[] = await storeCall({ member: 'readEntityInboundEdges' },
+      () => brain.readEntityInboundEdges({ slug, sourceId, excludePrivate, originSameSource: !!opts.originSameSource }));
+    // The store prints timestamps as ISO text; Postgres returns them as Date (timestamptz).
+    const at = (v: Date | string | null) => v == null ? null : new Date(v);
+    return rows.map(r => ({ ...r, temporal_recorded_at: at(r.temporal_recorded_at), temporal_retired_at: at(r.temporal_retired_at) }));
   };

@@ -1,3 +1,4 @@
+import type { FenceHoldFileRow } from '../engine-sql/fence-holds.ts';
 import type { ManualLinkStore } from '../engine-sql/manual-links.ts';
 import type { GraduationGateRow } from '../engine-sql/connect-gate.ts';
 import type { ReservedConnection } from '../engine.ts';
@@ -48,6 +49,7 @@ export interface PersistenceMembers {
   stampEffectClaim<R = Record<string, unknown>>(claim: EffectClaim): Promise<R | null>;
   readCurrentWriteTrust(): Promise<{ tier: string | null; origin: string | null }>;
   setLocalStatementTimeout(ms: number): Promise<void>;
+  /** The held fence results of `kinds` in `sourceIds` (one owner with `ownerKey`), oldest first (`listFenceHolds`, engine-sql/fence-holds.ts). */
   listFenceHoldRows(sourceIds: readonly string[], kinds: readonly string[], ownerKey?: string): Promise<FenceHoldRow[]>;
   lockGenerationKey(lockKey: string): Promise<void>;
   insertWithdrawalEffects(spec: WithdrawalEffectsSpec): Promise<void>;
@@ -219,7 +221,6 @@ export interface PersistenceMembers {
 
   /** Whether this connection's role owns the gbrain tables (so it can apply migrations); false only when it provably does not. */
   ownsSchemaTables(): Promise<boolean>;
-
   /** The withdrawal overlay's `*` purges: the source's subject-`*` purges of claim fingerprints `hashes` as withdrawals, world rows only when `worldOnly` (page-state/snapshot.ts overlayCanonicalBodiesTyped). */
   listGlobalPurgeWithdrawals(sourceId: string, hashes: readonly string[], worldOnly: boolean): Promise<import('../page-state/types.ts').PageWithdrawal[]>;
 
@@ -236,8 +237,13 @@ export interface PersistenceMembers {
    */
   readTransactionSettings(names: readonly string[]): Promise<Array<string | null>>;
 
-
   /** Sets each named setting to the value at its index for the rest of the current transaction (`set_config(name, value, true)`), in one statement. */
   applyTransactionSettings(names: readonly string[], values: readonly string[]): Promise<void>;
+
+  /** The current-incarnation hold rows (`record`, page `revision`) naming these page ids, in fingerprint order. */
+  readHeldPageRows<R = Record<string, unknown>>(pageIds: string[]): Promise<Array<{ record: R; revision: string | null }>>;
+
+  readFenceHoldFiles(sourceIds: readonly string[], slugs: readonly string[]): Promise<FenceHoldFileRow[]>;
+
 
 }

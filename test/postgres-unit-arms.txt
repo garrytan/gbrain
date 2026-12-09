@@ -170,6 +170,7 @@ test/engine-parity/cycle-locks.test.ts
 test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
 test/engine-parity/duplicate-import.test.ts
+test/engine-parity/entity-card-timeline.test.ts
 test/engine-parity/extraction.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/field-usage.test.ts
@@ -205,6 +206,7 @@ test/engine-parity/search-private-fence.test.ts
 test/engine-parity/search-reads.test.ts
 test/engine-parity/search.test.ts
 test/engine-parity/segmented-body.test.ts
+test/engine-parity/six-runtime-a2-contracts.test.ts
 test/engine-parity/slug-normalize.test.ts
 test/engine-parity/source-suggestion.test.ts
 test/engine-parity/stats-vectors.test.ts
@@ -213,6 +215,7 @@ test/engine-parity/sync-aliases.test.ts
 test/engine-parity/sync-restored-file-holds.test.ts
 test/engine-parity/takes.test.ts
 test/engine-parity/timeline-reads.test.ts
+test/engine-parity/timeline-stored-direct.test.ts
 test/engine-parity/timeline.test.ts
 test/engine-parity/title-fuzzy-like-bound.test.ts
 test/engine-parity/title-fuzzy-unicode.test.ts
@@ -1033,3 +1036,8 @@ test/write-through-leak-guard-alias-7203.test.ts
 test/writer-admin-state-embed-lease.test.ts
 test/writer-status-movement-not-read-gbra130.test.ts
 test/writer-status-owner-backends.test.ts
+test/engine-parity/a2-referrer-held-contracts.test.ts
+test/engine-parity/entity-read-a2-contracts.test.ts
+test/engine-parity/a2-retrieval-snapshot-contracts.test.ts
+test/engine-parity/version-trust-a2-contracts.test.ts
+test/engine-parity/other-read-a2-contracts.test.ts

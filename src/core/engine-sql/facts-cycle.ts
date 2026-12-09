@@ -1,3 +1,9 @@
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import type { ReadEligibility } from '../eligibility/policy.ts';
+import { privateFactFilterForReader } from '../search/private-visibility.ts';
+import { renderFragment } from './fragment.ts';
+import { sqlFragment } from './fragment.ts';
+import { trustedSql } from './fragment.ts';
 
 import type { EngineRawRead } from './cli-reads-ops.ts';
 
@@ -31,4 +37,34 @@ export interface FactSubjectRow { source_id: string; slug: string | null }
 export async function readFactSubject(raw: EngineRawRead, id: number): Promise<FactSubjectRow | null> {
   const [row] = await raw<FactSubjectRow>('SELECT source_id, COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts WHERE id = $1', [id]);
   return row ?? null;
+}
+
+
+
+/** What `countWorldFacts` counts: the entity-card payload's predicate. */
+export interface EntityFactCountOpts {
+  sourceId: string;
+  entitySlugs: string[];
+  /** Keep world facts only (a remote card). */
+  worldOnly: boolean;
+  /** Drop facts the caller may not read (a private-provenance page), by `privateFactFilterForReader`. */
+  excludePrivate: boolean;
+  eligibility?: ReadEligibility;
+}
+
+
+/**
+ * The entity card's exact active-fact count: facts of the named entity slugs in one source that are unexpired (a lapsed
+ * `valid_until` still counts), under the card's visibility, privacy and read eligibility.
+ */
+export async function countWorldFacts(raw: EngineRawRead, opts: EntityFactCountOpts): Promise<number> {
+  const visibility = trustedSql(opts.worldOnly ? ` AND visibility = 'world'` : '');
+  const privacy = opts.excludePrivate ? trustedSql(` AND ${privateFactFilterForReader('facts')}`) : trustedSql('');
+  const { text, params } = renderFragment(sqlFragment`SELECT COUNT(*) AS n
+           FROM facts
+          WHERE source_id = ${opts.sourceId} AND entity_slug = ANY(${opts.entitySlugs}::text[])
+            AND expired_at IS NULL${visibility}${privacy}
+            AND ${trustedSql(projectionEligibleSql('facts', 'facts', opts.eligibility))}`);
+  const rows = await raw<{ n: string | number }>(text, params);
+  return Number(rows[0]?.n ?? 0);
 }

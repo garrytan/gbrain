@@ -275,10 +275,12 @@ export async function upsertEventProjection(exec: SqlExecutor, opts: { depthSlug
 
 
 /** One stored non-event timeline row a write removes, as it was read: the row goes only while every field still matches. `removed` marks a bullet the writer dropped (a row a heal replaces is not one). */
-export interface TimelineRowRemoval { id: number; date: string; source: string; summary: string; detail: string; removed: boolean }
+export interface TimelineRowRemoval { id: number; date: string; source: string; summary: string; detail: string;
+    removed: boolean; }
 
 /** One stored non-event timeline row whose detail a write refreshes: `detail` is the preimage, `next` the new text. */
-export interface TimelineDetailRefresh { id: number; detail: string; next: string | undefined }
+export interface TimelineDetailRefresh { id: number; detail: string;
+    next: string | undefined; }
 
 const REMOVE_TIMELINE_ROWS_SQL = `DELETE FROM timeline_entries t USING jsonb_to_recordset($2::text::jsonb) AS d(id integer,date date,source text,summary text,detail text,removed boolean)
         WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=d.id AND t.date=d.date AND t.source=d.source
@@ -301,7 +303,8 @@ export async function updateTimelineDetails(exec: SqlExecutor, pageId: number, r
   await exec.executeRaw(UPDATE_TIMELINE_DETAILS_SQL, [pageId, JSON.stringify(rows)]);
 }
 
-export interface CanonicalTimelineRow { date: string; source: string; summary: string; detail: string }
+export interface CanonicalTimelineRow { date: string; source: string; summary: string;
+    detail: string; }
 
 const INSERT_CANONICAL_TIMELINE_SQL = `INSERT INTO timeline_entries (page_id,date,source,summary,detail)
     SELECT $1,r.date::date,r.source,r.summary,r.detail FROM jsonb_to_recordset($2::text::jsonb) AS r(ord integer,date text,source text,summary text,detail text)

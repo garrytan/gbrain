@@ -1,3 +1,5 @@
+import type { BrainEngine } from './engine.ts';
+import type { SourceRecordRow } from './engine.ts';
 /**
  * Small helpers for call sites that read `sources` through a typed engine member (listAllSources, getSource,
  * listSourceRecords, ...) where they once ran their own SQL, so the rows they use stay the rows the SQL returned.
@@ -17,4 +19,20 @@ export function sourceConfigText(config: unknown, key: string): string | null {
   const value = (config as Record<string, unknown>)[key];
   if (value === null || value === undefined) return null;
   return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+
+
+/**
+ * Source rows with `config` exactly as the driver returns it, for call sites that read `config` with their own SQL
+ * before. `listAllSources` parses a config stored as a JSON string; these rows keep the string, so a key read
+ * (`sourceConfigText`) gives null for it, as `config->>'k'` did. Live rows only (`archived IS NOT TRUE`) unless
+ * `includeArchived`; `default` first, then by id. A schema without `archived` gives every row.
+ */
+export async function sourceRecordsRawConfig(
+  engine: Pick<BrainEngine, 'listSourceRecords'>,
+  opts: { includeArchived?: boolean } = {},
+): Promise<SourceRecordRow[]> {
+  const rows = await engine.listSourceRecords();
+  return opts.includeArchived === true ? rows : rows.filter(row => row.archived !== true);
 }

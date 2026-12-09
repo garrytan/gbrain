@@ -29,7 +29,7 @@ interface PageRef {
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 type HeldExec = Pick<BrainEngine, 'listHeldFenceCells'>;
-type TrustExec = Pick<BrainEngine, 'executeRaw' | 'readPageTrustRows' | 'readRowTrustRows' | 'listHeldFenceCells'>;
+type TrustExec = Pick<BrainEngine, 'executeRaw' | 'readPageTrustRows' | 'readRowTrustRows' | 'listHeldFenceCells' | 'readGuestMarks'>;
 
 const key = (source: string | null | undefined, slug: string) => `${source ?? 'default'}\u0000${slug}`;
 

@@ -1,3 +1,5 @@
+import type { ResolverPrivacy } from '../engine-sql/entity-reads.ts';
+import type { RetirementPrivacy } from '../engine-sql/entity-reads.ts';
 /**
  * v0.31 Hot Memory — entity slug canonicalization.
  *
@@ -266,20 +268,13 @@ export async function followRetirement(
   engine: BrainEngine,
   source_id: string,
   slug: string,
-  privacy = '',
+  privacy: RetirementPrivacy = 'none',
 ): Promise<{ slug: string; type: string | null } | null> {
   const seen = new Set<string>();
   let current: string | null = slug;
   while (current && !seen.has(current) && seen.size <= MAX_RETIREMENT_HOPS) {
     seen.add(current);
-    const [row]: Array<{ slug: string; type: string | null; retired: boolean; target: string | null }> = await engine.executeRaw(
-      `SELECT p.slug, p.type, ${retiredPageSql('p')} AS retired,
-              COALESCE(NULLIF(btrim(p.frontmatter->>'superseded_by'), ''), NULLIF(btrim(p.frontmatter->>'merged_into'), '')) AS target
-         FROM pages p
-        WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL ${privacy}
-        LIMIT 1`,
-      [source_id, current],
-    );
+    const row = await engine.readRetirementHop(source_id, current, privacy);
     if (!row) return null;
     if (!row.retired) return { slug: row.slug, type: row.type };
     current = row.target ? redirectSlug(row.target) : null;
@@ -292,7 +287,7 @@ async function canonicalPages(
   engine: BrainEngine,
   source_id: string,
   slugs: string[],
-  privacy = '',
+  privacy: RetirementPrivacy = 'none',
 ): Promise<Array<{ slug: string; type: string | null }>> {
   const out = new Map<string, { slug: string; type: string | null }>();
   for (const slug of new Set(slugs)) {
@@ -517,12 +512,8 @@ export async function resolveStrictEntityReference(
 ): Promise<StrictResolution> {
   const trimmed = raw.trim();
   if (!trimmed) return { slug: null, miss: 'no_page' };
-  const privacy = opts.excludePrivate ? `AND ${opts.forCaller ? privatePagesFilterForCaller('p') : remoteReadFloorSql('p')}` : '';
-  const live = async (slugs: string[]) => slugs.length === 0 ? [] : engine.executeRaw<{ slug: string; type: string | null }>(
-    `SELECT p.slug, p.type FROM pages p
-      WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) ${privacy}`,
-    [source_id, [...new Set(slugs)]],
-  );
+  const retirementPrivacy: ResolverPrivacy = opts.excludePrivate ? (opts.forCaller ? 'caller' : 'floor') : 'none';
+  const live = async (slugs: string[]) => slugs.length === 0 ? [] : engine.readLivePageTypes(source_id, [...new Set(slugs)], retirementPrivacy);
   // The source pack's linkable entity types (accounts, CRM records, ...) are fact entities too.
   let linkable: Set<string> | null = null;
   const isEntity = async (r: { slug: string; type: string | null }) => {
@@ -533,7 +524,7 @@ export async function resolveStrictEntityReference(
   const pick = async (found: Array<{ slug: string; type: string | null }>, arm: StrictResolutionArm): Promise<StrictResolution | null> => {
     if (found.length === 0) return null;
     // #6898: a retired page answers through its superseded_by target, which must be readable too.
-    const rows = await canonicalPages(engine, source_id, found.map(r => r.slug), privacy);
+    const rows = await canonicalPages(engine, source_id, found.map(r => r.slug), retirementPrivacy);
     if (rows.length === 0) return { slug: null, miss: 'not_entity' };
     if (rows.length > 1) {
       const sibling = await siblingCanonical(engine, source_id, rows.map(r => r.slug), { excludePrivate: opts.excludePrivate });
@@ -561,14 +552,8 @@ export async function resolveStrictEntityReference(
   }
   if (opts.sameName && !isBareName(trimmed)) {
     try {
-      const rows = await engine.executeRaw<{ slug: string; title: string; type: string | null }>(
-        `SELECT p.slug, p.title, p.type FROM pages p
-          WHERE p.source_id = $1 AND p.deleted_at IS NULL ${privacy} AND NOT ${retiredPageSql('p')}
-            AND (lower(p.title) % $2 OR p.slug ILIKE '%' || $3 || '%')
-          ORDER BY GREATEST(similarity(lower(p.title), $2), similarity(p.slug, $3)) DESC, p.slug ASC
-          LIMIT 5`,
-        [source_id, trimmed.toLowerCase(), token],
-      );
+      const rows = await engine.readTrigramCandidates(source_id,
+        { arm: 'same_name', titleLc: trimmed.toLowerCase(), slugFragment: token, privacy: retirementPrivacy });
       const named = await pick(rows.filter(row => isFactEntityPage(row.slug, row.type) && sameEntityName(trimmed, row.title, row.slug)), 'same_name');
       if (named) return named;
     } catch (err) {
@@ -726,25 +711,7 @@ export async function findPrefixCandidates(
     patterns.push(`${dir}/${token}-%`);
   }
   try {
-    const rows = await engine.executeRaw<{
-      slug: string;
-      connection_count: number;
-    }>(
-      `SELECT p.slug,
-              ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')})
-               + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')})
-               + (SELECT COUNT(*)::int FROM content_chunks WHERE page_id = p.id))
-                AS connection_count
-       FROM pages p
-       WHERE p.source_id = $1
-         AND p.deleted_at IS NULL
-         AND NOT ${retiredPageSql('p')}
-         AND p.slug LIKE ANY($2::text[])
-       ORDER BY connection_count DESC, p.slug ASC
-       LIMIT 10`,
-      [source_id, patterns],
-    );
-    return rows;
+    return await engine.readPrefixCandidates(source_id, { patterns });
   } catch {
     // Defensive: any SQL hiccup returns "no candidates" so the caller's
     // ambiguity gate doesn't crash the cycle. The downstream

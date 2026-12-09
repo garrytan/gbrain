@@ -1,3 +1,6 @@
+import { storeVisibility } from './fact-visibility.ts';
+import { FACT_DATES } from './fact-codec.ts';
+import { withVector } from './fact-codec.ts';
 import { checkFactIds, checkFactSourcePrefix, type FactPreimage } from '../../engine-sql/facts.ts';
 /**
  * Facts and their supersession chains (BrainEngine insertFact, insertFacts, deleteFactsForPage, expireFact,
@@ -31,11 +34,6 @@ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infe
 type FactRow = Awaited<ReturnType<BrainEngine['listFactsByEntity']>>[number];
 type TrajectoryPoint = Awaited<ReturnType<BrainEngine['findTrajectory']>>[number];
 type Row = Record<string, unknown>;
-
-const FACT_DATES = ['valid_from', 'valid_until', 'expired_at', 'consolidated_at', 'embedded_at', 'created_at'] as const;
-/** A returned vector (a number list or null) as the `Float32Array` PGLite hands back. */
-const withVector = (row: Row): Row =>
-  Array.isArray(row.embedding) ? { ...row, embedding: new Float32Array(row.embedding as number[]) } : row;
 const facts = (rows: Row[]): FactRow[] => rows.map((row) => withDates(withVector(row), FACT_DATES) as unknown as FactRow);
 
 /** PGLite's inlined vector literal (engine-sql/facts.ts `toPgVectorLiteral`). */
@@ -43,14 +41,18 @@ const vectorLiteral = (v: Float32Array | number[]): string => '[' + Array.from(v
 
 /** The options every list read declares; each member reads its own subset and ignores the rest, as PGLite does. */
 const LIST_OPTIONS = ['activeOnly', 'unconsolidatedOnly', 'limit', 'offset', 'kinds', 'visibility', 'grep', 'sessionId',
-  'eventTime', 'excludeAuditRows', 'fingerprint', 'excludePrivate'] as const;
+  'eventTime', 'excludeAuditRows', 'fingerprint', 'excludePrivate'
+,
+ 'eligibility'
+] as const;
 
 /**
  * `privacyClause` (engine-sql/facts.ts): the policy as the store reads it, or undefined without `excludePrivate`. A
- * caller with a reader identity and a private-readable grant is served (`callerReaders`).
+ * caller with a reader identity and a private-readable grant is served (`callerReaders`); an audience of several identities only
+ * where the read opts in (`audience`).
  */
-const factPolicy = (member: string, excludePrivate: unknown) =>
-  storePrivacyPolicy(member, excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true });
+const factPolicy = (member: string, excludePrivate: unknown, audience = false) =>
+  storePrivacyPolicy(member, excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true, ...(audience ? { audience } : {}) });
 /** `includeUndated` changes nothing here: the store fills `valid_from` on every insert below, so it holds no undated row (#10288). */
 const RECALL_OPTIONS = [...LIST_OPTIONS, 'entitySlug', 'sourceMarkdownSlug', 'includeUndated'] as const;
 
@@ -89,12 +91,14 @@ function listQuery(member: string, sourceId: string, opts: FactListOpts | Recall
     activeOnly: o.activeOnly !== false,
     unconsolidatedOnly: o.unconsolidatedOnly === true,
     kinds: kindsOf(o.kinds),
-    visibility: visibilityFilter(member, o.visibility),
+    ...storeVisibility(member, o.visibility),
     excludeAuditRows: o.excludeAuditRows === true,
     grep: grepPattern(o.grep),
     fingerprint: o.fingerprint === true,
     limit: clampSearchLimit(o.limit, 50, MAX_SEARCH_LIMIT),
-    excludePrivate: factPolicy(member, o.excludePrivate),
+    // The list reads judge every fact by `hidden_by_policy`, which reads an audience of several identities (privacy.rs `PrivacyPolicy.audience`).
+    excludePrivate: factPolicy(member, o.excludePrivate, true),
+    ...eligibilityOf(o.eligibility),
     ...(recall ? {
       entitySlug: o.entitySlug ?? undefined,
       sourceMarkdownSlug: o.sourceMarkdownSlug ?? undefined,
@@ -355,3 +359,15 @@ export const listUnattributedFacts: Member<'listUnattributedFacts'> = (brain, op
     excludePrivate: factPolicy('listUnattributedFacts', o.excludePrivateProvenance === true),
   }));
 };
+
+
+
+/**
+ * A read eligibility as the store reads it (`eligibilityClause`, engine-sql/facts.ts): any policy adds the quarantine
+ * clause (`projectionEligibleSql('facts')`), then the floor and the flag suppression it names.
+ */
+const eligibilityOf = (eligibility: FactListOpts['eligibility']) => ({
+  eligible: eligibility !== undefined,
+  minTrust: eligibility?.floor || null,
+  suppressFlagged: eligibility?.suppressFlagged === true,
+});

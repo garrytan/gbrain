@@ -1,3 +1,4 @@
+import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 /**
  * The `entity` card's identity fields: where each `aka` entry came from
  * (`aka_sources`), the identity siblings (mentions/siblings.ts) with their own
@@ -138,7 +139,7 @@ export async function readSiblingIdentity(engine: BrainEngine, sourceId: string,
   opts: { excludePrivate: boolean; excludeQuarantined?: boolean; policy?: MentionPolicy; pack?: PackTypes | null }): Promise<SiblingIdentity> {
   const siblings = await readIdentitySiblings(engine, sourceId, row, opts);
   const aliasRows: SiblingIdentity['aliasRows'] = await engine.readEntityAliasRows(sourceId, [row.slug, ...siblings.pages.map(p => p.slug)])
-    .catch(() => []);
+    .catch(e => { rethrowCapabilityMissing(e); return []; });
   if (!siblings.pages.length && !siblings.capped) return { aliasRows };
   return {
     aliasRows,
@@ -178,11 +179,11 @@ export async function readCardIdentity(engine: BrainEngine, sourceId: string,
   if (identity_siblings) out.identity_siblings = identity_siblings;
   // Snapshot reads carry the withdrawal overlay get_page shows, so a forgotten fence row is struck and the sanitizer drops it.
   const { snapshots } = await engine.readPageSnapshotsBatch(slugs.map(slug => ({ slug, sourceId })))
-    .catch(() => ({ snapshots: new Map<string, PageSnapshot>() }));
+    .catch((e) => { rethrowCapabilityMissing(e); return { snapshots: new Map<string, PageSnapshot>() }; });
   const bodies = new Map<string, { title: string; body: string }>();
   for (const slug of slugs) {
     const snapshot = snapshots.get(pageSnapshotKey(sourceId, slug));
-    if (snapshot) bodies.set(slug, { title: snapshot.page.title ?? slug, body: await excerptSource(engine, snapshot).catch(() => '') });
+    if (snapshot) bodies.set(slug, { title: snapshot.page.title ?? slug, body: await excerptSource(engine, snapshot).catch((e) => { rethrowCapabilityMissing(e); return ''; }) });
   }
   const excerpt: IdentityExcerptLine[] = [];
   const omitted: string[] = [];

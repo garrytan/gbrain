@@ -56,21 +56,31 @@ export async function readWriterSlugFence(exec: LegacyUnscopedRead, principal: {
   return row?.prefixes ?? null;
 }
 
-export interface PrivateOnlySlugScope { sourceId?: string; sourceIds?: string[] }
-
-export async function readPrivateOnlySlugs(exec: TimedRawRead, slugs: readonly string[], scope: PrivateOnlySlugScope = {},
-  opts: { includeDeleted?: boolean } = {}): Promise<string[]> {
-  if (slugs.length === 0 || Array.isArray(scope.sourceIds) && scope.sourceIds.length === 0) return [];
-  const scoped = scope.sourceIds && scope.sourceIds.length > 0 ? sqlFragment`AND p.source_id = ANY(${scope.sourceIds}::text[])`
-    : scope.sourceId ? sqlFragment`AND p.source_id = ${scope.sourceId}` : sqlFragment``;
-  const { text, params } = renderFragment(sqlFragment`SELECT p.slug FROM pages p
+export interface PrivateOnlySlugScope { sourceId?: string;
+    sourceIds?: string[]; }
+/**
+ * The slugs among `slugs` whose every in-scope page row fails the current caller's page policy
+ * (`privatePagesFilterForCaller`), live rows only unless `includeDeleted`; a slug with no such row is not named. In no
+ * set order (search/private-visibility.ts findPrivateOnlySlugs, get_page's fuzzy candidates). The text is the statement
+ * that caller sent through `executeRaw`: the scope clause binds as its second parameter, as it did there.
+ */
+export async function readPrivateOnlySlugs(exec: TimedRawRead, slugs: readonly string[], scope: PrivateOnlySlugScope = {}, opts: {
+    includeDeleted?: boolean;
+} = {}): Promise<string[]> {
+    if (slugs.length === 0 || Array.isArray(scope.sourceIds) && scope.sourceIds.length === 0)
+        return [];
+    const scoped = scope.sourceIds && scope.sourceIds.length > 0 ? sqlFragment `AND p.source_id = ANY(${scope.sourceIds}::text[])`
+        : scope.sourceId ? sqlFragment `AND p.source_id = ${scope.sourceId}` : sqlFragment ``;
+    const { text, params } = renderFragment(sqlFragment `SELECT p.slug FROM pages p
       WHERE p.slug = ANY(${slugs}::text[])
         ${trustedSql(opts.includeDeleted ? '' : 'AND p.deleted_at IS NULL')}
         ${scoped}
       GROUP BY p.slug
       HAVING bool_and(NOT (${trustedSql(privatePagesFilterForCaller('p'))}))`);
-  const rows = await exec.executeRaw<{ slug: string }>(text, params);
-  return rows.map(r => r.slug);
+    const rows = await exec.executeRaw<{
+        slug: string;
+    }>(text, params);
+    return rows.map(r => r.slug);
 }
 
 export type PagePolicyPart = 'read' | 'access';

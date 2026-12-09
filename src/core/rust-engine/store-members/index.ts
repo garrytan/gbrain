@@ -1,3 +1,58 @@
+import * as a2Timeline0 from './timeline-queries.ts';
+import * as a2Timeline1 from './timeline-queries.ts';
+import * as a2Timeline2 from './timeline-queries.ts';
+import * as a2Timeline3 from './timeline-queries.ts';
+import * as a2Timeline4 from './timeline-queries.ts';
+import * as a2Timeline5 from './timeline-queries.ts';
+import * as a2Timeline6 from './timeline-queries.ts';
+import * as a2Timeline7 from './timeline-queries.ts';
+import * as a2Timeline8 from './timeline-queries.ts';
+import * as a2Timeline9 from './timeline-queries.ts';
+import * as a2Timeline10 from './timeline-queries.ts';
+import * as a2Timeline11 from './trust-tier-reads.ts';
+import * as a2Timeline12 from './trust-tier-reads.ts';
+import * as a2Timeline13 from './tail-reads.ts';
+import * as a2Timeline14 from './cli-entities.ts';
+import * as a2Timeline15 from './cli-entities.ts';
+import * as a2Timeline16 from './trust-tier-reads.ts';
+import * as a2Timeline17 from './trust-tier-reads.ts';
+import * as a2Timeline18 from './trust-tier-reads.ts';
+import * as a2Timeline19 from './fence-holds.ts';
+import * as a2Timeline20 from './tail-reads.ts';
+import * as a2Timeline21 from './write-attribution.ts';
+import * as a2Timeline22 from './cli-reads-import.ts';
+import * as a2Timeline23 from './link-queries.ts';
+import * as a2Timeline24 from './link-queries.ts';
+import * as a2Timeline25 from './facts-cycle.ts';
+import * as a2Timeline26 from './cli-entities.ts';
+import * as a2Timeline27 from './link-temporal.ts';
+import * as a2Timeline28 from './cli-entities.ts';
+import * as a2Timeline29 from './cli-entities.ts';
+import * as a2Timeline30 from './page-visibility.ts';
+import * as a2Timeline31 from './page-ops.ts';
+import * as a2Timeline32 from './sync-hold-store.ts';
+import * as a2Timeline33 from './sync-hold-store.ts';
+import * as a2Timeline34 from './sync-hold-store.ts';
+import * as a2Timeline35 from './cli-reads-export.ts';
+import * as a2Timeline36 from './chunk-queries.ts';
+import * as a2Timeline37 from './chunk-queries.ts';
+import * as a2Timeline38 from './write-attribution.ts';
+import * as a2Timeline39 from './cli-entities.ts';
+import * as a2Timeline40 from './cli-entities.ts';
+import * as a2Timeline41 from './alias-fanout-reads.ts';
+import * as a2Timeline42 from './link-temporal.ts';
+import * as a2Timeline43 from './cli-entities.ts';
+import * as a2Timeline44 from './cli-entities.ts';
+import * as a2Timeline45 from './cli-entities.ts';
+import * as a2Timeline46 from './cli-reads-import.ts';
+import * as a2Timeline47 from './trust-fence.ts';
+import * as a2Timeline48 from './guest-notes.ts';
+import * as a2Timeline49 from './facts-recall.ts';
+import * as a2Timeline50 from './link-temporal.ts';
+import * as a2Timeline51 from './link-temporal.ts';
+import * as a2Timeline52 from './page-view-digests.ts';
+import * as a2Timeline53 from './page-view-digests.ts';
+import * as a2Timeline54 from './link-temporal.ts';
 import * as a1Links0 from './link-temporal.ts';
 import * as a1Links1 from './cli-entities.ts';
 import * as a1Links2 from './cli-entities.ts';
@@ -235,6 +290,58 @@ export const STORE_MEMBERS = {
   readBodyManifestMeta: a1Links36.readBodyManifestMeta,
   readSegmentedVersionBodyBytes: a1Links37.readSegmentedVersionBodyBytes,
   listGlobalPurgeWithdrawals: a1Links38.listGlobalPurgeWithdrawals,
+  removeTimelineRows: a2Timeline0.removeTimelineRows,
+  updateTimelineDetails: a2Timeline1.updateTimelineDetails,
+  sampleEffectiveDates: a2Timeline2.sampleEffectiveDates,
+  sampleEffectiveDateSources: a2Timeline3.sampleEffectiveDateSources,
+  readMaxTimelineEntryId: a2Timeline4.readMaxTimelineEntryId,
+  listStoredTimelineRowsOrdered: a2Timeline5.listStoredTimelineRowsOrdered,
+  storedTimelineRowsByPageIds: a2Timeline6.storedTimelineRowsByPageIds,
+  deleteTimelineRows: a2Timeline7.deleteTimelineRows,
+  countSegmentedTimelinePages: a2Timeline8.countSegmentedTimelinePages,
+  countTimelineCommentMarkupRows: a2Timeline9.countTimelineCommentMarkupRows,
+  listTimelineOrphanPages: a2Timeline10.listTimelineOrphanPages,
+  beginSnapshotRead: a2Timeline11.beginSnapshotRead,
+  listVersionTrustTiers: a2Timeline12.listVersionTrustTiers,
+  readPagesForVersionHistory: a2Timeline13.readPagesForVersionHistory,
+  readLivePageTypes: a2Timeline14.readLivePageTypes,
+  readTrigramCandidates: a2Timeline15.readTrigramCandidates,
+  listPageQuoteTiers: a2Timeline16.listPageQuoteTiers,
+  listVersionReasonWriters: a2Timeline17.listVersionReasonWriters,
+  pageAwaitsRederive: a2Timeline18.pageAwaitsRederive,
+  readFenceHoldFiles: a2Timeline19.readFenceHoldFiles,
+  readVersionHistoryPageRows: a2Timeline20.readVersionHistoryPageRows,
+  readVersionAttributions: a2Timeline21.readVersionAttributions,
+  readPageTrustRows: a2Timeline22.readPageTrustRows,
+  readEntityInboundEdges: a2Timeline23.readEntityInboundEdges,
+  countInboundLinks: a2Timeline24.countInboundLinks,
+  countWorldFacts: a2Timeline25.countWorldFacts,
+  readVisibleVariantPages: a2Timeline26.readVisibleVariantPages,
+  listRelationshipNoteRows: a2Timeline27.listRelationshipNoteRows,
+  readRetirementHop: a2Timeline28.readRetirementHop,
+  readPrefixCandidates: a2Timeline29.readPrefixCandidates,
+  readPrivateOnlySlugs: a2Timeline30.readPrivateOnlySlugs,
+  bumpPageRetrievals: a2Timeline31.bumpPageRetrievals,
+  readHeldPageRows: a2Timeline32.readHeldPageRows,
+  readBodyManifestOutline: a2Timeline35.readBodyManifestOutline,
+  countPageChunks: a2Timeline36.countPageChunks,
+  readWindowChunk: a2Timeline37.readWindowChunk,
+  readWriteAttributionNames: a2Timeline38.readWriteAttributionNames,
+  readEntityCardRows: a2Timeline39.readEntityCardRows,
+  readTextMentionPages: a2Timeline40.readTextMentionPages,
+  readEntityAliasRows: a2Timeline41.readEntityAliasRows,
+  readReferrerGroupRows: a2Timeline42.readReferrerGroupRows,
+  listNameVariantCandidates: a2Timeline43.listNameVariantCandidates,
+  listVisibleNameVariantCandidates: a2Timeline44.listVisibleNameVariantCandidates,
+  listNameVariantCardCandidates: a2Timeline45.listNameVariantCardCandidates,
+  readRowTrustRows: a2Timeline46.readRowTrustRows,
+  readGuestMarks: a2Timeline48.readGuestMarks,
+  listSlotRows: a2Timeline49.listSlotRows,
+  readReferrerTargetCounts: a2Timeline50.readReferrerTargetCounts,
+  readReferrerRecordCandidates: a2Timeline51.readReferrerRecordCandidates,
+  readPageViewDigest: a2Timeline52.readPageViewDigest,
+  writePageViewDigest: a2Timeline53.writePageViewDigest,
+  readReferrerRecordPages: a2Timeline54.readReferrerRecordPages,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;

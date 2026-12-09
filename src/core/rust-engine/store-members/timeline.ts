@@ -1,3 +1,5 @@
+import { afterLegacySpellingCheck } from './common.ts';
+import { onSeededStore } from '../seeded-store.ts';
 /** Timeline members (BrainEngine addTimelineEntry, addTimelineEntriesBatch, getTimeline). */
 import type { TimelineBatchInput } from '../../engine.ts';
 import type { TimelineEntry, TimelineInput, TimelineOpts } from '../../types.ts';
@@ -7,9 +9,10 @@ import { refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember 
 import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 export const addTimelineEntry: StoreMember<[slug: string, entry: TimelineInput, opts?: { skipExistenceCheck?: boolean; sourceId?: string }], boolean> =
-  (brain, slug, entry, opts) => {
+  async (brain, slug, entry, opts) => {
     const scope = takeOptions('addTimelineEntry', opts, ['skipExistenceCheck', 'sourceId']);
-    return storeCall({ member: 'addTimelineEntry', slug, sourceId: scope.sourceId as string | undefined }, () => brain.addTimelineEntry(slug, entry, scope));
+    return afterLegacySpellingCheck(brain, 'addTimelineEntry', slug, scope.sourceId as string | undefined, () =>
+      storeCall({ member: 'addTimelineEntry', slug, sourceId: scope.sourceId as string | undefined }, () => brain.addTimelineEntry(slug, entry, scope)));
   };
 
 export const addTimelineEntriesBatch: StoreMember<[entries: TimelineBatchInput[], opts?: { auditSite?: unknown; signal?: AbortSignal }], number> = (brain, entries, opts) => {
@@ -29,22 +32,23 @@ export const addTimelineEntriesBatch: StoreMember<[entries: TimelineBatchInput[]
  * to each entry's event page (engine-sql/timeline.ts `privatePagesFilterForCaller('p')` and
  * `privateTimelineEventFilterForCaller('te')`); a caller whose policy is wider than the store's refuses
  * (private-provenance.ts). `eligibility` is `projectionEligibleSql('timeline_entries', 'te', ..)`: any policy object
- * hides the rows of a soft-deleted or quarantined page and `floor` hides rows below the tier. `suppressFlagged` refuses:
- * it hides rows by their write-gate receipts, which the shadow seed does not copy (seed/not_copied.rs), so a seeded store
- * would show a row the primary hides. `requireSafeChunks` and `takesHoldersAllowList` (readPolicyOpts) are never read by
- * the timeline SQL, so they change nothing here either. The top-level `minTrust` and `suppressFlagged` still refuse.
+ * hides the rows of a soft-deleted or quarantined page and `floor` hides rows below the tier. `suppressFlagged` hides rows
+ * by their write-gate receipts: a store that holds its brain writes its own receipts and applies it (suppress_flagged,
+ * held to PGLite by test/engine-parity/timeline.test.ts), but a seeded store holds none of the primary's (the seed does
+ * not copy them, seed/not_copied.rs) and would show a row the primary hides, so there it refuses. `requireSafeChunks`
+ * and `takesHoldersAllowList` (readPolicyOpts) are never read by the timeline SQL, so they change nothing here either. The top-level `minTrust` and `suppressFlagged` still refuse.
  */
 function timelineOptions(opts: TimelineOpts | undefined): Record<string, unknown> {
   const scope = takeOptions('getTimeline', opts, ['limit', 'after', 'before', 'sourceId', 'sourceIds'],
     ['excludePrivate', 'eligibility', 'requireSafeChunks', 'takesHoldersAllowList']);
   const excludePrivate = storePagePolicy('getTimeline', opts?.excludePrivate, CALLER_RECORD);
   const eligibility = opts?.eligibility;
-  if (eligibility?.suppressFlagged) refuseMember('getTimeline', 'eligibility.suppressFlagged: the store holds no write-gate receipts of a seeded brain', 'suppress_flagged_unseeded');
+  if (eligibility?.suppressFlagged && onSeededStore()) refuseMember('getTimeline', 'eligibility.suppressFlagged: the store holds no write-gate receipts of a seeded brain', 'suppress_flagged_unseeded');
   return {
     ...scope,
     ...(excludePrivate ? { excludePrivate } : {}),
     // The SQL tests the option for truth, so null and undefined add no clause.
-    ...(eligibility ? { eligibleOnly: true, minTrust: eligibility.floor || null } : {}),
+    ...(eligibility ? { eligibleOnly: true, minTrust: eligibility.floor || null, ...(eligibility.suppressFlagged ? { suppressFlagged: true } : {}) } : {}),
   };
 }
 

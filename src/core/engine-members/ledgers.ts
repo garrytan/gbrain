@@ -1,3 +1,4 @@
+import type * as OpenLoopsSql from '../engine-sql/open-loops.ts';
 import type {OauthClientProbe,DeletedOAuthClient} from '../engine-sql/access-credentials.ts';
 import type {LegacyTokenGrantColumns,AccessTokenGrantWrite,AccessTokenPrivateAxis} from '../engine-sql/access-credentials.ts';
 import type {ActiveTokenTarget} from '../engine-sql/access-credentials.ts';
@@ -171,4 +172,8 @@ export interface LedgerMembers {
   readAccessMembers(by: AccessMemberLookup): Promise<AccessMemberRow[]>;
   /** The id and config of each source among `ids`; `lock` takes the rows in id order FOR SHARE or FOR UPDATE (a single-writer store takes none). */
   readScopeSourceConfigs(ids: readonly string[], lock?: ScopeSourceLock): Promise<{ id: string; config: unknown }[]>;
+
+  /** The open loops whose counterparty page is (sourceId, slug), newest activity first, at most `limit` (entity-card.ts). */
+  readEntityOpenLoops(slug: string, sourceId: string, limit: number): Promise<OpenLoopsSql.EntityOpenLoopRow[]>;
+
 }

@@ -1,3 +1,5 @@
+import type { PageChunkCounts } from '../../engine-sql/page-window-chunks.ts';
+import type { WindowChunkRow } from '../../engine-sql/page-window-chunks.ts';
 /**
  * Chunk reads beyond the core chunks members: one page of a page's chunks (BrainEngine getChunkPage), batched chunk
  * windows for evidence delivery (getChunkWindows) and the pages with a body but no chunks
@@ -61,3 +63,20 @@ export const listChunklessPagesWithContent: StoreMember<[opts?: { batchSize?: nu
     const options = takeOptions('listChunklessPagesWithContent', opts, ['batchSize', 'afterPageId', 'sourceId']);
     return storeCall({ member: 'listChunklessPagesWithContent' }, () => brain.listChunklessPagesWithContent(options));
   };
+
+
+
+/** The text chunk a get_page window centers on, at the page's live generation, or null (engine-sql/page-window-chunks.ts). */
+export const readWindowChunk: StoreMember<[chunkId: number, pageId: number], WindowChunkRow | null> = async (brain, chunkId, pageId) => {
+  if (!Number.isSafeInteger(chunkId) || !Number.isSafeInteger(pageId)) refuseMember('readWindowChunk', 'a chunk or page id that is not an integer');
+  const row: WindowChunkRow | null = await storeCall({ member: 'readWindowChunk' }, () => brain.readWindowChunk(chunkId, pageId));
+  return row ?? null;
+};
+
+
+/** The page's live-generation chunk count and how many have a vector (get_page body none). */
+export const countPageChunks: StoreMember<[pageId: number], PageChunkCounts> = async (brain, pageId) => {
+  if (!Number.isSafeInteger(pageId)) refuseMember('countPageChunks', 'a page id that is not an integer');
+  const counts: { total: number | string; embedded: number | string } = await storeCall({ member: 'countPageChunks' }, () => brain.countPageChunks(pageId));
+  return { total: Number(counts.total), embedded: Number(counts.embedded) };
+};

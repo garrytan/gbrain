@@ -1,3 +1,21 @@
+import type { BodyManifestOutline } from '../engine-sql/export-reads.ts';
+import type { EntityCardMatch } from '../engine-sql/entity-reads.ts';
+import type { EntityCardRow } from '../engine-sql/entity-reads.ts';
+import type { LivePageTypeRow } from '../engine-sql/entity-reads.ts';
+import type { NameVariantCandidateQuery } from '../engine-sql/entity-reads.ts';
+import type { NameVariantCandidateRow } from '../engine-sql/entity-reads.ts';
+import type { PrefixCandidateQuery } from '../engine-sql/entity-reads.ts';
+import type { PrefixCandidateRow } from '../engine-sql/entity-reads.ts';
+import type { ResolverPrivacy } from '../engine-sql/entity-reads.ts';
+import type { RetirementHopRow } from '../engine-sql/entity-reads.ts';
+import type { RetirementPrivacy } from '../engine-sql/entity-reads.ts';
+import type { TextMentionPageRow } from '../engine-sql/entity-reads.ts';
+import type { TrigramCandidateQuery } from '../engine-sql/entity-reads.ts';
+import type { TrigramCandidateRow } from '../engine-sql/entity-reads.ts';
+import type { VariantPageRow } from '../engine-sql/entity-reads.ts';
+import type { NameVariantCardCandidateRow } from '../engine-sql/entity-reads.ts';
+import type { PageQuoteTier } from '../engine-sql/trust-tier-reads.ts';
+import type { PageQuoteTierSpec } from '../engine-sql/trust-tier-reads.ts';
 import type { BodyManifestMeta } from '../engine-sql/export-reads.ts';
 import type { BodyManifestRow } from '../engine-sql/export-reads.ts';
 import type { NormalizedFenceLines } from '../engine-sql/export-reads.ts';
@@ -96,13 +114,20 @@ export interface ReadStatementMembers {
   readHandoverRow(by: 'id' | 'plan_hash', value: string): Promise<Record<string, unknown> | null>;
   readRetainedSources(sourceIds: readonly string[]): Promise<string[]>;
   countSourcePages(sourceId: string, opts?: { includeDeleted?: boolean }): Promise<number>;
+  /** mentions/siblings.ts siblingCanonical: the live pages of the source at `slugs`, with frontmatter identity as text. */
   readSiblingGroupRows(sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }): Promise<SiblingCandidateRow[]>;
+  /**
+   * Live pages of one source of the given types whose lowercased title is `subject` or ends with `: ` and it, by slug,
+   * at most `limit`, with frontmatter `identity` as text. `excludePrivate` and `excludeQuarantined` filter candidates.
+   */
   readIdentitySiblingCandidates(sourceId: string, q: SiblingCandidateQuery): Promise<SiblingCandidateRow[]>;
+  /** The first of `slugs` holding a live page that is (`retired: true`), is not (`false`) or is either (omitted) a retired page (`retiredPageSql`). */
   findExactSlug(sourceId: string, slugs: readonly string[], opts?: { retired?: boolean }): Promise<string | null>;
   readFactWithdrawalClaim(spec: FactWithdrawalClaimSpec): Promise<FactWithdrawalClaim | null>;
   readPageWorldVisible(sourceId: string, slug: string): Promise<boolean>;
   readCallerPageAccess(pages: readonly { source_id: string; slug: string }[], opts: { policy: PagePolicyPart }): Promise<CallerPageAccessRow[]>;
   readPageHiddenFromCaller(sourceId: string, slug: string, opts: { policy: PagePolicyPart }): Promise<boolean>;
+  /** The slugs whose every in-scope page row (live unless `includeDeleted`) the caller's page policy hides, in no set order. */
   readPrivateOnlySlugs(slugs: readonly string[], scope?: PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }): Promise<string[]>;
   listWantedPages(opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number }): Promise<{ total: number; rows: WantedPageRow[] }>;
   scanExactBatch(opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number): Promise<ExactBatchRow[] | null>;
@@ -155,60 +180,98 @@ export interface ReadStatementMembers {
   /** The amendment records dated after an edition took effect and on or before the date, by slug then source. */
   listAmendmentsNotApplied(spec: AmendmentsNotAppliedSpec): Promise<AmendmentNotAppliedRow[]>;
   /** A retained version of the page as an as-of read loads it; null when the page keeps no such version. */
-  readPageVersionEdition(spec: { pageId: number; versionId: number }): Promise<PageVersionEditionRow | null>;
+  readPageVersionEdition(spec: { pageId: number; versionId: number; includeWriteOrigin?: boolean }): Promise<PageVersionEditionRow | null>;
   /** Whether the page is still at the revision, and its newest version recorded at it; null when the page is gone. */
   readCursorEdition(spec: { pageId: number; revision: string }): Promise<CursorEditionRow | null>;
   /** Whether a purge hid the page until it is derived again (a `needs_rederive` row names it). */
   pageAwaitsRederive(pageId: number): Promise<boolean>;
-
   /** gbrain export: each body and timeline lower-cased with whitespace runs made one space, line by line (engine-sql/export-reads.ts). */
   normalizeFenceLines(bodies: readonly string[], timelines: readonly string[]): Promise<NormalizedFenceLines[]>;
-
   /** A segmented body read: page `pageId`'s body columns and revision, deleted or not, or undefined (engine-sql/export-reads.ts). */
   readSegmentedPageHead(pageId: number): Promise<SegmentedPageHead | undefined>;
-
   /** A segmented body read: a generation's published manifest rows in seq order, `generation` null for the live one (engine-sql/export-reads.ts). */
   readBodyManifestRows(pageId: number, generation: number | null): Promise<BodyManifestRow[]>;
-
   /** A segmented body read: the entry state and protected regions of the named occurrences in one published generation (engine-sql/export-reads.ts). */
   readBodyManifestMeta(pageId: number, occurrenceIds: readonly number[], generation: number): Promise<BodyManifestMeta[]>;
 
   /** A segmented body read: the seqs of one published generation's rows that end at a forced cut, in seq order (engine-sql/export-reads.ts). */
   listForcedCutSeqs(pageId: number, generation: number): Promise<number[]>;
-
   /** A segmented body read: body_bytes of the newest segmented version that references `generation` and records a size, or null (engine-sql/export-reads.ts). */
   readSegmentedVersionBodyBytes(pageId: number, generation: number): Promise<number | null>;
-
   /** The mention-index status rows of `sourceIds` (mentions/coverage.ts), in no defined order; a source with no row has none. */
   readMentionIndexStatus(sourceIds: readonly string[]): Promise<MentionIndexStatusRow[]>;
-
   /**
    * The live (not soft-deleted) pages of one source: mention coverage's pending count for a source with no status row.
    * `excludePrivate` leaves out the pages the caller may not read.
    */
   countLivePagesInSource(sourceId: string, opts?: CoverageCountOpts): Promise<number>;
-
   /**
    * Live pages of one source written at or after `since` (`-infinity` for no bound) and not scanned at their content or
    * `mentionVersion`; `excludePrivate` leaves out the pages the caller may not read.
    */
   countMentionDueSince(sourceId: string, since: string, mentionVersion: number, opts?: CoverageCountOpts): Promise<number>;
-
   /** Writes a coverage recount on a source's status row while its fingerprint is `expectedFingerprint`; no row, no write. */
   recountMentionIndexStatus(sourceId: string, recount: MentionIndexRecount): Promise<void>;
-
   /**
    * Live pages due for the mention pass (no mention state, or state behind the page's content or `mentionVersion`), in
    * one source or every source; `aliases` also counts pages of those types whose derived aliases are behind, and
    * `excludePrivate` leaves out the pages the caller may not read.
    */
   countPagesDueForMentions(q: MentionDueQuery): Promise<number>;
-
   /**
    * `countPagesDueForMentions` and the clock reading taken in the same statement (the Rust store: just before its
    * read), as `{ n, countedAt }`. The mention status write saves `countedAt` less `MENTION_COUNT_MARGIN_SECONDS` as the
    * row's `counted_at`, so a page written after the count is never older than the saved bound.
    */
   countPagesDueForMentionsAt(q: MentionDueQuery): Promise<MentionDueCountAt>;
+
+  /** A segmented outline read: the facts slots and stored outline of the named occurrences in one published generation (engine-sql/export-reads.ts). */
+  readBodyManifestOutline(pageId: number, occurrenceIds: readonly number[], generation: number): Promise<BodyManifestOutline[]>;
+
+  /** The live pages among `slugs` with their types that the resolver privacy admits, each once, in no set order. */
+  readLivePageTypes(sourceId: string, slugs: readonly string[], privacy: ResolverPrivacy): Promise<LivePageTypeRow[]>;
+
+  /** The resolver's title-similarity candidates (pg_trgm `%` on the lowered title, or the slug fragment), best first. */
+  readTrigramCandidates(sourceId: string, q: TrigramCandidateQuery): Promise<TrigramCandidateRow[]>;
+
+  /** The resolver's prefix candidates (slug LIKE a pattern, or any of the patterns), most connected first. */
+  readPrefixCandidates(sourceId: string, q: PrefixCandidateQuery): Promise<PrefixCandidateRow[]>;
+
+  /**
+   * One hop of a retirement chain (entities/resolve.ts `followRetirement`): the live page at `slug`, whether it is
+   * retired (`retiredPageSql`) and its trimmed `superseded_by` (else `merged_into`) target; null when no live page sits
+   * there or the `privacy` page policy, rendered in the caller's access record, hides it.
+   */
+  readRetirementHop(sourceId: string, slug: string, privacy: RetirementPrivacy): Promise<RetirementHopRow | null>;
+
+  /**
+   * The entity card's candidate rows among the live pages of a source: the name arm (exact lower-cased title, a slug in
+   * the list, or a slug matching the LIKE pattern) or the hydrate arm (a slug in the list), with the bounded body
+   * prefix. `excludePrivate` applies the caller's page policy. No order.
+   */
+  readEntityCardRows(sourceId: string, match: EntityCardMatch, opts?: { excludePrivate?: boolean }): Promise<EntityCardRow[]>;
+
+  listNameVariantCandidates(sourceId: string, q: NameVariantCandidateQuery): Promise<NameVariantCandidateRow[]>;
+
+  /** Name-variant reads under the caller's page policy (`excludePrivate`): the candidates, and the live pages at a slug list in list order. */
+  listVisibleNameVariantCandidates(sourceId: string, q: NameVariantCandidateQuery, opts?: { excludePrivate?: boolean }): Promise<NameVariantCandidateRow[]>;
+
+  readVisibleVariantPages(sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }): Promise<VariantPageRow[]>;
+
+  /** listVisibleNameVariantCandidates as entity-card rows with their probe hits (the entity card's name-variant arm). */
+  listNameVariantCardCandidates(sourceId: string, q: NameVariantCandidateQuery, opts?: { excludePrivate?: boolean }): Promise<NameVariantCardCandidateRow[]>;
+
+  /** The live pages at `slugs` in `sourceIds` with title, type, frontmatter and `COALESCE(effective_date, updated_at)` as `date` (the entity card's text mentions). */
+  readTextMentionPages(sourceIds: readonly string[], slugs: readonly string[]): Promise<TextMentionPageRow[]>;
+
+  /** The stored snapshot tier of each listed page version, by id; with `writeOrigin`, each row also carries the version's own stored write origin (null when none). */
+  listVersionTrustTiers(ids: readonly number[], opts?: { writeOrigin?: boolean }): Promise<Array<{ id: number; trust_tier: string | null; write_origin?: unknown }>>;
+
+  /** The type and tier of the write that replaced each listed version (the next snapshot, or the live page), by id. */
+  listVersionReasonWriters(ids: readonly number[]): Promise<Array<{ id: number; type: string | null; tier: string | null }>>;
+
+  /** The stored type and tier of the listed pages by id (deleted or not), or of the live pages with a slug in the listed sources, by id (#8384 quoting). */
+  listPageQuoteTiers(spec: PageQuoteTierSpec): Promise<PageQuoteTier[]>;
+
 
 }

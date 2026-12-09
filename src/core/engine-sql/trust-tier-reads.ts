@@ -223,11 +223,15 @@ export async function listVisibleBeliefLifetimes(tx: Raw, lifetimes: readonly st
 // ---------------------------------------------------------------------------------------------------------------
 // Page history
 
-/** The stored snapshot tier of each listed version (null when none was stamped), by id. */
-export async function listVersionTrustTiers(tx: Raw, ids: readonly number[]): Promise<Array<{ id: number; trust_tier: string | null }>> {
-  const got = await rows<{ id: number | string; trust_tier: string | null }>(tx,
-    sqlFragment`SELECT pv.id, pv.trust_tier FROM page_versions pv WHERE pv.id = ANY(${[...ids]}::bigint[]) ORDER BY pv.id`);
-  return got.map(r => ({ id: Number(r.id), trust_tier: r.trust_tier ?? null }));
+/**
+ * The stored snapshot tier of each listed version (null when none was stamped), by id. With `writeOrigin` each row also
+ * carries the version's own stored `write_origin` (null when none was stamped).
+ */
+export async function listVersionTrustTiers(tx: Raw, ids: readonly number[], opts?: { writeOrigin?: boolean }): Promise<Array<{ id: number; trust_tier: string | null; write_origin?: unknown }>> {
+  const withOrigin = opts?.writeOrigin === true;
+  const got = await rows<{ id: number | string; trust_tier: string | null; write_origin?: unknown }>(tx,
+    sqlFragment`SELECT pv.id, pv.trust_tier${withOrigin ? sqlFragment`, pv.write_origin` : none} FROM page_versions pv WHERE pv.id = ANY(${[...ids]}::bigint[]) ORDER BY pv.id`);
+  return got.map(r => ({ id: Number(r.id), trust_tier: r.trust_tier ?? null, ...(withOrigin ? { write_origin: r.write_origin ?? null } : {}) }));
 }
 
 /**
@@ -435,12 +439,17 @@ export interface PageVersionEditionRow {
   /** `segmented` on the snapshot of a segmented page, else null. */
   body_storage: string | null;
   body_generation: number | null;
+
+  /** Present only when the caller requested the version's stored write origin. */
+  write_origin?: unknown;
+
 }
 
 /** The version `versionId` of page `pageId`, or null when the page keeps no such version. */
-export async function readPageVersionEdition(tx: Raw, spec: { pageId: number; versionId: number }): Promise<PageVersionEditionRow | null> {
+export async function readPageVersionEdition(tx: Raw, spec: { pageId: number; versionId: number; includeWriteOrigin?: boolean }): Promise<PageVersionEditionRow | null> {
+  const includeWriteOrigin = spec.includeWriteOrigin === true;
   const [v] = await rows<Record<string, unknown>>(tx, sqlFragment`SELECT id, title, type, tags, frontmatter, compiled_truth, timeline,
-           knowledge_revision::text AS revision, body_storage, body_generation
+           knowledge_revision::text AS revision, body_storage, body_generation${includeWriteOrigin ? sqlFragment`, write_origin` : none}
       FROM page_versions WHERE id = ${spec.versionId} AND page_id = ${spec.pageId}`);
   if (!v) return null;
   const tags = Array.isArray(v.tags) ? v.tags.map(String) : typeof v.tags === 'string' ? (JSON.parse(v.tags) as unknown[]).map(String) : [];
@@ -450,6 +459,7 @@ export async function readPageVersionEdition(tx: Raw, spec: { pageId: number; ve
     compiled_truth: v.compiled_truth == null ? null : String(v.compiled_truth), timeline: v.timeline == null ? null : String(v.timeline),
     revision: v.revision == null ? null : String(v.revision), body_storage: v.body_storage == null ? null : String(v.body_storage),
     body_generation: v.body_generation == null ? null : Number(v.body_generation),
+    ...(includeWriteOrigin ? { write_origin: v.write_origin ?? null } : {}),
   };
 }
 
@@ -504,4 +514,29 @@ export async function listPendingCoreEditNotices(tx: Raw, sourceIds: readonly st
     `SELECT DISTINCT ON (source_id COLLATE "C", slug COLLATE "C") source_id, slug, revision, actor, created_at::text AS created_at
        FROM core_edit_notices WHERE acked_at IS NULL ${sourceIds ? 'AND source_id = ANY($1::text[])' : ''}
       ORDER BY source_id COLLATE "C", slug COLLATE "C", id DESC LIMIT 50`, sourceIds ? [[...sourceIds]] : []);
+}
+
+
+
+/** The pages a quoting read names: by id (deleted or not), or by slug in the caller's sources (live pages only). */
+export type PageQuoteTierSpec = { ids: readonly number[] } | { slug: string; sourceIds: readonly string[] };
+
+
+/** A page's id, stored type and stored tier: what decides whether a remote reader gets its text quoted (quotesStored). */
+export interface PageQuoteTier { id: number; type: string | null; trust_tier: string | null }
+
+
+/**
+ * The stored type and tier of each page the spec names, by id: the listed ids, deleted pages included, or the live pages
+ * with the slug in the listed sources. No policy filter: the callers pass pages they already read under the caller's
+ * scope, and only decide how to quote what they return.
+ */
+export async function listPageQuoteTiers(tx: Raw, spec: PageQuoteTierSpec): Promise<PageQuoteTier[]> {
+  const got = 'ids' in spec
+    ? spec.ids.length === 0 ? [] : await rows<{ id: number | string; type: string | null; trust_tier: string | null }>(tx,
+      sqlFragment`SELECT id, type, trust_tier FROM pages WHERE id = ANY(${[...new Set(spec.ids.map(Number))]}::bigint[]) ORDER BY id`)
+    : spec.sourceIds.length === 0 ? [] : await rows<{ id: number | string; type: string | null; trust_tier: string | null }>(tx,
+      sqlFragment`SELECT id, type, trust_tier FROM pages
+        WHERE slug = ${spec.slug} AND source_id = ANY(${[...spec.sourceIds]}::text[]) AND deleted_at IS NULL ORDER BY id`);
+  return got.map(r => ({ id: Number(r.id), type: r.type ?? null, trust_tier: r.trust_tier ?? null }));
 }

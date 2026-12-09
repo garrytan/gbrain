@@ -1,3 +1,5 @@
+import type { EngineRawRead } from '../engine-sql/cli-reads-ops.ts';
+import { listFenceHoldRows as listFenceHoldRowsOver } from '../engine-sql/fence-holds.ts';
 /**
  * GBRA-161 PR 2: the canonical fence kinds (`fact_fence`, `take_fence`) on the generation primitive (plan D4, D6). A page's
  * `## Facts` and takes fences are the system of record for the rows projected from them, so a fence that was read whole
@@ -178,15 +180,16 @@ export async function clearFenceHold(tx: BrainEngine, key: GenerationKey): Promi
 /** A held fence result, as doctor, `get_page` and `gbrain sync status` list it. */
 export interface FenceHold { source_id: string; kind: FenceGenerationKind; slug: string; reason: HeldReason; read: string; rows: number; since: string; writer: string | null }
 
-/** The held fence results of `sources` (one page with `slug`), oldest first. */
+/**
+ * The held fence results of `sources` (one page with `slug`), oldest first. An engine answers through its typed member
+ * (the Rust brain reads its derived generation family); an `executeRaw`-only handle runs the same engine-sql statement.
+ */
 export async function listFenceHolds(db: BrainEngine, sources: readonly string[], slug?: string): Promise<FenceHold[]> {
-  const params: unknown[] = [[...sources], [...FENCE_GENERATION_KINDS]];
-  if (slug !== undefined) params.push(fenceOwnerKey(slug));
-  const rows = await db.executeRaw<{ source_id: string; kind: FenceGenerationKind; owner_key: string; held_reason: HeldReason; held_context: Record<string, unknown> | null; created_at: string }>(
-    `SELECT source_id, kind, owner_key, held_reason, held_context, created_at::text AS created_at FROM derived_generations
-      WHERE source_id = ANY($1::text[]) AND kind = ANY($2::text[]) AND state = 'held'${slug === undefined ? '' : ' AND owner_key = $3'}
-      ORDER BY created_at, id`, params);
-  return rows.map(row => ({ source_id: row.source_id, kind: row.kind, slug: fenceSlugOf(row.owner_key) ?? row.owner_key, reason: row.held_reason,
+  const ownerKey = slug === undefined ? undefined : fenceOwnerKey(slug);
+  const rows = typeof db.listFenceHoldRows === 'function'
+    ? await db.listFenceHoldRows(sources, FENCE_GENERATION_KINDS, ownerKey)
+    : await listFenceHoldRowsOver(db.executeRaw.bind(db) as EngineRawRead, sources, FENCE_GENERATION_KINDS, ownerKey);
+  return rows.map(row => ({ source_id: row.source_id, kind: row.kind as FenceGenerationKind, slug: fenceSlugOf(row.owner_key) ?? row.owner_key, reason: row.held_reason as HeldReason,
     read: String(row.held_context?.read ?? 'absent'), rows: Number(row.held_context?.rows ?? 0), since: row.created_at,
     writer: typeof row.held_context?.writer === 'string' ? row.held_context.writer : null }));
 }
@@ -198,9 +201,7 @@ export type FenceHoldEntry = FenceHold & { fix: Action };
 export async function fenceHoldEntries(db: BrainEngine, sources: readonly string[], opts: { slug?: string; limit?: number } = {}): Promise<FenceHoldEntry[]> {
   const holds = (await listFenceHolds(db, sources, opts.slug)).slice(0, opts.limit ?? 20);
   if (!holds.length) return [];
-  const files = await db.executeRaw<{ source_id: string; slug: string; database_only: boolean }>(
-    `SELECT source_id, slug, NULLIF(btrim(source_path), '') IS NULL AS database_only FROM pages
-      WHERE source_id = ANY($1::text[]) AND slug = ANY($2::text[]) AND deleted_at IS NULL`, [[...new Set(holds.map(hold => hold.source_id))], holds.map(hold => hold.slug)]);
+  const files = await db.readFenceHoldFiles([...new Set(holds.map(hold => hold.source_id))], holds.map(hold => hold.slug));
   const databaseOnly = new Map(files.map(row => [`${row.source_id}\u0000${row.slug}`, row.database_only === true]));
   return holds.map(hold => ({ ...hold, fix: fenceAbsentFix(hold, { databaseOnly: databaseOnly.get(`${hold.source_id}\u0000${hold.slug}`) ?? false }) }));
 }

@@ -1,3 +1,4 @@
+import { sourceRecordsRawConfig } from './source-rows.ts';
 import { assertUnmanagedCanonicalWriter } from './persistence/maintenance.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
 /**
@@ -926,7 +927,7 @@ export async function listSources(
   // v0.28.1 codex finding (MEDIUM): the prior version ignored the
   // includeArchived flag and returned every row. That leaked archived
   // sources' ids, local_paths, and remote_urls to read-scoped MCP callers
-  // who shouldn't see soft-deleted state. Filter at the SQL level so the
+  // who shouldn't see soft-deleted state. Filter in the source read so the
   // archived rows never reach the wire by default.
   //
   // #4433: `allowedSourceIds` row-filters to the caller's source scope —
@@ -936,36 +937,20 @@ export async function listSources(
   // nothing (fail-closed); undefined = unscoped (trusted local CLI and
   // internal callers — since wave-L, remote scalar/no-grant callers pass
   // their resolved scope here too instead of arriving unscoped).
-  const conds: string[] = [];
-  const params: unknown[] = [];
-  if (!opts.includeArchived) conds.push('archived IS NOT TRUE');
-  if (opts.allowedSourceIds !== undefined) {
-    params.push([...opts.allowedSourceIds]);
-    conds.push(`id = ANY($${params.length})`);
-  }
-  const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
-  const rows = await engine.executeRaw<{
-    id: string;
-    name: string;
-    local_path: string | null;
-    last_sync_at: Date | null;
-    config: unknown;
-  }>(
-    `SELECT id, name, local_path, last_sync_at, config
-       FROM sources ${where} ORDER BY (id = 'default') DESC, id`,
-    params,
-  );
+  const allowed = opts.allowedSourceIds === undefined ? undefined : new Set(opts.allowedSourceIds);
+  const rows = (await sourceRecordsRawConfig(engine, { includeArchived: opts.includeArchived === true }))
+    .filter(r => !allowed || allowed.has(r.id));
   const out: SourceListEntry[] = [];
   for (const r of rows) {
     const cfg = parseConfig(r.config);
     out.push({
       id: r.id,
-      name: r.name,
+      name: r.name as string,
       local_path: r.local_path,
       remote_url: typeof cfg.remote_url === 'string' ? cfg.remote_url : null,
       federated: cfg.federated === true,
       strategy: isSyncStrategy(cfg.strategy) ? cfg.strategy : null,
-      page_count: await countVisiblePages(engine, r.id),
+      page_count: await engine.countSourcePages(r.id),
       last_sync_at: r.last_sync_at ? new Date(r.last_sync_at).toISOString() : null,
     });
   }

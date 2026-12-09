@@ -1,3 +1,15 @@
+import type * as GuestNotes from './engine-sql/guest-notes.ts';
+import type * as AdminReadsSql from './engine-sql/admin-reads.ts';
+import type { CanonicalTimelineRow } from './engine-sql/timeline.ts';
+import type { InlinePageRegionsRow } from './engine-sql/write-guards.ts';
+import type { PageChunkCounts } from './engine-sql/page-window-chunks.ts';
+import type { WindowChunkRow } from './engine-sql/page-window-chunks.ts';
+import type { VersionAttributionRow } from './engine-sql/write-attribution.ts';
+import type { VersionRef } from './engine-sql/write-attribution.ts';
+import type { WriteAttributionNameIds } from './engine-sql/write-attribution.ts';
+import type { WriteAttributionNames } from './engine-sql/write-attribution.ts';
+import type { EntityInboundEdgeRow } from './engine-sql/link-reads.ts';
+import type * as PageViewDigestsSql from './engine-sql/page-view-digests.ts';
 import type * as LinkSlugReadsSql from './engine-sql/link-slug-reads.ts';
 import type { PagePolicyPart } from './engine-sql/page-visibility.ts';
 import type { LinkEndpointPage } from './engine-sql/link-reads.ts';
@@ -106,11 +118,18 @@ export interface SourceIncarnationRow { config: unknown; incarnation: string }
 /** `readPageTrustRows` input: page ids, and (source_id, slug) keys read live unless `includeDeleted`. */
 export interface PageTrustLookup { ids?: readonly number[]; keys?: ReadonlyArray<{ source_id: string; slug: string }>; includeDeleted?: boolean }
 /** One page's trust fields; `byId` marks a row found by id, `flagged` an activation-suppressed page, `guest` a page in a guest source. */
-export interface PageTrustRow { id: number; source_id: string; slug: string; trust_tier: string; write_origin: unknown; flagged: boolean; guest: boolean; precedence?: unknown; byId: boolean }
+export interface PageTrustRow { id: number; source_id: string; slug: string; trust_tier: string; write_origin: unknown; flagged: boolean; guest: boolean; precedence: string; byId: boolean }
 /** `readRowTrustRows` input: a row table and the row ids to read. */
 export interface RowTrustLookup { table: 'facts' | 'takes' | 'timeline_entries'; ids: readonly number[] }
 /** One fact, take or timeline row's trust fields; `flagged` marks an activation-suppressed row, `contested` its first pending supersede proposal (`tp<id>:challenger|challenged`, never set on a timeline row). */
-export interface RowTrustRow { id: number; trust_tier: string; write_origin: unknown; flagged: boolean; contested: string | null; precedence?: unknown }
+export interface RowTrustRow { id: number; trust_tier: string; write_origin: unknown; flagged: boolean; contested: string | null; precedence: string | null;
+
+  /** A fact only: a `## Facts` fence row (`row_num IS NOT NULL`). */
+  fenced?: boolean;
+
+  /** A fact only: its stored `source_markdown_slug`. */
+  source_markdown_slug?: string | null;
+ }
 
 /**
  * One `gbrain_cycle_locks` row as `readCycleLocks` returns it: the lease the lock id names. Timestamps are the
@@ -3229,20 +3248,8 @@ export interface BrainEngine extends Part5FacadeMembers, ListReadMembers, ReadSt
   listExportWithdrawals(sourceId: string): Promise<ExportWithdrawalRow[]>;
   /** gbrain export: the live pages among `ids` with their tags in tag order, in no set order (engine-sql/export-reads.ts). */
   readExportPageRows(ids: readonly string[]): Promise<ExportPageRow[]>;
-  /** gbrain export: each body and timeline lower-cased with whitespace runs made one space, line by line (engine-sql/export-reads.ts). */
-  normalizeFenceLines(bodies: readonly string[], timelines: readonly string[]): Promise<NormalizedFenceLines[]>;
-  /** A segmented body read: page `pageId`'s body columns and revision, deleted or not, or undefined (engine-sql/export-reads.ts). */
-  readSegmentedPageHead(pageId: number): Promise<SegmentedPageHead | undefined>;
-  /** A segmented body read: a generation's published manifest rows in seq order, `generation` null for the live one (engine-sql/export-reads.ts). */
-  readBodyManifestRows(pageId: number, generation: number | null): Promise<BodyManifestRow[]>;
-  /** A segmented body read: the entry state and protected regions of the named occurrences in one published generation (engine-sql/export-reads.ts). */
-  readBodyManifestMeta(pageId: number, occurrenceIds: readonly number[], generation: number): Promise<BodyManifestMeta[]>;
-  /** A segmented outline read: the facts slots and stored outline of the named occurrences in one published generation (engine-sql/export-reads.ts). */
-  readBodyManifestOutline(pageId: number, occurrenceIds: readonly number[], generation: number): Promise<BodyManifestOutline[]>;
   /** A segmented body read: the seqs of one published generation's rows that end at a forced cut, in seq order (engine-sql/export-reads.ts). */
   listForcedCutSeqs(pageId: number, generation: number): Promise<number[]>;
-  /** A segmented body read: body_bytes of the newest segmented version that references `generation` and records a size, or null (engine-sql/export-reads.ts). */
-  readSegmentedVersionBodyBytes(pageId: number, generation: number): Promise<number | null>;
   /** gbrain export: the sources with an access policy, in id order, whose folder rulebooks an export carries (engine-sql/export-reads.ts). */
   listAccessPolicySourceIds(): Promise<string[]>;
   /** True when the source's `config.canonical` is `git` (a git-canonical source); false for anything else, including an unknown id. */
@@ -3262,9 +3269,6 @@ export interface BrainEngine extends Part5FacadeMembers, ListReadMembers, ReadSt
    * where unset. On a transaction engine it reads inside that transaction. Names are code constants (dotted lowercase).
    */
   readTransactionSettings(names: readonly string[]): Promise<Array<string | null>>;
-
-  /** Sets each named setting to the value at its index for the rest of the current transaction (`set_config(name, value, true)`), in one statement. */
-  applyTransactionSettings(names: readonly string[], values: readonly string[]): Promise<void>;
 
   /**
    * What the belief ledger knows about one source (incarnation, purge epoch, newest coverage event, whether any purge
@@ -3425,12 +3429,6 @@ export interface BrainEngine extends Part5FacadeMembers, ListReadMembers, ReadSt
   readOldestWaitingAge(queue: string, opts?: { signal?: AbortSignal }): Promise<number | null>;
   /** Active jobs whose lock lapsed or whose stalled counter reached two, per name. */
   listStuckActiveJobsByName(): Promise<Array<{ name: string; n: number }>>;
-
-  // Group D (trust tier reads): the stamped-tier reads of page history and the quote path.
-  /** The stored snapshot tier of each listed page version, by id. */
-  listVersionTrustTiers(ids: readonly number[]): Promise<Array<{ id: number; trust_tier: string | null }>>;
-  /** The type and tier of the write that replaced each listed version (the next snapshot, or the live page), by id. */
-  listVersionReasonWriters(ids: readonly number[]): Promise<Array<{ id: number; type: string | null; tier: string | null }>>;
   /** One read withdrawal discovery makes (WithdrawalDiscoveryRead: claim keys, fence and chunk matches, split fence slots, targets, sample slugs). */
   readWithdrawalDiscovery<K extends WithdrawalDiscoveryKind>(read: Extract<WithdrawalDiscoveryRead, { kind: K }>): Promise<WithdrawalDiscoveryRows[K]>;
   /** The id and slug of the segmented pages among `slugs` in the source (engine-sql/withdrawal-pages.ts). */
@@ -3604,8 +3602,6 @@ export interface BrainEngine extends Part5FacadeMembers, ListReadMembers, ReadSt
   purgeStaleAppliedCaptures(ttlDays: number): Promise<number>;
   /** The unacknowledged remote-edit notices of core pages, the newest per page, by source then slug in byte order, at most 50; only `sourceIds` when not null. */
   listPendingCoreEditNotices(sourceIds: readonly string[] | null): Promise<CoreEditNoticeRow[]>;
-  /** The open loops whose counterparty page is (sourceId, slug), newest activity first, at most `limit` (entity-card.ts). */
-  readEntityOpenLoops(slug: string, sourceId: string, limit: number): Promise<OpenLoopsSql.EntityOpenLoopRow[]>;
   // ============================================================
   // Decide proposals (group C; engine-sql/decide-proposals.ts, rust/docs/store/decide-proposals.md)
   // ============================================================
@@ -3734,6 +3730,74 @@ export interface BrainEngine extends Part5FacadeMembers, ListReadMembers, ReadSt
   // Page visibility guards (engine-sql/page-visibility.ts): the current caller's page policy, rendered in its access record.
   /** Whether a row of the page (live or soft-deleted) fails the current caller's policy: `read` (access, then privacy) or `access` alone. */
   readPageHiddenFromCaller(sourceId: string, slug: string, opts: { policy: PagePolicyPart }): Promise<boolean>;
+
+  /** Pages of one source, soft-deleted pages only with `includeDeleted`; an unknown source has none (engine-sql/sources.ts). */
+  countSourcePages(sourceId: string, opts?: { includeDeleted?: boolean }): Promise<number>;
+
+  /** The guest marks of `pageIds`, each with whether its page was promoted (guests/marker.ts loadGuestMarks). */
+  readGuestMarks(pageIds: readonly number[]): Promise<GuestNotes.GuestMarkRow[]>;
+
+  /** The text chunk a get_page window around `chunkId` centers on, when it is a chunk of `pageId` at its live generation, or null. */
+  readWindowChunk(chunkId: number, pageId: number): Promise<WindowChunkRow | null>;
+
+  /** The chunk count of `pageId` at its live generation and how many of those chunks have a vector (get_page body none). */
+  countPageChunks(pageId: number): Promise<PageChunkCounts>;
+
+  /** The request, OAuth client, legacy token and local writer rows that name write attributions (ops/attribution.ts). */
+  readWriteAttributionNames(ids: WriteAttributionNameIds): Promise<WriteAttributionNames>;
+
+  /** Each listed version's writer, archiving writer and trust tier. */
+  readVersionAttributions(versions: VersionRef[]): Promise<VersionAttributionRow[]>;
+
+  /** A page's stored non-event timeline rows, in no particular order. */
+  listStoredTimelineRows(sourceId: string, slug: string): Promise<StoredTimelineRow[]>;
+
+
+  /**
+   * Records now as the retrieval time of each page id that names a page (last-retrieved.ts bumpLastRetrievedAt),
+   * unless its record is under 5 minutes old. The samplers above read it as `last_retrieved_at`. An empty list
+   * writes nothing.
+   */
+  bumpPageRetrievals(pageIds: number[]): Promise<void>;
+
+  countInboundLinks(slug: string, sourceId: string, opts: { excludePrivate: boolean; originSameSource: boolean }): Promise<number>;
+
+  readEntityInboundEdges(slug: string, sourceId: string, opts: { excludePrivate: boolean; originSameSource: boolean }): Promise<EntityInboundEdgeRow[]>;
+
+  listRelationshipNoteRows(subjects: ReadonlyArray<{ slug: string; source_id: string }>, opts: { excludePrivate: boolean }): Promise<LinkTemporalSql.RelationshipNoteRow[]>;
+
+  readReferrerGroupRows(target: { sources: readonly string[]; slugs: readonly string[] }, scope: LinkTemporalSql.ReferrerGroupScope): Promise<LinkTemporalSql.ReferrerGroupRow[]>;
+
+  readReferrerTargetCounts(target: { sources: readonly string[]; slugs: readonly string[]; indexes: readonly number[] },
+    scope: LinkTemporalSql.ReferrerTargetCountScope): Promise<LinkTemporalSql.ReferrerTargetCountRow[]>;
+
+  readReferrerRecordCandidates(target: { sources: readonly string[]; slugs: readonly string[]; indexes: readonly number[] },
+    scope: LinkTemporalSql.ReferrerRecordCandidateScope): Promise<LinkTemporalSql.ReferrerRecordCandidateRow[]>;
+
+  readReferrerRecordPages(ids: readonly number[]): Promise<LinkTemporalSql.ReferrerRecordPageRow[]>;
+
+  /**
+   * Insert the page's own timeline rows (the fence projection's bullets) in order; a row equal on (date, summary,
+   * source) to a stored row of the page is skipped. A missing page is a foreign key refusal.
+   */
+  insertCanonicalTimelineRows(pageId: number, rows: readonly CanonicalTimelineRow[]): Promise<void>;
+
+  // The read-view digest cache of a segmented page (engine-sql/page-view-digests.ts). A miss recomputes; a store with no cache serves a permanent miss.
+  /** The cached digest of one read view of a page, or null when none is stored. */
+  readPageViewDigest(key: PageViewDigestsSql.PageViewDigestKey): Promise<PageViewDigestsSql.PageViewDigest | null>;
+
+  /** Caches the digest of one read view and drops the page's cached views of other revisions. */
+  writePageViewDigest(key: PageViewDigestsSql.PageViewDigestKey, digest: PageViewDigestsSql.PageViewDigest): Promise<void>;
+
+  /** The live pages with these ids: slug, source and frontmatter, for the version history. Reads pages. */
+  readPagesForVersionHistory(pageIds: number[]): Promise<AdminReadsSql.VersionPageRow[]>;
+
+  /** Every page whose id is listed (deleted or not) and every live page at `slug` in the source scope (`sourceIds` when not empty, else `sourceId`, else every source), by id: id, source and soft-deleted flag. Under Postgres RLS source-scope binding it binds that scope. Reads pages. */
+  readVersionHistoryPageRows(spec: AdminReadsSql.VersionHistoryPageSpec): Promise<AdminReadsSql.VersionHistoryPageRow[]>;
+
+  /** A page's stored body columns by id, live or a tombstone, read raw (the append tail digest), or null (engine-sql/write-guards.ts). */
+  readInlinePageRegions(pageId: number): Promise<InlinePageRegionsRow | null>;
+
 
 
 

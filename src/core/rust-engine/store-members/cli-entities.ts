@@ -1,3 +1,20 @@
+import type { TextMentionPageRow } from '../../engine-sql/entity-reads.ts';
+import type { EntityCardMatch } from '../../engine-sql/entity-reads.ts';
+import type { EntityCardRow } from '../../engine-sql/entity-reads.ts';
+import type { LivePageTypeRow } from '../../engine-sql/entity-reads.ts';
+import type { NameVariantCandidateQuery } from '../../engine-sql/entity-reads.ts';
+import type { NameVariantCandidateRow } from '../../engine-sql/entity-reads.ts';
+import type { PrefixCandidateQuery } from '../../engine-sql/entity-reads.ts';
+import type { PrefixCandidateRow } from '../../engine-sql/entity-reads.ts';
+import type { ResolverPrivacy } from '../../engine-sql/entity-reads.ts';
+import type { RetirementHopRow } from '../../engine-sql/entity-reads.ts';
+import type { RetirementPrivacy } from '../../engine-sql/entity-reads.ts';
+import type { TrigramCandidateQuery } from '../../engine-sql/entity-reads.ts';
+import type { TrigramCandidateRow } from '../../engine-sql/entity-reads.ts';
+import type { NameVariantCardCandidateRow } from '../../engine-sql/entity-reads.ts';
+import type { VariantPageRow } from '../../engine-sql/entity-reads.ts';
+import { refuseMember } from './common.ts';
+import { retirementHopPolicy } from './private-provenance.ts';
 import type { CoverageCountOpts } from '../../engine-sql/entity-reads.ts';
 import type { MentionDueCountAt } from '../../engine-sql/entity-reads.ts';
 import type { MentionDueQuery } from '../../engine-sql/entity-reads.ts';
@@ -109,3 +126,97 @@ export const countPagesDueForMentionsAt: StoreMember<[q: MentionDueQuery], Menti
       excludePrivate: excludePrivate ?? null })) as { n: number | string; counted_at: string };
   return { n: Number(r.n), countedAt: String(r.counted_at) };
 };
+
+
+
+export const readRetirementHop: StoreMember<[sourceId: string, slug: string, privacy: RetirementPrivacy], RetirementHopRow | null> =
+  (brain, sourceId, slug, privacy) => {
+    const policy = retirementHopPolicy(privacy);
+    return storeCall({ member: 'readRetirementHop', slug, sourceId }, () => brain.readRetirementHop(sourceId, slug, policy ?? null));
+  };
+
+
+/** entities/resolve.ts: the live pages among the slugs with their types, under the resolver privacy (retirementHopPolicy). */
+export const readLivePageTypes: StoreMember<[sourceId: string, slugs: readonly string[], privacy: ResolverPrivacy], LivePageTypeRow[]> =
+  (brain, sourceId, slugs, privacy) => {
+    const policy = retirementHopPolicy(privacy, 'readLivePageTypes');
+    return storeCall({ member: 'readLivePageTypes', sourceId }, () => brain.readLivePageTypes(sourceId, [...slugs], policy ?? null)) as Promise<LivePageTypeRow[]>;
+  };
+
+
+/** entities/resolve.ts: the prefix candidates with their connection counts; one pattern caps at five, a list at ten. */
+export const readPrefixCandidates: StoreMember<[sourceId: string, q: PrefixCandidateQuery], PrefixCandidateRow[]> = (brain, sourceId, q) => {
+  const taken = takeOptions('readPrefixCandidates', q, ['patterns', 'pattern']);
+  const patterns = 'patterns' in taken ? [...(taken.patterns as readonly string[])] : [taken.pattern as string];
+  const limit = 'patterns' in taken ? 10 : 5;
+  if (('patterns' in taken) === ('pattern' in taken)) refuseMember('readPrefixCandidates', 'one of pattern or patterns');
+  return storeCall({ member: 'readPrefixCandidates', sourceId }, () =>
+    brain.readPrefixCandidates(sourceId, patterns, limit)) as Promise<PrefixCandidateRow[]>;
+};
+
+
+/** entities/resolve.ts: the title-similarity candidates of one resolver arm, under its privacy (retirementHopPolicy). */
+export const readTrigramCandidates: StoreMember<[sourceId: string, q: TrigramCandidateQuery], TrigramCandidateRow[]> = (brain, sourceId, q) => {
+  const taken = takeOptions('readTrigramCandidates', q, ['arm', 'titleLc', 'slugFragment', 'privacy']);
+  if (taken.arm !== 'same_name' && taken.arm !== 'near' && taken.arm !== 'fuzzy') refuseMember('readTrigramCandidates', `arm ${String(taken.arm)}`);
+  if (taken.arm === 'fuzzy' && taken.privacy !== undefined) refuseMember('readTrigramCandidates', 'privacy on the fuzzy arm');
+  const policy = q.arm === 'fuzzy' ? undefined : retirementHopPolicy(q.privacy, 'readTrigramCandidates');
+  return storeCall({ member: 'readTrigramCandidates', sourceId }, () =>
+    brain.readTrigramCandidates(sourceId, q.arm, q.titleLc, q.slugFragment, policy ?? null)) as Promise<TrigramCandidateRow[]>;
+};
+
+
+/** The store reads the page policy as readIdentitySiblingCandidates does; a widening caller refuses typed. */
+export const readEntityCardRows: StoreMember<[sourceId: string, match: EntityCardMatch, opts?: { excludePrivate?: boolean }], EntityCardRow[]> =
+  (brain, sourceId, match, opts) => {
+    const taken = takeOptions('readEntityCardRows', opts, ['excludePrivate']);
+    const policy = storePagePolicy('readEntityCardRows', taken.excludePrivate, { callerReaders: true });
+    const wire = 'titleLc' in match ? { titleLc: match.titleLc, slugs: [...match.slugs], slugLike: match.slugLike } : { slugs: [...match.slugs] };
+    return storeCall({ member: 'readEntityCardRows', sourceId }, () => brain.readEntityCardRows(sourceId, wire, policy ?? null)) as Promise<EntityCardRow[]>;
+  };
+
+
+/** The live pages at the slugs in the sources; the store's ISO date string becomes the Date both SQL engines return. */
+export const readTextMentionPages: StoreMember<[sourceIds: readonly string[], slugs: readonly string[]], TextMentionPageRow[]> =
+  async (brain, sourceIds, slugs) => {
+    const rows = await storeCall({ member: 'readTextMentionPages' }, () => brain.readTextMentionPages([...sourceIds], [...slugs])) as TextMentionPageRow[];
+    return rows.map(r => ({ ...r, date: r.date === null ? null : new Date(r.date) }));
+  };
+
+
+export const listNameVariantCandidates: StoreMember<[sourceId: string, q: NameVariantCandidateQuery], NameVariantCandidateRow[]> = (brain, sourceId, q) => {
+  takeOptions('listNameVariantCandidates', q, ['types', 'slugPatterns', 'probes', 'limit']);
+  return storeCall({ member: 'listNameVariantCandidates', sourceId }, () => brain.listNameVariantCandidates(sourceId, {
+    types: [...q.types], slugPatterns: [...q.slugPatterns], probes: [...q.probes], limit: Math.max(0, Math.floor(q.limit)) }));
+};
+
+
+/** listNameVariantCandidates under the page policy, read as readEntityCardRows reads it; a widening caller refuses typed. */
+export const listVisibleNameVariantCandidates: StoreMember<[sourceId: string, q: NameVariantCandidateQuery, opts?: { excludePrivate?: boolean }],
+  NameVariantCandidateRow[]> = (brain, sourceId, q, opts) => {
+  takeOptions('listVisibleNameVariantCandidates', q, ['types', 'slugPatterns', 'probes', 'limit']);
+  const taken = takeOptions('listVisibleNameVariantCandidates', opts, ['excludePrivate']);
+  const policy = storePagePolicy('listVisibleNameVariantCandidates', taken.excludePrivate, { callerReaders: true });
+  return storeCall({ member: 'listVisibleNameVariantCandidates', sourceId }, () => brain.listVisibleNameVariantCandidates(sourceId, {
+    types: [...q.types], slugPatterns: [...q.slugPatterns], probes: [...q.probes], limit: Math.max(0, Math.floor(q.limit)) }, policy ?? null));
+};
+
+
+/** listVisibleNameVariantCandidates as entity-card rows (readEntityCardRows' columns) with their probe hits. */
+export const listNameVariantCardCandidates: StoreMember<[sourceId: string, q: NameVariantCandidateQuery, opts?: { excludePrivate?: boolean }],
+  NameVariantCardCandidateRow[]> = (brain, sourceId, q, opts) => {
+  takeOptions('listNameVariantCardCandidates', q, ['types', 'slugPatterns', 'probes', 'limit']);
+  const taken = takeOptions('listNameVariantCardCandidates', opts, ['excludePrivate']);
+  const policy = storePagePolicy('listNameVariantCardCandidates', taken.excludePrivate, { callerReaders: true });
+  return storeCall({ member: 'listNameVariantCardCandidates', sourceId }, () => brain.listNameVariantCardCandidates(sourceId, {
+    types: [...q.types], slugPatterns: [...q.slugPatterns], probes: [...q.probes], limit: Math.max(0, Math.floor(q.limit)) }, policy ?? null)) as Promise<NameVariantCardCandidateRow[]>;
+};
+
+
+/** The live pages at `slugs` in list order under the page policy, read as readEntityCardRows reads it. */
+export const readVisibleVariantPages: StoreMember<[sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }], VariantPageRow[]> =
+  (brain, sourceId, slugs, opts) => {
+    const taken = takeOptions('readVisibleVariantPages', opts, ['excludePrivate']);
+    const policy = storePagePolicy('readVisibleVariantPages', taken.excludePrivate, { callerReaders: true });
+    return storeCall({ member: 'readVisibleVariantPages', sourceId }, () => brain.readVisibleVariantPages(sourceId, [...slugs], policy ?? null));
+  };

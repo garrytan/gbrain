@@ -313,3 +313,24 @@ export const readGitHoldReportInputs: StoreMember<[sourceId: string, fingerprint
 export const recordConnectorSyncAttempt: StoreMember<[sourceId: string, at: string, seed: readonly unknown[]], boolean> =
   (brain, sourceId, at, seed) =>
     storeCall({ member: 'recordConnectorSyncAttempt', sourceId }, () => brain.recordConnectorSyncAttempt(sourceId, at, [...seed])) as Promise<boolean>;
+
+
+
+/** The current-incarnation hold rows naming these page ids, each with its page's revision (any source, deleted too). */
+export const readHeldPageRows: StoreMember<[pageIds: string[]], Array<{ record: never; revision: string | null }>> = async (brain, pageIds) => {
+  const member = 'readHeldPageRows';
+  const ids = new Set(pageIds.map(String));
+  if (ids.size === 0) return [];
+  const sources = await liveSources(brain, member);
+  const held = (await listRows(brain, member, GIT_HOLD_OP)).flatMap(row => {
+    const record = first(row);
+    const pageId = record ? text(record.page_id) : null;
+    return record && pageId !== null && ids.has(pageId) && holdSource(sources, record) ? [{ record, pageId }] : [];
+  });
+  const numeric = [...new Set(held.map(h => Number(h.pageId)).filter(Number.isSafeInteger))];
+  const revisions = numeric.length
+    ? await storeCall({ member }, () => brain.readPageRevisions(numeric)) as Array<{ id: number; knowledge_revision: string | number | null }>
+    : [];
+  const revisionOf = new Map(revisions.map(row => [String(row.id), row.knowledge_revision === null ? null : String(row.knowledge_revision)]));
+  return held.map(h => ({ record: h.record as never, revision: revisionOf.get(String(Number(h.pageId))) ?? null }));
+};

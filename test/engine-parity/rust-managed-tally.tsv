@@ -1,0 +1,5 @@
+file	equal	stopped	stop_reason
+test/engine-parity/entity-card-timeline.test.ts	1	1	Rust lacks upsertWriteGateReceipt in final STORE_MEMBERS: flagged-row entity-card case stops while seeding its receipts; not served parity.
+test/engine-parity/timeline-reads.test.ts	4	0
+test/engine-parity/timeline-stored-direct.test.ts	2	0
+test/engine-parity/timeline.test.ts	16	0

@@ -1,3 +1,6 @@
+import type { SqlFragment } from './fragment.ts';
+import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
+import { rankingLinkSql } from '../link-ranking-policy.ts';
 import type { SqlExecutor } from './executor.ts';
 import { MENTION_COUNT_MARGIN_SECONDS } from './mention-pass.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
@@ -51,10 +54,13 @@ export interface IgnoredLabelPageRow { type: string | null; frontmatter: Record<
  * `statement_timeout` on Postgres; PGLite ignores it). The engine passes itself so the bound holds as before.
  */
 export interface TimedRawRead {
-  executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number }): Promise<R[]>;
+    executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: {
+        timeoutMs?: number;
+    }): Promise<R[]>;
 }
 
-export interface SiblingCandidateRow { slug: string; title: string | null; type: string | null; identity: string | null }
+export interface SiblingCandidateRow { slug: string; title: string | null; type: string | null;
+    identity: string | null; }
 
 export interface SiblingCandidateQuery {
   /** Linkable entity types a candidate must have. */
@@ -66,36 +72,49 @@ export interface SiblingCandidateQuery {
   excludePrivate?: boolean;
   excludeQuarantined?: boolean;
 }
-
+/** Live pages of one source whose titles may name `subject`, by slug, with frontmatter `identity` as text. */
 export async function readIdentitySiblingCandidates(exec: LegacyUnscopedRead, sourceId: string, q: SiblingCandidateQuery): Promise<SiblingCandidateRow[]> {
-  const priv = q.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
-  const quarantined = q.excludeQuarantined ? sqlFragment` AND ${trustedSql(quarantineFilterFragment('pages'))}` : sqlFragment``;
-  const like = `%: ${q.subject.replace(/[\\%_]/g, m => `\\${m}`)}`;
-  const limit = Math.max(0, Math.floor(q.limit));
-  const { text, params } = renderFragment(sqlFragment`SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
+    const priv = q.excludePrivate ? sqlFragment ` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment ``;
+    const quarantined = q.excludeQuarantined ? sqlFragment ` AND ${trustedSql(quarantineFilterFragment('pages'))}` : sqlFragment ``;
+    const like = `%: ${q.subject.replace(/[\\%_]/g, m => `\\${m}`)}`;
+    const limit = Math.max(0, Math.floor(q.limit));
+    const { text, params } = renderFragment(sqlFragment `SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
       WHERE source_id = ${sourceId} AND deleted_at IS NULL AND type = ANY(${[...q.types]}::text[])
         AND (lower(title) = ${q.subject} OR lower(title) LIKE ${like})${priv}${quarantined}
       ORDER BY slug COLLATE "C" LIMIT ${limit}`);
-  return exec.executeRaw<SiblingCandidateRow>(text, params);
+    return exec.executeRaw<SiblingCandidateRow>(text, params);
 }
-
-export async function readSiblingGroupRows(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[], opts: { excludePrivate?: boolean } = {}): Promise<SiblingCandidateRow[]> {
-  const priv = opts.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
-  const { text, params } = renderFragment(sqlFragment`SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
+/**
+ * The live pages of one source at `slugs`, in no set order, with frontmatter `identity` as text (mentions/siblings.ts
+ * `siblingCanonical`: whether two or three pages one name resolved to form one identity-sibling group).
+ */
+export async function readSiblingGroupRows(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[], opts: {
+    excludePrivate?: boolean;
+} = {}): Promise<SiblingCandidateRow[]> {
+    const priv = opts.excludePrivate ? sqlFragment ` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment ``;
+    const { text, params } = renderFragment(sqlFragment `SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
         WHERE source_id = ${sourceId} AND deleted_at IS NULL AND slug = ANY(${[...slugs]}::text[])${priv}`);
-  return exec.executeRaw<SiblingCandidateRow>(text, params);
+    return exec.executeRaw<SiblingCandidateRow>(text, params);
 }
-
-export async function findExactSlug(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[], opts: { retired?: boolean } = {}): Promise<string | null> {
-  if (slugs.length === 0) return null;
-  const retired = opts.retired === undefined ? sqlFragment``
-    : opts.retired ? sqlFragment` AND ${trustedSql(retiredPageSql('pages'))}` : sqlFragment` AND NOT ${trustedSql(retiredPageSql('pages'))}`;
-  // An ordered join, not ORDER BY array_position: the planner then stops at the first index hit.
-  const { text, params } = renderFragment(sqlFragment`SELECT pages.slug FROM unnest(${[...slugs]}::text[]) WITH ORDINALITY AS wanted(slug, n)
+/**
+ * The first of `slugs` at which a live page sits in the source and is (`retired: true`) or is not (`retired: false`) a
+ * retired page (entities/resolve.ts `retiredPageSql`), or is either when `retired` is omitted; null otherwise.
+ */
+export async function findExactSlug(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[], opts: {
+    retired?: boolean;
+} = {}): Promise<string | null> {
+    if (slugs.length === 0)
+        return null;
+    const retired = opts.retired === undefined ? sqlFragment ``
+        : opts.retired ? sqlFragment ` AND ${trustedSql(retiredPageSql('pages'))}` : sqlFragment ` AND NOT ${trustedSql(retiredPageSql('pages'))}`;
+    // An ordered join, not ORDER BY array_position: the planner then stops at the first index hit.
+    const { text, params } = renderFragment(sqlFragment `SELECT pages.slug FROM unnest(${[...slugs]}::text[]) WITH ORDINALITY AS wanted(slug, n)
     JOIN pages ON pages.source_id = ${sourceId} AND pages.slug = wanted.slug AND pages.deleted_at IS NULL${retired}
     ORDER BY wanted.n LIMIT 1`);
-  const [row] = await exec.executeRaw<{ slug: string }>(text, params);
-  return row?.slug ?? null;
+    const [row] = await exec.executeRaw<{
+        slug: string;
+    }>(text, params);
+    return row?.slug ?? null;
 }
 
 export async function readPageChunkerVersion(exec: TimedRawRead, pageId: number): Promise<{ chunker_version: number | null } | null> {
@@ -258,4 +277,341 @@ export async function countPagesDueForMentionsAt(exec: LegacyUnscopedRead, q: Me
         counted_at: string;
     }>(text, params);
     return { n: Number(rows[0]?.n ?? 0), countedAt: String(rows[0]?.counted_at) };
+}
+
+
+/** One entity-card candidate row: the columns the card's tie-break and synopsis read. */
+export interface EntityCardRow {
+    slug: string;
+    source_id: string;
+    title: string;
+    type: string | null;
+    frontmatter: Record<string, unknown> | null;
+    /** The bounded body prefix (`boundedBodyPrefixSql`), not the whole body. */
+    compiled_truth: string | null;
+    updated_at: Date | string | null;
+    last_retrieved_at: Date | string | null;
+}
+
+/**
+ * Which live pages of the source an entity-card read returns: the name arm (`lower(title)` equal to `titleLc`, a slug
+ * in `slugs`, or a slug matching the LIKE pattern `slugLike`), or the hydrate arm (a slug in `slugs`).
+ */
+export type EntityCardMatch = {
+    titleLc: string;
+    slugs: readonly string[];
+    slugLike: string;
+} | {
+    slugs: readonly string[];
+};
+
+export const ENTITY_CARD_COLUMNS_SQL = `slug, source_id, title, type, frontmatter, ${boundedBodyPrefixSql('pages')} AS compiled_truth, updated_at,
+              GREATEST(last_retrieved_at, (SELECT r.last_retrieved_at FROM page_retrievals r WHERE r.page_id = pages.id)) AS last_retrieved_at`;
+
+/** The entity card's candidate rows for `match`; `excludePrivate` applies the caller's page policy over `pages`. */
+export async function readEntityCardRows(exec: LegacyUnscopedRead, sourceId: string, match: EntityCardMatch, opts: {
+    excludePrivate?: boolean;
+} = {}): Promise<EntityCardRow[]> {
+    const priv = opts.excludePrivate ? sqlFragment ` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment ``;
+    const cols = trustedSql(ENTITY_CARD_COLUMNS_SQL);
+    const { text, params } = 'titleLc' in match
+        ? renderFragment(sqlFragment `SELECT ${cols}
+         FROM pages
+        WHERE deleted_at IS NULL
+          AND source_id = ${sourceId}
+          AND ( lower(title) = ${match.titleLc}
+             OR slug = ANY(${[...match.slugs]}::text[])
+             OR slug LIKE ${match.slugLike} )${priv}`)
+        : renderFragment(sqlFragment `SELECT ${cols}
+           FROM pages
+          WHERE deleted_at IS NULL AND source_id = ${sourceId} AND slug = ANY(${[...match.slugs]}::text[])${priv}`);
+    return exec.executeRaw<EntityCardRow>(text, params);
+}
+
+/** One retirement hop: the page, whether it is retired (`retiredPageSql`), and its trimmed redirect target. */
+export interface RetirementHopRow {
+    slug: string;
+    type: string | null;
+    retired: boolean;
+    target: string | null;
+}
+
+function retirementPrivacySql(privacy: RetirementPrivacy): SqlFragment {
+    switch (privacy) {
+        case 'none': return sqlFragment ``;
+        case 'caller': return sqlFragment `AND ${trustedSql(privatePagesFilterForCaller('p'))}`;
+        case 'floor': return sqlFragment `AND ${trustedSql(remoteReadFloorSql('p'))}`;
+        case 'member_access': return sqlFragment `AND ${trustedSql(callerAccessAllowedSql('p'))}`;
+    }
+}
+
+/**
+ * The live page at `slug` in the source with whether it is retired and its `superseded_by` (else `merged_into`)
+ * value, trimmed, as the redirect target; null when no live page sits there or `privacy` hides it.
+ */
+export async function readRetirementHop(exec: LegacyUnscopedRead, sourceId: string, slug: string, privacy: RetirementPrivacy): Promise<RetirementHopRow | null> {
+    const { text, params } = renderFragment(sqlFragment `SELECT p.slug, p.type, ${trustedSql(retiredPageSql('p'))} AS retired,
+              COALESCE(NULLIF(btrim(p.frontmatter->>'superseded_by'), ''), NULLIF(btrim(p.frontmatter->>'merged_into'), '')) AS target
+         FROM pages p
+        WHERE p.source_id = ${sourceId} AND p.slug = ${slug} AND p.deleted_at IS NULL ${retirementPrivacySql(privacy)}
+        LIMIT 1`);
+    const [row] = await exec.executeRaw<RetirementHopRow>(text, params);
+    return row ?? null;
+}
+
+export interface NameVariantCandidateQuery {
+    /** Page types a candidate may have. */
+    types: readonly string[];
+    /** LIKE patterns a candidate's slug may match instead. */
+    slugPatterns: readonly string[];
+    /** ILIKE patterns; a candidate's title or slug matches at least one, and `probe_hits` counts the ones it matches. */
+    probes: readonly string[];
+    limit: number;
+}
+
+export interface NameVariantCandidateRow {
+    slug: string;
+    title: string | null;
+    type: string | null;
+    frontmatter: Record<string, unknown> | null;
+    probe_hits: number;
+}
+
+/**
+ * The name-variant candidates of one source (verbs/entity-variants.ts `resolveNameVariant`): live pages of one of
+ * `types` or with a slug matching `slugPatterns`, whose title or slug matches a probe, most probe hits first, then the
+ * shortest title, then by slug, at most `limit`.
+ */
+export async function listNameVariantCandidates(exec: LegacyUnscopedRead, sourceId: string, q: NameVariantCandidateQuery): Promise<NameVariantCandidateRow[]> {
+    const limit = Math.max(0, Math.floor(q.limit));
+    const { text, params } = renderFragment(sqlFragment `SELECT slug, title, type, frontmatter,
+              (SELECT count(*)::int FROM unnest(${[...q.probes]}::text[]) w WHERE pages.title ILIKE w OR pages.slug ILIKE w) AS probe_hits
+         FROM pages
+        WHERE deleted_at IS NULL AND source_id = ${sourceId}
+          AND (type = ANY(${[...q.types]}::text[]) OR slug LIKE ANY(${[...q.slugPatterns]}::text[]))
+          AND (title ILIKE ANY(${[...q.probes]}::text[]) OR slug ILIKE ANY(${[...q.probes]}::text[]))
+        ORDER BY probe_hits DESC, length(title), slug COLLATE "C"
+        LIMIT ${limit}`);
+    return exec.executeRaw<NameVariantCandidateRow>(text, params);
+}
+
+/**
+ * listNameVariantCandidates under the caller's page policy: with `excludePrivate`, a page the caller may not read
+ * (`privatePagesFilterForCaller`) is never a candidate. Most probe hits first, then the shortest title, then slug in
+ * byte order, at most `limit` (rank_entities' possible duplicates for a remote caller).
+ */
+export async function listVisibleNameVariantCandidates(exec: LegacyUnscopedRead, sourceId: string, q: NameVariantCandidateQuery, opts: {
+    excludePrivate?: boolean;
+} = {}): Promise<NameVariantCandidateRow[]> {
+    const limit = Math.max(0, Math.floor(q.limit));
+    const priv = opts.excludePrivate ? sqlFragment ` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment ``;
+    const { text, params } = renderFragment(sqlFragment `SELECT slug, title, type, frontmatter,
+              (SELECT count(*)::int FROM unnest(${[...q.probes]}::text[]) w WHERE pages.title ILIKE w OR pages.slug ILIKE w) AS probe_hits
+         FROM pages
+        WHERE deleted_at IS NULL AND source_id = ${sourceId}
+          AND (type = ANY(${[...q.types]}::text[]) OR slug LIKE ANY(${[...q.slugPatterns]}::text[]))
+          AND (title ILIKE ANY(${[...q.probes]}::text[]) OR slug ILIKE ANY(${[...q.probes]}::text[]))${priv}
+        ORDER BY probe_hits DESC, length(title), slug COLLATE "C"
+        LIMIT ${limit}`);
+    return exec.executeRaw<NameVariantCandidateRow>(text, params);
+}
+
+/** One name-variant candidate as an entity-card row (`ENTITY_CARD_COLUMNS_SQL`) with its probe hits. */
+export interface NameVariantCardCandidateRow extends EntityCardRow {
+    probe_hits: number;
+}
+
+/**
+ * listVisibleNameVariantCandidates as entity-card rows (the entity card's name-variant arm, verbs/entity-variants.ts):
+ * the same candidates under the same page policy, with the card columns, most probe hits first, then the shortest
+ * title, then by slug, at most `limit`.
+ */
+export async function listNameVariantCardCandidates(exec: LegacyUnscopedRead, sourceId: string, q: NameVariantCandidateQuery, opts: {
+    excludePrivate?: boolean;
+} = {}): Promise<NameVariantCardCandidateRow[]> {
+    const limit = Math.max(0, Math.floor(q.limit));
+    const priv = opts.excludePrivate ? sqlFragment ` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment ``;
+    const { text, params } = renderFragment(sqlFragment `SELECT ${trustedSql(ENTITY_CARD_COLUMNS_SQL)},
+                (SELECT count(*)::int FROM unnest(${[...q.probes]}::text[]) w WHERE pages.title ILIKE w OR pages.slug ILIKE w) AS probe_hits
+           FROM pages
+          WHERE deleted_at IS NULL AND source_id = ${sourceId}
+            AND (type = ANY(${[...q.types]}::text[]) OR slug LIKE ANY(${[...q.slugPatterns]}::text[]))
+            AND (title ILIKE ANY(${[...q.probes]}::text[]) OR slug ILIKE ANY(${[...q.probes]}::text[]))${priv}
+          ORDER BY probe_hits DESC, length(title), slug COLLATE "C"
+          LIMIT ${limit}`);
+    return exec.executeRaw<NameVariantCardCandidateRow>(text, params);
+}
+
+export interface VariantPageRow {
+    slug: string;
+    title: string | null;
+    type: string | null;
+    frontmatter: Record<string, unknown> | null;
+}
+
+/**
+ * The live pages of the source at `slugs`, in `slugs` order (a repeated slug reads once per mention), as the
+ * name-variant rows (slug, title, type, frontmatter); with `excludePrivate`, only pages the caller may read
+ * (`privatePagesFilterForCaller`).
+ */
+export async function readVisibleVariantPages(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[], opts: {
+    excludePrivate?: boolean;
+} = {}): Promise<VariantPageRow[]> {
+    if (slugs.length === 0)
+        return [];
+    const priv = opts.excludePrivate ? sqlFragment ` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment ``;
+    const { text, params } = renderFragment(sqlFragment `SELECT pages.slug, pages.title, pages.type, pages.frontmatter
+         FROM unnest(${[...slugs]}::text[]) WITH ORDINALITY AS wanted(slug, n)
+         JOIN pages ON pages.source_id = ${sourceId} AND pages.slug = wanted.slug AND pages.deleted_at IS NULL${priv}
+        ORDER BY wanted.n`);
+    return exec.executeRaw<VariantPageRow>(text, params);
+}
+
+/** One page a text-mention probe lists; `date` is `COALESCE(effective_date, updated_at)`. */
+export interface TextMentionPageRow {
+    slug: string;
+    source_id: string;
+    title: string | null;
+    type: string | null;
+    frontmatter: Record<string, unknown> | null;
+    date: Date | string | null;
+}
+
+/** The live pages at `slugs` in `sourceIds`, in no set order (the entity card's text-mention probe; the caller keeps the keyword hits only). */
+export async function readTextMentionPages(exec: TimedRawRead, sourceIds: readonly string[], slugs: readonly string[]): Promise<TextMentionPageRow[]> {
+    return exec.executeRaw<TextMentionPageRow>(`SELECT slug, source_id, title, type, frontmatter, COALESCE(effective_date, updated_at) AS date
+       FROM pages WHERE deleted_at IS NULL AND source_id = ANY($1::text[]) AND slug = ANY($2::text[])`, [[...sourceIds], [...slugs]]);
+}
+
+/** The entity resolver's privacy on a page read: none, the caller page policy, or the remote read floor. */
+export type ResolverPrivacy = Exclude<RetirementPrivacy, 'member_access'>;
+
+/** A live page the entity resolver weighs: its slug and type. */
+export interface LivePageTypeRow {
+    slug: string;
+    type: string | null;
+}
+
+/**
+ * The live pages of the source among `slugs`, retired or not, with their types, that `privacy` admits, each once, in
+ * no set order (entities/resolve.ts `resolveStrictEntityReference`).
+ */
+export async function readLivePageTypes(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[], privacy: ResolverPrivacy): Promise<LivePageTypeRow[]> {
+    const { text, params } = renderFragment(sqlFragment `SELECT p.slug, p.type FROM pages p
+      WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND p.slug = ANY(${[...slugs]}::text[]) ${retirementPrivacySql(privacy)}`);
+    return exec.executeRaw<LivePageTypeRow>(text, params);
+}
+
+/**
+ * Which title-similarity read of the entity resolver: `same_name` (the strict resolver's same-name arm, five pages),
+ * `near` (the refusal's nearest entity pages, twenty) or `fuzzy` (`tryFuzzyMatch`, five, with the score, no privacy).
+ */
+export type TrigramCandidateQuery = {
+    arm: 'same_name' | 'near';
+    titleLc: string;
+    slugFragment: string;
+    privacy: ResolverPrivacy;
+} | {
+    arm: 'fuzzy';
+    titleLc: string;
+    slugFragment: string;
+};
+
+/** A title-similarity candidate; `score` (the larger of the title and slug trigram similarity) only on the `fuzzy` arm. */
+export interface TrigramCandidateRow {
+    slug: string;
+    title: string;
+    type: string | null;
+    score?: number;
+}
+
+/**
+ * The live, non-retired pages of the source whose lowered title is trigram-similar (`%`) to `titleLc` or whose slug
+ * contains `slugFragment` (ILIKE, so `%` and `_` stay wildcards), best similarity first, then by slug. The statements
+ * name `$1` the source, `$2` the lowered title and `$3` the slug fragment by hand, as entities/resolve.ts sent them,
+ * because the title and fragment appear twice; no interpolated value is bound. Throws pg_trgm's error where the
+ * extension is missing (the callers catch it).
+ */
+export async function readTrigramCandidates(exec: LegacyUnscopedRead, sourceId: string, q: TrigramCandidateQuery): Promise<TrigramCandidateRow[]> {
+    const retired = trustedSql(retiredPageSql(q.arm === 'fuzzy' ? 'pages' : 'p'));
+    const fragment = q.arm === 'fuzzy'
+        ? sqlFragment `${trustedSql(`SELECT slug, title, type,
+         GREATEST(
+           similarity(lower(title), $2),
+           similarity(slug, $3)
+         ) AS score
+       FROM pages
+       WHERE source_id = $1
+         AND deleted_at IS NULL
+         AND NOT `)}${retired}${trustedSql(`
+         AND (
+           lower(title) % $2
+           OR slug ILIKE '%' || $3 || '%'
+         )
+       ORDER BY score DESC, slug COLLATE "C" ASC
+       LIMIT 5`)}`
+        : q.arm === 'same_name'
+            ? sqlFragment `${trustedSql(`SELECT p.slug, p.title, p.type FROM pages p
+          WHERE p.source_id = $1 AND p.deleted_at IS NULL `)}${retirementPrivacySql(q.privacy)} AND NOT ${retired}${trustedSql(`
+            AND (lower(p.title) % $2 OR p.slug ILIKE '%' || $3 || '%')
+          ORDER BY GREATEST(similarity(lower(p.title), $2), similarity(p.slug, $3)) DESC, p.slug COLLATE "C" ASC
+          LIMIT 5`)}`
+            : sqlFragment `${trustedSql(`SELECT p.slug, p.title, p.type FROM pages p
+      WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT `)}${retired} ${retirementPrivacySql(q.privacy)}${trustedSql(`
+        AND (lower(p.title) % $2 OR p.slug ILIKE '%' || $3 || '%')
+      ORDER BY GREATEST(similarity(lower(p.title), $2), similarity(p.slug, $3)) DESC, p.slug COLLATE "C" ASC
+      LIMIT 20`)}`;
+    const { text, params } = renderFragment(fragment);
+    if (params.length !== 0)
+        throw new Error('readTrigramCandidates: a fragment bound a value ahead of the hand-numbered parameters');
+    return exec.executeRaw<TrigramCandidateRow>(text, [sourceId, q.titleLc, q.slugFragment]);
+}
+
+/** Which prefix read of the entity resolver: `patterns` (findPrefixCandidates, `LIKE ANY`, ten) or `pattern` (tryPrefixExpansion, one `LIKE`, five). */
+export type PrefixCandidateQuery = {
+    patterns: readonly string[];
+} | {
+    pattern: string;
+};
+
+/** A prefix candidate with its connection count: inbound plus outbound ranking links plus content chunks. */
+export interface PrefixCandidateRow {
+    slug: string;
+    connection_count: number;
+}
+
+/**
+ * The live, non-retired pages of the source whose slug matches the LIKE pattern (or any of the patterns), most connected
+ * first (inbound and outbound ranking links, `rankingLinkSql`, plus every content chunk), then by slug.
+ */
+export async function readPrefixCandidates(exec: LegacyUnscopedRead, sourceId: string, q: PrefixCandidateQuery): Promise<PrefixCandidateRow[]> {
+    const inbound = trustedSql(rankingLinkSql('l'));
+    const retired = trustedSql(retiredPageSql('p'));
+    const fragment = 'patterns' in q
+        ? sqlFragment `SELECT p.slug,
+              ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${inbound})
+               + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${inbound})
+               + (SELECT COUNT(*)::int FROM content_chunks WHERE page_id = p.id))
+                AS connection_count
+       FROM pages p
+       WHERE p.source_id = ${sourceId}
+         AND p.deleted_at IS NULL
+         AND NOT ${retired}
+         AND p.slug LIKE ANY(${[...q.patterns]}::text[])
+       ORDER BY connection_count DESC, p.slug COLLATE "C" ASC
+       LIMIT 10`
+        : sqlFragment `SELECT p.slug,
+                ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${inbound})
+                 + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${inbound})
+                 + (SELECT COUNT(*)::int FROM content_chunks WHERE page_id = p.id))
+                  AS connection_count
+         FROM pages p
+         WHERE p.source_id = ${sourceId}
+           AND p.deleted_at IS NULL
+           AND NOT ${retired}
+           AND p.slug LIKE ${q.pattern}
+         ORDER BY connection_count DESC, p.slug COLLATE "C" ASC
+         LIMIT 5`;
+    const { text, params } = renderFragment(fragment);
+    return exec.executeRaw<PrefixCandidateRow>(text, params);
 }

@@ -425,13 +425,17 @@ export const ADVANCE_SYNC_CHECKPOINT_SQL: readonly string[] = [
   renderFragment(advanceSyncCheckpointFragment({ sourceId: '', incarnation: '', commit: null, from: null, acceptAtCommit: false, slugMode: '', keepPinnedSlugMode: false } as SyncCheckpointAdvance)).text,
   PINNED_SLUG_MODE_SQL,
 ];
-
-export async function countSourcePages(exec: LegacyUnscopedRead, sourceId: string, opts?: { includeDeleted?: boolean }): Promise<number> {
-  const sql = opts?.includeDeleted === true
-    ? 'SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1'
-    : 'SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL';
-  const [row] = await exec.executeRaw<{ n: number }>(sql, [sourceId]);
-  return Number(row?.n ?? 0);
+/** Pages of one source (`SELECT COUNT(*)::int AS n FROM pages WHERE source_id=$1`); soft-deleted pages count only with `includeDeleted`. Unscoped on master. */
+export async function countSourcePages(exec: LegacyUnscopedRead, sourceId: string, opts?: {
+    includeDeleted?: boolean;
+}): Promise<number> {
+    const sql = opts?.includeDeleted === true
+        ? 'SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1'
+        : 'SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL';
+    const [row] = await exec.executeRaw<{
+        n: number;
+    }>(sql, [sourceId]);
+    return Number(row?.n ?? 0);
 }
 
 export const EXPIRED_ARCHIVE_SQL = `archived = true AND archived_at > '1970-01-02'::timestamptz

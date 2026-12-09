@@ -1,3 +1,4 @@
+import { normalizeSlug } from '../../utils.ts';
 /**
  * What every store-backed member shares: reaching the open store, refusing options the store cannot answer exactly,
  * and mapping the store's rejections (store-errors.ts).
@@ -78,4 +79,32 @@ export function throwIfAborted(signal: AbortSignal | undefined): void {
  */
 export function namedSourceIds(ids: readonly unknown[]): string[] {
   return [...new Set(ids.filter((id): id is string => typeof id === 'string' && id !== ''))];
+}
+
+
+
+/**
+ * Refuses a page write by a slug spelling the store would turn into another page's key. The store keys a page by its
+ * normal slug (lowercase, then NFC) and every write member looks the slug up that way, so a write by the spelling of a
+ * page stored under an older one (decomposed accents, or capitals) lands on a composed twin, creates one, or misses the
+ * page; the TypeScript engines write the row held under the exact spelling (`withStoredSlug`). One exact-key read
+ * finds out whether such a row is held; if so the write is refused by name and nothing is written. A slug already in
+ * normal form costs no read, and a spelling no row holds goes on as before (the store writes the normal slug).
+ */
+export async function refuseLegacySpelling(brain: StoreBrain, member: string, slug: string, sourceId: string | undefined): Promise<void> {
+  if (slug === normalizeSlug(slug)) return;
+  const held = await storeCall({ member, slug, sourceId }, () =>
+    brain.readPageSnapshot(slug, { sourceId: sourceId ?? 'default', includeDeleted: true, exactSlug: true }));
+  if (held !== null) refuseMember(member, 'a page stored under an older decomposed or capitalised spelling of its slug');
+}
+
+
+/**
+ * `run` after the legacy-spelling check, with the check costing no turn when the slug is in normal form: `run` then
+ * sends its store call before the caller's next statement, which a transaction's settings calls rely on to keep their
+ * order against the write (test/rust-engine-aborted-transaction.test.ts). Only a spelling that needs the read waits.
+ */
+export function afterLegacySpellingCheck<T>(brain: StoreBrain, member: string, slug: string, sourceId: string | undefined, run: () => Promise<T>): Promise<T> {
+  if (slug === normalizeSlug(slug)) return run();
+  return refuseLegacySpelling(brain, member, slug, sourceId).then(run);
 }

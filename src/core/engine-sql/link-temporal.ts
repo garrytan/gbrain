@@ -1,3 +1,9 @@
+import { temporalLinkJoinSql } from '../link-validity.ts';
+import { TEMPORAL_LINK_SELECT_SQL } from '../link-validity.ts';
+import { REFERRER_RECORD_PAGES_SQL } from '../mentions/referrers-sql.ts';
+import { referrerGroupsSql } from '../mentions/referrers-sql.ts';
+import { referrerRecordCandidatesSql } from '../mentions/referrers-sql.ts';
+import { referrerTargetCountsSql } from '../mentions/referrers-sql.ts';
 import { privateLinkOriginFilterForCaller } from '../search/private-visibility.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
@@ -426,5 +432,131 @@ export async function readReferrerRows(exec: Exec, target: { sources: readonly s
   if (scope.cursor) params.push(scope.cursor[0], scope.cursor[1], scope.cursor[2]);
   params.push(scope.limit);
   const rows = await exec.executeRaw<ReferrerRow>(referrerRowsSql(scope, scope.cursor !== null), params);
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
+}
+
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Reads (link-relationship-notes.ts, doctor edge_validity, mentions/referrers.ts)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** One state relation of a note subject, with the temporal columns of TEMPORAL_LINK_SELECT_SQL. */
+export interface RelationshipNoteRow {
+  from_slug: string; source_id: string; to_slug: string; to_title: string | null; link_type: string;
+  last_end: string | null; end_upper_bound: boolean | null; [temporal: string]: unknown;
+}
+
+
+/**
+ * The state relations of `subjects` with live targets. `excludePrivate` reads the world-scope state and hides private
+ * targets and private-origin links.
+ */
+export async function listRelationshipNoteRows(exec: Exec, subjects: ReadonlyArray<{ slug: string; source_id: string }>,
+  opts: { excludePrivate: boolean }): Promise<RelationshipNoteRow[]> {
+  if (!subjects.length) return [];
+  const privacy = opts.excludePrivate
+    ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('t'))} AND ${trustedSql(privateLinkOriginFilterForCaller('l'))}` : sqlFragment``;
+  const endPrivacy = opts.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('xo'))}` : sqlFragment``;
+  // The evidence the relationship projection counts for this scope (link-relationships.ts): an origin that is gone or in
+  // another source never counts, and a private origin does not count toward the world scope.
+  const endBy = (dream: boolean) => sqlFragment`EXISTS (SELECT 1 FROM link_transitions x LEFT JOIN pages xo ON xo.id = x.origin_page_id
+        WHERE x.from_page_id = l.from_page_id AND x.to_page_id = l.to_page_id AND x.link_type = l.link_type AND x.kind = 'end'
+        AND x.occurred_on = lr_t.last_end AND x.producer ${dream ? trustedSql("= 'dream'") : trustedSql("<> 'dream'")}
+        AND (x.origin_page_id IS NULL OR xo.deleted_at IS NULL AND xo.source_id = f.source_id${endPrivacy}))`;
+  return rows<RelationshipNoteRow>(exec, sqlFragment`SELECT f.slug AS from_slug, f.source_id, t.slug AS to_slug, t.title AS to_title, l.link_type, lr_t.last_end::text AS last_end,
+        (${endBy(true)} AND NOT ${endBy(false)}) AS end_upper_bound${trustedSql(TEMPORAL_LINK_SELECT_SQL)}
+       FROM links l
+       JOIN pages f ON f.id = l.from_page_id
+       JOIN pages t ON t.id = l.to_page_id
+       ${trustedSql(temporalLinkJoinSql('l', opts.excludePrivate))}
+      WHERE (f.source_id, f.slug) IN (SELECT s.source_id, s.slug FROM unnest(${subjects.map(s => s.source_id)}::text[], ${subjects.map(s => s.slug)}::text[]) AS s(source_id, slug))
+        AND lr_t.semantics = 'state' AND t.deleted_at IS NULL${privacy}`);
+}
+
+
+/**
+ * The live pages in `referrerSources` that link to a live target page (other than the targets), grouped by canonical
+ * type: the newest `perGroup` of each by `(d DESC, source_id, slug)`, groups by canonical type, each row with its
+ * group's total. An untrusted read leaves out a hidden target, a link whose origin page is hidden and a hidden
+ * referrer; the eligibility and quarantine apply before the cap.
+ */
+export async function readReferrerGroupRows(exec: Exec, target: { sources: readonly string[]; slugs: readonly string[] },
+  scope: ReferrerGroupScope): Promise<ReferrerGroupRow[]> {
+  const rows = await exec.executeRaw<ReferrerGroupRow>(referrerGroupsSql(scope),
+    [[...target.sources], [...target.slugs], [...scope.referrerSources], [...scope.storedTypes], [...scope.canonicalTypes], scope.perGroup]);
+  return rows.map(r => ({ ...r, id: Number(r.id), gtotal: Number(r.gtotal) }));
+}
+
+
+/** The batched card counts' scope: the group read's, without the cap, plus the canonical record types to total. */
+export type ReferrerTargetCountScope = Omit<ReferrerGroupScope, 'perGroup'> & { recordTypes: readonly string[] };
+
+
+/** One count: a target index's referrer total (`canonical_type` null) or its total for one record type. */
+export interface ReferrerTargetCountRow {
+  i: number;
+  canonical_type: string | null;
+  n: number;
+}
+
+
+/**
+ * Per target index (`target.indexes[k]` names the index of `(sources[k], slugs[k])`; an index may hold several pages),
+ * the live pages in `referrerSources` that link to one of its live pages, other than its own pages: the total, and
+ * the total of each canonical type in `recordTypes` that has any. An index with no referrer has no row. Rows come in
+ * no set order. The read scope applies as in `readReferrerGroupRows`.
+ */
+export async function readReferrerTargetCounts(exec: Exec,
+  target: { sources: readonly string[]; slugs: readonly string[]; indexes: readonly number[] },
+  scope: ReferrerTargetCountScope): Promise<ReferrerTargetCountRow[]> {
+  const rows = await exec.executeRaw<ReferrerTargetCountRow>(referrerTargetCountsSql(scope),
+    [[...target.sources], [...target.slugs], [...target.indexes], [...scope.referrerSources], [...scope.storedTypes],
+      [...scope.canonicalTypes], [...scope.recordTypes]]);
+  return rows.map(r => ({ i: Number(r.i), canonical_type: r.canonical_type ?? null, n: Number(r.n) }));
+}
+
+
+/** The record candidates' scope: the batched counts' scope plus the rows kept per target index. */
+export type ReferrerRecordCandidateScope = ReferrerTargetCountScope & { perTarget: number };
+
+
+/** One record candidate: a target index's referring page of a record type, with its date (UTC microsecond text). */
+export interface ReferrerRecordCandidateRow {
+  i: number;
+  id: number;
+  slug: string;
+  source_id: string;
+  canonical_type: string;
+  d: string | null;
+}
+
+
+/**
+ * Per target index (as in `readReferrerTargetCounts`), its newest `perTarget` referring pages whose canonical type is
+ * one of `recordTypes`, by `(d DESC, source_id, slug)`; rows by index, then that order. The read scope applies as in
+ * `readReferrerGroupRows`.
+ */
+export async function readReferrerRecordCandidates(exec: Exec,
+  target: { sources: readonly string[]; slugs: readonly string[]; indexes: readonly number[] },
+  scope: ReferrerRecordCandidateScope): Promise<ReferrerRecordCandidateRow[]> {
+  const rows = await exec.executeRaw<ReferrerRecordCandidateRow>(referrerRecordCandidatesSql(scope),
+    [[...target.sources], [...target.slugs], [...target.indexes], [...scope.referrerSources], [...scope.storedTypes],
+      [...scope.canonicalTypes], [...scope.recordTypes], scope.perTarget]);
+  return rows.map(r => ({ ...r, i: Number(r.i), id: Number(r.id) }));
+}
+
+
+/** A record page's title and date source (`updated_at` when it has no effective date, else the effective date's source). */
+export interface ReferrerRecordPageRow {
+  id: number;
+  title: string | null;
+  date_source: string;
+}
+
+
+/** The record pages of these ids, one row per id that exists (soft-deleted pages too), in no set order. */
+export async function readReferrerRecordPages(exec: Exec, ids: readonly number[]): Promise<ReferrerRecordPageRow[]> {
+  const rows = await exec.executeRaw<ReferrerRecordPageRow>(REFERRER_RECORD_PAGES_SQL, [[...ids]]);
   return rows.map(r => ({ ...r, id: Number(r.id) }));
 }

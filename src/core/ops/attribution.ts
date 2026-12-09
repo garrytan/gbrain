@@ -59,16 +59,9 @@ export async function resolveWriteAttributions(engine: BrainEngine, stored: Stor
   const ids = (kind: string) => [...new Set(stored.filter(s => s.principal_kind === kind && s.principal_id).map(s => s.principal_id!))];
   const requestIds = [...new Set(stored.map(s => s.request_id).filter((id): id is string => !!id))];
   const localIds = [...ids('local_cli'), ...ids('local_stdio')];
-  const [requests, clients, tokens, writers] = await Promise.all([
-    requestIds.length ? engine.executeRaw<{ id: string; operation: string; completed_at: Date | string | null; agent_label: string | null }>(
-      "SELECT id::text AS id, operation, completed_at, authority->>'agentLabel' AS agent_label FROM persistence_requests WHERE id = ANY($1::uuid[])", [requestIds]) : [],
-    ids('oauth_client').length ? engine.executeRaw<{ id: string; name: string }>(
-      'SELECT client_id AS id, client_name AS name FROM oauth_clients WHERE client_id = ANY($1::text[])', [ids('oauth_client')]) : [],
-    ids('legacy_token').length ? engine.executeRaw<{ id: string; name: string }>(
-      'SELECT id::text AS id, name FROM access_tokens WHERE id::text = ANY($1::text[])', [ids('legacy_token')]) : [],
-    localIds.length ? engine.executeRaw<{ id: string; lane: string }>(
-      'SELECT id::text AS id, lane FROM persistence_local_writers WHERE id::text = ANY($1::text[])', [localIds]) : [],
-  ]);
+  const { requests, clients, tokens, writers } = await engine.readWriteAttributionNames({
+    requestIds, oauthClientIds: ids('oauth_client'), legacyTokenIds: ids('legacy_token'), localWriterIds: localIds,
+  });
   const requestById = new Map(requests.map(r => [r.id, r]));
   const names = new Map<string, string>([
     ...clients.map(c => [`oauth_client:${c.id}`, c.name] as const),
@@ -95,11 +88,7 @@ export async function attributeVersions<V extends PageVersionMetadata>(
   engine: BrainEngine, versions: V[],
 ): Promise<Array<V & { written_by: WriteAttributionView; archived_by: WriteAttributionView; trust_tier: TrustTier }>> {
   if (!versions.length) return [];
-  const rows = await engine.executeRaw<{ id: number; w_req: string | null; w_kind: string | null; w_id: string | null;
-    a_req: string | null; a_kind: string | null; a_id: string | null; trust_tier: string | null }>(
-    `SELECT id, write_request_id::text AS w_req, write_principal_kind AS w_kind, write_principal_id AS w_id,
-            archived_write_request_id::text AS a_req, archived_principal_kind AS a_kind, archived_principal_id AS a_id, trust_tier
-       FROM page_versions WHERE id = ANY($1::int[])`, [versions.map(v => v.id)]);
+  const rows = await engine.readVersionAttributions(versions.map(v => ({ id: Number(v.id), page_id: Number(v.page_id) })));
   const byId = new Map(rows.map(r => [Number(r.id), r]));
   const stored = versions.flatMap(v => {
     const r = byId.get(Number(v.id));

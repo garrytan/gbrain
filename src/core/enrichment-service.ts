@@ -302,7 +302,7 @@ async function planEntity(
   }
   // B-9: a retired page (canonical: false, superseded_by) answers through its canonical page, as fact resolution does (#6898).
   if (existingPage) {
-    const live = await followRetirement(engine, sourceId, slug, ctx && ctx.remote !== false ? `AND ${await remoteReadPolicySql(engine, 'p')}` : '');
+    const live = await followRetirement(engine, sourceId, slug, ctx && ctx.remote !== false ? (await resolveExcludePrivatePages(engine, true) ? 'caller' : 'member_access') : 'none');
     if (!live) {
       return { slug, action: 'skipped', skipped_reason: 'retired_page_unfollowable', tier, backlinkCreated: false, timelineAdded: false,
         mentionCount, mentionSources, suggestedTier, tierEscalated };

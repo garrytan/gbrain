@@ -1,3 +1,8 @@
+import { renderFragment } from '../engine-sql/fragment.ts';
+import { poolWhere } from '../engine-sql/facts-trust.ts';
+import type { FactPoolScope } from '../engine-sql/facts-trust.ts';
+import type { FactPoolFilters } from '../engine-sql/facts-trust.ts';
+import { CALLED_OFF } from '../engine-sql/facts-recall.ts';
 /**
  * Question relevance for saved facts, shared by recall's `question` ranking
  * (src/core/facts/question-recall.ts) and the temporal fact reserve
@@ -105,30 +110,6 @@ export const FACTS_ARM_COSINE_MIN = 0.6;
  */
 export const FACT_ADMISSION_FLOOR_EVIDENCE: Readonly<Record<string, string>> = {};
 
-export interface FactPoolScope {
-  sourceId?: string; sourceIds?: string[];
-  /** World-only facts: worldOnlyFacts(remote) for the caller (private facts only for the local CLI and the brain owner). */
-  worldOnly: boolean;
-  /** #5575 read floor and activation control, applied in the pool SQL like every retrieval arm. */
-  minTrust?: TrustTier; suppressFlagged?: boolean;
-  /** Hide facts whose provenance page is private (resolveExcludePrivatePages for the caller). */
-  excludePrivate: boolean;
-}
-
-/** recall's fact filters, applied inside every arm before its LIMIT. */
-export interface FactPoolFilters {
-  /** (source_id, entity_slug) pairs the entity resolved to, one per source. */
-  entities?: Array<{ sourceId: string; slug: string }>;
-  sessionId?: string;
-  /** Event time, COALESCE(valid_from, created_at). */
-  since?: Date;
-  /** With `since`: also facts with no event date saved in the window (recall's `include_undated`). */
-  includeUndated?: boolean;
-  grep?: string;
-  /** Also pool expired, superseded and lapsed facts (recall's `include_expired`). */
-  includeExpired?: boolean;
-}
-
 export interface FactPoolOpts {
   depth: { keyword: number; cosine: number; entity: number };
   filters?: FactPoolFilters;
@@ -216,28 +197,10 @@ async function factsEmbeddingColumn(engine: BrainEngine): Promise<{ type: string
   return row && (row.type === 'vector' || row.type === 'halfvec') ? { type: row.type, dims: Number(row.dims) } : null;
 }
 
-/**
- * The pool's WHERE clause and its bound params ($1.. in order): the caller's
- * read policy plus the filters. Arms append their own params after these.
- */
+/** The pool's WHERE clause and its bound params ($1.. in order): the caller's read policy plus the filters (`poolWhere`, engine-sql/facts-trust.ts). */
 function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefined): { where: string; params: unknown[] } {
-  const params: unknown[] = [scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'], [...AUDIT_ROW_SOURCES]];
-  const bind = (v: unknown) => { params.push(v); return `$${params.length}`; };
-  const clauses = [
-    filters?.includeExpired ? 'f.source_id = ANY($1::text[])' : 'f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.superseded_by IS NULL',
-    filters?.includeExpired ? 'f.source != ALL($2::text[])' : '(f.valid_until IS NULL OR f.valid_until > now()) AND f.source != ALL($2::text[])',
-    quarantinedProvenanceFilterFragment('f'),
-    ...(scope.worldOnly ? [factVisibilitySql('f', ['world'])] : []),
-    ...(scope.excludePrivate ? [privateProvenanceFilterUnderPolicy('f')] : []),
-    projectionEligibleSql('facts', 'f', { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }),
-  ];
-  if (filters?.entities) {
-    clauses.push(`(f.source_id, f.entity_slug) IN (SELECT * FROM unnest(${bind(filters.entities.map(e => e.sourceId))}::text[], ${bind(filters.entities.map(e => e.slug))}::text[]))`);
-  }
-  if (filters?.sessionId) clauses.push(`f.source_session = ${bind(filters.sessionId)}`);
-  if (filters?.since) clauses.push(...(filters.includeUndated ? [] : ['f.valid_from IS NOT NULL']), `COALESCE(f.valid_from, f.created_at) >= ${bind(filters.since.toISOString())}::text::timestamptz`);
-  if (filters?.grep?.trim()) clauses.push(`f.fact ILIKE ${bind(`%${escapeLikePattern(filters.grep.trim())}%`)} ESCAPE '\\'`);
-  return { where: clauses.join(' AND '), params };
+  const { text, params } = renderFragment(poolWhere(scope, filters));
+  return { where: text, params };
 }
 
 /** The comparable-embedding predicate: same model, current text hash, same dimensions (`dims` null when the column declares the query's). */
@@ -401,30 +364,7 @@ export async function readSlotRows(
   opts?: { includeScoped?: boolean },
 ): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {
   if (!slots.length) return [];
-  const { where, params } = poolPredicate(scope, { includeExpired: true });
-  const n = params.length;
-  const includeScoped = opts?.includeScoped === true && slots.some(s => SCOPED_SLOT_BASES.has(s.dimension));
-  const matchSql = includeScoped
-    ? `EXISTS (
-         SELECT 1 FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]) AS s(source_id, entity_slug, dimension)
-         WHERE f.source_id = s.source_id AND f.entity_slug = s.entity_slug
-           AND (f.dimension = s.dimension OR (s.dimension = ANY($${n + 4}::text[]) AND f.dimension LIKE s.dimension || ':%'))
-       )`
-    : `(f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]))`;
-  const args = [
-    ...params,
-    slots.map(s => s.source_id),
-    slots.map(s => s.entity_slug),
-    slots.map(s => s.dimension),
-    ...(includeScoped ? [[...SCOPED_SLOT_BASES]] : []),
-  ];
-  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'>>(
-    `SELECT ${COLS} FROM facts f
-     WHERE ${where} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL}
-       AND ${matchSql}
-     ORDER BY f.valid_from, f.id`,
-    args);
-  return rows.map(r => ({ ...r, id: Number(r.id) }));
+  return engine.listSlotRows(scope, slots, opts);
 }
 
 /**
@@ -687,9 +627,6 @@ export async function poolUnbackedKeys(engine: BrainEngine, scope: FactPoolScope
        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
      ORDER BY f.source_id, f.entity_slug LIMIT $${n + 2}`, [...params, [...keys], limit]);
 }
-
-/** GBRA-574 B5: what marks a later fact as calling an earlier one off: saved-facts-match.ts's RETRACTION plus plain cancellation words. Fixed, never configurable. */
-const CALLED_OFF = String.raw`rumour|rumor|called off|cancelled|canceled|fell through|not happening|never happened|no longer planned`;
 const CALL_OFF_SQL = String.raw`\m(${RETRACTION}|${CALLED_OFF})\M`;
 const CALL_OFF_WORDS = new RegExp(String.raw`\b(${RETRACTION}|${CALLED_OFF})\b`, 'gi');
 /** A cue a word or two after one of these is negated ("not cancelled", "wasn't called off", "isn't a rumour"). Fixed, never configurable. */
@@ -804,3 +741,5 @@ export function admitted(s: ScoredFact, rule: QuestionAdmissionRule): boolean {
   return s.candidate.entity || s.cosine >= FACTS_ARM_COSINE_MIN
     || (s.terms > 0 && s.matched >= Math.max(Math.min(2, s.terms), Math.ceil(s.terms / 2)));
 }
+
+export type { FactPoolScope, FactPoolFilters };
