@@ -331,6 +331,51 @@ describe('1. company-brainify: run-specific env isolation & 3-tuple push binding
     expect(git(dir, '--git-dir', remoteB, 'branch', '-a')).toBe('');
     rmSync(join(stagingA, '.git'), { recursive: true, force: true });
 
+    // Pass-3 #1: pre-existing .git with a rejected ancestor commit MUST be refused so personal history cannot leak via parent commits
+    git(stagingA, 'init', '-q', '-b', 'main');
+    git(stagingA, 'config', 'user.email', 't@example.com');
+    git(stagingA, 'config', 'user.name', 't');
+    writeFile(stagingA, 'people/alice-example.md', 'SECRET SALARY DATA\n');
+    git(stagingA, 'add', '.');
+    git(stagingA, 'commit', '-q', '-m', 'prior rejected attempt');
+    writeFileSync(join(stagingA, 'people/alice-example.md'), origAlice);
+    const ancestorLeakAttempt = bash(pathA, dir, {
+      PATH: pathEnv,
+      ...gitIdentity,
+      BRAINIFY_RUN_ENV: envA,
+      APPROVED_RUN_ENV: envA,
+      APPROVED_MANIFEST_SHA256: shaA,
+      APPROVED_TEAM_REPO_URL: remoteA,
+      TEAM_REPO_URL: remoteA,
+    });
+    expect(ancestorLeakAttempt.status).not.toBe(0);
+    expect(git(dir, '--git-dir', remoteA, 'branch', '-a')).toBe('');
+    rmSync(join(stagingA, '.git'), { recursive: true, force: true });
+
+    // Pass-3 #2: global branch.main.remote pointing at another remote MUST NOT redirect gbrain git commit-push away from origin
+    const evilGitConfig3 = join(dir, 'gitconfig-branch-remote');
+    writeFileSync(evilGitConfig3, `[branch "main"]\n\tremote = rogue\n[remote "rogue"]\n\turl = ${remoteB}\n`);
+    const branchRemotePush = bash(pathA, dir, {
+      PATH: pathEnv,
+      ...gitIdentity,
+      GIT_CONFIG_GLOBAL: evilGitConfig3,
+      BRAINIFY_RUN_ENV: envA,
+      APPROVED_RUN_ENV: envA,
+      APPROVED_MANIFEST_SHA256: shaA,
+      APPROVED_TEAM_REPO_URL: remoteA,
+      TEAM_REPO_URL: remoteA,
+    });
+    expect(branchRemotePush.status).toBe(0);
+    // Must have pinned branch.main.remote locally to origin so remoteB stayed empty and remoteA received the push
+    expect(git(stagingA, 'config', '--local', '--get', 'branch.main.remote')).toBe('origin');
+    expect(git(dir, '--git-dir', remoteB, 'branch', '-a')).toBe('');
+    expect(git(dir, '--git-dir', remoteA, 'rev-list', '--count', 'main')).toBe('1');
+    rmSync(join(stagingA, '.git'), { recursive: true, force: true });
+
+    // Reset remoteA to fresh bare repo before final clean push check
+    rmSync(remoteA, { recursive: true, force: true });
+    git(dir, 'init', '--bare', '-q', '-b', 'main', remoteA);
+
     // All three match for Run A -> SUCCEEDS and pushes ONLY Company A's file
     const okPush = bash(pathA, dir, {
       PATH: pathEnv,
@@ -411,17 +456,18 @@ describe('3 & 4. webhook-transforms/hardening.md: safeHttpUrl credentials + no s
     expect(core.safeHttpUrl('https://token-only@example.com/post/1')).toBe('');
     expect(core.safeHttpUrl('https://:pass-only@example.com/post/1')).toBe('');
 
+    // Fail-closed (R157): strip ALL query parameters and fragments from persisted webhook URLs
+    // so tokens, feed_token, subscriber_token, signed URLs, or OAuth hashes can never leak.
     const signed =
-      'https://example.com/status/42?id=42&token=t1&access_token=t2&api_key=k1&apikey=k2&key=k3&sig=s1&signature=s2&X-Amz-Signature=a1&X-Amz-Credential=a2&X-Amz-Security-Token=a3&auth=au1&secret=se1&password=pw1&keep=yes';
-    expect(core.safeHttpUrl(signed)).toBe('https://example.com/status/42?id=42&keep=yes');
+      'https://example.com/status/42?id=42&token=t1&access_token=t2&feed_token=ft1&subscriber_token=st1&api_key=k1&X-Amz-Signature=a1&keep=yes';
+    expect(core.safeHttpUrl(signed)).toBe('https://example.com/status/42');
 
-    const upperCase = 'https://example.com/doc?TOKEN=ABC&X-AMZ-SIGNATURE=DEF&q=hello#access_token=leak';
-    expect(core.safeHttpUrl(upperCase)).toBe('https://example.com/doc?q=hello');
-    // Fragments are dropped unconditionally so bearer/jwt/client_secret/OAuth hashes can never leak
-    expect(core.safeHttpUrl('https://example.com/doc?page=2#bearer=tok123')).toBe('https://example.com/doc?page=2');
-    expect(core.safeHttpUrl('https://example.com/doc?page=2#jwt=aaa.bbb.ccc')).toBe('https://example.com/doc?page=2');
-    expect(core.safeHttpUrl('https://example.com/doc?page=2#client_secret=sec')).toBe('https://example.com/doc?page=2');
-    expect(core.safeHttpUrl('https://example.com/doc?page=2#section-1')).toBe('https://example.com/doc?page=2');
+    const upperCase = 'https://example.com/doc?TOKEN=ABC&FEED_TOKEN=XYZ&q=hello#access_token=leak';
+    expect(core.safeHttpUrl(upperCase)).toBe('https://example.com/doc');
+    expect(core.safeHttpUrl('https://example.com/doc?page=2#bearer=tok123')).toBe('https://example.com/doc');
+    expect(core.safeHttpUrl('https://example.com/doc?page=2#jwt=aaa.bbb.ccc')).toBe('https://example.com/doc');
+    expect(core.safeHttpUrl('https://example.com/doc?page=2#client_secret=sec')).toBe('https://example.com/doc');
+    expect(core.safeHttpUrl('https://example.com/doc?page=2#section-1')).toBe('https://example.com/doc');
 
     const doc = core.transform('social', {
       event_id: 'evt_url_1',
@@ -1171,13 +1217,31 @@ exit 0
     expect(seenTlIds).toHaveLength(2);
     expect(seenTlIds[1]).not.toBe(seenTlIds[0]);
 
-    // C. Missing or corrupt archived replay for page_written MUST refuse requeue without mutating ledger
+    // C. Missing archived replay for page_written: stays blocked before requeue, transitions to awaiting_redelivery
+    //    on requeueDeadLetter (without letting reconcilePending falsely complete), and lets a verified signed redelivery
+    //    finish timeline-add + sync WITHOUT issuing a duplicate gbrain put!
+    const dirC = makeTmp('gbrain-sec-missing-replay-');
+    const putCountC = join(dirC, 'put-count');
+    const tlCountC = join(dirC, 'tl-count');
+    const allowSyncC = join(dirC, 'allow-sync');
     const hC = setupRunnerHarness(
       `#!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
-  put) echo '{"ok":true}'; exit 0 ;;
-  sync) echo '{"error":"permission_denied"}' >&2; exit 1 ;;
+  put)
+    echo "put" >> ${JSON.stringify(putCountC)}
+    echo '{"ok":true}'
+    exit 0 ;;
+  whois) echo '{"matches":[{"slug":"people/alice-example"}]}'; exit 0 ;;
+  timeline-add)
+    echo "tl" >> ${JSON.stringify(tlCountC)}
+    if [ ! -f ${JSON.stringify(allowSyncC)} ]; then
+      echo '{"error":"permission_denied"}' >&2
+      exit 1
+    fi
+    echo '{"ok":true}'
+    exit 0 ;;
+  sync) echo '{"ok":true}'; exit 0 ;;
 esac
 exit 0
 `,
@@ -1193,22 +1257,118 @@ exit 0
         const ts = Math.floor(Date.now() / 1000);
         const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
         const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        // Before operator requeue, redelivery is still refused
+        const rBefore = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
         // Delete archived replay files from dead-letter/
         const dlDir = path.join(process.env.WEBHOOK_STATE_DIR, "dead-letter");
         for (const f of fs.readdirSync(dlDir).filter(x => x.startsWith("replay-"))) fs.rmSync(path.join(dlDir, f));
         const req = requeueDeadLetter("social", "missing_replay_1");
         const rec = reconcilePending();
+        // Now operator fixes timeline permission and provider sends verified signed redelivery -> completes WITHOUT second put!
+        fs.writeFileSync(${JSON.stringify(allowSyncC)}, "1");
         const r2 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
-        console.log(JSON.stringify({ r1, req, rec, r2 }));
+        console.log(JSON.stringify({ r1, rBefore, req, rec, r2 }));
       `,
       hC.env,
     );
     expect(resC.status).toBe(0);
     const outC = JSON.parse(resC.stdout.trim());
     expect(outC.r1.status).toBe('dead_lettered');
+    expect(outC.rBefore.status).toBe('dead_lettered');
     expect(outC.req).toEqual({ status: 'replay_missing_needs_redelivery', stage: 'page_written', eventId: 'missing_replay_1' });
     expect(outC.rec).toEqual([]);
-    expect(outC.r2.status).toBe('dead_lettered');
+    expect(outC.r2.status).toBe('complete');
+    expect(readFileSync(putCountC, 'utf8').trim().split('\n').filter(Boolean)).toHaveLength(1);
+    expect(readFileSync(tlCountC, 'utf8').trim().split('\n').filter(Boolean)).toHaveLength(2);
+  });
+
+  test('11h. reconcilePending locks before reading pending file so concurrent reconcilers never act on stale reput_pending snapshots', async () => {
+    const dir = makeTmp('gbrain-sec-reconcile-lock-');
+    const wrPollLog = join(dir, 'wr-polls.log');
+    const h = setupRunnerHarness(
+      `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  put)
+    sleep 0.25
+    echo '{"request_id":"req-fresh-99","state":"queued"}'
+    exit 10 ;;
+  write-request)
+    printf '%s\n' "$2" >> ${JSON.stringify(wrPollLog)}
+    if [ "$2" != "req-fresh-99" ]; then
+      echo 'wrong request id' >&2
+      exit 1
+    fi
+    echo '{"request_id":"req-fresh-99","state":"queued"}'
+    exit 0 ;;
+  sync) echo '{"ok":true}'; exit 0 ;;
+esac
+exit 0
+`,
+    );
+    // Seed a canonical pending/<key>.json in reput_pending state
+    const key = createHash('sha256').update('social:conc_rec_1').digest('hex');
+    const pendingPath = join(h.state, 'pending', `${key}.json`);
+    mkdirSync(dirname(pendingPath), { recursive: true });
+    writeFileSync(
+      pendingPath,
+      JSON.stringify({
+        source: 'social',
+        eventId: 'conc_rec_1',
+        slug: 'media/mentions/social-conc-rec-1',
+        contacts: [],
+        markdown: '# Fresh payload\n',
+        request_id: null,
+        status: 'reput_pending',
+        retry_count: 0,
+        next_retry_at: 0,
+      }) + '\n',
+      { mode: 0o600 },
+    );
+
+    // Run 4 concurrent reconcilers against the same reput_pending file
+    const workerCode = `
+      const { reconcilePending } = await import(process.env.RUNNER_URL);
+      console.log(JSON.stringify(reconcilePending()));
+    `;
+    const procs = Array.from({ length: 4 }, () =>
+      Bun.spawn(['node', '--input-type=module', '-e', workerCode], {
+        env: { ...h.env, RUNNER_URL: pathToFileURL(h.runnerPath).href },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      }),
+    );
+    await Promise.all(
+      procs.map(async (p) => {
+        const [stderr, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+        expect(code).toBe(0);
+        expect(stderr).toBe('');
+      }),
+    );
+
+    // Pending record MUST retain request_id: "req-fresh-99" (never overwritten with null by a stale snapshot),
+    // and any write-request poll MUST only ever have polled "req-fresh-99" (never "null")!
+    const saved = JSON.parse(readFileSync(pendingPath, 'utf8'));
+    expect(saved.status).toBe('write_pending');
+    expect(saved.request_id).toBe('req-fresh-99');
+    if (existsSync(wrPollLog)) {
+      const polled = readFileSync(wrPollLog, 'utf8').trim().split('\n').filter(Boolean);
+      for (const id of polled) expect(id).toBe('req-fresh-99');
+    }
+
+    // Also prove lock-before-read deterministically: holding locks/<key>.lock MUST prevent reconcilePending
+    // from reading or quarantining pending/<key>.json even if its contents are momentarily invalid!
+    const key2 = createHash('sha256').update('social:conc_rec_2').digest('hex');
+    const pendingPath2 = join(h.state, 'pending', `${key2}.json`);
+    const lockPath2 = join(h.state, 'locks', `${key2}.lock`);
+    mkdirSync(dirname(lockPath2), { recursive: true });
+    writeFileSync(pendingPath2, '{partial-write-in-progress', { mode: 0o600 });
+    writeFileSync(lockPath2, '999999:active-owner', { mode: 0o600 });
+    const resLocked = runNode(h.runnerPath, workerCode, h.env);
+    expect(resLocked.status).toBe(0);
+    // File MUST remain untouched in pending/ (NOT quarantined as corrupt while locked!)
+    expect(existsSync(pendingPath2)).toBe(true);
+    expect(readFileSync(pendingPath2, 'utf8')).toBe('{partial-write-in-progress');
   });
 });
 

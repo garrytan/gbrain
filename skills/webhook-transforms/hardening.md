@@ -118,7 +118,6 @@ export function safeContact(raw) {
 }
 
 export const MAX_BODY_BYTES = MAX_BYTES;
-const SENSITIVE_QUERY_PARAM_RE = /^(?:(?:access|refresh|id|auth|session|private|oauth|csrf|bearer)[_-]?)?token$|^(?:(?:api|app|access|secret|auth|private|client)[_-]?)?key$|^apikey$|^(?:aws|google)[_-]?access[_-]?key[_-]?id$|^google[_-]?access[_-]?id$|^(?:client[_-]?)?secret(?:[_-]?key)?$|^sig(?:nature)?$|^auth$|^pass(?:word|wd)?$|^pwd$|^jwt$|^bearer$|^credentials?$|^x-(?:amz|goog)-(?:signature|credential|security-token)$/i;
 
 export function safeHttpUrl(raw) {
   if (!raw) return "";
@@ -126,9 +125,9 @@ export function safeHttpUrl(raw) {
     const u = new URL(String(raw).trim());
     if (u.protocol !== "http:" && u.protocol !== "https:") return "";
     if (u.username || u.password) return "";
-    for (const k of [...u.searchParams.keys()]) {
-      if (SENSITIVE_QUERY_PARAM_RE.test(k)) u.searchParams.delete(k);
-    }
+    // Fail-closed: drop query strings and fragments from persisted webhook URLs so tokens,
+    // feed_token/subscriber_token, signed params, or OAuth hashes can never leak.
+    u.search = "";
     u.hash = "";
     return u.toString();
   } catch {

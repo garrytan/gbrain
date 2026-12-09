@@ -492,60 +492,49 @@ fi
 cd "$STAGING"
 verify_manifest "$REVIEW_MANIFEST"
 DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
+[ ! -e "$STAGING/.git" ] || { echo "STAGING already has .git — ABORT"; exit 1; }
 git init -b "$DEFAULT_BRANCH"
-git add -A  # gbrain-allow-shared-tree-git: first commit of a fresh single-writer export repo verified directly against the SHA-256-pinned manifest
+git add -A  # gbrain-allow-shared-tree-git: fresh single-writer export repo verified against manifest
 unread=$(git -c core.quotePath=false diff --cached --name-only | LC_ALL=C sort | LC_ALL=C comm -23 - "$EXPORT_LIST")
 [ -z "$unread" ] || { printf 'not on reviewed export list — ABORT:\n%s\n' "$unread"; exit 1; }
 git commit -m "Initial import — sanitized team brain"
-# Verify the ACTUAL committed HEAD tree paths, modes, and Git blob bytes against the approved manifest
-# (catches pre-commit hooks, smudge/clean filters, symlinks, or any unreviewed staged file)
+[ "$(git rev-list --count HEAD)" = "1" ] && [ "$(git rev-list --parents -n 1 HEAD | wc -w | tr -d ' ')" = "1" ] || { echo "HEAD must be a root commit with 0 parents — ABORT"; exit 1; }
 python3 - "$REVIEW_MANIFEST" <<'PY'
 import hashlib, subprocess, sys
-manifest = {}
-for line in open(sys.argv[1], encoding="utf-8"):
-    line = line.rstrip("\r\n")
-    if not line: continue
-    if len(line) < 67 or line[64:66] not in ("  ", " *") or any(c not in "0123456789abcdefABCDEF" for c in line[:64]):
-        sys.stderr.write(f"malformed manifest line: {line!r} — ABORT\n")
-        sys.exit(1)
-    h, p = line[:64].lower(), line[66:]
-    manifest[p] = h
-raw_tree = subprocess.check_output(["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", "HEAD"])
-committed = {}
-for rec in raw_tree.split(b"\0"):
+m = {}
+for l in open(sys.argv[1], encoding="utf-8"):
+    l = l.rstrip("\r\n")
+    if not l: continue
+    if len(l) < 67 or l[64:66] not in ("  ", " *") or any(c not in "0123456789abcdefABCDEF" for c in l[:64]):
+        sys.exit(f"malformed manifest line: {l!r} — ABORT")
+    m[l[66:]] = l[:64].lower()
+c = {}
+for rec in subprocess.check_output(["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", "HEAD"]).split(b"\0"):
     if not rec: continue
-    meta, path_b = rec.split(b"\t", 1)
-    mode, obj_type, oid = meta.decode("ascii").split(" ")
-    p = path_b.decode("utf-8")
-    if mode not in ("100644", "100755") or obj_type != "blob":
-        sys.stderr.write(f"non-regular git object in HEAD tree ({mode} {obj_type} {p}) — ABORT\n")
-        sys.exit(1)
-    committed[p] = oid
-if sorted(committed) != sorted(manifest):
-    extra = sorted(set(committed) - set(manifest))
-    missing = sorted(set(manifest) - set(committed))
-    sys.stderr.write(f"committed HEAD tree does not match approved manifest (extra={extra}, missing={missing}) — ABORT\n")
-    sys.exit(1)
-for p, expected in manifest.items():
-    blob = subprocess.check_output(["git", "cat-file", "blob", committed[p]])
-    if hashlib.sha256(blob).hexdigest() != expected:
-        sys.stderr.write(f"committed blob hash mismatch for {p} — ABORT\n")
-        sys.exit(1)
+    meta, pb = rec.split(b"\t", 1)
+    mode, typ, oid = meta.decode("ascii").split(" ")
+    p = pb.decode("utf-8")
+    if mode not in ("100644", "100755") or typ != "blob":
+        sys.exit(f"non-regular git object in HEAD ({mode} {typ} {p}) — ABORT")
+    c[p] = oid
+if sorted(c) != sorted(m):
+    sys.exit(f"committed HEAD tree does not match approved manifest (extra={sorted(set(c)-set(m))}, missing={sorted(set(m)-set(c))}) — ABORT")
+for p, h in m.items():
+    if hashlib.sha256(subprocess.check_output(["git", "cat-file", "blob", c[p]])).hexdigest() != h:
+        sys.exit(f"committed blob hash mismatch for {p} — ABORT")
 PY
 git remote add origin "$APPROVED_TEAM_REPO_URL"
-# Verify effective Git push destination(s) after url.*.pushInsteadOf / insteadOf rewrites
-PUSH_URLS="$(git remote get-url --push --all origin)"
-PUSH_URL_COUNT="$(printf '%s\n' "$PUSH_URLS" | sed '/^$/d' | wc -l | tr -d ' ')"
-[ "$PUSH_URL_COUNT" = "1" ] || { echo "expected exactly 1 effective push URL, got $PUSH_URL_COUNT — ABORT"; exit 1; }
-EFFECTIVE_PUSH_URL="$(printf '%s\n' "$PUSH_URLS" | sed -n '1p')"
-[ "$EFFECTIVE_PUSH_URL" = "$APPROVED_TEAM_REPO_URL" ] || { echo "effective push URL ($EFFECTIVE_PUSH_URL) differs from APPROVED_TEAM_REPO_URL ($APPROVED_TEAM_REPO_URL) — ABORT"; exit 1; }
-if [ -n "$PERSONAL_ORIGIN" ] && [ "$(norm_url "$EFFECTIVE_PUSH_URL")" = "$(norm_url "$PERSONAL_ORIGIN")" ]; then
-  echo "effective push URL matches personal brain origin — ABORT"; exit 1
-fi
-EFFECTIVE_REFS="$(git ls-remote "$EFFECTIVE_PUSH_URL")" || { echo "git ls-remote on effective push URL failed — ABORT"; exit 1; }
-if [ -n "$EFFECTIVE_REFS" ]; then
-  echo "effective push destination is not empty — ABORT"; exit 1
-fi
+git config --local "branch.$DEFAULT_BRANCH.remote" origin
+git config --local "branch.$DEFAULT_BRANCH.merge" "refs/heads/$DEFAULT_BRANCH"
+R="$(git config --get "branch.$DEFAULT_BRANCH.remote" || printf 'origin')"
+[ "$R" = "origin" ] || { echo "branch remote ($R) != origin — ABORT"; exit 1; }
+PURLS="$(git remote get-url --push --all "$R")"
+[ "$(printf '%s\n' "$PURLS" | sed '/^$/d' | wc -l | tr -d ' ')" = "1" ] || { echo "expected 1 effective push URL — ABORT"; exit 1; }
+PURL="$(printf '%s\n' "$PURLS" | sed -n '1p')"
+[ "$PURL" = "$APPROVED_TEAM_REPO_URL" ] || { echo "effective push URL ($PURL) != approved — ABORT"; exit 1; }
+[ -z "$PERSONAL_ORIGIN" ] || [ "$(norm_url "$PURL")" != "$(norm_url "$PERSONAL_ORIGIN")" ] || { echo "effective push URL matches personal origin — ABORT"; exit 1; }
+PREFS="$(git ls-remote "$PURL")" || { echo "ls-remote failed — ABORT"; exit 1; }
+[ -z "$PREFS" ] || { echo "effective push destination not empty — ABORT"; exit 1; }
 gbrain git commit-push --push-only --path "$STAGING" --branch "$DEFAULT_BRANCH"
 ```
 

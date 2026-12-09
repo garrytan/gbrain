@@ -228,6 +228,25 @@ export function ingest(routeSource, rawBodyBuf, headers) {
     const syncSource = prev.sync_source ?? resolveSyncSource();
     const env = gbrainEnv(syncSource);
 
+    // After explicit operator requeue when the archived replay was missing/corrupt, allow a
+    // verified signed provider redelivery to rebuild the continuation at its recorded stage.
+    if (prev.status === "awaiting_redelivery") {
+      if (prev.resume_stage === "page_written") {
+        prev.status = "page_written";
+        prev.resume_stage = null;
+        prev.slug = prev.slug || doc.slug;
+        prev.sync_source = syncSource;
+        prev.timeline_date = prev.timeline_date || new Date().toISOString().slice(0, 10);
+        writePendingRecord(pendingPath, { source: doc.source, eventId: doc.eventId, slug: prev.slug, contacts: doc.contacts, request_id: null, status: "page_written", sync_source: syncSource, timeline_date: prev.timeline_date, timeline_pending: null, retry_count: 0, next_retry_at: 0 });
+        appendLedger(doc.source, prev);
+      } else {
+        prev.status = "new";
+        prev.resume_stage = null;
+        prev.request_id = null;
+        appendLedger(doc.source, prev);
+      }
+    }
+
     // Handle prior write_pending: poll GBrain write-request state
     if (prev.status === "write_pending") {
       if (!prev.request_id) {
@@ -308,7 +327,7 @@ export function ingest(routeSource, rawBodyBuf, headers) {
     return finishPageAndSync({ ...doc, sync_source: syncSource }, prev, pendingPath);
   } catch (err) {
     const c = classifyError(err);
-    if ((prev?.status === "page_written" || prev?.status === "write_pending") && !c.permanent) {
+    if ((prev?.status === "page_written" || prev?.status === "write_pending" || prev?.status === "reput_pending") && !c.permanent) {
       // Keep the pending replay record on disk so reconcilePending() or a retry
       // finishes write-request polling, timeline-add, and sync without stranding.
       return { http: c.http, status: "retry_pending", error_code: c.code };
@@ -462,13 +481,16 @@ export function requeueDeadLetter(source, eventId) {
     const prev = readLedger(source).get(eventId);
     if (!prev || prev.status !== "dead_lettered") return { status: "not_dead_lettered", eventId };
     if (prev.dead_letter_stage === "page_written") {
-      // Require an intact archived replay before mutating the ledger so missing/corrupt
-      // replays never skip unfinished contacts and falsely mark the delivery complete.
-      const meta = loadValidatedReplay(prev.replay_path, source, eventId, false);
-      if (!meta) return { status: "replay_missing_needs_redelivery", stage: "page_written", eventId };
       // Bump timeline_attempt on explicit operator requeue so a confirmed terminal timeline
       // failure admits a fresh --request-id instead of returning GBrain's retained receipt.
       const nextAttempt = (Number(prev.timeline_attempt) || 0) + 1;
+      // Require an intact archived replay to resume locally; if missing/corrupt, mark
+      // awaiting_redelivery so a verified signed provider redelivery can resume without re-putting.
+      const meta = loadValidatedReplay(prev.replay_path, source, eventId, false);
+      if (!meta) {
+        appendLedger(source, { ...prev, status: "awaiting_redelivery", resume_stage: "page_written", dead_letter_stage: null, replay_path: null, timeline_pending: null, timeline_attempt: nextAttempt, request_id: null });
+        return { status: "replay_missing_needs_redelivery", stage: "page_written", eventId };
+      }
       const restored = {
         ...meta,
         source,
@@ -492,7 +514,10 @@ export function requeueDeadLetter(source, eventId) {
       // Provider already received 202 and will not redeliver: restore the archived markdown
       // so reconcilePending() re-puts the page and completes timeline-add + sync.
       const meta = loadValidatedReplay(prev.replay_path, source, eventId, true);
-      if (!meta) return { status: "replay_missing_needs_redelivery", stage: "write_pending", eventId };
+      if (!meta) {
+        appendLedger(source, { ...prev, status: "awaiting_redelivery", resume_stage: "write_pending", dead_letter_stage: null, replay_path: null, timeline_pending: null, request_id: null });
+        return { status: "replay_missing_needs_redelivery", stage: "write_pending", eventId };
+      }
       const restored = {
         ...meta,
         source,
@@ -517,51 +542,71 @@ export function requeueDeadLetter(source, eventId) {
   }
 }
 
-// Local reconciler for write_pending and page_written deliveries (isolated per file; never deletes on read error)
+// Local reconciler for write_pending, reput_pending, and page_written deliveries (locks BEFORE reading)
 export function reconcilePending() {
   ensureDirs();
   const pendingDir = path.join(BASE, "pending");
   const results = [];
+  const parsePendingMeta = (rawText) => {
+    const m = JSON.parse(rawText);
+    const valid = m && typeof m === "object" && !Array.isArray(m)
+      && typeof m.source === "string" && m.source
+      && typeof m.eventId === "string" && m.eventId
+      && (m.request_id || m.status === "page_written" || (m.status === "reput_pending" && typeof m.markdown === "string" && m.markdown.length > 0 && typeof m.slug === "string" && m.slug.length > 0));
+    if (!valid) throw new Error("invalid_pending_meta");
+    return m;
+  };
   for (const file of fs.readdirSync(pendingDir).filter((f) => f.endsWith(".json"))) {
     const p = path.join(pendingDir, file);
-    let rawText;
-    try {
-      rawText = fs.readFileSync(p, "utf8");
-    } catch (err) {
-      if (err?.code === "ENOENT") continue;
-      // Keep transient I/O/read errors pending for retry; never delete the replay record.
-      results.push({ file, status: "retry_pending", error_code: "pending_read_error" });
-      continue;
-    }
-    let meta;
-    try {
-      meta = JSON.parse(rawText);
-      const validMeta = meta && typeof meta === "object" && !Array.isArray(meta)
-        && typeof meta.source === "string" && meta.source
-        && typeof meta.eventId === "string" && meta.eventId
-        && (meta.request_id || meta.status === "page_written" || (meta.status === "reput_pending" && typeof meta.markdown === "string" && meta.markdown.length > 0 && typeof meta.slug === "string" && meta.slug.length > 0));
-      if (!validMeta) throw new Error("invalid_pending_meta");
-    } catch {
-      const fileStem = file.replace(/\.json$/, "");
-      try {
-        const replay = archiveReplay(p, "reconcile", fileStem);
-        writeDeadLetter("reconcile", fileStem, "corrupt_pending_record", replay ? { replay_path: replay } : {});
-        results.push({ file, status: "dead_lettered", error_code: "corrupt_pending_record", ...(replay ? { replay_path: replay } : {}) });
-      } catch {
-        results.push({ file, status: "retry_pending", error_code: "quarantine_failed" });
-      }
-      continue;
-    }
-    if (typeof meta.next_retry_at === "number" && Date.now() < meta.next_retry_at) {
-      results.push({ eventId: meta.eventId, status: "backoff", next_retry_at: meta.next_retry_at });
-      continue;
-    }
-    const key = eventKey(meta.source, meta.eventId);
-    const lockPath = path.join(BASE, "locks", `${key}.lock`);
-    const lock = acquireLock(lockPath);
-    if (lock === null) continue;
+    const fileStem = file.replace(/\.json$/, "");
+    // Acquire event lock from the filename stem BEFORE reading/validating so concurrent
+    // reconcilers never observe a stale snapshot or quarantine a file mid-transition.
+    const fileLockPath = path.join(BASE, "locks", `${fileStem}.lock`);
+    const fileLock = acquireLock(fileLockPath);
+    if (fileLock === null) continue;
+    let extraLockPath = null;
+    let extraLock = null;
+    let meta = null;
     let prev = null;
     try {
+      let rawText;
+      try {
+        rawText = fs.readFileSync(p, "utf8");
+      } catch (err) {
+        if (err?.code === "ENOENT") continue;
+        // Keep transient I/O/read errors pending for retry; never delete the replay record.
+        results.push({ file, status: "retry_pending", error_code: "pending_read_error" });
+        continue;
+      }
+      try {
+        meta = parsePendingMeta(rawText);
+      } catch {
+        try {
+          const replay = archiveReplay(p, "reconcile", fileStem);
+          writeDeadLetter("reconcile", fileStem, "corrupt_pending_record", replay ? { replay_path: replay } : {});
+          results.push({ file, status: "dead_lettered", error_code: "corrupt_pending_record", ...(replay ? { replay_path: replay } : {}) });
+        } catch {
+          results.push({ file, status: "retry_pending", error_code: "quarantine_failed" });
+        }
+        continue;
+      }
+      const key = eventKey(meta.source, meta.eventId);
+      if (key !== fileStem) {
+        extraLockPath = path.join(BASE, "locks", `${key}.lock`);
+        extraLock = acquireLock(extraLockPath);
+        if (extraLock === null) continue;
+        try {
+          meta = parsePendingMeta(fs.readFileSync(p, "utf8"));
+        } catch (err) {
+          if (err?.code === "ENOENT") continue;
+          results.push({ file, status: "retry_pending", error_code: "pending_read_error" });
+          continue;
+        }
+      }
+      if (typeof meta.next_retry_at === "number" && Date.now() < meta.next_retry_at) {
+        results.push({ eventId: meta.eventId, status: "backoff", next_retry_at: meta.next_retry_at });
+        continue;
+      }
       prev = readLedger(meta.source).get(meta.eventId) || {
         eventId: meta.eventId,
         slug: meta.slug || "",
@@ -620,9 +665,17 @@ export function reconcilePending() {
         appendLedger(meta.source, prev);
       }
       if (prev.status === "write_pending") {
+        const activeReqId = prev.request_id || meta.request_id;
+        if (!activeReqId) {
+          const replay = archiveReplay(p, meta.source, meta.eventId);
+          writeDeadLetter(meta.source, meta.eventId, "write_request_missing_id", replay ? { replay_path: replay } : {});
+          appendLedger(meta.source, { ...prev, status: "dead_lettered", dead_letter_stage: "write_pending", replay_path: replay ?? null, request_id: null });
+          results.push({ eventId: meta.eventId, status: "dead_lettered", error_code: "write_request_missing_id" });
+          continue;
+        }
         let st;
         try {
-          const stRaw = execFileSync("gbrain", ["write-request", String(meta.request_id), "--json"], { env, encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+          const stRaw = execFileSync("gbrain", ["write-request", String(activeReqId), "--json"], { env, encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
           st = JSON.parse(stRaw || "{}");
         } catch (err) {
           const raw = `${err?.stdout || ""}\n${err?.stderr || ""}`;
@@ -668,7 +721,8 @@ export function reconcilePending() {
         results.push({ eventId: meta.eventId, status: "retry_scheduled", error_code: c.code, retries, next_retry_at: nextRetryAt });
       }
     } finally {
-      releaseLock(lockPath, lock);
+      if (extraLock && extraLockPath) releaseLock(extraLockPath, extraLock);
+      releaseLock(fileLockPath, fileLock);
     }
   }
   return results;
