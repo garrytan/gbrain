@@ -42,7 +42,24 @@ async function main(): Promise<void> {
   }
 
   const coverage = await import(pathToFileURL(join(repo, 'test/engine-parity/coverage.ts')).href);
-  const methods = new Set<string>(coverage.interfaceMethods());
+  const interfaceMethods = new Set<string>(coverage.interfaceMethods());
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+  const expected = new Set<string>();
+  function expectedMethods(value: unknown): void {
+    if (!value || typeof value !== 'object') return;
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      // Engine contract interfaces only: data-record interfaces and private class
+      // helpers are not BrainEngine methods. Never infer methods from
+      // arbitrary text, file names, import names, or a name-only test catalog.
+      const match = /^interface:(?:BrainEngine|\w+Members) \/ (\w+)$/.exec(key);
+      if (match && typeof child === 'string') expected.add(match[1]!);
+      else expectedMethods(child);
+    }
+  }
+  expectedMethods(manifest.hubs);
+  expectedMethods(manifest.overrides);
+  const methods = new Set<string>([...interfaceMethods, ...expected]);
+  const absent = new Set([...expected].filter(method => !interfaceMethods.has(method)));
   const parity = new Set<string>(coverage.parityDeclarations().flatMap((declaration: { methods: string[] }) => declaration.methods));
   const surfaceTest = join(repo, 'test/engine-surface-coverage.test.ts');
   const testRoot = join(repo, 'test');
@@ -75,8 +92,8 @@ async function main(): Promise<void> {
     for (const match of text.matchAll(/[.](\w+)(?:\s*!?\s*\(|\?\.\()|\b(\w+)\s*:/g)) record(match[1] ?? match[2]!, file);
   }
   for (const method of parity) direct.add(method);
+  const uncovered = [...methods].filter(method => absent.has(method) || !direct.has(method));
 
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
   const entries: Array<{ unit: string; owner: string }> = [];
   function flatten(prefix: string, value: unknown): void {
     if (typeof value === 'string') entries.push({ unit: prefix, owner: value });
@@ -90,19 +107,6 @@ async function main(): Promise<void> {
     const value = manifest[section];
     if (value !== undefined) flatten('', value);
   }
-
-  // The manifest is the promised surface, including methods not installed in this checkout.
-  // Interface/class/member-map units identify callable methods; DOMAIN_OF names do not prove tests.
-  const promised = new Set<string>();
-  for (const { unit } of entries) {
-    const actual = unit.includes(' :: ') ? unit.slice(unit.lastIndexOf(' :: ') + 4) : unit;
-    const match = /^(?:interface:[^/]+|var:(?:READ_MEMBERS|WRITE_MEMBERS|CONTENT_MEMBERS|LEDGER_MEMBERS|PAGES_MEMBERS|OWNER_IPC_TYPED_READS|OWNER_IPC_TYPED_WRITES|INTERFACE_METHODS|DOMAIN_OF)) \/ (\w+)$/.exec(actual);
-    if (match) promised.add(match[1]!);
-  }
-  const denominator = new Set([...methods, ...promised]);
-  const absent = new Set([...promised].filter(method => !methods.has(method)));
-  // A test reference to an absent method is not implementation or refusal evidence.
-  const uncovered = [...denominator].filter(method => absent.has(method) || !direct.has(method));
 
   // User-directed ownership ruling, intentionally explicit instead of pretending
   // it came from a missing manifest unit.
@@ -133,7 +137,7 @@ async function main(): Promise<void> {
     const ruling = rulings[method];
     if (ruling) return {
       method, owning_slice: '—', owning_part: part(ruling.owner), manifest_owner: ruling.owner,
-      status: `${absent.has(method) ? 'absent: ' : ''}confirmed by ruling: ${ruling.reason}`, manifest_unit: 'Ember ownership ruling', candidate_owners: ruling.owner,
+      status: `confirmed by ruling: ${ruling.reason}`, manifest_unit: 'Ember ownership ruling', candidate_owners: ruling.owner,
     };
     const candidates = entries.map(entry => ({ ...entry, rank: rank(entry.unit, method) })).filter(entry => entry.rank < 99)
       .sort((a, b) => a.rank - b.rank || a.unit.localeCompare(b.unit));
@@ -143,16 +147,20 @@ async function main(): Promise<void> {
     const owner = owners.length === 1 ? owners[0]! : 'uncertain';
     return {
       method, owning_slice: slice(owner), owning_part: part(owner), manifest_owner: owner,
-      status: `${absent.has(method) ? 'absent: ' : ''}${owners.length === 1 ? 'confirmed' : candidates.length ? 'uncertain: conflicting closest manifest units' : 'uncertain: no manifest unit matched'}`,
+      status: owners.length === 1 ? 'confirmed' : candidates.length ? 'uncertain: conflicting closest manifest units' : 'uncertain: no manifest unit matched',
       manifest_unit: best.length ? best.map(candidate => `${candidate.unit} → ${candidate.owner}`).join('; ') : '—',
       candidate_owners: owners.join(', ') || '—',
     };
   });
+  for (const row of rows) {
+    (row as Row & { presence: string }).presence = absent.has(row.method) ? 'absent_from_interface' : 'present_but_uncovered';
+  }
   rows.sort((a, b) => a.owning_part.localeCompare(b.owning_part, undefined, { numeric: true }) || a.owning_slice.localeCompare(b.owning_slice, undefined, { numeric: true }) || a.method.localeCompare(b.method));
   const count = (items: readonly string[]) => Object.fromEntries([...new Set(items)].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(key => [key, items.filter(item => item === key).length]));
   const result = {
-    source: { repo, manifest: manifestPath, test_files: files.length, method_count: methods.size, promised_method_count: promised.size, denominator_method_count: denominator.size, absent_method_count: absent.size, evidence: 'manifest-promised plus current interface denominator; gate regex plus parity declarations are references, not runtime proof', explicit_owner_rulings: rulings },
+    source: { repo, manifest: manifestPath, test_files: files.length, method_count: methods.size, interface_method_count: interfaceMethods.size, manifest_expected_count: expected.size, denominator: 'union of current callable interface and manifest BrainEngine/member-interface method units; absence remains a gap even with a test reference', evidence: 'static references only, not runtime proof; absent expected methods always fail', explicit_owner_rulings: rulings },
     total_uncovered: rows.length,
+    total_absent: absent.size,
     counts: { by_part: count(rows.map(row => row.owning_part)), by_8_9_slice: count(rows.filter(row => row.owning_slice !== '—').map(row => row.owning_slice)) },
     rows,
   };
