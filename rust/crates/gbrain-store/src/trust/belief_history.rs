@@ -22,8 +22,13 @@ use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::facts::purge_ledger::has_fact_purges;
 use crate::facts::take_purges::has_take_purges;
-use crate::facts::{OwnerOnlySources, PrivacyPolicy, fact_fingerprint, has_page_purges, page_hidden_with, source_rows};
-use crate::generations::needs_rederive::{fact_hidden_by_rederive, marked_at, page_marked, take_hidden_by_rederive};
+use crate::facts::{
+    OwnerOnlySources, PrivacyPolicy, fact_fingerprint, has_page_purges, page_hidden_with,
+    source_rows,
+};
+use crate::generations::needs_rederive::{
+    fact_hidden_by_rederive, marked_at, page_marked, take_hidden_by_rederive,
+};
 use crate::kv::{KvRead, prefix_end, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::{PageRecord, read_page, read_page_by_id};

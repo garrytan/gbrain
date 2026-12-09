@@ -368,7 +368,12 @@ impl Store {
         }
         let wanted: BTreeSet<u64> = lookup.ids.iter().copied().collect();
         let read = self.read()?;
-        let mut found: Vec<(u64, RowTrust, Option<String>, Option<(bool, Option<String>)>)> = Vec::new();
+        let mut found: Vec<(
+            u64,
+            RowTrust,
+            Option<String>,
+            Option<(bool, Option<String>)>,
+        )> = Vec::new();
         match table {
             "timeline_entries" if !wanted.is_empty() => {
                 let mut failure = None;
@@ -451,7 +456,10 @@ impl Store {
             .filter(|p| live(p) && source_id.is_none_or(|s| p.source_id == s))
             .collect();
         pages.sort_by(|a, b| (&a.source_id, &a.slug).cmp(&(&b.source_id, &b.slug)));
-        pages.into_iter().map(|p| link_page_metadata_row(&*read, p)).collect()
+        pages
+            .into_iter()
+            .map(|p| link_page_metadata_row(&*read, p))
+            .collect()
     }
 
     /// The live pages of `source_id` whose slug is in `slugs`, by slug (byte order); a slug given
