@@ -206,6 +206,7 @@ deleteVolunteerEventsOlderThan: cut38,
 insertVolunteerEvents: cut39,
 readVolunteerUsage: cut40,
 renameSource: renameSource6a,
+readChatUsage: readChatUsage6a,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;
@@ -258,3 +259,5 @@ import { insertVolunteerEvents as cut39 } from './volunteer-events.ts';
 import { readVolunteerUsage as cut40 } from './volunteer-events.ts';
 
 import { renameSource as renameSource6a } from './cli-sources-producers6a.ts';
+
+import { readChatUsage as readChatUsage6a } from './telemetry.ts';

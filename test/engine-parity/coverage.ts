@@ -49,7 +49,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   keyword_search: ["backfillSearchVectors", "ensureFactsKeywordIndex", "replaceSearchVectorTriggerFunction"],
   sources: ['renameSource', "readDoctorSources", "advanceSourceCommit", "countDefaultSourceFiles", "listAdoptedSkillPackSourceIds", "listCheckoutRoots", "listGuestSourceRows", "listPendingRoster", "listStaleSyncSourceIds", "listTrustClaimTargets", "lockAllSourceRows", "readSoleSourceId", "readSourceChunkerVersion", "setSourceChunkerVersion", "writeSourceUpstreamObservation"],
   salience: ["countZeroWeightWithTakes"],
-  telemetry: ["deleteVolunteerEventsOlderThan", "insertVolunteerEvents", "logChatUsage", "readVolunteerUsage"],
+  telemetry: ['readChatUsage', "deleteVolunteerEventsOlderThan", "insertVolunteerEvents", "logChatUsage", "readVolunteerUsage"],
   access_control: ["hasOAuthBoundSourceColumn", "listDanglingOAuthClients", "listMalformedReaderPages", "listPageAccessKeys", "listRecentReaderNarrowings", "listUnknownReaders"],
   dream_config_direct: ["readDreamJobStatus", "ensureDreamMapConfigRow", "lockDreamMapConfigRow", "writeDreamMapConfigRow"],
   wake_forget_direct: ["openWakeWatch", "hasWakeTermsAcceptance", "recordWakeTermsAcceptance", "forgetWakeMember", "forgetWakeCredential"],

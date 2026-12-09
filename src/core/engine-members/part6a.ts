@@ -14,7 +14,7 @@ import type { SourceUpstreamObservation } from "../engine-sql/sources.ts";
 import type { RelationshipKey } from "../link-relationships.ts";
 import type * as LinkTemporalSql from "../engine-sql/link-temporal.ts";
 import type { VectorBackfillOpts } from "../search-vector-backfill.ts";
-import type { ChatUsageLogRow } from "../engine-sql/chat-usage.ts";
+import type { ChatUsageLogRow, ChatUsageWindow } from "../engine-sql/chat-usage.ts";
 export interface Part6aMembers {
 listMalformedReaderPages(limit: number): Promise<DoctorAccSql.MalformedReaderPageRow[]>;
 listUnknownReaders(limit: number): Promise<DoctorAccSql.UnknownReaderRow[]>;
@@ -57,4 +57,5 @@ replaceSearchVectorTriggerFunction(target: 'pages' | 'chunks', lang: string): Pr
 backfillSearchVectors(target: 'pages' | 'chunks', opts: Pick<VectorBackfillOpts, 'lang' | 'checkpoint' | 'tick'>): Promise<number>;
 ensureFactsKeywordIndex(lang: string, notice?: (line: string) => void): Promise<'present' | 'swapped'>;
 logChatUsage(row: ChatUsageLogRow): Promise<void>;
+readChatUsage(days: number): Promise<ChatUsageWindow>;
 }

@@ -3552,3 +3552,7 @@ import { ensureFactsFtsIndex } from './facts/fts-index.ts';
 import * as chatUsageImpl from './engine-sql/chat-usage.ts';
 import * as doctorFactsTrustImpl from './engine-sql/doctor-facts-trust.ts';
 import * as doctorSourcesImpl from './engine-sql/doctor-sources.ts';
+
+import { PgliteChatUsageFacadeMembers } from './pglite-engine/chat-usage-facade-members.ts';
+export interface PGLiteEngine extends Pick<PgliteChatUsageFacadeMembers, keyof PgliteChatUsageFacadeMembers> {}
+Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PgliteChatUsageFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));

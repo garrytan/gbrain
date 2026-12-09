@@ -3924,3 +3924,7 @@ import { ensureFactsFtsIndex } from './facts/fts-index.ts';
 import * as chatUsageImpl from './engine-sql/chat-usage.ts';
 import * as doctorFactsTrustImpl from './engine-sql/doctor-facts-trust.ts';
 import * as doctorSourcesImpl from './engine-sql/doctor-sources.ts';
+
+import { PostgresChatUsageFacadeMembers } from './postgres-engine/chat-usage-facade-members.ts';
+export interface PostgresEngine extends Pick<PostgresChatUsageFacadeMembers, keyof PostgresChatUsageFacadeMembers> {}
+Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PostgresChatUsageFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));

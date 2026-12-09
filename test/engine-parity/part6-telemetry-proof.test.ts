@@ -7,12 +7,25 @@
  */
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { operationsByName } from '../../src/core/operations.ts';
+import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
 
 const page = (title: string) => ({ type: 'note' as const, title, compiled_truth: `${title} body`, timeline: '' });
+
+function usageContext(engine: BrainEngine): OperationContext {
+  return {
+    engine,
+    config: {} as OperationContext['config'],
+    logger: { info() {}, warn() {}, error() {}, debug() {} } as OperationContext['logger'],
+    dryRun: false,
+    remote: true,
+    sourceId: 'default',
+  };
+}
 
 function usage(rows: Awaited<ReturnType<BrainEngine['readVolunteerUsage']>>) {
   return rows.map(row => ({
@@ -71,7 +84,7 @@ parityTest('volunteer retention keeps a fresh admitted record at the ordinary cu
 });
 
 parityTest('chat usage typed writes aggregate priced and unpriced calls exactly while excluding an old row from the window', {
-  methods: ['logChatUsage'],
+  methods: ['logChatUsage', 'readChatUsage'],
 }, async engine => {
   await engine.logChatUsage({
     model: 'fixture:old', provider: 'fixture', phase: null, input_tokens: 99, output_tokens: 98,
@@ -97,4 +110,87 @@ parityTest('chat usage typed writes aggregate priced and unpriced calls exactly 
   ]);
   expect(new Date(result.logged_since!).toISOString()).toBe('2000-01-01T00:00:00.000Z');
   return { rows: result.rows, logged_since: new Date(result.logged_since!).toISOString() };
+});
+
+parityTest('get_usage returns the established aggregate JSON contract from populated typed ledger reads', {
+  methods: ['logChatUsage', 'readChatUsage'],
+}, async engine => {
+  await engine.logChatUsage({
+    model: 'fixture:old', provider: 'fixture', phase: null, input_tokens: 99, output_tokens: 98,
+    cache_read_tokens: 97, cache_write_tokens: 96, cost_usd: 9, created_at: '2000-01-01T00:00:00.000Z',
+  });
+  await engine.logChatUsage({
+    model: 'fixture:priced', provider: 'fixture', phase: 'job:proof', input_tokens: 2, output_tokens: 3,
+    cache_read_tokens: 5, cache_write_tokens: 7, cost_usd: 0.5, created_at: '2026-12-08T00:00:00.000Z',
+  });
+  await engine.logChatUsage({
+    model: 'fixture:unpriced', provider: 'fixture', phase: null, input_tokens: 11, output_tokens: 13,
+    cache_read_tokens: 17, cache_write_tokens: 19, cost_usd: null, created_at: '2026-12-08T00:01:00.000Z',
+  });
+
+  const output = await operationsByName.get_usage!.handler(usageContext(engine), { days: 30 });
+  expect(output).toEqual({
+    window_days: 30,
+    totals: {
+      calls: 2,
+      input_tokens: 13,
+      output_tokens: 16,
+      cache_read_tokens: 22,
+      cache_write_tokens: 26,
+      cost_usd: 0.5,
+    },
+    by_model: [
+      { model: 'fixture:priced', calls: 1, input_tokens: 2, output_tokens: 3, cache_read_tokens: 5, cache_write_tokens: 7, cost_usd: 0.5, unpriced_calls: 0 },
+      { model: 'fixture:unpriced', calls: 1, input_tokens: 11, output_tokens: 13, cache_read_tokens: 17, cache_write_tokens: 19, cost_usd: null, unpriced_calls: 1 },
+    ],
+    by_phase: [
+      { phase: 'job:proof', calls: 1, cost_usd: 0.5 },
+      { phase: 'direct', calls: 1, cost_usd: 0 },
+    ],
+    coverage: {
+      source: 'gateway.chat',
+      logged_since: expect.any(String),
+      table_present: true,
+      priced_calls: 1,
+      unpriced_calls: 1,
+      not_covered: [
+        'failed chat calls (budget-tracker owns pessimistic in-flight spend)',
+        'subagent raw-SDK calls',
+        'embeddings (embedding-pricing.ts unit)',
+        'calls made before migration v140 / sink registration',
+      ],
+    },
+  });
+  return output;
+});
+
+parityTest('get_usage orders equal-cost aggregate groups deterministically across engines', {
+  methods: ['logChatUsage', 'readChatUsage'],
+}, async engine => {
+  await engine.logChatUsage({
+    model: 'fixture:bravo', provider: 'fixture', phase: 'job:tie', input_tokens: 2, output_tokens: 3,
+    cache_read_tokens: 5, cache_write_tokens: 7, cost_usd: 0.5, created_at: '2026-12-08T00:00:00.000Z',
+  });
+  await engine.logChatUsage({
+    model: 'fixture:alpha', provider: 'fixture', phase: null, input_tokens: 11, output_tokens: 13,
+    cache_read_tokens: 17, cache_write_tokens: 19, cost_usd: 0.5, created_at: '2026-12-08T00:01:00.000Z',
+  });
+  await engine.logChatUsage({
+    model: 'fixture:unpriced', provider: 'fixture', phase: null, input_tokens: 23, output_tokens: 29,
+    cache_read_tokens: 31, cache_write_tokens: 37, cost_usd: null, created_at: '2026-12-08T00:02:00.000Z',
+  });
+
+  const output = await operationsByName.get_usage!.handler(usageContext(engine), { days: 30 });
+  expect(output).toMatchObject({
+    by_model: [
+      { model: 'fixture:alpha', cost_usd: 0.5 },
+      { model: 'fixture:bravo', cost_usd: 0.5 },
+      { model: 'fixture:unpriced', cost_usd: null },
+    ],
+    by_phase: [
+      { phase: 'direct', calls: 2, cost_usd: 0.5 },
+      { phase: 'job:tie', calls: 1, cost_usd: 0.5 },
+    ],
+  });
+  return output;
 });
