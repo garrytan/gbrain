@@ -25,7 +25,6 @@ import { backfillChunkVectors, backfillPageVectors, type VectorBackfillOpts } fr
 import { ensureFactsFtsIndex } from '../facts/fts-index.ts';
 
 export class Part6aPostgresMembers {
-  declare private readonly transaction: BrainEngine['transaction'];
   declare private readonly engineSql: SqlExecutor;
   declare private readonly autocommitSql: SqlExecutor;
   declare private readonly cliReads: ReturnType<typeof unscopedExecutor>;
@@ -79,4 +78,4 @@ advanceSourceCommit(sourceId: string, commit: string, newestContentAt?: string |
 writeLinkRelationshipState(write: RelationshipStateWrite) { return this.transaction(tx => linkTemporalImpl.writeLinkRelationshipState({ executeRaw: tx.executeRaw.bind(tx) }, write)); }
 writeManualLinkTransitions(rel: linkTemporalImpl.ManualLinkRelationship, rows: ReadonlyArray<{ kind: 'start' | 'end'; occurred_on: string }>) { return linkTemporalImpl.writeManualLinkTransitions(unscopedExecutor(this.autocommitSql, 'link temporal: inherited executor'), rel, rows); }
 }
-interface Part6aPostgresMembers extends BrainEngine {}
+export interface Part6aPostgresMembers extends BrainEngine {}

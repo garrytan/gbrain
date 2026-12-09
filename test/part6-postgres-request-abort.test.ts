@@ -20,7 +20,7 @@ for (const [name, call] of Object.entries(calls)) {
     (engine as unknown as { _sql: unknown })._sql = fake.sql;
     const controller = new AbortController();
     controller.abort(new Error('diagnostic caller left'));
-    const error = await withRequestSignal(controller.signal, () => Promise.resolve().then(() => call(engine)))
+    const error = await withRequestSignal(controller.signal, () => Promise.resolve().then(async () => { await call(engine); }))
       .then(() => null, (error: unknown) => error);
     expect((error as Error | null)?.name).toBe('AbortError');
     expect(fake.statements()).toHaveLength(0);

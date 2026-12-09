@@ -101,7 +101,7 @@ describe('a client of the owner, for a remote caller', () => {
       await client.readPageReferenceDate!('default', 'notes/a');
       await client.readVolunteerUsage!(['default'], 1);
     });
-    expect(ran).toEqual(members);
+    expect(ran).toEqual([...members]);
     ran.length = 0;
     expect(OWNER_IPC_REMOTE_READS.has('readDoctorSources')).toBe(false);
     expect(await refusal(withRemoteCaller(true, () => client.readDoctorSources!('all_ids')))).toMatchObject({ code: 'engine_capability_missing' });

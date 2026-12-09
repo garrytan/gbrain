@@ -54,7 +54,7 @@ export const readLongPageSizes: StoreMember<[ids: readonly number[], scope: Page
     const options = takeOptions('readLongPageSizes', scope, [...READ_SCOPE_KEYS, 'requireSafeChunks'], ['takesHoldersAllowList']);
     const excludePrivate = storePagePolicy('readLongPageSizes', options.excludePrivate, CALLER_READERS);
     await refuseUnmodelledLineage(brain, 'readLongPageSizes', excludePrivate);
-    for (const id of ids) if (!Number.isInteger(id) || Math.abs(id) > INT32_MAX) throw new TypeError(`readLongPageSizes: page id ${String(id)} is not a 32-bit integer`);
+    for (const id of ids) if (!Number.isInteger(id) || id < -(2 ** 31) || id > INT32_MAX) throw new TypeError(`readLongPageSizes: page id ${String(id)} is not a 32-bit integer`);
     const rows: LongPageSizeRow[] = await storeCall({ member: 'readLongPageSizes' }, () => brain.readLongPageSizes({
       ids: [...ids], includeTimeline: opts.includeTimeline === true, safeChunks: requiresSafeChunks(options),
       scope: { ...scopeOf('readLongPageSizes', options, excludePrivate), scoped: true },

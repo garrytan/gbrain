@@ -2231,8 +2231,15 @@ impl Store {
     pub fn list_page_status_by_ref(&self, input: &PageStatusInput) -> Result<Vec<PageStatusRow>> {
         let read = self.read()?;
         let read = &*read;
+        let mut refs: Vec<_> = input.refs.iter().collect();
+        refs.sort_by(|a, b| {
+            a.source_id
+                .as_bytes()
+                .cmp(b.source_id.as_bytes())
+                .then(a.slug.as_bytes().cmp(b.slug.as_bytes()))
+        });
         let mut out = Vec::new();
-        for r in input.refs.iter().collect::<BTreeSet<_>>() {
+        for r in refs {
             let Some(page) = live_page(read, &r.source_id, &r.slug)? else {
                 continue;
             };
@@ -2335,9 +2342,6 @@ impl Store {
         let Some(page) = live_page(&*read, source_id, slug)? else {
             return Ok(None);
         };
-        if page_marked(&*read, page.id)? {
-            return Ok(None);
-        }
         Ok(Some(iso(page
             .effective_date_us
             .unwrap_or(page.updated_at_us))))

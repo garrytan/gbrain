@@ -30,7 +30,7 @@ export const edgeValidityCounts: StoreMember<[opts: { sourceIds?: readonly strin
 export const listPageStatusByRef: StoreMember<[refs: ReadonlyArray<PageRef>, scope: { excludePrivate: boolean; includeQuarantined?: boolean }],
   Array<{ source_id: string; slug: string; status: unknown }>> = async (brain, refs, scope) => {
     const excludePrivate = storePagePolicy('listPageStatusByRef', scope?.excludePrivate, { callerReaders: true }) ?? null;
-    await refuseUnmodelledLineage(brain, 'listPageStatusByRef', excludePrivate);
+    await refuseUnmodelledLineage(brain, 'listPageStatusByRef', excludePrivate ?? undefined);
     if (!refs.length) return [];
     return storeCall({ member: 'listPageStatusByRef' }, () => brain.listPageStatusByRef({
       refs: refs.map(r => ({ slug: r.slug, source_id: r.source_id })), excludePrivate, includeQuarantined: scope?.includeQuarantined === true }));
