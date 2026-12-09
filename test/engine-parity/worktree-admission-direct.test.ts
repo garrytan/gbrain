@@ -4,11 +4,14 @@
  * Existing admission SQL pins do not compare native store results. No raw SQL seam.
  */
 import { expect } from 'bun:test';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
+import type { WriteRequestGroupInsert } from '../../src/core/engine-sql/persistence-journal.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
 const id = '00000000-0000-4000-8000-000000000001';
 const incarnation = '00000000-0000-4000-8000-000000000002';
+const deferredRequest = 'd0000000-0000-4000-8000-0000000000a3';
 parityTest('unknown worktrees have no binding or refresh and refresh completion changes nothing', {
   methods: ['readWorktreeAdmission', 'completeSyncedRefresh', 'readRefreshTiming', 'hasDeferralRoom', 'transaction'],
 }, async engine => {
@@ -57,4 +60,44 @@ parityTest('a bound source passes only its own incarnation and generation during
   expect((await engine.readRefreshTiming(refreshId))!.elapsed_ms).toBeGreaterThanOrEqual(0);
   expect(await engine.completeSyncedRefresh(refreshId)).toBe(false);
   return { worktree: match.worktree, refreshState: match.refresh?.state, bound: match.bound, wrongIncarnation: (await read({ ...key, sourceIncarnation: id })).bound, wrongGeneration: (await read({ ...key, topologyGeneration: 4 })).bound, wrongSource: (await read({ ...key, sourceId: 'missing' })).bound };
+});
+parityTest('admission checks a live incapable consumer and counts a real deferred import hold', {
+  methods: ['hasDeferralRoom', 'insertWriteRequestGroup', 'countHeldBehindImport'],
+}, async (engine, backend) => {
+  const worktreeId = 'd0000000-0000-4000-8000-0000000000a1';
+  const hostId = 'd0000000-0000-4000-8000-0000000000a2';
+  let sourceIncarnation: string;
+  if (backend === 'rust') {
+    const brain = (engine as RustEngine).openStore('countHeldBehindImport').brain;
+    sourceIncarnation = (await brain.readSourceState('default')).incarnation;
+    await brain.insertWorktree({ id: worktreeId, ownerHostId: hostId });
+    await brain.lockPersistenceCounters(['admission-positive']);
+  } else {
+    sourceIncarnation = (await engine.readSourceMembership('default'))!.incarnation;
+    await engine.executeRaw('INSERT INTO persistence_worktrees(id,owner_host_id) VALUES ($1::uuid,$2::uuid)', [worktreeId, hostId]);
+    await engine.executeRaw(`INSERT INTO persistence_consumers(host_id,pid,nonce,kind,mode,host_json_path,persistence_home,version,capabilities,renewed_at)
+      VALUES ($1::uuid,1,'fixture','worker','full','/fixture','/fixture','fixture',ARRAY['other'],now())`, [hostId]);
+    await engine.lockPersistenceCounters(['admission-positive']);
+  }
+  const group: WriteRequestGroupInsert = { principalKind: 'local_cli', principalId: hostId, operation: 'put', sourceId: 'default', sourceIncarnation,
+    worktreeId: null, topologyGeneration: null, authority: { fixture: 'admission-positive' }, admitterVersion: 'fixture', admitterHostId: null, counterKeys: ['admission-positive'],
+    items: [{ requestId: deferredRequest, pageId: null, slug: 'notes/deferred-import', digest: 'admission-positive', intent: { fixture: 'admission-positive' }, intentBytes: 37, terminalReservation: 100, clientRequestId: null }] };
+  const [request] = await engine.insertWriteRequestGroup(group);
+  const token = 'd0000000-0000-4000-8000-0000000000a4';
+  if (backend === 'rust') {
+    const brain = (engine as RustEngine).openStore('countHeldBehindImport').brain;
+    await brain.stampWriteClaim({ id: request.id, token, leaseMs: 60_000, phaseJson: '{}' });
+    await brain.refreshWrite({ kind: 'hold_for_import', id: request.id, token, importFrom: '' });
+  } else {
+    await engine.stampWriteClaim(request.id, token, 60_000, '{}');
+    await engine.executeRaw(`UPDATE persistence_requests SET state='deferred',deferred_import_from='',deferred_refresh_id=NULL,execution_token=NULL,
+      claim_expires_at=NULL,blocked_reason=NULL,claim_phase=NULL,updated_at=now() WHERE id=$1::uuid AND execution_token=$2::uuid AND state='running'
+      AND recovery IS NULL AND publication_started=false AND set_config('gbrain.persistence_protocol','2',true)='2' AND set_config('gbrain.refresh_barrier','1',true)='1'`, [request.id, token]);
+  }
+  const room = await engine.hasDeferralRoom(worktreeId, 'required', 60_000);
+  const held = await engine.countHeldBehindImport('default', { kind: 'local_cli', id: hostId });
+  expect(held).toEqual({ count: 1, bytes: 37 });
+  if (backend === 'rust') expect(room).toBe(true);
+  else expect(room).toBe(false);
+  return { held };
 });

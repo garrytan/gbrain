@@ -1,7 +1,9 @@
 /** Contract: purge planning reads retain source fences and never invent staged bodies or carrying requests. */
 import { expect } from 'bun:test';
+import type { WriteRequestGroupInsert } from '../../src/core/engine-sql/persistence-journal.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { manifestRow, segmentText, stagingInput } from '../helpers/page-body-fixtures.ts';
 const { parityTest } = parityArms(testBackends());
 async function refusal(run: () => Promise<unknown>): Promise<never> {
   try { await run(); } catch (error) { expect(error).toMatchObject({ code: 'engine_capability_missing' }); throw error; }
@@ -43,4 +45,33 @@ parityTest('purge planning staged-body and request scans return no false matches
     requests: await engine.listRequestsCarryingClaim({ sourceId: 'default', claimLower: 'fixture', claimJson: 'fixture', reason: 'fixture', limit: 10 }) };
   expect(rows).toEqual({ stagings: [], requests: [] });
   return rows;
+});
+parityTest('purge planning staging and journal scans return populated claim holders', {
+  methods: ['createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'listStagingsHoldingClaim', 'insertWriteRequestGroup', 'listRequestsCarryingClaim'],
+}, async (engine, backend) => {
+  const claim = 'Purple fixture claim';
+  const { id: pageId } = await engine.createSegmentedPageShell('notes/purge-claim-holder', { type: 'note', title: 'Purge holder', frontmatter: {} }, { sourceId: 'default' });
+  const text = segmentText(`A staged ${claim} remains live.`);
+  const staging = stagingInput({ slug: 'notes/purge-claim-holder', pageId, mode: 'create' });
+  const [occurrence] = await engine.allocateBodyOccurrenceIds(1);
+  await engine.transaction(async tx => {
+    await tx.openBodyStaging(staging);
+    await tx.stageSegmentTexts('default', [text]);
+    await tx.stageManifestRows([manifestRow({ pageId, occurrenceId: occurrence!, genFrom: 1, seq: 0, text, byteStart: 0, stagingId: staging.id })]);
+  });
+  const incarnation = backend === 'rust'
+    ? (await (engine as unknown as import('../../src/core/rust-engine.ts').RustEngine).openStore('insertWriteRequestGroup').brain.readSourceState('default')).incarnation
+    : (await engine.readSourceMembership('default'))!.incarnation;
+  if (backend === 'rust') await (engine as unknown as import('../../src/core/rust-engine.ts').RustEngine).openStore('insertWriteRequestGroup').brain.lockPersistenceCounters(['purge-claim-holder']);
+  else await engine.lockPersistenceCounters(['purge-claim-holder']);
+  const requestId = 'd0000000-0000-4000-8000-000000000081';
+  const group: WriteRequestGroupInsert = { principalKind: 'local_cli', principalId: 'd0000000-0000-4000-8000-000000000082', operation: 'put', sourceId: 'default', sourceIncarnation: incarnation,
+    worktreeId: null, topologyGeneration: null, authority: { fixture: 'purge-claim-holder' }, admitterVersion: 'fixture', admitterHostId: null, counterKeys: ['purge-claim-holder'],
+    items: [{ requestId, pageId: null, slug: 'notes/purge-request-holder', digest: 'purge-claim-holder', intent: { claim }, intentBytes: 11, terminalReservation: 100, clientRequestId: null }] };
+  const [request] = await engine.insertWriteRequestGroup(group);
+  const stagings = await engine.listStagingsHoldingClaim('default', claim);
+  const requests = await engine.listRequestsCarryingClaim({ sourceId: 'default', claimLower: claim.toLowerCase(), claimJson: claim.toLowerCase(), reason: claim.toLowerCase(), limit: 10 });
+  expect(stagings).toEqual([staging.id]);
+  expect(requests).toEqual([{ id: request.id, principal_kind: 'local_cli', principal_id: group.principalId }]);
+  return { stagingCount: stagings.length, requests: requests.map(row => ({ principal: row.principal_id, kind: row.principal_kind })) };
 });
