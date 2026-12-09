@@ -211,7 +211,12 @@ export async function listLinkPageMetadata(exec: LegacyUnscopedRead, sourceId?: 
 
 /** The live pages of one source whose slug is in slugs, by slug. */
 export async function listLinkPageMetadataForSlugs(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[]): Promise<LinkPageMetadataRow[]> {
-  return exec.executeRaw<LinkPageMetadataRow>(`SELECT ${LINK_PAGE_METADATA} FROM pages p ${PAGE_ALIASES_JOIN}
+  return exec.executeRaw<LinkPageMetadataRow>(`SELECT p.slug, p.source_id, p.type, p.title, p.frontmatter->'aliases' AS aliases,
+  pa.page_aliases, p.frontmatter->>'email' AS email, p.frontmatter->'emails' AS emails,
+  p.frontmatter->>'subtype' AS subtype, p.frontmatter->>'legacy_type' AS legacy_type,
+  p.frontmatter->>'category' AS category, p.frontmatter->>'source_type' AS source_type,
+  p.frontmatter->'tags' AS tags, p.knowledge_revision FROM pages p LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm) AS page_aliases FROM page_aliases pa
+  WHERE pa.source_id = p.source_id AND pa.slug = p.slug) pa ON true
         WHERE p.deleted_at IS NULL AND p.source_id = $1 AND p.slug = ANY($2::text[]) ORDER BY p.slug`, [sourceId, [...slugs]]);
 }
 
