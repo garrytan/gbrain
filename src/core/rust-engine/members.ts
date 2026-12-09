@@ -296,6 +296,7 @@ export const RUST_ENGINE_MEMBERS = {
   getRecentSalience: 'salience',
   // health
   countOnboardSignal: 'health',
+  countBrainLivePages: 'health',
   getStats: 'health',
   getHealth: 'health',
   listEnrichCandidates: 'health',

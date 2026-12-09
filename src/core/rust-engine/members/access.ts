@@ -59,4 +59,5 @@ export const ACCESS_MEMBERS = {
   revokeAccessTokensNamed: 'access_control',
   revokeAccessToken: 'access_control',
   readLinkedMember: 'access_control',
+  readLabelGuardTiers: 'access_control',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;
