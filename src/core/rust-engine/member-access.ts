@@ -18,6 +18,7 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  'readPinnedQuestion', 'listPinnedQuestions', 'readTrustScanCursor', 'listClaimPendingSourceIds', 'readTrustScanCeilings',
   'hasFactWithdrawalForSubject',
   'readGitGapSourceRow', 'countGitGapLivePages', 'listGitGapNewestPages',
   'countGitGapUnreadFacts', 'readGitGapPageBatch', 'countGitGapFactsOnPages',
@@ -470,6 +471,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'insertPinnedQuestion', 'writeTrustScanCursor',
   // markTransactionReadOnly changes transaction state; keep conservative writer/clone ordering.
   'markTransactionReadOnly', 'advanceSourcePurgeEpoch', 'upsertCliFileRow',
   'insertCalibrationProfile',
