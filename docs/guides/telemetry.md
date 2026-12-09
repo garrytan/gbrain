@@ -31,11 +31,24 @@ haven't answered yet.
 ## The question
 
 When `gbrain init` creates a brain (on its own or through `gbrain setup <harness>`),
-it tells your agent to ask you, in the reply that reports the install, whether gbrain may send usage
-data. No option is marked recommended, and the agent is told never to pick one
-for you; `--yes`, `--json` and unattended runs never answer it. Your answer is
-the command the agent runs for you: `gbrain telemetry anonymous`, `community` or
-`off`.
+it instructs your agent to ask you once, in the reply that reports the install,
+without blocking memory setup, using a 2-step prompt:
+
+1. **Step 1 (recommends `community`):** discloses what is sent (setup, upgrade,
+   and doctor results; daily command, operation, and error-code counts; gbrain
+   version, OS, and a random install ID; never pages, queries, file paths,
+   source names, or error messages; `gbrain telemetry show` prints the exact
+   JSON; `off` sends nothing and deletes the local queue) with two choices:
+   - `A) Help gbrain get better! (recommended)` → `gbrain telemetry community`
+   - `B) No thanks` → asks Step 2
+2. **Step 2 (if you picked B):** *"Anonymous mode sends the same usage with no
+   install ID."*
+   - `A) Sure, anonymous is fine` → `gbrain telemetry anonymous`
+   - `B) No thanks, fully off` → `gbrain telemetry off`
+
+Usage telemetry stays `off` (unanswered) until you explicitly answer. The agent
+is told never to pick a tier for you, and `--yes`, `--json`, and unattended runs
+never answer it.
 
 Until you answer, gbrain keeps setup and upgrade results only on your machine,
 in `~/.gbrain/telemetry/pending.jsonl` (at most 50, for 7 days). A yes moves them
@@ -48,8 +61,8 @@ the same commands, and anything it holds expires unsent after 7 days.
 | Tier | What is sent |
 |---|---|
 | `off` (default) | Nothing. |
-| `anonymous` | Setup, upgrade and doctor results and daily counts, with no install id. |
-| `community` | The same, plus a random install id, so a setup and a later upgrade on one machine can be linked. |
+| `community` (recommended) | Setup, upgrade and doctor results and daily counts, plus a random install id, so a setup and a later upgrade on one machine can be linked. |
+| `anonymous` | The same usage results and daily counts, with no install id. |
 
 `GBRAIN_TELEMETRY=off` in the environment forces `off` whatever the setting says.
 If a `.env` file in the current directory assigns `GBRAIN_TELEMETRY`, quarantine
