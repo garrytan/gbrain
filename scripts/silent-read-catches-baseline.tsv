@@ -10,7 +10,6 @@
 src/cli/commands/doctor.ts#runLocalDoctor	catch_empty	1
 src/cli/commands/notability-eval.ts#run	catch_empty	1
 src/cli/db-plane-config.ts#mergeDbPlaneConfig	catch_empty	1
-src/cli/enforced-member.ts#enforcedAccess	capability_refusal_swallowed	1
 src/cli/enforced-member.ts#enforcedAccess	catch_empty	1
 src/cli/enforced-member.ts#ownEnforcedReceipt	catch_empty	1
 src/cli/enforced-member.ts#recordEnforcedReceipts	catch_empty	1
@@ -25,18 +24,13 @@ src/cli/main.ts#parseOpArgs	catch_empty	1
 src/cli/main.ts#printIdentityBannerBestEffort	catch_empty	1
 src/cli/migrations-notice.ts#pendingUpgradeMigrationsNotice	catch_empty	1
 src/cli/op-notices.ts#cliBrainKey	catch_empty	1
-src/commands/access-serves.ts#labelSeveral	capability_refusal_swallowed	1
 src/commands/agent-register.ts#runAgentRegister	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/apple-contacts.ts#runAppleContacts	promise_catch_empty	9	raised 7->9: landed on master (#9950) after this guard was written; known debt, fix by a typed degraded marker
 src/commands/apply-migrations-schema.ts#schemaAheadRefusal	catch_empty	1
 src/commands/auth.ts#registerClient<anon@1>	promise_catch_empty	1
-src/commands/autopilot-daemon.ts#probeNoWorkerPeer	capability_refusal_swallowed	1
 src/commands/autopilot-daemon.ts#runAutopilotDaemon	catch_empty	2
 src/commands/autopilot-dispatch.ts#dispatchFreshnessSyncs	promise_catch_empty	2
-src/commands/autopilot-dispatch.ts#submitAutoDrains	capability_refusal_swallowed	1
-src/commands/autopilot-fanout.ts#isSourceInCooldown	capability_refusal_swallowed	1
 src/commands/autopilot-fanout.ts#isSourceInCooldown	catch_empty	1
-src/commands/autopilot-fanout.ts#readRecentSourceFailures	capability_refusal_swallowed	1
 src/commands/autopilot-fanout.ts#readRecentSourceFailures	catch_empty	1
 src/commands/autopilot-fanout.ts#readSupervisorConcurrency	catch_empty	1
 src/commands/autopilot-health.ts#readTickHealth	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
@@ -44,7 +38,6 @@ src/commands/autopilot-pause.ts#read	catch_empty	1
 src/commands/autopilot-probes.ts#runNightlyQualityProbeStep	catch_empty	1
 src/commands/autopilot-probes.ts#runParserProbeStep	catch_empty	1
 src/commands/autopilot.ts#attemptAutopilotSelfUpgrade	catch_empty	2
-src/commands/autopilot.ts#computeAutopilotIdle	capability_refusal_swallowed	1
 src/commands/autopilot.ts#computeAutopilotIdle	catch_empty	1
 src/commands/autopilot.ts#decideLockAcquisition	catch_empty	1
 src/commands/autopilot.ts#reconcileSelfUpgradeAtBoot	catch_empty	1
@@ -59,7 +52,6 @@ src/commands/check-update.ts#recordFailedCheck	catch_empty	1
 src/commands/claw-test.ts#mergeChildFriction	catch_empty	1
 src/commands/config.ts#hostBrainSelected	catch_empty	1
 src/commands/config.ts#restampVisibilityPosture	catch_empty	1
-src/commands/config.ts#runConfig	capability_refusal_swallowed	1
 src/commands/config.ts#runConfig	catch_empty	1
 src/commands/core.ts#runCore	capability_refusal_swallowed	1
 src/commands/db-repair.ts#acquireRepairLock	catch_empty	1
@@ -223,7 +215,6 @@ src/commands/eval-longmemeval.ts#resolvePins	catch_empty	1
 src/commands/eval-replay.ts#runEvalReplay	catch_empty	1
 src/commands/eval-whoknows.ts#loadReplayRows	capability_refusal_swallowed	1
 src/commands/eval-whoknows.ts#loadReplayRows	catch_empty	1
-src/commands/export.ts#runExport	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/extract-explain.ts#runExtractExplain	capability_refusal_swallowed	1
 src/commands/extract-explain.ts#runExtractExplain	catch_empty	2
 src/commands/extract-mentions-explain.ts#pageNames	capability_refusal_swallowed	1
@@ -338,25 +329,16 @@ src/commands/schema.ts#runLintCmd>lint	catch_empty	1
 src/commands/search-diagnose.ts#runSearchDiagnose	catch_empty	1
 src/commands/self-upgrade.ts#runSelfUpgrade	catch_empty	1
 src/commands/serve-health.ts#readSelfExits	catch_empty	1
-src/commands/serve-health.ts#readServeTransport	capability_refusal_swallowed	1
 src/commands/serve-health.ts#readServeTransport	promise_catch_empty	1
 src/commands/serve-health.ts#recordServeTransport	catch_empty	1
-src/commands/serve-http-clients.ts#mountAdminClients<anon@1>	capability_refusal_swallowed	1
-src/commands/serve-http-mcp.ts#callMcpTool	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-mcp.ts#callMcpTool	catch_empty	1
-src/commands/serve-http-mcp.ts#listMcpTools	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-mcp.ts#listMcpTools	catch_empty	1
 src/commands/serve-http-mcp.ts#mountMcp>handleMcpPost	promise_catch_empty	1
-src/commands/serve-http-mcp.ts#recordMcpToolResult	capability_refusal_swallowed	2	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-mcp.ts#recordMcpToolResult	catch_empty	2
-src/commands/serve-http-mcp.ts#rejectInsufficientMcpScope	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-mcp.ts#rejectInsufficientMcpScope	catch_empty	1
-src/commands/serve-http-mcp.ts#rejectUnknownMcpOperation	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-mcp.ts#rejectUnknownMcpOperation	catch_empty	1
-src/commands/serve-http-metrics.ts#probeLiveness	capability_refusal_swallowed	1
 src/commands/serve-http-webhooks.ts#githubKindCoversRepo	catch_empty	1
 src/commands/serve-http-webhooks.ts#handleGitHubItemEvent	capability_refusal_swallowed	2
-src/commands/serve-http-webhooks.ts#handleIngest	capability_refusal_swallowed	3	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/serve-http-webhooks.ts#handleIngest	catch_empty	1
 src/commands/serve-http-webhooks.ts#mountGitHubWebhook<anon@1>	capability_refusal_swallowed	1
 src/commands/serve-http.ts#logServeHttpStartup	catch_empty	2
@@ -385,15 +367,10 @@ src/commands/sources.ts#runStatus	promise_catch_empty	3
 src/commands/sources.ts#runStatus<anon@11>	promise_catch_empty	1
 src/commands/sources.ts#runStatus<anon@18>	promise_catch_empty	1
 src/commands/status.ts#buildAutopilotStatus	catch_empty	1
-src/commands/status.ts#buildCycleSnapshot	capability_refusal_swallowed	2
 src/commands/status.ts#buildCycleSnapshot	catch_empty	2
-src/commands/status.ts#buildLocalReport	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
-src/commands/status.ts#buildLocks	capability_refusal_swallowed	1
 src/commands/status.ts#buildLocks	catch_empty	1
-src/commands/status.ts#buildQueueCounts	capability_refusal_swallowed	1
 src/commands/status.ts#buildQueueCounts	catch_empty	1
 src/commands/status.ts#buildWorkerSummary	catch_empty	1
-src/commands/status.ts#buildWorkersSnapshot	capability_refusal_swallowed	1
 src/commands/status.ts#buildWorkersSnapshot	catch_empty	1
 src/commands/storage.ts#runStorageStatus	capability_refusal_swallowed	1
 src/commands/sweep-delegate.ts#maybeDelegateSweepToServe	catch_empty	2
@@ -431,16 +408,13 @@ src/commands/upgrade-restart.ts#processCwd	catch_empty	1
 src/commands/upgrade-restart.ts#processHome	catch_empty	1
 src/commands/upgrade-restart.ts#processUnit	catch_empty	1	landed on master (#10034) after this guard was written; known debt, fix by a typed degraded marker
 src/commands/upgrade-restart.ts#readAutopilotLockPid	catch_empty	1
-src/commands/upgrade-restart.ts#restartServeAfterSelfUpgrade	catch_empty	1
 src/commands/upgrade-restart.ts#serveRestartAttemptedOnThisBuild	catch_empty	1
 src/commands/upgrade.ts#applySelfUpgradeSetup	catch_empty	1
 src/commands/upgrade.ts#bunGlobalExactTagPin	catch_empty	1
 src/commands/upgrade.ts#detectBunLink	catch_empty	2
 src/commands/upgrade.ts#postUpgradeReferenceSweep	catch_empty	1
 src/commands/upgrade.ts#printSearchModeUpgradeBanner	catch_empty	1
-src/commands/upgrade.ts#runPostUpgrade	capability_refusal_swallowed	4
 src/commands/upgrade.ts#runPostUpgrade	catch_empty	4
-src/commands/upgrade.ts#runPostUpgrade	promise_catch_empty	1
 src/commands/upgrade.ts#saveUpgradeState	catch_empty	1
 src/commands/wakeshift.ts#disable	catch_empty	1
 src/commands/wakeshift.ts#watchCounts	capability_refusal_swallowed	1
@@ -504,21 +478,12 @@ src/core/autopilot-heartbeat.ts#readAutopilotHeartbeat	catch_empty	1
 src/core/autopilot-heartbeat.ts#readDaemonStaleAfter	catch_empty	1
 src/core/autopilot-lock.ts#readProcessCommand	catch_empty	1
 src/core/autopilot-paths.ts#readInstallIdRecord	catch_empty	1
-src/core/backfill-base.ts#clearBackfillCheckpoint	capability_refusal_swallowed	1
-src/core/backfill-base.ts#clearBackfillCheckpoint	catch_empty	1
 src/core/backfill-base.ts#ensureBackfillIndex	capability_refusal_swallowed	1
-src/core/backfill-base.ts#getCheckpoint	capability_refusal_swallowed	1
 src/core/backfill-base.ts#getCheckpoint	catch_empty	1
 src/core/backfill-base.ts#runBackfill	capability_refusal_swallowed	2
 src/core/backfill-base.ts#runBackfill>writeBatch<anon@1>	capability_refusal_swallowed	2
 src/core/backfill-base.ts#runBackfill>writeBatch<anon@1>	promise_catch_empty	1
-src/core/backfill-effective-date.ts#backfillEffectiveDate	promise_catch_empty	1
-src/core/backfill-effective-date.ts#clearCheckpoint	capability_refusal_swallowed	1
-src/core/backfill-effective-date.ts#clearCheckpoint	catch_empty	1
-src/core/backfill-effective-date.ts#getCheckpoint	capability_refusal_swallowed	1
 src/core/backfill-effective-date.ts#getCheckpoint	catch_empty	1
-src/core/backfill-effective-date.ts#setCheckpoint	capability_refusal_swallowed	1
-src/core/backfill-effective-date.ts#setCheckpoint	catch_empty	1
 src/core/backfill-registry.ts#emotionalWeightBackfill>compute	promise_catch_empty	1
 src/core/backoff.ts#getMemoryUsage	catch_empty	1
 src/core/backup/coverage.ts#computeBackupCoverage	catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
@@ -592,7 +557,6 @@ src/core/brain-resolver.ts#readDotfileWalk	catch_empty	1
 src/core/brain-score-recommendations.ts#computeRecommendations	catch_empty	1
 src/core/brainstorm/checkpoint.ts#gcStaleCheckpoints	catch_empty	1
 src/core/brainstorm/checkpoint.ts#listRuns	catch_empty	1
-src/core/brainstorm/orchestrator.ts#loadCalibrationContext	capability_refusal_swallowed	1
 src/core/brainstorm/orchestrator.ts#loadCalibrationContext	catch_empty	1
 src/core/budget/budget-tracker.ts#loadPricingOverrides	catch_empty	1
 src/core/budget/daily-ledger.ts#dailyLedger>dispatch	catch_empty	1
@@ -994,7 +958,6 @@ src/core/maintenance/run.ts#readEmbedSpentToday	promise_catch_empty	1
 src/core/maintenance/run.ts#readUpkeepRecord	promise_catch_empty	1
 src/core/maintenance/run.ts#runUnattendedMaintenance	promise_catch_empty	1
 src/core/maintenance/run.ts#upkeepEnabled	promise_catch_empty	1
-src/core/maintenance/status.ts#brainAgeMs	capability_refusal_swallowed	1
 src/core/maintenance/status.ts#pendingPurgeCount	catch_empty	1
 src/core/mcp-client.ts#buildClient	catch_empty	1
 src/core/mcp-client.ts#callRemoteTool>tryCall	catch_empty	1
@@ -1347,7 +1310,6 @@ src/core/questions/refresh.ts#resolveMaxOutputTokens	promise_catch_empty	1
 src/core/questions/refresh.ts#retrieveEvidence	promise_catch_empty	1
 src/core/raw-file-upload.ts#rawUploadRefusedFor	promise_catch_empty	1
 src/core/readiness.ts#stdioRegistration<anon@2>	catch_empty	1
-src/core/reindex-consent.ts#estimateReindexSpend	capability_refusal_swallowed	1
 src/core/remediation-checkpoint.ts#listRemediationCheckpoints	catch_empty	1
 src/core/remediation/context.ts#firstSourceLocalPath	capability_refusal_swallowed	1
 src/core/remediation/context.ts#firstSourceLocalPath	catch_empty	1
@@ -1636,7 +1598,6 @@ src/core/storage-manifest/adopt.ts#applyFinalize	capability_refusal_swallowed	1
 src/core/storage-manifest/adopt.ts#indexShelfCommits	promise_catch_empty	1
 src/core/storage/s3.ts#S3Storage.getContentHash	catch_empty	1
 src/core/storage/s3.ts#S3Storage.uploadFile	promise_catch_empty	1
-src/core/surface-audit.ts#writeSurfaceChangeAudit	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/sweep.ts#bankSegmentLinks	catch_empty	2
 src/core/sweep.ts#corpusHasPendingFiles	promise_catch_empty	1
 src/core/sync-applicability.ts#syncContentDirectory	catch_empty	1
@@ -1752,7 +1713,6 @@ src/mcp/server.ts#deferredBoot	promise_catch_empty	1
 src/mcp/server.ts#startMcpServer<anon@4>	catch_empty	1
 src/mcp/server.ts#startMcpServer>bootEngineDependents	catch_empty	1
 src/mcp/server.ts#stdioVisibleTools	catch_empty	1
-src/mcp/source-preflight.ts#assertStdioSourceBindable	capability_refusal_swallowed	1
 src/mcp/surface.ts#resolveAdvertisedSurface	catch_empty	1
 src/mcp/surface.ts#resolveDefaultClientSurface	catch_empty	1
 src/mcp/surface.ts#sessionWidenAllowed	catch_empty	1

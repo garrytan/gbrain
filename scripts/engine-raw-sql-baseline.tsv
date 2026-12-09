@@ -6,7 +6,6 @@
 src/cli/enforced-commit-push.ts	execute_raw	1
 src/commands/access-read-by-nobody.ts	execute_raw	1
 src/commands/access-rules.ts	execute_raw	4
-src/commands/access-serves.ts	execute_raw	8	came from master #9625 (shared company brains: owner setup, member keys), which landed after this ratchet was cut
 src/commands/access-team.ts	execute_raw	11	O1 v1 team template: the fresh-brain preflight counts (pages, history tables, sources, live tokens, OAuth clients, credentials that may act for others), the source lookup and the member-key lookup, the same statements access-serves.ts and household-template.ts run; the key step locks pages and re-checks for a live key of the same name inside the transaction that mints it, so two runs never both issue keys
 src/commands/access.ts	execute_raw	1
 src/commands/agent-logs.ts	execute_raw	1
