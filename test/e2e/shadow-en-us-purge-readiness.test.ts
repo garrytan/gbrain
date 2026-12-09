@@ -2,6 +2,7 @@
 import postgres from '#postgres';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -12,12 +13,18 @@ import { FACT_FINGERPRINT_FUNCTION_STATEMENTS } from '../../src/core/facts/withd
 import { probeOnPrimary, probeRecord, PROBE_CORPUS } from '../../src/shadow/fingerprints.ts';
 import { probeSeedFingerprintContext } from '../../src/shadow/seed-fingerprint-context.ts';
 
+const TARGET = detectAddonTarget();
+const BUILT = join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
+const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
+if (!HAVE_ADDON && (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1')) {
+  throw new Error(`Rust addon required but ${BUILT} does not exist; run bun run rust:build`);
+}
 const databaseUrl = process.env.DATABASE_URL;
 let primaryUrl: string;
 let admin: ReturnType<typeof postgres> | undefined;
 let database: string | undefined;
 beforeAll(async () => {
-  if (!databaseUrl) return;
+  if (!databaseUrl || !HAVE_ADDON) return;
   assertSafeE2eDatabaseUrl(databaseUrl);
   admin = postgres(databaseUrl, { max: 1, prepare: false });
   database = `gbrain_test_enus_${randomUUID().replace(/-/g, '')}`;
@@ -31,7 +38,7 @@ afterAll(async () => {
     if (database) await admin?.unsafe(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
   } finally { await admin?.end(); }
 }, 60_000);
-test.skipIf(!databaseUrl)('ordinary en-US with one ASCII purge tombstone passes swap fingerprint readiness', async () => {
+test.skipIf(!databaseUrl || !HAVE_ADDON)('ordinary en-US with one ASCII purge tombstone passes swap fingerprint readiness', async () => {
   const sql = postgres(primaryUrl, { max: 1, prepare: false });
   try {
     await sql.unsafe('BEGIN');
@@ -59,7 +66,7 @@ test.skipIf(!databaseUrl)('ordinary en-US with one ASCII purge tombstone passes 
 
 async function storeFingerprints() {
   const dir = await mkdtemp('/var/tmp/gbrain-enus-probe-');
-  const addonPath = process.env.GBRAIN_RUST_ENGINE_ADDON ?? join(import.meta.dir, '../../rust/target/addon', `gbrain_engine.${detectAddonTarget()}.node`);
+  const addonPath = BUILT;
   let store: Awaited<ReturnType<typeof openRustStore>> | undefined;
   try {
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: addonPath } });
@@ -73,7 +80,7 @@ async function storeFingerprints() {
 }
 
 
-test.skipIf(!databaseUrl)('en-US rejects a vertical-tab SQL fingerprint defect outside the old short corpus', async () => {
+test.skipIf(!databaseUrl || !HAVE_ADDON)('en-US rejects a vertical-tab SQL fingerprint defect outside the old short corpus', async () => {
   const sql = postgres(primaryUrl, { max: 1, prepare: false });
   try {
     await sql.unsafe('BEGIN');
