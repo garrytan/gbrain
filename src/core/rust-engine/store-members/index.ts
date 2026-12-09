@@ -1,3 +1,8 @@
+import { advanceSourceCommit as producer0 } from './cli-sources-producers6a.ts';
+import { recordHeldGenerationRow as producer1 } from './derived-generations.ts';
+import { readDoctorSources as producer2 } from './doctor-sources-producers6a.ts';
+import { writeManualLinkTransitions as producer3 } from './link-temporal-producers6a.ts';
+import { writeLinkRelationshipState as producer4 } from './link-temporal-producers6a.ts';
 import { listAttendedOriginSlugs as cut0 } from './part6a-cli-reads-import.ts';
 import { listStaleSyncSourceIds as cut1 } from './part6a-cli-sources.ts';
 import { lockAllSourceRows as cut2 } from './part6a-cli-sources.ts';
@@ -101,6 +106,11 @@ const initSchema: StoreMember<[], void> = async () => undefined;
 
 export const STORE_MEMBERS = {
   initSchema,
+  advanceSourceCommit: producer0,
+  recordHeldGenerationRow: producer1,
+  readDoctorSources: producer2,
+  writeManualLinkTransitions: producer3,
+  writeLinkRelationshipState: producer4,
   listAttendedOriginSlugs: cut0,
   listStaleSyncSourceIds: cut1,
   lockAllSourceRows: cut2,

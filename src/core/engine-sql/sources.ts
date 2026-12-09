@@ -308,3 +308,5 @@ export interface SourceRoutingRow { id: string; local_path: string | null; archi
 export interface DefaultSourceSplit { defaultPages: number; nonDefaultPages: number; nonDefaultSources: number }
 
 export * from './sources-part6a.ts';
+
+export * from './sources-producers6a.ts';

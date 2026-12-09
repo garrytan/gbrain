@@ -3,6 +3,11 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const CONTENT_MEMBERS = {
+  writeManualLinkTransitions: 'links',
+  writeLinkRelationshipState: 'links',
+  advanceSourceCommit: 'sources',
+  recordHeldGenerationRow: 'persistence_journal',
+  readDoctorSources: 'sources',
   backfillSearchVectors: 'keyword_search',
   countDefaultSourceFiles: 'sources',
   countOffGridTakeWeights: 'takes',

@@ -81,7 +81,7 @@ parityTest('take rows and health retain private, deleted, and other-source popul
 });
 
 parityTest('held take-fence reads expose populated resolved rows only for the exact held source, kind, and owner generation', {
-  methods: ['listHeldFenceTakeRows'],
+  methods: ['recordHeldGenerationRow', 'listHeldFenceTakeRows'],
 }, async (engine, backend) => {
   await createSource(engine, backend, 'held-source');
   const heldPage = await engine.putPage('notes/held', page('Held', { visibility: 'private' }), { sourceId: 'held-source' });

@@ -47,7 +47,7 @@ function relationshipState(from: number, to: number, type: string, status = 'liv
 describe('Part 6a links capability proof', () => {
   parityTest(
     'relationship keys become stale from typed evidence, clear after state is written, and remove the manual producer after the transition is deleted',
-    { methods: ['linkRelationshipKeysForPages', 'staleLinkRelationshipKeys', 'removeManualLinkTransitions', 'edgeValidityCounts', 'listPageStatusByRef'] },
+    { methods: ['writeManualLinkTransitions', 'writeLinkRelationshipState', 'linkRelationshipKeysForPages', 'staleLinkRelationshipKeys', 'removeManualLinkTransitions', 'edgeValidityCounts', 'listPageStatusByRef'] },
     async engine => {
       const from = await engine.putPage('links/from', note('From', { frontmatter: { status: 'active' } }));
       const to = await engine.putPage('links/to', note('To', { frontmatter: { status: 'review' } }));

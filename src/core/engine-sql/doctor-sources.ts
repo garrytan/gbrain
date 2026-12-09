@@ -241,3 +241,5 @@ export async function countDefaultSourceFiles(raw: EngineRawRead): Promise<Defau
 }
 
 export * from './doctor-sources-part6a.ts';
+
+export * from './doctor-sources-producers6a.ts';

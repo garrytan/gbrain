@@ -6,11 +6,11 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 382/627
+# covered: 387/632
 # access_control: 6/6
 # telemetry: 4/4
 # salience: 1/1
-# sources: 12/12
+# sources: 14/14
 # keyword_search: 3/3
 # mention_pass: 0/1
 # belief_purge: 0/2
@@ -23,7 +23,7 @@
 # trust: 0/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 1/35
+# persistence_journal: 2/36
 # facts_recall: 0/1
 # facts_trust: 1/6
 # purge_plan: 0/3
@@ -41,7 +41,7 @@
 # search_reads: 11/11
 # chunks: 22/32
 # extraction: 7/7
-# links: 33/33
+# links: 35/35
 # tags: 5/5
 # timeline: 19/19
 # ontology: 4/4
@@ -91,6 +91,8 @@ readVolunteerUsage	telemetry	yes	2	no	yes	yes	serves
 deleteVolunteerEventsOlderThan	telemetry	yes	1	no	yes	yes	serves
 logChatUsage	telemetry	yes	1	no	yes	yes	serves
 countZeroWeightWithTakes	salience	yes	1	no	yes	yes	serves
+advanceSourceCommit	sources	yes	1	no	yes	yes	serves
+readDoctorSources	sources	yes	1	no	yes	yes	serves
 listGuestSourceRows	sources	yes	1	no	yes	yes	serves
 listCheckoutRoots	sources	yes	2	no	yes	yes	serves
 listPendingRoster	sources	yes	2	no	yes	yes	serves
@@ -153,6 +155,7 @@ readBeliefStateRows	belief_ledger	no	0	no	-	-	-
 readBeliefFactsById	belief_ledger	no	0	no	-	-	-
 readNotifierStatusRows	persistence_journal	no	0	no	-	-	-
 hasNotifierCoverage	persistence_journal	no	0	no	-	-	-
+recordHeldGenerationRow	persistence_journal	yes	1	no	yes	yes	serves
 declarePersistence	persistence_journal	no	0	no	-	-	-
 requireSynchronousCommit	persistence_journal	no	0	no	-	-	-
 readJournalLimitRows	persistence_journal	no	0	no	-	-	-
@@ -396,6 +399,8 @@ getPageTimestamps	links	yes	1	no	yes	yes	serves
 getEffectiveDates	links	yes	6	no	yes	yes	serves
 getSalienceScores	links	yes	9	yes	yes	yes	serves
 findOrphanPages	links	yes	1	yes	yes	yes	serves
+writeLinkRelationshipState	links	yes	1	no	yes	yes	serves
+writeManualLinkTransitions	links	yes	1	no	yes	yes	serves
 moveTwinRelationships	links	yes	1	no	yes	yes	serves
 probePageTypes	links	yes	1	no	yes	yes	serves
 readLongPageSizes	links	yes	1	no	yes	yes	serves
