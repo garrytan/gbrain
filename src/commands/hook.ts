@@ -51,13 +51,9 @@ import { gitChildEnv } from '../core/git-env.ts';
 import { ensureGbrainHome, resolveGbrainHome } from '../core/gbrain-home.ts';
 import { loadConfig, type GBrainConfig } from '../core/config.ts';
 import {
-  IPC_UNAVAILABLE,
-  readIpcSecretForConfig,
-  requestTurnContext,
-  requestContextPack,
-  hookResolveSocketForConfig,
-  type TurnContextResponse,
-  type ContextPackResponse,
+  IPC_UNAVAILABLE, hookBudgetsForConfig, readIpcSecretForConfig,
+  requestTurnContext, requestContextPack, hookResolveSocketForConfig,
+  type TurnContextResponse, type ContextPackResponse,
 } from '../core/context/resolve-ipc.ts';
 import { contextSourceId, firstSessionPackOutcome, requestSessionStartPack, sessionStartAwaitsServe, settleFirstSession, type FirstSessionPackState } from '../core/context/session-start-pack.ts';
 import { recordFirstSessionOutcome } from '../core/context/session-start-sections.ts';
@@ -543,11 +539,13 @@ async function hookSessionStart(io: HookIo): Promise<number> {
     const j = await readStdinJson(io, 250);
     startup = j?.source === 'startup';
     sessionId = sanitizeSessionId(j?.session_id);
+    const sessionCfg = io.configOverride !== undefined ? io.configOverride : loadConfig();
+    const budgets = hookBudgetsForConfig(sessionCfg, { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS });
     // silent-read-ok: a thin client's background policy refresh never delays or fails session start; the hook decides from the copy it has
-    void import('../core/policy/hosted.ts').then(m => m.refreshHostedPolicySoon(io.configOverride !== undefined ? io.configOverride : loadConfig())).catch(() => undefined);
+    void import('../core/policy/hosted.ts').then(m => m.refreshHostedPolicySoon(sessionCfg)).catch(() => undefined);
     const ws = io.cwd ?? (typeof j?.cwd === 'string' ? (j.cwd as string) : hookSessionCwd());
     const awaitServe = sessionStartAwaitsServe(j?.source, io.harness ?? 'claude-code', ws);
-    const deadlineMs = awaitServe ? SESSION_START_SERVE_WAIT_DEADLINE_MS : SESSION_START_DEADLINE_MS;
+    const deadlineMs = awaitServe ? SESSION_START_SERVE_WAIT_DEADLINE_MS : budgets.sessionStartMs;
     let serveNotReady = false;
 
     const work = (async () => {
@@ -607,6 +605,7 @@ async function hookSessionStart(io: HookIo): Promise<number> {
           sections: ['first_session', 'at_risk', 'nightly_learning', 'standing_rules'],
           harness: io.harness ?? 'claude-code',
           retryOnce: startup,
+          clientTimeoutMs: budgets.contextPackClientMs,
         });
         serveNotReady = res.serveNotReady;
         if (res.ipcUnavailable && outcome === 'ok') { outcome = 'degraded'; reason = 'ipc_unavailable'; }
@@ -1268,7 +1267,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
       // hooks for Claude Code only today; a future codex registration passes
       // `--harness codex` on the hook command.
       channel: io.harness ?? 'claude-code',
-    });
+    }, { timeoutMs: hookBudgetsForConfig(cfg, { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS }).turnContextClientMs });
     if (res === IPC_UNAVAILABLE) {
       return { outcome: 'degraded', reason: 'ipc_unavailable', turns: turns.length };
     }
@@ -1320,7 +1319,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
 
   let result: UserPromptOutcome;
   try {
-    const raced = await withDeadline(io.userPromptDeadlineMs ?? USER_PROMPT_DEADLINE_MS, work);
+    const raced = await withDeadline(io.userPromptDeadlineMs ?? hookBudgetsForConfig(io.configOverride !== undefined ? io.configOverride : loadConfig(), { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS }).userPromptMs, work);
     if (raced === DEADLINE) {
       expired = true; // late writes are suppressed — a post-deadline block must not appear
       result = { outcome: 'degraded', reason: 'deadline' };

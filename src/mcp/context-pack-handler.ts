@@ -94,7 +94,7 @@ async function firstSessionFor(engine: BrainEngine, req: { trigger?: string; har
 export function makeContextPackIpcHandler(
   engine: BrainEngine,
   defaultSource: string,
-  opts: { firstSessionLane?: FirstSessionLane } = {},
+  opts: { firstSessionLane?: FirstSessionLane; deadlineMs?: number } = {},
 ): ContextPackHandler {
   return async (req, progress) => {
     const startedAt = Date.now();
@@ -242,7 +242,7 @@ export function makeContextPackIpcHandler(
       sessionId: sessionId ?? undefined,
       since: state?.last_wake_at ?? undefined,
       maxEntities: PUSH_PACK_MAX_ENTITIES,
-      deadlineMs: CONTEXT_PACK_SERVER_BUDGET_MS,
+      deadlineMs: opts.deadlineMs ?? CONTEXT_PACK_SERVER_BUDGET_MS,
       // #8377 (decision A): injected into a model's context, so hot and entity facts below the owner's tier are quoted.
       untrusted: true,
       // includePrivate NEVER set on the push path (D2=A).

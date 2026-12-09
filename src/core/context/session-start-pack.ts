@@ -70,7 +70,7 @@ export interface SessionStartPackResult {
  */
 export async function requestSessionStartPack(
   cfg: IpcPathConfig | null,
-  opts: { sourceId?: string; sessionId: string; trigger: string; deadlineAt: number; awaitServe: boolean; sections?: string[]; harness?: string; retryOnce?: boolean },
+  opts: { sourceId?: string; sessionId: string; trigger: string; deadlineAt: number; awaitServe: boolean; sections?: string[]; harness?: string; retryOnce?: boolean; clientTimeoutMs?: number },
 ): Promise<SessionStartPackResult> {
   let retried = false;
   for (;;) {
@@ -87,7 +87,7 @@ export async function requestSessionStartPack(
         trigger: opts.trigger,
         ...(opts.sections ? { sections: opts.sections } : {}),
         ...(opts.harness ? { harness: opts.harness } : {}),
-      }, { timeoutMs: Math.min(CONTEXT_PACK_CLIENT_TIMEOUT_MS, remaining) })
+      }, { timeoutMs: Math.min(opts.clientTimeoutMs ?? CONTEXT_PACK_CLIENT_TIMEOUT_MS, remaining) })
       : IPC_UNAVAILABLE;
     if (res !== IPC_UNAVAILABLE) {
       const stale = 'degraded' in res;
