@@ -37,6 +37,7 @@ import { managedSourceAddInput } from '../src/core/persistence/managed-sources.t
 import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args.ts';
 import { isOwnerOnlySourceConfig } from '../src/core/access/owner-only.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 
 const ALICE: StubContact = {
   given_name: 'Alice', family_name: 'Example', organization: 'Acme Example', job_title: 'Engineer',
@@ -294,6 +295,16 @@ describe('sync (repo-less brain)', () => {
     expect(again.added + again.modified + again.deleted).toBe(0);
     expect(s.requests.map(r => r.path)).toEqual([`/v1/contacts/changes?cursor=seq%3A${s.seq}&limit=200`]);
     for (const r of s.requests) expect(r.authorization).toBe(`Bearer ${STUB_TOKEN}`);
+  });
+
+  test('a typed source marker refusal stops instead of reporting connector success', async () => {
+    const s = freshStub();
+    s.upsert('marker', contact(1));
+    const { id, cfg } = await contactsSource(s);
+    const marker = spyOn(engine, 'markSourceSynced').mockRejectedValue(capabilityMissing('sources', 'markSourceSynced'));
+    try {
+      await expect(run(id, cfg)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    } finally { marker.mockRestore(); }
   });
 
   test('changes are applied page by page with the cursor saved after each; a failure keeps the last applied cursor', async () => {
