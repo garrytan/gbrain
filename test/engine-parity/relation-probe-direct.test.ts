@@ -41,15 +41,15 @@ for (const table of UNSUPPORTED_NATIVE_RELATIONS) {
     return true;
   });
 }
-parityTest('relation presence refuses qualified and folded query-cache names when native storage lacks the cache', {
-  methods:['relationExists'],
-}, async (engine, backend) => {
-  for (const name of ['query_cache', 'public.query_cache', 'QUERY_CACHE']) {
+for (const name of ['public.query_cache', 'QUERY_CACHE']) {
+  parityTest(`relation presence refuses unsupported query cache spelled ${name}`, {
+    methods:['relationExists'],
+  }, async (engine, backend) => {
     if (backend === 'rust') return expectNativeRelationRefusal('query_cache', () => engine.relationExists(name));
     expect(await engine.relationExists(name)).toBe(true);
-  }
-  return true;
-});
+    return true;
+  });
+}
 parityTest('relation presence refuses the unmodelled take-drift decision store on Rust', {
   methods:['relationExists'],
 }, async (engine, backend) => {
