@@ -21,6 +21,7 @@
 import { randomUUID } from 'crypto';
 import type { BrainEngine } from '../engine.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { retiredPageSql } from '../entities/resolve.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { usageCostUsd } from '../budget/reservation-cost.ts';
@@ -31,7 +32,7 @@ import { chronicleJudgeMaxTokens } from './extract-events.ts';
 import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, RUN_NOW_COMMAND } from './contract.ts';
 import { chronicleSettings } from './config.ts';
 import { CHRONICLE_TYPES, RESCUE_SLUG_PREFIXES, chroniclePageDate, isChronicleEligible } from './eligibility.ts';
-import { upsertChronicleRow } from './ledger.ts';
+import { SUPERSEDED_EXTRACTION_SQL, upsertChronicleRow } from './ledger.ts';
 
 export interface ChronicleBackfillOpts {
   /** Only pages updated on/after this date (YYYY-MM-DD). */
@@ -144,9 +145,15 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
     }>(
       `SELECT p.id, p.source_id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash,
               EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.page_id=p.id AND c.content_hash=p.content_hash
-                AND c.extractor_version=$3 AND (c.state='extracted' OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < ${CHRONICLE_DEFAULTS.maxAttempts}))) AS done
+                AND c.extractor_version=$3 AND (
+                  (c.state='extracted' AND NOT EXISTS (SELECT 1 FROM chronicle_page_state newer
+                    WHERE newer.source_id=c.source_id AND newer.page_id=c.page_id AND newer.content_hash<>c.content_hash
+                      AND ${SUPERSEDED_EXTRACTION_SQL} AND newer.updated_at > c.updated_at))
+                  OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < ${CHRONICLE_DEFAULTS.maxAttempts})
+                )) AS done
          FROM pages p
         WHERE p.deleted_at IS NULL
+          AND NOT ${retiredPageSql('p')}
           AND ${rederiveHiddenSql('pages', 'p')} AND ${quarantineFilterFragment('p')}
           AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)
           AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[]))${scope} AND p.id > $${cursor}

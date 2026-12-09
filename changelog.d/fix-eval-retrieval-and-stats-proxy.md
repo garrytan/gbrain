@@ -1,0 +1,7 @@
+<!-- public-surface: no-behavior-change: recall question parameter description clarifies additive prose page search with no CLI, flag, or schema breaking change -->
+**Fixed `recall({ question })` page search on factless brains, prevented catalog tool listings from suppressing proactive pointers, and routed `gbrain stats` through the live PGLite serve proxy.**
+
+### Fixed
+- Ran the page-search arm when `recall` receives `question` without `query` or fact-only selectors (`entity`, `session_id`, `since`, `grep`, `supersessions`), respecting `budget_tokens`, `recall-inline-budget`, private-page filtering, eligibility, and literal prose handling so factless brains return ranked `results` instead of empty `facts` (GST-5929).
+- Excluded catalog, listing, and search tool results (`list_pages`, `find_pages`, `search`, `query`, `resolve_slugs`, and listing-shaped tool payloads) from prior-context slug suppression in the OpenClaw context engine while keeping suppression once a page is opened with `get_page` or `entity` or referenced in prior turns, and regenerated `plugins/gbrain-context-engine/index.js` (GST-5938).
+- Added `get_stats`, `find_conflicts`, and `entity_timeline` to the live PGLite `gbrain serve` read-through proxy for trusted unrestricted local CLI callers so `gbrain stats`, `gbrain conflicts`, and `gbrain entity-timeline` succeed cleanly beside an active MCP server instead of failing with `pglite_busy` while keeping untrusted and source-restricted grants refused (GST-5927).

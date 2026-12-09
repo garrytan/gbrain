@@ -150,7 +150,7 @@ export const CHRONICLE_REASONS = {
 export type ChronicleReasonCode = keyof typeof CHRONICLE_REASONS;
 
 /** Eligibility reasons for pages that are not chronicle-shaped: the receipt omits the field for them. */
-const NOT_CHRONICLE_SHAPED = /^(kind:|diary_excluded$|event_self$|subagent_scratch$)/;
+const NOT_CHRONICLE_SHAPED = /^(kind:|diary_excluded$|event_self$|subagent_scratch$|retired_page$)/;
 
 /**
  * The write-time decision (ledger.ts `decideChronicle`): `pending` with no reason is
