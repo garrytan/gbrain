@@ -4,7 +4,7 @@
  * predicates remain semantically identical to the master-equivalent caller.
  */
 import { describe, expect, test } from 'bun:test';
-import { assertUnscopedReadReachesPages } from '../src/core/sources-not-readable.ts';
+import { masterAssertUnscopedReadReachesPages } from './helpers/master-sources-not-readable-oracle.ts';
 import { SQL_CASES, makeEngineWithFake, runCase, withPinnedSqlEnvironment } from './helpers/postgres-engine-sql-cases.ts';
 
 type RawStatement = { sql: string; params: unknown[] | undefined };
@@ -32,7 +32,7 @@ async function masterCallerStatement(): Promise<RawStatement> {
     sourceId: 'floor',
     auth: { token: 'test-token', clientId: 'test-client', scopes: ['read'], hasSourceGrant: false },
   } as never;
-  await assertUnscopedReadReachesPages('query', {}, ctx);
+  await masterAssertUnscopedReadReachesPages('query', {}, ctx);
   expect(calls).toHaveLength(1);
   return calls[0]!;
 }
