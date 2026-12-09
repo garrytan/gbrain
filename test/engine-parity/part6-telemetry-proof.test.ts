@@ -16,6 +16,9 @@ const { parityTest } = parityArms(testBackends());
 
 const page = (title: string) => ({ type: 'note' as const, title, compiled_truth: `${title} body`, timeline: '' });
 
+const daysAgo = (days: number, fraction = '000000') => new Date(Date.now() - days * 86_400_000)
+  .toISOString().replace(/\.\d{3}Z$/, `.${fraction}Z`);
+
 function usageContext(engine: BrainEngine): OperationContext {
   return {
     engine,
@@ -88,19 +91,19 @@ parityTest('chat usage typed writes aggregate priced and unpriced calls exactly 
 }, async engine => {
   await engine.logChatUsage({
     model: 'fixture:old', provider: 'fixture', phase: null, input_tokens: 99, output_tokens: 98,
-    cache_read_tokens: 97, cache_write_tokens: 96, cost_usd: 9, created_at: '2000-01-01T00:00:00.000Z',
+    cache_read_tokens: 97, cache_write_tokens: 96, cost_usd: 9, created_at: daysAgo(31, '123456'),
   });
   await engine.logChatUsage({
     model: 'fixture:alpha', provider: 'fixture', phase: null, input_tokens: 2, output_tokens: 3,
-    cache_read_tokens: 5, cache_write_tokens: 7, cost_usd: 0.5, created_at: '2026-12-08T00:00:00.000Z',
+    cache_read_tokens: 5, cache_write_tokens: 7, cost_usd: 0.5, created_at: daysAgo(0),
   });
   await engine.logChatUsage({
     model: 'fixture:alpha', provider: 'fixture', phase: null, input_tokens: 11, output_tokens: 13,
-    cache_read_tokens: 17, cache_write_tokens: 19, cost_usd: null, created_at: '2026-12-08T00:01:00.000Z',
+    cache_read_tokens: 17, cache_write_tokens: 19, cost_usd: null, created_at: daysAgo(0),
   });
   await engine.logChatUsage({
     model: 'fixture:beta', provider: null, phase: 'job:proof', input_tokens: 23, output_tokens: 29,
-    cache_read_tokens: 31, cache_write_tokens: 37, cost_usd: 0.75, created_at: '2026-12-08T00:02:00.000Z',
+    cache_read_tokens: 31, cache_write_tokens: 37, cost_usd: 0.75, created_at: daysAgo(0),
   });
 
   const result = await engine.readChatUsage(30);
@@ -108,8 +111,8 @@ parityTest('chat usage typed writes aggregate priced and unpriced calls exactly 
     { model: 'fixture:beta', phase: 'job:proof', calls: 1, input_tokens: 23, output_tokens: 29, cache_read_tokens: 31, cache_write_tokens: 37, cost_usd: 0.75, unpriced_calls: 0 },
     { model: 'fixture:alpha', phase: null, calls: 2, input_tokens: 13, output_tokens: 16, cache_read_tokens: 22, cache_write_tokens: 26, cost_usd: 0.5, unpriced_calls: 1 },
   ]);
-  expect(new Date(result.logged_since!).toISOString()).toBe('2000-01-01T00:00:00.000Z');
-  return { rows: result.rows, logged_since: new Date(result.logged_since!).toISOString() };
+  expect(result.logged_since).toMatch(/\.123456\+00$/);
+  return { rows: result.rows, logged_since: result.logged_since };
 });
 
 parityTest('get_usage returns the established aggregate JSON contract from populated typed ledger reads', {
@@ -121,11 +124,11 @@ parityTest('get_usage returns the established aggregate JSON contract from popul
   });
   await engine.logChatUsage({
     model: 'fixture:priced', provider: 'fixture', phase: 'job:proof', input_tokens: 2, output_tokens: 3,
-    cache_read_tokens: 5, cache_write_tokens: 7, cost_usd: 0.5, created_at: '2026-12-08T00:00:00.000Z',
+    cache_read_tokens: 5, cache_write_tokens: 7, cost_usd: 0.5, created_at: daysAgo(0),
   });
   await engine.logChatUsage({
     model: 'fixture:unpriced', provider: 'fixture', phase: null, input_tokens: 11, output_tokens: 13,
-    cache_read_tokens: 17, cache_write_tokens: 19, cost_usd: null, created_at: '2026-12-08T00:01:00.000Z',
+    cache_read_tokens: 17, cache_write_tokens: 19, cost_usd: null, created_at: daysAgo(0),
   });
 
   const output = await operationsByName.get_usage!.handler(usageContext(engine), { days: 30 });
@@ -169,15 +172,15 @@ parityTest('get_usage orders equal-cost aggregate groups deterministically acros
 }, async engine => {
   await engine.logChatUsage({
     model: 'fixture:bravo', provider: 'fixture', phase: 'job:tie', input_tokens: 2, output_tokens: 3,
-    cache_read_tokens: 5, cache_write_tokens: 7, cost_usd: 0.5, created_at: '2026-12-08T00:00:00.000Z',
+    cache_read_tokens: 5, cache_write_tokens: 7, cost_usd: 0.5, created_at: daysAgo(0),
   });
   await engine.logChatUsage({
     model: 'fixture:alpha', provider: 'fixture', phase: null, input_tokens: 11, output_tokens: 13,
-    cache_read_tokens: 17, cache_write_tokens: 19, cost_usd: 0.5, created_at: '2026-12-08T00:01:00.000Z',
+    cache_read_tokens: 17, cache_write_tokens: 19, cost_usd: 0.5, created_at: daysAgo(0),
   });
   await engine.logChatUsage({
     model: 'fixture:unpriced', provider: 'fixture', phase: null, input_tokens: 23, output_tokens: 29,
-    cache_read_tokens: 31, cache_write_tokens: 37, cost_usd: null, created_at: '2026-12-08T00:02:00.000Z',
+    cache_read_tokens: 31, cache_write_tokens: 37, cost_usd: null, created_at: daysAgo(0),
   });
 
   const output = await operationsByName.get_usage!.handler(usageContext(engine), { days: 30 });
