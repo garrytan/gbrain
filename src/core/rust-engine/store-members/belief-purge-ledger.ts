@@ -5,7 +5,7 @@
  * inventory, and the derived-hidden keys. The statements read an event by id and events by lifetime alone; the store
  * reads within the source the caller names. A purged claim's pre-v353 Postgres fingerprint (`legacyClaims`) matches
  * nothing here: the store has always folded the one explicit list. The version carriers' page policy is the
- * no-caller policy `privatePagesFilterFragment('p')`, sent as its flags.
+ * no-caller private-page policy, rendered withoutCallerAccess and sent as its flags.
  */
 import type { BrainEngine } from '../../engine.ts';
 import { privatePagesFilterFragment, withoutCallerAccess } from '../../search/private-visibility.ts';
