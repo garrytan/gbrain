@@ -121,15 +121,6 @@ impl Store {
                 deduplicated: 0,
             });
         };
-        if twin == survivor {
-            return Ok(TwinRelationshipMoves {
-                before: Vec::new(),
-                after: Vec::new(),
-                links_moved: Vec::new(),
-                transitions_moved: 0,
-                deduplicated: 0,
-            });
-        }
         self.write(|tx| {
             let before = relationship_keys(&*tx, twin)?;
             let link_losers: BTreeSet<u64> = twin_link_losers(&*tx, survivor, twin)?

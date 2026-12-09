@@ -213,13 +213,25 @@ describe('Part 6a links capability proof', () => {
   );
 
   parityTest(
-    'an equal twin and survivor follows the SQL no-op relationship move',
-    { methods: ['moveTwinRelationships'] },
+    'an equal twin and survivor rewrites external relationships as SQL does',
+    { methods: ['moveTwinRelationships', 'linkRelationshipKeysForPages'] },
     async engine => {
-      const page = await engine.putPage('links/equal-twin', note('Equal twin'));
-      const moved = await engine.moveTwinRelationships({ twinId: page.id, survivorId: page.id });
-      expect(moved).toEqual({ before: [], after: [], linksMoved: [], transitionsMoved: 0, deduplicated: 0 });
-      return moved;
+      const pageA = await engine.putPage('links/equal-twin-a', note('Equal twin A'));
+      const pageB = await engine.putPage('links/equal-twin-b', note('Equal twin B'));
+      await temporalLink(engine, pageA.slug, pageB.slug);
+      expect(await engine.writeManualLinkTransitions({ from: pageA.slug, to: pageB.slug, linkType: 'works_at', sourceId: 'default' }, [
+        { kind: 'start', occurred_on: '2026-01-01' },
+      ])).toMatchObject({ inserted: 1 });
+      const moved = await engine.moveTwinRelationships({ twinId: pageA.id, survivorId: pageA.id });
+      const expected = key(pageA.id, pageB.id, 'works_at');
+      expect(keyView(moved.before)).toEqual(keyView([expected, expected]));
+      expect(keyView(moved.after)).toEqual(keyView([expected, expected]));
+      expect(moved.linksMoved).toHaveLength(1);
+      expect(moved.transitionsMoved).toBe(1);
+      expect(moved.deduplicated).toBe(0);
+      expect(keyView(await engine.linkRelationshipKeysForPages([pageA.id]))).toEqual(keyView([expected]));
+      return { before: moved.before.length, after: moved.after.length, linksMoved: moved.linksMoved.length,
+        transitionsMoved: moved.transitionsMoved, deduplicated: moved.deduplicated };
     },
   );
 });
