@@ -10,6 +10,13 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.829.0] - 2026-12-09
+
+**Keep the salience parity test independent of the wall clock.**
+
+### Fixed
+- Replaced a hardcoded year-2000 timestamp in the salience parity test with a fixed 10,000-day relative age so PGLite and Postgres score checks remain invariant across dates.
+
 ## [0.60.828.0] - 2026-12-09
 
 **Remote Postgres hooks now survive idle pool reconnects without dropping context injection.**

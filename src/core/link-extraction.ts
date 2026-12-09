@@ -29,7 +29,7 @@ export { EXACT_SLUG_SHAPE_RE, exactSlugCandidates } from './exact-slug-candidate
 import { SLUG_WORD_CHARS, SLUG_VARIATION_SELECTORS_RE } from './cjk.ts';
 import { foldNonDecomposingLatin } from './latin-fold.ts';
 import { normalizeSlug } from './utils.ts';
-import { isIdentityEntity, sameEntityName } from './entities/resolve.ts';
+import { isIdentityEntity, isRetiredPageFrontmatter, sameEntityName } from './entities/resolve.ts';
 // #3190: pack-aware link typing. link-inference imports only manifest-v1
 // (zod) + redos-guard (node:vm) — no cycle back into this module.
 import type { SchemaPackManifest } from './schema-pack/manifest-v1.ts';
@@ -769,16 +769,19 @@ function makeTypeFor(slug: string, content: string, pageType: PageType, opts: Ex
   // fenced `## Timeline` never opens a range). idx is the link's position in
   // `content` (stripCodeBlocks and the wikilink mask are length-preserving,
   // so indices line up); idx < 0 / undefined keeps the old behavior.
+  const isRetiredOrigin = isRetiredPageFrontmatter(opts.frontmatter);
   const isAttendancePage = isAttendanceOriginPage({ type: pageType, slug, frontmatter: opts.frontmatter });
   const suppressedRanges = rolePriorSuppressedRanges(stripCodeBlocks(content));
   const roleText = opts.roleText ?? roleTriggerText(content);
-  const attendanceRanges = isAttendancePage ? attendanceEvidenceRanges(content) : [];
+  const attendanceRanges = !isRetiredOrigin && isAttendancePage ? attendanceEvidenceRanges(content) : [];
   const statedType = statedRelationTypes(content, { ...opts.lineGrammar, declaredVerbs: pack?.link_types.map(lt => lt.name) });
   return (ctx, targetSlug, idx, sourceId, bodyReference = true) => {
     const explain = opts.explain;
     const decide = (linkType: string, why: Partial<LinkTypeExplanation> = {}, canonicalAttendance?: boolean) => {
-      explain?.({ target: targetSlug, index: idx, context: ctx, linkType, stated: null, packRule: null, rule: null, attachment: 'none', suppressed: [], prior: null, unit: null, ...why });
-      return canonicalAttendance ? { linkType, canonicalAttendance } : { linkType };
+      const finalType = isRetiredOrigin && linkType === 'attended' ? 'mentions' : linkType;
+      const finalCanonical = finalType === 'attended' ? canonicalAttendance : undefined;
+      explain?.({ target: targetSlug, index: idx, context: ctx, linkType: finalType, stated: null, packRule: null, rule: null, attachment: 'none', suppressed: [], prior: null, unit: null, ...why });
+      return finalCanonical ? { linkType: finalType, canonicalAttendance: finalCanonical } : { linkType: finalType };
     };
     const stated = bodyReference ? statedType(idx) : undefined; // a typed relation line wins (core/line-grammar.ts)
     if (stated && !(stated === 'attended' && isAttendancePage)) return decide(stated, { stated });
@@ -792,7 +795,7 @@ function makeTypeFor(slug: string, content: string, pageType: PageType, opts: Ex
       }
     }
     if (isAttendancePage) {
-      const inEvidence = bodyReference && idx !== undefined && hasAttendanceEvidence(attendanceRanges, idx);
+      const inEvidence = !isRetiredOrigin && bodyReference && idx !== undefined && hasAttendanceEvidence(attendanceRanges, idx);
       if (inEvidence && !(packOwnsAttendance && pack?.link_types.some(lt => lt.name === 'attended' && (lt.inference?.page_type || lt.inference?.target_type)))) {
         attendancePending.add(idx);
         if (!opts.targetType || targetType !== undefined) attendanceResolved.add(idx);
@@ -879,7 +882,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   let pass = 0;
   const candidates = { push: (candidate: LinkCandidate, idx: number) => links.push({ pass, index: idx + shift, candidate }) };
 
-  const isAttendancePage = isAttendanceOriginPage({ type: pageType, slug, frontmatter: opts.frontmatter });
+  const isAttendancePage = !isRetiredPageFrontmatter(opts.frontmatter) && isAttendanceOriginPage({ type: pageType, slug, frontmatter: opts.frontmatter });
   const attendancePending = new Set<number>();
   const attendanceResolved = new Set<number>();
   const attendanceAmbiguous = new Set<number>();
@@ -2036,9 +2039,11 @@ export async function extractFrontmatterLinks(
   const legacyMappings = FRONTMATTER_LINK_MAP.map(mapping => ({
     ...mapping, fields: mapping.fields.filter(field => !overriddenFields.has(field)),
   }));
-  const attendanceOrigin = isAttendanceOriginPage({ type: pageType, slug, frontmatter });
+  const pageRetired = isRetiredPageFrontmatter(frontmatter);
+  const attendanceOrigin = !pageRetired && isAttendanceOriginPage({ type: pageType, slug, frontmatter });
   for (const mapping of [...legacyMappings, ...packMappings]) {
     const isCanonicalAttendanceMapping = mapping.type === 'attended' && mapping.direction === 'incoming';
+    if (pageRetired && mapping.type === 'attended') continue;
     if (mapping.pageType && (isCanonicalAttendanceMapping ? !attendanceOrigin : mapping.pageType !== pageType)) continue;
     for (const field of mapping.fields) {
       const value = frontmatter[field];

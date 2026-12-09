@@ -100,6 +100,9 @@ describe('engine-free local persistence routing', () => {
         expect(await maybeDelegateLocalOperation('forget', { id: '1' }, config, { brain: 'host', cwd: dir })).toEqual({ handled: false });
         holder('serve');
         await expect(maybeDelegateLocalOperation('forget', { id: '1' }, config, { brain: 'host', cwd: dir, startupWaitMs: 0 })).rejects.toBeInstanceOf(PersistenceIpcTransportError);
+        await expect(maybeDelegateLocalOperation('get_stats', {}, config, { brain: 'host', cwd: dir, startupWaitMs: 0 })).rejects.toBeInstanceOf(PersistenceIpcTransportError);
+        writeFileSync(lock.lockPath!, 'not-json\n');
+        expect(await maybeDelegateLocalOperation('get_stats', {}, config, { brain: 'host', cwd: dir, startupWaitMs: 0 })).toEqual({ handled: false });
       });
     } finally { await releaseLock(lock); }
   });
