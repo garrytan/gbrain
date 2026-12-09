@@ -571,7 +571,7 @@ describe('PR 1B.4: thin-client jobs submit|cancel|retry & submit_job security cl
     expect(await routeThinClientCommand(cfg, 'jobs', ['submit', 'sync', '--follow', '--json'])).toBe(true);
     expect(cliForceExit.currentExitCode()).toBe(1);
     const outDoc = JSON.parse(logs.join('\n'));
-    expect(outDoc).toMatchObject({ id: 88, follow_failed: true, hint: 'gbrain jobs wait 88' });
+    expect(outDoc).toMatchObject({ id: 88, follow_failed: true, check_command: 'gbrain jobs wait 88' });
   });
 
   test('jobs submit refuses local-only flags BEFORE calling MCP with v1 requires_local_engine', async () => {

@@ -382,7 +382,7 @@ async function routeThinClientJobsControl(
             status: submitted.status ?? 'waiting',
             follow_failed: true,
             error: errMsg,
-            hint: `gbrain jobs wait ${submitted.id}`,
+            check_command: `gbrain jobs wait ${submitted.id}`,
           });
         } else {
           console.error(`Submitted job #${submitted.id} (${String(submitted.name ?? jobName)}), but waiting failed: ${errMsg}. Check status with: gbrain jobs wait ${submitted.id}`);
