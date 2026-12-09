@@ -223,17 +223,16 @@ pub(crate) fn read_incomplete_sync_receipt_rows_in(
     check_receipt_spec(spec)?;
     let ids: HashSet<&str> = incomplete_receipts(all, spec, LIST_LIMIT)?
         .into_iter()
-        .map(|r| r.request_id.as_str())
+        .map(|r| r.id.as_str())
         .collect();
-    let mut rows: Vec<&RequestRecord> = all
-        .iter()
-        .filter(|r| ids.contains(r.request_id.as_str()))
-        .collect();
+    let mut rows: Vec<&RequestRecord> =
+        all.iter().filter(|r| ids.contains(r.id.as_str())).collect();
     rows.sort_by_key(|r| r.sequence);
     rows.truncate(LIST_LIMIT);
     rows.into_iter()
         .map(|r| {
             Ok(json!({
+                "internal_id": r.id,
                 "request_id": r.request_id,
                 "slug": r.slug,
                 "state": r.state,
@@ -369,6 +368,20 @@ mod tests {
             read_incomplete_sync_receipt_in(&none, &spec(&[], &[])).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn receipt_rows_keep_internal_identity_when_principals_reuse_a_request_id() {
+        let selected = page(1, "queued", 1);
+        let mut foreign = record(2, Some(OTHER_W), "queued", "managed_sync_import", "run", 1);
+        foreign["request_id"] = selected["request_id"].clone();
+        let rows = read_incomplete_sync_receipt_rows_in(
+            &records(vec![foreign, selected]),
+            &spec(&[], &[]),
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["slug"], json!("notes/1"));
     }
 
     #[test]
@@ -575,7 +588,7 @@ mod tests {
         assert_eq!(list.len(), 20);
         assert_eq!(
             list[0],
-            json!({ "request_id": id(1), "slug": "notes/1", "state": "failed", "code": "write_failed", "index": 0, "recovery": true })
+            json!({ "internal_id": "c1000000-0000-4000-8000-000000000001", "request_id": id(1), "slug": "notes/1", "state": "failed", "code": "write_failed", "index": 0, "recovery": true })
         );
         assert_eq!(list[19]["request_id"], json!(id(20)));
         assert_eq!(

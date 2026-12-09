@@ -3,18 +3,14 @@
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 
 The persistence coordinator (`src/core/persistence/`) stays TypeScript. This family stores the rows
-it reads and writes. The store methods below are native only: the TypeScript engine on this tree serves four
-persistence members (`readManagedModeRows` and `ownsSchemaTables` in `store-members/persistence.ts`,
-`readPersistenceBrainId` in `store-members/persistence-identity.ts`, `readWriterAdminState` in
-`store-members/writer-admin.ts`) and no other module in `store-members/` exports a persistence member. The rest of
-the journal, claim and housekeeping reads of `src/core/engine-sql/persistence-journal.ts`,
-`persistence-claims.ts` and `persistence-housekeeping.ts` either are BrainEngine members classified
-`persistence_journal` (`src/core/rust-engine/members/persistence.ts`, `members/pages.ts:22-28`), which refuse
-a Rust brain with `engine_capability_missing`, or are functions that run SQL through `executeRaw`, which a Rust
-brain refuses with `raw_sql`. In the tables, a name in the "Mirrors" column that no file under `src/` names has no
-TypeScript caller. The code is `crates/gbrain-store/src/persistence.rs`, with `persistence/housekeeping.rs` and
-`persistence/topology.rs` and `persistence/projection_queue.rs`; the native write path (`submitPageMutation`) is in
-[journal.md](journal.md).
+it reads and writes. The Rust adapter exposes selected typed persistence members, including request/claim work,
+watermarks, worktree heartbeats, and typed grant reads. A missing or revoked grant uses that member's `undefined`
+contract; it is not a fabricated row. Other BrainEngine members remain capability refusals, including
+`readGraduationGateRow` for unretained graduation custody and `listHostConsumerRows` for unretained consumer leases.
+Functions that run SQL through `executeRaw` still refuse with `raw_sql`. Callers 167–169 remain unmigrated. In the
+tables, a name in the "Mirrors" column that no file under `src/` names has no TypeScript caller. The code is
+`crates/gbrain-store/src/persistence.rs`, with `persistence/housekeeping.rs`, `persistence/topology.rs`, and
+`persistence/projection_queue.rs`; the native write path (`submitPageMutation`) is in [journal.md](journal.md).
 
 ## Keys
 
@@ -65,7 +61,7 @@ serialize by default; `concurrent_writes` enables optimistic concurrent writers.
 | `brain.insertWriteRequestGroup(rows)` | the stored `WriteRequest`s in order, each inserted and charged as `insertWriteRequest` does, all in one store write: a refusal at any row keeps no row and no charge | `insertWriteRequestGroup` (journal.ts `admitWriteGroupInTransaction`) |
 | `brain.readWriteRequest({ kind, id }, requestId)` | the `WriteRequest` or `null` | `readWriteRequest` |
 | `brain.listWriteRequestsByRequestId(requestId)` | at most two `WriteRequest` rows with that request id, across every principal (no order is promised; the Postgres statement has no ORDER BY); `invalid_input` for an id that is not a UUID. Two rows tell the caller the id is shared, so the host operator gets `not_found` instead of one principal's request | `readWriteRequestsByRequestId` |
-| `brain.readWriteRequestById(id)` | the `WriteRequest` or `null` | `readWriteRequestById` and `lockWriteRequest` (BrainEngine members classified `persistence_journal`, refused on a Rust brain). `readWriteRequestProgress` is a function of `engine-sql/persistence-journal.ts`, not a member, and has no store method |
+| `brain.readWriteRequestById(id)` | the `WriteRequest` or `null` | `readWriteRequestById` and `lockWriteRequest` remain refused BrainEngine members classified `persistence_journal`. The served `readWriteRequestProgress` adapter calls this native method and projects the request's progress fields (`store-members/persistence.ts`) |
 | `brain.listWriteRequestsByRequestIds(requestIds)` | the `WriteRequest` rows admitted under any of the client request ids, any principal, by sequence; `invalid_argument` for an id that is not a uuid | `listWriteRequestsByRequestIds` |
 | `brain.listLaterPersistenceRequests(sourceId, incarnation, slug, sequence)` | the source's requests for the slug with a sequence above `sequence` (text, a Postgres bigint) in state `queued`, `running`, `recovering` or `committed`, in sequence order; the incarnation matches without regard to case. A sequence that is not an integer is `invalid_argument` | `listLaterPersistenceRequests` |
 | `brain.listCommittedOutputRequests(requestIds, sourceId, incarnation)` | `[{ request }]`: the committed `put_page` requests of the source and incarnation whose request id is one of `requestIds` (uuids), newest sequence first; an empty id list reads nothing | `listCommittedOutputRequests` |
@@ -85,7 +81,7 @@ serialize by default; `concurrent_writes` enables optimistic concurrent writers.
 | `brain.expireStaleWriteClaims({ hostId, charge, deadOwners })` | the number of claims returned to `queued`: an expired lease, or a phase owner in `deadOwners` (`pid:nonce:start`), with publication not started; at most 100, oldest first. `charge` counts one preparation attempt for a claim that expired while preparing | `expireStaleWriteClaims` |
 | `brain.hasClaimableWrite({ hostId, excludeRoots, priority })` | whether a claim would find a row now. `priority` `null` reads config `sync.foreground_priority` (on unless `0` or `false`). A host id that is not a uuid refuses with the uuid syntax message | `hasClaimableWrite` |
 | `brain.selectClaimableWrite({ hostId, excludeRoots, fifoRoots, laneRoots, nonce, syncSeen, priority, leaseHolder })` | the request row a FIFO claim takes next, or `null`. A row is a candidate when it is `queued` or a `deferred` row whose refresh is released. With `leaseHolder` (`{ lockPrefix, pid, host }`, a non-resident consumer), a managed-sync row whose lock `lockPrefix + source_id` is live and held by another process ranks last; then a foreground row before the sync rows it passes, then sequence order. A root in `fifoRoots` claims plain FIFO; with any lane root only a foreground row is claimed. `nonce` and `syncSeen` feed the sync-wait term, which matches worktree rows only. A host id that is not a uuid, or a fractional or out-of-range `pid`, refuses as the Postgres casts do | `selectClaimableWrite` |
-| `brain.readSourceMembership(sourceId)` | `{ incarnation, archived }` or `null` | `readSourceMembership` (a BrainEngine member classified `persistence_journal`, refused on a Rust brain); `readLedgerSource` is classified the same and also refuses |
+| `brain.readSourceMembership(sourceId)` | `{ incarnation, archived }` or `null` | `readSourceMembership` (a BrainEngine member classified `persistence_journal`, refused on a Rust brain); `readLedgerSource` is classified the same but uses the native source probe |
 
 A candidate row that names a worktree is claimed only by a consumer of the host that owns the worktree
 while the worktree is `active`, with no fence (`fenced`, `merged`, `recovery_required`) refresh, no
@@ -119,9 +115,15 @@ The native access-grant reads answer from the OAuth client and access token rows
 deleted client or a revoked token too, with `deleted_at` or `revoked_at` as ISO text, and `null` for an id the store does
 not have; a token id matches in any case. Their BrainEngine members `readOAuthClientWriteGrant` and
 `readAccessTokenWriteGrant`, and `shareLockWriteCredential`, are classified `persistence_journal`
-(`members/persistence.ts:21-23`) and refuse on a Rust brain; no TypeScript member calls the native reads. No file in
-`src/` or `crates/` names `readOAuthClientReceiptGrant`, `readAccessTokenReceiptGrant`, `readOAuthClientMemberGrant`,
-`readAccessTokenMemberGrant`, `readLocalWriterMemberGrant` or `readSharedSkillServingEpoch`.
+(`members/persistence.ts`) and refuse on a Rust brain. Separate receipt reads are served:
+`readOAuthClientReceiptGrant` reads the client, deleted or not, through `brain.readOauthClient`
+(`store-members/oauth-client-reads.ts`); `readAccessTokenReceiptGrant` reads the token, revoked or not, through
+`brain.readAccessTokenWriteGrant` (`store-members/jobs-access-tokens.ts`). Both return `undefined` for a missing row.
+`readAccessTokenMemberGrant` reads through `brain.readAccessToken` and returns `undefined` for a missing or revoked
+token (`store-members/access.ts`). The `lock` option changes nothing in these single-writer reads.
+`readSharedSkillServingEpoch` is served from a stable UUID derived from the brain identity, or `null` before that
+identity exists (`store-members/persistence-identity.ts`). There are no `readOAuthClientMemberGrant` or
+`readLocalWriterMemberGrant` members.
 
 ## Receipt list
 
@@ -148,9 +150,9 @@ Lengths count characters, as Postgres `left` and `length` do.
 ## Steps that need one transaction
 
 Three coordinator steps run as one engine transaction (`engine.transaction`, `engine.transactionDirect`). No
-`requireTransactions` function exists in `src/`. A Rust brain does not serve `transaction` or `transactionDirect`
-(classified `transactions`; `store-members/transactions.ts:12` is `export {}`), so `servedCapabilities()` does not report
-`transactions` and each step refuses with `engine_capability_missing` before it opens one.
+`requireTransactions` function exists in `src/`. Rust serves both transaction members through
+`store-members/transactions.ts`, with a bound engine and nested savepoints. The complete `transactions` capability
+is not reported: other members still refuse. Serving the transaction does not establish that every enclosed step is served.
 
 | Step | Why it needs a transaction |
 | --- | --- |
@@ -175,8 +177,8 @@ lifecycle retry finds its earlier receipt. Rows are never deleted on this engine
 | `brain.listTopologyRecoveries(hostId, after, limit)` | the changes with a recovery whose `recovery.worktreeId` names a worktree host `hostId` owns, after id `after` when given (null: from the start), in id order, at most `limit`. A host id, cursor or `worktreeId` that is not a uuid refuses with the uuid syntax message; a `worktreeId` that names no worktree, or one another host owns, is left out | `listTopologyRecoveries` (topology-recovery.ts `recoverSourceTopologies`) |
 
 The counter charges that go with a lifecycle receipt, and the settle, supersede and release updates,
-stay raw SQL in `topology-receipts.ts`. They run inside `transaction`, which this engine does not serve
-yet.
+stay raw SQL in `topology-receipts.ts`. Rust serves the enclosing `transaction`, but still refuses
+those raw-SQL statements.
 
 ## Housekeeping
 
@@ -264,13 +266,10 @@ Differences from the SQL engines:
   caller answers 0).
 - The SQL record read names no order; the store answers in the order the fingerprints are named. The
   caller keys the records by page.
-- No TypeScript member calls the record methods. `store-members/op-checkpoint.ts` exports only
-  `purgeStaleAppliedCaptures`, which answers `0`; `readOpCheckpointKeys` and `deleteOpCheckpoint` are classified
-  `persistence_journal` and refuse. The sync import provenance records (op `sync-import-provenance`, one per page:
-  `readSyncImportProvenances`, `recordSyncImportProvenances`), the sync holds, their summary and the managed sync
-  pass row are written by `src/core/persistence/sync-holds.ts`, `sync-prepare.ts` and their neighbours through
-  `executeRaw`, which a Rust brain refuses with `raw_sql`. So on this tree the store's unit test is the only check of the
-  tombstone and downgrade exemptions.
+- `store-members/op-checkpoint.ts` exports the record, key and path reads/writes, append and delete adapters;
+  `purgeStaleAppliedCaptures` still answers `0`. The hold and managed sync-pass row adapters are in
+  `store-members/sync-hold-store.ts`. These bindings do not establish that an enclosing sync operation succeeds:
+  remaining `executeRaw` calls still refuse with `raw_sql`.
 
 ## Sync pass pages
 
@@ -292,11 +291,11 @@ Differences from the SQL engines:
 
 ## Sync run reads
 
-A managed sync run's journal reads and the `sync.admission` statements (native methods only:
-`src/core/engine-sql/sync-run-reads.ts` and `sync-admission.ts` do not exist on this tree and no TypeScript file names
-these methods): the requests a principal admitted, the two reads of the
-`concurrent_write` proof, the row that dates a local `config set sync.admission`, and `sync status`'s two
-`effective` probes of a restricted value. A parameter the SQL casts to `uuid` that is not a UUID refuses with
+A managed sync run's journal reads and the `sync.admission` statements have shared SQL in
+`src/core/engine-sql/sync-run-reads.ts` and `sync-admission.ts`. Rust's `store-members/sync-run-reads.ts` binds
+`readAdmittedWriteRequests`, `writeSyncAdmissionStamp` and `readSyncAdmissionEffects`; the revision-writer methods
+below remain native-only. These cover the requests a principal admitted, the `concurrent_write` proof reads,
+the dated admission setting and the restricted-value probes. A parameter the SQL casts to `uuid` that is not a UUID refuses with
 `invalid_input`.
 
 | JS | Resolves | Mirrors |
@@ -319,9 +318,9 @@ Differences from the SQL engines:
 
 A whole `op_checkpoints` row, read and written as one JSON value (checkpoint_rows.rs). The rows use
 the op checkpoint keys (`d 0x02 <op> 0x00 <fingerprint>`), so the purge above and `deleteOpCheckpoint`
-see them. No file `store-members/sync-hold-store.ts` exists and no TypeScript member calls these methods; the names in
-the "Mirrors" column (`readGitHoldRow`, `writeGitHoldRow`, `replaceGitHoldRow`, `lockGitHoldSummary`, `adjustGitHoldSummary`,
-`readSyncPassRow`, `writeSyncPassRow`) appear in no file under `src/`. An op or fingerprint with a
+see them. `store-members/sync-hold-store.ts` binds the hold, summary and pass members in the "Mirrors" column,
+including `readGitHoldRow`, `writeGitHoldRow`, `replaceGitHoldRow`, `lockGitHoldSummary`, `adjustGitHoldSummary`,
+`readSyncPassRow` and `writeSyncPassRow`, to these native rows. An op or fingerprint with a
 NUL byte reads nothing and refuses a write with `invalid_input`.
 
 | JS | Resolves | Mirrors |
@@ -732,10 +731,9 @@ An unmanaged writer claim (`claimWorktree` in `src/core/persistence/ownership.ts
 worktree per checkout, its paths on this host and the source that lives under it. The claim runs
 through `claimWorktreeBinding(engine, body)` in `src/core/engine-sql/worktree-claim.ts`: it opens
 `engine.transaction` and gives the body the transaction's `worktreeClaimStore()`. On PGLite and
-Postgres that store is the module's SQL. On a Rust brain neither is served on this tree: `worktreeClaimStore` is a
-BrainEngine member classified `persistence_journal` (`members/pages.ts:22`) and `transaction` is classified
-`transactions` (`store-members/transactions.ts:12` exports nothing), so both refuse with `engine_capability_missing`.
-The store calls below are native only. The claim's checks (the source lock, the writer admin lock,
+Postgres that store is the module's SQL. Rust serves `transaction`, but `worktreeClaimStore` remains a
+BrainEngine member classified `persistence_journal` with no store adapter, so that member refuses with
+`engine_capability_missing`. The store calls below are native only. The claim's checks (the source lock, the writer admin lock,
 the overlap with this host's other worktrees and the physical-root files) stay in TypeScript. The
 store keeps the three rows and refuses what the tables' keys, foreign keys and CHECKs refuse.
 
@@ -778,9 +776,9 @@ prepared manifest with `readWorktreeManifest` before its transaction, and rebind
 receipts through the store's `contentReceiptRows` and `swapConfigValue`
 (`shared-skills/receipt-root.ts`). The store has
 the methods for that, but this engine serves only the state read: `store-members/writer-admin.ts` exports
-`readWriterAdminState` (lines 11-14, `brain.writerAdminStateText()`) and no `writerAdminStore`, and
-`store-members/transactions.ts` exports nothing (line 12). The transaction-backed writer lock and transfer calls above
-therefore still refuse a Rust brain until those members are wired.
+`readWriterAdminState` (`brain.writerAdminStateText()`) and no `writerAdminStore`. Rust serves the
+transaction members in `store-members/transactions.ts`, but the writer lock and transfer calls above
+still refuse at the missing `writerAdminStore` adapter.
 `lockBrain` and `{ lock: true }` do nothing: the store runs one write transaction at a time, so a
 state read in a transaction holds until it commits. `now()` is this process's clock in the SQL
 engines' format.
@@ -858,12 +856,15 @@ milliseconds, rounded as `EXTRACT(EPOCH ...)*1000` cast to bigint rounds.
 
 `gbrain sources writer deactivate` and `activate` (`src/core/persistence/deactivation.ts`,
 `activation.ts`, `pre-activation-release.ts`) and the counter charges of a topology receipt
-(`topology-receipts.ts`) are the callers the native release methods are built for. On this tree no
-TypeScript file calls `setBrainEnabled`, `releaseWorktreeBindings` or the native `addPersistenceCounters`, and the
-only TypeScript call of `brain.writerReleaseRows` is the `brain_mode` read behind `readManagedModeRows`: `store-members/writer-release.ts` does not exist, `writerReleaseStore` appears only in
-`src/core/engine-sql/writer-release.ts`, and the BrainEngine member `addPersistenceCounters` is classified
-`persistence_journal` (`members/pages.ts:26`) and refuses on a Rust brain. The one release read served is
-`readManagedModeRows`, which reads `kind: 'brain_mode'` (`store-members/persistence.ts:9-15`). Each
+(`topology-receipts.ts`) are the callers the native release methods are built for.
+`store-members/writer-release.ts` exports `writerReleaseStore`, whose narrow store maps selected release reads below,
+`setBrainEnabled` and `releaseBindings` to native calls. It returns that store through `heldStore`: without the
+`managed_persistence` capability, each returned store method refuses with `engine_capability_missing` before work.
+Constructing the store does not establish that activation or deactivation succeeds.
+The module's `readBrainMode` helper reads native `kind: 'brain_mode'` for batch `readLedgerSource`; the separate
+`readManagedModeRows` adapter reads that stored flag too. These reads do not lift the managed hold.
+`addPersistenceCounters` remains a refused BrainEngine member classified `persistence_journal`, with no Rust store
+adapter; its native primitive and the native `retired_deactivations` read below are not automatically engine surface. Each
 `writerReleaseRows` read is one `brain.writerReleaseRows({ kind, ... })` call (`persistence::ReleaseRead`) with the rows of the
 SQL it replaces. `writerProtocolCount` is 0 in the store: no writer protocol registration exists there.
 
@@ -886,9 +887,9 @@ SQL it replaces. `writerProtocolCount` is 0 in the store: no writer protocol reg
 
 Differences from a SQL brain: slugs and source ids sort in byte order; the store keeps no
 `database_only_reason` (always null); an audit page's frontmatter size is its compact JSON text
-(only the audit's 5 MB skip reads it). The Rust engine does not report `managed_persistence`
-(`readOwnerHostBinding` is classified with it, `members/persistence.ts:28`, and refuses), so nothing on this tree
-writes an activated Rust brain through the journal.
+(only the audit's 5 MB skip reads it). The Rust engine does not report `managed_persistence`;
+`readOwnerHostBinding` is also classified with it and has no adapter. Native release primitives and individual
+brain-mode reads are not evidence that a managed activation or journal write completes through the engine.
 
 ## Publication journal
 
@@ -969,8 +970,9 @@ Pinned by `test/engine-parity/receipt-compaction-step.test.ts`, `test/engine-par
 
 | Member | On a Rust brain | Why |
 | --- | --- | --- |
-| `readLedgerSource(sourceId, opts?)` | refuses: classified `persistence_journal` (`members.ts:321`) and not exported from `store-members/` | The native `brain.readLedgerSource` (`crates/gbrain-napi/src/families/belief_ledger.rs:215`) exists; no TypeScript member calls it. |
-| `listHostConsumerRows(hostId, opts?)`, `probeLiveConsumerRows(probe, opts?)` | not BrainEngine members on this tree; they appear only in the typed-read list of `src/core/statement-deadline.ts:108-119` | The store keeps no consumer heartbeat rows and has no method of these names. |
-| `renewConsumerRow(renewal, opts?)`, `deleteConsumerRow(key, opts?)` | no file under `src/` or `crates/` names them | The store keeps no consumer heartbeat rows. `stampWorktreeHeartbeats` is a native method (`crates/gbrain-napi/src/families/worktrees.rs:215`); no TypeScript member calls it. |
+| `readLedgerSource(sourceId, opts?)` | serves the native source incarnation, purge epoch, coverage and purge flag, or `null` for an unknown source | With `batch: true`, reads stored managed mode and queues the planner setting read/switch together. A top-level batch opens a read-only transaction. Covered by `test/engine-parity/ledger-source-direct.test.ts`. |
+| `listHostConsumerRows(hostId, opts?)` | refuses with `engine_capability_missing` | The store does not retain persistence-consumer lease rows, so the adapter does not claim an idle host. |
+| `probeLiveConsumerRows(probe, opts?)` | not a BrainEngine member on this tree; it appears only in the typed-read list of `src/core/statement-deadline.ts:108-119` | The store keeps no consumer heartbeat rows. |
+| `renewConsumerRow(renewal, opts?)`, `deleteConsumerRow(key, opts?)` | no TypeScript members of these names | The store keeps no consumer heartbeat rows. This does not describe worktree heartbeats: `stampWorktreeHeartbeats` is served through `brain.stampWorktreeHeartbeats(hostId)` and checks an aborted signal first (`store-members/persistence.ts`). |
 | `lockEffectGuard(worktreeId)` | served (`store-members/effect-worker.ts`): `null` with no worktree; otherwise `brain.readWorktreeOwner(worktreeId)` as `{ owner_host_id, state }`, or `null` when no worktree has the id; a non-uuid id refuses as `::uuid` does | The store runs one write at a time, so the SQL guard's share locks have nothing to wait for. |
 | `requireSynchronousCommit()` | refuses: classified `transactions` (`members/foundation.ts:8`) | A store commit makes every write durable before it returns (`kv.rs` `commit`), so the store has no asynchronous commit to turn off. |

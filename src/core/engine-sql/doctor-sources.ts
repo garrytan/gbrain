@@ -240,4 +240,8 @@ export async function countDefaultSourceFiles(raw: EngineRawRead): Promise<Defau
   return { live: Number(row?.live ?? 0), file_backed: Number(row?.file_backed ?? 0) };
 }
 
+
+
 export * from './doctor-sources-part6a.ts';
+
+export * from './doctor-sources-producers6a.ts';

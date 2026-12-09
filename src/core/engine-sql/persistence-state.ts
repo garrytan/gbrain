@@ -65,3 +65,10 @@ export async function revokeLocalWriterRow(exec: SqlExecutor, id: string): Promi
   const rows = await exec.executeRaw('UPDATE persistence_local_writers SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1::uuid RETURNING id', [id]);
   return rows.length === 1;
 }
+
+export interface LocalWriterListRow { id: string; lane: string; grant_ceiling: LocalGrant; revoked_at: Date | null; created_at: Date }
+
+export async function listLocalWriters(exec: LegacyUnscopedRead, opts: { before: string | null; limit: number }): Promise<LocalWriterListRow[]> {
+  return exec.executeRaw<LocalWriterListRow>(`SELECT id,lane,grant_ceiling,revoked_at,created_at FROM persistence_local_writers
+      WHERE ($1::uuid IS NULL OR id<$1::uuid) ORDER BY id DESC LIMIT $2`, [opts.before, opts.limit]);
+}

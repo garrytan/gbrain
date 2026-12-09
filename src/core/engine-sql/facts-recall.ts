@@ -1,3 +1,11 @@
+import type {HnswIterativeScanMode} from '../search/hnsw-iterative-scan.ts';
+import {VECTOR_EXTENSION_VERSION_SQL} from '../search/vector-statement.ts';
+import {withVectorSettings} from '../search/vector-settings.ts';
+import {supportsHnswIterativeScan} from '../vector-index.ts';
+import {relevanceSimilarity,type RelevanceVector,type EngineRawTransaction} from './facts-trust.ts';
+import {RETRACTION} from '../search/retraction-cues.ts';
+import type {FactRowSqlShape} from './facts.ts';
+import type {FactPoolFilters} from './facts-trust.ts';
 /**
  * Group 5 facts statements, recall's candidate-pool reads (docs/research/rust-cli-contract-map.md, "Facts queries, purge and
  * unlinked-fact checks"). Each function runs the statement `search/fact-relevance.ts` and `facts/question-recall.ts` ran through
@@ -34,3 +42,76 @@ export async function listSlotRows(raw: EngineRawRead, scope: FactPoolScope,
      ORDER BY f.valid_from, f.id`);
   return raw<SlotFactRow>(text, params);
 }
+
+export async function readFactsEmbeddingColumn(raw: EngineRawRead): Promise<{ type: string; dims: number } | null> {
+  const [row] = await raw<{ type: string; dims: number }>(
+    `SELECT t.typname AS type, a.atttypmod AS dims FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
+     WHERE a.attrelid = to_regclass('facts') AND a.attname = 'embedding' AND NOT a.attisdropped`);
+  return row ?? null;
+}
+
+export async function listPoolUnbackedKeys(raw: EngineRawRead, scope: FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>> {
+  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id COLLATE "C", f.entity_slug COLLATE "C" FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.entity_slug = ANY(${[...keys]}::text[])
+       AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
+     ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C" LIMIT ${limit}`);
+  return raw<{ source_id: string; entity_slug: string }>(text, params);
+}
+
+export async function listPoolEntityPairs(raw: EngineRawRead, scope: FactPoolScope, filters: FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>> {
+  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id COLLATE "C", f.entity_slug COLLATE "C" FROM facts f WHERE ${poolWhere(scope, filters)} AND f.entity_slug IS NOT NULL ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C"`);
+  return raw<{ source_id: string; entity_slug: string }>(text, params);
+}
+
+export async function listPooledFactRows(raw: EngineRawRead, scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]): Promise<FactRowSqlShape[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT f.* FROM facts f WHERE ${poolWhere(scope, filters)} AND f.id = ANY(${[...ids]}::bigint[])`);
+  return raw<FactRowSqlShape>(text, params);
+}
+
+export const CALLED_OFF = String.raw`rumour|rumor|called off|cancelled|canceled|fell through|not happening|never happened|no longer planned`;
+
+export const CALL_OFF_SQL = String.raw`\m(${RETRACTION}|${CALLED_OFF})\M`;
+
+export const CALL_OFF_DEPTH = 50;
+
+export type CueFactRow = FactCandidate;
+
+export async function listCallOffCueFacts(raw: EngineRawRead, scope: FactPoolScope, pairs: ReadonlyArray<{ source_id: string; entity_slug: string }>): Promise<CueFactRow[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank
+       FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.valid_from IS NOT NULL AND f.fact ~* ${CALL_OFF_SQL}
+         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest(${pairs.map(p => p.source_id)}::text[], ${pairs.map(p => p.entity_slug)}::text[]))) f
+     WHERE f.call_off_rank <= ${CALL_OFF_DEPTH}`);
+  return raw<FactCandidate>(text, params);
+}
+
+export type PoolFactRow = FactCandidate & { similarity?: number | null };
+
+export interface NearestFactsQuery {
+  scope: FactPoolScope;
+  filters?: FactPoolFilters;
+  /** The query embedding, its column type, and the model and dimensions a row must carry. */
+  vector: RelevanceVector;
+  /** Whether the facts embedding column declares its dimensions (when it does not, rows are also matched on `vector_dims`). */
+  declared: boolean;
+  limit: number;
+  /** Set: the read runs in a transaction that sets the HNSW iterative-scan settings first (`off` leaves them as the server has them). */
+  hnswIterativeScan?: HnswIterativeScanMode;
+}
+
+export async function listNearestFacts(raw: EngineRawRead, transaction: EngineRawTransaction, q: NearestFactsQuery): Promise<PoolFactRow[]> {
+  const v = q.vector;
+  const cast = v.type === 'halfvec' ? '::halfvec' : '::vector';
+  const dimsMatch = q.declared ? sqlFragment`` : sqlFragment` AND vector_dims(f.embedding) = ${v.dims}`;
+  // The inner query orders by distance alone so the HNSW index (and its iterative scan) serves it; the outer sort breaks ties
+  // inside the limit by fact id. Which rows tie at the cut stays approximate, as any ANN read is.
+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, f.similarity FROM (
+       SELECT ${trustedSql(FACT_POOL_COLUMNS)}, ${relevanceSimilarity(v)}, f.embedding <=> ${v.literal}${trustedSql(cast)} AS distance FROM facts f WHERE ${poolWhere(q.scope, q.filters)} AND f.embedding IS NOT NULL AND f.embedding_model = ${v.model}${dimsMatch}
+        ORDER BY f.embedding <=> ${v.literal}${trustedSql(cast)} LIMIT ${q.limit}) f
+       ORDER BY f.distance, f.id`);
+  if (!q.hnswIterativeScan) return raw<PoolFactRow>(text, params);
+  const mode = q.hnswIterativeScan;
+  return transaction(async tx => {
+    const iterative = mode !== 'off' && supportsHnswIterativeScan((await tx<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);
+    return withVectorSettings((s, vals) => tx(s, vals), iterative, q.limit, 20_000, () => tx<PoolFactRow>(text, params), undefined, mode);
+  });
+}
+export type {FactRowSqlShape};

@@ -16,10 +16,7 @@
 import { executeRawJsonb } from '../sql-query.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
-import {
-  buildRelationshipStateWrite, temporalKeys,
-  type AssertionRow, type ExistingRow, type RelationshipEvidence, type RelationshipKey, type RelationshipStateWrite, type TransitionRow,
-} from '../link-relationships.ts';
+import { buildRelationshipStateWrite, temporalKeys, type AssertionRow, type ExistingRow, type RelationshipEvidence, type RelationshipKey, type RelationshipStateWrite, type TransitionRow } from '../link-relationships.ts';
 import type { SqlExecutor } from './executor.ts';
 
 type Exec = Pick<SqlExecutor, 'executeRaw'>;
@@ -114,5 +111,9 @@ export async function refreshRelationshipsSql(exec: Exec, keys: Iterable<Relatio
   if (rows.length === 0) return 0;
   return writeLinkRelationshipState(exec, buildRelationshipStateWrite(rows, await readLinkRelationshipEvidence(exec, rows)));
 }
+
+
+
+export * from './link-temporal-producers6a.ts';
 
 export * from './link-temporal-part6a.ts';

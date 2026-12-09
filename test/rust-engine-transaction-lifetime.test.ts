@@ -87,6 +87,20 @@ async function holdWriter(brain: RustBrainDir, slug: string): Promise<{ tx: Prom
 }
 
 describe('Rust engine transaction lifetime', () => {
+  withAddon('catalog identity waits behind the open writer before it can create its secret', async () => {
+    const brain = await openRustBrain();
+    brains.push(brain);
+    const { tx, release } = await holdWriter(brain, 'catalog/held');
+    const identity = brain.engine.readSharedSkillCatalogIdentity();
+    identity.catch(() => undefined);
+    try {
+      expect(await within(identity, 100)).toBe('pending');
+    } finally {
+      release();
+      await tx;
+    }
+    expect((await identity)?.token_secret.length).toBeGreaterThan(0);
+  });
   withAddon('C1: a transaction with a nested transaction still pending rolls back instead of committing', async () => {
     const brain = await openRustBrain();
     brains.push(brain);

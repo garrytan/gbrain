@@ -38,6 +38,7 @@ import { fileMatchesSnapshot } from './page-prepare.ts';
 import { twinMergeConflicts } from './twin-merge.ts';
 import { literalPathspecs } from '../git-env.ts';
 import { privateSnapshotFilterFragment } from '../search/private-visibility.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export interface MovedPageRef { page_id: number; slug: string; revision: string; path: string }
 export type MovedEvidence = 'same_commit' | 'first_commit' | 'renamed_contained' | 'named_contained';
@@ -222,8 +223,7 @@ export async function readMoveCandidates(engine: BrainEngine, input: { sourceId:
   const named = (ghost: typeof deleted[number]) => (byName.get(basename(ghost.path)) ?? []).filter(path => path !== ghost.path);
   const paths = [...new Set(deleted.flatMap(ghost => [changes.get(ghost.deletion.commit)?.renames.get(ghost.path) ?? '', ...(changes.get(ghost.deletion.commit)?.written.get(blobOf(ghost)) ?? []), ...(history.get(blobOf(ghost))?.written ?? []), ...(byBlob.get(blobOf(ghost)) ?? []),
     ...firsts(ghost), ...named(ghost)].filter(path => path && head.has(path))))];
-  const pages = paths.length ? await engine.executeRaw<{ id: number; slug: string; revision: string; source_path: string }>(`SELECT id, slug, knowledge_revision::text AS revision, source_path FROM pages
-    WHERE source_id=$1 AND deleted_at IS NULL AND source_path=ANY($2::text[])`, [input.sourceId, paths]) : [];
+  const pages = paths.length ? await listLivePagesBySourcePaths(engine, input.sourceId, paths, -1) : [];
   const byPath = new Map(pages.map(page => [page.source_path, { id: Number(page.id), slug: page.slug, revision: String(page.revision) }]));
   const add = (ghost: typeof deleted[number], found: MoveCandidate[], match: MoveMatch, path: string | undefined, linked?: boolean | null) => {
     if (!path || path === ghost.path || !head.has(path) || found.some(candidate => candidate.path === path)) return;
@@ -253,6 +253,13 @@ export async function readMoveCandidates(engine: BrainEngine, input: { sourceId:
     if (found.length) result.found.set(ghost.page_id, found);
   }
   return result;
+}
+
+export async function hasSegmentedHistory(engine: BrainEngine, pageId: number): Promise<boolean> {
+  requireLegacyPart5Sql(engine, 'hasSegmentedHistory');
+  const [storage] = await engine.executeRaw<{ segmented: boolean }>(`SELECT EXISTS (SELECT 1 FROM pages WHERE id=$1 AND body_storage<>'inline')
+    OR EXISTS (SELECT 1 FROM page_versions WHERE page_id=$1 AND body_storage<>'inline') AS segmented`, [pageId]);
+  return storage?.segmented === true;
 }
 
 const nonBlank = (text: string | null | undefined) => (text ?? '').split('\n').map(line => line.trimEnd()).filter(Boolean);
@@ -287,9 +294,7 @@ async function holdsEveryLine(engine: BrainEngine, sourceId: string, oldSlug: st
 /** A held verdict when the pair cannot fold whatever the proof: segmented versions, or access that differs. */
 async function pairRefusal(engine: BrainEngine, old: MovedPageRef, row: { id: number; slug: string; source_path: string },
   held: (reason: MovedHeldReason, detail: string, candidates?: string[]) => MovedPageVerdict): Promise<MovedPageVerdict | null> {
-  const [storage] = await engine.executeRaw<{ segmented: boolean }>(`SELECT EXISTS (SELECT 1 FROM pages WHERE id=$1 AND body_storage<>'inline')
-    OR EXISTS (SELECT 1 FROM page_versions WHERE page_id=$1 AND body_storage<>'inline') AS segmented`, [old.page_id]);
-  if (storage?.segmented) return held('segmented_versions', `${old.path} moved to ${row.source_path}, but page ${old.slug} or one of its saved versions is stored in segments (over 1 MiB), whose body generations belong to ${old.slug} and cannot move to ${row.slug}, so it stays as it is`, [row.slug]);
+  if (await hasSegmentedHistory(engine, old.page_id)) return held('segmented_versions', `${old.path} moved to ${row.source_path}, but page ${old.slug} or one of its saved versions is stored in segments (over 1 MiB), whose body generations belong to ${old.slug} and cannot move to ${row.slug}, so it stays as it is`, [row.slug]);
   const access = await engine.executeRaw<{ id: number; readers: unknown; folder: unknown; readable_by: unknown; world: boolean }>(`SELECT p.id, p.page_readers AS readers, p.folder_rule_ids AS folder,
     p.frontmatter->'readable_by' AS readable_by, ${privateSnapshotFilterFragment('p')} AS world FROM pages p WHERE p.id=ANY($1::int[])`, [[old.page_id, Number(row.id)]]);
   const key = (id: number) => { const page = access.find(entry => Number(entry.id) === id); return page ? JSON.stringify([page.readers, page.folder, page.readable_by, page.world]) : null; };
@@ -326,6 +331,27 @@ async function containedMove(engine: BrainEngine, input: { sourceId: string; roo
     detail: `moved to ${row.slug}: ${evidence === 'renamed_contained' ? `commit ${short(deletion.commit)} renamed ${old.path} to ${row.source_path}` : `${row.source_path} is the one live file named ${basename(old.path)}`}, and page ${row.slug} holds every line of page ${old.slug}` };
 }
 
+/** Live pages with the old path's basename, considered only after content evidence found no candidate. */
+export async function listLivePagesBySourcePaths(engine: BrainEngine, sourceId: string, paths: string[], pageId: number): Promise<Array<{ id: number; slug: string; revision: string; source_path: string }>> {
+  if (!paths.length) return [];
+  requireLegacyPart5Sql(engine, 'listLivePagesBySourcePaths');
+  return engine.executeRaw<{ id: number; slug: string; revision: string; source_path: string }>(`SELECT id, slug, knowledge_revision::text AS revision, source_path FROM pages
+    WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2 AND source_path=ANY($3::text[]) ORDER BY id`, [sourceId, pageId, paths]);
+}
+
+export async function listLivePagesByFileName(engine: BrainEngine, sourceId: string, pageId: number, name: string): Promise<Array<{ slug: string; source_path: string }>> {
+  requireLegacyPart5Sql(engine, 'listLivePagesByFileName');
+  return engine.executeRaw<{ slug: string; source_path: string }>(`SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2
+    AND source_path IS NOT NULL AND (source_path=$3 OR right(source_path, length($3) + 1)='/' || $3) ORDER BY slug LIMIT 5`, [sourceId, pageId, name]);
+}
+
+/** Live sibling pages with the old page's frontmatter id, when it has one. */
+export async function listLivePagesSharingFrontmatterId(engine: BrainEngine, sourceId: string, pageId: number): Promise<Array<{ slug: string }>> {
+  requireLegacyPart5Sql(engine, 'listLivePagesSharingFrontmatterId');
+  const [own] = await engine.executeRaw<{ id: string | null }>('SELECT frontmatter->>\'id\' AS id FROM pages WHERE id=$1', [pageId]);
+  return own?.id ? engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2 AND frontmatter->>'id'=$3 ORDER BY slug LIMIT 5`, [sourceId, pageId, own.id]) : [];
+}
+
 /**
  * The verdict for one ghost page (`old`: its id, slug, revision and recorded path, relative to the source's canonical
  * root). `provenance` is the path's deletion provenance when the caller already read it (one history walk per window), and
@@ -360,19 +386,14 @@ export async function readMovedPage(engine: BrainEngine, input: { sourceId: stri
   }
   for (const path of same) if (path !== old.path) evidence.set(path, { evidence: 'same_commit', commit });
   const present = inHead(root, [...evidence.keys()]);
-  const rows = present.size ? await engine.executeRaw<{ id: number; slug: string; revision: string; source_path: string }>(`SELECT id, slug, knowledge_revision::text AS revision, source_path
-    FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2 AND source_path=ANY($3::text[]) ORDER BY id`, [sourceId, old.page_id, [...present]]) : [];
+  const rows = present.size ? await listLivePagesBySourcePaths(engine, sourceId, [...present], old.page_id) : [];
   if (present.size > 1) return held('several_candidates', `${present.size} paths in HEAD (${[...present].sort().join(', ')}) started from ${old.path}'s last committed content (blob ${short(blob)}), so which one it moved to is a person's decision`,
     rows.map(row => row.slug));
   if (!rows.length) {
-    const name = basename(old.path);
-    const named = await engine.executeRaw<{ slug: string; source_path: string }>(`SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2
-      AND source_path IS NOT NULL AND (source_path=$3 OR right(source_path, length($3) + 1)='/' || $3) ORDER BY slug LIMIT 5`, [sourceId, old.page_id, name]);
+    const named = await listLivePagesByFileName(engine, sourceId, old.page_id, basename(old.path));
     if (named.length) return contained(held('first_blob_differs', `${named.map(row => row.source_path).join(', ')} has the same file name, but neither its first committed content nor its content in commit ${short(commit)} is ${old.path}'s last committed content (blob ${short(blob)}), so it is not proven to be the moved file`,
       named.map(row => row.slug)));
-    const [own] = await engine.executeRaw<{ id: string | null }>('SELECT frontmatter->>\'id\' AS id FROM pages WHERE id=$1', [old.page_id]);
-    const twins = own?.id ? await engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2 AND frontmatter->>'id'=$3 ORDER BY slug LIMIT 5`,
-      [sourceId, old.page_id, own.id]) : [];
+    const twins = await listLivePagesSharingFrontmatterId(engine, sourceId, old.page_id);
     if (twins.length) return contained(held('same_id_body_differs', `${twins.map(row => row.slug).join(', ')} has the same frontmatter id, but no page started from ${old.path}'s last committed content (blob ${short(blob)}), so the bodies differ and a fold would drop one side's edits`,
       twins.map(row => row.slug)));
     return contained(held('not_moved', `no live page of the source started from ${old.path}'s last committed content (blob ${short(blob)}), so commit ${short(commit)} deleted it rather than moving it`));
@@ -380,8 +401,8 @@ export async function readMovedPage(engine: BrainEngine, input: { sourceId: stri
   const row = rows[0]!;
   const gone = [...first.deleted].filter(path => path !== old.path);
   const back = inHead(root, gone);
-  const others = gone.length ? await engine.executeRaw<{ source_path: string }>(`SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2
-    AND source_path=ANY($3::text[]) ORDER BY source_path`, [sourceId, old.page_id, gone.filter(path => !back.has(path))]) : [];
+  const others = gone.length ? (requireLegacyPart5Sql(engine, 'listLivePagesBySourcePaths'), await engine.executeRaw<{ source_path: string }>(`SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2
+    AND source_path=ANY($3::text[]) ORDER BY source_path`, [sourceId, old.page_id, gone.filter(path => !back.has(path))])) : [];
   if (others.length) return held('shared_survivor', `${[old.path, ...others.map(other => other.source_path)].join(', ')} were deleted holding the same content (blob ${short(blob)}) and each still backs a live page, so which of them moved to ${row.source_path} is a person's decision`, [row.slug]);
   const refused = await pairRefusal(engine, old, row, held);
   if (refused) return refused;

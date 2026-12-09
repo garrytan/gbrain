@@ -51,6 +51,8 @@ import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, sa
 import { filesInCheckout, importAtRevision, labelFileRefusal, writeLabelFile } from './label-write.ts';
 import { PLAN_STATEMENT_MS } from './visibility.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions, type RepairScope } from './core.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 
 export const OPEN_FACTS_INTENT = 'managed_maintenance_open_fact_visibility';
 /** Facts one preview lists and one `--apply --expect` opens (`--limit` sets it, up to OPEN_FACTS_WINDOW_MAX). */
@@ -107,7 +109,8 @@ export function openFactsReasonSql(f: string): string {
 const BASE = (f: string) => `${f}.source_id = $1 AND ${f}.visibility = 'private' AND ${f}.created_at < $2::timestamptz AND ($3::bigint[] IS NULL OR ${f}.id = ANY($3::bigint[]))`;
 
 /** One keyset window of eligible facts: ids in (after, upper], the selected classes, every exclusion in the statement. */
-async function planWindow(engine: BrainEngine, sel: Selection, limit: number, upper: number | null): Promise<PlannedRow[]> {
+export async function planWindow(engine: BrainEngine, sel: Selection, limit: number, upper: number | null): Promise<PlannedRow[]> {
+  requireLegacyPart5Sql(engine, 'listOpenFactsWindow');
   const rows = await engine.executeRaw<{ id: number; row_num: number | null; fact: string; source_markdown_slug: string | null; cls: string }>(
     `SELECT f.id, f.row_num, f.fact, f.source_markdown_slug, ${openFactClassSql('f')} AS cls
     FROM facts f WHERE ${BASE('f')} AND f.id > $4 AND ($5::bigint IS NULL OR f.id <= $5::bigint)
@@ -120,12 +123,14 @@ async function planWindow(engine: BrainEngine, sel: Selection, limit: number, up
 }
 
 /** Every private fact of the selection (any class, any id) counted by class and by the reason it stays private; null when it overran its bound. */
-async function countReasons(engine: BrainEngine, sel: Selection): Promise<{ eligible: Record<string, number>; excluded: Record<string, number> } | null> {
+export async function countReasons(engine: BrainEngine, sel: Selection): Promise<{ eligible: Record<string, number>; excluded: Record<string, number> } | null> {
   let rows: Array<{ cls: string; reason: string; n: number }>;
   try {
+    requireLegacyPart5Sql(engine, 'countOpenFactReasons');
     rows = await engine.executeRaw(`SELECT cls, reason, count(*)::int AS n FROM (SELECT ${openFactClassSql('f')} AS cls, COALESCE(${openFactsReasonSql('f')}, 'eligible') AS reason
       FROM facts f WHERE ${BASE('f')}) x GROUP BY cls, reason ORDER BY cls, reason`, [sel.source_id, sel.created_before, sel.ids], bounded);
   } catch (error) {
+    rethrowCapabilityMissing(error);
     if ((error as { code?: string } | null)?.code === '57014') return null;
     throw error;
   }

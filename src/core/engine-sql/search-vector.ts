@@ -20,4 +20,6 @@ export async function countSearchVectorRows(exec: Exec): Promise<{ pages: number
   return { pages: counts[0]?.pages ?? 0, chunks: counts[0]?.chunks ?? 0 };
 }
 
+
+
 export * from './search-vector-part6a.ts';

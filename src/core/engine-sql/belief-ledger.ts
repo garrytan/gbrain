@@ -1,3 +1,5 @@
+import { factFingerprintV2Sql } from '../facts/withdrawal-schema.ts';
+import { sqlFragment, trustedSql } from './fragment.ts';
 
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
@@ -58,4 +60,31 @@ export async function readOpenBeliefLifetimes(exec: LegacyUnscopedRead, pairs: r
 /** Ends the lifetime if it is still open. */
 export async function endBeliefLifetime(exec: SqlExecutor, lifetime: string): Promise<void> {
   await exec.executeRaw('UPDATE belief_page_lifetimes SET ended_at = clock_timestamp() WHERE page_lifetime = $1::uuid AND ended_at IS NULL', [lifetime]);
+}
+
+export interface BeliefSuppression { id: number; subject_key: string; field: string; purge_request: string; field_hash: string; released_hash: string | null }
+
+export async function readBeliefRedactions(exec: LegacyUnscopedRead, sourceId: string, subjectKeys: readonly string[], fieldHashes: readonly string[]): Promise<BeliefSuppression[]> {
+  const rows = await exec.executeRaw<BeliefSuppression>(`SELECT id, subject_key, field, purge_request::text AS purge_request, field_hash, released_hash
+    FROM belief_redactions WHERE source_id = $1 AND (subject_key = ANY($2::text[]) OR field_hash = ANY($3::text[]))`,
+  [sourceId, [...subjectKeys], [...fieldHashes]]);
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
+}
+
+export async function readBeliefTombstones(exec: LegacyUnscopedRead, sourceId: string, factFps: readonly string[], takeFps: readonly string[]): Promise<string[]> {
+  const rows = await exec.executeRaw<{ fp: string }>(`SELECT fact_hash AS fp FROM fact_purges WHERE source_id = $1 AND fact_hash = ANY($2::text[])
+    UNION SELECT claim_hash AS fp FROM take_purges WHERE source_id = $1 AND claim_hash = ANY($3::text[])`,
+  [sourceId, [...factFps], [...takeFps]]);
+  return rows.map(r => r.fp);
+}
+
+export interface LegacyClaimFingerprintRow { claim: string; fingerprint: string }
+
+export async function readLegacyClaimFingerprints(exec: LegacyUnscopedRead, sourceId: string, claims: readonly string[]): Promise<LegacyClaimFingerprintRow[]> {
+  if (!claims.length) return [];
+  const rows = (await exec.run<{ c: string; v2: string }>(sqlFragment`SELECT x.c, x.v2
+    FROM (SELECT c, gbrain_fact_fingerprint(c) AS fp, ${trustedSql(factFingerprintV2Sql('c'))} AS v2 FROM unnest(${[...claims]}::text[]) AS c) x
+    WHERE x.v2 <> x.fp AND EXISTS (SELECT 1 FROM belief_events e WHERE e.source_id = ${sourceId} AND e.claim_fp = x.v2 AND e.value IS NOT NULL
+      AND gbrain_fact_fingerprint(COALESCE(e.value->>'fact', e.value->>'claim')) = x.fp)`)).rows;
+  return rows.map(r => ({ claim: r.c, fingerprint: r.v2 }));
 }

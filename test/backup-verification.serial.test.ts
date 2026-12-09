@@ -51,6 +51,7 @@ async function repository(name = 'source') {
 function engine(roots: string[]): BrainEngine {
   return {
     kind: 'pglite',
+    countBrainLivePages: async () => 1,
     executeRaw: async (sql: string) => sql.includes('FROM pages') ? [{ n: 1 }]
       : roots.map((root, i) => ({ id: `fixture-${i}`, name: 'fixture', local_path: root, archived: false, config: {} })),
   } as unknown as BrainEngine;

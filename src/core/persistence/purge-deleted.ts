@@ -12,7 +12,7 @@ import { readBackgroundPauseShare, resolveAdmissionOrigin } from './admission-or
 import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { linkStreamSlugs, redactExpiredPageJournal } from './page-purge.ts';
-import { identityDowngradePurgeHold } from '../sync-identity-downgrades.ts';
+import { identityDowngradePurgeHold } from '../engine-sql/identity-downgrade-purge-hold.ts';
 import { atomRetirementPurgeHold } from './atom-retirement-hold.ts';
 import { derivedRetirementPurgeHold } from './derived-retirement-hold.ts';
 import { faultPoint } from './fault-points.ts';
