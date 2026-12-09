@@ -1140,13 +1140,13 @@ describe('a Rust owner whose engine does not report persistence_journal', () => 
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test('a serve on that engine starts no persistence listener', async () => {
+  test('a serve on that engine starts its owner listener but keeps whole-operation delegation disabled', async () => {
     await withEnv({ GBRAIN_HOME: dir, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
       const provider = { brainId: '10000000-0000-4000-8000-0000000000bb', dispatch: async () => ({}) } as never;
       const binding = await bindResolveIpcForServe(rust as unknown as BrainEngine, 'default', provider);
       try {
-        expect(binding.persistence ?? null).toBeNull();
-        expect(existsSync(persistenceSocketPathForConfig(config)!)).toBe(false);
+        expect(binding.persistence).toBeDefined();
+        expect(existsSync(persistenceSocketPathForConfig(config)!)).toBe(true);
       } finally { binding.close(); }
     });
   });
@@ -1166,8 +1166,8 @@ describe('a Rust owner whose engine does not report persistence_journal', () => 
       const calls: Array<[string, (e: BrainEngine) => Promise<unknown>]> = [
         ['executeRaw', e => e.executeRaw('SELECT 1')],
         // transaction is served in process now; a client refuses it with the owner-socket refusal (tested elsewhere).
-        // A member the Rust store does not serve (raw_sql until it does): readStoredBodyBytes.
-        ['readStoredBodyBytes', e => (e as unknown as { readStoredBodyBytes(...a: unknown[]): Promise<unknown> }).readStoredBodyBytes(1)],
+        // A member the Rust store does not serve: this remains an immediate local refusal.
+        ['readPlainSyncSource', e => e.readPlainSyncSource('default')],
       ];
       for (const [member, call] of calls) {
         expect(member in STORE_MEMBERS).toBe(false);
