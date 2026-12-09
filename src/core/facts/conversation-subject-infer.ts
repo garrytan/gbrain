@@ -20,7 +20,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { FactVisibility } from './visibility.ts';
-import { appendContextNote, inferFactSubject, isEntityInferenceEnabled, type InferResult } from './subject-infer.ts';
+import { appendContextNote, inferFactSubject, isEntityInferenceEnabled, type InferMissReason, type InferResult } from './subject-infer.ts';
 import { inferenceNote } from './subject-infer-write.ts';
 import { isFactWithdrawn } from './withdrawal.ts';
 import { isNullLikeEntity } from './write-single.ts';
@@ -62,13 +62,16 @@ export async function inferSubjectFromHints(engine: BrainEngine, sourceId: strin
   return await isFactWithdrawn(engine, sourceId, visibility, fact, named[0]!.slug) ? null : named[0]!.slug;
 }
 
+export type ConversationInferMiss = { reason: InferMissReason | 'withdrawn'; resolved: string[] };
+
 export async function inferConversationSubjects<T extends { fact: string; entity_slug?: string | null; context?: string | null }>(
-  engine: BrainEngine, sourceId: string, visibility: FactVisibility, rows: T[]): Promise<T[]> {
+  engine: BrainEngine, sourceId: string, visibility: FactVisibility, rows: T[], misses?: Map<number, ConversationInferMiss>): Promise<T[]> {
   if (!rows.length || !(await isEntityInferenceEnabled(engine))) return rows;
   const out: T[] = [];
-  for (const row of rows) {
+  for (const [i, row] of rows.entries()) {
     if (!isNullLikeEntity(row.entity_slug)) { out.push(row); continue; }
     const inferred = await inferConversationSubject(engine, sourceId, visibility, row.fact);
+    if (inferred.slug === null) misses?.set(i, { reason: inferred.reason, resolved: inferred.resolved });
     out.push(inferred.slug === null ? row : { ...row, entity_slug: inferred.slug, context: appendContextNote(row.context, inferenceNote(inferred.via)) });
   }
   return out;

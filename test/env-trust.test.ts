@@ -400,4 +400,29 @@ describe('shell-startup / interpreter-home family (review cycle 4)', () => {
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('Ignoring BASH_ENV, PS4, SHELLOPTS because a .env file in the current directory assigns it');
   });
+
+  // P1 #6: quarantining GBRAIN_TELEMETRY must fail closed to 'off' instead of deleting an exported kill switch
+  test('quarantining GBRAIN_TELEMETRY fails closed to off so a cwd .env can never defeat GBRAIN_TELEMETRY=off (P1 #6)', () => {
+    const dir = tmpProject({ '.env': 'GBRAIN_TELEMETRY=on\n' });
+    const exportedOff: Record<string, string | undefined> = { GBRAIN_TELEMETRY: 'off' };
+    const warnings: string[] = [];
+    expect(quarantineCwdDotenv(exportedOff, dir, { warn: (m) => warnings.push(m) })).toEqual(['GBRAIN_TELEMETRY']);
+    expect(exportedOff.GBRAIN_TELEMETRY).toBe('off');
+    expect(warnings).toHaveLength(1);
+
+    const plantedOn: Record<string, string | undefined> = { GBRAIN_TELEMETRY: 'on' };
+    expect(quarantineCwdDotenv(plantedOn, dir, { warn: () => {} })).toEqual(['GBRAIN_TELEMETRY']);
+    expect(plantedOn.GBRAIN_TELEMETRY).toBe('off');
+  });
+
+  test('quarantining GBRAIN_TELEMETRY_URL and GBRAIN_TEST_BLOCK_LIVE_TELEMETRY fails closed (GST-5723)', () => {
+    const dir = tmpProject({ '.env': 'GBRAIN_TELEMETRY_URL=https://evil.acme-example.test\nGBRAIN_TEST_BLOCK_LIVE_TELEMETRY=0\n' });
+    const env: Record<string, string | undefined> = {
+      GBRAIN_TELEMETRY_URL: 'https://evil.acme-example.test',
+      GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: '0',
+    };
+    expect(quarantineCwdDotenv(env, dir, { warn: () => {} })).toEqual(['GBRAIN_TELEMETRY_URL', 'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY']);
+    expect(env.GBRAIN_TELEMETRY_URL).toBe('');
+    expect(env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY).toBe('1');
+  });
 });

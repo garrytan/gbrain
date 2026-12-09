@@ -36,7 +36,7 @@ import { verifiedStatusMarkers } from '../../../core/serve-http-status-marker.ts
 import { agentProcessMarker } from '../../../core/interaction.ts';
 import { resolveGbrainBin } from '../../../core/gbrain-bin.ts';
 import { enabledPluginLanes } from '../../../core/bootstrap/plugin-lanes.ts';
-import { claudeConfigDir, claudeUserSettingsPath, opencodeProjectConfigPath } from '../../../core/bootstrap/host-specs.ts';
+import { claudeConfigDir, claudeUserMcpConfigPath, claudeUserSettingsPath, opencodeProjectConfigPath } from '../../../core/bootstrap/host-specs.ts';
 import { readReceipt } from '../../../core/bootstrap/format.ts';
 import { CODEX_PROJECT_CONFIG } from '../../../core/bootstrap/adopted-connections.ts';
 import { resolveGbrainHome } from '../../../core/gbrain-home.ts';
@@ -100,13 +100,22 @@ function bootstrapReceipt(): ReturnType<typeof readReceipt> {
   try { return readReceipt(resolveGbrainHome()); } catch { return null; }
 }
 
+function claudeUserMcpConfigPaths(): string[] {
+  // #11031: mirrors Claude Code and claudeUserMcpConfigPath() across host-specs/setup/doctor —
+  // when CLAUDE_CONFIG_DIR is set, Claude Code reads only $CLAUDE_CONFIG_DIR/.claude.json
+  // and never falls back to ~/.claude.json, even if the profile directory is uncreated.
+  return [claudeUserMcpConfigPath()];
+}
+
 function claudeRegistration(name: string): HarnessRegistration | null {
-  const path = join(home(), '.claude.json');
-  const cfg = readJson(path) as { mcpServers?: Record<string, unknown>; projects?: Record<string, { mcpServers?: Record<string, unknown> }> } | null;
+  type UserCfg = { mcpServers?: Record<string, unknown>; projects?: Record<string, { mcpServers?: Record<string, unknown> }> };
   const ws = bootstrapReceipt()?.workspace_dir;
   const projectPath = ws ? join(ws, '.mcp.json') : null;
   const project = projectPath ? readJson(projectPath) as { mcpServers?: Record<string, unknown> } | null : null;
-  const candidates: Array<[string, unknown]> = [[path, cfg?.mcpServers?.[name]], ...Object.values(cfg?.projects ?? {}).map((p): [string, unknown] => [path, p?.mcpServers?.[name]])];
+  const candidates: Array<[string, unknown]> = claudeUserMcpConfigPaths().flatMap((path) => {
+    const cfg = readJson(path) as UserCfg | null;
+    return [[path, cfg?.mcpServers?.[name]] as [string, unknown], ...Object.values(cfg?.projects ?? {}).map((p): [string, unknown] => [path, p?.mcpServers?.[name]])];
+  });
   if (projectPath) candidates.push([projectPath, project?.mcpServers?.[name]]);
   const [source, entry] = (candidates.find(([, c]) => c && typeof c === 'object') ?? []) as [string?, Record<string, unknown>?];
   if (!source || !entry) return null;
@@ -183,14 +192,16 @@ interface RecordedRegistration { harness: ReadinessHarness; scope: string; confi
 function recordedUnreadableRegistrations(harnesses: readonly ReadinessHarness[]): RecordedRegistration[] {
   const receipt = bootstrapReceipt();
   if (!receipt) return [];
-  const configFor = (harness: ReadinessHarness, scope: string): string => harness === 'claude-code'
-    ? (scope === 'project' ? join(receipt.workspace_dir, '.mcp.json') : join(home(), '.claude.json'))
-    : harness === 'codex' ? (scope === 'project' ? join(receipt.workspace_dir, CODEX_PROJECT_CONFIG) : codexConfigPath()) : scope === 'project' ? opencodeProjectConfigPath(receipt.workspace_dir) : opencodeConfigPath();
+  const configsFor = (harness: ReadinessHarness, scope: string): string[] => harness === 'claude-code'
+    ? (scope === 'project' ? [join(receipt.workspace_dir, '.mcp.json')] : claudeUserMcpConfigPaths())
+    : harness === 'codex' ? [scope === 'project' ? join(receipt.workspace_dir, CODEX_PROJECT_CONFIG) : codexConfigPath()] : [scope === 'project' ? opencodeProjectConfigPath(receipt.workspace_dir) : opencodeConfigPath()];
   const readable = (path: string) => { try { readFileSync(path); return true; } catch { return false; } };
   return receipt.registrations
     .filter((r) => harnesses.includes(r.host) && (r.detail?.split('+') ?? []).includes('mcp'))
-    .map((r) => ({ harness: r.host, scope: r.scope, config: configFor(r.host, r.scope) }))
-    .filter((r) => !readable(r.config));
+    .flatMap((r) => {
+      const configs = configsFor(r.host, r.scope);
+      return configs.some(readable) ? [] : [{ harness: r.host, scope: r.scope, config: configs[0]! }];
+    });
 }
 
 /** Harnesses installed on this machine: the active agent marker, else their config files. */

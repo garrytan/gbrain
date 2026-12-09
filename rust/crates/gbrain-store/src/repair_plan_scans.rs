@@ -16,7 +16,7 @@ use crate::error::Result;
 use crate::kv::KvRead;
 use crate::page_body::{in_generation, manifest_rows, read_body_state, tiling};
 use crate::pages::{PageRecord, all_pages};
-use crate::persistence::{all_requests, list_op_checkpoint_records_in};
+use crate::persistence::{all_requests, list_op_checkpoint_records_in, uuid_param};
 use crate::sources::{all_sources, read_source};
 use serde::Serialize;
 use serde_json::Value;
@@ -83,9 +83,6 @@ pub struct RepairBusyRows {
     pub cursors: Vec<RepairBusyCursor>,
     pub held: Vec<String>,
 }
-
-/// The request states that keep a request open (`state IN (...)` of the busy read).
-const OPEN_STATES: [&str; 4] = ["queued", "deferred", "running", "recovering"];
 
 fn live(page: &PageRecord) -> bool {
     page.deleted_at_us.is_none()
@@ -294,23 +291,42 @@ impl Store {
         Ok(out.into_iter().map(|(_, _, hold)| hold).collect())
     }
 
-    /// `readRepairBusyRows(sourceId, incarnation)`: the open requests of the source (queued,
-    /// deferred, running or recovering, or carrying a recovery) by sequence; the unfinished
-    /// `managed-sync` cursors of the source at `incarnation`; and, when a cursor is open, the paths
-    /// of its `sync-hold` records at `incarnation`. Cursors and holds sort by fingerprint in byte
-    /// order, the key order of the scan.
+    /// `readRepairBusyRows(sourceId, incarnation, excludeIds, ignoreNonSyncQueued)`: the open
+    /// requests of the source (queued, deferred, running or recovering, or carrying a recovery)
+    /// by sequence, excluding `excludeIds` and optionally ignoring unrelated queued work; the
+    /// unfinished `managed-sync` cursors of the source at `incarnation`; and, when a cursor is
+    /// open, the paths of its `sync-hold` records at `incarnation`. Cursors and holds sort by
+    /// fingerprint in byte order, the key order of the scan.
     pub fn read_repair_busy_rows(
         &self,
         source_id: &str,
         incarnation: &str,
+        exclude_ids: &[String],
+        ignore_non_sync_queued: bool,
     ) -> Result<RepairBusyRows> {
         let read = self.read()?;
+        let excluded: BTreeSet<String> = exclude_ids
+            .iter()
+            .map(|id| uuid_param(id, "repair busy exclude id"))
+            .collect::<Result<_>>()?;
         let mut requests: Vec<_> = all_requests(&*read)?
             .into_iter()
             .filter(|r| {
                 r.source_id == source_id
-                    && (OPEN_STATES.contains(&r.state.as_str())
-                        || r.extra.get("recovery").is_some_and(|v| !v.is_null()))
+                    && !excluded.contains(&r.id)
+                    && (r.extra.get("recovery").is_some_and(|v| !v.is_null())
+                        || matches!(r.state.as_str(), "deferred" | "running" | "recovering")
+                        || (!ignore_non_sync_queued && r.state == "queued")
+                        || (ignore_non_sync_queued
+                            && r.state == "queued"
+                            && (r.operation == "submit_job"
+                                || r.intent
+                                    .get("kind")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|kind| kind.starts_with("managed_sync_"))
+                                || r.intent
+                                    .as_object()
+                                    .is_some_and(|intent| intent.contains_key("renameFrom")))))
             })
             .collect();
         requests.sort_by_key(|r| r.sequence);

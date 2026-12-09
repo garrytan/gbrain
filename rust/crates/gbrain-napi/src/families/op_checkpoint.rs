@@ -315,16 +315,23 @@ impl Brain {
         })
     }
 
-    /// `readRepairBusyRows(sourceId, incarnation)`.
+    /// `readRepairBusyRows(sourceId, incarnation, excludeIds, ignoreNonSyncQueued)`.
     #[napi]
     pub fn read_repair_busy_rows<'env>(
         &self,
         env: &'env Env,
         source_id: String,
         incarnation: String,
+        exclude_ids: Vec<String>,
+        ignore_non_sync_queued: bool,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.read_repair_busy_rows(&source_id, &incarnation)
+            s.read_repair_busy_rows(
+                &source_id,
+                &incarnation,
+                &exclude_ids,
+                ignore_non_sync_queued,
+            )
         })
     }
 

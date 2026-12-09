@@ -41,7 +41,7 @@ export interface Migration {
    * EXISTS / ALTER ... IF NOT EXISTS / INSERT ... ON CONFLICT, so re-running
    * is safe). Explicit `idempotent: false` blocks the verify-hook
    * self-healing path from re-running a destructive migration; the runner
-   * surfaces `MigrationDriftError` and requires `--skip-verify` to force.
+   * surfaces `MigrationDriftError` so the operator can repair the drift.
    *
    * NEW migrations should declare this explicitly; the CONTRIBUTING
    * migration template lists it as required for clarity.

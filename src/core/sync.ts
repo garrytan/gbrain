@@ -346,10 +346,32 @@ function globToRegex(pattern: string): RegExp {
   return new RegExp(regex);
 }
 
+const GLOB_REGEX_CACHE_MAX = 4096;
+const globRegexCache = new Map<string, RegExp>();
+const globRegexKeys: string[] = [];
+let globRegexEvictState = 0x9e3779b9;
+
+function cachedGlobToRegex(pattern: string): RegExp {
+  const cached = globRegexCache.get(pattern);
+  if (cached) return cached;
+  const compiled = globToRegex(pattern);
+  if (globRegexCache.size >= GLOB_REGEX_CACHE_MAX) {
+    globRegexEvictState = (Math.imul(globRegexEvictState, 1664525) + 1013904223) >>> 0;
+    const slot = (globRegexEvictState >>> 20) & (GLOB_REGEX_CACHE_MAX - 1);
+    const evicted = globRegexKeys[slot];
+    if (evicted !== undefined) globRegexCache.delete(evicted);
+    globRegexKeys[slot] = pattern;
+  } else {
+    globRegexKeys.push(pattern);
+  }
+  globRegexCache.set(pattern, compiled);
+  return compiled;
+}
+
 export function matchesAnyGlob(path: string, patterns?: string[]): boolean {
   if (!patterns || patterns.length === 0) return false;
   const normalized = path.replace(/\\/g, '/');
-  return patterns.some((pattern) => globToRegex(pattern).test(normalized));
+  return patterns.some((pattern) => cachedGlobToRegex(pattern).test(normalized));
 }
 
 /**

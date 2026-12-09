@@ -371,7 +371,7 @@ function Postgres(a, b) {
     if (ending)
       throw Errors.connection('CONNECTION_ENDED', options, options)
     const sql = open.length
-      ? claim(open.shift())
+      ? claim(open.pop())
       : await new Promise((resolve, reject) => {
         let settled = false
         const query = {
@@ -576,8 +576,10 @@ function Postgres(a, b) {
     if (ending)
       return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
 
+    // GBrain: the most recently idle connection takes the next statement, so a lightly used pool keeps one warm
+    // connection and the rest close through idle_timeout instead of each being touched in turn.
     if (open.length)
-      return go(open.shift(), query)
+      return go(open.pop(), query)
 
     if (closed.length)
       return connect(closed.shift(), query)

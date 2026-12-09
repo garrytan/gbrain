@@ -22,7 +22,7 @@ import { VERSION } from '../../version.ts';
 import { defaultComputeDigest } from '../binary-self-update.ts';
 import { OperationError } from '../ops/contract.ts';
 import { addonMismatch, addonMissing } from './addon-errors.ts';
-import { parseRustAddonManifest, RELEASE_ADDON_TARGETS, RUST_ENGINE_ABI, type RustAddonManifest } from './addon-manifest.ts';
+import { parseRustAddonManifest, RELEASE_ADDON_TARGETS, RUST_ABORTED_TRANSACTION_REVISION, RUST_ENGINE_ABI, type RustAddonManifest } from './addon-manifest.ts';
 import { detectAddonTarget } from './addon-target.ts';
 
 /** What the loader reads from the addon; the crate's exports (rust/crates/gbrain-napi) beyond these are for the engine. */
@@ -151,6 +151,17 @@ function load(path: string, expected: Expected, deps: RustAddonLoaderDeps, befor
   }
   if (expected.manifest && addon.engineBuild !== expected.manifest.engine_build) {
     throw addonMismatch('engine_build', `The Rust engine addon at ${path} is engine_build ${String(addon.engineBuild)}; the gbrain v${expected.manifest.gbrain_version} release names ${expected.manifest.engine_build}.`);
+  }
+  // A build from source older than the rollback-only transaction state reports the same engine_abi. The engine's
+  // transaction settings members and its commit call checkTransaction, and rely on the store refusing every call on such
+  // a transaction (the revision); a local build through the development override is checked too, so refuse it here
+  // rather than accept calls on a transaction that must only roll back.
+  if (typeof (addon.Brain as { prototype?: { checkTransaction?: unknown } } | undefined)?.prototype?.checkTransaction !== 'function') {
+    throw addonMismatch('engine_abi', `The Rust engine addon at ${path} reports engine_abi ${RUST_ENGINE_ABI} but its Brain has no checkTransaction member, so it was built from older source than this gbrain.`);
+  }
+  const revision = addon.abortedTransactionRevision;
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < RUST_ABORTED_TRANSACTION_REVISION) {
+    throw addonMismatch('engine_abi', `The Rust engine addon at ${path} reports engine_abi ${RUST_ENGINE_ABI} but abortedTransactionRevision ${String(revision)}; this gbrain needs ${RUST_ABORTED_TRANSACTION_REVISION}, so it was built from older source than this gbrain.`);
   }
   const after = addonFileIdentity(path); // a file that changed while it was loaded (or since it was checked, or since this process first opened the path) names no identity: its bytes may not be the code loaded
   return { addon, file: before !== null && before === after && first === before ? { path, identity: before, ...(selection ? { selection } : {}) } : null };

@@ -25,6 +25,7 @@ const COMPACTION_PATH = [
   'src/core/context/corpus-segments.ts',
   'src/core/context/corpus-source.ts',
   'src/core/context/corpus-windows.ts',
+  'src/core/context/folding.ts',
   'src/core/context/hook-heartbeat.ts',
   'src/core/context/reflex.ts',
   'src/core/context/resolve-ipc.ts',

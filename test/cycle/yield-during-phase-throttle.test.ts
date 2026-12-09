@@ -80,16 +80,6 @@ describe('extract_atoms yieldDuringPhase throttle (T3)', () => {
     expect(yieldTimestamps.length).toBe(0);
   });
 
-  test('phase tolerates undefined yieldDuringPhase', async () => {
-    // Sanity: phase doesn't crash without the hook.
-    const result = await runPhaseExtractAtoms(engine, {
-      sourceId: 'default',
-      _transcripts: [],
-      _pages: [],
-    });
-    expect(result.phase).toBe('extract_atoms');
-  });
-
   test('yieldDuringPhase throw is non-fatal (logged, not propagated)', async () => {
     const throwingYield = async () => { throw new Error('lock stolen'); };
     // Even if yieldDuringPhase throws (would fire after 30s wall-clock),

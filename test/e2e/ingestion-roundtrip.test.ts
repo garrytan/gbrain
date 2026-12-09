@@ -27,6 +27,11 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import { IngestionDaemon, type IngestionDispatcher } from '../../src/core/ingestion/daemon.ts';
 import { createInboxFolderSource } from '../../src/core/ingestion/sources/inbox-folder.ts';
+import {
+  buildSyntheticDocx,
+  buildSyntheticXlsx,
+  buildSyntheticPptx,
+} from '../helpers/synthetic-documents.ts';
 import { watch, type ChokidarOptions, type FSWatcher } from 'chokidar';
 
 // E2E determinism: force chokidar into polling mode via the source's
@@ -329,6 +334,99 @@ describe('ingestion roundtrip — multi-source coordination', () => {
     expect(fromB).toBeDefined();
     expect(fromA?.content).toContain('content from A');
     expect(fromB?.content).toContain('content from B');
+
+    await daemon.stop();
+  }, 15_000);
+
+  test('convertible inbox drops (.docx/.xlsx/.pptx/.csv/.svg) convert cleanly via private snapshots while unrecognized (.yaml/.env) are refused in place without leaking paths', async () => {
+    const { logger, messages } = captureLogger();
+    const snapshotDir = path.join(inboxDir, '.snapshots');
+    const handler = makeIngestCaptureHandler(engine, { snapshotDir });
+    const dispatchedEvents: IngestionEvent[] = [];
+
+    const daemon = new IngestionDaemon({
+      engine,
+      logger,
+      dispatch: captureDispatcher(handler, dispatchedEvents),
+    });
+    daemons.push(daemon);
+
+    fs.mkdirSync(inboxDir, { recursive: true });
+    const source = createInboxFolderSource({
+      inboxDir,
+      debounceMs: 50,
+      awaitStabilityMs: 100,
+      _watchFactory: pollingWatchFactory,
+    });
+    daemon.register({ source });
+
+    const convertibleDrops: Array<[string, Buffer | string]> = [
+      ['proposal.docx', buildSyntheticDocx({ bodyXml: '<w:p><w:r><w:t>Proposal Docx Body</w:t></w:r></w:p>' })],
+      ['model.xlsx', buildSyntheticXlsx({
+        sheets: [{
+          name: 'Summary',
+          rowsXml: '<row r="1"><c r="A1" t="inlineStr"><is><t>Org</t></is></c><c r="B1" t="inlineStr"><is><t>Tier</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>acme-example</t></is></c><c r="B2" t="inlineStr"><is><t>pro</t></is></c></row>',
+        }],
+      })],
+      ['slides.pptx', buildSyntheticPptx({
+        slides: [{
+          id: 1,
+          slideXml: '<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Slide Deck Summary</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+        }],
+      })],
+      ['table.csv', 'org,tier\nwidget-co,enterprise\n'],
+      ['diagram.svg', '<svg xmlns="http://www.w3.org/2000/svg"><title>Diagram</title><text>Architecture Node</text></svg>'],
+    ];
+    for (const [name, body] of convertibleDrops) {
+      fs.writeFileSync(path.join(inboxDir, name), body);
+    }
+
+    const refusedDrops: Array<[string, string]> = [
+      ['config.yaml', 'owner: alice-example\n'],
+      ['.env', 'SYNTHETIC_SECRET=placeholder\n'],
+    ];
+    const refusedPaths = refusedDrops.map(([name, body]) => {
+      const p = path.join(inboxDir, name);
+      fs.writeFileSync(p, body);
+      return p;
+    });
+
+    const mdPath = path.join(inboxDir, 'note.md');
+    const txtPath = path.join(inboxDir, 'memo.txt');
+    fs.writeFileSync(mdPath, '# Inbox markdown note\n\nStill works identically.');
+    fs.writeFileSync(txtPath, 'Plain text inbox memo body.');
+
+    await daemon.start();
+    await waitFor(
+      () =>
+        dispatchedEvents.length >= 7 &&
+        messages.filter((m) => m.level === 'warn' && m.msg.includes('refused unsupported file')).length === refusedPaths.length,
+      15000,
+    );
+
+    expect(dispatchedEvents).toHaveLength(7);
+    const rows = await engine.executeRaw<{ slug: string; compiled_truth: string }>(
+      'SELECT slug, compiled_truth FROM pages ORDER BY slug',
+    );
+    expect(rows).toHaveLength(7);
+    for (const row of rows) {
+      for (const refusedPath of refusedPaths) {
+        expect(row.compiled_truth).not.toContain(refusedPath);
+      }
+      expect(row.compiled_truth).not.toContain(inboxDir);
+      expect(row.compiled_truth).not.toContain('SYNTHETIC_SECRET');
+    }
+    expect(rows.some((r) => r.compiled_truth.includes('Proposal Docx Body'))).toBe(true);
+    expect(rows.some((r) => r.compiled_truth.includes('acme-example'))).toBe(true);
+    expect(rows.some((r) => r.compiled_truth.includes('Slide Deck Summary'))).toBe(true);
+    expect(rows.some((r) => r.compiled_truth.includes('widget-co'))).toBe(true);
+    expect(rows.some((r) => r.compiled_truth.includes('Architecture Node'))).toBe(true);
+    expect(rows.some((r) => r.compiled_truth.includes('Still works identically.'))).toBe(true);
+    expect(rows.some((r) => r.compiled_truth.includes('Plain text inbox memo body.'))).toBe(true);
+
+    for (const refusedPath of refusedPaths) {
+      expect(fs.existsSync(refusedPath)).toBe(true);
+    }
 
     await daemon.stop();
   }, 15_000);

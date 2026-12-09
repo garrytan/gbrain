@@ -15,6 +15,7 @@
 import { parsePricingOverrides } from '../../budget/budget-tracker.ts';
 import type { PricingOverrides } from '../../budget/reservation-cost.ts';
 import { recommendedSlots } from './reference-calibrations.ts';
+import { S9_CONFLICT_BANDS_KEY, validateS9ConflictBandsValue } from './conflict.ts';
 import { SLOT_SPECS } from './slots.ts';
 import { DECIDE_SLOTS, EVIDENCE_CLASSES, type DecideMode, type DecideSlot, type EvidenceClass } from './types.ts';
 
@@ -71,6 +72,7 @@ const GLOBAL_KEYS: Record<string, Validator> = {
   'decide.receipts.retention_days': number(1, 365, true),
   'decide.calibrate.retest_n': number(0, 1000, true),
   'decide.slots.conflict.proposal_floor': number(0, 1),
+  [S9_CONFLICT_BANDS_KEY]: validateS9ConflictBandsValue,
   'decide.slots.conflict.review_withdraw': bool,
   'decide.slots.conflict.review_duplicate_page': bool,
   'decide.slots.conflict.review_duplicate_entity': bool,

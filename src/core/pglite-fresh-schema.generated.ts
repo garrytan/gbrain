@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 354;
+export const PGLITE_FRESH_SCHEMA_VERSION = 349;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -576,33 +576,21 @@ CREATE OR REPLACE FUNCTION public.gbrain_fact_fingerprint(claim text)
  RETURNS text
  LANGUAGE sql
  IMMUTABLE STRICT
-AS \$function\$ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '!"\$%&''()*,-/:;<=>?@[\\]^_\`{|}~‘’‚“”„«»‹›–—―…·•¡¿', '                                               '), '[\\x09-\\x0d \\u0085\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]+', ' ', 'g'), '\\.(?=[. ]|\$)', ' ', 'g'), ' +', ' ', 'g'), ' '), 'UTF8')), 'hex') \$function\$;
+AS \$function\$ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '!"\$%&''()*,-/:;<=>?@[\\]^_\`{|}~‘’‚“”„«»‹›–—―…·•¡¿', '                                               '), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|\$)', ' ', 'g'), ' +', ' ', 'g'), ' '), 'UTF8')), 'hex') \$function\$;
 
 CREATE OR REPLACE FUNCTION public.gbrain_fact_fingerprint_v1(claim text)
  RETURNS text
  LANGUAGE sql
  IMMUTABLE STRICT
 AS \$function\$
-      SELECT CASE WHEN pg_catalog.regexp_replace(claim, '[[:space:]]', '', 'g') OPERATOR(pg_catalog.~) '[\\x09-\\x0d \\u0085\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]' OR NOT pg_catalog.regexp_replace(claim, '[\\x09-\\x0d \\u0085\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]', '', 'g') OPERATOR(pg_catalog.~) '[[:space:]]' THEN pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.regexp_replace(pg_catalog.lower(pg_catalog.btrim(claim)), '[[:space:]]+', ' ', 'g'), 'UTF8')), 'hex') END
+      SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.regexp_replace(pg_catalog.lower(pg_catalog.btrim(claim)), '[[:space:]]+', ' ', 'g'), 'UTF8')), 'hex')
     \$function\$;
-
-CREATE OR REPLACE FUNCTION public.gbrain_fact_fingerprint_v2(claim text)
- RETURNS text
- LANGUAGE sql
- IMMUTABLE STRICT
-AS \$function\$ SELECT CASE WHEN pg_catalog.regexp_replace(claim, '[[:space:]]', '', 'g') OPERATOR(pg_catalog.~) '[\\x09-\\x0d \\u0085\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]' THEN pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '!"\$%&''()*,-/:;<=>?@[\\]^_\`{|}~‘’‚“”„«»‹›–—―…·•¡¿', '                                               '), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|\$)', ' ', 'g'), ' +', ' ', 'g'), ' '), 'UTF8')), 'hex') END \$function\$;
-
-CREATE OR REPLACE FUNCTION public.gbrain_fact_fingerprint_v3(claim text)
- RETURNS text
- LANGUAGE sql
- IMMUTABLE STRICT
-AS \$function\$ SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '!"\$%&''()*,-/:;<=>?@[\\]^_\`{|}~‘’‚“”„«»‹›–—―…·•¡¿', '                                               '), '[\\x09-\\x0d \\u0085\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]+', ' ', 'g'), '\\.(?=[. ]|\$)', ' ', 'g'), ' +', ' ', 'g'), ' '), 'UTF8')), 'hex') \$function\$;
 
 CREATE OR REPLACE FUNCTION public.gbrain_fact_normalize(claim text)
  RETURNS text
  LANGUAGE sql
  IMMUTABLE STRICT
-AS \$function\$ SELECT pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '!"\$%&''()*,-/:;<=>?@[\\]^_\`{|}~‘’‚“”„«»‹›–—―…·•¡¿', '                                               '), '[\\x09-\\x0d \\u0085\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]+', ' ', 'g'), '\\.(?=[. ]|\$)', ' ', 'g'), ' +', ' ', 'g'), ' ') \$function\$;
+AS \$function\$ SELECT pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '!"\$%&''()*,-/:;<=>?@[\\]^_\`{|}~‘’‚“”„«»‹›–—―…·•¡¿', '                                               '), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|\$)', ' ', 'g'), ' +', ' ', 'g'), ' ') \$function\$;
 
 CREATE OR REPLACE FUNCTION public.gbrain_forget_page_retrievals()
  RETURNS trigger
@@ -762,13 +750,12 @@ AS \$function\$
     PERFORM s.id FROM sources s WHERE s.id IN (SELECT i.source_id FROM inserted_facts i) ORDER BY s.id FOR SHARE OF s;
     IF EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id IN (SELECT i.source_id FROM inserted_facts i)) THEN
       WITH n AS MATERIALIZED (
-        SELECT row_number() OVER () AS ord, i.source_id, i.visibility, i.entity_slug, gbrain_fact_fingerprint(i.fact) AS fact_hash,
-          CASE WHEN pg_catalog.regexp_replace(i.fact, '[[:space:]]', '', 'g') OPERATOR(pg_catalog.~) '[\\x09-\\x0d \\u0085\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]' THEN pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(i.fact), '!"\$%&''()*,-/:;<=>?@[\\]^_\`{|}~‘’‚“”„«»‹›–—―…·•¡¿', '                                               '), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|\$)', ' ', 'g'), ' +', ' ', 'g'), ' '), 'UTF8')), 'hex') END AS fact_hash_v2
+        SELECT row_number() OVER () AS ord, i.source_id, i.visibility, i.entity_slug, gbrain_fact_fingerprint(i.fact) AS fact_hash
         FROM inserted_facts i WHERE NOT (i.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND i.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')))
       SELECT n.fact_hash INTO purged FROM n
         WHERE EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id = n.source_id AND p.visibility = n.visibility
           AND (p.subject IN ('*', n.entity_slug) OR COALESCE(strpos(n.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
-    WHERE unbacked_page.source_id = n.source_id AND unbacked_page.slug = n.entity_slug AND unbacked_page.deleted_at IS NULL), false)) AND p.fact_hash IN (n.fact_hash, n.fact_hash_v2))
+    WHERE unbacked_page.source_id = n.source_id AND unbacked_page.slug = n.entity_slug AND unbacked_page.deleted_at IS NULL), false)) AND p.fact_hash = n.fact_hash)
         ORDER BY n.ord LIMIT 1;
       IF purged IS NOT NULL THEN
         RAISE EXCEPTION USING ERRCODE = 'P0001',
@@ -792,13 +779,13 @@ AS \$function\$
       IF EXISTS (WITH n AS MATERIALIZED (
         SELECT i.id, i.source_id, i.visibility, i.entity_slug, i.source_markdown_slug, COALESCE(strpos(i.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
     WHERE unbacked_page.source_id = i.source_id AND unbacked_page.slug = i.entity_slug AND unbacked_page.deleted_at IS NULL), false) AS unbacked,
-          gbrain_fact_fingerprint(i.fact) AS fact_hash, CASE WHEN pg_catalog.regexp_replace(i.fact, '[[:space:]]', '', 'g') OPERATOR(pg_catalog.~) '[\\x09-\\x0d \\u0085\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]' THEN pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(i.fact), '!"\$%&''()*,-/:;<=>?@[\\]^_\`{|}~‘’‚“”„«»‹›–—―…·•¡¿', '                                               '), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|\$)', ' ', 'g'), ' +', ' ', 'g'), ' '), 'UTF8')), 'hex') END AS fact_hash_v2, gbrain_fact_fingerprint_v1(i.fact) AS fact_hash_v1
+          gbrain_fact_fingerprint(i.fact) AS fact_hash, gbrain_fact_fingerprint_v1(i.fact) AS fact_hash_v1
         FROM inserted_facts i WHERE i.expired_at IS NULL),
       m AS (
         SELECT n.id, min(w.withdrawn_at) AS withdrawn_at FROM n JOIN fact_withdrawals w
           ON w.source_id = n.source_id AND w.visibility = n.visibility
           AND (CASE WHEN starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') THEN w.subject = n.source_markdown_slug
-            ELSE (n.unbacked AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR w.subject IN ('*', n.entity_slug) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v2, n.fact_hash_v1)
+            ELSE (n.unbacked AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR w.subject IN ('*', n.entity_slug) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v1)
         GROUP BY n.id) SELECT 1 FROM m) THEN
         IF pg_catalog.row_security_active('facts') THEN
           IF EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['r','w']) AS needed(cmd) WHERE NOT EXISTS (
@@ -816,13 +803,13 @@ AS \$function\$
       WITH n AS MATERIALIZED (
         SELECT i.id, i.source_id, i.visibility, i.entity_slug, i.source_markdown_slug, COALESCE(strpos(i.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
     WHERE unbacked_page.source_id = i.source_id AND unbacked_page.slug = i.entity_slug AND unbacked_page.deleted_at IS NULL), false) AS unbacked,
-          gbrain_fact_fingerprint(i.fact) AS fact_hash, CASE WHEN pg_catalog.regexp_replace(i.fact, '[[:space:]]', '', 'g') OPERATOR(pg_catalog.~) '[\\x09-\\x0d \\u0085\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]' THEN pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(i.fact), '!"\$%&''()*,-/:;<=>?@[\\]^_\`{|}~‘’‚“”„«»‹›–—―…·•¡¿', '                                               '), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|\$)', ' ', 'g'), ' +', ' ', 'g'), ' '), 'UTF8')), 'hex') END AS fact_hash_v2, gbrain_fact_fingerprint_v1(i.fact) AS fact_hash_v1
+          gbrain_fact_fingerprint(i.fact) AS fact_hash, gbrain_fact_fingerprint_v1(i.fact) AS fact_hash_v1
         FROM inserted_facts i WHERE i.expired_at IS NULL),
       m AS (
         SELECT n.id, min(w.withdrawn_at) AS withdrawn_at FROM n JOIN fact_withdrawals w
           ON w.source_id = n.source_id AND w.visibility = n.visibility
           AND (CASE WHEN starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') THEN w.subject = n.source_markdown_slug
-            ELSE (n.unbacked AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR w.subject IN ('*', n.entity_slug) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v2, n.fact_hash_v1)
+            ELSE (n.unbacked AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR w.subject IN ('*', n.entity_slug) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v1)
         GROUP BY n.id)
       UPDATE facts f SET expired_at = m.withdrawn_at, valid_until = LEAST(COALESCE(f.valid_until, m.withdrawn_at), m.withdrawn_at)
         FROM m WHERE f.id = m.id;
@@ -1332,7 +1319,7 @@ AS \$function\$
             AND (CASE WHEN starts_with(COALESCE(NEW.source_markdown_slug, ''), 'memory/members/') THEN subject = NEW.source_markdown_slug
               ELSE subject = '*' OR subject = NEW.entity_slug OR (COALESCE(strpos(NEW.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
     WHERE unbacked_page.source_id = NEW.source_id AND unbacked_page.slug = NEW.entity_slug AND unbacked_page.deleted_at IS NULL), false) AND NOT (starts_with(subject, 'memory/members/') OR subject = 'memory/scope')) END)
-            AND fact_hash IN (gbrain_fact_fingerprint(NEW.fact), CASE WHEN pg_catalog.regexp_replace(NEW.fact, '[[:space:]]', '', 'g') OPERATOR(pg_catalog.~) '[\\x09-\\x0d \\u0085\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]' THEN pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(NEW.fact), '!"\$%&''()*,-/:;<=>?@[\\]^_\`{|}~‘’‚“”„«»‹›–—―…·•¡¿', '                                               '), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|\$)', ' ', 'g'), ' +', ' ', 'g'), ' '), 'UTF8')), 'hex') END, gbrain_fact_fingerprint_v1(NEW.fact));
+            AND fact_hash IN (gbrain_fact_fingerprint(NEW.fact), gbrain_fact_fingerprint_v1(NEW.fact));
         IF withdrawn IS NOT NULL THEN
           NEW.expired_at := withdrawn;
           NEW.valid_until := LEAST(COALESCE(NEW.valid_until, withdrawn), withdrawn);
@@ -1435,7 +1422,7 @@ AS \$function\$
       WHERE source_id = NEW.source_id AND visibility = NEW.visibility
         AND (subject = '*' OR subject = NEW.entity_slug OR COALESCE(strpos(NEW.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
     WHERE unbacked_page.source_id = NEW.source_id AND unbacked_page.slug = NEW.entity_slug AND unbacked_page.deleted_at IS NULL), false))
-        AND fact_hash IN (gbrain_fact_fingerprint(NEW.fact), CASE WHEN pg_catalog.regexp_replace(NEW.fact, '[[:space:]]', '', 'g') OPERATOR(pg_catalog.~) '[\\x09-\\x0d \\u0085\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]' THEN pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(NEW.fact), '!"\$%&''()*,-/:;<=>?@[\\]^_\`{|}~‘’‚“”„«»‹›–—―…·•¡¿', '                                               '), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|\$)', ' ', 'g'), ' +', ' ', 'g'), ' '), 'UTF8')), 'hex') END)) THEN
+        AND fact_hash = gbrain_fact_fingerprint(NEW.fact)) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0001',
         MESSAGE = 'purged_content: this claim was purged from this source and cannot be saved again',
         DETAIL = json_build_object('table', 'facts', 'hash8', left(gbrain_fact_fingerprint(NEW.fact), 8))::text;
@@ -1503,7 +1490,7 @@ AS \$function\$
     SELECT p.source_id, p.slug INTO src, subj FROM pages p WHERE p.id = NEW.page_id;
     IF src IS NOT NULL AND EXISTS (SELECT 1 FROM take_purges
       WHERE source_id = src AND (subject = '*' OR subject = subj)
-        AND claim_hash IN (gbrain_fact_fingerprint(NEW.claim), CASE WHEN pg_catalog.regexp_replace(NEW.claim, '[[:space:]]', '', 'g') OPERATOR(pg_catalog.~) '[\\x09-\\x0d \\u0085\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]' THEN pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(NEW.claim), '!"\$%&''()*,-/:;<=>?@[\\]^_\`{|}~‘’‚“”„«»‹›–—―…·•¡¿', '                                               '), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|\$)', ' ', 'g'), ' +', ' ', 'g'), ' '), 'UTF8')), 'hex') END)) THEN
+        AND claim_hash = gbrain_fact_fingerprint(NEW.claim)) THEN
       RAISE EXCEPTION USING ERRCODE = 'P0001',
         MESSAGE = 'purged_content: this take claim was purged from this source and cannot be saved again',
         DETAIL = json_build_object('table', 'takes', 'hash8', left(gbrain_fact_fingerprint(NEW.claim), 8))::text;
@@ -5286,7 +5273,7 @@ ALTER SEQUENCE public."open_loops_id_seq" OWNED BY public.open_loops.id;
 
 ALTER SEQUENCE public."page_aliases_id_seq" OWNED BY public.page_aliases.id;
 
-SELECT setval('public."page_generation_clock_seq"', 9, true);
+SELECT setval('public."page_generation_clock_seq"', 8, true);
 
 SELECT nextval('public."page_generation_clock_seq"') WHERE '__FTS_LANGUAGE__' <> 'english';
 
@@ -5371,7 +5358,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '354');
+INSERT INTO public.config (key, value) VALUES ('version', '349');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -6685,15 +6672,11 @@ CREATE INDEX idx_oauth_tokens_expiry ON public.oauth_tokens USING btree (expires
 
 CREATE INDEX idx_oauth_tokens_family ON public.oauth_tokens USING btree (family_id) WHERE (family_id IS NOT NULL);
 
-CREATE INDEX idx_page_projection_jobs_slug_c ON public.page_projection_jobs USING btree (source_incarnation, slug COLLATE "C");
-
 CREATE INDEX idx_pages_frontmatter ON public.pages USING gin (frontmatter);
 
 CREATE INDEX idx_pages_projection_pending ON public.pages USING btree (source_id, page_kind, slug) WHERE ((deleted_at IS NULL) AND (text_projection_revision IS DISTINCT FROM knowledge_revision));
 
 CREATE INDEX idx_pages_projection_waiting ON public.pages USING btree (source_id, page_kind, slug) WHERE ((deleted_at IS NULL) AND (text_projection_revision IS DISTINCT FROM knowledge_revision) AND (text_projection_revision IS DISTINCT FROM '__ACTIVATION_SERVED_REVISION__'::uuid));
-
-CREATE INDEX idx_pages_projection_waiting_words ON public.pages USING gin (lower(((COALESCE(title, ''::text) || ' '::text) || slug)) gin_trgm_ops) WITH (fastupdate=off) WHERE ((deleted_at IS NULL) AND (text_projection_revision IS DISTINCT FROM knowledge_revision) AND (text_projection_revision IS DISTINCT FROM '__ACTIVATION_SERVED_REVISION__'::uuid));
 
 CREATE INDEX idx_pages_search ON public.pages USING gin (search_vector);
 
@@ -6702,8 +6685,6 @@ CREATE INDEX idx_pages_slug_basename ON public.pages USING btree (source_id, reg
 CREATE INDEX idx_pages_slug_trgm ON public.pages USING gin (slug gin_trgm_ops);
 
 CREATE INDEX idx_pages_source_id ON public.pages USING btree (source_id);
-
-CREATE INDEX idx_pages_source_slug_c ON public.pages USING btree (source_id, slug COLLATE "C");
 
 CREATE INDEX idx_pages_source_type ON public.pages USING btree (source_id, type) WHERE (deleted_at IS NULL);
 
@@ -6907,6 +6888,8 @@ CREATE INDEX persistence_effects_pending ON public.persistence_effects USING btr
 
 CREATE INDEX persistence_effects_recovery ON public.persistence_effects USING btree (worktree_id) WHERE (recovery IS NOT NULL);
 
+CREATE INDEX persistence_effects_unfinished ON public.persistence_effects USING btree (request_id) WHERE (state <> 'committed'::text);
+
 CREATE INDEX persistence_requests_atom_run ON public.persistence_requests USING btree (source_id, ((intent ->> 'runKey'::text))) WHERE ((intent ->> 'kind'::text) ~~ 'managed_atom_%'::text);
 
 CREATE INDEX persistence_requests_committed_seen ON public.persistence_requests USING btree (COALESCE(published_at, completed_at)) WHERE (state = 'committed'::text);
@@ -6936,8 +6919,6 @@ CREATE INDEX persistence_requests_request_id ON public.persistence_requests USIN
 CREATE INDEX persistence_requests_slug_intent ON public.persistence_requests USING btree (source_id, slug, sequence) WHERE ((intent IS NOT NULL) AND (NOT compacted));
 
 CREATE INDEX persistence_requests_slug_sequence ON public.persistence_requests USING btree (source_id, slug, sequence);
-
-CREATE INDEX persistence_requests_source_slug_c ON public.persistence_requests USING btree (source_id, slug COLLATE "C");
 
 CREATE INDEX persistence_requests_sync_run_committed ON public.persistence_requests USING btree (source_id, ((intent ->> 'runId'::text)), ((intent ->> 'index'::text))) WHERE ((state = 'committed'::text) AND (intent ? 'runId'::text));
 
@@ -7595,9 +7576,9 @@ ANALYZE public.op_checkpoints;
 
 ANALYZE public.open_loops;
 
-ANALYZE public.page_projection_jobs;
-
 ANALYZE public.pages;
+
+ANALYZE public.persistence_effects;
 
 ANALYZE public.persistence_requests;
 

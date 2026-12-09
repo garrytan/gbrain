@@ -47,6 +47,10 @@ const PLAIN: Record<string, string> = {
   'src/core/rust-engine/store-members/belief-purge-ledger.ts (module) privatePagesFilterFragment': 'maintenance: the Rust member of the purge version classification names the no-caller page policy it serves',
   'src/core/rust-engine/store-members/belief-purge-ledger.ts listPurgeCarrierVersions privatePagesFilterFragment': 'maintenance: classifies the purged versions of a fact purge on the Rust engine, under the same no-caller page policy',
   'src/core/rust-engine/store-members/private-provenance.ts storePageTextPolicy privatePagesFilterFragment': 'classification: renders the remote read floor text so the store judges it as a record with no readers; the text is only compared, and no read uses this call',
+  'src/core/published-works/linker.ts loadLinkableEntities privatePagesFilterFragment': 'write-side: filters candidate link targets for public catalog Markdown to world-visible pages only',
+  'src/core/published-works/linker.ts validateOwnerSlug privatePagesFilterFragment': 'write-side: validates that the configured catalog owner entity is world-visible before writing catalog frontmatter',
+  'src/core/published-works/sync.ts findExistingUrlCollision privatePagesFilterFragment': 'write-side: detects public URL collisions and validates stored alias targets before emitting catalog related links',
+  'src/core/published-works/works-ops.ts worksAdopt privatePagesFilterFragment': 'write-side: verifies the adoption target page is world-visible before copying metadata into a public catalog entry',
 };
 
 const DECL = /^(?:export )?(?:async )?function\*?\s+(\w+)|^(?:export )?(?:const|let)\s+(\w+)\s*[=:]/;

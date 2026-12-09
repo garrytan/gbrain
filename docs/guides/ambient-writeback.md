@@ -321,7 +321,10 @@ session you start yourself from a terminal is still yours, and so is a session
 a `claude remote-control` server hosts for you (a worker that session launches
 is still agent-launched). Codex runs gbrain's session-end hook detached, so
 the hook's shell records its process ancestry before it lets go, and the npm
-`codex` wrapper above the native binary does not count as a launcher.
+`codex` wrapper above the native binary does not count as a launcher. When a
+detached or external hook has no recorded ancestry, an inherited
+`CODEX_THREAD_ID` that differs from a known current session id also marks the
+worker as agent-launched (a cwd `.env` cannot set `CODEX_THREAD_ID`).
 Detection reads the
 process table and can miss a launcher that detaches its workers, and it never
 fires for a launcher that is not itself claude or codex (a cron job, a script
@@ -378,8 +381,10 @@ source already has the same normalized text, and
 
 Similar but differently worded facts are always kept. Capture counts them as
 near duplicates (cosine 0.92 or higher on the same entity, with no difference
-in a negation, number or date) so the threshold can be measured before it
-ever removes anything. A correction such as "is not moving" or a changed
+in a negation, number or date, and, under `facts.dedup_veto` (default `on`),
+no differing technical identifier, version, file path, signed number,
+comparison operator, paired slot label or mid-sentence proper name) so the
+threshold can be measured before it ever removes anything. A correction such as "is not moving" or a changed
 amount is never treated as a duplicate. If the duplicate check cannot read
 the database, the fact is kept and a warning names the lane. Explicit
 `remember` is never skipped, so use it for anything that must persist.
@@ -387,7 +392,7 @@ the database, the fact is kept and a warning names the lane. Explicit
 Each skip prints `[facts] capture dedup: lane=<lane> dropped a duplicate of
 fact #<id> (rule=same_entity|named_entity)` on stderr and adds a
 `writeback_dedup` heartbeat event (lane, `duplicate`, `near_duplicate`
-counts). `gbrain doctor` shows the 7-day totals as `cross_lane_duplicates_7d`
+and `dedup_vetoed` counts). `gbrain doctor` shows the 7-day totals as `cross_lane_duplicates_7d`
 and `near_duplicates_shadow_7d` under `memory_writeback`. Hot memory and the
 `context_pack`/`delta` facts show one line per duplicate group (the newest
 row, with every entity in `entity_slugs`).
@@ -439,10 +444,16 @@ accordingly). Nothing is deleted or mutated; the doctor's
 
 ## Hot memory and other sessions
 
-Hot memory (the recent facts the turn hook and the session-start pack inject)
-reads the current session's own facts first. A session with no facts of its
-own gets the source's newest facts from the last 24 hours instead, and those
-can come from other sessions. To keep each session to its own facts, turn on
+Hot memory (the facts the turn hook and the session-start pack inject) gives
+priority to the current session's own facts. Under the default `recency_head`
+mode, head-eligible (trusted, confirmed, non-quoted) current-session facts
+have priority in the protected recency head and session slots, while remaining
+open slots backfill from other sessions' facts over the last 90 days (admitted
+quoted, unconfirmed, or untrusted current-session facts do not enter the
+protected head and compete with 90-day history in the ranked tail);
+when `context.hot_memory.ranking` is set to `recent`, the source's newest facts
+from the last 24 hours are used only when the current session has no facts of
+its own. To keep each session to its own facts, turn on
 `context.hot_memory.session_only` (DB plane, off by default):
 
 ```bash
@@ -458,6 +469,55 @@ with no facts of its own, or a request with no session id, gets no hot facts;
 entity cards, volunteered pages and `recall` are unchanged, and so is the
 `_meta.brain_hot_memory` block on MCP tool calls. `gbrain config unset
 context.hot_memory.session_only` restores the fallback.
+
+### Hot memory ranking (`context.hot_memory.ranking`)
+
+By default (`recency_head`, DB plane), `turn_context` and `context_pack`
+recover standing preferences and quiet-weekend notes that the old 24-hour
+window dropped while preserving 100/100 fresh-turn accuracy and 0 hijacks in
+the counted `sb2-03` benchmark. Unlike legacy `recent` (which fell back to
+24-hour cross-session facts only when the current session had zero facts),
+`recency_head` prioritizes head-eligible (trusted, confirmed, non-quoted)
+current-session facts first and backfills remaining open slots up to `topK`
+from other sessions' 90-day facts even when the current session already has
+facts (with admitted quoted, unconfirmed, or untrusted current-session facts
+competing with 90-day history in the ranked tail), unless
+`context.hot_memory.session_only` is enabled. This Step 1 default recovers
+quiet-weekend notes the 24-hour window dropped (5 of 10 primary notes in the
+counted `sb2-03` benchmark), and does not yet recover every older note until
+persistent cross-day reinforcement tracking ships in Step 2.
+
+With default `recency_head` on `turn_context` and `context_pack`:
+
+- **Session-first backfill:** Head-eligible (trusted, confirmed, non-quoted)
+  current-session facts take priority in the protected recency head and
+  session slots; remaining open slots backfill from the last 90 days of ranked
+  history, where admitted quoted, unconfirmed, or untrusted current-session
+  facts also compete, unless `context.hot_memory.session_only` is enabled.
+- **Protected 25% recency head:** The newest `ceil(topK / 4)` trusted facts stay
+  pinned at the front and survive token-budget trimming ahead of older tail
+  facts. Untrusted, unconfirmed, and quoted third-party rows never enter the
+  protected head.
+- **Capture-cluster reinforcement:** Tail slots rank by blended ACT-R
+  activation and trust/confidence decay, rewarding trusted facts corroborated
+  across distinct UTC days in the same visibility and member-page domain.
+
+To opt out and restore legacy 24-hour-only fallback behavior:
+
+```bash
+gbrain config set context.hot_memory.ranking recent
+```
+
+**Say to your agent:** *"Switch hot memory ranking back to legacy 24-hour recent
+mode."* Your agent runs the command above.
+
+Passive MCP `_meta.brain_hot_memory` payloads keep the 24-hour fallback window
+(defaulting to legacy `recent` when unset, and keeping the 24-hour window even
+when `recency_head` or `reinforced` is explicitly set) so idle brains do not
+inflate tool responses. `reinforced` is accepted and uses
+the same ranked path until persistent cross-day reinforcement ships in Step 2;
+`gbrain config unset context.hot_memory.ranking` returns to the default
+`recency_head` mode.
 
 ## Privacy and visibility
 

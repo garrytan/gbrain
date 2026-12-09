@@ -222,8 +222,12 @@ fn opened_ids(setting: Option<&str>) -> Vec<u64> {
 impl Store {
     /// `applyTransactionSettings(names, values)` for the write trust settings: sets each named
     /// setting to the value at its index. All or nothing: a name outside the thirteen, a value the trust
-    /// rules refuse, or lists of different lengths is `invalid_argument` and changes nothing.
+    /// rules refuse, or lists of different lengths is `invalid_argument` and changes nothing. A
+    /// rollback-only transaction refuses `invalid_state` and an ended one `store_closed`, first.
     pub fn apply_write_trust(&self, names: &[String], values: &[String]) -> Result<()> {
+        // A rollback-only transaction refuses first, in this call, so the refusal keeps the
+        // order the caller made its calls in (`Store::check_transaction`).
+        self.check_transaction()?;
         if names.len() != values.len() {
             return Err(StoreError::invalid(format!(
                 "applyWriteTrust: {} names and {} values",
@@ -246,8 +250,10 @@ impl Store {
 
     /// `readTransactionSettings(names)` for the write trust settings: the text each named setting
     /// was last set to, in `names` order; `None` where it was never set. A name outside the thirteen is
-    /// `invalid_argument`.
+    /// `invalid_argument`. A rollback-only transaction refuses `invalid_state` and an ended one
+    /// `store_closed`, first.
     pub fn read_write_trust(&self, names: &[String]) -> Result<Vec<Option<String>>> {
+        self.check_transaction()?;
         let names = names
             .iter()
             .map(|name| setting(name))

@@ -1209,11 +1209,17 @@ describe('claude-cli LanguageModel — abort + error envelopes', () => {
     // handler; the child stdin 'error' (EPIPE) handler swallows the pipe failure
     // so it never escalates to an unhandled rejection that would down the worker.
     await withEnv({ GBRAIN_CLAUDE_CLI_BIN: join(stubDir, 'nonexistent-claude') }, async () => {
-      const { ClaudeCliLanguageModel } = await import('../src/core/ai/providers/claude-cli-language-model.ts');
-      const model = new ClaudeCliLanguageModel('claude-sonnet-4-6');
-      await expect(
-        model.doGenerate({ prompt: [userMessage('x')] } as LanguageModelV2CallOptions),
-      ).rejects.toThrow(/claude-cli spawn failed/);
+      const { ClaudeCliLanguageModel, claudeCliSpawnRetry } = await import('../src/core/ai/providers/claude-cli-language-model.ts');
+      const savedDelays = claudeCliSpawnRetry.delaysMs;
+      claudeCliSpawnRetry.delaysMs = [];
+      try {
+        const model = new ClaudeCliLanguageModel('claude-sonnet-4-6');
+        await expect(
+          model.doGenerate({ prompt: [userMessage('x')] } as LanguageModelV2CallOptions),
+        ).rejects.toThrow(/claude-cli spawn failed/);
+      } finally {
+        claudeCliSpawnRetry.delaysMs = savedDelays;
+      }
     });
   });
 

@@ -48,11 +48,16 @@ const MANIFEST_OP = 'managed-sync-manifest';
 const BUSY_UNINFORMED = (why: string) => `the busy set could not be read (${why}), so every candidate of the source is treated as in flight`;
 
 /** The busy set of one source incarnation; never throws. */
-export async function loadRepairBusySet(engine: BrainEngine, sourceId: string, incarnation: string): Promise<RepairBusySet> {
+export async function loadRepairBusySet(
+  engine: BrainEngine,
+  sourceId: string,
+  incarnation: string,
+  opts: { excludeIds?: readonly string[]; ignoreNonSyncQueued?: boolean } = {},
+): Promise<RepairBusySet> {
   const paths = new Set<string>(), slugs = new Set<string>();
   const add = (path: string | null | undefined, slug?: string | null) => { if (path) paths.add(path); if (slug) slugs.add(slug); };
   try {
-    const { pending, cursors, held: heldPaths } = await engine.readRepairBusyRows(sourceId, incarnation);
+    const { pending, cursors, held: heldPaths } = await engine.readRepairBusyRows(sourceId, incarnation, opts);
     for (const row of pending) { add(row.path, row.slug); add(row.source_path); add(row.rename_source_path, row.rename_slug); }
     if (!cursors.length) return { paths, slugs, unknown: null };
     const held = new Set(heldPaths);

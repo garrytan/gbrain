@@ -21,6 +21,7 @@ export interface ManagedLinkExtraction { pages: number; created: number; removed
   attendance_skipped?: number;
   /** The mention pass (absent when the caller ran links only, as sync does). */
   mentions?: MentionPassResult; mention_due?: number; mention_last_pass_at?: string | null;
+  limit?: number; selected_stale_pages?: number; selected_mention_due_pages?: number;
   /** #6803 (D3): the terminal counts (`gbrain extract --stale` only; sync's tail does not read them). */
   counts?: StaleExtractionCounts;
   /** GBRA-130 A-1 (present when a page failed): pages whose derivation failed this run; the first `LINK_FAILURE_REPORT_LIMIT` are listed. */
@@ -45,16 +46,19 @@ export async function runManagedStaleExtraction(engine: BrainEngine,
     const result = await extractManagedStaleLinks(engine, { sourceId: opts.sourceId, signal: opts.signal, ...(opts.maxPages !== undefined ? { maxPages: opts.maxPages } : {}), ...(opts.mentions !== undefined ? { mentions: opts.mentions } : {}), ...(opts.slugs ? { slugs: opts.slugs } : {}), ...(opts.backlog !== undefined ? { backlog: opts.backlog } : {}), ...(opts.catchUp ? {} : { timeBudgetMs: opts.timeBudgetMs ?? STALE_TIME_BUDGET_MS }) });
     return { ...result, ...await counts() };
   }
-  const remaining = await engine.countStalePagesForExtraction({ sourceId: opts.sourceId, versionTs: await effectiveLinkExtractorWatermark(engine), held: 'exclude' });
+  const remaining = await engine.countStalePagesForExtraction({ sourceId: opts.sourceId, versionTs: await effectiveLinkExtractorWatermark(engine), held: opts.retryHeld ? undefined : 'exclude' });
   const m = await previewMentionPass(engine, opts.sourceId);
-  return { pages: 0, created: 0, removed: 0, timeline: 0, skipped: 0, remaining, mention_due: m.due, mention_last_pass_at: m.last_pass_at, ...await counts() };
+  const limitFields = opts.maxPages !== undefined ? { limit: opts.maxPages, selected_stale_pages: Math.min(remaining, opts.maxPages), selected_mention_due_pages: Math.min(m.due, Math.max(0, opts.maxPages - remaining)) } : {};
+  return { pages: 0, created: 0, removed: 0, timeline: 0, skipped: 0, remaining, ...limitFields, mention_due: m.due, mention_last_pass_at: m.last_pass_at, ...await counts() };
 }
 
 /** The `extract --stale` report for a managed brain, in the same text and JSON shapes as the unmanaged sweep. */
 export function formatManagedStaleExtraction(result: ManagedLinkExtraction, dryRun: boolean, json: boolean): string {
   const counts = result.counts;
   if (json) {
-    return JSON.stringify({ ...(dryRun ? { action: 'extract_stale_dry_run', stale_pages: result.remaining, mention_due_pages: result.mention_due ?? 0,
+    return JSON.stringify({ ...(dryRun ? { action: 'extract_stale_dry_run', stale_pages: result.remaining,
+      ...(result.limit !== undefined ? { limit: result.limit, selected_stale_pages: result.selected_stale_pages, selected_mention_due_pages: result.selected_mention_due_pages } : {}),
+      mention_due_pages: result.mention_due ?? 0,
       mention_last_pass_at: result.mention_last_pass_at ?? null } : {
       action: 'extract_stale_done', links_created: result.created, links_removed: result.removed, timeline_created: result.timeline,
       pages_processed: result.pages, stale_remaining: result.remaining + (result.mentions?.remaining ?? 0),
@@ -65,7 +69,8 @@ export function formatManagedStaleExtraction(result: ManagedLinkExtraction, dryR
   }
   const countsLine = counts ? `\n${formatStaleCounts(counts)}` : '';
   if (dryRun) {
-    return `(dry run) ${result.remaining} page(s) need link/timeline extraction; ${result.mention_due ?? 0} page(s) need a mention pass ` +
+    const limitNote = result.limit !== undefined ? ` (${result.selected_stale_pages ?? Math.min(result.remaining, result.limit)} selected by --limit ${result.limit})` : '';
+    return `(dry run) ${result.remaining} page(s) need link/timeline extraction${limitNote}; ${result.mention_due ?? 0} page(s) need a mention pass ` +
       `(last pass: ${result.mention_last_pass_at ?? 'never'}). Run without --dry-run to extract.${countsLine}`;
   }
   const mentionLine = result.mentions ? formatMentionSummary(result.mentions) : null;
@@ -235,7 +240,9 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
     message: error.message, fix: linkExtractionRetryFix(sourceId, false) }));
   result.remaining = await engine.countStalePagesForExtraction({ sourceId: opts.sourceId, versionTs, held: 'exclude' });
   if (withMentions) {
+    const mentionBudget = opts.maxPages !== undefined && !opts.slugs?.length ? Math.max(0, opts.maxPages - started) : undefined;
     result.mentions = await runMentionPass(engine, { sourceId: opts.sourceId, signal: opts.signal,
+      ...(mentionBudget === undefined ? {} : { maxPages: mentionBudget }),
       ...(opts.timeBudgetMs === undefined ? {} : { deadline: startMs + opts.timeBudgetMs }) });
   }
   return result;

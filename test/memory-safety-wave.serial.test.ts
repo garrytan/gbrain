@@ -203,9 +203,15 @@ test('sync, remember, withdraw, metadata repair, migration, export and HTTP MCP 
           expect(rows.length).toBeGreaterThan(0);
           expect(rows.every(row => row.source_id === source.id)).toBe(true);
         } else expect(rows).toEqual([]);
-        expect(JSON.stringify(body.result)).not.toContain(privateText);
-        expect(JSON.stringify(body.result)).not.toContain(foreignText);
-        expect(JSON.stringify(body.result)).not.toContain(retired);
+        const httpSerialized = JSON.stringify(body.result);
+        const httpLower = httpSerialized.toLowerCase();
+        if (rows.length === 0) {
+          expect(((body.result as { _meta?: { retrieval?: Record<string, unknown> } })._meta?.retrieval)?.term_evidence).toBeUndefined();
+        }
+        for (const hidden of [privateText, foreignText, retired, 'retiredvioletclaim']) {
+          expect(httpSerialized).not.toContain(hidden);
+          expect(httpLower).not.toContain(hidden.toLowerCase());
+        }
       }
     } finally { server.stop(true); }
     expect((await engine.readPageSnapshot(email.slug, { sourceId: source.id }))!.page.compiled_truth).toBe(beforeWithdrawal.page.compiled_truth);
@@ -237,6 +243,23 @@ test('sync, remember, withdraw, metadata repair, migration, export and HTTP MCP 
     const client = new Client({ name: 'memory-safety-wave', version: '1' });
     try {
       await client.connect(transport);
+      const retiredMarker = 'retiredvioletclaim';
+      const absentStdio = await client.callTool({ name: 'search', arguments: { query: 'genuinemisssentinel', expand: false, fields: 'full', include_meta: true } });
+      const absentRetired = await client.callTool({ name: 'search', arguments: { query: 'genuinemisssentinel prefers synthetic fixtures', expand: false, fields: 'full', include_meta: true } });
+      for (const control of [absentStdio, absentRetired]) {
+        const controlSerialized = JSON.stringify(control);
+        const controlLower = controlSerialized.toLowerCase();
+        for (const hidden of [privateText, foreignText, retired, retiredMarker]) {
+          expect(controlSerialized).not.toContain(hidden);
+          expect(controlLower).not.toContain(hidden.toLowerCase());
+        }
+      }
+      const absentStdioRows = JSON.parse((absentStdio.content as Array<{ text: string }>)[0].text) as unknown[];
+      const absentRetiredRows = JSON.parse((absentRetired.content as Array<{ text: string }>)[0].text) as unknown[];
+      const absentStdioTe = (absentStdio._meta?.retrieval as Record<string, unknown> | undefined)?.term_evidence;
+      const absentRetiredTe = (absentRetired._meta?.retrieval as Record<string, unknown> | undefined)?.term_evidence;
+      if (absentStdioRows.length === 0) expect(absentStdioTe).toBeUndefined();
+      if (absentRetiredRows.length === 0) expect(absentRetiredTe).toBeUndefined();
       for (const query of [vectorQuery, privateText, foreignText, retired]) {
         const callsBefore = embeddingCalls;
         const result = await client.callTool({ name: 'search', arguments: { query, expand: false, fields: 'full', include_meta: true } });
@@ -248,7 +271,36 @@ test('sync, remember, withdraw, metadata repair, migration, export and HTTP MCP 
         expect(meta.projection_readiness.status).toBe('ready');
         expect(embeddingCalls).toBeGreaterThan(callsBefore);
         expect(rows.every(row => row.source_id === source.id && row.slug !== email.slug)).toBe(true);
-        for (const hidden of [privateText, foreignText, retired]) expect(JSON.stringify(result)).not.toContain(hidden);
+        const retMeta = (result._meta?.retrieval ?? {}) as Record<string, unknown>;
+        const { term_evidence: te, ...retWithoutTe } = retMeta;
+        const resultCopy: Record<string, unknown> = { ...(result as unknown as Record<string, unknown>) };
+        if (result._meta) resultCopy._meta = { ...(result._meta as Record<string, unknown>), retrieval: retWithoutTe };
+        const strippedSerialized = JSON.stringify(resultCopy);
+        const strippedLower = strippedSerialized.toLowerCase();
+        const fullSerialized = JSON.stringify(result);
+        const fullLower = fullSerialized.toLowerCase();
+        const isQueryMarker = (marker: string) => query.toLowerCase().includes(marker.toLowerCase());
+        if (rows.length === 0) expect(te).toBeUndefined();
+        if (query === privateText || query === foreignText) {
+          const expectedTe = absentStdioTe === undefined
+            ? undefined
+            : JSON.parse(JSON.stringify(absentStdioTe).replaceAll('genuinemisssentinel', query.toLowerCase()));
+          expect(te).toEqual(expectedTe);
+        } else if (query === retired) {
+          const expectedTe = absentRetiredTe === undefined
+            ? undefined
+            : JSON.parse(JSON.stringify(absentRetiredTe).replaceAll('genuinemisssentinel', retiredMarker.toLowerCase()));
+          expect(te).toEqual(expectedTe);
+        }
+        for (const hidden of [privateText, foreignText, retired, retiredMarker]) {
+          if (isQueryMarker(hidden) && rows.length > 0) {
+            expect(strippedSerialized).not.toContain(hidden);
+            expect(strippedLower).not.toContain(hidden.toLowerCase());
+          } else {
+            expect(fullSerialized).not.toContain(hidden);
+            expect(fullLower).not.toContain(hidden.toLowerCase());
+          }
+        }
         if (query === vectorQuery) {
           const positive = rows.find(row => row.slug === 'people/synthetic-profile');
           expect(positive).toBeDefined();

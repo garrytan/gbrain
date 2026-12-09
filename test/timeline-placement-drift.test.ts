@@ -235,7 +235,7 @@ for (const backend of testBackends()) {
         s.incarnation::text AS incarnation FROM pages p JOIN sources s ON s.id=p.source_id WHERE p.source_id='default' AND p.slug=$1`, [SLUG]);
       await engine.transaction(tx => writeGitHold(tx, { source_id: 'default', incarnation: row!.incarnation, path: `${SLUG}.md`, source_path: `${SLUG}.md`, slug: SLUG,
         page_id: Number(row!.id), code: 'file_drift', message: `${SLUG}.md is held: file drift (database)`, upstream_version: null, observed_at: new Date().toISOString(), run_id: null, mode: 'managed',
-        meta: { recovery_version: RECOVERY_VERSION, sides: 'database', attempts: 1, drift_version: 3, page_revision: row!.revision, blob_oid: git(root, 'rev-parse', `HEAD:${SLUG}.md`) } }));
+        meta: { recovery_version: RECOVERY_VERSION, sides: 'database', attempts: 1, drift_version: 3, page_revision: row!.revision, blob_oid: git(root, 'rev-parse', `HEAD:${SLUG}.md`) } })); // pregate-literal: RECOVERY_VERSION=1 attempts: 1 is attempt count; recovery_version uses RECOVERY_VERSION
     };
     type Plan = { preview_hash?: string; listing?: Array<{ item: string; class: string }>; outcomes?: Record<string, number>; pages?: Array<{ slug: string; would: string }> };
     const repair = (options: Record<string, unknown>) => withVerifiedLocalRegistration(engine, registration, async () => (await repairRunner(engine, { apply: options.expect !== undefined, logger: { info() {}, warn() {}, error() {} } }))

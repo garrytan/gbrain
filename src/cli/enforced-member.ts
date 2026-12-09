@@ -442,6 +442,18 @@ function writeTargets(opName: string, p: Record<string, unknown>): string[] {
  * sent with keep_hidden_rows (GST-2891): the member read the page without its held rows, so the put keeps them and the
  * edit diff leaves them out, as for a remote writer.
  */
+/** True when an edit_page or append_page payload contains access/privacy label syntax disallowed under enforced member mode. */
+export function enforcedEditTouchesLabel(opName: 'edit_page' | 'append_page', params: Record<string, unknown>): boolean {
+  const sec = params.section && typeof params.section === 'object' && !Array.isArray(params.section) ? params.section as Record<string, unknown> : null;
+  const texts = opName === 'append_page'
+    ? [params.text]
+    : [
+      ...(Array.isArray(params.edits) ? params.edits as Record<string, unknown>[] : []).flatMap(e => [e?.old_text, e?.new_text]),
+      ...(sec ? [sec.heading, sec.content] : []),
+    ];
+  return texts.some(t => typeof t === 'string' && LABEL_TEXT_RE.test(t));
+}
+
 export async function checkEnforcedWrite(engine: BrainEngine, command: string, opName: string, params: Record<string, unknown>, sourceId: string | undefined): Promise<void> {
   const ea = await enforcedAccess(engine, command);
   const source = typeof params.source_id === 'string' && params.source_id ? params.source_id : sourceId ?? 'default';
@@ -464,10 +476,9 @@ export async function checkEnforcedWrite(engine: BrainEngine, command: string, o
     return refuseEnforced(command, 'label_change', { engine });
   }
   if (opName === 'edit_page' || opName === 'append_page') {
-    const texts = opName === 'append_page' ? [params.text] : (Array.isArray(params.edits) ? params.edits as Record<string, unknown>[] : []).flatMap(e => [e?.old_text, e?.new_text]);
     const stored = await storedPage(engine, source, slug);
     const hidden = stored ? await hiddenResidue(stored.compiled_truth) + await hiddenResidue(stored.timeline) : '';
-    if (hidden !== '' || texts.some(t => typeof t === 'string' && LABEL_TEXT_RE.test(t))) return refuseEnforced(command, 'label_change', { engine });
+    if (hidden !== '' || enforcedEditTouchesLabel(opName, params)) return refuseEnforced(command, 'label_change', { engine });
     if (opName === 'edit_page') params.keep_hidden_rows = true;
   }
 }

@@ -26,6 +26,7 @@ import { collapseFactReads } from '../facts/capture-dedup.ts';
 import type { FactAttribution } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { applySlotEnds } from './slot-ends.ts';
+import { matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
 
 export const ENTITY_FACTS_CAP = 5;
 export const LINKED_FACTS_CAP = 3;
@@ -47,16 +48,17 @@ export function stripCollapseColumns<T extends CollapseColumns & { collapsed_ids
   return rest;
 }
 
-async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[], opts: { remote: boolean; excludePrivate: boolean; minTrust?: TrustTier }, limit: number): Promise<Array<EntityFact & CollapseColumns>> {
+async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[], opts: { remote: boolean; excludePrivate: boolean; minTrust?: TrustTier; operators?: ParsedQueryOperators }, limit: number): Promise<Array<EntityFact & CollapseColumns>> {
   const rows = await engine.readEntityNewestFacts({ sourceId, slugs, remote: opts.remote, worldOnly: worldOnlyFacts(opts.remote), minTrust: opts.minTrust });
   // GST-3170: a slot value a later one ended at read time is no longer current (slot-ends.ts).
   const current = await applySlotEnds(engine, { sourceId, worldOnly: worldOnlyFacts(opts.remote), excludePrivate: opts.remote || opts.excludePrivate, minTrust: opts.minTrust },
     rows.map(r => ({ ...r, id: Number(r.id) })), { activeOnly: true, entities: [{ source_id: sourceId, slugs }] });
-  return (await collapseFactReads(engine, current)).slice(0, limit);
+  const filtered = opts.operators?.hasExclusions ? current.filter(r => !matchesNegativeFilter(r.fact, opts.operators!)) : current;
+  return (await collapseFactReads(engine, filtered)).slice(0, limit);
 }
 
 /** The named entity's newest facts, then those of entities its facts name, with the collapse columns. Fail-soft: errors return [], but an engine capability refusal is rethrown. */
-export async function entitySavedFacts(engine: BrainEngine, entity: ResolvedEntity, opts: { remote: boolean; excludePrivate: boolean; minTrust?: TrustTier }): Promise<Array<EntityFact & CollapseColumns>> {
+export async function entitySavedFacts(engine: BrainEngine, entity: ResolvedEntity, opts: { remote: boolean; excludePrivate: boolean; minTrust?: TrustTier; operators?: ParsedQueryOperators }): Promise<Array<EntityFact & CollapseColumns>> {
   try {
     const sourceId = entity.pages[0]!.source_id;
     const own = new Set<string>();

@@ -7,7 +7,7 @@
  * `validateParams` (types + enums) for the CLI parser.
  */
 import { inertText } from '../core/agent-output.ts';
-import type { OperationMeta, ParamDef } from '../core/ops/contract.ts';
+import { opError, type OperationMeta, type ParamDef } from '../core/ops/contract.ts';
 import { usageError } from './cli-error.ts';
 import { isBooleanLiteral } from '../core/op-flag-tokens.ts';
 
@@ -48,7 +48,14 @@ export function opBooleanValue(op: OperationMeta, key: string, raw: string): boo
  * (`--where key=value`) collects every repetition into a list that
  * `opStructuredValue` turns into the object; every other flag is one value.
  */
+/** GST-5715: cap CLI argv `--pages` JSON at 64 KiB (below Linux MAX_ARG_STRLEN 128 KiB E2BIG ceiling); MCP/HTTP keep full 8 MiB. */
+export const CLI_PUT_PAGES_ARG_MAX_BYTES = 64 * 1024;
+
 export function opFlagValue(op: OperationMeta, key: string, def: ParamDef | undefined, raw: string, prev: unknown): unknown {
+  if (op.name === 'put_pages' && key === 'pages' && Buffer.byteLength(raw, 'utf8') > CLI_PUT_PAGES_ARG_MAX_BYTES) {
+    throw opError('request_too_large', `CLI --pages argument exceeds ${CLI_PUT_PAGES_ARG_MAX_BYTES} bytes (Linux MAX_ARG_STRLEN safety cap).`,
+      'Split the batch into smaller CLI --pages calls (<= 64 KiB each), use gbrain put --file per page, or call put_pages over MCP/HTTP (up to 8 MiB).');
+  }
   if (def?.cliKeyValue) return [...(Array.isArray(prev) ? prev : []), raw];
   return opParamValue(op, key, def, raw);
 }

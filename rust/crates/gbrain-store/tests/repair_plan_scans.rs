@@ -9,6 +9,7 @@ mod common;
 use common::{TempDir, open};
 use gbrain_store::Store;
 use gbrain_store::page_body::*;
+use gbrain_store::persistence::WriteRequestInsert;
 use gbrain_store::sources::SourceInput;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -353,7 +354,11 @@ fn busy_rows_read_cursor_text_and_held_paths() {
             .unwrap();
     };
     let cursor = |run: &str, done: Value| json!([{"runId": run, "index": 3, "sourceId": "a-src", "incarnation": a, "done": done}]);
-    let busy = |source_id: &str, inc: &str| store.read_repair_busy_rows(source_id, inc).unwrap();
+    let busy = |source_id: &str, inc: &str| {
+        store
+            .read_repair_busy_rows(source_id, inc, &[], false)
+            .unwrap()
+    };
     put(
         "sync-hold",
         "h1",
@@ -393,6 +398,81 @@ fn busy_rows_read_cursor_text_and_held_paths() {
     assert_eq!(rows.held, vec!["x.md".to_owned()]);
     assert!(rows.pending.is_empty());
     assert!(busy("a-src", "stale").cursors.is_empty());
+}
+
+#[test]
+fn busy_rows_exclude_requests_and_ignore_unrelated_queued_work() {
+    let dir = TempDir::new("repair-busy-options");
+    let store = open(&dir);
+    let incarnation = source(&store, "a-src", json!({}));
+    let request = |request_id: &str, slug: &str, operation: &str, intent: Value| {
+        let input: WriteRequestInsert = serde_json::from_value(json!({
+            "principalKind": "local_cli", "principalId": "repair-test", "requestId": request_id,
+            "operation": operation, "sourceId": "a-src", "sourceIncarnation": incarnation,
+            "pageId": null, "slug": slug, "worktreeId": null, "topologyGeneration": null,
+            "digest": request_id, "intent": intent, "authority": {}, "intentBytes": 10,
+            "terminalReservation": 4096, "targetKind": "page", "protocolVersion": 1,
+            "admitterVersion": "v-test", "admitterHostId": null, "counterKeys": ["brain"],
+            "clientRequestId": null, "state": "queued", "deferredRefreshId": null,
+        }))
+        .unwrap();
+        store.insert_write_request(&input).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    request(
+        "b0000000-0000-4000-8000-0000000000b1",
+        "notes/unrelated",
+        "put_page",
+        json!({}),
+    );
+    let excluded = request(
+        "b0000000-0000-4000-8000-0000000000b2",
+        "notes/excluded",
+        "put_page",
+        json!({ "kind": "managed_sync_import" }),
+    );
+    request(
+        "b0000000-0000-4000-8000-0000000000b3",
+        "notes/job",
+        "submit_job",
+        json!({}),
+    );
+    request(
+        "b0000000-0000-4000-8000-0000000000b4",
+        "notes/managed",
+        "put_page",
+        json!({ "kind": "managed_sync_update" }),
+    );
+    request(
+        "b0000000-0000-4000-8000-0000000000b5",
+        "notes/rename",
+        "put_page",
+        json!({ "renameFrom": { "slug": "notes/old" } }),
+    );
+
+    let all = store
+        .read_repair_busy_rows("a-src", &incarnation, &[], false)
+        .unwrap();
+    assert_eq!(all.pending.len(), 5);
+    let filtered = store
+        .read_repair_busy_rows("a-src", &incarnation, &[excluded], true)
+        .unwrap();
+    assert_eq!(
+        filtered
+            .pending
+            .iter()
+            .map(|row| row.slug.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["notes/job", "notes/managed", "notes/rename"]
+    );
+    assert!(
+        !filtered
+            .pending
+            .iter()
+            .any(|row| row.slug.as_deref() == Some("notes/unrelated"))
+    );
 }
 
 #[test]

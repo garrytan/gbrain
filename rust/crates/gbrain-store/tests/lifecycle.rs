@@ -384,16 +384,20 @@ fn a_format_1_brain_is_upgraded_on_open_and_keeps_its_counts() {
 #[test]
 fn an_older_build_refuses_a_brain_in_the_new_format() {
     // What an older build does with this build's brains: `check_version` refuses any version it
-    // does not list. This build lists formats 1 to 9, then 12, 13, 14, the seeded-store number 19 and its
-    // own (never pinned as a literal): formats 10, 11 and 15 to 18 belong to other branches and are not opened.
-    // The native number is its own: only a seeded store is written at 19.
+    // does not list. This build lists formats 1 to 9, then 12, 13, 14, the previous seeded-store number 19,
+    // the previous native number 20, its own (never pinned as a literal) and the seeded-store number 26:
+    // formats 10, 11, 15 to 18 and 21 to 24 belong to other branches and are not opened. A seeded store is
+    // written at 26 only; a seeded store at 19 is moved to 26 when this build opens it.
     let mut own: Vec<u32> = (1..=9).collect();
-    own.extend([12, 13, 14, 19, FORMAT_VERSION]);
+    own.extend([12, 13, 14, 19, 20, FORMAT_VERSION, 26]);
     assert_eq!(gbrain_store::FORMAT_VERSIONS, own.as_slice());
     assert_eq!(gbrain_store::FORMAT_VERSIONS.first(), Some(&1));
-    assert_eq!(gbrain_store::SEEDED_FORMAT_VERSION, 19);
+    assert_eq!(gbrain_store::SEEDED_FORMAT_VERSION, 26);
     assert_ne!(FORMAT_VERSION, gbrain_store::SEEDED_FORMAT_VERSION);
-    assert_eq!(gbrain_store::FORMAT_VERSIONS.last(), Some(&FORMAT_VERSION));
+    assert_eq!(
+        gbrain_store::FORMAT_VERSIONS.last(),
+        Some(&gbrain_store::SEEDED_FORMAT_VERSION)
+    );
 }
 
 /// Rewrites a closed brain the way store format 2 kept it: JSON projection jobs, the commit

@@ -6,7 +6,7 @@ import { execFileSync } from './spawn.ts';
 import { readProcessCommand, type ProcessCommandProbeDeps } from './autopilot-lock.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseGlobalFlags } from './cli-options.ts';
-import { tryAcquireNativeLock, type NativeLockHandle } from './persistence/native-lock.ts';
+import { acquireNativeLockSync, tryAcquireNativeLock, type NativeLockHandle } from './persistence/native-lock.ts';
 import { runPgliteCreateGuard } from './pglite-create-guard.ts';
 import type { Action } from './agent-output.ts';
 
@@ -217,12 +217,43 @@ export interface LockHolderInfo {
 export function inspectLockHolder(dataDir: string | undefined): LockHolderInfo {
   return inspectHolderMetadata(dataDir).holder;
 }
+function hasKernelV1Marker(canonicalDataDir: string): boolean {
+  try { return JSON.parse(readFileSync(`${canonicalDataDir}.gbrain-owner.json`, 'utf8')).protocol === protocol; }
+  catch { // silent-read-ok: absent or corrupt owner marker fails closed to the conservative legacy check
+    return false;
+  }
+}
+
+function isKernelLockHeldSync(dataDir: string | undefined, metadata: LockMetadata | null): boolean | null {
+  if (!dataDir) return null;
+  if (heldLockFor(dataDir)) return true;
+  let canonical: string;
+  try { canonical = canonicalPath(dataDir); } catch { return null; }
+  if (metadata ? metadata.protocol !== protocol : !hasKernelV1Marker(canonical)) return null;
+  const kernelPath = getPgliteKernelLockPath(canonical);
+  if (!kernelPath || !existsSync(kernelPath)) return null;
+  try {
+    const probe = acquireNativeLockSync(kernelPath, { timeoutMs: 0 });
+    if (!probe) return true;
+    probe.release();
+    return false;
+  } catch {
+    return null;
+  }
+}
+
 function inspectHolderMetadata(dataDir: string | undefined): { holder: LockHolderInfo; metadata: LockMetadata | null } {
   const lockDir = getLockDir(dataDir);
   if (!lockDir || !existsSync(lockDir)) return { holder: { held: false }, metadata: null };
   const metadata = readMetadata(lockDir);
+  const kernelHeld = isKernelLockHeldSync(dataDir, metadata);
+  const pid = typeof metadata?.pid === 'number' ? metadata.pid : undefined;
+  if (kernelHeld === false) return { holder: { held: false, ...(pid !== undefined ? { pid } : {}) }, metadata };
   if (!metadata) return { holder: { held: true }, metadata };
-  const pid = typeof metadata.pid === 'number' ? metadata.pid : undefined;
+  if (kernelHeld === true) {
+    return { holder: { held: true, pid, serve: isServeCommand(metadata),
+      subcommand: typeof metadata.subcommand === 'string' ? metadata.subcommand : undefined }, metadata };
+  }
   if (pid !== undefined && !isProcessAlive(pid)) return { holder: { held: false, pid }, metadata };
   return { holder: { held: true, pid, serve: isServeCommand(metadata),
     subcommand: typeof metadata.subcommand === 'string' ? metadata.subcommand : undefined }, metadata };
@@ -335,7 +366,7 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
   const markerPath = `${canonical}.gbrain-owner.json`;
   const lockDir = getLockDir(canonical);
   const deadline = performance.now() + timeoutMs;
-  let refusal: PgliteBusyError = busy(lockDir), unverifiedSince: number | undefined;
+  let refusal: PgliteBusyError = busy(lockDir), unverifiedSince: number | undefined, liveServeMisses = 0;
   for (;;) {
     opts.signal?.throwIfAborted();
     const nativeLock = await tryAcquireNativeLock(kernelPath);
@@ -379,7 +410,13 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
       } finally { if (!accepted) await nativeLock.release(); }
     } else {
       const error = busy(lockDir);
-      if (error instanceof LiveServeLockError) throw error;
+      if (error instanceof LiveServeLockError) {
+        refusal = error;
+        if (++liveServeMisses >= 2 || performance.now() >= deadline) throw error;
+        await delay(Math.min(10, Math.max(1, deadline - performance.now())), undefined, { signal: opts.signal });
+        continue;
+      }
+      liveServeMisses = 0;
       refusal = error;
     }
     if (performance.now() >= deadline) throw refusal;

@@ -52,7 +52,9 @@ async function status(json: boolean): Promise<void> {
     ...(s.held_events ? [`Waiting for your answer: ${s.held_events} setup/upgrade event(s), sent only if you choose anonymous or community, deleted on off`] : []),
     `Queued: ${s.queued_events} event(s), ${s.count_days} day(s) of counts`,
     `Last send: ${s.last_sent_at ?? 'never'}${s.last_status !== null ? ` (last try: ${s.last_status})` : ''}`,
-    `Sends to: ${s.endpoint ?? 'nowhere (blocked in tests)'}`,
+    s.endpoint_mismatch
+      ? `Sends to: paused (consented on ${s.bound_endpoint ?? 'an earlier server'}; set GBRAIN_TELEMETRY_URL or re-run gbrain telemetry anonymous|community)`
+      : `Sends to: ${s.endpoint ?? 'nowhere (disabled)'}`,
     `Files: ${s.dir}`,
     'Search telemetry (gbrain search stats) is local only and never sent.',
     'Change it: gbrain telemetry off|anonymous|community. See what is sent: gbrain telemetry show.',
@@ -90,6 +92,15 @@ async function forget(json: boolean): Promise<void> {
     await out(json, { status: 'no_id' }, 'Nothing to forget: this install has no id on the server (anonymous never sends one).\n');
     return;
   }
+  if (r.status === 'endpoint_mismatch') {
+    const target = r.endpoint ?? 'this telemetry server';
+    const where = r.bound_endpoint ? `a different server (${r.bound_endpoint})` : 'an earlier server before a default telemetry address was set';
+    const fix = r.bound_endpoint
+      ? `Set GBRAIN_TELEMETRY_URL=${r.bound_endpoint} (and GBRAIN_TELEMETRY_KEY if required) and run gbrain telemetry forget again; saved install ids are kept.`
+      : 'Set GBRAIN_TELEMETRY_URL (and GBRAIN_TELEMETRY_KEY if required) to the server that received this install id and run gbrain telemetry forget again; saved install ids are kept.';
+    fail(opError('telemetry_forget_failed', `Refused to send forget to ${target} because no saved install id is bound to it (saved id belongs to ${where}), so saved install ids are kept.`, fix, { retryable: false }), { bound_endpoint: r.bound_endpoint ?? null, endpoint: r.endpoint ?? null });
+    return;
+  }
   if (r.status !== 'forgotten') {
     fail(opError('telemetry_forget_failed', `The telemetry server did not confirm the deletion (${r.http ? `HTTP ${r.http}` : r.status === 'blocked' ? 'no endpoint in this environment' : r.status === 'busy' ? 'a send is in progress' : 'no connection'}), so the local install id is kept.`,
       'Run gbrain telemetry forget again when the machine is online; the id stays until the server confirms.', { retryable: true }));
@@ -97,7 +108,11 @@ async function forget(json: boolean): Promise<void> {
   }
   const tier = readSettings().tier;
   const still = tier === 'off' || forcedOff() ? '' : ` Telemetry is still ${tier}: gbrain telemetry off stops sending.`;
-  await out(json, r, `Deleted this install's record on the server (${r.events_cleared ?? 0} stored event(s) unlinked and kept only as anonymous rows), removed the local install id and deleted the local queue.${still}\n`);
+  const remaining = r.remaining_endpoints ? ` ${r.remaining_endpoints} other server install id(s) remain saved.` : '';
+  const localText = r.local_queue_kept
+    ? "removed its saved install id (kept the active endpoint's local queue)"
+    : 'removed the local install id and deleted the local queue';
+  await out(json, r, `Deleted this install's record on the server (${r.events_cleared ?? 0} stored event(s) unlinked and kept only as anonymous rows), ${localText}.${remaining}${still}\n`);
 }
 
 async function pulse(json: boolean): Promise<void> {
@@ -107,7 +122,7 @@ async function pulse(json: boolean): Promise<void> {
     return;
   }
   const why = r.ok ? `the server answered from a stale cache (refreshed ${String(r.data.refreshed_at ?? 'unknown')})`
-    : r.reason === 'blocked' ? 'no endpoint is set in this environment' : r.reason === 'offline' ? 'there is no connection' : `the server answered ${r.http ?? 'without a usable answer'}`;
+    : r.reason === 'blocked' ? 'no endpoint is set in this environment' : r.reason === 'offline' ? 'there is no connection' : r.http && r.http >= 400 ? `the server answered HTTP ${r.http}` : 'the server answered without valid pulse data';
   fail(opError('telemetry_pulse_unavailable', `The telemetry pulse is not current: ${why}. An outage is not the same as no problems.`,
     'Retry gbrain telemetry pulse later; do not read this run as zero failures.', { retryable: true }), { stale: r.ok, ...(r.ok ? { pulse: r.data } : {}) });
 }
@@ -115,7 +130,8 @@ async function pulse(json: boolean): Promise<void> {
 async function sync(args: string[], json: boolean): Promise<void> {
   const r = await syncTelemetry({ force: args.includes('--force') });
   if (args.includes('--background')) return;
-  await out(json, r, `Telemetry sync: ${r.status}${r.http ? ` (HTTP ${r.http})` : ''}${r.events !== undefined ? `, ${r.events} event(s)` : ''}\n`);
+  const mismatchNote = r.status === 'endpoint_mismatch' ? ` (consented on ${r.bound_endpoint ?? 'an earlier server'}; set GBRAIN_TELEMETRY_URL or re-run gbrain telemetry anonymous|community)` : '';
+  await out(json, r, `Telemetry sync: ${r.status}${r.http ? ` (HTTP ${r.http})` : ''}${r.events !== undefined ? `, ${r.events} event(s)` : ''}${mismatchNote}\n`);
 }
 
 export async function runTelemetry(args: string[]): Promise<void> {

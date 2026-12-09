@@ -1,0 +1,2 @@
+src/pages.rs:20 imports `super::super::facts::page_of`: pages (pages) -> facts (facts)
+src/pages.rs:20 imports `crate::facts::FactRecord`: pages (pages) -> facts (facts)

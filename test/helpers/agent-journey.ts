@@ -43,6 +43,7 @@ export function journeyEnv(home: string, extra: Record<string, string | undefine
   env.HOME = home;
   env.GBRAIN_HOME = home;
   env.GBRAIN_SKIP_STARTUP_HOOKS = '1';
+  env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY = '1';
   for (const [k, v] of Object.entries(extra)) {
     if (v === undefined) delete env[k];
     else env[k] = v;

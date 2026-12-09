@@ -189,8 +189,9 @@ impl Store {
     /// `listCorePageRows`: the live pages whose frontmatter sets `always_load: true`, under the
     /// source and exclude filters and, with `excludePrivate`, the page policy; with `eligible`, less
     /// the quarantined pages (`quarantine` key) and the pages below the floor, each with its stored
-    /// tier, write origin and `suppressed` mark. Each row carries `withdrawn`: a withdrawal of its
-    /// source with subject `*` or its slug. By source then slug (byte order), at most `limit`.
+    /// tier, write origin and `suppressed` mark. Each row carries its `revision` (knowledge revision) and
+    /// `withdrawn`: a withdrawal or a fact purge of its source with subject `*` or its slug. By source then
+    /// slug (byte order), at most `limit`.
     pub fn list_core_page_rows(&self, q: &CorePageRowQuery) -> Result<Vec<Value>> {
         const OP: &str = "listCorePageRows";
         for source in q.source_ids.iter().flatten() {
@@ -247,8 +248,21 @@ impl Store {
         pages.sort_by(|a, b| (&a.source_id, &a.slug).cmp(&(&b.source_id, &b.slug)));
         let limit = usize::try_from(q.limit).unwrap_or(usize::MAX);
         let mut out = Vec::new();
+        let mut purge_subjects: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for page in pages.into_iter().take(limit) {
             let segmented = segmented_reference(&*read, page.id)?;
+            if !purge_subjects.contains_key(&page.source_id) {
+                purge_subjects.insert(
+                    page.source_id.clone(),
+                    crate::facts::purge_ledger::source_purges(&*read, &page.source_id)?
+                        .into_iter()
+                        .map(|purge| purge.subject)
+                        .collect(),
+                );
+            }
+            let purged = purge_subjects
+                .get(&page.source_id)
+                .is_some_and(|subjects| subjects.contains("*") || subjects.contains(&page.slug));
             let mut row = json!({
                 "id": page.id,
                 "source_id": page.source_id,
@@ -258,7 +272,9 @@ impl Store {
                 "frontmatter": page.frontmatter,
                 "segmented": segmented.is_some(),
                 "body_bytes": segmented.and_then(|(_, bytes)| bytes),
-                "withdrawn": withdrawals::covers_page(&*read, &page.source_id, &page.slug)?,
+                "revision": page.knowledge_revision,
+                "withdrawn": withdrawals::covers_page(&*read, &page.source_id, &page.slug)?
+                    || purged,
             });
             if q.eligible {
                 let tier = page_tier(&page);

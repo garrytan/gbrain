@@ -50,10 +50,11 @@ impl Brain {
     }
 
     /// `clearWriteTrust()`: ends the context, as a transaction's end ends `SET LOCAL`; resolves
-    /// null.
+    /// null. Runs on an aborted or ended transaction (`run_unchecked`), since the transaction's end
+    /// calls it.
     #[napi]
     pub fn clear_write_trust<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| {
+        self.run_unchecked(env, move |s| {
             s.clear_write_trust();
             Ok(())
         })

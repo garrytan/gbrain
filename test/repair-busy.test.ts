@@ -15,16 +15,23 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { loadRepairBusySet, repairBusy, repairBusyError, repairBusyMessage } from '../src/core/persistence/repair-busy.ts';
 
 type Rows = Record<string, unknown>[];
-/** An engine whose executeRaw answers by the table the SQL names; `fail` throws for SQL containing it. */
-function stub(answers: { pending?: Rows; cursors?: Rows; holds?: Rows; manifests?: Record<string, unknown> }, fail?: string): BrainEngine {
-  return { async executeRaw(sql: string, params: unknown[] = []) {
-    if (fail && sql.includes(fail)) throw new Error(`boom: ${fail}`);
-    if (sql.includes('FROM persistence_requests')) return answers.pending ?? [];
-    if (sql.includes("op='managed-sync' ")) return params[1] === INC ? answers.cursors ?? [] : [];
-    if (sql.includes("op='managed-sync-manifest'")) { const entries = answers.manifests?.[String(params[0])]; return entries === undefined ? [] : [{ entries }]; }
-    if (sql.includes('FROM op_checkpoints') && params[0] === 'sync-hold') return answers.holds ?? [];
-    throw new Error(`unexpected SQL: ${sql}`);
-  } } as unknown as BrainEngine;
+/** An engine whose typed busy reader answers from its three row groups; `fail` makes that reader throw. */
+function stub(answers: { pending?: Rows; cursors?: Rows; holds?: Rows; manifests?: Record<string, unknown> }, fail?: string, read?: (opts: unknown) => void): BrainEngine {
+  return {
+    async readRepairBusyRows(_sourceId: string, incarnation: string, opts: unknown) {
+      read?.(opts);
+      if (fail === 'busy') throw new Error('boom: busy');
+      return incarnation === INC
+        ? { pending: answers.pending ?? [], cursors: answers.cursors ?? [], held: answers.holds?.flatMap(row => typeof row.path === 'string' ? [row.path] : []) ?? [] }
+        : { pending: [], cursors: [], held: [] };
+    },
+    async readOpCheckpointRecord(op: string, fingerprint: string) {
+      if (fail === 'manifest') throw new Error('boom: manifest');
+      if (op !== 'managed-sync-manifest') throw new Error(`unexpected checkpoint op: ${op}`);
+      const entries = answers.manifests?.[fingerprint];
+      return entries === undefined ? null : { completed_keys: entries };
+    },
+  } as unknown as BrainEngine;
 }
 const INC = 'inc-1';
 
@@ -39,6 +46,19 @@ describe('loadRepairBusySet', () => {
     expect(repairBusy(busy, { path: 'people/old-a.md' })).toBe(true);
     expect(repairBusy(busy, { slug: 'people/b' })).toBe(true);
     expect(repairBusy(busy, { path: 'people/c.md', slug: 'people/c' })).toBe(false);
+  });
+
+  test('passes excluded ids and the managed-sync queued filter to the typed reader', async () => {
+    let readOpts: unknown;
+    const busy = await loadRepairBusySet(stub({ pending: [] }, undefined, opts => { readOpts = opts; }), 'src', INC, {
+      excludeIds: ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001'],
+      ignoreNonSyncQueued: true,
+    });
+    expect(busy.unknown).toBeNull();
+    expect(readOpts).toEqual({
+      excludeIds: ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001'],
+      ignoreNonSyncQueued: true,
+    });
   });
 
   test('an unfinished cursor adds the manifest entries from its index on, held paths excluded; a finished or other-incarnation cursor adds nothing', async () => {
@@ -62,8 +82,8 @@ describe('loadRepairBusySet', () => {
   });
 
   test('fails closed: a thrown query or an unfinished cursor without a readable manifest makes every candidate busy', async () => {
-    for (const fail of ['FROM persistence_requests', "op='managed-sync' ", 'sync-hold']) {
-      const engine = stub({ cursors: [{ run_id: 'run-1', index: 0 }], manifests: { 'run-1': [] } }, fail === 'sync-hold' ? 'FROM op_checkpoints\n      WHERE op=$1' : fail);
+    for (const fail of ['busy', 'manifest']) {
+      const engine = stub({ cursors: [{ run_id: 'run-1', index: 0 }], manifests: { 'run-1': [] } }, fail);
       const busy = await loadRepairBusySet(engine, 'src', INC);
       expect(busy.unknown).toContain('could not be read');
       expect(repairBusy(busy, { path: 'anything.md' })).toBe(true);
