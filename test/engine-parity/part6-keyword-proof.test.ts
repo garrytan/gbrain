@@ -18,20 +18,19 @@ parityTest('keyword trigger replacement preserves populated page and chunk searc
   return { pages, chunks };
 });
 
-parityTest('keyword backfill on populated pages and chunks reports the rebuilt rows and keeps search content', {
-  methods: ['backfillSearchVectors'],
+parityTest('keyword backfill checkpoints populated pages before a repeated call reports no rows', {
+  methods: ['backfillSearchVectors', 'getConfig'],
 }, async (engine) => {
   await seedPage(engine, { slug: 'notes/quokka', input: { type: 'note', title: 'Quokka', compiled_truth: 'quokka habitat', timeline: '' }, chunks: [chunk(0, 'quokka habitat')] });
-  const pageTicks: number[] = [];
-  const chunkTicks: number[] = [];
-  const pages = await engine.backfillSearchVectors('pages', { lang: 'english', checkpoint: 'part6-pages', tick: n => pageTicks.push(n) });
-  const chunks = await engine.backfillSearchVectors('chunks', { lang: 'english', checkpoint: 'part6-chunks', tick: n => chunkTicks.push(n) });
-  expect({ pages, chunks }).toEqual({ pages: 1, chunks: 1 });
-  expect(pageTicks.reduce((a, b) => a + b, 0)).toBe(pages);
-  expect(chunkTicks.reduce((a, b) => a + b, 0)).toBe(chunks);
+  const ticks: number[] = [];
+  const checkpoint = 'part6-resume';
+  const first = await engine.backfillSearchVectors('pages', { lang: 'english', checkpoint, tick: n => ticks.push(n) });
+  const second = await engine.backfillSearchVectors('pages', { lang: 'english', checkpoint, tick: n => ticks.push(n) });
+  const cursor = await engine.getConfig(`backfill.${checkpoint}.last_id`);
+  expect({ first, second, cursor, ticks }).toEqual({ first: 1, second: 0, cursor: '100000', ticks: [1] });
   const hits = (await engine.searchKeyword('quokka', { limit: 10 })).map(row => row.slug);
   expect(hits).toEqual(['notes/quokka']);
-  return { pages, chunks, hits };
+  return { first, second, cursor, ticks, hits };
 });
 
 parityTest('an existing English facts index stays present with populated facts', {
@@ -44,4 +43,20 @@ parityTest('an existing English facts index stays present with populated facts',
   const facts = await engine.listFactsByEntity('default', 'people/alice-example');
   expect(facts.map(row => row.fact)).toEqual(['Alice Example studies quokka habitats.']);
   return { state, facts: facts.map(row => row.fact) };
+});
+
+parityTest('a Spanish trigger replacement is applied by SQL engines while the native English-only store refuses it', {
+  methods: ['replaceSearchVectorTriggerFunction'],
+}, async (engine) => {
+  await engine.replaceSearchVectorTriggerFunction('pages', 'spanish');
+  await engine.replaceSearchVectorTriggerFunction('chunks', 'spanish');
+  return { replaced: 2 };
+});
+
+parityTest('a Spanish facts keyword index swaps on SQL engines while the native English-only store refuses it', {
+  methods: ['ensureFactsKeywordIndex'],
+}, async (engine) => {
+  const state = await engine.ensureFactsKeywordIndex('spanish');
+  expect(state).toBe('swapped');
+  return { state };
 });

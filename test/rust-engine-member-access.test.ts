@@ -39,4 +39,14 @@ describe('Rust engine member access', () => {
     expect(isReadMember('putPage')).toBe(false);
     expect(isReadMember('resolveTake')).toBe(false);
   });
+
+  test('keyword rebuild and source-lock members wait for an open writer', () => {
+    const writes = ['backfillSearchVectors', 'ensureFactsKeywordIndex', 'replaceSearchVectorTriggerFunction', 'lockAllSourceRows'];
+    expect(writes.map(member => [member, READ_MEMBERS.has(member), WRITE_MEMBERS.has(member), isReadMember(member)])).toEqual([
+      ['backfillSearchVectors', false, true, false],
+      ['ensureFactsKeywordIndex', false, true, false],
+      ['replaceSearchVectorTriggerFunction', false, true, false],
+      ['lockAllSourceRows', false, true, false],
+    ]);
+  });
 });
