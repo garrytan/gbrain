@@ -32,3 +32,9 @@ export async function readFactSubject(raw: EngineRawRead, id: number): Promise<F
   const [row] = await raw<FactSubjectRow>('SELECT source_id, COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts WHERE id = $1', [id]);
   return row ?? null;
 }
+
+/** A fenced append's next row number: the largest row number a page coordinate's facts hold, 0 for none. */
+export async function maxFenceRowNum(raw: EngineRawRead, sourceId: string, slug: string): Promise<number> {
+  const [row] = await raw<{ n: number }>('SELECT COALESCE(MAX(row_num),0)::int AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [sourceId, slug]);
+  return row?.n ?? 0;
+}

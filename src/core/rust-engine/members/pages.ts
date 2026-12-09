@@ -7,6 +7,7 @@ export const PAGES_MEMBERS = {
   readChatCensusRows: 'pages',
   listSourceIds: 'sources',
   readInlinePageRegions: 'pages',
+  readStoredPageTier: 'pages',
   readPageChunkerVersion: 'pages',
   deleteSourceRecord: 'sources',
   recordConnectorSyncAttempt: 'persistence_journal',

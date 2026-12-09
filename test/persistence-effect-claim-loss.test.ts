@@ -79,8 +79,8 @@ for (const backend of testBackends()) describe(`[${backend}] an effect pass that
       const flaky = new Proxy(engine, {
         get(target, prop) {
           const value = Reflect.get(target, prop, target);
-          // The binding lookup is the typed getWorktreeBinding (master sent it through executeRaw); a dropped connection fails it too.
-          if (prop === 'transactionDirect' || prop === 'executeRaw' || prop === 'transaction' || prop === 'getWorktreeBinding') return drop(value.bind(target));
+          // The binding lookup is the typed getWorktreeBinding and the give-back the typed retryEffectRow (master sent both through executeRaw); a dropped connection fails each too.
+          if (prop === 'transactionDirect' || prop === 'executeRaw' || prop === 'transaction' || prop === 'getWorktreeBinding' || prop === 'retryEffectRow') return drop(value.bind(target));
           return typeof value === 'function' ? value.bind(target) : value;
         },
       });
@@ -106,11 +106,10 @@ for (const backend of testBackends()) describe(`[${backend}] an effect pass that
             return out;
           };
         }
-        if (prop === 'executeRaw') {
-          return async (sql: string, params?: unknown[]) => {
-            const out = await target.executeRaw(sql, params);
-            if (fired && sql.startsWith("UPDATE persistence_effects SET state='queued'")) abort.abort();
-            return out;
+        if (prop === 'retryEffectRow') {
+          return async (claim: never) => {
+            await target.retryEffectRow(claim);
+            if (fired) abort.abort();
           };
         }
         const value = Reflect.get(target, prop, target);

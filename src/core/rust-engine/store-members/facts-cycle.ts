@@ -6,3 +6,6 @@ export const listActiveFactsForEntity: Member<'listActiveFactsForEntity'> = (bra
 
 export const readFactSubject: Member<'readFactSubject'> = (brain, id) =>
   storeCall({ member: 'readFactSubject' }, () => brain.readFactSubject(id));
+
+export const maxFenceRowNum: Member<'maxFenceRowNum'> = (brain, sourceId, slug) =>
+  storeCall({ member: 'maxFenceRowNum' }, () => brain.maxFenceRowNum({ sourceId, slug }));

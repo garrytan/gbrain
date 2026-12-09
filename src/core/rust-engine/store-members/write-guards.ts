@@ -13,3 +13,6 @@ export const readInlinePageRegions: StoreMember<[pageId: number], InlinePageRegi
   if (pageId < 1) return null;
   return storeCall({ member: 'readInlinePageRegions' }, () => brain.readInlinePageRegions(pageId));
 };
+
+export const readStoredPageTier: StoreMember<[sourceId: string, slug: string], string | null> = (brain, sourceId, slug) =>
+  storeCall({ member: 'readStoredPageTier', slug, sourceId }, () => brain.readStoredPageTier(sourceId, slug));

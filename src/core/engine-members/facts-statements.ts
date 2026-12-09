@@ -116,6 +116,7 @@ export interface FactsStatementMembers {
   recordDerivationPurgeRow(row: PurgeReceiptSql.DerivationPurgeRecord): Promise<void>;
   listActiveFactsForEntity(sourceId: string, entitySlug: string, limit: number): Promise<FactsCycleSql.EvidenceFactRow[]>;
   readFactSubject(id: number): Promise<FactsCycleSql.FactSubjectRow | null>;
+  maxFenceRowNum(sourceId: string, slug: string): Promise<number>;
   expireFactSuperseded(factId: number, validUntil: string | null): Promise<void>;
   expireFactAtDate(factId: number, today: string): Promise<void>;
   listPurgeVersionBodies(query: SegmentedPurgeWritesSql.PurgeVersionBodyQuery): Promise<SegmentedPurgeWritesSql.PurgeVersionBodyRow[]>;
