@@ -2607,6 +2607,20 @@ export const SQL_CASES: SqlCase[] = [
  * scoping is pinned, including the search paths that open transactions.
  */
 export const EXTRA_READ_CASES: SqlCase[] = [
+  // Part 7's caller reads must stay visible to the unchanged RLS runtime inventory.
+  ...variants('listFactHoldingRefs', [['default', e => e.listFactHoldingRefs([1, 2])]]),
+  ...variants('listFactSourcePages', [['default', e => e.listFactSourcePages([1, 2])]]),
+  ...variants('listTypedClaimFactsAtPages', [['default', e => e.listTypedClaimFactsAtPages([SLUG], [SLUG2])]]),
+  ...variants('readFactWrittenDates', [['default', e => e.readFactWrittenDates([1, 2])]]),
+  ...variants('readGenerationItemsByIds', [['default', e => e.readGenerationItemsByIds([1, 2])]]),
+  ...variants('listUnmatchedGenerationRows', [['default', e => e.listUnmatchedGenerationRows(SRCS, 'facts', {})]]),
+  ...variants('listRestorableGenerationRows', [['default', e => e.listRestorableGenerationRows(SRCS, 'facts', {})]]),
+  ...variants('readHeldGenerationProposal', [['default', e => e.readHeldGenerationProposal(1)]]),
+  ...variants('readSourceDeleteImpact', [['default', e => e.readSourceDeleteImpact(SRC), [
+    [/SELECT id, name FROM sources/, [{ id: SRC, name: 'Example source' }]],
+    [/to_regclass/, [{ files: true, facts: true }]],
+  ]]]),
+  ...variants('writeReasonPurgeTombstones', [['default', e => e.writeReasonPurgeTombstones(SRC, [{ commit_sha: 'abc', path: 'notes/a.md' }])]]),
   ...variants('readVersionHistoryPageRows', [
     ['default', (e) => e.readVersionHistoryPageRows({ ids: [4, 5], slug: SLUG })],
     ['sourceId', (e) => e.readVersionHistoryPageRows({ ids: [4, 5], slug: SLUG, sourceId: SRC })],
