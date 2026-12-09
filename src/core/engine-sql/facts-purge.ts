@@ -918,3 +918,5 @@ export async function insertPurgeEffects(raw: EngineRawRead, requestId: string, 
         CROSS JOIN (VALUES ('withdrawal-mirror'),('git'),('embedding')) AS k(kind)
         WHERE s.id=$2 ON CONFLICT(request_id,kind) DO NOTHING`, [requestId, sourceId, JSON.stringify(data)]);
 }
+
+export interface PurgeSourceLock { incarnation: string; archived: boolean }

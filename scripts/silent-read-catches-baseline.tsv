@@ -1385,8 +1385,8 @@ src/core/pace-mode.ts#loadPaceModeConfig>safeGet	catch_empty	1
 src/core/page-body/projection.ts#projectSegmentedPage	capability_refusal_swallowed	1
 src/core/page-body/projection.ts#projectSegmentedPage	promise_catch_empty	1
 src/core/page-body/projection.ts#rebuildPendingSegmentedProjections	capability_refusal_swallowed	1
-src/core/page-body/segment-derive.ts#continueDerivationPurges	capability_refusal_swallowed	2	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
-src/core/page-body/segment-derive.ts#continueDerivationPurges>finishParked	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
+src/core/page-body/segment-derive.ts#runDerivationSweep	capability_refusal_swallowed	2	pure extraction move: the two existing refusal catches moved with the sweep implementation; behavior unchanged
+src/core/page-body/segment-derive.ts#runDerivationSweep>finishParked	capability_refusal_swallowed	1	pure extraction move: the existing finishParked refusal catch moved with the sweep implementation; behavior unchanged
 src/core/page-body/streamed-import.ts#importScanned	promise_catch_empty	1
 src/core/page-body/streamed-import.ts#importScanned>apply	promise_catch_empty	1
 src/core/page-embedding-budget.ts#resolvePageEmbedCapUsd	promise_catch_empty	1

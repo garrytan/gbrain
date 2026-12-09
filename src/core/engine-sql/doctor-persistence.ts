@@ -31,6 +31,7 @@ export const DOCTOR_PERSISTENCE_MEMBERS: readonly string[] = [
   'listRecentWriterVersions', 'listRecentPurgeRequests', 'listStuckWorktreeRefreshes',
   'listSourceBindingsForMovement', 'listRunningClaimOwners', 'listOwnerBindings', 'listConsumerOwners', 'listOverwriteCandidates',
   'listCallerRefusalRows', 'countCompactedCallerRefusals', 'listLocalEditAdoptions', 'listDerivationPurgeSweeps',
+  'readRequestIndexStates',
 ];
 
 /** A principal's counter key `principal:<kind>:<id>` as the two values the request reads filter on. */
@@ -478,4 +479,17 @@ const DERIVATION_PURGE_SWEEPS_SQL = `SELECT r.request_id::text AS request_id, x.
 /** The recorded derivation-result sweeps of fact purges, oldest first. */
 export async function listDerivationPurgeSweeps(raw: EngineRawRead): Promise<DerivationPurgeSweepRow[]> {
   return raw<DerivationPurgeSweepRow>(DERIVATION_PURGE_SWEEPS_SQL);
+}
+
+export interface RequestIndexRow { name: string; valid: boolean | null; phase: string | null; blocks_done: string | null; blocks_total: string | null }
+
+const REQUEST_INDEX_SQL = `SELECT n.name, i.indisvalid AS valid, p.phase, p.blocks_done::text, p.blocks_total::text
+       FROM unnest($1::text[]) WITH ORDINALITY AS n(name, position)
+       LEFT JOIN pg_index i ON i.indexrelid = to_regclass(n.name)
+       LEFT JOIN LATERAL (SELECT phase, blocks_done, blocks_total FROM pg_stat_progress_create_index p
+         WHERE p.relid = i.indrelid AND p.index_relid IN (i.indexrelid, 0) LIMIT 1) p ON true
+      ORDER BY n.position`;
+
+export async function readRequestIndexStates(raw: EngineRawRead, names: readonly string[]): Promise<RequestIndexRow[]> {
+  return raw<RequestIndexRow>(REQUEST_INDEX_SQL, [[...names]]);
 }

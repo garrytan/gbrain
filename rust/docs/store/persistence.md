@@ -3,18 +3,14 @@
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 
 The persistence coordinator (`src/core/persistence/`) stays TypeScript. This family stores the rows
-it reads and writes. The store methods below are native only: the TypeScript engine on this tree serves four
-persistence members (`readManagedModeRows` and `ownsSchemaTables` in `store-members/persistence.ts`,
-`readPersistenceBrainId` in `store-members/persistence-identity.ts`, `readWriterAdminState` in
-`store-members/writer-admin.ts`) and no other module in `store-members/` exports a persistence member. The rest of
-the journal, claim and housekeeping reads of `src/core/engine-sql/persistence-journal.ts`,
-`persistence-claims.ts` and `persistence-housekeeping.ts` either are BrainEngine members classified
-`persistence_journal` (`src/core/rust-engine/members/persistence.ts`, `members/pages.ts:22-28`), which refuse
-a Rust brain with `engine_capability_missing`, or are functions that run SQL through `executeRaw`, which a Rust
-brain refuses with `raw_sql`. In the tables, a name in the "Mirrors" column that no file under `src/` names has no
-TypeScript caller. The code is `crates/gbrain-store/src/persistence.rs`, with `persistence/housekeeping.rs` and
-`persistence/topology.rs` and `persistence/projection_queue.rs`; the native write path (`submitPageMutation`) is in
-[journal.md](journal.md).
+it reads and writes. The Rust adapter exposes selected typed persistence members, including request/claim work,
+watermarks, worktree heartbeats, and typed grant reads. A missing or revoked grant uses that member's `undefined`
+contract; it is not a fabricated row. Other BrainEngine members remain capability refusals, including
+`readGraduationGateRow` for unretained graduation custody and `listHostConsumerRows` for unretained consumer leases.
+Functions that run SQL through `executeRaw` still refuse with `raw_sql`. Callers 167–169 remain unmigrated. In the
+tables, a name in the "Mirrors" column that no file under `src/` names has no TypeScript caller. The code is
+`crates/gbrain-store/src/persistence.rs`, with `persistence/housekeeping.rs`, `persistence/topology.rs`, and
+`persistence/projection_queue.rs`; the native write path (`submitPageMutation`) is in [journal.md](journal.md).
 
 ## Keys
 
@@ -119,9 +115,15 @@ The native access-grant reads answer from the OAuth client and access token rows
 deleted client or a revoked token too, with `deleted_at` or `revoked_at` as ISO text, and `null` for an id the store does
 not have; a token id matches in any case. Their BrainEngine members `readOAuthClientWriteGrant` and
 `readAccessTokenWriteGrant`, and `shareLockWriteCredential`, are classified `persistence_journal`
-(`members/persistence.ts:21-23`) and refuse on a Rust brain; no TypeScript member calls the native reads. No file in
-`src/` or `crates/` names `readOAuthClientReceiptGrant`, `readAccessTokenReceiptGrant`, `readOAuthClientMemberGrant`,
-`readAccessTokenMemberGrant`, `readLocalWriterMemberGrant` or `readSharedSkillServingEpoch`.
+(`members/persistence.ts`) and refuse on a Rust brain. Separate receipt reads are served:
+`readOAuthClientReceiptGrant` reads the client, deleted or not, through `brain.readOauthClient`
+(`store-members/oauth-client-reads.ts`); `readAccessTokenReceiptGrant` reads the token, revoked or not, through
+`brain.readAccessTokenWriteGrant` (`store-members/jobs-access-tokens.ts`). Both return `undefined` for a missing row.
+`readAccessTokenMemberGrant` reads through `brain.readAccessToken` and returns `undefined` for a missing or revoked
+token (`store-members/access.ts`). The `lock` option changes nothing in these single-writer reads.
+`readSharedSkillServingEpoch` is served from a stable UUID derived from the brain identity, or `null` before that
+identity exists (`store-members/persistence-identity.ts`). There are no `readOAuthClientMemberGrant` or
+`readLocalWriterMemberGrant` members.
 
 ## Receipt list
 
@@ -970,7 +972,8 @@ Pinned by `test/engine-parity/receipt-compaction-step.test.ts`, `test/engine-par
 | Member | On a Rust brain | Why |
 | --- | --- | --- |
 | `readLedgerSource(sourceId, opts?)` | refuses: classified `persistence_journal` (`members.ts:321`) and not exported from `store-members/` | The native `brain.readLedgerSource` (`crates/gbrain-napi/src/families/belief_ledger.rs:215`) exists; no TypeScript member calls it. |
-| `listHostConsumerRows(hostId, opts?)`, `probeLiveConsumerRows(probe, opts?)` | not BrainEngine members on this tree; they appear only in the typed-read list of `src/core/statement-deadline.ts:108-119` | The store keeps no consumer heartbeat rows and has no method of these names. |
-| `renewConsumerRow(renewal, opts?)`, `deleteConsumerRow(key, opts?)` | no file under `src/` or `crates/` names them | The store keeps no consumer heartbeat rows. `stampWorktreeHeartbeats` is a native method (`crates/gbrain-napi/src/families/worktrees.rs:215`); no TypeScript member calls it. |
+| `listHostConsumerRows(hostId, opts?)` | refuses with `engine_capability_missing` | The store does not retain persistence-consumer lease rows, so the adapter does not claim an idle host. |
+| `probeLiveConsumerRows(probe, opts?)` | not a BrainEngine member on this tree; it appears only in the typed-read list of `src/core/statement-deadline.ts:108-119` | The store keeps no consumer heartbeat rows. |
+| `renewConsumerRow(renewal, opts?)`, `deleteConsumerRow(key, opts?)` | no TypeScript members of these names | The store keeps no consumer heartbeat rows. This does not describe worktree heartbeats: `stampWorktreeHeartbeats` is served through `brain.stampWorktreeHeartbeats(hostId)` and checks an aborted signal first (`store-members/persistence.ts`). |
 | `lockEffectGuard(worktreeId)` | served (`store-members/effect-worker.ts`): `null` with no worktree; otherwise `brain.readWorktreeOwner(worktreeId)` as `{ owner_host_id, state }`, or `null` when no worktree has the id; a non-uuid id refuses as `::uuid` does | The store runs one write at a time, so the SQL guard's share locks have nothing to wait for. |
 | `requireSynchronousCommit()` | refuses: classified `transactions` (`members/foundation.ts:8`) | A store commit makes every write durable before it returns (`kv.rs` `commit`), so the store has no asynchronous commit to turn off. |

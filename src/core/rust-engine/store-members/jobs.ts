@@ -18,3 +18,6 @@ export const refreshCycleLock: StoreMember<[lockId: string, opts: HolderOpts & {
 
 export const releaseCycleLock: StoreMember<[lockId: string, opts: HolderOpts], boolean> = (brain, lockId, opts) =>
   storeCall({ member: 'releaseCycleLock' }, () => brain.releaseCycleLock(lockId, opts));
+
+export const countOauthAccessTokens: StoreMember<[from: number, to: number | null], number> = async (brain, from, to) =>
+  Number(await storeCall({ member: 'countOauthAccessTokens' }, () => brain.countOauthAccessTokens(from, to)));
