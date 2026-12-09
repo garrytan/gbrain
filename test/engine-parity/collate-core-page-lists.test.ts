@@ -1,3 +1,4 @@
+import { describe, expect } from 'bun:test';
 
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';

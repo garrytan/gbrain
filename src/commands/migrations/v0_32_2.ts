@@ -44,6 +44,7 @@ import type {
   Migration, OrchestratorOpts, OrchestratorResult, OrchestratorPhaseResult,
 } from './types.ts';
 import type { BrainEngine } from '../../core/engine.ts';
+import type { FenceCliRow as CliRow } from '../../core/engine-sql/facts-cycle.ts';
 import type { Page } from '../../core/types.ts';
 import { loadConfig, toEngineConfig } from '../../core/config.ts';
 import { createEngine } from '../../core/engine-factory.ts';

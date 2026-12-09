@@ -1,3 +1,8 @@
+import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { clientsReferencingSource } from '../../src/core/destructive-guard.ts';
