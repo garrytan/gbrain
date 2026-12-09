@@ -204,9 +204,10 @@ function normalizeWorkspaceRoots(roots: readonly string[] | undefined): string[]
     .sort((a, b) => b.length - a.length);
 }
 
-function escapeRegExp(literal: string): string {
-  return literal.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&');
-}
+const WS_TOKEN_STOP = new Set([
+  ' ', '\t', '\r', '\n', '\f', '\v',
+  '"', "'", '`', '<', '>', '(', ')', '[', ']', '{', '}', ',', ':', ';',
+]);
 
 function decodeJwtJsonObject(b64url: string): Record<string, unknown> | null {
   try {
@@ -245,19 +246,34 @@ function rewriteAllowedWorkspacePrefixes(text: string, roots: readonly string[])
     const winRoot = root.replace(/\//g, '\\');
     for (const prefix of posixRoot === winRoot ? [posixRoot] : [posixRoot, winRoot]) {
       if (!out.includes(prefix)) continue;
-      // Match the full path token and rewrite ONLY when its normalized path
-      // stays strictly inside posixRoot (blocks multi-hop /src/../../ escapes).
-      const re = new RegExp(escapeRegExp(prefix) + '[^\\s"\x27\x60<>()[\\]{},:;]*', 'g');
-      out = out.replace(re, (token) => {
-        if (token.length > prefix.length && token[prefix.length] !== '/' && token[prefix.length] !== '\\') {
-          return token;
+      // Scan linearly with indexOf (zero dynamic RegExp / zero ReDoS) and
+      // rewrite ONLY when the token's normalized path stays inside posixRoot.
+      let rebuilt = '';
+      let pos = 0;
+      while (pos < out.length) {
+        const hit = out.indexOf(prefix, pos);
+        if (hit === -1) {
+          rebuilt += out.slice(pos);
+          break;
         }
-        const normToken = posix.normalize(token.replace(/\\/g, '/'));
-        if (normToken !== posixRoot && !normToken.startsWith(`${posixRoot}/`)) {
-          return token;
+        rebuilt += out.slice(pos, hit);
+        let end = hit + prefix.length;
+        while (end < out.length && !WS_TOKEN_STOP.has(out[end]!)) end++;
+        const token = out.slice(hit, end);
+        const boundaryOk =
+          token.length === prefix.length || token[prefix.length] === '/' || token[prefix.length] === '\\';
+        if (boundaryOk) {
+          const normToken = posix.normalize(token.replace(/\\/g, '/'));
+          if (normToken === posixRoot || normToken.startsWith(`${posixRoot}/`)) {
+            rebuilt += `<workspace>${token.slice(prefix.length)}`;
+            pos = end;
+            continue;
+          }
         }
-        return `<workspace>${token.slice(prefix.length)}`;
-      });
+        rebuilt += token;
+        pos = end;
+      }
+      out = rebuilt;
     }
   }
   return out;
