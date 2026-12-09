@@ -536,7 +536,7 @@ export async function listTakeNudges(tx: Raw, f: TakeNudgeFilter): Promise<TakeN
         AND ($4::text IS NULL OR nudge_pattern = $4)
         AND ($5::text IS NULL OR wave_version = $5)
       ORDER BY id`,
-    [f.sourceId, f.takeId ?? null, f.proposalId ?? null, f.nudgePattern ?? null, f.waveVersion ?? null],
+    [f.sourceId ?? null, f.takeId ?? null, f.proposalId ?? null, f.nudgePattern ?? null, f.waveVersion ?? null],
   );
   return rows.map(r => ({
     id: Number(r.id), source_id: r.source_id, take_id: r.take_id === null ? null : Number(r.take_id),
