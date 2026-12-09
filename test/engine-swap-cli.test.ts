@@ -48,14 +48,17 @@ describe('engine swap --plan', () => {
   test('a running swap refuses an ambient DATABASE_URL before opening any engine', async () => {
     let opened = false;
     let error = '';
-    const code = await runEngineSwap(['--to', 'rust', '--resume', '--json'], {
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(home, 'brain.pglite') }));
+    const code = await withEnv({ GBRAIN_HOME: home }, () => runEngineSwap(['--to', 'rust', '--resume', '--json'], {
       env: { DATABASE_URL: 'postgresql://ambient.example/prod', HOME: home }, home, resolveBrain: () => 'host',
       openEngine: async () => { opened = true; return engine; },
       writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? ''; return r.exitCode; },
-    });
+    }));
     expect(code).not.toBe(0);
-    expect(JSON.parse(error)).toMatchObject({ code: 'engine_swap_refused', reason: 'route_override' });
+    // This must be checked before the refusal payload: a bypass must prove it reached the injected opener.
     expect(opened).toBe(false);
+    expect(JSON.parse(error)).toMatchObject({ code: 'engine_swap_refused', reason: 'route_override' });
   });
 
   test('a service definition that cannot be read is marked unread, not listed as setting nothing', async () => {

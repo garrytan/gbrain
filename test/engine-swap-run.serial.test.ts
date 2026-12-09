@@ -33,6 +33,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { freshGapEvidence, seedPlanDigest } from '../src/core/engine-swap/seed-gap-recheck.ts';
 import { readSeedPlanWithoutStore, type SeedPlan } from '../src/core/rust-engine/store.ts';
+import { withTrustPromotion, withWriteTrust } from '../src/core/persistence/context.ts';
 import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 import { openFollowRig, type FollowRig } from './helpers/follow-rig.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -303,6 +304,10 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
   }, 120_000);
   test('swap, write on the Rust engine, failback: the writes reach the old primary and both engines read the same', async () => {
     const w = await open();
+    const [seedFact] = await w.primary.listFactsKeyset('default', null, { activeOnly: false });
+    await w.primary.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw(
+      `UPDATE facts SET trust_tier = 'user_confirmed', write_origin = $1::text::jsonb WHERE id = $2`,
+      [JSON.stringify({ channel: 'engine-swap-native-test', imported: true }), Number(seedFact!.id)])));
     const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps));
     expect(done.state).toBe('succeeded');
     // Writes served by the real Rust engine after the swap: an edit, a new page with a tag and a timeline entry, a key.
@@ -310,6 +315,16 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     await rust.putPage('notes/late-example', { type: 'note', title: 'Late', compiled_truth: 'Edited on the Rust engine.', timeline: '' });
     await rust.putPage('notes/rust-only-example', { type: 'note', title: 'Rust only', compiled_truth: 'Made on the Rust engine.', timeline: '' });
     await rust.setConfig('example.failback', 'from-rust');
+    const takePage = await rust.getPage('notes/rust-only-example');
+    await rust.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => withWriteTrust(tx,
+      { tier: 'user_confirmed', origin: { channel: 'engine-swap-native-test', imported: true } }, async () => {
+        await tx.expireFact(Number(seedFact!.id), { at: new Date('2026-11-25T00:00:00Z') });
+        await tx.addTakesBatch([{ page_id: Number(takePage!.id), row_num: 1, claim: 'The native failback keeps attribution', kind: 'bet', holder: 'brain', weight: 0.6 }]);
+      })));
+    expect(await rust.readRowAttribution({ kind: 'fact', id: Number(seedFact!.id), sourceId: 'default', slug: 'people/alice-example', worldOnly: false, excludePrivate: false }))
+      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', imported: true } });
+    expect(await rust.readRowAttribution({ kind: 'take', pageId: Number(takePage!.id), rowNum: 1 }))
+      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', imported: true } });
     const failback = {
       primary: w.primary, rust, recordPath: w.deps.recordPath, brainKey: 'pglite-test', runDir: join(w.home, '.gbrain', 'engine-swap', 'pglite-test'),
       writers: async () => null,
@@ -322,6 +337,11 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect((await verifyFailback(rust, w.primary)).mismatches).toEqual([]);
     expect((await w.primary.getPage('notes/late-example'))!.compiled_truth).toBe('Edited on the Rust engine.');
     expect(await w.primary.getConfig('example.failback')).toBe('from-rust');
+    expect(await w.primary.readRowAttribution({ kind: 'fact', id: Number(seedFact!.id), sourceId: 'default', slug: 'people/alice-example', worldOnly: false, excludePrivate: false }))
+      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', imported: true } });
+    const copiedPage = await w.primary.getPage('notes/rust-only-example');
+    expect(await w.primary.readRowAttribution({ kind: 'take', pageId: Number(copiedPage!.id), rowNum: 1 }))
+      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', imported: true } });
     expect(configEngine(w)).toBe('pglite');
     expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
   }, 180_000);
