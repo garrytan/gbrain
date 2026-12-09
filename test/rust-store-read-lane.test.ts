@@ -5,7 +5,7 @@
  * burst of writes waited in the pool's queue until every write ahead of it had started: each write holds a worker
  * while it waits for its turn, so the read answered only after nearly all of them.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,13 +35,36 @@ for (const MULTIUSER of [false, true]) (HAVE_ADDON ? describe : describe.skip)(`
   let dir: string;
   let engine: RustEngine;
   let pool: PoolView | undefined;
+  let holdWrites: () => Promise<() => Promise<void>>;
+  let pendingRelease: (() => Promise<void>) | undefined;
+  afterEach(async () => { await pendingRelease?.(); pendingRelease = undefined; });
 
   beforeAll(async () => {
     const real = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } }) as RustAddon & { Pool: new (n: number, ...rest: unknown[]) => PoolView };
     // The same addon, with the store's pool kept so the test can see its queue.
     const addon = Object.create(real) as typeof real;
     addon.Pool = function Pool(this: unknown, ...args: unknown[]) {
-      pool = new (real.Pool as new (...a: unknown[]) => PoolView)(...args);
+      const native = new (real.Pool as new (...a: unknown[]) => PoolView & {
+        holdForTest(latch: unknown): Promise<unknown>;
+      })(...args);
+      pool = native;
+      const Latch = (real as unknown as { PoolTestLatch?: new () => { release(): void } }).PoolTestLatch;
+      if (!Latch || typeof native.holdForTest !== 'function') {
+        throw new Error('Read-lane tests require the test-hooks addon feature; run bun run rust:build --test-hooks.');
+      }
+      holdWrites = async () => {
+        const latches = Array.from({ length: Number(args[0]) }, () => new Latch());
+        const blockers = latches.map(latch => native.holdForTest(latch));
+        const release = async () => {
+          for (const latch of latches) latch.release();
+          await Promise.all(blockers);
+        };
+        pendingRelease = release;
+        try {
+          while (native.running < latches.length) await new Promise<void>(resolve => setImmediate(resolve));
+          return release;
+        } catch (error) { await release(); throw error; }
+      };
       return pool;
     } as unknown as typeof real.Pool;
     dir = mkdtempSync(join(tmpdir(), 'gbrain-read-lane-'));
@@ -65,14 +88,21 @@ for (const MULTIUSER of [false, true]) (HAVE_ADDON ? describe : describe.skip)(`
   /** Sends WRITES page writes, then `read` once they wait in the pool; resolves where the read finished among them. */
   async function readIndexBehindWrites<T>(tag: string, read: () => Promise<T>): Promise<{ index: number; value: T }> {
     const order: string[] = [];
+    const release = await holdWrites();
     const writes = Array.from({ length: WRITES }, (_, i) =>
       engine.putPage(`notes/${tag}-${i}`, page(`${tag}-${i}`) as never).then(() => { order.push(`w-${i}`); }));
-    await Bun.sleep(0);
-    // The writes are queued in the pool: more of them wait than there are workers.
-    expect(pool!.queued).toBeGreaterThan(WRITES / 2);
-    const value = await read().finally(() => { order.push('read'); });
-    await Promise.all(writes);
-    return { index: order.indexOf('read'), value };
+    try {
+      while (pool!.queued <= WRITES / 2) await new Promise<void>(resolve => setImmediate(resolve));
+      // Keep the original yield for the delayed-JavaScript regression diagnostic, not for coordination.
+      await Bun.sleep(0);
+      // The controlled latch keeps the writes queued even when JavaScript resumes late.
+      expect(pool!.queued).toBeGreaterThan(WRITES / 2);
+      const value = await read().finally(() => { order.push('read'); });
+      return { index: order.indexOf('read'), value };
+    } finally {
+      await release();
+      await Promise.all(writes);
+    }
   }
 
   /** Records which members are called through the store's read-lane handle while `run` runs. */
