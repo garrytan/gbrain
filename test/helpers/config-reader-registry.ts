@@ -119,7 +119,6 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/ledger/store.ts', expr: 'dispatchedKey(replay)', why: 'the open-hold index key of a replayed settle (ledger.dispatched.<hash>, internal ledger state)' },
   { file: 'src/commands/autopilot/install-consent.ts', expr: 'k', why: P },
   { file: 'src/commands/config.ts', expr: 'key', why: 'gbrain config get <key>: the operator names the key' },
-  { file: 'src/core/rust-engine/store-members/managed-sync-orphans.ts', expr: 'key', why: P },
   { file: 'src/core/heal-audit.ts', expr: 'key', why: P },
   { file: 'src/core/ledger/store.ts', expr: 'k', why: P },
   { file: 'src/core/people/candidates.ts', expr: 'key', why: P },

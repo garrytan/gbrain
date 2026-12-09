@@ -70,6 +70,7 @@ describe('the graduation connect gate', () => {
     const rust = {
       kind: 'rust',
       capabilities: new Set<Capability>(),
+      readGraduationGateRow: async () => null,
       executeRaw: async () => { calls++; throw capabilityMissing('raw_sql', 'executeRaw'); },
     } as unknown as BrainEngine;
     expect(await readGraduationConnectRow(rust)).toBeNull();
@@ -80,7 +81,7 @@ describe('the graduation connect gate', () => {
   test('an engine with raw SQL still reads the table, so its failures still throw', async () => {
     const denied = {
       capabilities: new Set<Capability>(['raw_sql']),
-      executeRaw: async () => { throw Object.assign(new Error('permission denied for table persistence_graduation'), { code: '42501' }); },
+      readGraduationGateRow: async () => { throw Object.assign(new Error('permission denied for table persistence_graduation'), { code: '42501' }); },
     } as unknown as BrainEngine;
     await expect(assertGraduationConnectAllowed(denied, {})).rejects.toThrow(/permission denied/);
   });
@@ -112,7 +113,7 @@ describe('entity', () => {
   });
 
   test('a refused exact-match read refuses the card', async () => {
-    const e = await refusalOf(card(failing('executeRaw', 'raw_sql', 'refusal')));
+    const e = await refusalOf(card(failing('readEntityCardRows', 'pages', 'refusal')));
     expect(isCapabilityMissing(e)).toBe(true);
   });
 
