@@ -7,11 +7,12 @@
  * - `listPageTypesByIds`: the stored type of each listed page, for the reads that quote a third-party page's rows
  *   (search/transcript-quote.ts `pageTypesById`).
  *
- * Every statement here is the statement its caller ran through `executeRaw`, byte for byte. Where master left the row
- * order to the plan the member sorts the rows in JavaScript (ids numeric), so every engine answers alike. Ids come
+ * Statements retain their callers' contracts, including belief/history.ts's derived-hidden privacy predicates. Where
+ * master left row order to the plan the member sorts rows in JavaScript (ids numeric), so every engine answers alike. Ids come
  * back as numbers.
  */
 import type { BrainEngine } from '../engine.ts';
+import { derivedHiddenCutoffSql } from '../belief/history.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { activationSuppressedSql, pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
@@ -190,7 +191,7 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
   return rows(tx, sqlFragment`SELECT e.id, e.slug, e.page_lifetime::text AS page_lifetime,
       e.subject_kind, e.subject_key, e.event_type, e.origin, e.trust_tier, e.writer_tier, e.tier_basis, e.visibility, e.recorded_at, e.source_time,
       e.value, e.value_hash, e.prior_hash, e.state_hash, e.cause, e.purged, e.redacted_fields,
-      (SELECT ${trustedSql(remoteReadFloorSql('p'))} AND (e.subject_kind NOT IN ('fact', 'take') OR ${trustedSql(quarantineFilterFragment('p'))})
+      (SELECT ${trustedSql(remoteReadFloorSql('p'))} AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND (e.subject_kind NOT IN ('fact', 'take') OR ${trustedSql(quarantineFilterFragment('p'))})
         FROM belief_page_lifetimes l JOIN pages p ON p.source_id = l.source_id AND p.slug = l.slug
         AND p.deleted_at IS NULL AND (l.page_id IS NULL OR p.id = l.page_id)
         WHERE l.page_lifetime = e.page_lifetime AND l.ended_at IS NULL) AS stream_visible,
@@ -199,15 +200,62 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
       CASE WHEN e.subject_kind = 'take' THEN COALESCE(e.value->>'holder', (SELECT t.value->>'holder' FROM belief_events t WHERE t.source_id = e.source_id
         AND t.source_incarnation = e.source_incarnation AND t.subject_kind = 'take' AND t.subject_key = e.subject_key AND t.id < e.id AND t.value->>'holder' IS NOT NULL
         ORDER BY t.id DESC LIMIT 1)) END AS take_holder
-    FROM belief_events e
+    FROM belief_events e CROSS JOIN LATERAL (SELECT gbrain_try_jsonb(e.subject_key) AS json) subject
     WHERE e.source_id = ${q.sourceId} AND e.source_incarnation = (SELECT s.incarnation FROM sources s WHERE s.id = ${q.sourceId})
       AND (${q.slug}::text IS NULL OR e.slug = ${q.slug}) AND (${q.subjectKey}::text IS NULL OR e.subject_key = ${q.subjectKey}) AND e.id > ${q.afterId}
       AND (${q.recordedAfter}::timestamptz IS NULL OR e.recorded_at > ${q.recordedAfter}::timestamptz)
       AND (${q.recordedUntil}::timestamptz IS NULL OR e.recorded_at <= ${q.recordedUntil}::timestamptz)
       AND (${q.subjectKeys ? [...q.subjectKeys] : null}::text[] IS NULL OR e.subject_key = ANY(${q.subjectKeys ? [...q.subjectKeys] : null}::text[]))
       AND (${q.beforeId}::bigint IS NULL OR e.id < ${q.beforeId}::bigint)
-      AND NOT EXISTS (SELECT 1 FROM belief_events h WHERE h.source_id = e.source_id AND h.subject_kind = e.subject_kind AND h.subject_key = e.subject_key
-        AND h.event_type = 'derived.hidden' AND h.id <> e.id AND (h.id > e.id OR e.origin = 'backfill'))
+      AND ${trustedSql(derivedHiddenCutoffSql('e', { allowMarker: true }))}
+      AND (e.event_type = 'derived.hidden' OR e.page_lifetime IS NULL OR NOT EXISTS (
+        SELECT 1 FROM belief_page_lifetimes bpl JOIN pages p ON p.id = bpl.page_id
+        WHERE bpl.page_lifetime = e.page_lifetime AND NOT ${trustedSql(rederiveHiddenSql('pages', 'p'))}))
+      AND (e.event_type = 'derived.hidden' OR e.subject_kind <> 'fact' OR NOT EXISTS (
+        SELECT 1 FROM facts f
+        WHERE f.source_id = e.source_id AND f.expired_at IS NULL
+          AND (COALESCE(f.source_markdown_slug, f.entity_slug) = e.slug
+            OR (e.page_lifetime IS NOT NULL AND EXISTS (
+              SELECT 1 FROM belief_page_lifetimes bpl JOIN pages p ON p.id = bpl.page_id
+              WHERE bpl.page_lifetime = e.page_lifetime AND COALESCE(f.source_markdown_slug, f.entity_slug) = p.slug)))
+          AND (
+            (f.dimension IS NULL AND subject.json->>0 = 'f'
+              AND f.visibility = e.visibility
+              AND gbrain_fact_fingerprint(f.fact) = COALESCE(e.claim_fp, subject.json->>3))
+            OR (f.dimension IS NOT NULL AND subject.json->>0 = 'o'
+              AND subject.json->>2 = f.dimension
+              AND subject.json->>3 = COALESCE(f.value_hash, '')
+              AND f.visibility = e.visibility)
+            OR (subject.json->>0 = 'h'
+              AND gbrain_fact_fingerprint(f.fact) = subject.json->>3)
+          )
+          AND NOT ${trustedSql(rederiveHiddenSql('facts', 'f'))}
+          AND NOT (e.origin IN ('live', 'unmanaged') AND e.event_type = 'fact.asserted'
+            AND COALESCE((e.cause->>'needs_rederive')::boolean, false) = false
+            AND EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = f.id::text AND e.recorded_at > nr.marked_at))))
+      AND (e.event_type = 'derived.hidden' OR e.subject_kind <> 'take' OR NOT EXISTS (
+        SELECT 1 FROM takes k JOIN pages p ON p.id = k.page_id
+        WHERE p.source_id = e.source_id AND k.active = true
+          AND (p.slug = e.slug OR (e.page_lifetime IS NOT NULL AND EXISTS (
+            SELECT 1 FROM belief_page_lifetimes bpl WHERE bpl.page_lifetime = e.page_lifetime AND bpl.page_id = p.id)))
+          AND (
+            (subject.json->>0 = 't'
+              AND gbrain_fact_fingerprint(k.claim) = e.claim_fp
+              AND k.holder = COALESCE(e.value->>'holder', (SELECT t.value->>'holder' FROM belief_events t
+                WHERE t.source_id = e.source_id AND t.source_incarnation = e.source_incarnation
+                  AND t.subject_kind = 'take' AND t.subject_key = e.subject_key AND t.id < e.id AND t.value->>'holder' IS NOT NULL
+                ORDER BY t.id DESC LIMIT 1))
+              AND k.kind = COALESCE(e.value->>'kind', (SELECT t.value->>'kind' FROM belief_events t
+                WHERE t.source_id = e.source_id AND t.source_incarnation = e.source_incarnation
+                  AND t.subject_kind = 'take' AND t.subject_key = e.subject_key AND t.id < e.id AND t.value->>'kind' IS NOT NULL
+                ORDER BY t.id DESC LIMIT 1)))
+            OR (subject.json->>0 = 'h'
+              AND gbrain_fact_fingerprint(k.claim) = subject.json->>3)
+          )
+          AND NOT ${trustedSql(rederiveHiddenSql('takes', 'k'))}
+          AND NOT (e.origin IN ('live', 'unmanaged') AND e.event_type = 'take.asserted'
+            AND COALESCE((e.cause->>'needs_rederive')::boolean, false) = false
+            AND EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'takes' AND nr.derived_id = k.id::text AND e.recorded_at > nr.marked_at))))
     ORDER BY e.id ${order} LIMIT ${q.limit}`);
 }
 
@@ -215,7 +263,7 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
 export async function listVisibleBeliefLifetimes(tx: Raw, lifetimes: readonly string[]): Promise<string[]> {
   const got = await rows<{ page_lifetime: string }>(tx, sqlFragment`SELECT l.page_lifetime::text AS page_lifetime
     FROM belief_page_lifetimes l JOIN pages p ON p.source_id = l.source_id AND p.slug = l.slug AND p.deleted_at IS NULL AND (l.page_id IS NULL OR p.id = l.page_id)
-    WHERE l.page_lifetime = ANY(${[...lifetimes]}::uuid[]) AND l.ended_at IS NULL AND ${trustedSql(remoteReadFloorSql('p'))}
+    WHERE l.page_lifetime = ANY(${[...lifetimes]}::uuid[]) AND l.ended_at IS NULL AND ${trustedSql(remoteReadFloorSql('p'))} AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
     ORDER BY l.page_lifetime::text COLLATE "C"`);
   return got.map(r => r.page_lifetime);
 }

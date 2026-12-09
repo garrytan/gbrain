@@ -10,6 +10,35 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.830.0] - 2026-12-09
+
+**Fix four community-reported bugs across engine migration, Unicode search truncation, Hermes transcript imports, and page-write fact attribution.**
+
+**Hardened bundled skill runbooks for company brain export, article enrichment, webhook ingestion, cold-start imports, and PDF rendering while keeping all calibrated routing prefixes byte-identical.**
+
+<!-- public-surface: no-behavior-change: reverts unreleased #11305 to restore the prior tools-json golden and green master while #11305 regenerates its OpenClaw bundle -->
+**Reverted #11305 (`bb0f99b1`) while its OpenClaw context-engine bundle regenerates on top of #11333.**
+
+### Fixed
+- **Stale `fence_absent` holds cleared when fact writers restore or repair `## Facts`** — Unprojected fact writers (`remember`, fact retirement, managed entity-fact publication, and unmanaged fence writes and adoption) now clear the page's `fact_fence` `fence_absent` hold inside the same write transaction once the page stores a parsed `## Facts` fence, instead of leaving the hold recorded until a later projected write. Locked with crash-robot `seed=25913` and targeted regression tests across PGLite and Postgres.
+
+- OpenAI Standard token rates for `openai:gpt-5` ($1.25/$10 input/output, $0.125 cached input per 1M tokens) and `openai:gpt-5.2` ($1.75/$14 input/output, $0.175 cached input per 1M tokens) now match OpenAI's published pricing across canonical lookups and local usage-ledger calculations, bumping `CANONICAL_PRICING_VERSION` to `2026-12-09.v1` (#11302).
+- Retired pages with `merged_into`, `superseded_by`, or non-canonical frontmatter are now skipped for meeting attendee link extraction, attended backfill and repair, meeting timeline generation, and Life Chronicle discovery, execution, and backfill (#11255). Existing retired meetings can drop prior body-derived attendance edges with `gbrain extract links --repair-attendance`.
+
+- Engine migration now preserves each page's stored slug spelling through page copies, chunks, links, resume checks, and text-projection rebuilds so legacy uppercase and non-NFC slugs migrate cleanly without breaking fact joins or file paths, while skipping soft-deleted endpoints on copied manual transitions (#11326, contributed by @RYN6666999 and @Masashi-Ono0611).
+- Search result truncation now respects UTF-16 surrogate boundaries across snippet capping, alias hops, exact lookups, redirect collapse, relational hydration, transcript previews, evidence delivery, privacy notices, and fact follow-up hints so emoji and non-BMP characters never split into lone surrogates (#11325, contributed by @dheerajc8073).
+- Hermes transcript imports now filter injected async delegation reports and context-compaction summaries stored under the user role while preserving real user messages after merged compaction markers and existing skill filters (#10828, contributed by @thebergerking91).
+- Page-write fact extraction now clears model-guessed user speaker attribution to null when no captured-session speaker is present while keeping assistant and third-party labels and leaving conversation captures unchanged (#10848, contributed by @thebergerking91 and @Masashi-Ono0611).
+
+- Replaced the shared `brainify-current.env` pointer in `skills/company-brainify/SKILL.md` and `HISTORY-PURGE.md` with a run-specific `BRAINIFY_RUN_ENV` path and bound the run env path, review manifest digest, and team repository URL into the Phase 5 approval check before pushing.
+- Verified that `sources/articles` and `media/articles` resolve strictly inside `BRAIN_DIR` before reading or writing pages in `skills/article-enrichment/SKILL.md`.
+- Hardened `safeHttpUrl` and `safeFenceBody` in `skills/webhook-transforms/hardening.md` to reject credential-bearing URLs, drop query strings and fragments from persisted webhook URLs, and reject over-limit bodies with HTTP 413 instead of truncating at 8 KB.
+- Hardened `skills/webhook-transforms/RUNNER.md` to pass deterministic per-delivery `--request-id` values and pinned dates on `timeline-add`, keep pending continuation records through post-put sync, serialize stale-lock takeover with inode verification, preserve pending files on transient I/O errors while quarantining corrupt JSON via `archiveReplay`, apply bounded exponential backoff on reconcile retries, and catch sync and async `ingest()` errors as HTTP 503.
+- Updated `skills/cold-start/hardening.md` to parse Claude `chat_messages` exports alongside `messages` and `mapping`, fail loudly on unrecognized conversation schemas, skip `STATUS:CANCELLED` calendar events, and reconcile `RECURRENCE-ID` overrides by `UID`.
+- Mapped Unicode checklist indicators to ASCII `[x]` and `[ ]` before pictograph cleanup in `skills/brain-pdf/SKILL.md`.
+
+- Reverted `bb0f99b1` so `master` passes OpenClaw plugin and generated-artifact freshness checks cleanly until #11305 re-lands with a freshly generated bundle.
+
 ## [0.60.829.0] - 2026-12-09
 
 **Keep the salience parity test independent of the wall clock.**

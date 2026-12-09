@@ -31,3 +31,35 @@ export async function deleteRewrittenSegmentDerivations(tx: Raw, spec: Rewritten
       OR (pipeline = ANY($4::text[]) AND NOT (occurrence_id = ANY($5::bigint[])))) RETURNING 1`,
   [spec.pageId, [...spec.touchedOccurrenceIds], [...spec.linkReachOccurrenceIds], [...spec.pipelines], [...spec.liveOccurrenceIds]])).length;
 }
+
+export interface PurgeVersionBodyQuery {
+  sourceId: string;
+  /** The pages the purge rewrote: every inline version of them is read. */
+  pageIds: readonly number[];
+  /** Keyset: versions with an id over this one. */
+  after: number;
+  /** The claim, lowercased (purge-verify.ts claimNeedles). */
+  needle: string;
+  /** The claim as it reads in a lowercased frontmatter JSON text. */
+  escaped: string;
+}
+
+export interface PurgeVersionBodyRow {
+  id: number;
+  slug: string;
+  compiled_truth: string;
+  timeline: string | null;
+  /** The version's title or frontmatter carries the claim. */
+  metadata: boolean;
+}
+
+export const PURGE_VERSION_BODY_SQL = `SELECT v.id,p.slug,v.compiled_truth,v.timeline,
+        (strpos(lower(COALESCE(v.title,'')),$4)>0 OR strpos(lower(COALESCE(v.frontmatter::text,'')),$5)>0) AS metadata
+      FROM page_versions v JOIN pages p ON p.id=v.page_id
+      WHERE p.source_id=$1 AND v.body_storage='inline' AND v.id>$3 AND (v.page_id=ANY($2::int[]) OR (strpos(lower(v.compiled_truth),$4)>0 OR strpos(lower(COALESCE(v.timeline,'')),$4)>0
+  OR strpos(lower(COALESCE(v.title,'')),$4)>0 OR strpos(lower(COALESCE(v.frontmatter::text,'')),$5)>0))
+      ORDER BY v.id LIMIT 5000`;
+
+export async function listPurgeVersionBodies(tx: Raw, query: PurgeVersionBodyQuery): Promise<PurgeVersionBodyRow[]> {
+  return tx.executeRaw<PurgeVersionBodyRow>(PURGE_VERSION_BODY_SQL, [query.sourceId, [...query.pageIds], query.after, query.needle, query.escaped]);
+}

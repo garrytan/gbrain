@@ -51,7 +51,15 @@ interface Entry {
 }
 
 const under = (dir: string) => (p: string) => p.startsWith(`${dir}/`);
-const FACADES: Entry = { name: 'engine façades', match: (p) => p === 'src/core/pglite-engine.ts' || p === 'src/core/postgres-engine.ts' };
+const FACADES: Entry = {
+  name: 'engine façades',
+  // Part5 moves implementation bodies out of the two engine classes while
+  // installing the same members on their prototypes. These companion modules
+  // remain the engine boundary: they receive the engine's executor and may
+  // apply the same reviewed scope brand as the class body did on master.
+  match: (p) => p === 'src/core/pglite-engine.ts' || p === 'src/core/postgres-engine.ts' ||
+    p === 'src/core/pglite-engine/facade-members.ts' || p === 'src/core/postgres-engine/facade-members.ts',
+};
 const SLIM_OPENCLAW_FACADE: Entry = { name: 'slim openclaw postgres façade', match: (p) => p === 'scripts/lib/openclaw-slim-postgres.ts' };
 const ENGINE_SQL: Entry = { name: 'engine-sql', match: under('src/core/engine-sql') };
 const TESTS: Entry = { name: 'tests', match: under('test') };

@@ -78,3 +78,4 @@ export function listGoogleSourceMembers(raw: EngineRawRead): Promise<GoogleSourc
 export function listOwnerMemberLinks(raw: EngineRawRead, memberId: string): Promise<OwnerMemberLinkRow[]> {
   return raw<OwnerMemberLinkRow>(LIST_OWNER_MEMBER_LINKS_SQL, [memberId]);
 }
+
