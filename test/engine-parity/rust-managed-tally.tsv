@@ -23,6 +23,7 @@ test/engine-parity/chunk-safe-fence.test.ts	3	0
 test/engine-parity/chunk-vector-overflow.test.ts	1	0
 test/engine-parity/chunks.test.ts	16	0
 test/engine-parity/cli-reads-export.test.ts	17	1
+test/engine-parity/cli-reads-import.test.ts	21	0
 test/engine-parity/cli-reads-ops.test.ts	24	0
 test/engine-parity/code-eval-salience.test.ts	13	0
 test/engine-parity/collate-aggregated-lists.test.ts	4	0
@@ -35,6 +36,7 @@ test/engine-parity/collate-repair-scans.test.ts	4	0
 test/engine-parity/collate-schema-pack-samples.test.ts	4	0
 test/engine-parity/collate-slug-sources.test.ts	0	0
 test/engine-parity/collate-ties.test.ts	2	0
+test/engine-parity/concept-rebuild.test.ts	4	0
 test/engine-parity/config-ingest.test.ts	10	0
 test/engine-parity/connect-gate.test.ts	7	0
 test/engine-parity/connector-sync-stamp.test.ts	2	0
@@ -102,6 +104,7 @@ test/engine-parity/field-usage.test.ts	3	0
 test/engine-parity/generation-output-parity.test.ts	15	0
 test/engine-parity/git-durability-credential.test.ts	1	0
 test/engine-parity/git-holds.test.ts	7	0
+test/engine-parity/graduation-catalog.test.ts	1	2
 test/engine-parity/guest-note-save.test.ts	2	0
 test/engine-parity/guest-promote.test.ts	3	0
 test/engine-parity/guest-sources.test.ts	6	0
@@ -181,6 +184,7 @@ test/engine-parity/page-visibility.test.ts	8	0
 test/engine-parity/page-write-readers.test.ts	1	0
 test/engine-parity/pages.test.ts	46	2
 test/engine-parity/persistence-binding-reads.test.ts	3	0
+test/engine-parity/persistence.test.ts	72	0
 test/engine-parity/person-duplicates.test.ts	5	0
 test/engine-parity/private-page-reads.test.ts	3	0
 test/engine-parity/projection-reseal.test.ts	2	0
@@ -224,6 +228,7 @@ test/engine-parity/slug-normalize.test.ts	4	13
 test/engine-parity/slug-spelling-repair-reads.test.ts	1	1
 test/engine-parity/source-federate-writes.test.ts	1	2
 test/engine-parity/source-suggestion.test.ts	1	0
+test/engine-parity/sources-not-readable.test.ts	1	0
 test/engine-parity/spend-log.test.ts	11	0
 test/engine-parity/stats-pages-by-type-ties.test.ts	2	0
 test/engine-parity/stats-vectors.test.ts	3	0
@@ -240,6 +245,10 @@ test/engine-parity/take-horizon-foundation.test.ts	1	0
 test/engine-parity/take-purge-ledger.test.ts	4	0
 test/engine-parity/take-purge-loop-mute-keys.test.ts	2	0
 test/engine-parity/take-purge-overlay.test.ts	2	0
+test/engine-parity/take-trust-checkpoints.test.ts	2	0
+test/engine-parity/take-trust-fields.test.ts	7	0
+test/engine-parity/take-trust-reads.test.ts	3	0
+test/engine-parity/take-wave-surface.test.ts	1	0
 test/engine-parity/takes-prepare.test.ts	5	0
 test/engine-parity/takes.test.ts	24	2
 test/engine-parity/timeline-reads.test.ts	4	0

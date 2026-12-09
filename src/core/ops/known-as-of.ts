@@ -56,7 +56,7 @@ async function targetSource(ctx: OperationContext, p: Record<string, unknown>, o
     : owner
       ? `AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = e.source_id AND p.slug = e.slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND ${owner})`
       : `AND e.visibility = 'world' AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = e.source_id AND p.slug = e.slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND ${remoteReadFloorSql('p')})`;
-  const rows = await ctx.engine.executeRaw<{ source_id: string }>(`SELECT DISTINCT e.source_id COLLATE "C" AS source_id FROM belief_events e
+  const rows = await ctx.engine.executeRaw<{ source_id: string }>(`SELECT DISTINCT e.source_id FROM belief_events e
     JOIN sources s ON s.id = e.source_id AND s.incarnation = e.source_incarnation
     WHERE e.slug = $1 AND e.subject_kind = 'page' AND e.event_type <> 'derived.hidden'
       AND ${derivedHiddenCutoffSql('e', { pageOnly: true })}

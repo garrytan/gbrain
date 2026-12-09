@@ -36,6 +36,7 @@ import type * as PurgeReceiptSql from '../engine-sql/purge-receipt.ts';
 import type * as PurgeStoresSql from '../engine-sql/purge-stores.ts';
 import type { DerivedOriginPark } from '../persistence/derived-origin-hold.ts';
 import type { OriginRefInput } from '../engine-sql/label-door.ts';
+import type { UnslottedTransitionRow } from '../facts/slots.ts';
 
 export interface FactsStatementMembers {
   // Facts statements, doctor checks (engine-sql/facts-doctor.ts). Each runs the statement its caller ran through executeRaw.
@@ -701,6 +702,8 @@ export interface FactsStatementMembers {
   matchHeadStems(heads: readonly string[], terms: readonly string[]): Promise<FactsTrustSql.HeadStemRow[]>;
   /** The fact an owner action targets, with its stored trust tier, or null when no fact has the id. */
   readFactForOwnerAction(id: number): Promise<FactsTrustSql.OwnerActionFactRow | null>;
+  /** Unconfirmed standing preferences and commitments the write gate flagged (needs write_gate_receipts; the caller probes it). */
+  listStandingPreferences(opts: { sourceId?: string; since?: Date }): Promise<FactsTrustSql.StandingPreferenceRow[]>;
   /** Active facts about the entity, kind and visibility that are more trusted than the writer: the keyless conflict slot's candidates. */
   listLexicalContestCandidates(opts: { sourceId: string; entitySlug: string; kind: string; visibility: string; pageSlug?: string; writer: import('../trust/tier.ts').TrustTier }): Promise<Array<{ id: number; fact: string; trust_tier: string }>>;
   /** Of `ids`, the facts held on, derived from, or saved by a backstop naming a page of one of `pageTypes` (search/transcript-quote.ts). */
@@ -840,8 +843,14 @@ export interface FactsStatementMembers {
   readFactVisibility(id: number, sourceId: string): Promise<{ visibility: string } | null>;
   /** The fact a `remember.replaces` names, with whether the withdrawal ledger covers it, or null. */
   readReplacementTarget(q: FactsTrustSql.ReplacementTargetQuery): Promise<FactsTrustSql.ReplacementTargetRow | null>;
+  /** One fact of a supersede pair by id, `lock` taking the row lock; the raw row, or null. */
+  readPairFactRow(id: number, lock?: boolean): Promise<Record<string, unknown> | null>;
+  /** Expires the old fact of an accepted supersede pair and links it to the new one; returns how many rows it touched. */
+  expireSupersededFact(q: { oldId: number; sourceId: string; newId: number; until: string | null }): Promise<number>;
   /** The remember consumer's supersede: expires the old fact now, links it to the new one, ends it at `until` when given; the row count. */
   retireSupersededFact(q: { oldId: number | string; sourceId: string; newId: number; until: Date | null }): Promise<number>;
+  /** Puts the old fact of an undone supersede pair back as it was; returns how many rows it touched. */
+  restoreSupersededFact(q: { oldId: number; sourceId: string; expiredAt: string | null; validUntil: string | null; supersededBy: number | null; expectedSupersededBy: number | null }): Promise<number>;
   /** The columns a forget decides on, for one fact by id, or null. */
   readFactForForget(id: number): Promise<FactsTrustSql.ForgetFactRow | null>;
   /** Expires an active fact for a supersession or retirement (`validUntil` or now ends it). */
@@ -870,6 +879,8 @@ export interface FactsStatementMembers {
   listFactHoldingRefs(ids: readonly number[]): Promise<FactsRecallSql.FactHoldingRefRow[]>;
   /** Every active conversation slot row of the given slots under the pool read policy, by valid_from, id. */
   listSlotRows(scope: FactsTrustSql.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>, opts?: FactsRecallSql.SlotRowsOptions): Promise<FactsRecallSql.SlotFactRow[]>;
+  /** Readable active unslotted conversation facts that can end a slot, newest `limit` per source/entity pair. */
+  readUnslottedTransitionRows(q: FactsRecallSql.UnslottedTransitionQuery): Promise<UnslottedTransitionRow[]>;
   /** The (source, entity) pairs among `keys` that hold an active pool fact and have no live page. */
   listPoolUnbackedKeys(scope: FactsTrustSql.FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>>;
   /** The newest cue facts that retract or call off a fact, per (source, entity) pair, under the pool read policy. */

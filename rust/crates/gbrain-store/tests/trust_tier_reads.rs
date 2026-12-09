@@ -9,8 +9,8 @@ use gbrain_store::sources::SourceInput;
 use gbrain_store::takes::TakeInput;
 use gbrain_store::timeline::{AddTimelineOptions, TimelineInput};
 use gbrain_store::trust::tier_reads::{
-    CorePageRowQuery, PageIdsQuery, PageKeyRef, PageQuoteTierQuery, TrustScanQuery,
-    VersionIdsQuery, VersionTiersQuery,
+    CorePageRowQuery, FlaggedPagesQuery, PageIdsQuery, PageKeyRef, PageQuoteTierQuery,
+    TrustScanQuery, VersionIdsQuery, VersionTiersQuery,
 };
 use gbrain_store::trust::write_gate::ReceiptFields;
 use memory_env::{Brain, brain};

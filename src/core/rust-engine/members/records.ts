@@ -7,12 +7,15 @@ export const RECORDS_MEMBERS = {
   addTakesBatch: 'takes',
   updateTakeEmbeddings: 'takes',
   listTakes: 'takes',
+  searchTakes: 'takes',
+  searchTakesVector: 'takes',
   getTakeEmbeddings: 'takes',
   countStaleTakes: 'takes',
   listStaleTakes: 'takes',
   updateTake: 'takes',
   supersedeTake: 'takes',
   resolveTake: 'takes',
+  getScorecard: 'takes',
   getCalibrationCurve: 'takes',
   addSynthesisEvidence: 'takes',
   listActiveTakesForPages: 'takes',
@@ -76,6 +79,7 @@ export const RECORDS_MEMBERS = {
   findAnomalies: 'health',
   // raw_data
   putRawData: 'raw_data',
+  getRawData: 'raw_data',
   // eval_capture
   logEvalCandidate: 'eval_capture',
   listEvalCandidates: 'eval_capture',
