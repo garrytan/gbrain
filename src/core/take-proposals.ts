@@ -357,3 +357,18 @@ export async function rejectProposal(
   }
   return proposal;
 }
+
+/**
+ * #11181: mark pending proposals for a page that were made from an older body
+ * (content_hash not among the current keys) as 'superseded'.
+ */
+export async function supersedeStalePendingProposals(
+  engine: BrainEngine, sourceId: string, pageSlug: string, currentKeys: string[],
+): Promise<void> {
+  await engine.executeRaw(
+    `UPDATE take_proposals SET status = 'superseded'
+      WHERE source_id = $1 AND page_slug = $2 AND status = 'pending'
+        AND NOT (content_hash = ANY($3::text[]))`,
+    [sourceId, pageSlug, currentKeys],
+  );
+}
