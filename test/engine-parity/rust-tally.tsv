@@ -64,6 +64,7 @@ test/engine-parity/doctor-fence-census.test.ts	5	0
 test/engine-parity/doctor-join-checks.test.ts	8	0
 test/engine-parity/doctor-pages.test.ts	17	0
 test/engine-parity/doctor-persistence.test.ts	6	0
+test/engine-parity/doctor-reads.test.ts	5	0
 test/engine-parity/doctor-search.test.ts	10	0
 test/engine-parity/doctor-sync.test.ts	2	0
 test/engine-parity/dream-config-members.test.ts	5	0
@@ -94,6 +95,8 @@ test/engine-parity/fact-page-delete.test.ts	2	0
 test/engine-parity/fact-pool-widening.test.ts	2	0
 test/engine-parity/fact-provenance.test.ts	2	0
 test/engine-parity/fact-purge-ledger.test.ts	3	0
+test/engine-parity/fact-purge-probes.test.ts	4	0
+test/engine-parity/fact-purge-sites.test.ts	13	2
 test/engine-parity/fact-recall-pool-widening.test.ts	2	0
 test/engine-parity/fact-relink-attempts.test.ts	3	0
 test/engine-parity/fact-relink-writes.test.ts	4	0
@@ -181,14 +184,17 @@ test/engine-parity/owner-only-marks.test.ts	1	1
 test/engine-parity/owner-only-reads.test.ts	4	0
 test/engine-parity/owner-only-row-delete-marks.test.ts	2	0
 test/engine-parity/owner-recovery-scans.test.ts	5	0
+test/engine-parity/page-delete-slug-stores.test.ts	2	0
 test/engine-parity/page-embedding-budget.test.ts	9	0
 test/engine-parity/page-extraction-state.test.ts	4	0
 test/engine-parity/page-fence-writes.test.ts	7	0
 test/engine-parity/page-id-draws.test.ts	1	0
 test/engine-parity/page-lock-anchors.test.ts	1	0
 test/engine-parity/page-purge-journal.test.ts	7	0
+test/engine-parity/page-purge-probes.test.ts	7	0
 test/engine-parity/page-purge-reads.test.ts	12	0
 test/engine-parity/page-purge-scrubs.test.ts	4	0
+test/engine-parity/page-purge-stores.test.ts	3	0
 test/engine-parity/page-purge-sweep.test.ts	6	2
 test/engine-parity/page-purge.test.ts	1	0
 test/engine-parity/page-read-options.test.ts	3	0
@@ -209,6 +215,7 @@ test/engine-parity/purge-dry-run.test.ts	1	1
 test/engine-parity/purge-gazetteer.test.ts	2	0
 test/engine-parity/purge-plan.test.ts	13	0
 test/engine-parity/purge-receipt-members.test.ts	3	0
+test/engine-parity/purge-slug-stores.test.ts	3	1
 test/engine-parity/purge-verify.test.ts	3	0
 test/engine-parity/purge-writes.test.ts	5	0
 test/engine-parity/put-source-fork.test.ts	3	0
