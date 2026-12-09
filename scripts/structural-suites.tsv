@@ -122,7 +122,7 @@ test/cycle-patterns.test.ts	patterns private-queue keepalive wiring	1	readFileSy
 test/cycle-phase-deadline-drift.test.ts	propose_takes deadline < job timeout (#4168)	4	readFileSync
 test/cycle/nightly-probe-routes.test.ts	resolveNightlyProbeModelRoutes	6	source-surface-helper
 test/cycle/nightly-probe-routes.test.ts	resolveNightlyProbeModelRoutesForDaemon (autopilot step dep)	3	source-surface-helper
-test/deletion-inventory.test.ts	deletion inventory	3	readFileSync
+test/deletion-inventory.test.ts	deletion inventory	5	readFileSync
 test/derived-state-maintainers-7637.test.ts	owner behaviour is unchanged	6	readFileSync
 test/destructive-guard.test.ts	FK-RESTRICT lifecycle (clientsReferencingSource + purge skip)	9	readFileSync
 test/destructive-guard.test.ts	assessDestructiveImpact	5	readFileSync
@@ -197,6 +197,7 @@ test/extract-atoms-drain.test.ts	extract-atoms-drain Minion handler retries on p
 test/extract-atoms-drain.test.ts	protected-names register comment names the real trust mechanism	1	readFileSync
 test/extract-atoms-drain.test.ts	shared wiring helper holds the cycle lock (5A)	2	readFileSync
 test/extract-include-frontmatter-config.serial.test.ts	no extraction path hardcodes includeFrontmatter	1	readFileSync
+test/fact-purge-path-members.test.ts	the fact purge calls only what the list names	18	readFileSync
 test/facts-backstop-remedy-verb.test.ts	facts backstop thin-client-fallback remedy verb (#4489)	3	readFileSync
 test/facts-eligibility.test.ts	#6232 facts_backstop opt-out	1	readFileSync
 test/facts-relink.test.ts	relink reasons	1	readFileSync
@@ -302,6 +303,8 @@ test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
 test/page-embedding-budget-statements.test.ts	the ledger grant statement writes out page-spend.ts\'s reservation text	1	readFileSync
 test/page-purge-text-sweep-parity.test.ts	(file-level)	3	readFileSync
 test/paid-lanes-switch-5903.test.ts	#5903 e2e-status accepts a skipped tier2 only under GBRAIN_PAID_LANES=0	9	readFileSync
+test/part7-later-guard-carry.test.ts	(file-level)	2	readFileSync
+test/part7-later-guard-purge.test.ts	(file-level)	2	readFileSync
 test/part7-meta-guard.test.ts	part7 metadata and chronicle representation	5	exec-scan
 test/persistence-git-subdir-origin.test.ts	(file-level)	6	readFileSync
 test/persistence-request-indexes.test.ts	(file-level)	4	readFileSync
