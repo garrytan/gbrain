@@ -46,7 +46,6 @@ export interface PersistenceMembers {
   readGraduationGateRow(opts?: { withRunSetting?: boolean }): Promise<GraduationGateRow | null>;
   probeIdleWork(spec: IdleProbeSpec, opts?: { signal?: AbortSignal; lane?: ReservedConnection; direct?: boolean }): Promise<IdleProbeRow | null>;
   stampEffectClaim<R = Record<string, unknown>>(claim: EffectClaim): Promise<R | null>;
-  listEffectRecoveries<R = Record<string, unknown>>(hostId: string, after: string | null, limit: number): Promise<R[]>;
   selectClaimableEffect<R = Record<string, unknown>>(hostId: string, deadOwners: readonly string[]): Promise<R | null>;
   advanceEffectRow(claim: EffectClaimRef & { slug: string }): Promise<void>;
   retryEffectRow(claim: EffectClaimRef & { reason: string; delayMs: number }): Promise<void>;

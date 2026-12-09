@@ -87,21 +87,6 @@ export async function listEmbeddingCandidates(exec: LegacyUnscopedRead, sourceId
   return rows.map(row => ({ ...row, attempts: Number(row.attempts), chars: Number(row.chars) }));
 }
 
-/** `listEffectRecoveries`: $1 host id, $2 the id to scan after (null from the start), $3 the row limit. The text `selectEffectRecoveries` has always sent. */
-export const EFFECT_RECOVERIES_SQL = `SELECT e.* FROM persistence_effects e
-    JOIN persistence_worktrees w ON w.id=e.worktree_id
-    WHERE e.recovery IS NOT NULL AND w.owner_host_id=$1::uuid AND e.next_attempt_at<=now()
-      AND ($2::bigint IS NULL OR e.id>$2::bigint) ORDER BY e.id LIMIT $3`;
-
-/**
- * Up to `limit` effects on worktrees host `hostId` owns that carry a recovery due now, in id order, after effect id
- * `after` (from the start when null). An id that is not a uuid, an `after` that is not a bigint and a negative limit
- * refuse, as their casts and LIMIT do.
- */
-export function listEffectRecoveries<R = Record<string, unknown>>(exec: LegacyUnscopedRead, hostId: string, after: string | null, limit: number): Promise<R[]> {
-  return exec.executeRaw<R>(EFFECT_RECOVERIES_SQL, [hostId, after, limit]);
-}
-
 /**
  * `selectClaimableEffect`: $1 host id, $2 the owner keys proved dead (`pid:nonce:start`). The text
  * `claimPersistenceEffect` (persistence/effect-journal.ts) has always sent, with `DEAD_OWNER_EFFECT_SQL('e', '$2')` and

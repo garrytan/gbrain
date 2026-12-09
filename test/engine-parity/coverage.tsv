@@ -7,7 +7,7 @@
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
-# covered: 839/1079
+# covered: 838/1078
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -121,7 +121,7 @@
 # relation_probe_direct: 1/1
 # idle_probe_direct: 1/1
 # effect_claim_stamp_direct: 1/1
-# effect_settle_direct: 8/8
+# effect_settle_direct: 7/7
 # embedding_noop_settle: 4/4
 # remember_fence_numbers: 2/2
 # exact_scan_direct: 3/3
@@ -522,7 +522,6 @@ listWantedPages	wanted_pages_direct	yes	3	no	yes	yes	serves
 relationExists	relation_probe_direct	yes	5	no	yes	yes	serves
 probeIdleWork	idle_probe_direct	yes	1	no	yes	yes	serves
 stampEffectClaim	effect_claim_stamp_direct	yes	6	no	yes	yes	serves
-listEffectRecoveries	effect_settle_direct	yes	1	no	yes	yes	serves
 selectClaimableEffect	effect_settle_direct	yes	4	no	yes	yes	serves
 advanceEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
 retryEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves

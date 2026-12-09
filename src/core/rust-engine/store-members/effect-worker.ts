@@ -29,7 +29,3 @@ export const readMirrorGateRows: StoreMember<[requestIds: readonly string[]], Mi
 /** The next effect to claim as its row, or null (the claim's candidate read). */
 export const selectClaimableEffect: StoreMember<[hostId: string, deadOwners: readonly string[]], Record<string, unknown> | null> = (brain, hostId, deadOwners) =>
   storeCall({ member: 'selectClaimableEffect' }, () => brain.selectClaimableEffect(hostId, [...deadOwners])) as Promise<Record<string, unknown> | null>;
-
-/** The effects with a recovery due; the store keeps no worktree recovery here, so the scan answers no row. */
-export const listEffectRecoveries: StoreMember<[hostId: string, after: string | null, limit: number], Record<string, unknown>[]> = (brain, hostId, after, limit) =>
-  storeCall({ member: 'listEffectRecoveries' }, () => brain.listEffectRecoveries(hostId, after, limit)) as Promise<Record<string, unknown>[]>;

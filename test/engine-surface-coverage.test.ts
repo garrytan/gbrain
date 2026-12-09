@@ -51,7 +51,7 @@ const INTERFACE_METHODS: readonly string[] = [
   // Real C1 reads: engine-parity/c1-count-bindings.test.ts and c1-privacy-bindings.test.ts.
   'countBrainLivePages', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
   // Typed persistence effect, no-op embedding, and remember members (part 5b-02).
-  'advanceEffectRow', 'retryEffectRow', 'retryBusyEffectRow', 'requeueEffectRow', 'parkEffectRow', 'selectClaimableEffect', 'listEffectRecoveries', 'readMirrorGateRows',
+  'advanceEffectRow', 'retryEffectRow', 'retryBusyEffectRow', 'requeueEffectRow', 'parkEffectRow', 'selectClaimableEffect', 'readMirrorGateRows',
   'probeNoopEmbeddingSettle', 'lockNoopEmbeddingWindow', 'readNoopEmbeddingCandidates', 'settleNoopEmbeddingRows',
   'maxFenceRowNum', 'readStoredPageTier',
   // Part5 public engine surface: these branch-new members were already public on both engines before their pure facade extraction.

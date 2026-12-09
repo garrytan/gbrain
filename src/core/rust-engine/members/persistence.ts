@@ -13,7 +13,6 @@ export const PERSISTENCE_MEMBERS = {
   readGraduationGateRow: 'persistence_journal',
   probeIdleWork: 'persistence_journal',
   stampEffectClaim: 'persistence_journal',
-  listEffectRecoveries: 'persistence_journal',
   selectClaimableEffect: 'persistence_journal',
   advanceEffectRow: 'persistence_journal',
   retryEffectRow: 'persistence_journal',

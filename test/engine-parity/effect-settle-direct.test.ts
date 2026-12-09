@@ -113,14 +113,12 @@ parityTest('a requeue replaces the data and reason, and a park fails the effect 
 });
 
 parityTest('the mirror gate read lists the unsettled withdrawal mirror of a request and nothing for an unknown one', {
-  methods: ['readMirrorGateRows', 'listEffectRecoveries', 'insertWriteRequestGroup', 'insertRemirrorEffects'],
+  methods: ['readMirrorGateRows', 'insertWriteRequestGroup', 'insertRemirrorEffects'],
   timeout: 60000,
 }, async (engine, backend) => {
   const { request } = await seedEffect(engine, backend);
   const none = await engine.readMirrorGateRows(['a1000000-0000-4000-8000-0000000000ff']);
   expect(none).toEqual([]);
   const gates = await engine.readMirrorGateRows([request]);
-  const recoveries = await engine.listEffectRecoveries(host, null, 10);
-  expect(recoveries).toEqual([]);
-  return { none, gates: gates.map(g => ({ request: g.request_id === request, state: g.state })), recoveries };
+  return { none, gates: gates.map(g => ({ request: g.request_id === request, state: g.state })) };
 });

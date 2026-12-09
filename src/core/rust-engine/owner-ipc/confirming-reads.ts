@@ -182,7 +182,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'hasSegmentStorage', 'listRevivalPages',
   'readSyncAdmissionSettingRow',
   'listActiveFactsForEntity', 'readFactSubject',
-  'listEffectRecoveries', 'selectClaimableEffect', 'readMirrorGateRows', 'probeNoopEmbeddingSettle', 'readNoopEmbeddingCandidates', 'maxFenceRowNum', 'readStoredPageTier',
+  'selectClaimableEffect', 'readMirrorGateRows', 'probeNoopEmbeddingSettle', 'readNoopEmbeddingCandidates', 'maxFenceRowNum', 'readStoredPageTier',
   'listFenceHoldRows',
   'readFactPreimages', 'listFactIdsBySourcePrefix',
   'readRemirrorEffects',
