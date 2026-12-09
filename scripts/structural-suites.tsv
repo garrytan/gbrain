@@ -302,6 +302,8 @@ test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
 test/page-embedding-budget-statements.test.ts	the ledger grant statement writes out page-spend.ts\'s reservation text	1	readFileSync
 test/page-purge-text-sweep-parity.test.ts	(file-level)	3	readFileSync
 test/paid-lanes-switch-5903.test.ts	#5903 e2e-status accepts a skipped tier2 only under GBRAIN_PAID_LANES=0	9	readFileSync
+test/part7-later-guard-carry.test.ts	(file-level)	2	readFileSync
+test/part7-later-guard-repair-busy.test.ts	(file-level)	1	readFileSync
 test/part7-meta-guard.test.ts	part7 metadata and chronicle representation	5	exec-scan
 test/persistence-git-subdir-origin.test.ts	(file-level)	6	readFileSync
 test/persistence-request-indexes.test.ts	(file-level)	4	readFileSync
