@@ -21,7 +21,21 @@ import { coalesceOnIdempotencyKey, decideCoalesce, insertOrCoalesce } from './id
 import { withSubmitterLabel } from './job-insight.ts';
 import { adoptSpendAuthorization, legacyDefaultClaimSetSql, legacyDefaultClaimParams, type SpendAuthorization } from './spend-authorization.ts';
 import { validateAttachment } from './attachments.ts';
-import type { QueueFamilyStats } from './queue-families.ts';
+import {
+  DREAM_INLINE_PRIVATE_QUEUE_PREFIX,
+  isDreamInlinePrivateQueue,
+  PRIVATE_QUEUE_RECONCILE_REASON_PREFIX,
+  type PrivateQueueRecoveryResult,
+  type QueueFamilyStats,
+} from './queue-families.ts';
+export {
+  DEFAULT_PRIVATE_QUEUE_LEASE_MS,
+  DREAM_INLINE_PRIVATE_QUEUE_PREFIX,
+  deriveWedgeSignal,
+  isDreamInlinePrivateQueue,
+  PRIVATE_QUEUE_RECONCILE_REASON_PREFIX,
+  type PrivateQueueRecoveryResult,
+} from './queue-families.ts';
 import { isProtectedJobName, LEASE_BEACON_QUEUE } from './protected-names.ts';
 import { jsonbSafeJson } from '../text-safe.ts';
 import { assertEmbedBackfillQueueAdmission } from './embed-backfill-admission.ts';
@@ -64,15 +78,6 @@ export interface TrustedSubmitOpts {
 const MIGRATION_VERSION = 7;
 
 const DEFAULT_MAX_SPAWN_DEPTH = 5;
-export const DREAM_INLINE_PRIVATE_QUEUE_PREFIX = 'dream-inline-';
-export const DEFAULT_PRIVATE_QUEUE_LEASE_MS = 10 * 60 * 1000;
-/**
- * Machine-readable reason family for private-queue reconciliation, mirroring
- * the waiting-TTL prefix convention: every reconcile cancellation is stamped
- * `<prefix>: <detail>` by reconcilePrivateQueue itself, so jobs-stats/doctor
- * surfaces can LIKE-match the family without chasing per-call-site strings.
- */
-export const PRIVATE_QUEUE_RECONCILE_REASON_PREFIX = 'private_queue_reconciled';
 
 /**
  * Stall-sweep reclaim grace (#4145, CDX-7): don't reclaim a row whose
@@ -141,19 +146,6 @@ const NON_TERMINAL_STATUSES: MinionJobStatus[] = ['waiting', 'active', 'delayed'
  * Values are internal constants, never user input.
  */
 const NON_TERMINAL_SQL_LIST = NON_TERMINAL_STATUSES.map(st => `'${st}'`).join(', ');
-
-export function isDreamInlinePrivateQueue(queueName: string): boolean {
-  return queueName.startsWith(DREAM_INLINE_PRIVATE_QUEUE_PREFIX);
-}
-
-export interface PrivateQueueRecoveryResult {
-  scanned_queues: number;
-  cancelled_queues: number;
-  cancelled_jobs: number;
-  skipped_live_queues: number;
-  skipped_unowned_queues: number;
-  skipped_non_orphan_queues: number;
-}
 
 /** Audit payload deferred from inside the submission transaction. */
 type CoalesceAuditEvent = {
@@ -2554,39 +2546,4 @@ export class MinionQueue {
     );
     return rows.length > 0;
   }
-}
-
-/**
- * issue #1801 / CLI→MCP gap-closure wave (CEO-F7) — derive the wedged-queue
- * boolean from getStats().wedge, shared by `gbrain jobs stats` and the
- * get_job_stats op so the two surfaces can never disagree. A queue is wedged
- * when a worker is alive but claiming nothing while work waits:
- * zero live-lock active rows, waiting > 0, and the last completion is older
- * than the threshold (or absent). Threshold matches the doctor wedged_queue
- * check: GBRAIN_WEDGED_QUEUE_WARN_MINUTES (server-side env), default 15.
- *
- * Queue honesty (agent-first operator wave E5): when the caller knows no
- * worker is running for the queue (`workerAlive: false` — always on PGLite
- * unless a `gbrain jobs work` drain is live), waiting work is `no_worker`, not
- * wedged: nothing is stuck, nothing is running it. Omitted liveness keeps the
- * pre-E5 derivation (doctor's wedged_queue check).
- */
-export function deriveWedgeSignal(wedge: {
-  queue?: string;
-  active_healthy: number;
-  waiting: number;
-  minutes_since_completion: number | null;
-}, liveness: { workerAlive?: boolean } = {}): { wedged: boolean; no_worker: boolean; wedge_threshold_minutes: number; private_queue: boolean } {
-  const raw = parseInt(process.env.GBRAIN_WEDGED_QUEUE_WARN_MINUTES ?? '', 10);
-  const wedge_threshold_minutes = Number.isFinite(raw) && raw > 0 ? raw : 15;
-  // A dream-inline private queue is parent-owned: no shared worker will ever
-  // claim it, so "wedged — restart the worker" is impossible advice (the
-  // incident bug class). Surface it as private_queue instead so every consumer
-  // (jobs stats, get_job_stats op, doctor) points at reconciliation.
-  const private_queue = wedge.queue !== undefined && isDreamInlinePrivateQueue(wedge.queue);
-  const mins = wedge.minutes_since_completion;
-  const no_worker = !private_queue && liveness.workerAlive === false && wedge.waiting > 0;
-  const wedged = !private_queue && !no_worker && wedge.active_healthy === 0 && wedge.waiting > 0
-    && (mins === null || mins > wedge_threshold_minutes);
-  return { wedged, no_worker, wedge_threshold_minutes, private_queue };
 }
