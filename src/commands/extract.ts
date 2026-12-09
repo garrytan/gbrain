@@ -79,7 +79,7 @@ import { addProjectedPageTimeline, addProjectedTimelineBatch } from '../core/tru
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { pathToSlug, slugifyPath, slugifySegment, readMetafilePagesMode, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
-import { getPageTargetResolver, indexMarkdownTree, indexSlugPath, loadFsPageTypesWithRetirement, markdownWalk, withEndpointPageTypes, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
+import { getPageTargetResolver, indexMarkdownTree, indexSlugPath, loadFsPageTypesWithRetirement, markdownWalk, maskYamlFrontmatter, withEndpointPageTypes, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
 // v0.41.18.0: withRetry + isRetryableConnError + WithRetryOpts moved to
 // src/core/retry.ts as the canonical primitive. Engine methods
 // (addLinksBatch/addTimelineEntriesBatch/upsertChunks) now self-retry via
@@ -530,7 +530,7 @@ export async function extractLinksFromFile(
   // Issue #972 (codex [P2]): strip code fences before scanning so a
   // `[[name]]` inside a code block doesn't create an FS edge. Mirrors the
   // DB path, which goes through extractEntityRefs (which strips internally).
-  const scanContent = stripCodeBlocks(content);
+  const scanContent = stripCodeBlocks(maskYamlFrontmatter(content));
   const isRetiredOrigin = isRetiredPageFrontmatter(fm);
   const isAttendancePage = isAttendanceOriginPage({ type: guessedPageType, slug, frontmatter: fm });
   const attendanceRanges = !isRetiredOrigin && isAttendancePage ? attendanceEvidenceRanges(content) : [];

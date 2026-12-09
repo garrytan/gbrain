@@ -26,6 +26,16 @@ export interface BackfillPersonRow {
   knowledge_revision: string | null;
 }
 
+export interface BackfillRetiredRedirectRow {
+  slug: string;
+  type: string;
+  canonical?: unknown;
+  status?: unknown;
+  superseded_by?: unknown;
+  merged_into?: unknown;
+  knowledge_revision: string | null;
+}
+
 export interface BackfillOriginRow {
   id: number;
   source_id: string;
@@ -104,6 +114,29 @@ export async function loadSourcePeopleForBackfill(
     ORDER BY p.id ASC
   `);
   return engine.executeRaw<BackfillPersonRow>(q.text, q.params);
+}
+
+/** Load retired non-person pages for one source so multi-hop person redirects through intermediate hops resolve and fence cleanly. */
+export async function loadSourceRetiredRedirectsForBackfill(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+): Promise<BackfillRetiredRedirectRow[]> {
+  const q = renderFragment(sqlFragment`
+    SELECT p.slug,
+           p.type,
+           p.frontmatter->'canonical' AS canonical,
+           p.frontmatter->'status' AS status,
+           p.frontmatter->'superseded_by' AS superseded_by,
+           p.frontmatter->'merged_into' AS merged_into,
+           p.knowledge_revision::text AS knowledge_revision
+    FROM pages p
+    WHERE p.source_id = ${sourceId}
+      AND p.deleted_at IS NULL
+      AND p.type <> 'person'
+      AND ${trustedSql(retiredPageSql('p'))}
+    ORDER BY p.id ASC
+  `);
+  return engine.executeRaw<BackfillRetiredRedirectRow>(q.text, q.params);
 }
 
 /**
@@ -236,7 +269,7 @@ export async function loadLivePersonEndpointKeys(
   return new Set(rows.map(row => `${row.source_id}\0${row.slug}`));
 }
 
-/** Inside the apply transaction, lock (FOR SHARE) and confirm retired person redirect contributors still hold their revision. */
+/** Inside the apply transaction, lock (FOR SHARE) and confirm every traversed retired redirect hop still holds its revision. */
 export async function loadUnchangedRetiredPersonKeys(
   tx: Pick<BrainEngine, 'executeRaw'>,
   people: ReadonlyArray<{ sourceId: string; slug: string; revision: string | null }>,
@@ -252,7 +285,6 @@ export async function loadUnchangedRetiredPersonKeys(
       ON p.source_id = v.source_id
      AND p.slug = v.slug
     WHERE p.deleted_at IS NULL
-      AND p.type = 'person'
       AND ${trustedSql(retiredPageSql('p'))}
       AND p.knowledge_revision::text IS NOT DISTINCT FROM v.expected_rev
     ORDER BY p.source_id, p.slug

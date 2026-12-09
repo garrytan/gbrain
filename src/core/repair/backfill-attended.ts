@@ -44,6 +44,7 @@ import {
   loadExistingAttendedPairs,
   loadLivePersonEndpointKeys,
   loadSourcePeopleForBackfill,
+  loadSourceRetiredRedirectsForBackfill,
   loadUnchangedOriginKeys,
   loadUnchangedRetiredPersonKeys,
   type BackfillOriginRow,
@@ -158,18 +159,28 @@ function makeBackfillResolver(ctx: SourceBackfillContext, telemetry: ResolutionT
     async resolveBasenameMatches(name: string): Promise<string[]> {
       return ctx.basenameMatches(name);
     },
-  }, async (slugs) => [...new Set(
-    slugs.map(s => ctx.retiredToLive.get(s) ?? null).filter((s): s is string => s !== null),
-  )]);
+  }, async (slugs) => {
+    const live = new Set<string>();
+    const deadEnds: string[] = [];
+    for (const s of slugs) {
+      const target = ctx.retiredToLive.get(s) ?? null;
+      if (target) live.add(target);
+      else deadEnds.push(s);
+    }
+    return { live: [...live], hasDeadEnd: deadEnds.length > 0, deadEnds };
+  });
 }
 
 async function loadSourceContext(engine: BrainEngine, sourceId: string): Promise<SourceBackfillContext> {
-  const [peopleRows, resolvedPack] = await Promise.all([
+  const [peopleRows, retiredRedirectRows, resolvedPack] = await Promise.all([
     loadSourcePeopleForBackfill(engine, sourceId),
+    loadSourceRetiredRedirectsForBackfill(engine, sourceId),
     loadActivePackForEngine(engine, { remote: false, sourceId }),
   ]);
   const pack = resolvedPack.manifest;
-  const collapsed = collapseRetiredAttendancePeople(peopleRows.map(p => ({
+  const allPagesBySlug = new Map<string, { slug: string; type?: string; canonical?: unknown; status?: unknown; superseded_by?: unknown; merged_into?: unknown }>();
+  for (const r of retiredRedirectRows) allPagesBySlug.set(r.slug, r);
+  const personInputs = peopleRows.map(p => ({
     id: p.id,
     slug: p.slug,
     type: 'person',
@@ -182,10 +193,14 @@ async function loadSourceContext(engine: BrainEngine, sourceId: string): Promise
     status: p.status,
     superseded_by: p.superseded_by,
     merged_into: p.merged_into,
-  })));
+  }));
+  for (const p of personInputs) allPagesBySlug.set(p.slug, p);
+  const collapsed = collapseRetiredAttendancePeople(personInputs, allPagesBySlug);
   const liveRows = peopleRows.filter(p => collapsed.retiredToLive.get(p.slug) === p.slug);
   const personSlugs = new Set(liveRows.map(p => p.slug));
-  const allRevisions = new Map(peopleRows.map(p => [p.slug, p.knowledge_revision ?? null]));
+  const allRevisions = new Map<string, string | null>();
+  for (const r of retiredRedirectRows) allRevisions.set(r.slug, r.knowledge_revision ?? null);
+  for (const p of peopleRows) allRevisions.set(p.slug, p.knowledge_revision ?? null);
   const personRevisions = new Map(liveRows.map(p => [p.slug, p.knowledge_revision ?? null]));
   const retiredContributorsByLive = new Map<string, Array<{ sourceId: string; slug: string; revision: string | null }>>();
   for (const [liveSlug, retiredSlugs] of collapsed.retiredContributorsByLive) {

@@ -3,10 +3,10 @@
  *
  * Verifies canonicalLookup and usage-ledger priceUsageEvent return the published
  * OpenAI Standard rates ($1.25/$10 for gpt-5, $1.75/$14 for gpt-5.2) without
- * altering sibling OpenAI entries or CANONICAL_PRICING_VERSION.
+ * altering sibling OpenAI entries, and bumps CANONICAL_PRICING_VERSION to 2026-12-09.v1.
  */
 import { describe, expect, test } from 'bun:test';
-import { CANONICAL_PRICING, canonicalLookup } from '../src/core/model-pricing.ts';
+import { CANONICAL_PRICING, CANONICAL_PRICING_VERSION, canonicalLookup } from '../src/core/model-pricing.ts';
 import { priceUsageEvent } from '../src/core/usage-ledger/pricing.ts';
 
 describe('#11302 — OpenAI gpt-5 and gpt-5.2 standard rates', () => {
@@ -48,6 +48,9 @@ describe('#11302 — OpenAI gpt-5 and gpt-5.2 standard rates', () => {
     expect(gpt52.input_cost_usd).toBeCloseTo(1.75, 10);
     expect(gpt52.output_cost_usd).toBeCloseTo(14.0, 10);
     expect(gpt52.cost_usd).toBeCloseTo(15.75, 10);
+    expect(CANONICAL_PRICING_VERSION).toBe('2026-12-09.v1');
+    expect(gpt5.pricing_version).toBe('2026-12-09.v1');
+    expect(gpt52.pricing_version).toBe('2026-12-09.v1');
   });
 
   test('sibling OpenAI entries remain unchanged', () => {

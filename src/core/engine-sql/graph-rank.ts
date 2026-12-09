@@ -84,10 +84,10 @@ const RANK_KEYS = { in: 'd.inbound', out: 'd.outbound', both: '(d.inbound + d.ou
 
 /** The redirect field of alias rp as a slug: [[people/x|X]], people/x.md and /people/x read people/x (resolve.ts redirectSlug). */
 const REDIRECT_TARGET_SQL = "regexp_replace(regexp_replace(btrim(split_part(regexp_replace(regexp_replace("
-  + "COALESCE(NULLIF(btrim(rp.frontmatter->>'superseded_by'), ''), NULLIF(btrim(rp.frontmatter->>'merged_into'), ''), ''),"
-  + " '^\\[\\[', ''), '\\]\\]$', ''), '|', 1)), '\\.md$', '', 'i'), '^/+', '')";
+  + "COALESCE(NULLIF(btrim(rp.frontmatter->>'superseded_by', E' \\t\\r\\n\\v\\f'), ''), NULLIF(btrim(rp.frontmatter->>'merged_into', E' \\t\\r\\n\\v\\f'), ''), ''),"
+  + " '^\\[\\[', ''), '\\]\\]$', ''), '|', 1), E' \\t\\r\\n\\v\\f'), '\\.md$', '', 'i'), '^/+', '')";
 
-const FOLD_REASON_SQL = "CASE WHEN btrim(COALESCE(rp.frontmatter->>'superseded_by', '')) <> '' THEN 'superseded_by' ELSE 'merged_into' END";
+const FOLD_REASON_SQL = "CASE WHEN btrim(COALESCE(rp.frontmatter->>'superseded_by', ''), E' \\t\\r\\n\\v\\f') <> '' THEN 'superseded_by' ELSE 'merged_into' END";
 
 /** The pages (alias vp) a counted edge, chain hop, fold target or link origin may touch, evaluated once per page. */
 function readablePageSql(opts: Pick<RankEntitiesStatementOpts, 'sourceIds' | 'remote'>): SqlFragment {

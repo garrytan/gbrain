@@ -9,10 +9,11 @@ import { join } from 'path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { extractFrontmatterLinks, makeResolver, type LinkExtractionPack } from '../src/core/link-extraction.ts';
-import { loadLinkPageMetadata, makeIndexedLinkResolver } from '../src/core/link-reconciliation.ts';
+import { loadLinkPageMetadata, makeIndexedLinkResolver, reconcileSourceLinks } from '../src/core/link-reconciliation.ts';
 import { runBackfillAttended } from '../src/core/repair/backfill-attended.ts';
 import { extractLinksFromFile } from '../src/commands/extract.ts';
-import { loadFsPageTypesWithRetirement } from '../src/commands/extract-tree.ts';
+import { indexMarkdownTree, loadFsPageTypesWithRetirement, withEndpointPageTypes } from '../src/commands/extract-tree.ts';
+import { resolveLiveSlugsBatch } from '../src/core/entities/resolve.ts';
 
 let engine: PGLiteEngine;
 
@@ -296,6 +297,185 @@ describe('#11205 — frontmatter link resolver retirement redirect following', (
       expect(fsLinks.map(l => l.to_slug)).toEqual(['teams/alpha-canonical']);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('Pass-3 #1: targetless retired attendee does not halt reconcileSourceLinks for the source', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-f1', 'src-f1', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await importFromContent(engine, 'people/retired-solo', '---\ntype: person\ntitle: Retired Solo\ncanonical: false\n---\n\nRetired.\n', { noEmbed: true, sourceId: 'src-f1' });
+    await importFromContent(engine, 'people/active-bob', '---\ntype: person\ntitle: Active Bob\n---\n\nActive.\n', { noEmbed: true, sourceId: 'src-f1' });
+    await importFromContent(engine, 'meetings/a-retired-att', '---\ntype: meeting\ntitle: M1\nattendees:\n  - people/retired-solo\n---\n\nNotes.\n', { noEmbed: true, sourceId: 'src-f1' });
+    await importFromContent(engine, 'meetings/z-live-att', '---\ntype: meeting\ntitle: M2\nattendees:\n  - people/active-bob\n---\n\nNotes.\n', { noEmbed: true, sourceId: 'src-f1' });
+
+    const pack: LinkExtractionPack = {
+      link_types: [{ name: 'attended', inference: { page_type: 'meeting', target_type: 'person' } }],
+      frontmatter_links: [{ fields: ['attendees'], link_type: 'attended', page_type: 'meeting' }],
+    };
+    const res = await reconcileSourceLinks(engine, 'src-f1', { pack });
+    expect(res.ok).toBe(true);
+    expect(res.complete).toBe(true);
+    expect(res.failures).toEqual([]);
+    const rows = await engine.executeRaw<{ from_slug: string; to_slug: string }>(
+      `SELECT pf.slug AS from_slug, pt.slug AS to_slug
+       FROM links l JOIN pages pf ON pf.id = l.from_page_id JOIN pages pt ON pt.id = l.to_page_id
+       WHERE pt.source_id = 'src-f1' AND l.link_type = 'attended'
+       ORDER BY pt.slug`,
+    );
+    expect(rows).toEqual([{ from_slug: 'people/active-bob', to_slug: 'meetings/z-live-att' }]);
+  });
+
+  test('Pass-3 #2 + sync-hook: FS extraction excludes YAML frontmatter from body scan and withEndpointPageTypes follows lazy redirects', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-fs-fm-mask-'));
+    try {
+      mkdirSync(join(dir, 'teams'), { recursive: true });
+      mkdirSync(join(dir, 'people'), { recursive: true });
+      const oldPath = join(dir, 'teams/old.md');
+      const livePath = join(dir, 'teams/live.md');
+      const personPath = join(dir, 'people/carol.md');
+      writeFileSync(oldPath, '---\ntype: concept\ntitle: Old\nmerged_into: teams/live\n---\n');
+      writeFileSync(livePath, '---\ntype: concept\ntitle: Live\n---\n');
+      const carolMd = '---\ntype: person\ntitle: Carol\nrelated:\n  - "[[teams/old]]"\n---\n\nPlain body without links.\n';
+      writeFileSync(personPath, carolMd);
+      const files = [
+        { path: oldPath, relPath: 'teams/old.md' },
+        { path: livePath, relPath: 'teams/live.md' },
+        { path: personPath, relPath: 'people/carol.md' },
+      ];
+      const allSlugs = new Set(['teams/old', 'teams/live', 'people/carol']);
+      const pageTypes = loadFsPageTypesWithRetirement(files, null);
+      const fsLinks = await extractLinksFromFile(carolMd, 'people/carol.md', allSlugs, {
+        includeFrontmatter: true,
+        pageTypes,
+      });
+      // Must NOT emit a duplicate body mentions -> teams/old from scanning YAML frontmatter
+      expect(fsLinks.map(l => [l.to_slug, l.link_type])).toEqual([['teams/live', 'related_to']]);
+
+      // Lazy sync-hook lookup (withEndpointPageTypes) must resolve across hops too
+      const tree = await indexMarkdownTree(dir);
+      const lazyLinks = await withEndpointPageTypes(dir, tree, null, lazyTypes =>
+        extractLinksFromFile(carolMd, 'people/carol.md', allSlugs, { includeFrontmatter: true, pageTypes: lazyTypes }),
+      );
+      expect(lazyLinks.map(l => [l.to_slug, l.link_type])).toEqual([['teams/live', 'related_to']]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('Pass-3 #3: reconcileSourceLinks pins traversed redirect hop revisions in expectedEndpoints', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-f3', 'src-f3', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await importFromContent(engine, 'people/hop-a', '---\ntype: person\ntitle: Hop A\n---\n', { noEmbed: true, sourceId: 'src-f3' });
+    await importFromContent(engine, 'people/hop-b', '---\ntype: person\ntitle: Hop B\n---\n', { noEmbed: true, sourceId: 'src-f3' });
+    await importFromContent(engine, 'people/hop-old', '---\ntype: person\ntitle: Hop Old\nmerged_into: people/hop-a\n---\n', { noEmbed: true, sourceId: 'src-f3' });
+    await importFromContent(engine, 'meetings/hop-m', '---\ntype: meeting\ntitle: Hop M\nattendees:\n  - people/hop-old\n---\n', { noEmbed: true, sourceId: 'src-f3' });
+
+    const origReplace = engine.replaceDerivedLinks.bind(engine);
+    let mutated = false;
+    (engine as any).replaceDerivedLinks = async (origin: any, rows: any, opts: any) => {
+      if (origin.slug === 'meetings/hop-m' && !mutated) {
+        mutated = true;
+        await importFromContent(engine, 'people/hop-old', '---\ntype: person\ntitle: Hop Old\nmerged_into: people/hop-b\n---\n', { noEmbed: true, sourceId: 'src-f3' });
+      }
+      return origReplace(origin, rows, opts);
+    };
+    try {
+      const pack: LinkExtractionPack = {
+        link_types: [{ name: 'attended', inference: { page_type: 'meeting', target_type: 'person' } }],
+        frontmatter_links: [{ fields: ['attendees'], link_type: 'attended', page_type: 'meeting' }],
+      };
+      const res = await reconcileSourceLinks(engine, 'src-f3', { pack });
+      // Must fail with conflict instead of committing stale edge to people/hop-a
+      expect(res.ok).toBe(false);
+      const rows = await engine.executeRaw<{ from_slug: string }>(
+        `SELECT pf.slug AS from_slug FROM links l JOIN pages pf ON pf.id = l.from_page_id JOIN pages pt ON pt.id = l.to_page_id
+         WHERE pt.source_id = 'src-f3' AND pt.slug = 'meetings/hop-m' AND l.link_type = 'attended'`,
+      );
+      expect(rows).toEqual([]);
+    } finally {
+      (engine as any).replaceDerivedLinks = origReplace;
+    }
+  });
+
+  test('Pass-3 #4: live SQL resolveAttendance checks differently-named retired alias email evidence before name fallback', async () => {
+    await importFromContent(engine, 'people/jordan-live', '---\ntype: person\ntitle: Jordan Live\n---\n', { noEmbed: true, sourceId: 'default' });
+    await importFromContent(engine, 'people/jordan-legacy', '---\ntype: person\ntitle: J. Legacy\nemail: jordan@example.com\nmerged_into: people/jordan-live\n---\n', { noEmbed: true, sourceId: 'default' });
+
+    const sqlResolver = makeResolver(engine, { mode: 'batch', sourceId: 'default' });
+    const indexed = makeIndexedLinkResolver(await loadLinkPageMetadata(engine), 'default');
+    expect(await indexed.resolveAttendance!('Jordan Live <wrong@example.com>', 'people')).toBeNull();
+    expect(await sqlResolver.resolveAttendance!('Jordan Live <wrong@example.com>', 'people')).toBeNull();
+    expect(await sqlResolver.resolveAttendance!('Jordan Live <jordan@example.com>', 'people')).toBe('people/jordan-live');
+  });
+
+  test('Pass-3 #5: makeResolver and makeIndexedLinkResolver agree on ambiguous live + dead-end basename', async () => {
+    await importFromContent(engine, 'projects/shared-tail', '---\ntype: concept\ntitle: Shared Tail Live\n---\n', { noEmbed: true, sourceId: 'default' });
+    await importFromContent(engine, 'teams/shared-tail', '---\ntype: concept\ntitle: Shared Tail Retired\ncanonical: false\n---\n', { noEmbed: true, sourceId: 'default' });
+
+    const sqlResolver = makeResolver(engine, { mode: 'batch', sourceId: 'default' });
+    const indexed = makeIndexedLinkResolver(await loadLinkPageMetadata(engine), 'default');
+    const a = await sqlResolver.resolve('shared-tail', undefined, { globalBasename: true, selfSlug: 'teams/beta-live' });
+    const b = await indexed.resolve('shared-tail', undefined, { globalBasename: true, selfSlug: 'teams/beta-live' });
+    expect(a).toBeNull();
+    expect(b).toBeNull();
+  });
+
+  test('Pass-3 #6: backfill-attended follows multi-hop redirect through non-person page and fences hops on apply', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-f6', 'src-f6', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await importFromContent(engine, 'people/p-final', '---\ntype: person\ntitle: Final Person\n---\n', { noEmbed: true, sourceId: 'src-f6' });
+    await importFromContent(engine, 'notes/bridge-hop', '---\ntype: note\ntitle: Bridge\nsuperseded_by: people/p-final\n---\n', { noEmbed: true, sourceId: 'src-f6' });
+    await importFromContent(engine, 'people/p-start', '---\ntype: person\ntitle: Start Person\nmerged_into: notes/bridge-hop\n---\n', { noEmbed: true, sourceId: 'src-f6' });
+    await importFromContent(engine, 'meetings/m-hop', '---\ntype: meeting\ntitle: Hop Meeting\nattendees:\n  - people/p-start\n---\n', { noEmbed: true, sourceId: 'src-f6' });
+
+    // 1. Concurrent mutation of intermediate non-person hop before apply must block stale insert
+    const origTx = engine.transaction.bind(engine);
+    (engine as any).transaction = async (fn: any) => {
+      delete (engine as any).transaction;
+      await importFromContent(engine, 'notes/bridge-hop', '---\ntype: note\ntitle: Bridge\nsuperseded_by: people/other-missing\n---\n', { noEmbed: true, sourceId: 'src-f6' });
+      return origTx(fn);
+    };
+    try {
+      const blocked = await runBackfillAttended(engine, { sourceId: 'src-f6', apply: true });
+      expect(blocked.edges_inserted).toBe(0);
+    } finally {
+      delete (engine as any).transaction;
+    }
+
+    // 2. Restore valid redirect and re-run: must resolve through non-person hop to people/p-final
+    await importFromContent(engine, 'notes/bridge-hop', '---\ntype: note\ntitle: Bridge\nsuperseded_by: people/p-final\n---\n', { noEmbed: true, sourceId: 'src-f6' });
+    const applied = await runBackfillAttended(engine, { sourceId: 'src-f6', apply: true });
+    expect(applied.edges_inserted).toBe(1);
+    const rows = await engine.executeRaw<{ from_slug: string; to_slug: string }>(
+      `SELECT pf.slug AS from_slug, pt.slug AS to_slug
+       FROM links l JOIN pages pf ON pf.id = l.from_page_id JOIN pages pt ON pt.id = l.to_page_id
+       WHERE pt.source_id = 'src-f6' AND l.link_type = 'attended'`,
+    );
+    expect(rows).toEqual([{ from_slug: 'people/p-final', to_slug: 'meetings/m-hop' }]);
+  });
+
+  test('Pass-3 #9: resolveLiveSlugsBatch batches per hop (O(hops) queries, not O(N) per slug)', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-f9', 'src-f9', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    const slugs: string[] = [];
+    for (let i = 0; i < 40; i++) {
+      const s = `dir-${i}/index`;
+      slugs.push(s);
+      await engine.putPage(s, { type: 'note', title: `Index ${i}`, compiled_truth: 'body', timeline: '', frontmatter: {} }, { sourceId: 'src-f9' });
+    }
+    const origRaw = engine.executeRaw.bind(engine);
+    let calls = 0;
+    (engine as any).executeRaw = (...args: any[]) => { calls++; return (origRaw as any)(...args); };
+    try {
+      const resolved = await resolveLiveSlugsBatch(engine, 'src-f9', slugs);
+      expect(resolved.length).toBe(40);
+      expect(calls).toBeLessThanOrEqual(2);
+    } finally {
+      (engine as any).executeRaw = origRaw;
     }
   });
 });

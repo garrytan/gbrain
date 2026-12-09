@@ -12,7 +12,7 @@ import { normalizeAlias, normalizeAliasList } from './search/alias-normalize.ts'
 import { isValidSourceId } from './source-id.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
 import { normalizeSlug } from './utils.ts';
-import { isRetiredPageFrontmatter, resolveRetiredTargetFromMap, type RetirementMetadata } from './entities/resolve.ts';
+import { isRetiredPageFrontmatter, resolveRetiredChainFromMap, type RetirementMetadata } from './entities/resolve.ts';
 
 /** Canonical page types that can author reversed person --attended--> origin edges. */
 export const ATTENDANCE_ORIGIN_TYPES: ReadonlySet<string> = new Set([
@@ -790,12 +790,14 @@ export function collapseRetiredAttendancePeople<T extends RetirablePersonAttenda
   }
   for (const p of people) {
     if (!isRetiredPageFrontmatter(p as unknown as Record<string, unknown>)) continue;
-    const target = resolveRetiredTargetFromMap(lookup, p.slug);
+    const { target, hops } = resolveRetiredChainFromMap(lookup, p.slug);
     const live = target && (target.type === undefined || target.type === 'person') ? liveBySlug.get(target.slug) : undefined;
     retiredToLive.set(p.slug, live?.slug ?? null);
     if (!live) continue;
     const contributors = retiredContributorsByLive.get(live.slug) ?? [];
-    contributors.push(p.slug);
+    for (const hop of hops) {
+      if (!contributors.includes(hop)) contributors.push(hop);
+    }
     retiredContributorsByLive.set(live.slug, contributors);
     live.aliasSlugs.push(p.slug);
     if (p.title) {

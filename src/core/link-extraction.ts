@@ -29,7 +29,8 @@ export { EXACT_SLUG_SHAPE_RE, exactSlugCandidates } from './exact-slug-candidate
 import { SLUG_WORD_CHARS, SLUG_VARIATION_SELECTORS_RE } from './cjk.ts';
 import { foldNonDecomposingLatin } from './latin-fold.ts';
 import { normalizeSlug } from './utils.ts';
-import { attachCanonicalTargetResolver, collapseSqlAttendanceMatches, getCanonicalTargetResolver, isGlobalBasenameResolver, isIdentityEntity, isRetiredPageFrontmatter, markGlobalBasenameResolver, resolveLivePageSlug, resolveLiveSlugsBatch, retiredPageSql, sameEntityName } from './entities/resolve.ts';
+import { attachCanonicalTargetResolver, attachRetiredTargetCheck, collapseSqlAttendanceMatches, getCanonicalTargetResolver, isGlobalBasenameResolver, isIdentityEntity, isKnownRetiredTarget, isRetiredPageFrontmatter, makeKnownRetiredAttendanceChecker, markGlobalBasenameResolver, resolveLivePageSlug, resolveLiveSlugsBatchWithStatus, retiredPageSql, sameEntityName } from './entities/resolve.ts';
+import { loadRetiredContributorEmailInfo } from './engine-sql/retirement-lookup.ts';
 // #3190: pack-aware link typing. link-inference imports only manifest-v1
 // (zod) + redos-guard (node:vm) — no cycle back into this module.
 import type { SchemaPackManifest } from './schema-pack/manifest-v1.ts';
@@ -1795,7 +1796,10 @@ export function makeResolver(
   }
 
   const pageOpts = opts.sourceId ? { sourceId: opts.sourceId } : undefined;
-  return attachCanonicalTargetResolver(markGlobalBasenameResolver({
+  const checkKnownRetired = makeKnownRetiredAttendanceChecker(engine, opts.sourceId, {
+    parse: parseAttendanceEntry, nameKey: attendanceNameKey, exactSlugs: exactSlugCandidates,
+    hintForms: t => [normalizeBasename(t), slugifySegment(t)].filter(Boolean), basenameMatches: async t => queryBasenameIndex(await ensureBasenameIndex(), t) });
+  return attachRetiredTargetCheck(attachCanonicalTargetResolver(markGlobalBasenameResolver({
     async resolveAttendance(name: string, dirHint?: string | string[]): Promise<string | null> {
       const sourceId = opts.sourceId ?? 'default';
       const parsed = parseAttendanceEntry(name);
@@ -1831,7 +1835,13 @@ export function makeResolver(
       const emailTruncated = truncated && rawMatches[rawMatches.length - 1]?.by_email === true;
       let resolved: string | null = null;
       if (emailHits.length === 1 && !emailTruncated) resolved = emailHits[0].slug;
-      else if (!truncated && emailHits.length === 0 && lookupName && matches.length === 1 && matches[0].exact !== false && (!email || matches[0].has_email !== true)) resolved = matches[0].slug;
+      else if (!truncated && emailHits.length === 0 && lookupName && matches.length === 1 && matches[0].exact !== false) {
+        if (!email) resolved = matches[0].slug;
+        else if (matches[0].has_email !== true) {
+          const retiredEmail = await loadRetiredContributorEmailInfo(engine, sourceId, matches[0].slug, email);
+          if (retiredEmail.byEmail || !retiredEmail.hasEmail) resolved = matches[0].slug;
+        }
+      }
       if (attendanceCache.size >= attendanceCacheLimit) attendanceCache.clear();
       attendanceCache.set(cacheKey, resolved);
       return resolved;
@@ -1900,9 +1910,13 @@ export function makeResolver(
       // evidence about some other page (exact-name-first precedence, #5769).
       if (resolveOpts?.globalBasename) {
         const rawMatches = queryBasenameIndex(await ensureBasenameIndex(), trimmed).filter(s => s !== resolveOpts.selfSlug);
-        const matches = (await resolveLiveSlugsBatch(engine, opts.sourceId, rawMatches)).filter(s => s !== resolveOpts.selfSlug);
-        if (matches.length === 1) { cache.set(cacheKey, matches[0]); return matches[0]; }
-        if (rawMatches.length > 0 && matches.length === 0) { cache.set(cacheKey, null); return null; }
+        if (rawMatches.length > 0) {
+          const batch = await resolveLiveSlugsBatchWithStatus(engine, opts.sourceId, rawMatches);
+          if (batch.hasDeadEnd) { cache.set(cacheKey, null); return null; }
+          const matches = batch.live.filter(s => s !== resolveOpts.selfSlug);
+          if (matches.length === 1) { cache.set(cacheKey, matches[0]); return matches[0]; }
+          if (matches.length === 0) { cache.set(cacheKey, null); return null; }
+        }
       }
 
       // Step 3: pg_trgm fuzzy title match — both modes (#1436 source-scoped,
@@ -1940,7 +1954,7 @@ export function makeResolver(
       cache.set(cacheKey, null);
       return null;
     },
-  }), (slugs) => resolveLiveSlugsBatch(engine, opts.sourceId, slugs));
+  }), (slugs) => resolveLiveSlugsBatchWithStatus(engine, opts.sourceId, slugs)), checkKnownRetired);
 }
 
 // ─── Frontmatter extractor ──────────────────────────────────────
@@ -2089,15 +2103,18 @@ export async function extractFrontmatterLinks(
               ? (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/'))
               : !isGlobalBasenameResolver(resolver))) {
             const canonFn = getCanonicalTargetResolver(resolver);
-            const rawHits = await resolver.resolveBasenameMatches(linkTarget);
-            const rawMatches = (canonFn ? await canonFn(rawHits) : rawHits).filter((s) => s !== slug);
-            if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);
-            const matches = canonicalAttendance && targetType ? rawMatches.filter(s => targetType(s) === 'person') : rawMatches;
-            if (matches.length === 1) resolved = matches[0];
+            const rawHits = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
+            const canon = canonFn ? await canonFn(rawHits) : { live: rawHits, hasDeadEnd: false };
+            if (!canon.hasDeadEnd) {
+              const rawMatches = canon.live.filter((s) => s !== slug);
+              if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);
+              const matches = canonicalAttendance && targetType ? rawMatches.filter(s => targetType(s) === 'person') : rawMatches;
+              if (matches.length === 1) resolved = matches[0];
+            }
           }
         }
         if (!resolved) {
-          if (mapping.type === 'attended' && (hasExplicitSlugField || isExplicitAttendanceRef(lookupValue) || isExplicitAttendanceRef(name))) attendanceComplete = false;
+          if (mapping.type === 'attended' && (hasExplicitSlugField || isExplicitAttendanceRef(lookupValue) || isExplicitAttendanceRef(name)) && !(await isKnownRetiredTarget(resolver, linkTarget, mapping.dirHint))) attendanceComplete = false;
           unresolved.push({ field, name, ...(qualified ? { reason: 'missing_target' as const } : {}) });
           continue;
         }

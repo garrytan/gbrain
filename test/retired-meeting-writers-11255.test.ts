@@ -336,6 +336,8 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
       ['canonical-no-str', { canonical: 'No' }],
       ['superseded-str', { superseded_by: 'people/alice-example' }],
       ['superseded-ws', { superseded_by: '   ' }],
+      ['merged-tab', { merged_into: '\t' }],
+      ['superseded-crlf', { superseded_by: '\r\n\t ' }],
       ['superseded-array', { superseded_by: ['people/alice-example'] }],
       ['merged-num', { merged_into: 42 }],
       ['merged-empty', { merged_into: '' }],
@@ -356,6 +358,9 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
         [slug],
       );
       expect(isRetiredPageFrontmatter(fm), label).toBe(row.retired);
+      if (label === 'merged-tab' || label === 'superseded-crlf') {
+        expect(row.retired, label).toBe(false);
+      }
     }
   });
 });

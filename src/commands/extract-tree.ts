@@ -6,6 +6,25 @@
 import { readFileSync, readdirSync, lstatSync } from 'fs';
 import { join, relative } from 'path';
 import { parseMarkdown } from '../core/markdown.ts';
+import { FRONTMATTER_CLOSE_RE } from '../core/data-frontmatter.ts';
+
+/** Replace YAML/JSON frontmatter bytes with spaces while preserving line breaks and body character offsets. */
+export function maskYamlFrontmatter(text: string): string {
+  const bomLen = text.startsWith('\uFEFF') ? 1 : 0;
+  const withoutBom = bomLen ? text.slice(1) : text;
+  const blankLead = /^(?:[\t ]*\r?\n)+(?=---)/.exec(withoutBom);
+  const leadLen = bomLen + (blankLead ? blankLead[0].length : 0);
+  const afterLead = text.slice(leadLen);
+  const opening = /^---([^\r\n]*)(?:\r?\n|$)/.exec(afterLead);
+  if (!opening || opening[1]!.startsWith('-') || opening[1]!.trimEnd().endsWith('---')) return text;
+  const lang = opening[1]!.trim().toLowerCase();
+  if (lang !== '' && lang !== 'yaml' && lang !== 'yml' && lang !== 'json') return text;
+  const rest = afterLead.slice(opening[0].length);
+  const closing = FRONTMATTER_CLOSE_RE.exec(rest);
+  if (!closing) return text;
+  const endOffset = leadLen + opening[0].length + closing.index + closing[0].length;
+  return text.slice(0, endOffset).replace(/[^\r\n]/g, ' ') + text.slice(endOffset);
+}
 import type { LinkExtractionPack } from '../core/link-extraction.ts';
 import { pathToSlug, pruneDir, isSyncable, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
 import { diskMetafileHeads, metafilePagePredicate } from '../core/sync-metafile-pages.ts';
