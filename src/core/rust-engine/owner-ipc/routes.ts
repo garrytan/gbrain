@@ -55,7 +55,7 @@ export const OWNER_IPC_CALLBACK_KEYS: ReadonlySet<string> = new Set([
  * until it is added. A local caller sends every forwarded member as before.
  */
 export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
-  'aliasCanonicalRefs', 'batchLoadEmotionalInputs', 'cosinesByChunkIds', 'countChunklessPagesWithContent',
+  'aliasCanonicalRefs', 'batchLoadEmotionalInputs', 'cosinesByChunkIds', 'countChunklessPagesWithContent', 'countPageChunks',
   'countEmbeddingHeldPages', 'countPendingProjectionPages', 'countKeywordPages', 'countOnboardSignal', 'countPagesBy', 'countStaleChunks', 'countStaleFrontmatterKeyPages',
   'countStalePagesForExtraction', 'countStaleTakes', 'countUnconsolidatedFacts', 'discoverOntologyDimensions',
   'findAnomalies', 'findByTitleFuzzy', 'findCandidateDuplicates', 'findDuplicatePage', 'findDuplicatePages',
@@ -79,7 +79,7 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'pagesLinkingTo', 'readCycleLocks', 'readEmbeddingStateCounts', 'readLocalWriterRow',
   'readManagedModeRows', 'readManifest', 'readPageSnapshot', 'readPageSnapshotsBatch',
   'readPageTwinCandidates', 'readPageTwinMeta', 'readPersistenceBrainId',
-  'readProjectionReadiness', 'readProjectionReadinessGeneration', 'readSegmentDerivations', 'readSegmentTexts', 'readTransactionSettings', 'relationalChainHop', 'relationalFanout',
+  'readProjectionReadiness', 'readProjectionReadinessGeneration', 'readSegmentDerivations', 'readSegmentTexts', 'readStoredSlugSpellings', 'readTransactionSettings', 'readWindowChunk', 'relationalChainHop', 'relationalFanout',
   'readLiveAccessTokenScope', 'projectionRebuildProgress',
   'resolveAliases', 'resolveSlugWithAlias', 'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths',
   'searchKeyword', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles',

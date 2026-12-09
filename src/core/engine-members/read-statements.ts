@@ -22,6 +22,8 @@ import type { ExactScanOpts, ExactBatchRow } from '../search/exact-scan.ts';
 import type { PurgeTakesSpec } from '../engine-sql/takes-reads.ts';
 import type { SourceWriteRow } from '../engine.ts';
 import type { UnattributedFactRow } from '../engine-sql/cli-reads-ops.ts';
+import type { PageChunkCounts, WindowChunkRow } from '../engine-sql/page-window-chunks.ts';
+import type { StoredSpellingScope } from '../engine-sql/slug-spellings.ts';
 
 import type { AmendmentNotAppliedRow, AmendmentsNotAppliedSpec, BeliefHistoryRowQuery, CorePageRow, CorePageRowSpec, CursorEditionRow, PageIdRef, PageVersionEditionRow, TrustScanRow, TrustScanRowSpec, TrustScanTable, UnscannedTrustSpec, ValidTimeIdentityRow, ValidTimeIdentitySpec, ValidTimePickSpec } from '../engine-sql/trust-tier-reads.ts';
 import type { ReflexPageMatch, ReflexPageRow, ReflexScope } from '../engine-sql/reflex-reads.ts';
@@ -29,6 +31,12 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  /** The text chunk a get_page window centers on, at the page's live generation. */
+  readWindowChunk(chunkId: number, pageId: number): Promise<WindowChunkRow | null>;
+  /** The live-generation chunk and embedded counts for get_page body none. */
+  countPageChunks(pageId: number): Promise<PageChunkCounts>;
+  /** A scalar slug read's stored-spelling scan, in byte order after `after`. */
+  readStoredSlugSpellings(key: string, scope: StoredSpellingScope, after: string, keys?: readonly string[] | null): Promise<string[]>;
   listUntiledSegmentedPages(opts?:import('../engine-sql/repair-plan-scans.ts').UntiledPageQuery):Promise<import('../engine-sql/repair-plan-scans.ts').UntiledPage[]>;
   logMcpRequest(row:import('../engine-sql/telemetry.ts').McpRequestLogRow):Promise<void>;
   readOpCheckpointDoc(op: string, fingerprint: string): Promise<unknown>;

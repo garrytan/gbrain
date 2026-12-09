@@ -24,7 +24,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { normalizeSlug, withStoredSlug } from '../utils.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { storedWriteSlug } from '../persistence/legacy-slug-put.ts';
-import { SCAN_KEY_SQL, SPELLING_KEY_SQL, spellingKeys } from '../slug-spelling-key.ts';
+import { spellingKeys } from '../slug-spelling-key.ts';
+import { STORED_SPELLINGS_PAGE } from '../engine-sql/slug-spellings.ts';
 import type { Page } from '../types.ts';
 import { opError, type Operation } from './contract.ts';
 import { federatedSearchScope, parseSourceIdParam, sourceScopeOpts } from './context.ts';
@@ -196,19 +197,13 @@ function readScope(ctx: Ctx, op: string, params: Params): { sourceId?: string; s
  */
 async function storedSpellings(ctx: Ctx, normalized: string, scope: { sourceId?: string; sourceIds?: string[] }, skip: readonly string[]): Promise<string[]> {
   const keys = spellingKeys(normalized);
-  const args: unknown[] = keys ? [keys] : [normalized.replace(/[^a-z0-9]/g, '')];
-  const match = keys ? `${SPELLING_KEY_SQL} = ANY($1::text[])` : `${SCAN_KEY_SQL} = $1`;
-  let scoped = '';
-  if (scope.sourceIds) { args.push(scope.sourceIds); scoped = `AND source_id = ANY($${args.length}::text[])`; }
-  else if (scope.sourceId !== undefined) { args.push(scope.sourceId); scoped = `AND source_id = $${args.length}`; }
-  args.push('');
+  const key = normalized.replace(/[^a-z0-9]/g, '');
   const found = new Set<string>();
-  for (;;) {
-    const rows = await ctx.engine.executeRaw<{ s: string }>(
-      `SELECT DISTINCT slug COLLATE "C" AS s FROM pages WHERE ${match} ${scoped} AND slug COLLATE "C" > $${args.length} ORDER BY s LIMIT 200`, args);
-    for (const { s } of rows) if (!skip.includes(s) && normalizeSlug(s) === normalized) found.add(s);
-    if (rows.length < 200) return [...found].sort();
-    args[args.length - 1] = rows[rows.length - 1]!.s;
+  for (let after = '';;) {
+    const rows = await ctx.engine.readStoredSlugSpellings(key, scope, after, keys);
+    for (const s of rows) if (!skip.includes(s) && normalizeSlug(s) === normalized) found.add(s);
+    if (rows.length < STORED_SPELLINGS_PAGE) return [...found].sort();
+    after = rows[rows.length - 1]!;
   }
 }
 
