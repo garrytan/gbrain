@@ -293,10 +293,6 @@ def parse_event(lines):
     if uid and ev["rec_date"]:
         key = (uid, ev["rec_date"])
         override_dates_by_uid.setdefault(uid, set()).add(ev["rec_date"])
-        if ev["rec_future"]:
-            prev_cut = range_cutoffs_by_uid.get(uid)
-            if prev_cut is None or ev["rec_date"] < prev_cut:
-                range_cutoffs_by_uid[uid] = ev["rec_date"]
         if key not in overrides or ev["seq"] >= overrides[key]["seq"]:
             overrides[key] = ev
     elif uid:
@@ -310,6 +306,12 @@ with open(src, encoding="utf-8", errors="replace") as f:
         if s == "BEGIN:VEVENT": in_ev, buf = True, []
         elif s == "END:VEVENT" and in_ev: parse_event(buf); in_ev, buf = False, []
         elif in_ev: buf.append(s)
+# Compute THISANDFUTURE cutoffs ONLY from winning (highest-SEQUENCE) overrides
+for ov in overrides.values():
+    if ov["rec_future"]:
+        prev_cut = range_cutoffs_by_uid.get(ov["uid"])
+        if prev_cut is None or ov["rec_date"] < prev_cut:
+            range_cutoffs_by_uid[ov["uid"]] = ov["rec_date"]
 cancelled_uids = set()
 for ev in list(master_by_uid.values()) + masters:
     if ev["status"] == "CANCELLED":

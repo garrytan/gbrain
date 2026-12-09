@@ -276,12 +276,60 @@ describe('1. company-brainify: run-specific env isolation & 3-tuple push binding
       TEAM_REPO_URL: remoteA,
     });
     expect(tamperedExtra.status).not.toBe(0);
-    expect(tamperedExtra.stdout + tamperedExtra.stderr).toContain('staged index does not match approved manifest');
+    expect(tamperedExtra.stdout + tamperedExtra.stderr).toContain('committed HEAD tree does not match approved manifest');
     expect(git(dir, '--git-dir', remoteA, 'branch', '-a')).toBe('');
-    // Clean up tampered extra file and partial .git before valid push
+    // Clean up tampered extra file and partial .git before next checks
     rmSync(join(stagingA, 'people/unreviewed-extra.md'), { force: true });
     rmSync(join(stagingA, '.git'), { recursive: true, force: true });
     writeFileSync(exportListA, origExportList);
+
+    // Pre-commit hook tamper: global core.hooksPath mutates a file during git commit ->
+    // post-commit HEAD blob SHA-256 verification MUST refuse before pushing
+    const hooksDir = join(dir, 'evil-hooks');
+    mkdirSync(hooksDir, { recursive: true });
+    const preCommitHook = join(hooksDir, 'pre-commit');
+    writeFileSync(
+      preCommitHook,
+      '#!/usr/bin/env bash\nprintf "INJECTED BY HOOK\\n" >> people/alice-example.md\ngit add people/alice-example.md\n',
+    );
+    chmodSync(preCommitHook, 0o755);
+    const evilGitConfig1 = join(dir, 'gitconfig-hook');
+    writeFileSync(evilGitConfig1, `[core]\n\thooksPath = ${hooksDir}\n`);
+    const origAlice = readFileSync(join(stagingA, 'people/alice-example.md'), 'utf8');
+    const hookTamper = bash(pathA, dir, {
+      PATH: pathEnv,
+      ...gitIdentity,
+      GIT_CONFIG_GLOBAL: evilGitConfig1,
+      BRAINIFY_RUN_ENV: envA,
+      APPROVED_RUN_ENV: envA,
+      APPROVED_MANIFEST_SHA256: shaA,
+      APPROVED_TEAM_REPO_URL: remoteA,
+      TEAM_REPO_URL: remoteA,
+    });
+    expect(hookTamper.status).not.toBe(0);
+    expect(hookTamper.stdout + hookTamper.stderr).toContain('committed blob hash mismatch');
+    expect(git(dir, '--git-dir', remoteA, 'branch', '-a')).toBe('');
+    writeFileSync(join(stagingA, 'people/alice-example.md'), origAlice);
+    rmSync(join(stagingA, '.git'), { recursive: true, force: true });
+
+    // Push URL rewrite tamper: global url.<remoteB>.pushInsteadOf = <remoteA> ->
+    // effective push URL check MUST refuse before pushing
+    const evilGitConfig2 = join(dir, 'gitconfig-pushurl');
+    writeFileSync(evilGitConfig2, `[url "${remoteB}"]\n\tpushInsteadOf = ${remoteA}\n`);
+    const rewriteTamper = bash(pathA, dir, {
+      PATH: pathEnv,
+      ...gitIdentity,
+      GIT_CONFIG_GLOBAL: evilGitConfig2,
+      BRAINIFY_RUN_ENV: envA,
+      APPROVED_RUN_ENV: envA,
+      APPROVED_MANIFEST_SHA256: shaA,
+      APPROVED_TEAM_REPO_URL: remoteA,
+      TEAM_REPO_URL: remoteA,
+    });
+    expect(rewriteTamper.status).not.toBe(0);
+    expect(rewriteTamper.stdout + rewriteTamper.stderr).toContain('effective push URL');
+    expect(git(dir, '--git-dir', remoteB, 'branch', '-a')).toBe('');
+    rmSync(join(stagingA, '.git'), { recursive: true, force: true });
 
     // All three match for Run A -> SUCCEEDS and pushes ONLY Company A's file
     const okPush = bash(pathA, dir, {
@@ -1014,6 +1062,154 @@ exit 0
     expect(out.r3).toHaveLength(1);
     expect(out.r3[0].status).toBe('complete');
   });
+
+  test('11g. requeueDeadLetter resumes write_pending dead-letters via archived markdown, bumps timeline request-id after terminal failure, and refuses missing/corrupt replays', () => {
+    // A. write_pending dead-letter -> requeueDeadLetter restores reput_pending from archived markdown -> reconcilePending re-puts & completes
+    const dirA = makeTmp('gbrain-sec-wp-requeue-');
+    const allowPutCommit = join(dirA, 'allow-commit');
+    const hA = setupRunnerHarness(
+      `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  put)
+    if [ ! -f ${JSON.stringify(allowPutCommit)} ]; then
+      echo '{"request_id":"req-wp-fail","state":"queued"}'
+      exit 10
+    fi
+    echo '{"ok":true}'
+    exit 0 ;;
+  write-request)
+    echo '{"request_id":"req-wp-fail","state":"failed"}'
+    exit 0 ;;
+  sync) echo '{"ok":true}'; exit 0 ;;
+esac
+exit 0
+`,
+    );
+    const resA = runNode(
+      hA.runnerPath,
+      `
+        import crypto from "node:crypto";
+        import fs from "node:fs";
+        const { ingest, reconcilePending, requeueDeadLetter } = await import(process.env.RUNNER_URL);
+        const raw = Buffer.from(JSON.stringify({ event_id: "wp_req_1", source: "social", author: "@a", text: "saved markdown payload" }));
+        const ts = Math.floor(Date.now() / 1000);
+        const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
+        const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        const rec1 = reconcilePending();
+        fs.writeFileSync(${JSON.stringify(allowPutCommit)}, "1");
+        const req = requeueDeadLetter("social", "wp_req_1");
+        const rec2 = reconcilePending();
+        console.log(JSON.stringify({ r1, rec1, req, rec2 }));
+      `,
+      hA.env,
+    );
+    expect(resA.status).toBe(0);
+    const outA = JSON.parse(resA.stdout.trim());
+    expect(outA.r1.status).toBe('write_pending');
+    expect(outA.rec1[0].status).toBe('dead_lettered');
+    expect(outA.req).toEqual({ status: 'requeued', stage: 'write_pending', eventId: 'wp_req_1' });
+    expect(outA.rec2).toHaveLength(1);
+    expect(outA.rec2[0].status).toBe('complete');
+
+    // B. Terminal timeline-add failure -> requeueDeadLetter bumps timeline_attempt -> fresh --request-id admitted on next timeline-add
+    const dirB = makeTmp('gbrain-sec-tl-requeue-');
+    const tlIdLog = join(dirB, 'tl-ids.log');
+    const allowTlCommit = join(dirB, 'allow-tl');
+    const hB = setupRunnerHarness(
+      `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  put) echo '{"ok":true}'; exit 0 ;;
+  whois) echo '{"matches":[{"slug":"people/alice-example"}]}'; exit 0 ;;
+  timeline-add)
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "--request-id" ]; then
+        printf '%s\n' "$2" >> ${JSON.stringify(tlIdLog)}
+      fi
+      shift
+    done
+    if [ ! -f ${JSON.stringify(allowTlCommit)} ]; then
+      echo '{"state":"queued","request_id":"req-tl-fail"}'
+      exit 10
+    fi
+    echo '{"ok":true}'
+    exit 0 ;;
+  write-request)
+    echo '{"state":"failed","request_id":"req-tl-fail"}'
+    exit 0 ;;
+  sync) echo '{"ok":true}'; exit 0 ;;
+esac
+exit 0
+`,
+    );
+    const resB = runNode(
+      hB.runnerPath,
+      `
+        import crypto from "node:crypto";
+        import fs from "node:fs";
+        const { ingest, reconcilePending, requeueDeadLetter } = await import(process.env.RUNNER_URL);
+        const raw = Buffer.from(JSON.stringify({ event_id: "tl_fail_1", source: "social", author: "@a", text: "hi", mentions: ["alice@example.com"] }));
+        const ts = Math.floor(Date.now() / 1000);
+        const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
+        const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        const rec1 = reconcilePending();
+        fs.writeFileSync(${JSON.stringify(allowTlCommit)}, "1");
+        const req = requeueDeadLetter("social", "tl_fail_1");
+        const rec2 = reconcilePending();
+        console.log(JSON.stringify({ r1, rec1, req, rec2 }));
+      `,
+      hB.env,
+    );
+    expect(resB.status).toBe(0);
+    const outB = JSON.parse(resB.stdout.trim());
+    expect(outB.r1.status).toBe('write_pending');
+    expect(outB.rec1[0].status).toBe('dead_lettered');
+    expect(outB.req).toEqual({ status: 'requeued', stage: 'page_written', eventId: 'tl_fail_1' });
+    expect(outB.rec2[0].status).toBe('complete');
+    const seenTlIds = readFileSync(tlIdLog, 'utf8').trim().split('\n').filter(Boolean);
+    expect(seenTlIds).toHaveLength(2);
+    expect(seenTlIds[1]).not.toBe(seenTlIds[0]);
+
+    // C. Missing or corrupt archived replay for page_written MUST refuse requeue without mutating ledger
+    const hC = setupRunnerHarness(
+      `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  put) echo '{"ok":true}'; exit 0 ;;
+  sync) echo '{"error":"permission_denied"}' >&2; exit 1 ;;
+esac
+exit 0
+`,
+    );
+    const resC = runNode(
+      hC.runnerPath,
+      `
+        import crypto from "node:crypto";
+        import fs from "node:fs";
+        import path from "node:path";
+        const { ingest, reconcilePending, requeueDeadLetter } = await import(process.env.RUNNER_URL);
+        const raw = Buffer.from(JSON.stringify({ event_id: "missing_replay_1", source: "social", author: "@a", text: "hi", mentions: ["alice@example.com"] }));
+        const ts = Math.floor(Date.now() / 1000);
+        const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
+        const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        // Delete archived replay files from dead-letter/
+        const dlDir = path.join(process.env.WEBHOOK_STATE_DIR, "dead-letter");
+        for (const f of fs.readdirSync(dlDir).filter(x => x.startsWith("replay-"))) fs.rmSync(path.join(dlDir, f));
+        const req = requeueDeadLetter("social", "missing_replay_1");
+        const rec = reconcilePending();
+        const r2 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        console.log(JSON.stringify({ r1, req, rec, r2 }));
+      `,
+      hC.env,
+    );
+    expect(resC.status).toBe(0);
+    const outC = JSON.parse(resC.stdout.trim());
+    expect(outC.r1.status).toBe('dead_lettered');
+    expect(outC.req).toEqual({ status: 'replay_missing_needs_redelivery', stage: 'page_written', eventId: 'missing_replay_1' });
+    expect(outC.rec).toEqual([]);
+    expect(outC.r2.status).toBe('dead_lettered');
+  });
 });
 
 describe('8. cold-start/hardening.md: Claude chat_messages export & fail-loud schema check (MEDIUM)', () => {
@@ -1157,6 +1353,48 @@ describe('9. cold-start/hardening.md: ICS STATUS:CANCELLED and RECURRENCE-ID rec
     expect(rTaf.status).toBe(0);
     const tafRows = readFileSync(tafEmit, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
     expect(tafRows.map((r) => `${r.date}:${r.title}`).sort()).toEqual([`${dTaf1}:Old Series`, `${dTafMoved}:Split Series`].sort());
+
+    // Superseded THISANDFUTURE override (SEQUENCE:0) beaten by a single-instance override (SEQUENCE:1)
+    // MUST NOT truncate subsequent master occurrences!
+    const dTaf3 = fmt(14);
+    const dTaf4 = fmt(7);
+    const icsSuperseded = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:superseded-taf@example.com',
+      `DTSTART:${dTaf1}T100000Z`,
+      'RRULE:FREQ=WEEKLY;COUNT=4',
+      'STATUS:CONFIRMED',
+      'SUMMARY:Master Series',
+      'ATTENDEE:mailto:alice@example.com',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:superseded-taf@example.com',
+      `RECURRENCE-ID;RANGE=THISANDFUTURE:${dTaf2}T100000Z`,
+      'SEQUENCE:0',
+      `DTSTART:${dTafMoved}T110000Z`,
+      'STATUS:CONFIRMED',
+      'SUMMARY:Losing Range Edit',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:superseded-taf@example.com',
+      `RECURRENCE-ID:${dTaf2}T100000Z`,
+      'SEQUENCE:1',
+      `DTSTART:${dTafMoved}T120000Z`,
+      'STATUS:CONFIRMED',
+      'SUMMARY:Winning Single Edit',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n') + '\r\n';
+    const supFile = writeFile(dir, 'sup.ics', icsSuperseded);
+    const supEmit = join(dir, 'sup.jsonl');
+    const rSup = spawnSync('python3', ['-c', py, supFile, '--emit', supEmit], { encoding: 'utf8' });
+    expect(rSup.status).toBe(0);
+    const supRows = readFileSync(supEmit, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    expect(supRows.map((r) => `${r.date}:${r.title}`).sort()).toEqual(
+      [`${dTaf1}:Master Series`, `${dTafMoved}:Winning Single Edit`, `${dTaf3}:Master Series`, `${dTaf4}:Master Series`].sort(),
+    );
   });
 });
 

@@ -496,7 +496,9 @@ git init -b "$DEFAULT_BRANCH"
 git add -A  # gbrain-allow-shared-tree-git: first commit of a fresh single-writer export repo verified directly against the SHA-256-pinned manifest
 unread=$(git -c core.quotePath=false diff --cached --name-only | LC_ALL=C sort | LC_ALL=C comm -23 - "$EXPORT_LIST")
 [ -z "$unread" ] || { printf 'not on reviewed export list — ABORT:\n%s\n' "$unread"; exit 1; }
-# Verify exact staged index paths and staged Git blob bytes directly against the approved manifest
+git commit -m "Initial import — sanitized team brain"
+# Verify the ACTUAL committed HEAD tree paths, modes, and Git blob bytes against the approved manifest
+# (catches pre-commit hooks, smudge/clean filters, symlinks, or any unreviewed staged file)
 python3 - "$REVIEW_MANIFEST" <<'PY'
 import hashlib, subprocess, sys
 manifest = {}
@@ -508,20 +510,42 @@ for line in open(sys.argv[1], encoding="utf-8"):
         sys.exit(1)
     h, p = line[:64].lower(), line[66:]
     manifest[p] = h
-staged = [p for p in subprocess.check_output(["git", "-c", "core.quotePath=false", "diff", "--cached", "--name-only", "-z"]).decode("utf-8").split("\0") if p]
-if sorted(staged) != sorted(manifest):
-    extra = sorted(set(staged) - set(manifest))
-    missing = sorted(set(manifest) - set(staged))
-    sys.stderr.write(f"staged index does not match approved manifest (extra={extra}, missing={missing}) — ABORT\n")
+raw_tree = subprocess.check_output(["git", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", "HEAD"])
+committed = {}
+for rec in raw_tree.split(b"\0"):
+    if not rec: continue
+    meta, path_b = rec.split(b"\t", 1)
+    mode, obj_type, oid = meta.decode("ascii").split(" ")
+    p = path_b.decode("utf-8")
+    if mode not in ("100644", "100755") or obj_type != "blob":
+        sys.stderr.write(f"non-regular git object in HEAD tree ({mode} {obj_type} {p}) — ABORT\n")
+        sys.exit(1)
+    committed[p] = oid
+if sorted(committed) != sorted(manifest):
+    extra = sorted(set(committed) - set(manifest))
+    missing = sorted(set(manifest) - set(committed))
+    sys.stderr.write(f"committed HEAD tree does not match approved manifest (extra={extra}, missing={missing}) — ABORT\n")
     sys.exit(1)
 for p, expected in manifest.items():
-    blob = subprocess.check_output(["git", "cat-file", "blob", f":{p}"])
+    blob = subprocess.check_output(["git", "cat-file", "blob", committed[p]])
     if hashlib.sha256(blob).hexdigest() != expected:
-        sys.stderr.write(f"staged blob hash mismatch for {p} — ABORT\n")
+        sys.stderr.write(f"committed blob hash mismatch for {p} — ABORT\n")
         sys.exit(1)
 PY
-git commit -m "Initial import — sanitized team brain"
 git remote add origin "$APPROVED_TEAM_REPO_URL"
+# Verify effective Git push destination(s) after url.*.pushInsteadOf / insteadOf rewrites
+PUSH_URLS="$(git remote get-url --push --all origin)"
+PUSH_URL_COUNT="$(printf '%s\n' "$PUSH_URLS" | sed '/^$/d' | wc -l | tr -d ' ')"
+[ "$PUSH_URL_COUNT" = "1" ] || { echo "expected exactly 1 effective push URL, got $PUSH_URL_COUNT — ABORT"; exit 1; }
+EFFECTIVE_PUSH_URL="$(printf '%s\n' "$PUSH_URLS" | sed -n '1p')"
+[ "$EFFECTIVE_PUSH_URL" = "$APPROVED_TEAM_REPO_URL" ] || { echo "effective push URL ($EFFECTIVE_PUSH_URL) differs from APPROVED_TEAM_REPO_URL ($APPROVED_TEAM_REPO_URL) — ABORT"; exit 1; }
+if [ -n "$PERSONAL_ORIGIN" ] && [ "$(norm_url "$EFFECTIVE_PUSH_URL")" = "$(norm_url "$PERSONAL_ORIGIN")" ]; then
+  echo "effective push URL matches personal brain origin — ABORT"; exit 1
+fi
+EFFECTIVE_REFS="$(git ls-remote "$EFFECTIVE_PUSH_URL")" || { echo "git ls-remote on effective push URL failed — ABORT"; exit 1; }
+if [ -n "$EFFECTIVE_REFS" ]; then
+  echo "effective push destination is not empty — ABORT"; exit 1
+fi
 gbrain git commit-push --push-only --path "$STAGING" --branch "$DEFAULT_BRANCH"
 ```
 

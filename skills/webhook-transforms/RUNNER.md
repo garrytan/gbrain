@@ -231,8 +231,9 @@ export function ingest(routeSource, rawBodyBuf, headers) {
     // Handle prior write_pending: poll GBrain write-request state
     if (prev.status === "write_pending") {
       if (!prev.request_id) {
-        const dl = writeDeadLetter(doc.source, doc.eventId, "write_request_missing_id");
-        appendLedger(doc.source, { ...prev, status: "dead_lettered", request_id: null });
+        const replay = archiveReplay(pendingPath, doc.source, doc.eventId);
+        const dl = writeDeadLetter(doc.source, doc.eventId, "write_request_missing_id", replay ? { replay_path: replay } : {});
+        appendLedger(doc.source, { ...prev, status: "dead_lettered", dead_letter_stage: "write_pending", replay_path: replay ?? null, request_id: null });
         return { http: 503, status: "dead_lettered", error_code: "write_request_missing_id", dead_letter: dl };
       }
       let st;
@@ -244,7 +245,7 @@ export function ingest(routeSource, rawBodyBuf, headers) {
         if (/not_found/i.test(raw)) {
           const replay = archiveReplay(pendingPath, doc.source, doc.eventId);
           const dl = writeDeadLetter(doc.source, doc.eventId, "write_request_not_found", replay ? { replay_path: replay } : {});
-          appendLedger(doc.source, { ...prev, status: "dead_lettered", request_id: null });
+          appendLedger(doc.source, { ...prev, status: "dead_lettered", dead_letter_stage: "write_pending", replay_path: replay ?? null, request_id: null });
           return { http: 503, status: "dead_lettered", error_code: "write_request_not_found", dead_letter: dl };
         }
         throw err;
@@ -252,7 +253,7 @@ export function ingest(routeSource, rawBodyBuf, headers) {
       if (st.state === "conflict" || st.state === "failed" || st.state === "cancelled") {
         const replay = archiveReplay(pendingPath, doc.source, doc.eventId);
         const dl = writeDeadLetter(doc.source, doc.eventId, "write_request_" + st.state, replay ? { replay_path: replay } : {});
-        appendLedger(doc.source, { ...prev, status: "dead_lettered", request_id: null });
+        appendLedger(doc.source, { ...prev, status: "dead_lettered", dead_letter_stage: "write_pending", replay_path: replay ?? null, request_id: null });
         return { http: 503, status: "dead_lettered", error_code: "write_request_" + st.state, dead_letter: dl };
       }
       if (st.state !== "committed") return { http: 202, status: "write_pending", request_id: prev.request_id };
@@ -263,7 +264,7 @@ export function ingest(routeSource, rawBodyBuf, headers) {
     }
 
     // 1. Write brain page (bound to syncSource when set so put, whois, timeline-add, and sync target one source)
-    if (prev.status === "new") {
+    if (prev.status === "new" || prev.status === "reput_pending") {
       const stageMd = path.join(tmpDir, "page.md");
       fs.writeFileSync(stageMd, doc.markdown, { mode: 0o600 });
       const putArgs = ["put", doc.slug, "--file", stageMd, "--content-origin", "tool_output", "--json", ...(syncSource ? ["--source-id", syncSource] : [])];
@@ -380,7 +381,9 @@ function finishPageAndSync(doc, prev, pendingPath) {
     const sameSource = !syncSource || !match?.source_id || match.source_id === syncSource;
     const slug = (match?.slug && sameSource) ? match.slug : null;
     if (slug && !doneSlugs.has(slug)) {
-      const tlReqId = `wt-tl-${crypto.createHash("sha256").update(`${doc.source}:${doc.eventId}:${slug}`).digest("hex").slice(0, 32)}`;
+      const tlAttempt = Number(prev.timeline_attempt) || 0;
+      const tlSeed = tlAttempt > 0 ? `${doc.source}:${doc.eventId}:${slug}:r${tlAttempt}` : `${doc.source}:${doc.eventId}:${slug}`;
+      const tlReqId = `wt-tl-${crypto.createHash("sha256").update(tlSeed).digest("hex").slice(0, 32)}`;
       let pendingTlId = null;
       try {
         const tlOut = execFileSync(
@@ -431,6 +434,22 @@ function finishPageAndSync(doc, prev, pendingPath) {
   return { http: 200, status: "complete", slug: doc.slug };
 }
 
+function loadValidatedReplay(replayPath, source, eventId, requireMarkdown) {
+  if (typeof replayPath !== "string" || !replayPath || !fs.existsSync(replayPath)) return null;
+  let meta;
+  try {
+    meta = JSON.parse(fs.readFileSync(replayPath, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return null;
+  if (meta.source !== source || meta.eventId !== eventId) return null;
+  if (typeof meta.slug !== "string" || !meta.slug) return null;
+  if (!Array.isArray(meta.contacts)) return null;
+  if (requireMarkdown && (typeof meta.markdown !== "string" || !meta.markdown)) return null;
+  return meta;
+}
+
 // Explicit operator replay transition after inspecting dead-letter/<source>/ and dead-letter/replay-*.json
 export function requeueDeadLetter(source, eventId) {
   ensureDirs();
@@ -443,31 +462,55 @@ export function requeueDeadLetter(source, eventId) {
     const prev = readLedger(source).get(eventId);
     if (!prev || prev.status !== "dead_lettered") return { status: "not_dead_lettered", eventId };
     if (prev.dead_letter_stage === "page_written") {
-      // Restore continuation for an already-committed page so reconcilePending()
-      // resumes timeline-add + sync without issuing a duplicate gbrain put.
-      let meta = null;
-      if (prev.replay_path && fs.existsSync(prev.replay_path)) {
-        try { meta = JSON.parse(fs.readFileSync(prev.replay_path, "utf8")); } catch {}
-      }
+      // Require an intact archived replay before mutating the ledger so missing/corrupt
+      // replays never skip unfinished contacts and falsely mark the delivery complete.
+      const meta = loadValidatedReplay(prev.replay_path, source, eventId, false);
+      if (!meta) return { status: "replay_missing_needs_redelivery", stage: "page_written", eventId };
+      // Bump timeline_attempt on explicit operator requeue so a confirmed terminal timeline
+      // failure admits a fresh --request-id instead of returning GBrain's retained receipt.
+      const nextAttempt = (Number(prev.timeline_attempt) || 0) + 1;
       const restored = {
-        ...(meta && typeof meta === "object" ? meta : {}),
+        ...meta,
         source,
         eventId,
-        slug: meta?.slug || prev.slug || "",
-        contacts: Array.isArray(meta?.contacts) ? meta.contacts : [],
+        slug: meta.slug,
+        contacts: meta.contacts,
         request_id: null,
         status: "page_written",
-        sync_source: meta?.sync_source ?? prev.sync_source ?? null,
-        timeline_date: prev.timeline_date ?? meta?.timeline_date ?? null,
+        sync_source: meta.sync_source ?? prev.sync_source ?? null,
+        timeline_date: prev.timeline_date ?? meta.timeline_date ?? null,
         timeline_pending: null,
+        timeline_attempt: nextAttempt,
         retry_count: 0,
         next_retry_at: 0,
       };
       writePendingRecord(pendingPath, restored);
-      appendLedger(source, { ...prev, status: "page_written", dead_letter_stage: null, replay_path: null, timeline_pending: null });
+      appendLedger(source, { ...prev, status: "page_written", slug: meta.slug, dead_letter_stage: null, replay_path: null, timeline_pending: null, timeline_attempt: nextAttempt });
       return { status: "requeued", stage: "page_written", eventId };
     }
-    appendLedger(source, { ...prev, status: "new", request_id: null, dead_letter_stage: null, replay_path: null });
+    if (prev.dead_letter_stage === "write_pending" || prev.dead_letter_stage === "reput_pending") {
+      // Provider already received 202 and will not redeliver: restore the archived markdown
+      // so reconcilePending() re-puts the page and completes timeline-add + sync.
+      const meta = loadValidatedReplay(prev.replay_path, source, eventId, true);
+      if (!meta) return { status: "replay_missing_needs_redelivery", stage: "write_pending", eventId };
+      const restored = {
+        ...meta,
+        source,
+        eventId,
+        slug: meta.slug,
+        contacts: meta.contacts,
+        markdown: meta.markdown,
+        request_id: null,
+        status: "reput_pending",
+        sync_source: meta.sync_source ?? prev.sync_source ?? null,
+        retry_count: 0,
+        next_retry_at: 0,
+      };
+      writePendingRecord(pendingPath, restored);
+      appendLedger(source, { ...prev, status: "reput_pending", slug: meta.slug, request_id: null, dead_letter_stage: null, replay_path: null, timeline_pending: null });
+      return { status: "requeued", stage: "write_pending", eventId };
+    }
+    appendLedger(source, { ...prev, status: "new", request_id: null, dead_letter_stage: null, replay_path: null, timeline_pending: null });
     return { status: "requeued", stage: "new", eventId };
   } finally {
     releaseLock(lockPath, lock);
@@ -496,7 +539,7 @@ export function reconcilePending() {
       const validMeta = meta && typeof meta === "object" && !Array.isArray(meta)
         && typeof meta.source === "string" && meta.source
         && typeof meta.eventId === "string" && meta.eventId
-        && (meta.request_id || meta.status === "page_written");
+        && (meta.request_id || meta.status === "page_written" || (meta.status === "reput_pending" && typeof meta.markdown === "string" && meta.markdown.length > 0 && typeof meta.slug === "string" && meta.slug.length > 0));
       if (!validMeta) throw new Error("invalid_pending_meta");
     } catch {
       const fileStem = file.replace(/\.json$/, "");
@@ -521,7 +564,8 @@ export function reconcilePending() {
     try {
       prev = readLedger(meta.source).get(meta.eventId) || {
         eventId: meta.eventId,
-        status: meta.status === "page_written" ? "page_written" : "write_pending",
+        slug: meta.slug || "",
+        status: meta.status === "page_written" ? "page_written" : (meta.status === "reput_pending" ? "reput_pending" : "write_pending"),
         request_id: meta.request_id ?? null,
         sync_source: meta.sync_source ?? null,
         timeline_date: meta.timeline_date ?? null,
@@ -529,12 +573,52 @@ export function reconcilePending() {
         timeline_slugs: [],
       };
       if (prev.status === "complete") { fs.rmSync(p, { force: true }); continue; }
-      if (prev.status !== "write_pending" && prev.status !== "page_written") {
+      if (prev.status !== "write_pending" && prev.status !== "page_written" && prev.status !== "reput_pending") {
         const replay = archiveReplay(p, meta.source, meta.eventId);
         results.push({ eventId: meta.eventId, status: prev.status, replay_path: replay });
         continue;
       }
-      const env = gbrainEnv(meta.sync_source ?? prev.sync_source ?? resolveSyncSource());
+      const syncSource = meta.sync_source ?? prev.sync_source ?? resolveSyncSource();
+      const env = gbrainEnv(syncSource);
+      if (prev.status === "reput_pending") {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gbrain-wh-reput-"));
+        let pendingPutReqId = null;
+        try {
+          const stageMd = path.join(tmpDir, "page.md");
+          fs.writeFileSync(stageMd, meta.markdown, { mode: 0o600 });
+          const putArgs = ["put", meta.slug, "--file", stageMd, "--content-origin", "tool_output", "--json", ...(syncSource ? ["--source-id", syncSource] : [])];
+          try {
+            const putOut = execFileSync("gbrain", putArgs, { env, encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+            pendingPutReqId = parsePendingReceipt(putOut);
+          } catch (err) {
+            if (err.status === 10) {
+              try { pendingPutReqId = JSON.parse(String(err.stdout || "{}")).request_id ?? null; } catch {}
+              if (!pendingPutReqId) {
+                const replay = archiveReplay(p, meta.source, meta.eventId);
+                writeDeadLetter(meta.source, meta.eventId, "write_request_missing_id", replay ? { replay_path: replay } : {});
+                appendLedger(meta.source, { ...prev, status: "dead_lettered", dead_letter_stage: "write_pending", replay_path: replay ?? null, request_id: null });
+                results.push({ eventId: meta.eventId, status: "dead_lettered", error_code: "write_request_missing_id" });
+                continue;
+              }
+            } else {
+              throw err;
+            }
+          }
+        } finally {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+        if (pendingPutReqId) {
+          writePendingRecord(p, { ...meta, status: "write_pending", request_id: pendingPutReqId, sync_source: syncSource, retry_count: 0, next_retry_at: 0 });
+          appendLedger(meta.source, { ...prev, status: "write_pending", request_id: pendingPutReqId, sync_source: syncSource });
+          results.push({ eventId: meta.eventId, status: "write_pending", request_id: pendingPutReqId });
+          continue;
+        }
+        prev.status = "page_written";
+        prev.sync_source = syncSource;
+        prev.timeline_date = prev.timeline_date || new Date().toISOString().slice(0, 10);
+        writePendingRecord(p, { ...meta, status: "page_written", request_id: null, sync_source: syncSource, timeline_date: prev.timeline_date, retry_count: 0, next_retry_at: 0 });
+        appendLedger(meta.source, prev);
+      }
       if (prev.status === "write_pending") {
         let st;
         try {
@@ -545,7 +629,7 @@ export function reconcilePending() {
           if (/not_found/i.test(raw)) {
             const replay = archiveReplay(p, meta.source, meta.eventId);
             writeDeadLetter(meta.source, meta.eventId, "write_request_not_found", replay ? { replay_path: replay } : {});
-            appendLedger(meta.source, { ...prev, status: "dead_lettered", request_id: null });
+            appendLedger(meta.source, { ...prev, status: "dead_lettered", dead_letter_stage: "write_pending", replay_path: replay ?? null, request_id: null });
             results.push({ eventId: meta.eventId, status: "dead_lettered", error_code: "write_request_not_found" });
             continue;
           }
@@ -554,7 +638,7 @@ export function reconcilePending() {
         if (st.state === "conflict" || st.state === "failed" || st.state === "cancelled") {
           const replay = archiveReplay(p, meta.source, meta.eventId);
           writeDeadLetter(meta.source, meta.eventId, "write_request_" + st.state, replay ? { replay_path: replay } : {});
-          appendLedger(meta.source, { ...prev, status: "dead_lettered", request_id: null });
+          appendLedger(meta.source, { ...prev, status: "dead_lettered", dead_letter_stage: "write_pending", replay_path: replay ?? null, request_id: null });
           results.push({ eventId: meta.eventId, status: "dead_lettered", state: st.state });
           continue;
         }
@@ -575,7 +659,7 @@ export function reconcilePending() {
       if (c.permanent || retries >= RECONCILE_MAX_RETRIES) {
         const replay = archiveReplay(p, meta.source, meta.eventId);
         writeDeadLetter(meta.source, meta.eventId, c.code, { retries, ...(replay ? { replay_path: replay } : {}) });
-        if (prev) appendLedger(meta.source, { ...prev, status: "dead_lettered", dead_letter_stage: prev.status, replay_path: replay ?? null, request_id: null });
+        if (prev) appendLedger(meta.source, { ...prev, status: "dead_lettered", dead_letter_stage: prev.status === "reput_pending" ? "write_pending" : prev.status, replay_path: replay ?? null, request_id: null });
         results.push({ eventId: meta.eventId, status: "dead_lettered", error_code: c.code, retries });
       } else {
         const delayMs = Math.min(RECONCILE_BACKOFF_BASE_MS * (2 ** (retries - 1)), RECONCILE_BACKOFF_MAX_MS);
