@@ -9,25 +9,35 @@
 import { finalizeLastSeen } from '../../chronicle/last-seen.ts';
 import type { ChronicleTimelineOpts, ChronicleTimelineRow, LastSeenResult, PageReadScope } from '../../types.ts';
 import { storeCall, takeOptions, type StoreMember } from './common.ts';
+import { storeSourceMentionPolicy } from './private-provenance.ts';
 
 // The chronicle reads never read these PageReadScope keys on PGLite either. `excludePrivate` is not here: the SQL
 // engines apply a privacy filter for it, so it refuses.
 const UNREAD_SCOPE = ['requireSafeChunks', 'minTrust', 'suppressFlagged'] as const;
 // getTimelineForDate ignores `kind` and getSince ignores `week` on PGLite; the store ignores them the same way.
-const CHRONICLE = ['week', 'kind', 'limit', 'sourceId', 'sourceIds', 'hideSourceMentions'] as const; // hideSourceMentions ignored: the TS caller filters rows itself
+const CHRONICLE = ['week', 'kind', 'limit', 'sourceId', 'sourceIds', 'hideSourceMentions'] as const;
+
+function chronicleOptions(member: string, opts: ChronicleTimelineOpts | undefined): Record<string, unknown> {
+  const options = takeOptions(member, opts, CHRONICLE, UNREAD_SCOPE);
+  return {
+    ...options,
+    ...(opts?.hideSourceMentions ? { hideSourceMentions: storeSourceMentionPolicy(member, opts.hideSourceMentions) } : {}),
+  };
+}
 
 export const getTimelineForDate: StoreMember<[date: string, opts?: ChronicleTimelineOpts], ChronicleTimelineRow[]> = (brain, date, opts) => {
-  const options = takeOptions('getTimelineForDate', opts, CHRONICLE, UNREAD_SCOPE);
+  const options = chronicleOptions('getTimelineForDate', opts);
   return storeCall({ member: 'getTimelineForDate' }, () => brain.getTimelineForDate(date, options));
 };
 
 export const getSince: StoreMember<[date: string, opts?: ChronicleTimelineOpts], ChronicleTimelineRow[]> = (brain, date, opts) => {
-  const options = takeOptions('getSince', opts, CHRONICLE, UNREAD_SCOPE);
+  const options = chronicleOptions('getSince', opts);
   return storeCall({ member: 'getSince' }, () => brain.getSince(date, options));
 };
 
-export const getOnThisDay: StoreMember<[opts?: PageReadScope & { date?: string; limit?: number }], ChronicleTimelineRow[]> = (brain, opts) => {
+export const getOnThisDay: StoreMember<[opts?: ChronicleTimelineOpts & { date?: string; limit?: number }], ChronicleTimelineRow[]> = (brain, opts) => {
   const options = takeOptions('getOnThisDay', opts, ['date', 'limit', 'sourceId', 'sourceIds', 'hideSourceMentions'], UNREAD_SCOPE);
+  if (opts?.hideSourceMentions) options.hideSourceMentions = storeSourceMentionPolicy('getOnThisDay', opts.hideSourceMentions);
   return storeCall({ member: 'getOnThisDay' }, () => brain.getOnThisDay(options));
 };
 

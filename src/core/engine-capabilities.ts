@@ -30,7 +30,6 @@ export const ENGINE_CAPABILITIES = [
   'belief_ledger',
 
   // The timeline reads apply the hidden-source-mention conjunct (hideSourceMentions) in their WHERE clause.
-  // The Rust engine does not report it, so its timeline rows are filtered row by row in TypeScript instead.
   'timeline_source_mentions',
   /** One owner process hosts the brain and other processes are its clients. */
   'single_owner',

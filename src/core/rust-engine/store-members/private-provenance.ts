@@ -211,6 +211,14 @@ export function storePagePolicy(
   return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), opts);
 }
 
+/** The page policy an entry's free-text source mention uses before a timeline LIMIT. */
+export function storeSourceMentionPolicy(member: string, part: 'read' | 'access'): StorePrivacyPolicy {
+  const policy = storePagePolicy(member, true, CALLER_RECORD)!;
+  // `access` is callerAccessAllowedSql: retain the caller identity/rules but
+  // omit the privacy conjunct that the normal page filter adds.
+  return part === 'access' ? { ...policy, entityPrivacy: false } : policy;
+}
+
 /**
  * The store page policy for a read whose page fragment over `p` is `rendered` in the current context: the caller's
  * page policy, or the remote read floor (`remoteReadFloorSql('p')`, which with no labelled-only caller is the

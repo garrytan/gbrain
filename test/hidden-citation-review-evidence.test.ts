@@ -1,0 +1,216 @@
+/** Regression coverage for PR11319 findings 1, 4 and 5 in the evidence filter. */
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { addMember } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
+import { createSegmentedPage } from './helpers/segmented-page.ts';
+import { installFixtureChunks } from './helpers/page-projection.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { withoutHiddenCitationHits } from '../src/core/search/evidence.ts';
+import type { SearchResult } from '../src/core/types.ts';
+
+const OWNER = 'evidence-owner';
+const HIDDEN = 'notes/evidence-private-source';
+const VISIBLE = 'notes/evidence-public-source';
+const SEGMENTED = 'notes/evidence-segmented-parent';
+const SEGMENTED_VISIBLE = 'notes/evidence-segmented-visible-parent';
+const INLINE = 'notes/evidence-inline-parent';
+const TITLE_ONLY = 'notes/evidence-title-only-parent';
+const CROSS = 'notes/evidence-cross-chunk';
+const LANGUAGE = 'notes/evidence-language';
+const DETAIL_ONLY = 'notes/evidence-detail';
+const HANDLE = 'people/evidence-handle';
+const SECRET = 'canary-review-hidden-citation';
+const DETAIL = 'canary-review-hidden-detail';
+const PUBLIC = 'public birch';
+
+type Context = { engine: BrainEngine; remote: boolean; applyRemoteReadPolicy?: boolean };
+const remote = (engine: BrainEngine): Context => ({ engine, remote: true, applyRemoteReadPolicy: true });
+
+for (const kind of testBackends()) {
+  let engine: BrainEngine;
+  let close: () => Promise<void>;
+
+  beforeAll(async () => {
+    if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!, 'instance', 4));
+    else {
+      const pglite = new PGLiteEngine();
+      await pglite.connect({ engine: 'pglite' } as never);
+      await pglite.initSchema();
+      engine = pglite;
+      close = () => pglite.disconnect();
+    }
+    await addMember(engine, OWNER);
+    await setOwner(engine, OWNER);
+    __resetPrivateVisibilityCacheForTests();
+    await engine.putPage(HIDDEN, {
+      type: 'note', title: 'Private source', compiled_truth: 'private source', timeline: '', frontmatter: { readable_by: [OWNER] },
+    }, { sourceId: 'default' });
+    await engine.putPage(VISIBLE, {
+      type: 'note', title: 'Public source', compiled_truth: 'public source', timeline: '', frontmatter: {},
+    }, { sourceId: 'default' });
+    const citation = `- **2026-12-09** | ${HIDDEN} — ${SECRET}\n  ${DETAIL}`;
+    await createSegmentedPage(engine, {
+      slug: SEGMENTED,
+      truth: `# Segmented parent\n\n${citation}\n\nvisible segmented control`,
+      meta: { type: 'note', title: 'Segmented parent', frontmatter: {} },
+    });
+    await createSegmentedPage(engine, {
+      slug: SEGMENTED_VISIBLE,
+      truth: `# Segmented visible parent\n\n- **2026-12-09** | ${VISIBLE} — visible citation control`,
+      meta: { type: 'note', title: 'Segmented visible parent', frontmatter: {} },
+    });
+    await engine.putPage(INLINE, {
+      type: 'note', title: 'Inline parent', compiled_truth: `# Inline parent\n\n${PUBLIC}\n\n${citation}`, timeline: '', frontmatter: {},
+    }, { sourceId: 'default' });
+    await installFixtureChunks(engine, INLINE, [
+      { chunk_index: 0, chunk_text: PUBLIC, chunk_source: 'compiled_truth' },
+      { chunk_index: 1, chunk_text: `${SECRET} ${DETAIL}`, chunk_source: 'compiled_truth' },
+    ]);
+    await engine.putPage(TITLE_ONLY, {
+      type: 'note', title: 'visible title-only witness', compiled_truth: `# No body witness\n\n${citation}`, timeline: '', frontmatter: {},
+    }, { sourceId: 'default' });
+    await engine.putPage(CROSS, { type: 'note', title: CROSS, compiled_truth: `alpha\n\nbeta\n\n${citation}`, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await installFixtureChunks(engine, CROSS, [
+      { chunk_index: 0, chunk_text: 'alpha', chunk_source: 'compiled_truth' },
+      { chunk_index: 1, chunk_text: 'beta', chunk_source: 'compiled_truth' },
+      { chunk_index: 2, chunk_text: `${SECRET} alpha beta`, chunk_source: 'compiled_truth' },
+    ]);
+    await engine.putPage(LANGUAGE, { type: 'note', title: LANGUAGE, compiled_truth: `typescript witness\n\n${citation}`, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await installFixtureChunks(engine, LANGUAGE, [
+      { chunk_index: 0, chunk_text: 'typescript witness', chunk_source: 'compiled_truth', language: 'python' },
+      { chunk_index: 1, chunk_text: `${SECRET} typescript witness`, chunk_source: 'compiled_truth', language: 'typescript' },
+    ]);
+    await engine.putPage(DETAIL_ONLY, { type: 'note', title: DETAIL_ONLY, compiled_truth: citation, timeline: 'timeline-only witness', frontmatter: {} }, { sourceId: 'default' });
+    await installFixtureChunks(engine, DETAIL_ONLY, [
+      { chunk_index: 0, chunk_text: 'timeline-only witness', chunk_source: 'timeline' },
+      { chunk_index: 1, chunk_text: `${SECRET} timeline-only witness`, chunk_source: 'compiled_truth' },
+    ]);
+    await engine.putPage(HANDLE, { type: 'note', title: HANDLE, compiled_truth: citation, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await installFixtureChunks(engine, HANDLE, [{ chunk_index: 0, chunk_text: SECRET, chunk_source: 'compiled_truth' }]);
+  }, 180_000);
+
+  afterAll(async () => { await close(); });
+
+  test(`segmented hidden citations redact remote rows and preserve readable bytes (${kind})`, async () => {
+    const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [SEGMENTED]);
+    const rows = [{ slug: SEGMENTED, page_id: page!.id, title: 'Segmented parent', chunk_text: SECRET, score: 1 } as SearchResult];
+
+    const readable = await withoutHiddenCitationHits({ engine, remote: false } as never, { match: 'keyword', query: SECRET }, rows);
+    expect(readable).toEqual(rows);
+    expect(readable[0]).toBe(rows[0]);
+
+    const denied = await withoutHiddenCitationHits(remote(engine) as never, { match: 'hybrid' }, rows);
+    expect({ rows: denied.length, text: denied[0]?.chunk_text, leak: JSON.stringify(denied).includes(SECRET) })
+      .toEqual({ rows: 1, text: '', leak: false });
+
+    const [visibleSegmented] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [SEGMENTED_VISIBLE]);
+    const allReadable = [{ slug: SEGMENTED_VISIBLE, page_id: visibleSegmented!.id, title: 'Segmented visible parent', chunk_text: 'visible citation control', score: 1 } as SearchResult];
+    const unchanged = await withoutHiddenCitationHits(remote(engine) as never, { match: 'keyword', query: 'visible citation control' }, allReadable);
+    expect(unchanged).toEqual(allReadable);
+    expect(unchanged[0]).toBe(allReadable[0]);
+  }, 180_000);
+
+  test(`keyword recheck preserves visible websearch OR phrases and exclusions, plus CJK OR (${kind})`, async () => {
+    const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [INLINE]);
+    const rows = [{ slug: INLINE, page_id: page!.id, title: 'Inline parent', chunk_text: `${SECRET} ${DETAIL}`, score: 1 } as SearchResult];
+
+    const websearch = await withoutHiddenCitationHits(remote(engine) as never, { match: 'keyword', query: `"${PUBLIC}" OR nowhere -forbidden` }, rows);
+    expect({ rows: websearch.length, text: websearch[0]?.chunk_text, leak: JSON.stringify(websearch).includes(SECRET) })
+      .toEqual({ rows: 1, text: '', leak: false });
+
+    const cjkRows = [{ ...rows[0]!, chunk_text: SECRET }];
+    await engine.putPage('notes/evidence-cjk-parent', {
+      type: 'note', title: 'CJK parent', compiled_truth: `공개 텍스트 또는 사과\n\n- **2026-12-09** | ${HIDDEN} — ${SECRET}\n  ${DETAIL}`, timeline: '', frontmatter: {},
+    }, { sourceId: 'default' });
+    await installFixtureChunks(engine, 'notes/evidence-cjk-parent', [
+      { chunk_index: 0, chunk_text: '공개 텍스트 또는 사과', chunk_source: 'compiled_truth' },
+      { chunk_index: 1, chunk_text: `${SECRET} ${DETAIL}`, chunk_source: 'compiled_truth' },
+    ]);
+    const [cjk] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', ['notes/evidence-cjk-parent']);
+    cjkRows[0]!.slug = 'notes/evidence-cjk-parent';
+    cjkRows[0]!.page_id = cjk!.id;
+    const cjkVisible = await withoutHiddenCitationHits(remote(engine) as never, { match: 'keyword', query: '없는말 OR 사과' }, cjkRows);
+    expect(cjkVisible).toHaveLength(1);
+    expect(cjkVisible[0]!.chunk_text).toBe('');
+  }, 180_000);
+
+  const selectedHidden = (page: { id: number }, slug: string, title: string) =>
+    [{ slug, page_id: page.id, title, chunk_text: `${SECRET} ${DETAIL}`, score: 1 } as SearchResult];
+
+  test(`keyword evidence keeps a page with an alternate visible body witness (${kind})`, async () => {
+    const [inline, segmented, titleOnly] = await Promise.all([INLINE, SEGMENTED, TITLE_ONLY].map(async slug =>
+      (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [slug]))[0]!));
+
+    const alternateWitness = await withoutHiddenCitationHits(remote(engine) as never, { match: 'keyword', query: PUBLIC },
+      selectedHidden(inline, INLINE, 'Inline parent'));
+    expect({ rows: alternateWitness.length, text: alternateWitness[0]?.chunk_text, leak: JSON.stringify(alternateWitness).includes(SECRET) })
+      .toEqual({ rows: 1, text: '', leak: false });
+  }, 180_000);
+
+  test(`keyword evidence requires a visible matching projected chunk for segmented pages (${kind})`, async () => {
+    const [segmented] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [SEGMENTED]);
+    const segmentedWitness = await withoutHiddenCitationHits(remote(engine) as never, { match: 'keyword', query: 'visible segmented control' },
+      selectedHidden(segmented, SEGMENTED, 'Segmented parent'));
+    expect(segmentedWitness).toEqual([]);
+  }, 180_000);
+
+  test(`keyword evidence does not use a title-only witness (${kind})`, async () => {
+    const [titleOnly] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [TITLE_ONLY]);
+    const titleWitness = await withoutHiddenCitationHits(remote(engine) as never, { match: 'keyword', query: 'visible title-only witness' },
+      selectedHidden(titleOnly, TITLE_ONLY, 'visible title-only witness'));
+    expect(titleWitness).toEqual([]);
+  }, 180_000);
+
+  test(`CJK evidence witness matches strict ILIKE case semantics (${kind})`, async () => {
+    const [inline] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [INLINE]);
+    const cjkCaseInsensitive = await withoutHiddenCitationHits(remote(engine) as never, { match: 'keyword', query: '없는말 OR BIRCH' },
+      selectedHidden(inline, INLINE, 'Inline parent'));
+    expect({ rows: cjkCaseInsensitive.length, text: cjkCaseInsensitive[0]?.chunk_text, leak: JSON.stringify(cjkCaseInsensitive).includes(SECRET) })
+      .toEqual({ rows: 1, text: '', leak: false });
+  }, 180_000);
+
+  const exactRow = async (slug: string, text: string) => {
+    const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [slug]);
+    return [{ slug, page_id: page!.id, title: slug, chunk_text: text, score: 1 } as SearchResult];
+  };
+
+  test(`keyword evidence does not synthesize strict matches across chunks (${kind})`, async () => {
+    expect(await withoutHiddenCitationHits(remote(engine) as never, { match: 'keyword', query: 'alpha beta' },
+      await exactRow(CROSS, `${SECRET} alpha beta`))).toEqual([]);
+  }, 180_000);
+
+  test(`keyword evidence preserves the strict language chunk filter (${kind})`, async () => {
+    expect(await withoutHiddenCitationHits(remote(engine) as never, { match: 'keyword', query: 'typescript witness', __keywordOpts: { language: 'typescript' } },
+      await exactRow(LANGUAGE, `${SECRET} typescript witness`))).toEqual([]);
+  }, 180_000);
+
+  test(`keyword evidence preserves the strict detail chunk filter (${kind})`, async () => {
+    expect(await withoutHiddenCitationHits(remote(engine) as never, { match: 'keyword', query: 'timeline-only witness', __keywordOpts: { detail: 'low' } },
+      await exactRow(DETAIL_ONLY, `${SECRET} timeline-only witness`))).toEqual([]);
+  }, 180_000);
+
+  test(`keyword evidence retains strict slug-handle pages (${kind})`, async () => {
+    const handleWitness = await withoutHiddenCitationHits(remote(engine) as never, { match: 'keyword', query: 'evidence-handle' },
+      await exactRow(HANDLE, SECRET));
+    expect({ rows: handleWitness.length, text: handleWitness[0]?.chunk_text, leak: JSON.stringify(handleWitness).includes(SECRET) })
+      .toEqual({ rows: 1, text: '', leak: false });
+  }, 180_000);
+
+  test(`saved facts with synthetic page id zero retain their bytes beside real pages (${kind})`, async () => {
+    const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [INLINE]);
+    const fact = {
+      result_type: 'fact', fact_id: '7', fact_row: { id: 7, valid_from: null, valid_until: null },
+      slug: 'facts/7', page_id: 0, title: 'Saved fact', chunk_text: 'Saved fact: byte-identical control', score: 1,
+    } as SearchResult;
+    const pageRow = { slug: INLINE, page_id: page!.id, title: 'Inline parent', chunk_text: PUBLIC, score: 0.5 } as SearchResult;
+    const rows = [fact, pageRow];
+
+    const filtered = await withoutHiddenCitationHits(remote(engine) as never, { match: 'hybrid' }, rows);
+    expect(filtered).toEqual(rows);
+    expect(filtered[0]).toBe(fact);
+  }, 180_000);
+}

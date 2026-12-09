@@ -126,6 +126,8 @@ pub struct TimelineOptions {
     pub source_ids: Option<Vec<String>>,
     pub after: Option<String>,
     pub before: Option<String>,
+    /// The page policy that an entry's free-text source mention must pass before LIMIT.
+    pub hide_source_mentions: Option<PrivacyPolicy>,
     /// `excludePrivate`: the page policy (`facts/privacy.rs` `page_hidden`) the TypeScript member
     /// reads from the rendered SQL; null reads every row.
     pub exclude_private: Option<PrivacyPolicy>,
@@ -139,6 +141,26 @@ pub struct TimelineOptions {
     pub suppress_flagged: bool,
     /// A raw `eligibility` value is refused; the TypeScript member sends `eligibleOnly` instead.
     pub eligibility: Option<Value>,
+}
+
+/// The free-text source mention conjunct of `sourceMentionVisibleSql`: resolve one slug alias
+/// in the entry's depth-page source, then drop only when the named page exists and the policy
+/// hides it. Missing pages and empty sources remain visible, exactly as the SQL `NOT EXISTS` does.
+pub(crate) fn source_mention_visible(
+    read: &dyn KvRead,
+    source_id: &str,
+    source: &str,
+    policy: Option<&PrivacyPolicy>,
+) -> Result<bool> {
+    let Some(policy) = policy else { return Ok(true); };
+    if source.is_empty() { return Ok(true); }
+    let target = crate::aliases::read_slug_alias(read, source_id, source)?
+        .map(|alias| alias.canonical_slug)
+        .unwrap_or_else(|| source.to_string());
+    match read_page(read, source_id, &target)? {
+        Some(page) => Ok(!page_hidden(read, &page, policy)?),
+        None => Ok(true),
+    }
 }
 
 fn days_in_month(year: u32, month: u32) -> u32 {
@@ -651,6 +673,7 @@ impl Store {
             {
                 let keep = |row: &TimelineRecord| -> Result<bool> {
                     if !trust.admits(&*read, "timeline_entries", row.id, row.trust.tier())?
+                        || !source_mention_visible(&*read, &page.source_id, &row.source, options.hide_source_mentions.as_ref())?
                         || crate::generations::timeline_hidden_by_rederive(
                             &*read,
                             row.id,
@@ -993,6 +1016,49 @@ mod tests {
         let options: TimelineOptions =
             serde_json::from_value(json!({"eligibility": {"x": 1}})).unwrap();
         assert!(store.get_timeline("people/a", &options).is_err());
+    }
+
+    #[test]
+    fn hidden_source_mentions_filter_before_the_timeline_limit() {
+        let store = crate::test_support::store();
+        let put = |slug: &str, frontmatter: Value| -> u64 {
+            let input: PageInput = serde_json::from_value(json!({
+                "type": "note", "title": slug, "compiled_truth": "body", "frontmatter": frontmatter,
+            }))
+            .unwrap();
+            store
+                .put_page(slug, &input, &PutPageOptions::default())
+                .unwrap()["id"]
+                .as_u64()
+                .unwrap()
+        };
+        let depth = put("people/a", json!({}));
+        put("notes/hidden", json!({"visibility": "private"}));
+        store
+            .write(|tx| {
+                let mut visible = entry(next_entry_id(tx)?, depth, "2026-01-01", "visible", 1);
+                visible.source = "notes/open".into();
+                put_entry(tx, None, &visible)?;
+                let mut hidden = entry(next_entry_id(tx)?, depth, "2026-01-02", "hidden", 1);
+                hidden.source = "notes/hidden".into();
+                put_entry(tx, None, &hidden)
+            })
+            .unwrap();
+        let policy = json!({"honorAliases": true, "entityPrivacy": true, "ownerOnly": "fn"});
+        let read = |options: Value| {
+            let options: TimelineOptions = serde_json::from_value(options).unwrap();
+            store
+                .get_timeline("people/a", &options)
+                .unwrap()
+                .into_iter()
+                .map(|row| row["summary"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read(json!({"limit": 1})), vec![json!("hidden")]);
+        assert_eq!(
+            read(json!({"limit": 1, "hideSourceMentions": policy})),
+            vec![json!("visible")]
+        );
     }
 
     #[test]

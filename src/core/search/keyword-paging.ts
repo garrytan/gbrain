@@ -23,6 +23,7 @@
  * `mode` are refused with a fix that names `match: "keyword"`.
  */
 import { createHash } from 'node:crypto';
+import { withoutHiddenCitationHits } from './evidence.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { DegradedStageEntry, SearchOpts, SearchResult } from '../types.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
@@ -204,28 +205,6 @@ export function withCountMeta(meta: Record<string, unknown>, extra: { meta: Reco
   return { ...meta, ...extra.meta, degraded: [...((meta.degraded as unknown[] | undefined) ?? []), extra.degraded] };
 }
 
-/**
- * C3-6: the keyword count runs engine-shared SQL over canonical text, so a page whose only match is citation
- * text this remote caller cannot read still counts — an existence oracle. The count statement cannot take a
- * per-caller visibility conjunct cheaply (citation-block visibility is parsed in TypeScript, and the Rust
- * engine serves the same member), so the count gives up the delivered-page rows the hidden-citation filter
- * dropped instead. Residual oracle: a page past the delivered page still counts, and a non-keyword match
- * keeps its row with the text withheld.
- */
-export function keywordCountLessHidden(count: Promise<KeywordCount>, dropped: ReadonlySet<number>): Promise<KeywordCount> {
-  return count.then((c) => (dropped.size === 0 || !('total' in c) || typeof c.total !== 'number' ? c : { ...c, total: Math.max(0, c.total - dropped.size) }));
-}
-
-/** The distinct page ids the `before` enumeration held that `after` lost — the rows a filter pass dropped. */
-export function droppedFilterPages(pairs: Array<[SearchResult[], SearchResult[]]>): Set<number> {
-  const out = new Set<number>();
-  for (const [before, after] of pairs) {
-    const kept = new Set(after.map(r => Number(r.page_id)));
-    for (const r of before) if (!kept.has(Number(r.page_id))) out.add(Number(r.page_id));
-  }
-  return out;
-}
-
 /** Response meta for the hybrid path: `keyword_total` / `keyword_truncated`, or the unavailable stage. `entityResolved`: the query names an entity or fanned out to another name. */
 export function keywordCountMeta(count: KeywordCount, shownThrough: number, entityResolved = false, unlisted: string[] = []): { meta: Record<string, unknown>; degraded?: DegradedStageEntry } {
   if ('unavailable' in count) {
@@ -246,7 +225,8 @@ export interface KeywordPage {
  * One `match: "keyword"` page: limit + 1 rows probe `truncated` (so `next`
  * never depends on the count), the count runs beside them.
  */
-export async function readKeywordPage(engine: BrainEngine, p: Record<string, unknown>, opts: SearchOpts, paging: SearchPaging, limit: number, names: string[] | null = null): Promise<KeywordPage> {
+export async function readKeywordPage(engine: BrainEngine, p: Record<string, unknown>, opts: SearchOpts, paging: SearchPaging, limit: number, names: string[] | null = null, visible?: (rows: SearchResult[]) => Promise<SearchResult[]>): Promise<KeywordPage> {
+  if (visible) return readVisibleKeywordPage(engine, p, opts, paging, limit, names, visible);
   const queryText = String(p.query);
   let bound: DegradedStageEntry | undefined;
   const rowsRead = engine.searchKeywordPages(queryText, opts, { limit: limit + 1, ...(paging.cursor ? { after: paging.cursor } : { offset: paging.offset }) })
@@ -282,6 +262,50 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
     ...(degraded ? { degraded } : {}),
     ...(bound ? { bound } : {}),
   };
+}
+
+/** Enumerate the strict population before counting or paging; hidden witnesses never consume a position. */
+async function readVisibleKeywordPage(engine: BrainEngine, p: Record<string, unknown>, opts: SearchOpts, paging: SearchPaging, limit: number,
+  names: string[] | null, visible: (rows: SearchResult[]) => Promise<SearchResult[]>): Promise<KeywordPage> {
+  const start = paging.cursor ? paging.cursor.shown : paging.offset;
+  const all = await visibleKeywordRows(engine, String(p.query), opts, visible);
+  const remaining = paging.cursor ? all.filter(r => r.score < paging.cursor!.score || (r.score === paging.cursor!.score && r.page_id > paging.cursor!.page_id)) : all.slice(paging.offset);
+  const rows = remaining.slice(0, limit);
+  const truncated = remaining.length > limit;
+  const last = rows.at(-1);
+  let next: Record<string, unknown> | undefined;
+  if (truncated && last) {
+    next = { query: String(p.query), match: 'keyword' };
+    for (const key of CARRIED_PARAMS) if (p[key] !== undefined) next[key] = p[key];
+    next.cursor = encodeCursor({ score: last.score, page_id: last.page_id }, start + rows.length, p, names);
+  }
+  return { rows, meta: { match: 'keyword', total: Math.min(all.length, KEYWORD_COUNT_CAP), ...(all.length > KEYWORD_COUNT_CAP ? { total_capped: true } : {}),
+    truncated, shown_from: start + 1, shown_to: start + rows.length, ...(next ? { next } : {}) } };
+}
+
+/** Bounded statements, exhaustive population: neither a top-K nor a post-filter subtraction can give an exact visible count. */
+export async function visibleKeywordRows(engine: BrainEngine, query: string, opts: SearchOpts,
+  visible: (rows: SearchResult[]) => Promise<SearchResult[]>): Promise<SearchResult[]> {
+  const out: SearchResult[] = [];
+  let after: KeywordPageAfter | undefined;
+  for (;;) {
+    const batch = await engine.searchKeywordPages(query, opts, { limit: 256, ...(after ? { after } : {}) });
+    out.push(...await visible(batch));
+    if (batch.length < 256) return out;
+    const last = batch.at(-1)!;
+    after = { score: last.score, page_id: last.page_id };
+  }
+}
+
+/** The count's population is strict lexical membership, independent of vector, relaxed and fill rows. */
+export async function visibleKeywordCount(ctx: OperationContext, query: string, types: string[] | undefined, opts: SearchOpts,
+  searchDone?: Promise<unknown>): Promise<KeywordCount> {
+  if (ctx.remote === false) return startKeywordCount(ctx.engine, query, types, opts, searchDone);
+  const expanded = types ? (await expandEngineTypeFilters(ctx.engine, { types, ...opts })).types : undefined;
+  if (expanded?.length === 0) return { total: 0, capped: false };
+  const rows = await visibleKeywordRows(ctx.engine, query, { ...opts, ...(expanded ? { types: expanded } : {}) },
+    rows => withoutHiddenCitationHits(ctx, { query, match: 'keyword', __keywordOpts: { ...opts, ...(expanded ? { types: expanded } : {}) } }, rows));
+  return { total: Math.min(rows.length, KEYWORD_COUNT_CAP), capped: rows.length > KEYWORD_COUNT_CAP };
 }
 
 /**

@@ -5,9 +5,12 @@
  * is a guessing oracle. Segmented pages: page-window/segmented.ts tailDigest; inline pages: here.
  */
 import { createHash } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import type { BrainEngine } from '../engine.ts';
 import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { protectedRegions } from '../fence-scan.ts';
+import { sourceBlocks } from '../timeline-source-blocks.ts';
+import { initialRegionScan, protectedRegionScan } from './region-scan.ts';
 
 export const APPEND_TAIL_BYTES = 4096;
 
@@ -40,12 +43,45 @@ export async function inlineRegions(engine: Pick<BrainEngine, 'executeRaw'>, pag
  * A tail (or the region holding it) names a cited page the current remote caller cannot read: its hash would be a
  * guessing oracle over hidden citation text, so the tail is guarded exactly like protected or facts text.
  */
-export async function hiddenCitationTailGuarded(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugWithAlias'>, sourceId: string, tailText: string): Promise<boolean> {
-  if (!tailText.includes('|')) return false;
-  const { sourceBlocks, remoteHiddenSource } = await import('../timeline-source-blocks.ts');
-  const blocks = sourceBlocks(tailText);
-  if (blocks.length && blocks[0]!.source === '' && /^\s+\S/.test(blocks[0]!.text)) return true; // a block continues into this tail
-  for (const block of blocks) if (block.source && await remoteHiddenSource(engine, sourceId, block.source)) return true;
+export async function hiddenCitationTailGuarded(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugWithAlias'>, sourceId: string,
+  tail: string | Uint8Array, prefix: AsyncIterable<Uint8Array> = (async function* () {})()): Promise<boolean> {
+  const decoder = new StringDecoder('utf8');
+  // sourceBlocks ignores every protected region. Keep that region grammar
+  // across segment boundaries instead of re-parsing isolated lines.
+  const regions = initialRegionScan(false);
+  let line = '', source = '';
+  const sources = new Set<string>();
+  const consume = (text: string, intersectsTail: boolean) => {
+    const start = regions.split.pos;
+    const wasProtected = regions.track.open !== null;
+    const scanned = protectedRegionScan(regions, `${text}\n`);
+    const protectedLine = wasProtected || regions.track.open !== null || scanned.regions.some(region => region.start <= start && region.end > start);
+    if (protectedLine) { source = ''; return; }
+    const parsed = sourceBlocks(text)[0];
+    if (parsed?.source) source = parsed.source;
+    else if (!/^\s+\S/.test(text)) source = '';
+    if (intersectsTail && source) sources.add(source);
+  };
+  const feed = (bytes: Uint8Array, intersectsTail: boolean) => {
+    line += decoder.write(Buffer.from(bytes));
+    const lines = line.split('\n');
+    line = lines.pop() ?? '';
+    for (const complete of lines) consume(complete, intersectsTail);
+  };
+  const feedPrefix = (bytes: Uint8Array) => {
+    line += decoder.write(Buffer.from(bytes));
+    const lines = line.split('\n');
+    line = lines.pop() ?? '';
+    for (const complete of lines) consume(complete, false);
+  };
+  for await (const bytes of prefix) feedPrefix(bytes);
+  // A forced segment may end inside a continuation line. Keep the unfinished
+  // line and its source state until the tail completes it.
+  feed(typeof tail === 'string' ? Buffer.from(tail) : tail, true);
+  line += decoder.end();
+  if (line) consume(line, true);
+  const { remoteHiddenSource } = await import('../timeline-source-blocks.ts');
+  for (const slug of sources) if (await remoteHiddenSource(engine, sourceId, slug)) return true;
   return false;
 }
 

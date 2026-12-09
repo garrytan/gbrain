@@ -215,10 +215,10 @@ export const RUST_ENGINE_MEMBERS = {
   // timeline
   addTimelineEntry: 'timeline',
   addTimelineEntriesBatch: 'timeline',
-  getTimeline: 'timeline',
-  getTimelineForDate: 'timeline',
-  getSince: 'timeline',
-  getOnThisDay: 'timeline',
+  getTimeline: 'timeline_source_mentions',
+  getTimelineForDate: 'timeline_source_mentions',
+  getSince: 'timeline_source_mentions',
+  getOnThisDay: 'timeline_source_mentions',
   getLastSeen: 'timeline',
   upsertEventProjection: 'timeline',
   removeTimelineRows: 'timeline',
@@ -447,4 +447,3 @@ export const RUST_ENGINE_MEMBERS = {
 } as const satisfies Record<keyof BrainEngine, MemberClass>;
 
 export type RustEngineMember = keyof typeof RUST_ENGINE_MEMBERS;
-

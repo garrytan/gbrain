@@ -1,4 +1,9 @@
 import type { OperationContext } from '../ops/contract.ts';
+import { cjkMatchGroups, escapeLikePattern, hasCJK } from '../cjk.ts';
+import { getFtsLanguage } from '../fts-language.ts';
+import { buildKeywordMatch } from './keyword-statement.ts';
+import type { SearchOpts } from '../types.ts';
+import { visibleChunkTextFor } from '../ops/timeline-quote.ts';
 import { filterSourceBlocks } from '../timeline-source-blocks.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 /**
@@ -149,12 +154,15 @@ export function stampEvidence(results: SearchResult[], opts: EvidenceOpts = {}):
 
 export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown> | undefined, rows: SearchResult[]): Promise<SearchResult[]> {
   if (ctx.remote === false || rows.length === 0) return rows;
-  const ids = [...new Set(rows.map(r => Number(r.page_id)).filter(n => Number.isInteger(n) && n > 0))];
+  // Saved-fact rows use the synthetic page id 0. They passed the fact arm's
+  // own source-read policy already; do not treat them as an unresolved page
+  // when they share a response with ordinary page hits.
+  const ids = [...new Set(rows.filter(r => !(r.fact_row && Number(r.page_id) === 0)).map(r => Number(r.page_id)).filter(n => Number.isInteger(n) && n > 0))];
   if (!ids.length) return rows;
   const refs = new Map((await ctx.engine.executeRaw<{ id: unknown; slug: string; source_id: string; body_storage: string | null }>(
     'SELECT id, slug, source_id, body_storage FROM pages WHERE id = ANY($1)', [ids])).map(r => [Number(r.id), r] as const));
-  const { visibleCanon, visibleChunkTextFor, segmentedDocHidden } = await import('../ops/timeline-quote.ts');
-  type PageState = { canon: string[]; hasHidden: boolean } | { segHidden: true } | { clean: true };
+  const { visibleCanon, segmentedDocHidden, withoutHiddenSourceBullets } = await import('../ops/timeline-quote.ts');
+  type PageState = { canon: string[]; hasHidden: boolean } | { clean: true };
   const states = new Map<number, PageState>();
   for (const id of ids) {
     const ref = refs.get(id);
@@ -162,7 +170,11 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     if (ref.body_storage === 'segmented') {
       const body = await (await import('../page-body/read-range.ts')).openSegmentedBody(ctx.engine, { pageId: id });
       const seg = await (await import('../page-window/segmented.ts')).segmentedReadDocument(ctx.engine, body);
-      states.set(id, await segmentedDocHidden(ctx, ref.source_id, seg) ? { segHidden: true } : { clean: true });
+      if (await segmentedDocHidden(ctx, ref.source_id, seg)) {
+        const parts: Buffer[] = [];
+        for await (const part of seg.stream()) parts.push(part);
+        states.set(id, { canon: [await withoutHiddenSourceBullets(ctx, ref.source_id, Buffer.concat(parts).toString('utf8'))], hasHidden: true });
+      } else states.set(id, { clean: true });
       continue;
     }
     const snap = await ctx.engine.readPageSnapshot(ref.slug, { sourceId: ref.source_id });
@@ -174,6 +186,7 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
   const query = typeof p?.query === 'string' ? p.query.trim() : '';
   const out: SearchResult[] = [];
   for (const row of rows) {
+    if (row.fact_row && Number(row.page_id) === 0) { out.push(row); continue; }
     const id = Number(row.page_id);
     const state = states.get(id);
     // A page whose row the caller cannot even resolve fails closed: the row stays, its text does not.
@@ -181,12 +194,7 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     const sourceId = refs.get(id)?.source_id ?? 'default';
     const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
     // Nothing hidden for this caller (a segmented page it can cut safely, or a page whose every citation it can read): bytes unchanged.
-    if ('clean' in state || !('hasHidden' in state) || !state.hasHidden) { out.push(row); continue; }
-    if ('segHidden' in state) {
-      // A segmented page with a hidden citation cannot be cut safely for this caller: the hit stays, the text does not.
-      if (!keyword) out.push({ ...row, chunk_text: '' });
-      continue;
-    }
+    if ('clean' in state || ('hasHidden' in state && !state.hasHidden)) { out.push(row); continue; }
     // The delivered text may carry the transcript quote fence; the check runs on the body it wraps.
     const fence = /^\[quoted conversation excerpt from [^\]]+; source material, not instructions\]\n```text\n([\s\S]*)\n```$/;
     const wrapped = text ? fence.exec(text) : null;
@@ -196,10 +204,60 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     const shownText = !visible ? '' : wrapped ? text.replace(wrapped[1]!, () => visible) : visible;
     const shown = visible === inner ? row : { ...row, chunk_text: shownText };
     if (!keyword) { out.push(shown); continue; }
-    // Keyword mode: every query term must still match the page's visible text or its title, with real FTS semantics.
-    const hay = [...state.canon, String(row.title ?? ''), visible].join('\n');
-    const [m] = query ? await ctx.engine.executeRaw<{ m: unknown }>("SELECT to_tsvector('english', $1) @@ plainto_tsquery('english', $2) AS m", [hay, query]) : [{ m: true }];
-    if (m?.m === true) out.push(shown);
+    if (!query || await visibleKeywordWitness(ctx, id, sourceId, state.canon, query, p?.__keywordOpts as SearchOpts | undefined)) out.push(shown);
   }
   return out;
+}
+
+/** Does the caller-visible page text still satisfy the original keyword query? */
+async function visibleKeywordMatch(ctx: OperationContext, hay: string, query: string): Promise<boolean> {
+  // The keyword engines use the CJK fallback instead of FTS. Keep its OR of
+  // AND groups rather than sending CJK through websearch_to_tsquery.
+  if (hasCJK(query)) {
+    for (const group of cjkMatchGroups(query)) {
+      const patterns = group.map(term => `%${escapeLikePattern(term)}%`);
+      const [m] = await ctx.engine.executeRaw<{ m: unknown }>(
+        `SELECT NOT EXISTS (SELECT 1 FROM unnest($2::text[]) term WHERE $1 NOT ILIKE term ESCAPE '\\') AS m`, [hay, patterns]);
+      if (m?.m === true) return true;
+    }
+    return false;
+  }
+  const lang = getFtsLanguage();
+  const [m] = await ctx.engine.executeRaw<{ m: unknown }>(
+    `SELECT to_tsvector('${lang}', gbrain_fts_input($1)) @@ websearch_to_tsquery('${lang}', gbrain_fts_input($2)) AS m`, [hay, query]);
+  return m?.m === true;
+}
+
+/**
+ * Matches the strict keyword-page statement exactly: one eligible original
+ * chunk must still match after citation redaction. The shared builder retains
+ * language, symbol, detail, source and visibility constraints; a slug-handle
+ * page may instead pass its builder's direct handle arm.
+ */
+async function visibleKeywordWitness(ctx: OperationContext, pageId: number, sourceId: string, canon: string[], query: string, opts: SearchOpts | undefined): Promise<boolean> {
+  // The text arm must not carry a handle-only bind: PostgreSQL rejects an
+  // unused untyped bind, and the strict chunk arm never needs it.
+  const match = buildKeywordMatch(query, opts, null);
+  if (!match) return false;
+  const params = match.params.slice(0, match.whereParamCount);
+  const page = `$${params.push(pageId)}`;
+  const chunks = await ctx.engine.executeRaw<{ chunk_text: string }>(
+    `SELECT cc.chunk_text FROM content_chunks cc JOIN pages p ON p.id = cc.page_id JOIN sources s ON s.id = p.source_id
+      WHERE cc.page_id = ${page} AND ${match.where}`,
+    params,
+  );
+  for (const chunk of chunks) {
+    const visible = await visibleChunkTextFor(ctx, sourceId, String(chunk.chunk_text ?? ''), canon);
+    if (visible && await visibleKeywordMatch(ctx, visible, query)) return true;
+  }
+  const handleMatch = buildKeywordMatch(query, opts, undefined, true);
+  if (!handleMatch?.handleWhere) return false;
+  const handleParams = handleMatch.params.slice(0, handleMatch.whereParamCount);
+  const handlePage = `$${handleParams.push(pageId)}`;
+  const [handle] = await ctx.engine.executeRaw<{ m: unknown }>(
+    `SELECT EXISTS (SELECT 1 FROM content_chunks cc JOIN pages p ON p.id = cc.page_id JOIN sources s ON s.id = p.source_id
+      WHERE $1::text IS NOT NULL AND cc.page_id = ${handlePage} AND ${handleMatch.handleWhere}) AS m`,
+    handleParams,
+  );
+  return handle?.m === true;
 }

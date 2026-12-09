@@ -4,7 +4,7 @@ import type { TimelineEntry, TimelineInput, TimelineOpts } from '../../types.ts'
 import { toTimelineEntry } from '../store-codec.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
-import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
+import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, storeSourceMentionPolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 export const addTimelineEntry: StoreMember<[slug: string, entry: TimelineInput, opts?: { skipExistenceCheck?: boolean; sourceId?: string }], boolean> =
   (brain, slug, entry, opts) => {
@@ -37,6 +37,7 @@ function timelineOptions(opts: TimelineOpts | undefined): Record<string, unknown
   return {
     ...scope,
     ...(excludePrivate ? { excludePrivate } : {}),
+    ...(opts?.hideSourceMentions ? { hideSourceMentions: storeSourceMentionPolicy('getTimeline', opts.hideSourceMentions) } : {}),
     // The SQL tests the option for truth, so null and undefined add no clause.
     ...(eligibility ? { eligibleOnly: true, minTrust: eligibility.floor || null } : {}),
   };

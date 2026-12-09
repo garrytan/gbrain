@@ -47,7 +47,7 @@ use crate::sources::DEFAULT_SOURCE;
 use crate::takes::{int4, not_null};
 use crate::timeline::{
     TimelineReceipt, TimelineRecord, TimelineTrust, insert_entry, next_entry_id, parse_date,
-    put_entry, read_entry, recompute_latest, remove_entry,
+    put_entry, read_entry, recompute_latest, remove_entry, source_mention_visible,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -220,6 +220,8 @@ pub struct ChronicleOptions {
     pub limit: Option<i64>,
     pub source_id: Option<String>,
     pub source_ids: Option<Vec<String>>,
+    /// The page policy an entry's free-text source mention must pass before LIMIT.
+    pub hide_source_mentions: Option<PrivacyPolicy>,
     /// `excludePrivate`: the page policy (`facts/privacy.rs` `page_hidden`); null reads every row.
     pub exclude_private: Option<PrivacyPolicy>,
 }
@@ -232,6 +234,8 @@ pub struct OnThisDayOptions {
     pub limit: Option<i64>,
     pub source_id: Option<String>,
     pub source_ids: Option<Vec<String>>,
+    /// The page policy an entry's free-text source mention must pass before LIMIT.
+    pub hide_source_mentions: Option<PrivacyPolicy>,
     /// `excludePrivate`, as in [`ChronicleOptions`].
     pub exclude_private: Option<PrivacyPolicy>,
 }
@@ -424,6 +428,7 @@ fn joined_entries(
     read: &dyn KvRead,
     scope: &Option<BTreeSet<String>>,
     policy: &Option<PrivacyPolicy>,
+    source_mention_policy: Option<&PrivacyPolicy>,
     keep: &dyn Fn(&TimelineRecord) -> bool,
 ) -> Result<Vec<Joined>> {
     let mut entries = Vec::new();
@@ -457,6 +462,7 @@ fn joined_entries(
             continue;
         };
         if !in_scope(scope, &depth)
+            || !source_mention_visible(read, &depth.source_id, &entry.source, source_mention_policy)?
             || crate::generations::timeline_hidden_by_rederive(
                 read,
                 entry.id,
@@ -540,7 +546,7 @@ impl Store {
         };
         let scope = scope(&options.source_id, &options.source_ids);
         let read = self.read()?;
-        let rows = joined_entries(&*read, &scope, &options.exclude_private, &|e| {
+        let rows = joined_entries(&*read, &scope, &options.exclude_private, options.hide_source_mentions.as_ref(), &|e| {
             e.date.as_str() >= lower.as_str() && e.date.as_str() <= upper.as_str()
         })?;
         Ok(by_instant(rows, limit))
@@ -553,7 +559,7 @@ impl Store {
         let limit = limit_of(options.limit, 200)?;
         let scope = scope(&options.source_id, &options.source_ids);
         let read = self.read()?;
-        let mut rows = joined_entries(&*read, &scope, &options.exclude_private, &|e| {
+        let mut rows = joined_entries(&*read, &scope, &options.exclude_private, options.hide_source_mentions.as_ref(), &|e| {
             e.date.as_str() >= day.as_str()
         })?;
         if let Some(kind) = options.kind.as_deref().filter(|k| !k.is_empty()) {
@@ -575,7 +581,7 @@ impl Store {
         let scope = scope(&options.source_id, &options.source_ids);
         let month_day = target[4..].to_string();
         let read = self.read()?;
-        let mut rows = joined_entries(&*read, &scope, &options.exclude_private, &|e| {
+        let mut rows = joined_entries(&*read, &scope, &options.exclude_private, options.hide_source_mentions.as_ref(), &|e| {
             e.date[4..] == month_day[..] && e.date.as_str() < target.as_str()
         })?;
         // ORDER BY te.date DESC, te.id ASC.
@@ -595,7 +601,7 @@ impl Store {
         let through = target_day(self, &options.asof)?;
         let scope = scope(&options.source_id, &options.source_ids);
         let read = self.read()?;
-        let rows = joined_entries(&*read, &scope, &options.exclude_private, &|e| {
+        let rows = joined_entries(&*read, &scope, &options.exclude_private, None, &|e| {
             e.date.as_str() <= through.as_str()
         })?;
         // ORDER BY te.date DESC, COALESCE(ep.effective_date, te.date) DESC, te.id DESC LIMIT 1.
@@ -842,6 +848,41 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages::{PageInput, PutPageOptions};
+    use crate::timeline::{AddTimelineOptions, TimelineInput};
+
+    fn source_mention_store() -> Store {
+        let store = crate::test_support::store();
+        for (slug, frontmatter) in [
+            ("people/a", json!({})),
+            ("notes/hidden", json!({"visibility": "private"})),
+        ] {
+            let input: PageInput = serde_json::from_value(json!({
+                "type": "note", "title": slug, "compiled_truth": "body", "frontmatter": frontmatter,
+            }))
+            .unwrap();
+            store.put_page(slug, &input, &PutPageOptions::default()).unwrap();
+        }
+        for (date, source, summary) in [
+            ("2025-06-10", "notes/hidden", "hidden earliest"),
+            ("2025-06-11", "notes/open", "visible after hidden"),
+            ("2026-06-10", "notes/hidden", "hidden newest"),
+            ("2024-06-10", "notes/open", "visible old"),
+        ] {
+            store
+                .add_timeline_entry(
+                    "people/a",
+                    &TimelineInput { date: Some(date.into()), source: Some(source.into()), summary: Some(summary.into()), detail: None },
+                    &AddTimelineOptions::default(),
+                )
+                .unwrap();
+        }
+        store
+    }
+
+    fn source_mention_policy() -> Value {
+        json!({"honorAliases": true, "entityPrivacy": true, "ownerOnly": "fn"})
+    }
 
     #[test]
     fn timestamptz_text_trims_the_fraction() {
@@ -884,5 +925,27 @@ mod tests {
             BTreeSet::from(["c".to_string()])
         );
         assert!(scope(&Some(String::new()), &None).is_none());
+    }
+
+    #[test]
+    fn hidden_source_mentions_filter_before_each_chronicle_limit() {
+        let store = source_mention_store();
+        let policy = source_mention_policy();
+        let summaries = |rows: Vec<Value>| rows.into_iter().map(|row| row["summary"].clone()).collect::<Vec<_>>();
+
+        let day: ChronicleOptions = serde_json::from_value(json!({
+            "limit": 1, "hideSourceMentions": policy, "week": true,
+        })).unwrap();
+        assert_eq!(summaries(store.get_timeline_for_date("2025-06-10", &day).unwrap()), vec![json!("visible after hidden")]);
+
+        let since: ChronicleOptions = serde_json::from_value(json!({
+            "limit": 1, "hideSourceMentions": policy,
+        })).unwrap();
+        assert_eq!(summaries(store.get_since("2025-06-10", &since).unwrap()), vec![json!("visible after hidden")]);
+
+        let on_this_day: OnThisDayOptions = serde_json::from_value(json!({
+            "date": "2027-06-10", "limit": 1, "hideSourceMentions": policy,
+        })).unwrap();
+        assert_eq!(summaries(store.get_on_this_day(&on_this_day).unwrap()), vec![json!("visible old")]);
     }
 }
