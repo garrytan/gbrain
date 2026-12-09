@@ -163,7 +163,11 @@ const toResult = (row: Record<string, unknown>): SearchResult => markKeywordTier
  */
 async function chunksExceed(exec: Exec, threshold: number): Promise<boolean> {
   if (threshold < 0) return true;
-  // chunk-visibility-ok: existence threshold probe on content_chunks; reads no chunk text or page rows
+  // chunk-visibility-ok: O(1) PK-span upper bound on content_chunks_pkey; reads no chunk text or page rows
+  const [spanRow] = (await exec.unsafe('SELECT COALESCE(MAX(id) - MIN(id) + 1, 0) AS span FROM content_chunks', [])).rows as Array<{ span: unknown }>;
+  const span = Number(spanRow?.span ?? 0);
+  if (Number.isFinite(span) && span <= threshold) return false;
+  // chunk-visibility-ok: exact existence threshold probe only when PK span exceeds threshold; reads no chunk text or page rows
   const [row] = (await exec.unsafe('SELECT EXISTS (SELECT 1 FROM content_chunks OFFSET $1 LIMIT 1) AS over_cap', [threshold])).rows as Array<{ over_cap: unknown }>;
   return row?.over_cap === true || row?.over_cap === 't' || row?.over_cap === 1;
 }
@@ -243,29 +247,47 @@ export async function searchKeywordCJK(
       return phase1.rows.map(toResult);
     }
     const room = cap - phase1.all.length;
-    if (room <= 0) {
-      report({ incomplete: false, capped: false });
-      return phase1.rows.map(toResult);
-    }
-    const orPhase = await bounded<{ rows: Record<string, unknown>[]; capHit: boolean }>(
+    const orRem = started + run.deadlineMs - performance.now();
+    const orFullBudget = orRem > SINGLE_TERM_SCORE_RESERVE_MS + MIN_ATTEMPT_MS + ROLLBACK_MARGIN_MS
+      ? orRem - SINGLE_TERM_SCORE_RESERVE_MS
+      : orRem;
+    let partialSeed: number[] | null = null;
+    const orPhase = await bounded<{ rows: Record<string, unknown>[] }>(
       scoped,
-      started + run.deadlineMs - performance.now(),
+      orFullBudget,
       async (exec) => {
+        if (room <= 0) {
+          return { rows: await rows(exec, query, ctx, { match: 'any' }) };
+        }
         const partialProbe = await candidates(exec, query, ctx, { match: 'any', cap: room + 1, excludeIds: phase1.all });
-        const capHit = partialProbe.length > room;
-        const partial = capHit ? partialProbe.slice(0, room) : partialProbe;
-        if (partial.length === 0) return { rows: phase1.rows, capHit: false };
-        const combined = await rows(exec, query, ctx, { match: 'any', candidateIds: [...phase1.all, ...partial] });
-        return { rows: combined, capHit };
+        if (partialProbe.length === 0) return { rows: phase1.rows };
+        if (partialProbe.length <= room) {
+          return { rows: await rows(exec, query, ctx, { match: 'any', candidateIds: [...phase1.all, ...partialProbe] }) };
+        }
+        partialSeed = partialProbe.slice(0, room);
+        return { rows: await rows(exec, query, ctx, { match: 'any' }) };
       },
       observe,
     );
-    if (!orPhase) {
-      report({ incomplete: true, reason: 'timeout', capped: true });
-      return phase1.rows.map(toResult);
+    if (orPhase) {
+      report({ incomplete: false, capped: false });
+      return orPhase.rows.map(toResult);
     }
-    report(orPhase.capHit ? { incomplete: true, reason: 'candidate_budget', capped: true } : { incomplete: false, capped: false });
-    return orPhase.rows.map(toResult);
+    if (partialSeed !== null) {
+      const seedIds = [...phase1.all, ...partialSeed];
+      const salvaged = await bounded(
+        scoped,
+        started + run.deadlineMs - performance.now(),
+        (exec) => rows(exec, query, ctx, { match: 'any', candidateIds: seedIds }),
+        observe,
+      );
+      if (salvaged) {
+        report({ incomplete: true, reason: 'candidate_budget', capped: true });
+        return salvaged.map(toResult);
+      }
+    }
+    report({ incomplete: true, reason: 'timeout', capped: true });
+    return phase1.rows.map(toResult);
   }
 
   if (strictSeed !== null) {

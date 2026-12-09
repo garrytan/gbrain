@@ -9,7 +9,7 @@ import { detectAdapter, harnessRoots, transcriptAdapters } from '../src/core/tra
 import { buildStatusRows, discoverTranscriptFiles, indexImportedSessions } from '../src/core/transcripts/discover.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
-import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { adoptLegacyArchive, ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { geminiCliAdapter, geminiConfigRoot, geminiTmpRoot, isGeminiCliSessionFile } from '../src/core/transcripts/gemini-cli.ts';
 import type { FileDiagnostics, ParsedSession } from '../src/core/transcripts/types.ts';
 
@@ -249,5 +249,12 @@ describe('GST-5928: Gemini CLI end-to-end ingest & archive on PGLite', () => {
     const archRes = await runTranscriptArchive(engine, { mode: 'run', readers, now: new Date('2026-12-08T13:00:00Z') });
     expect(archRes.written).toBe(1);
     expect(archRes.days[0]!.harness).toBe('gemini-cli');
+
+    const legacyDir = join(base, 'legacy-archive');
+    mkdirSync(legacyDir, { recursive: true });
+    writeFileSync(join(legacyDir, 'gemini-cli-2026-12-01.md'), '---\nharness: gemini-cli\n---\nLegacy note\n');
+    const adopted = await adoptLegacyArchive(engine, { dir: legacyDir, apply: false });
+    expect(adopted.by_harness).toEqual({ 'gemini-cli': 1 });
+    expect(adopted.covered[0]!.harness).toBe('gemini-cli');
   }, 60_000);
 });

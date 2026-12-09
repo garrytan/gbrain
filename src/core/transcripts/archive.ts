@@ -1279,7 +1279,7 @@ export async function archiveStatus(engine: BrainEngine, opts: { sourceId?: stri
 
 // ── adopt-legacy ────────────────────────────────────────────────────────────
 
-const HARNESSES: readonly string[] = ['claude-code', 'codex', 'openclaw', 'hermes', 'grok', 'chatgpt', 'claude-export'];
+const HARNESSES: readonly string[] = ['claude-code', 'codex', 'openclaw', 'hermes', 'grok', 'gemini-cli', 'chatgpt', 'claude-export'];
 
 export interface LegacyDay { harness: string; day: string; file: string }
 export interface AdoptLegacyResult { dir: string; source_id: string; applied: boolean; covered: LegacyDay[]; by_harness: Record<string, number> }

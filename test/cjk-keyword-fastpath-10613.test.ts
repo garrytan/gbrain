@@ -225,12 +225,95 @@ describe('#10613: CJK candidate SQL & bounded executor fast-path', () => {
     expect(budgets[0]!.timeoutMs).toBeGreaterThan(2200);
   });
 
-  test('PGLite bounded check never queries pg_class.reltuples or pg_stats', async () => {
+  test('when strict < limit and OR matches exceed cap on a fast brain, returns complete uncapped ranked partial rows with no degraded meta', async () => {
+    const sqls: string[] = [];
+    const scoped: ScopedReadRunner = async (read) => {
+      const exec = {
+        unsafe: async (sql: string) => {
+          if (sql.includes('set_config')) return { rows: [], affectedRows: 0 };
+          sqls.push(sql);
+          if (sql.includes('SELECT cc.id AS chunk_id') && sql.includes('!= ALL(')) {
+            // room = cap(3) - 1 = 2; return room + 1 = 3 partial IDs to exceed cap
+            return { rows: [{ chunk_id: 201 }, { chunk_id: 202 }, { chunk_id: 203 }], affectedRows: 0 };
+          }
+          if (sql.includes('SELECT cc.id AS chunk_id')) {
+            return { rows: [{ chunk_id: 10 }], affectedRows: 0 };
+          }
+          if (sql.includes('unnest(')) {
+            return { rows: [fakeRow(1, 'notes/strict-one')], affectedRows: 0 };
+          }
+          // Uncapped full OR scoring returns complete ranked result
+          return {
+            rows: [
+              fakeRow(1, 'notes/strict-one'),
+              fakeRow(2, 'notes/best-partial-ranked'),
+            ],
+            affectedRows: 0,
+          };
+        },
+      } as unknown as SqlExecutor;
+      return read(scopedRead(exec));
+    };
+
+    const metas: CjkKeywordMeta[] = [];
+    const rows = await searchKeywordCJK(scoped, '予算 見直し', ctx({
+      limit: 10,
+      opts: { orFallback: true, cjkKeyword: { deadlineMs: 3000, candidateCap: 3, onMeta: (m) => metas.push(m) } },
+    }), 'postgres');
+
+    expect(rows.map((r) => r.slug)).toEqual(['notes/strict-one', 'notes/best-partial-ranked']);
+    expect(metas[0]).toMatchObject({ incomplete: false, capped: false });
+    // Proves uncapped full OR scoring ran without unnest()
+    expect(sqls.some((s) => !s.includes('SELECT cc.id AS chunk_id') && !s.includes('unnest(') && s.includes('OR'))).toBe(true);
+  });
+
+  test('when strict < limit and uncapped OR full scoring times out, PK-scores cached strict+partial seed with zero content_chunks rescan', async () => {
+    let orCandidateScans = 0;
+    const scoredCandParamLists: unknown[] = [];
+    const scoped: ScopedReadRunner = async (read) => {
+      const exec = {
+        unsafe: async (sql: string, params: unknown[] = []) => {
+          if (sql.includes('set_config')) return { rows: [], affectedRows: 0 };
+          if (sql.includes('SELECT cc.id AS chunk_id') && sql.includes('!= ALL(')) {
+            orCandidateScans++;
+            return { rows: [{ chunk_id: 201 }, { chunk_id: 202 }, { chunk_id: 203 }], affectedRows: 0 };
+          }
+          if (sql.includes('SELECT cc.id AS chunk_id')) {
+            return { rows: [{ chunk_id: 10 }], affectedRows: 0 };
+          }
+          if (!sql.includes('unnest(') && sql.includes('OR')) {
+            throw timeoutErr();
+          }
+          if (sql.includes('unnest(')) {
+            const arr = params.find((p) => Array.isArray(p));
+            if (arr) scoredCandParamLists.push(arr);
+            return { rows: [fakeRow(1, 'notes/strict-one'), fakeRow(2, 'notes/partial-seed')], affectedRows: 0 };
+          }
+          return { rows: [], affectedRows: 0 };
+        },
+      } as unknown as SqlExecutor;
+      return read(scopedRead(exec));
+    };
+
+    const metas: CjkKeywordMeta[] = [];
+    const rows = await searchKeywordCJK(scoped, '予算 見直し', ctx({
+      limit: 10,
+      opts: { orFallback: true, cjkKeyword: { deadlineMs: 3000, candidateCap: 3, onMeta: (m) => metas.push(m) } },
+    }), 'postgres');
+
+    expect(orCandidateScans).toBe(1);
+    expect(scoredCandParamLists[scoredCandParamLists.length - 1]).toEqual([10, 201, 202]);
+    expect(rows.map((r) => r.slug)).toEqual(['notes/strict-one', 'notes/partial-seed']);
+    expect(metas[0]).toMatchObject({ incomplete: true, reason: 'candidate_budget', capped: true });
+  });
+
+  test('PGLite bounded check never queries pg_class.reltuples or pg_stats and skips OFFSET scan when PK span <= threshold', async () => {
     const sqls: string[] = [];
     const scoped: ScopedReadRunner = async (read) => {
       const exec = {
         unsafe: async (sql: string) => {
           sqls.push(sql);
+          if (sql.includes('MAX(id) - MIN(id)')) return { rows: [{ span: 8 }], affectedRows: 0 };
           if (sql.includes('EXISTS')) return { rows: [{ over_cap: false }], affectedRows: 0 };
           return { rows: [fakeRow(1, 'notes/pglite')], affectedRows: 0 };
         },
@@ -242,6 +325,8 @@ describe('#10613: CJK candidate SQL & bounded executor fast-path', () => {
       opts: { cjkKeyword: { deadlineMs: 3000, pgliteCappedChunks: 10 } },
     }), 'pglite');
 
+    expect(sqls.some((s) => s.includes('MAX(id) - MIN(id)'))).toBe(true);
+    expect(sqls.some((s) => s.includes('EXISTS (SELECT 1 FROM content_chunks OFFSET'))).toBe(false);
     for (const s of sqls) {
       expect(s.toLowerCase()).not.toContain('pg_class');
       expect(s.toLowerCase()).not.toContain('reltuples');
