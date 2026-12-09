@@ -136,6 +136,36 @@ const JSON_ROWS: Record<string, JsonRow> = {
   value: { ok: ['value', '--json'], fail: ['value', '--json'] },
   // Opt-in telemetry: status reads local settings only; with no telemetry address the pulse is a telemetry_pulse_unavailable envelope.
   telemetry: { ok: ['telemetry', '--json'], fail: ['telemetry', 'pulse', '--json'], okOnEmpty: true },
+  // Local usage ledger (GST-5756): status reads sidecar metadata only; unsupported contract fails closed with usage_contract_mismatch.
+  usage: { ok: ['usage', 'status', '--json', '--contract', 'v1'], fail: ['usage', 'summary', '--contract', 'v99', '--json'], okOnEmpty: true },
+  // Standalone engine-free MCP relay surface (GST-5687): all subcommands run pre-connect without a brain.
+  'relay status': { ok: ['relay', 'status', '--json'], fail: ['relay', 'status', '--port', 'bogus', '--json'], okOnEmpty: true },
+  'relay canary': { ok: ['relay', 'canary', '--no-record', '--json'], fail: ['relay', 'canary', '--port', 'bogus', '--json'], okOnEmpty: true },
+  'relay token': { ok: ['relay', 'token', 'list', '--json'], fail: ['relay', 'token', 'mint', '--json'], okOnEmpty: true },
+  'relay sync-decision': {
+    ok: ['relay', 'sync-decision', '--queue-id', 'bobochang:00000000000000000000000000000000', '--decision', 'yes', '--direct', '--json'],
+    fail: ['relay', 'sync-decision', '--json'],
+    okOnEmpty: true,
+  },
+  // catalog-refresh fetches live YouTube feeds on success; unit mock coverage lives in test/relay-canary-catalog.test.ts.
+  'relay catalog-refresh': {
+    ok: ['relay', 'catalog-refresh', '--json'],
+    fail: ['relay', 'catalog-refresh', '--json'],
+    okOnEmpty: true,
+    okE2E: 'test/relay-canary-catalog.test.ts',
+  },
+  // Additive v1.1 relay subcommands (GST-5739): run pre-connect against standalone relay.sqlite.
+  'relay digest-list': {
+    ok: ['relay', 'digest-list', '--child', 'child-a', '--json'],
+    fail: ['relay', 'digest-list', '--json'],
+    okOnEmpty: true,
+  },
+  'relay homework-push': {
+    ok: ['relay', 'homework-push', '--json'],
+    fail: ['relay', 'homework-push', '--json'],
+    okOnEmpty: true,
+    okE2E: 'test/relay-v1-1.test.ts',
+  },
 };
 
 function parsedShape(mode: 'document' | 'ndjson', stdout: string): unknown[] {

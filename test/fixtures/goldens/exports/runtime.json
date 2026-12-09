@@ -421,6 +421,7 @@
         "detachPageOrigin",
         "discardPurgedPageBatchItems",
         "disconnect",
+        "disconnectDeadline",
         "discoverOntologyDimensions",
         "dispatchBudgetReservation",
         "dropRearmedPurgeParks",
@@ -5516,6 +5517,7 @@
         "ANTHROPIC_CACHE_WRITE_5M_MULT",
         "ANTHROPIC_LONG_PROMPT_THRESHOLD_TOKENS",
         "CANONICAL_PRICING",
+        "CANONICAL_PRICING_VERSION",
         "canonicalLookup",
         "priceAtPromptSize",
         "pricingForRoute"
@@ -5803,6 +5805,7 @@
         "pgliteLockDirFor",
         "processStartTime",
         "readBootId",
+        "readDarwinProcessIdentity",
         "readMetadata",
         "readPidNs",
         "readProcessArgs",

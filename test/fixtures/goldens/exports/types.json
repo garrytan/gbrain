@@ -573,7 +573,7 @@
           "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
           "getLatestCalibrationProfile: (spec: LatestCalibrationProfileSpec) => Promise<CalibrationProfileRow | null>",
           "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
-          "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
+          "getOnThisDay: (opts?: ChronicleTimelineOpts & { date?: string; }) => Promise<ChronicleTimelineRow[]>",
           "getOntology: (entitySlug: string, opts?: OntologyReadOpts) => Promise<OntologyValue[]>",
           "getPage: (slug: string, opts?: GetPageOpts) => Promise<Page | null>",
           "getPageSealState: (pageId: number) => Promise<{ chunker_version: number | null; } | null>",
@@ -2789,6 +2789,7 @@
         "kind": "interface",
         "members": [
           "excludePrivate?: boolean | undefined",
+          "hideSourceMentions?: \"read\" | \"access\" | undefined",
           "kind?: string | undefined",
           "limit?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -3220,6 +3221,7 @@
           "keyword_candidates?: CjkKeywordMeta | undefined",
           "metadata_boost_gate?: MetadataBoostGateDecision | undefined",
           "mode?: \"conservative\" | \"balanced\" | \"tokenmax\" | undefined",
+          "operators?: QueryOperatorsMeta | undefined",
           "relational_evidence_slot?: RelationalEvidenceSlotDecision | undefined",
           "relational_plan?: RelationalPlanMeta | undefined",
           "relational_rerank_pin?: RelationalRerankPinDecision | undefined",
@@ -4046,7 +4048,7 @@
           "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
           "getLatestCalibrationProfile: (spec: LatestCalibrationProfileSpec) => Promise<CalibrationProfileRow | null>",
           "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
-          "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
+          "getOnThisDay: (opts?: ChronicleTimelineOpts & { date?: string; }) => Promise<ChronicleTimelineRow[]>",
           "getOntology: (entitySlug: string, opts?: OntologyReadOpts) => Promise<OntologyValue[]>",
           "getPage: (slug: string, opts?: PageSnapshotOptions) => Promise<Page | null>",
           "getPageSealState: (pageId: number) => Promise<{ chunker_version: number | null; } | null>",
@@ -6386,6 +6388,7 @@
           "orFallback?: boolean | undefined",
           "orFill?: boolean | undefined",
           "rankQuery?: string | undefined",
+          "recallProbes?: boolean | undefined",
           "recency?: \"on\" | \"off\" | \"strong\" | undefined",
           "recencyBoost?: 0 | 2 | 1 | undefined",
           "relationalChainSlots?: number | undefined",
@@ -6574,6 +6577,7 @@
           "before?: string | undefined",
           "eligibility?: ReadEligibility | undefined",
           "excludePrivate?: boolean | undefined",
+          "hideSourceMentions?: \"read\" | \"access\" | undefined",
           "limit?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
@@ -8096,6 +8100,13 @@
         ]
       },
       {
+        "kind": "variable",
+        "name": "CANONICAL_PRICING_VERSION",
+        "signature": [
+          "\"2026-12-09.v1\""
+        ]
+      },
+      {
         "kind": "interface",
         "members": [
           "cache_read?: number | undefined",
@@ -9153,7 +9164,7 @@
           "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
           "getLatestCalibrationProfile: (spec: LatestCalibrationProfileSpec) => Promise<CalibrationProfileRow | null>",
           "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
-          "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
+          "getOnThisDay: (opts?: ChronicleTimelineOpts & { date?: string; }) => Promise<ChronicleTimelineRow[]>",
           "getOntology: (entitySlug: string, opts?: OntologyReadOpts) => Promise<OntologyValue[]>",
           "getPage: (slug: string, opts?: GetPageOpts) => Promise<Page | null>",
           "getPageSealState: (pageId: number) => Promise<{ chunker_version: number | null; } | null>",
@@ -14656,7 +14667,7 @@
           "stack?: string | undefined",
           "suggestion?: string | undefined",
           "syncRefusal?: Record<string, unknown> | undefined",
-          "toJSON: () => { contract_version?: 1 | undefined; writable_source_ids?: string[] | undefined; withdrawn?: WithdrawnDetail | undefined; fence_issues?: Record<string, unknown>[] | undefined; fence?: Record<string, unknown> | undefined; notices?: unknown[] | undefined; fix?: unknown; why?: string | undefined; reason?: string | undefined; write_error?: \"cancelled\" | \"writer_lock_unavailable\" | \"writer_pool_capacity\" | \"owner_unavailable\" | \"recovery_required\" | \"queue_capacity\" | \"write_quota_exhausted\" | \"write_quota_insufficient\" | \"write_capacity_backpressure\" | \"revision_required\" | \"revision_conflict\" | \"idempotency_conflict\" | \"source_changed\" | \"write_pending\" | \"storage_error\" | \"permission_denied\" | \"scope_denied\" | \"invalid_params\" | \"not_found\" | \"page_not_found\" | \"page_identity_changed\" | \"write_claim_lost\" | \"request_too_large\" | \"response_too_large\" | \"writer_registration_required\" | \"writer_identity_invalid\" | \"writer_not_initialized\" | \"writer_coordinator_required\" | \"fact_already_expired\" | \"source_writeback_required\" | \"unsupported_mutation_protocol\" | \"writer_upgrade_required\" | \"writer_not_quiesced\" | \"skill_bundle_required\" | \"take_row_collision\" | \"invalid_source_uri\" | \"writer_admin_locked\" | \"connector_account_changed\" | \"connector_intent_outdated\" | \"checkpoint_validation_timeout\" | \"invalid_connector_text\" | \"connector_holds_exhausted\" | \"connector_fence_below_timeline\" | \"core_budget_exceeded\" | \"core_mark_owner_only\" | \"core_remote_edit_refused\" | \"core_delete_owner_only\" | \"timeline_rows_would_be_removed\" | \"purged_content\" | \"preparation_stalled\" | \"fence_unrenderable\" | \"page_body_segmented\" | \"page_body_rows_unreadable\" | \"revision_changed\" | \"tail_changed\" | \"write_outcome_unknown\" | \"write_interrupted\" | \"connection_inherited_read_only\" | \"owner_marker_missing\" | \"engine_capability_missing\" | \"readers_noncanonical\" | \"write_resubmit_required\" | undefined; request_id?: string | undefined; write_request?: WriteReceipt | undefined; error: ErrorCode; code: string; message: string; suggestion: string | undefined; docs: string | undefined; detail: string | undefined; protocol_version: number | undefined; }",
+          "toJSON: () => { contract_version?: 1 | undefined; not_admitted?: boolean | undefined; retryable?: boolean | undefined; writable_source_ids?: string[] | undefined; withdrawn?: WithdrawnDetail | undefined; fence_issues?: Record<string, unknown>[] | undefined; fence?: Record<string, unknown> | undefined; notices?: unknown[] | undefined; fix?: unknown; why?: string | undefined; reason?: string | undefined; write_error?: \"cancelled\" | \"writer_lock_unavailable\" | \"writer_pool_capacity\" | \"owner_unavailable\" | \"recovery_required\" | \"queue_capacity\" | \"write_quota_exhausted\" | \"write_quota_insufficient\" | \"write_capacity_backpressure\" | \"revision_required\" | \"revision_conflict\" | \"idempotency_conflict\" | \"source_changed\" | \"write_pending\" | \"storage_error\" | \"permission_denied\" | \"scope_denied\" | \"invalid_params\" | \"not_found\" | \"page_not_found\" | \"page_identity_changed\" | \"write_claim_lost\" | \"request_too_large\" | \"response_too_large\" | \"writer_registration_required\" | \"writer_identity_invalid\" | \"writer_not_initialized\" | \"writer_coordinator_required\" | \"fact_already_expired\" | \"source_writeback_required\" | \"unsupported_mutation_protocol\" | \"writer_upgrade_required\" | \"writer_not_quiesced\" | \"skill_bundle_required\" | \"take_row_collision\" | \"invalid_source_uri\" | \"writer_admin_locked\" | \"connector_account_changed\" | \"connector_intent_outdated\" | \"checkpoint_validation_timeout\" | \"invalid_connector_text\" | \"connector_holds_exhausted\" | \"connector_fence_below_timeline\" | \"core_budget_exceeded\" | \"core_mark_owner_only\" | \"core_remote_edit_refused\" | \"core_delete_owner_only\" | \"timeline_rows_would_be_removed\" | \"purged_content\" | \"preparation_stalled\" | \"fence_unrenderable\" | \"page_body_segmented\" | \"page_body_rows_unreadable\" | \"revision_changed\" | \"tail_changed\" | \"write_outcome_unknown\" | \"write_interrupted\" | \"connection_inherited_read_only\" | \"owner_marker_missing\" | \"engine_capability_missing\" | \"readers_noncanonical\" | \"write_resubmit_required\" | undefined; request_id?: string | undefined; write_request?: WriteReceipt | undefined; error: ErrorCode; code: string; message: string; suggestion: string | undefined; docs: string | undefined; detail: string | undefined; protocol_version: number | undefined; }",
           "why?: string | undefined",
           "withdrawn?: WithdrawnDetail | undefined",
           "writableSourceIds?: string[] | undefined",
@@ -15253,6 +15264,7 @@
           "detachPageOrigin: (pageId: number, reason: string) => Promise<void>",
           "discardPurgedPageBatchItems: (sourceId: string, pageId: number) => Promise<number>",
           "disconnect: () => Promise<void>",
+          "disconnectDeadline: () => number",
           "discoverOntologyDimensions: (opts?: { sourceId?: string; sourceIds?: string[]; }) => Promise<OntologyDimensionStat[]>",
           "dispatchBudgetReservation: (key: budgetLedgerWrites.BudgetLedgerKey, id: string, nowIso: string) => Promise<boolean>",
           "dropRearmedPurgeParks: (op: string, sourceId: string) => Promise<number>",
@@ -15372,7 +15384,7 @@
           "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
           "getLatestCalibrationProfile: (spec: CalibrationProfilesSql.LatestCalibrationProfileSpec) => Promise<calibrationProfiles.CalibrationProfileRow | null>",
           "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
-          "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
+          "getOnThisDay: (opts?: ChronicleTimelineOpts & { date?: string; }) => Promise<ChronicleTimelineRow[]>",
           "getOntology: (entitySlug: string, opts?: OntologyReadOpts) => Promise<OntologyValue[]>",
           "getPage: (slug: string, opts?: PageSnapshotOptions) => Promise<Page | null>",
           "getPageSealState: (pageId: number) => Promise<{ chunker_version: number | null; } | null>",
@@ -16425,6 +16437,7 @@
           "private _bulkRetryOptsCache",
           "private _checkpointGuard",
           "private _chunkWritesInTransaction",
+          "private _closeDeadline",
           "private _closeInternal",
           "private _closePoison",
           "private _closingWork",
@@ -17884,6 +17897,13 @@
       },
       {
         "kind": "function",
+        "name": "readDarwinProcessIdentity",
+        "signature": [
+          "(probe?: typeof execFileSync) => { pid_ns: string | null; boot_id: string | null; start: string | null; }"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "readMetadata",
         "signature": [
           "(lockDir: string) => LockMetadata | null"
@@ -18623,6 +18643,7 @@
           "pageRankCut?: PageRankCut | undefined",
           "queryEmbedFn?: ((text: string) => Float32Array | Promise<Float32Array>) | undefined",
           "rankQuery?: string | undefined",
+          "recallProbes?: boolean | undefined",
           "recency?: \"on\" | \"off\" | \"strong\" | undefined",
           "recencyBoost?: 0 | 2 | 1 | undefined",
           "relationalChainSlots?: number | undefined",
@@ -19779,6 +19800,7 @@
         "kind": "interface",
         "members": [
           "excludePrivate?: boolean | undefined",
+          "hideSourceMentions?: \"read\" | \"access\" | undefined",
           "kind?: string | undefined",
           "limit?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -20210,6 +20232,7 @@
           "keyword_candidates?: CjkKeywordMeta | undefined",
           "metadata_boost_gate?: MetadataBoostGateDecision | undefined",
           "mode?: \"conservative\" | \"balanced\" | \"tokenmax\" | undefined",
+          "operators?: QueryOperatorsMeta | undefined",
           "relational_evidence_slot?: RelationalEvidenceSlotDecision | undefined",
           "relational_plan?: RelationalPlanMeta | undefined",
           "relational_rerank_pin?: RelationalRerankPinDecision | undefined",
@@ -20658,6 +20681,7 @@
           "orFallback?: boolean | undefined",
           "orFill?: boolean | undefined",
           "rankQuery?: string | undefined",
+          "recallProbes?: boolean | undefined",
           "recency?: \"on\" | \"off\" | \"strong\" | undefined",
           "recencyBoost?: 0 | 2 | 1 | undefined",
           "relationalChainSlots?: number | undefined",
@@ -20846,6 +20870,7 @@
           "before?: string | undefined",
           "eligibility?: ReadEligibility | undefined",
           "excludePrivate?: boolean | undefined",
+          "hideSourceMentions?: \"read\" | \"access\" | undefined",
           "limit?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",

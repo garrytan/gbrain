@@ -74,7 +74,7 @@ export interface RenderedAction extends Omit<Action, 'then' | 'docs' | 'ask_user
 
 export type NoticeKind = 'safety' | 'degraded' | 'coaching' | 'ask' | 'info';
 export interface DecisionOption { id: string; label: string; argv?: string[] }
-export interface Decision { id: string; question: string; options: DecisionOption[]; default: string; default_reason: string }
+export interface Decision { id: string; question: string; options: DecisionOption[]; default: string; default_reason: string; recommended?: string }
 
 export interface Notice {
   code: string;
@@ -112,6 +112,8 @@ export interface AgentEnvelope {
   docs_cmd: string[];
   class: ErrorClass;
   retryable: boolean;
+  /** GST-5715: additive Agent Contract v1 flag set ONLY when a mutating write refusal proves nothing was admitted. */
+  not_admitted?: true;
   notices?: RenderedNotice[];
   contract_version: 1;
   detail?: string; protocol_version?: 1; write_request?: unknown; write_error?: string;
@@ -163,6 +165,7 @@ export function cliRenderContext(overrides: Partial<RenderContext> = {}): Render
 
 const MARKER_RE = /\[(\/?)(AGENT|SHOW USER|gbrain notice)/gi;
 const MAX_INLINE = 2_000;
+export const MAX_USER_MESSAGE = 4_000;
 
 /**
  * GCH5-06: a control a terminal acts on (C0 except tab, DEL, C1); line breaks are flattened before this runs. F6: the
@@ -374,7 +377,7 @@ export function renderNotice(n: Notice, ctx: RenderContext): RenderedNotice {
     kind: n.kind,
     why: inertText(n.why),
     ...(n.fix ? { fix: renderAction(n.fix, ctx) } : {}),
-    ...(n.user_message !== undefined ? { user_message: inertText(n.user_message) } : {}),
+    ...(n.user_message !== undefined ? { user_message: inertText(n.user_message, MAX_USER_MESSAGE) } : {}),
     ...(n.decisions?.length ? { decisions: n.decisions } : {}),
     contract_version: CONTRACT_VERSION,
   };
@@ -422,7 +425,7 @@ export function noticeBlock(n: RenderedNotice): string {
   }
   if (n.user_message) lines.push(`user_message: ${n.user_message}`);
   for (const d of n.decisions ?? []) {
-    lines.push(`decision ${d.id}: ${inertText(d.question)} (default: ${d.default})`);
+    lines.push(`decision ${d.id}: ${inertText(d.question)} (default: ${inertText(d.default, 80)}${d.recommended ? `, recommended: ${inertText(d.recommended, 80)}` : ''})`);
   }
   return lines.join('\n');
 }
@@ -478,6 +481,7 @@ export interface EnvelopeParts {
   write_request?: unknown;
   write_error?: string;
   retryable?: boolean;
+  not_admitted?: boolean;
   fence?: Record<string, unknown>;
   fence_issues?: Array<Record<string, unknown>>;
   withdrawn?: WithdrawnDetail;
@@ -539,6 +543,7 @@ export function buildEnvelope(p: EnvelopeParts, ctx: RenderContext): AgentEnvelo
     docs_cmd: ['gbrain', 'errors', p.code],
     class: codeClass(p.code, p.reason),
     retryable: p.retryable ?? codeRetryable(p.code, p.reason),
+    ...(p.not_admitted === true ? { not_admitted: true as const } : {}),
     ...(notices ? { notices } : {}),
     contract_version: CONTRACT_VERSION,
   };
@@ -696,6 +701,7 @@ const ROWS: Row[] = [
         ...(isVerbOp(ctx) && isEngineCapabilityRefusal(e)
           ? { error: 'unavailable', code: 'unavailable', detail: e.detail ?? `${e.code}: ${e.message}`, protocol_version: 1 as const }
           : {}),
+        ...(provesNotAdmitted(e) ? { not_admitted: true } : {}),
       };
     },
   },
@@ -754,6 +760,8 @@ const ROWS: Row[] = [
         detail: typeof d.server_detail === 'string' ? d.server_detail : undefined,
         protocol_version: d.protocol_version === 1 ? 1 : undefined,
         write_request: d.write_request, write_error: typeof d.write_error === 'string' ? d.write_error : undefined,
+        ...(typeof d.retryable === 'boolean' ? { retryable: d.retryable } : {}),
+        ...(d.not_admitted === true ? { not_admitted: true } : {}),
         notices: Array.isArray(d.notices) ? d.notices as Notice[] : undefined,
         fix: d.fix && typeof d.fix === 'object' ? d.fix as Action
           : e.reason !== 'tool_error' ? { argv: ['gbrain', 'remote', 'doctor'], consent: [], actor: 'agent', requires_exclusive: false,
@@ -971,7 +979,8 @@ export function toAgentError(e: unknown, ctx: AgentErrorContext): AgentEnvelope 
     if (!parts.fix && (codeClass(parts.code) === 'server' || codeClass(parts.code) === 'unavailable')) {
       parts = { ...parts, fix: diagnosticFix(ctx, 'Doctor reports what is missing or failing on the brain host.') };
     }
-    if (ctx.mutating === true && ctx.idempotent !== true && !provesNotAdmitted(e)) parts = { ...parts, retryable: false };
+    const notAdmitted = provesNotAdmitted(e) || parts.not_admitted === true;
+    if (ctx.mutating === true && ctx.idempotent !== true && !notAdmitted) parts = { ...parts, retryable: false };
     const env = buildEnvelope(parts, ctx.render);
     if (env.code === 'internal_error' || env.code === 'internal' || !env.suggestion) {
       recordAgentContractEvent({ transport: ctx.transport, op: ctx.op, command: ctx.command, code: env.code, has_suggestion: !!env.suggestion, outcome: ctx.outcome });

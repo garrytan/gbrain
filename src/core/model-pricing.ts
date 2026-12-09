@@ -162,6 +162,12 @@ export const ANTHROPIC_CACHE_READ_MULT_OVERRIDES: Record<string, number> = {
 };
 
 /**
+ * Version stamp for CANONICAL_PRICING (shared across local usage ledgers and
+ * pricing responses; bump whenever a rate or tier in CANONICAL_PRICING changes).
+ */
+export const CANONICAL_PRICING_VERSION = '2026-12-09.v1' as const;
+
+/**
  * Canonical price table. Keys are provider-prefixed (`provider:model`),
  * matching the exact id strings consumers pass. One physical model may carry
  * more than one key when a provider ships multiple id spellings (e.g.
@@ -215,12 +221,12 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
   // ── OpenAI ─────────────────────────────────────────────────────────────
   'openai:gpt-4o':                        { input:  2.50, output: 10.00 },
   'openai:gpt-4o-mini':                   { input:  0.15, output:  0.60 },
-  'openai:gpt-5':                         { input:  5.00, output: 20.00 },
-  // gpt-5.2: rates from the OpenAI recipe chat touchpoint (verified
-  // 2026-04-20). Needed here because it's the cross-modal DEFAULT_SLOTS
-  // slot-A model — without a canonical entry estimateCost silently drops
-  // slot A from the --max-usd pre-flight and est_cost_usd audit rows.
-  'openai:gpt-5.2':                       { input:  1.25, output: 10.00 },
+  'openai:gpt-5':                         { input:  1.25, output: 10.00, cache_read: 0.125 },
+  // gpt-5.2: OpenAI API Standard table rates ($1.75/1M input, $14.00/1M output, $0.175/1M cached input).
+  // Needed here because it's the cross-modal DEFAULT_SLOTS slot-A model —
+  // without a canonical entry estimateCost silently drops slot A from the
+  // --max-usd pre-flight and est_cost_usd audit rows.
+  'openai:gpt-5.2':                       { input:  1.75, output: 14.00, cache_read: 0.175 },
   'openai:gpt-5.5':                       { input:  4.00, output: 16.00 },
   // gpt-5.6 family (GA 2026-07-09; rates cross-checked 2026-08-17 across
   // aggregator trackers — re-verify against platform.openai.com/pricing at

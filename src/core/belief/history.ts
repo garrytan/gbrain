@@ -27,6 +27,50 @@ import { aggregateFields, beliefEventShape } from '../engine-sql/belief-event-ta
 import { eventRefs, keyRefs } from '../engine-sql/belief-history-refs.ts';
 import { valueHash } from './keys.ts';
 
+const NON_PAGE_REOPEN_TYPES = [
+  'fact.asserted', 'fact.revised', 'fact.adopted', 'fact.transferred',
+  'take.asserted', 'take.revised', 'take.resolved', 'take.unresolved', 'take.transferred',
+  'link.asserted', 'link.revised', 'link.transferred',
+  'link.transition_added', 'link.transition_revised',
+].map(t => `'${t}'`).join(', ');
+
+/**
+ * Excludes events hidden by a `derived.hidden` cutoff:
+ * - for non-page subjects (`fact`, `take`, etc.), every event on the same key (pre-hide history,
+ *   backfill, coverage-restart `baseline`, `reconcile`, or edits while `needs_rederive`) until a
+ *   clean live/unmanaged assertion or revision lands on that key after the hide;
+ * - for a page-level `derived.hidden` on `page_lifetime`, every event on that lifetime (pre-hide
+ *   history, backfill, legacy post-hide `page.deleted`, coverage-restart `baseline`, `reconcile`,
+ *   plain `restore_page`, or edits while `needs_rederive`) until a clean non-deleted publication
+ *   (`page.published`, or `page.restored` from a non-`restore_page` rewrite) lands on that lifetime
+ *   after the hide.
+ */
+export function derivedHiddenCutoffSql(alias: string, opts: { pageOnly?: boolean; allowMarker?: boolean } = {}): string {
+  const pageBranch = `${alias}.page_lifetime IS NOT NULL AND h.subject_kind = 'page' AND h.page_lifetime = ${alias}.page_lifetime
+    AND NOT (${alias}.id > h.id AND ${alias}.origin <> 'backfill' AND EXISTS (
+      SELECT 1 FROM belief_events r
+      WHERE r.source_id = h.source_id AND r.source_incarnation = h.source_incarnation
+        AND r.subject_kind = 'page' AND r.page_lifetime = h.page_lifetime
+        AND r.id > h.id AND r.id <= ${alias}.id
+        AND r.origin IN ('live', 'unmanaged')
+        AND (r.event_type = 'page.published' OR (r.event_type = 'page.restored' AND COALESCE(r.cause->>'op', '') <> 'restore_page'))
+        AND COALESCE((r.value->>'deleted')::boolean, false) = false
+        AND COALESCE((r.cause->>'needs_rederive')::boolean, false) = false))`;
+  const subjectBranch = `${alias}.subject_kind <> 'page' AND h.subject_kind = ${alias}.subject_kind AND h.subject_key = ${alias}.subject_key
+    AND NOT (${alias}.id > h.id AND ${alias}.origin <> 'backfill' AND EXISTS (
+      SELECT 1 FROM belief_events r
+      WHERE r.source_id = h.source_id AND r.source_incarnation = h.source_incarnation
+        AND r.subject_kind = h.subject_kind AND r.subject_key = h.subject_key
+        AND r.id > h.id AND r.id <= ${alias}.id
+        AND r.origin IN ('live', 'unmanaged')
+        AND r.event_type IN (${NON_PAGE_REOPEN_TYPES})
+        AND COALESCE((r.cause->>'needs_rederive')::boolean, false) = false))`;
+  const cleanSelf = `COALESCE((${alias}.cause->>'needs_rederive')::boolean, false) = false`;
+  const body = opts.pageOnly ? pageBranch : `((${subjectBranch}) OR (${pageBranch}))`;
+  const pred = `${cleanSelf} AND NOT EXISTS (SELECT 1 FROM belief_events h WHERE h.source_id = ${alias}.source_id AND h.source_incarnation = ${alias}.source_incarnation AND (h.event_type = 'derived.hidden' OR COALESCE((h.cause->>'needs_rederive')::boolean, false) = true) AND h.id <> ${alias}.id AND (${body}))`;
+  return opts.allowMarker ? `(${alias}.event_type = 'derived.hidden' OR (${pred}))` : pred;
+}
+
 export interface BeliefHistoryRow {
   id: number; slug: string; page_lifetime: string | null; subject_kind: string; subject_key: string; event_type: string; origin: string;
   trust_tier: string; writer_tier: string | null; tier_basis: string; visibility: string; recorded_at: string; source_time: string | null;

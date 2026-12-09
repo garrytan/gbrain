@@ -26,7 +26,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import type { CliDispatchContext } from '../command-table.ts';
 import { loadConfig, isThinClient } from '../../core/config.ts';
 import { getCliOptions } from '../../core/cli-options.ts';
-import { currentCliWriteWait } from '../../core/persistence/write-wait.ts';
+import { currentCliWriteWait, replayWhilePending } from '../../core/persistence/write-wait.ts';
 import { RemoteMcpError } from '../../core/remote-mcp-error.ts';
 import { OperationError, opError } from '../../core/ops/contract.ts';
 import { PAGE_MAX_BYTES } from '../../core/page-size-policy.ts';
@@ -90,7 +90,7 @@ export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: str
         sourceId = (await resolveSourceWithTier(engine, source)).source_id;
       }
       const { handleToolCall } = await import('../../mcp/server.ts');
-      return await handleToolCall(engine, tool, wire, { sourceId, writeWaitMs }) as Record<string, unknown>;
+      return await replayWhilePending(() => handleToolCall(engine!, tool, wire, { sourceId, writeWaitMs }) as Promise<Record<string, unknown>>, writeWaitMs);
     },
     transient: () => false,
     close: async () => { if (engine && opts.teardown !== false) await finishCliTeardown({ engine, drainTimeoutMs: 1000 }); },

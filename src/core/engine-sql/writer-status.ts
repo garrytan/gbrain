@@ -30,8 +30,8 @@ export interface WriterDiagnosticBlockerRow {
 }
 /** The outstanding requests of one state. */
 export interface WriterDiagnosticQueueRow { state: string; count: number; intent_bytes: string; oldest_request_at: Time | null; oldest_age_ms: string | null }
-/** The unsettled, uncommitted effects of one kind and state. */
-export interface WriterDiagnosticEffectRow { kind: string; state: string; count: number; oldest_at: Time | null }
+/** The unsettled, uncommitted effects of one kind and state, with the `GitHeadPin`-carrying ones master's head fence counts. */
+export interface WriterDiagnosticEffectRow { kind: string; state: string; count: number; oldest_at: Time | null; pinned_count: number }
 /** A request that recorded a refusal (`error_detail`), newest first. */
 export interface WriterDiagnosticFailureRow {
   request_id: string; operation: string; source_id: string; state: string; error_code: string | null; error_detail: Record<string, unknown>; completed_at: Time | null;
@@ -39,6 +39,8 @@ export interface WriterDiagnosticFailureRow {
 export interface WriterDiagnosticRows {
   worktrees: WriterDiagnosticWorktreeRow[]; counters: WriterDiagnosticCounterRow[]; blockers: WriterDiagnosticBlockerRow[];
   queue: WriterDiagnosticQueueRow[]; effects: WriterDiagnosticEffectRow[]; failures: WriterDiagnosticFailureRow[];
+  /** The `fast_import_head` requests still queued, running or recovering (the inline fast-import's rollback drain). */
+  fast_import_active: number;
 }
 
 /** One source binding as writer status prints it, with this host's root and Git durability. */
@@ -96,13 +98,17 @@ export async function readWriterDiagnosticRows(engine: RawSql, abandonedCutoff: 
     MIN(created_at) AS oldest_request_at,
     MAX(EXTRACT(EPOCH FROM (now()-created_at))*1000)::bigint::text AS oldest_age_ms
     FROM persistence_requests WHERE state IN ('queued','deferred','running','recovering') GROUP BY state ORDER BY state COLLATE "C"`);
-  const effects = await engine.executeRaw<WriterDiagnosticEffectRow>(`SELECT e.kind,e.state,COUNT(*)::integer AS count,MIN(r.created_at) AS oldest_at
+  const effects = await engine.executeRaw<WriterDiagnosticEffectRow>(`SELECT e.kind,e.state,COUNT(*)::integer AS count,MIN(r.created_at) AS oldest_at,
+    COUNT(*) FILTER (WHERE e.kind='git' AND (e.data ? 'head_pin' OR e.data ? 'head_pins'))::integer AS pinned_count
     FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id
     WHERE e.state<>'committed' AND NOT (e.data ? 'settled') GROUP BY e.kind,e.state ORDER BY e.kind COLLATE "C",e.state COLLATE "C"`);
   const failures = await engine.executeRaw<WriterDiagnosticFailureRow>(
     `SELECT request_id,operation,source_id,state,error_code,error_detail,completed_at FROM persistence_requests
     WHERE error_detail IS NOT NULL AND NOT COALESCE(error_detail->>'origin','')=ANY($1::text[]) ORDER BY sequence DESC LIMIT 20`, [[...excludedOrigins]]);
-  return { worktrees, counters, blockers, queue, effects, failures };
+  const [fastImportActive] = await engine.executeRaw<{ count: number }>(
+    `SELECT COUNT(*)::integer AS count FROM persistence_requests
+     WHERE operation='fast_import_head' AND (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL)`);
+  return { worktrees, counters, blockers, queue, effects, failures, fast_import_active: fastImportActive?.count ?? 0 };
 }
 
 /** The source bindings (one source, or all) with `hostId`'s root, and the stopped retire requests (newest first, at most 20). */

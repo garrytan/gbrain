@@ -30,6 +30,7 @@ export const readWriterDiagnosticRows = async function readWriterDiagnosticRows(
     queue: rows.queue.map(row => ({ ...row, oldest_request_at: at(row.oldest_request_at) })),
     effects: rows.effects.map(row => ({ ...row, oldest_at: at(row.oldest_at) })),
     failures: rows.failures.map(row => ({ ...row, completed_at: at(row.completed_at) })),
+    fast_import_active: rows.fast_import_active,
   };
 };
 

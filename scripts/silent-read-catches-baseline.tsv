@@ -806,7 +806,6 @@ src/core/friction.ts#readTranscriptAt	catch_empty	1
 src/core/function-search-path.ts#pinTempLast	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/function-search-path.ts#pinTempLast	promise_catch_raw_closure	1	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
 src/core/funnel.ts#recordFunnelEvent	catch_empty	1
-src/core/gbrain-env-file.ts#loadGbrainEnvFile	catch_empty	1
 src/core/generations/config.ts#readGenerationsConfig>read	promise_catch_empty	1
 src/core/git-first-commit.ts#gitFirstCommitDates	catch_empty	1
 src/core/git-remote.ts#gitStateExists	catch_empty	1

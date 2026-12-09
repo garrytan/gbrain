@@ -1,0 +1,15 @@
+{
+  "name": "gbrain-context-engine",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Slim standalone OpenClaw context-engine plugin for GBrain",
+  "openclaw": {
+    "compat": {
+      "pluginApi": ">=2026.4.0"
+    },
+    "extensions": [
+      "./index.js"
+    ]
+  }
+}

@@ -236,9 +236,10 @@ export async function expireStaleWriteClaims(exec: SqlExecutor, expiry: ClaimExp
 
 /**
  * What this binary's consumer can drain: `refresh_barrier_1` (v292) claims writes deferred behind a worktree refresh,
- * `refresh_barrier_import_1` (v294) writes held for an import.
+ * `refresh_barrier_import_1` (v294) writes held for an import, `fast_import_head_1` (v300) single-page inline
+ * fast-import heads, `head_pin_1` verified `GitHeadPin` baselines.
  */
-export const CONSUMER_CAPABILITIES = ['refresh_barrier_1', 'refresh_barrier_import_1'] as const;
+export const CONSUMER_CAPABILITIES = ['refresh_barrier_1', 'refresh_barrier_import_1', 'fast_import_head_1', 'head_pin_1'] as const;
 
 /** Every consumer row of a host, oldest first, with its liveness ages read on the database clock: $1 host id. */
 export const LIST_HOST_CONSUMERS_SQL = `SELECT host_id::text AS host_id,pid,nonce,pid_ns,kind,mode,started_at::text AS started_at,renewed_at::text AS renewed_at,restart_required,root_barrier_age_ms,pool,
@@ -255,7 +256,7 @@ export const PROBE_LIVE_CONSUMERS_SQL = `SELECT host_id::text AS host_id,pid,non
 export const RENEW_CONSUMER_SQL = `WITH purged AS (
     DELETE FROM persistence_consumers WHERE host_id=$1::uuid AND renewed_at < now() - ($14::integer * interval '1 millisecond') AND NOT (pid=$2::integer AND nonce=$3))
   INSERT INTO persistence_consumers(host_id,pid,nonce,pid_ns,kind,mode,restart_required,root_barrier_age_ms,pool,host_json_path,persistence_home,minted_under,version,boot_id,process_start,segment_reader,capabilities)
-  VALUES($1::uuid,$2::integer,$3,$4,$5,$6,$7::boolean,$8::integer,$9::text::jsonb,$10,$11,$12::text::jsonb,$13,$15,$16,true,ARRAY['refresh_barrier_1','refresh_barrier_import_1']::text[])
+  VALUES($1::uuid,$2::integer,$3,$4,$5,$6,$7::boolean,$8::integer,$9::text::jsonb,$10,$11,$12::text::jsonb,$13,$15,$16,true,ARRAY['${CONSUMER_CAPABILITIES.join("','")}']::text[])
   ON CONFLICT (host_id,pid,nonce) DO UPDATE SET renewed_at=now(),mode=EXCLUDED.mode,restart_required=EXCLUDED.restart_required,
     root_barrier_age_ms=EXCLUDED.root_barrier_age_ms,pool=EXCLUDED.pool,version=EXCLUDED.version,segment_reader=EXCLUDED.segment_reader,capabilities=EXCLUDED.capabilities`;
 export const DELETE_CONSUMER_SQL = 'DELETE FROM persistence_consumers WHERE host_id=$1::uuid AND pid=$2::integer AND nonce=$3';

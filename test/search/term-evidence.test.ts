@@ -360,19 +360,18 @@ describe('computeTermEvidence (pure)', () => {
     ]).meta).toEqual({ missing_from_results: ['サーバー'] });
   });
 
-  test('strips negated quoted phrases and numbers, bounds diagnostic term bytes, and skips evidence_omitted rows', () => {
-    expect(extractQueryContentTerms(`atlas -"legacy pricing" -'old quote' -123 -budget`).map(t => t.term)).toEqual(['atlas']);
-    expect(extractQueryContentTerms('alpha - beta').map(t => t.term)).toEqual(['alpha']);
-    expect(extractQueryContentTerms('alpha -(beta)').map(t => t.term)).toEqual(['alpha']);
-    expect(extractQueryContentTerms('alpha - (beta gamma)').map(t => t.term)).toEqual(['alpha', 'gamma']);
-    expect(extractQueryContentTerms('alpha - "legacy pricing"').map(t => t.term)).toEqual(['alpha']);
-    expect(extractQueryContentTerms('alpha - -beta').map(t => t.term)).toEqual(['alpha', 'beta']);
+  test('delegates exclusion/path stripping to single-AST query-operators while keeping literals positive, bounds bytes, and skips evidence_omitted rows', () => {
+    expect(extractQueryContentTerms(`atlas -"legacy pricing" -budget path:docs/* -path:archive/*`).map(t => t.term)).toEqual(['atlas']);
+    expect(extractQueryContentTerms('atlas -123 --budget').map(t => t.term)).toEqual(['atlas', '123', 'budget']);
+    expect(extractQueryContentTerms('alpha - beta').map(t => t.term)).toEqual(['alpha', 'beta']);
+    expect(extractQueryContentTerms('alpha -(beta)').map(t => t.term)).toEqual(['alpha', 'beta']);
+    expect(extractQueryContentTerms('alpha - -beta').map(t => t.term)).toEqual(['alpha']);
     expect(extractQueryContentTerms("don't -legacy isn't atlas").map(t => t.term)).toEqual(['atlas']);
     expect(extractQueryContentTerms('atlas --budget').map(t => t.term)).toEqual(['atlas', 'budget']);
     expect(extractQueryContentTerms('atlas "non-zero"').map(t => t.term)).toEqual(['atlas', 'non', 'zero']);
-    expect(computeTermEvidence('alpha - beta', [makeRow({ title: 'Alpha', chunk_text: 'Alpha details.' })]).meta).toBeUndefined();
-    expect(computeTermEvidence('alpha -(beta)', [makeRow({ title: 'Alpha', chunk_text: 'Alpha details.' })]).meta).toBeUndefined();
-    expect(computeTermEvidence('atlas -"legacy pricing"', [makeRow({ title: 'Atlas', chunk_text: 'Atlas overview.' })]).meta).toBeUndefined();
+    expect(computeTermEvidence('alpha - beta', [makeRow({ title: 'Alpha', chunk_text: 'Alpha details.' })]).meta).toEqual({ missing_from_results: ['beta'] });
+    expect(computeTermEvidence('alpha - -beta', [makeRow({ title: 'Alpha', chunk_text: 'Alpha details.' })]).meta).toBeUndefined();
+    expect(computeTermEvidence('atlas -"legacy pricing" -budget', [makeRow({ title: 'Atlas', chunk_text: 'Atlas overview.' })]).meta).toBeUndefined();
 
     // Huge query tokens must be bounded in display length (<= 128 chars) and total bytes so explain: true stays small.
     const giant = 'x'.repeat(55_000);

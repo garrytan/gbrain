@@ -16,7 +16,7 @@ Use this map to find the right doc in one jump. Start with the track that matche
 1. [Agent operating protocol](../AGENTS.md) and [agent install guide](../INSTALL_FOR_AGENTS.md) — step-by-step harness install and lookup rules.
 2. [MCP overview](mcp/README.md) — connect [Claude Code](mcp/CLAUDE_CODE.md), [Codex](mcp/CODEX.md), [ChatGPT](mcp/CHATGPT.md), [Claude Desktop](mcp/CLAUDE_DESKTOP.md), [OpenClaw](mcp/OPENCLAW.md), [Grok](mcp/GROK.md), [Hermes](mcp/HERMES.md), or [OpenCode](mcp/OPENCODE.md).
 3. [Connect a coding agent](tutorials/connect-coding-agent.md) — end-to-end walkthrough for local coding agents.
-4. [Hosted and remote MCP](guides/hosted-harness-access.md) — expose a brain over HTTPS ([remote MCP](guides/remote-mcp.md), [deploy](mcp/DEPLOY.md), [admin](mcp/ADMIN.md)).
+4. [Hosted and remote MCP](guides/hosted-harness-access.md) — expose a brain over HTTPS ([remote MCP](guides/remote-mcp.md), [deploy](mcp/DEPLOY.md), [admin](mcp/ADMIN.md)), or run the isolated [standalone relay MCP](guides/relay-mcp.md) (`gbrain relay`).
 5. [Tool reference](mcp/TOOL_REFERENCE.md) and [full tool catalog](TOOL_CATALOG.md) — 35-tool starter surface, opt-in packs, and full MCP catalog.
 6. [Agent operator protocol](protocol/AGENT_OPERATOR_v1.md) — machine-readable error envelopes, notices, exit codes, and [memory verbs](protocol/MEMORY_VERBS_v1.md).
 
@@ -26,7 +26,7 @@ Use this map to find the right doc in one jump. Start with the track that matche
 2. [Health checks](GBRAIN_VERIFY.md), [troubleshooting](guides/troubleshooting.md), [repair guide](guides/repair.md), [credential vault](guides/credential-vault.md), and [error codes](guides/error-codes.md).
 3. [Search modes](guides/search-modes.md), [evidence delivery](evidence-delivery.md), [conversation archive](guides/conversation-archive.md), [chat connectors](guides/chat-connectors.md), and [published works catalog](guides/published-works.md).
 4. [Schemas and page anatomy](guides/page-anatomy.md) — [recommended schema](GBRAIN_RECOMMENDED_SCHEMA.md), [schema authoring tutorial](schema-author-tutorial.md), and [access designations](guides/access-designations.md).
-5. [Operations runbooks](operations/spend-controls.md) — [spend controls](operations/spend-controls.md), [backups](operations/backup-check.md), [cron scheduling](guides/cron-schedule.md), [stability policy](STABILITY.md), and [upgrades](UPGRADING_DOWNSTREAM_AGENTS.md).
+5. [Operations runbooks](operations/spend-controls.md) — [spend controls](operations/spend-controls.md), [local usage ledger](guides/usage-ledger.md), [backups](operations/backup-check.md), [cron scheduling](guides/cron-schedule.md), [stability policy](STABILITY.md), and [upgrades](UPGRADING_DOWNSTREAM_AGENTS.md).
 6. [AI providers](ai-providers/google.md) — [Google](ai-providers/google.md), [Claude CLI](ai-providers/claude-cli.md), [local reranker](ai-providers/llama-server-reranker.md), and [TypeSafe / System One](ai-providers/typesafe.md).
 
 ## 4. Contributors

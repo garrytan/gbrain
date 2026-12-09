@@ -3,8 +3,9 @@
  * workflow files, on the generated operation-loader lines (an operation named like a secret, such as reveal_secret),
  * on five Rust type annotations or match arms that read like `key: &RelationshipKey,` (each scoped to its own file),
  * and on the Rust store landing's lines that read like keys, private-key headers, phone numbers or card numbers (29 more
- * entries, each scoped to one file and anchored at both ends), on the persistence journal's claim line, and on the doctor
- * goldens' `"key": "fences/deterministic",` page slug, and nothing else. gstack (lib/pregate/allowlist.ts) tests an entry's pattern anchored at the
+ * entries, each scoped to one file and anchored at both ends), on the persistence journal's claim line, on the
+ * persistence-claims claim-stamp line and the access-token, census and continuation lines master's RP-adjacent landings
+ * added, and on the doctor goldens' `"key": "fences/deterministic",` page slug, and nothing else. gstack (lib/pregate/allowlist.ts) tests an entry's pattern anchored at the
  * finding's column in the added line, as `^(?:pattern)(?![\w-])`; for `env.kv` that column is the value after
  * `key: `. This file applies the same anchoring to every cache-key line in .github/workflows (each must be covered)
  * and to secret-shaped values (none may be).
@@ -326,8 +327,8 @@ describe('pregate allowlist: the persistence journal claim statement (for the RP
   const rows = policy.allowlist.filter(e => e.paths?.includes(FILE));
   const entry = rows[0]!;
 
-  test('exactly one entry for the file, env.kv, one exact path, no glob, anchored at both ends, and nothing after the Rust entries', () => {
-    expect(policy.allowlist).toHaveLength(ORIGINAL + 29 + 2);
+  test('exactly one entry for the file, env.kv, one exact path, no glob, anchored at both ends, and the original journal entry position', () => {
+    expect(policy.allowlist).toHaveLength(ORIGINAL + 29 + 1 + 9 + 8 + 1);
     expect(policy.allowlist[ORIGINAL + 29]).toBe(entry);
     expect(rows).toHaveLength(1);
     expect(entry.finding).toBe('env.kv');
@@ -343,7 +344,142 @@ describe('pregate allowlist: the persistence journal claim statement (for the RP
       `$2::uuid,claim_expires_at=now(),`, `"${secret}",`, pemBody, `'${secret}'`,
     ]) expect({ probe, covered: anchored(entry.pattern, probe) }).toEqual({ probe, covered: false });
     expect(new RegExp(entry.pattern!).test(`execution_token="${secret}",claim_expires_at=now(),`)).toBe(false);
+
+    // Nine exact code and fixture entries cover fourteen findings.
+    const CASES = [
+      {
+        "path": "src/core/engine-sql/persistence-claims.ts",
+        "finding": "env.kv",
+        "value": "$2::uuid,claim_expires_at=now()+($3::double precision*interval '1 millisecond'),",
+        "occurrences": 1
+      },
+      {
+        "path": "src/core/rust-engine/members/access.ts",
+        "finding": "env.kv",
+        "value": "access_control',",
+        "occurrences": 1
+      },
+      {
+        "path": "src/core/rust-engine/owner-ipc/confirming-reads.ts",
+        "finding": "env.kv",
+        "value": "listAccessTokens',",
+        "occurrences": 2
+      },
+      {
+        "path": "src/core/rust-engine/owner-ipc/confirming-reads.ts",
+        "finding": "env.kv",
+        "value": "countOauthAccessTokens',",
+        "occurrences": 1
+      },
+      {
+        "path": "test/engine-parity/wake-forget-direct.test.ts",
+        "finding": "env.kv.js",
+        "value": "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0';",
+        "occurrences": 1
+      },
+      {
+        "path": "test/fixtures/goldens/exports/types.json",
+        "finding": "env.kv",
+        "value": "(nowEpochSeconds: number) => Promise<number>\",",
+        "occurrences": 4
+      },
+      {
+        "path": "test/fixtures/goldens/sql-text/_classification.json",
+        "finding": "env.kv",
+        "value": "out-of-scope:part5 ../engine-sql/access-credentials (typed engine member family; facade extraction preserves the existing call boundary and this census entry)\",",
+        "occurrences": 2
+      },
+      {
+        "path": "test/fixtures/goldens/sql-text/_classification.json",
+        "finding": "env.kv",
+        "value": "out-of-scope:part5 ../engine-sql/access-tokens (typed engine member family; facade extraction preserves the existing call boundary and this census entry)\",",
+        "occurrences": 1
+      },
+      {
+        "path": "test/helpers/postgres-engine-sql-cases.ts",
+        "finding": "env.kv",
+        "value": "out-of-scope:part5 ../engine-sql/access-credentials (typed engine member family; facade extraction preserves the existing call boundary and this census entry)',",
+        "occurrences": 1
+      }
+    ];
+
+    for (const [index, item] of CASES.entries()) {
+        const entry = policy.allowlist[ORIGINAL + 29 + 1 + index]!;
+        expect(entry.finding).toBe(item.finding);
+        expect(entry.paths).toEqual([item.path]);
+        expect(entry.pattern!.startsWith('^') && entry.pattern!.endsWith('$')).toBe(true);
+        expect(entry.reason.startsWith(`${item.occurrences} occurrence`)).toBe(true);
+        expect(entry.reason.length).toBeGreaterThan(20);
+        expect(anchored(entry.pattern, item.value)).toBe(true);
+        for (const value of [
+          `x${item.value}`, `${item.value} x`, `${item.value}${secret}`,
+          `"${secret}", ${item.value}`, `"${secret}",`, secret,
+          item.value.slice(0, -1),
+        ]) expect({ value, covered: anchored(entry.pattern, value) }).toEqual({ value, covered: false });
+    }
   });
+
+  const CONTINUATION = [
+    {
+      "path": "src/core/engine-sql/jobs.ts",
+      "finding": "env.kv",
+      "value": "claim_generation + 1,"
+    },
+    {
+      "path": "src/core/persistence/sync-holds.ts",
+      "finding": "env.kv",
+      "value": "fence_repair' | 'content_repair', value: object): Promise<boolean> {"
+    },
+    {
+      "path": "src/core/rust-engine/owner-ipc/typed-member-classes.ts",
+      "finding": "env.kv",
+      "value": "listAccessTokens', setAccessTokenMinTrust: 'listAccessTokens',"
+    },
+    {
+      "path": "src/core/rust-engine/owner-ipc/typed-member-classes.ts",
+      "finding": "env.kv",
+      "value": "countOauthAccessTokens',"
+    },
+    {
+      "path": "src/core/rust-engine/owner-ipc/typed-member-classes.ts",
+      "finding": "env.kv",
+      "value": "listAccessTokens',"
+    },
+    {
+      "path": "test/engine-parity/attest-rights.test.ts",
+      "finding": "env.kv",
+      "value": "shown(await engine.readAccessTokenAttest(live), 'revoked_at'),"
+    },
+    {
+      "path": "test/engine-parity/link-reads.test.ts",
+      "finding": "env.kv",
+      "value": "note:false');"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/vectors.ts",
+      "finding": "env.kv",
+      "value": "storePagePolicy('searchTakesVector', o.excludePrivate, { callerReaders: true }) ?? null,"
+    }
+  ];
+  test.each(CONTINUATION.map((item, index) => ({ ...item, index })))(
+    'covers exact continuation suffix $index in $path and rejects credential extensions',
+    ({ index, ...item }) => {
+      const entry = policy.allowlist[ORIGINAL + 29 + 1 + 9 + index]!;
+      expect(entry).toBeDefined();
+      if (!entry) return;
+      expect(entry.finding).toBe(item.finding);
+      expect(entry.paths).toEqual([item.path]);
+      expect(entry.pattern).toBe(`^${item.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+      expect(entry.reason.length).toBeGreaterThan(20);
+      expect(anchored(entry.pattern, item.value)).toBe(true);
+      for (const value of [
+        `x${item.value}`, `${item.value} x`, `${item.value}${secret}`,
+        `"${secret}", ${item.value}`, `"${secret}", // ${item.value}`, secret,
+        item.value.slice(0, -1),
+      ]) expect({ value, covered: anchored(entry.pattern, value) }).toEqual({ value, covered: false });
+    },
+  );
+
 });
 
 describe('pregate allowlist: the doctor goldens\' fences/deterministic page slug', () => {

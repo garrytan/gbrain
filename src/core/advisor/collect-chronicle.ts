@@ -12,6 +12,9 @@ import {
 import { describeChronicleActivity, readChronicleLedgerStats } from '../chronicle/ledger-stats.ts';
 import { CHRONICLE_REASONS, chronicleBackfillArgv } from '../chronicle/reasons.ts';
 import { chroniclePageDate } from '../chronicle/eligibility.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
+import { callerAccessAllowedSql, privatePagesFilterForCaller, readHonorAliases, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import type { Action } from '../agent-output.ts';
 import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 
@@ -106,23 +109,42 @@ export const collectChronicle: AdvisorCollector = {
   id: 'chronicle',
   collect: async (ctx: AdvisorContext): Promise<AdvisorFinding[]> => {
     const findings: AdvisorFinding[] = [];
+    const isRemote = ctx.remote !== false;
+    const scopedSources = ctx.allowedSources;
+    const remoteAuthorized = !isRemote || Boolean(scopedSources && scopedSources.length > 0);
+    const excludePrivate = isRemote && remoteAuthorized ? await resolveExcludePrivatePages(ctx.engine, true) : false;
+    if (excludePrivate) await readHonorAliases(ctx.engine);
 
     // 1. Unresolved ontology conflicts.
-    try {
-      const conflicts = await ctx.engine.findOntologyConflicts({ minConfidence: 0.5 });
-      if (conflicts.length > 0) {
-        findings.push({
-          id: 'ontology_conflicts',
-          severity: 'warn',
-          title: `${conflicts.length} entity dimension(s) have conflicting current values`,
-          detail: conflicts.slice(0, 5).map((c) => `${c.entity_slug}.${c.dimension}`).join(', '),
-          fix: { command_argv: ['gbrain', 'ontology-contradictions'] },
-          collector: 'chronicle',
-          ask_user: false,
+    // Fail-closed for remote callers without a resolved source grant and apply the
+    // same source, visibility, diary, and privacy policy as the ontology_conflicts op.
+    if (remoteAuthorized) {
+      try {
+        const rawConflicts = await ctx.engine.findOntologyConflicts({
+          minConfidence: 0.5,
+          ...(scopedSources ? { sourceIds: [...scopedSources] } : {}),
+          ...(isRemote ? { visibility: worldOnlyFacts(true) ? ['world'] : undefined, excludeDiary: true, excludePrivate } : {}),
         });
+        const conflicts = isRemote
+          ? rawConflicts
+              .filter((c) => !c.entity_slug.startsWith('life/diary/'))
+              .map((c) => ({ ...c, values: c.values.filter((v) => !(v.source ?? '').startsWith('life/diary/')) }))
+              .filter((c) => new Set(c.values.map((v) => v.value)).size >= 2)
+          : rawConflicts;
+        if (conflicts.length > 0) {
+          findings.push({
+            id: 'ontology_conflicts',
+            severity: 'warn',
+            title: `${conflicts.length} entity dimension(s) have conflicting current values`,
+            detail: conflicts.slice(0, 5).map((c) => `${c.entity_slug}.${c.dimension}`).join(', '),
+            fix: { command_argv: ['gbrain', 'ontology-contradictions'] },
+            collector: 'chronicle',
+            ask_user: false,
+          });
+        }
+      } catch {
+        // Ontology columns may be absent on a brain that hasn't migrated; ignore.
       }
-    } catch {
-      // Ontology columns may be absent on a brain that hasn't migrated; ignore.
     }
 
     // 2. Recent meetings, conversations and calendar events not yet in the timeline (coverage gap).

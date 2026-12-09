@@ -971,6 +971,7 @@ test/keyword-statement-timeout-knob-6495.test.ts
 test/keyword-timeout-negative-cache-6495.test.ts
 test/keyword-timeout-rerun-7082.test.ts
 test/known-as-of-owner-r94.test.ts
+test/known-as-of-rederive-hiding-11212.test.ts
 test/label-only-repairs.test.ts
 test/label-repair-derived-stamps-gst2603.test.ts
 test/labelled-only-owner-snapshot.test.ts
@@ -1307,9 +1308,11 @@ test/persistence-capacity-notices.test.ts
 test/persistence-commit-durability.test.ts
 test/persistence-deactivate.test.ts
 test/persistence-diagnostics.test.ts
+test/persistence-drift-classifier.test.ts
 test/persistence-edit-embedding-reuse.test.ts
 test/persistence-effect-claim-loss.test.ts
 test/persistence-embedding-noop-settle.test.ts
+test/persistence-fast-import-head.test.ts
 test/persistence-file-import.test.ts
 test/persistence-git-subdir-origin.test.ts
 test/persistence-graph-publication.test.ts
@@ -1342,6 +1345,7 @@ test/persistence-sync-holds.test.ts
 test/persistence-sync-lease.test.ts
 test/persistence-sync-metafile-pages.test.ts
 test/persistence-topology-recovery-unmanaged.test.ts
+test/persistence-uncommitted-precheck.test.ts
 test/persistence-write-interrupted.test.ts
 test/persistence-write-stall.test.ts
 test/persistence-writer-fences.test.ts
@@ -1653,6 +1657,7 @@ test/trust-held-removals.test.ts
 test/trust-keep-maintenance-reimport-8352.test.ts
 test/trust-owner-actions.test.ts
 test/trust-release-strict-home-gst2676.test.ts
+test/trust-relower-managed-sync-children.test.ts
 test/trust-relower-owner-decision-10178.test.ts
 test/unbound-source-6536.test.ts
 test/unfinished-effects-index-repair-v355.test.ts

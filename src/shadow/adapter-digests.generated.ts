@@ -333,7 +333,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs.ts", "bc6cb9226d52765cf8d6f9964850910025d4f2ebc9e9af2dfc4a544988860b14"],
 
-  ["store-members/keyword.ts", "621a7f94129b6e287017a5b48ac5e4044f8307d391095a4fda36580cb6f10ab0"],
+  ["store-members/keyword.ts", "dfc5a8eaf41c66a4dc2eaecf6c4314ef05ddd2b1bdedc7a5fc46176707dce161"],
 
   ["store-members/label-door.ts", "f626b9b2678bcc3df670e47bce36b82c81c038a284376a242af36bdd391ffcff"],
 
@@ -427,7 +427,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pinned-questions.ts", "caed1d3a094fa975bb123ac5c40e77f2aeafc9db261dd8ddc0472636478f1cc1"],
 
-  ["store-members/private-provenance.ts", "2ce95eee2901ed8c74a676398b9dc1a52fe419e9315251508907487e1608a3d9"],
+  ["store-members/private-provenance.ts", "a697f2026eb56aa0f4e23d5fdbbe73ad59e0b7fd31fac188e016a66aaf7eccb1"],
 
   ["store-members/projection-rebuild.ts", "150a4eb89fa832a4b1308e55aaf3871457e4bf63ee36eb52b1b9140462536f0a"],
 
@@ -519,7 +519,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/takes-reads.ts", "95cc61c538b7e585cc114b6d766c42ab94a0b5f0a0c861bd66a49232ce202893"],
 
-  ["store-members/takes.ts", "73a23effd38d9de3ac8475e0b619808bbb101fe1754295fd96dd9ff4925c9d9d"],
+  ["store-members/takes.ts", "b37a63b26bd97df711d67a91470de3fcb74245b7abad36c73ad2a643a55c9f1c"],
 
   ["store-members/telemetry.ts", "22652fcc7fed74d3a5889cd2ab67b057d3e5baba72546f72345afa0f54b75266"],
 
@@ -547,7 +547,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/twin-merge.ts", "e6b902e623a6faa6f1c34357330490b212d676b8a829076b31f7ff72068903ef"],
 
-  ["store-members/vectors.ts", "954bfb5330e78921804cbc3a618cc82e8aafbdfcf8ee27dc10dc26fe4301ad31"],
+  ["store-members/vectors.ts", "7130f4497a0fd3324700640cd9185cb8ace56177cadbcd5d0dc25a62febd6fe0"],
 
   ["store-members/versions.ts", "2efa696704cd527ff98c9b5d5bc760c230eab5830361af15a958270a44cef04f"],
 
@@ -581,7 +581,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/writer-release.ts", "69c2be205f384176d42841fa6fb630617b3e077077986e2eea22ef814e95e593"],
 
-  ["store-members/writer-status.ts", "9e53918a3be06ae6989fce1a1e4b1451f1fdc628c907a8a22bcfd4feca685479"],
+  ["store-members/writer-status.ts", "555e5e4fa2dfb5057b0dd5b286d7b04d1b95e49abec1c30585a38e6f01caf89f"],
 
   ["store.ts", "ff148cc813b99134a49d930f7fe34e6c4fdf1656d3f100a006ae5aceb3d216b9"],
 ];

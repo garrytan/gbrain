@@ -21,7 +21,7 @@ import { ignoredPrivacyLabelSql, NOTICE_READ_TIMEOUT_MS, privacyLabelKeySql, SCA
  * `statement_timeout` on Postgres; PGLite ignores it). The engine passes itself so the bound holds as before.
  */
 export interface TimedRawRead {
-  executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number }): Promise<R[]>;
+  executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean }): Promise<R[]>;
 }
 
 /** The newest mention pass time (ISO, UTC, whole seconds) over every source or one source; null when no pass ran. */
@@ -523,7 +523,7 @@ export interface ExtractionLagCounts { total: number; stale: number; attendance_
 export async function readExtractionLagCounts(exec: TimedRawRead, q: ExtractionLagQuery): Promise<ExtractionLagCounts | undefined> {
   const { timeoutMs, ...shape } = q;
   const { text, params } = extractionLagStatement(shape);
-  return (await exec.executeRaw<ExtractionLagCounts>(text, params, { timeoutMs: timeoutMs ?? 10_000 }))[0];
+  return (await exec.executeRaw<ExtractionLagCounts>(text, params, { timeoutMs: timeoutMs ?? 10_000, jitOff: true }))[0];
 }
 
 export interface IgnoredLabelPageRow { type: string | null; frontmatter: Record<string, unknown> | null }

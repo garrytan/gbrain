@@ -58,7 +58,10 @@ import { fileMatchesSnapshot, protectedLocalEdit } from './page-prepare.ts';
 import { blobAt, blobText, commitMessage, commitParent, headBlob, headCommit, landedCommit, operationMarkerPaths, unmergedPath } from './pending-import.ts';
 import { ledgerLocation, messageDigest, readLedger } from '../git/commit-ledger.ts';
 import { adoptedBy, localEditAdoptionCommit, type GitCommitNote } from './effect-model.ts';
-import { claimOwner } from './claim-phase.ts';
+import { claimOwner, type ClaimPhaseClock } from './claim-phase.ts';
+import { writeSwitchOn } from './switches.ts';
+import { readBoundedRegularFile } from './drift-classify.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import { EDGE_WHITESPACE } from '../edge-whitespace.ts';
 
@@ -75,7 +78,7 @@ const LOCK_RETRY_MS = 10_000;
 const PUBLISHING_WAIT_MS = 120_000;
 /** Earlier stored revisions a stale editor save is compared with. */
 const STALE_REVISIONS = 50;
-const ADOPTING_OPERATIONS: readonly string[] = ['remember', 'capture', 'add_timeline_entry'];
+const ADOPTING_OPERATIONS: readonly string[] = ['remember', 'capture', 'add_timeline_entry', 'append_page'];
 
 /** Test seams: `beforePublish` runs between the adoption's preparation and its publication, with the file's path; `maxWaitMs` lowers the quiet-wait cap. */
 export const localEditAdoptionSeams: { beforePublish?: (path: string) => void | Promise<void>; maxWaitMs?: number } = {};
@@ -186,8 +189,8 @@ async function adoptionIntent(engine: BrainEngine, row: WriteRequest, target: Lo
  * true when `path` has unmerged stages or an operation is in progress, or when git cannot tell. Checked at admission and
  * again in the publication transaction, since either can start in between.
  */
-export async function conflictOrOperation(root: string, path: string): Promise<boolean> {
-  return await unmergedPath(root, path) !== false || (await operationMarkerPaths(root))?.every(marker => !existsSync(marker)) !== true;
+export async function conflictOrOperation(root: string, path: string, signal?: AbortSignal): Promise<boolean> {
+  return await unmergedPath(root, path, signal) !== false || (await operationMarkerPaths(root, signal))?.every(marker => !existsSync(marker)) !== true;
 }
 
 /** Whether the caller still holds the claim its refusal is being answered under (a cancelled caller adopts nothing). */
@@ -271,7 +274,7 @@ export async function adoptionRecoveryEvidence(engine: BrainEngine, row: WriteRe
 }
 
 /** Claims, prepares and publishes the admitted adoption, retrying while another owner task holds the worktree lock. */
-async function publishAdoption(engine: BrainEngine, caller: WriteRequest, admitted: WriteRequest, path: string): Promise<WriteRequest> {
+async function publishAdoption(engine: BrainEngine, caller: WriteRequest, admitted: WriteRequest, path: string, clock?: ClaimPhaseClock): Promise<WriteRequest> {
   const { finishUnpublishedFailure, publishMutation } = await import('./coordinator.ts');
   const { prepareManagedFileRepairMutation } = await import('./file-repair.ts');
   const deadline = Date.now() + LOCK_RETRY_MS;
@@ -288,8 +291,8 @@ async function publishAdoption(engine: BrainEngine, caller: WriteRequest, admitt
     try {
       const prepared = await prepareManagedFileRepairMutation(engine, claimed, { engine: engine.kind } as GBrainConfig);
       await localEditAdoptionSeams.beforePublish?.(path);
-      row = await publishMutation(engine, claimed, prepared);
-    } catch (error) { row = await finishUnpublishedFailure(engine, claimed, error, 'preparation'); }
+      row = await publishMutation(engine, claimed, prepared, undefined, {}, clock);
+    } catch (error) { row = await finishUnpublishedFailure(engine, claimed, error, 'preparation', clock); }
     // #8755: any release is retried, a publication recovery requeued after the adoption's commit landed included.
     if (isTerminal(row) || Date.now() > deadline || row.state !== 'queued') return row;
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -324,9 +327,10 @@ async function settleAdoption(engine: BrainEngine, row: WriteRequest): Promise<W
  * is adopted and the write queued to prepare again, `error` when the adoption found the file changed under it (the
  * write ends with that refusal), null when the write keeps its own refusal.
  */
-export async function adoptLocalEdit(engine: BrainEngine, row: WriteRequest, error: unknown): Promise<{ released: WriteRequest } | { claimLost: WriteRequest } | { error: OperationError } | null> {
+export async function adoptLocalEdit(engine: BrainEngine, row: WriteRequest, error: unknown, clock?: ClaimPhaseClock): Promise<{ released: WriteRequest } | { claimLost: WriteRequest } | { error: OperationError } | null> {
   const target = (error as { localEdit?: LocalEditTarget } | null)?.localEdit;
-  if (!target || !(error instanceof OperationError) || error.code !== 'source_changed' || error.detail !== 'file_database_drift' || error.reason
+  if (!target || !(error instanceof OperationError) || error.code !== 'source_changed' || error.detail !== 'file_database_drift'
+    || (error.reason !== undefined && error.reason !== 'uncommitted_local_edit')
     || !ADOPTING_OPERATIONS.includes(row.operation) || (row.target_kind ?? 'page') !== 'page' || !row.worktree_id || row.intent?.adopted_local_edit
     || publicationGroupKey(row) !== null || !await adoptLocalEditsOn(engine, row.source_id)) return null;
   const binding = await getWorktreeBinding(engine, row.source_id);
@@ -336,7 +340,27 @@ export async function adoptLocalEdit(engine: BrainEngine, row: WriteRequest, err
   try {
     if (!await settled(target.path, await quietMs(engine)) || !await callerHolds(engine, row)) return null;
     admission = await adoptionIntent(engine, row, target, binding);
-    if (!admission) return null;
+    if (!admission) {
+      // Gap A2: if the local edit was committed to Git while waiting for quiet, release once so re-preparation runs fast-import or pending_import instead of stale drift.
+      // silent-read-ok: switch fallback defaults off
+      if (!row.intent?.mid_settle_requeued && insideGitCheckout(binding.local_path) && await writeSwitchOn(engine, 'fast_import_ahead').catch(err => { rethrowCapabilityRefusal(err); return false; })) {
+        const currentHead = await headBlob(target.root, target.path);
+        const bounded = currentHead ? await readBoundedRegularFile(target.root, target.path, PAGE_MAX_BYTES) : null;
+        const disk = bounded?.ok ? bounded.bytes : null;
+        if (currentHead && disk && gitBlobOid(disk, currentHead.length === 64 ? 'sha256' : 'sha1') === currentHead) {
+          const kept = await engine.transaction(async tx => {
+            await declarePersistenceProtocol(tx);
+            const [held] = await tx.executeRaw(`UPDATE persistence_requests SET intent=intent||$3::text::jsonb WHERE id=$1::uuid AND execution_token=$2::uuid AND state='running' RETURNING id`,
+              [row.id, row.execution_token, JSON.stringify({ mid_settle_requeued: true })]);
+            if (held) await releaseUnpublishedClaim(tx, row, 'local_edit_committed_mid_settle');
+            return !!held;
+          });
+          const current = (await getWriteRequestById(engine, row.id))!;
+          return kept ? { released: current } : { claimLost: current };
+        }
+      }
+      return null;
+    }
     const params = admission.params;
     const ctx = { engine, sourceId: row.source_id, remote: false, dryRun: false, config: { engine: engine.kind } as GBrainConfig,
       logger: { info() {}, warn() {}, error() {} } } as OperationContext;
@@ -346,9 +370,9 @@ export async function adoptLocalEdit(engine: BrainEngine, row: WriteRequest, err
       const prepared = await preparePageAdmission(ctx, { operation: 'put_page', params, managedFileImport: true });
       return prepared.prior ? null : admitWrite(engine, prepared.admission);
     });
-  } catch (failure) { logAdoption(row, 'admission_failed', failure); return null; }
+  } catch (failure) { rethrowCapabilityRefusal(failure); logAdoption(row, 'admission_failed', failure); return null; }
   if (!admitted) return null;
-  const done = await settleAdoption(engine, await publishAdoption(engine, row, admitted, target.path));
+  const done = await settleAdoption(engine, await publishAdoption(engine, row, admitted, target.path, clock));
   if (done.state === 'committed') {
     // #8755: the release is fenced on the caller's token; a claim lost meanwhile is reported as lost, never as released.
     const kept = await engine.transaction(async tx => {

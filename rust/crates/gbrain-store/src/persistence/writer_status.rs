@@ -155,7 +155,7 @@ pub(crate) fn writer_diagnostic_rows_in(
         .iter()
         .map(|r| (r.id.as_str(), r.created_at_us))
         .collect();
-    let mut groups: BTreeMap<(&str, &str), (usize, i64)> = BTreeMap::new();
+    let mut groups: BTreeMap<(&str, &str), (usize, i64, usize)> = BTreeMap::new();
     for e in &effects {
         let settled = e
             .data
@@ -167,18 +167,31 @@ pub(crate) fn writer_diagnostic_rows_in(
         if e.state == "committed" || settled {
             continue;
         }
+        let pinned = e.kind == "git"
+            && e.data
+                .as_object()
+                .is_some_and(|d| d.contains_key("head_pin") || d.contains_key("head_pins"));
         let g = groups
             .entry((e.kind.as_str(), e.state.as_str()))
-            .or_insert((0, i64::MAX));
+            .or_insert((0, i64::MAX, 0));
         g.0 += 1;
+        if pinned {
+            g.2 += 1;
+        }
         g.1 = g.1.min(*at);
     }
     let effect_rows: Vec<Value> = groups
         .iter()
-        .map(|((kind, state), (count, oldest))| {
-            json!({ "kind": kind, "state": state, "count": count, "oldest_at": iso(*oldest) })
+        .map(|((kind, state), (count, oldest, pinned))| {
+            json!({ "kind": kind, "state": state, "count": count, "oldest_at": iso(*oldest), "pinned_count": pinned })
         })
         .collect();
+
+    // `fast_import_head` requests still outstanding or carrying a recovery record (the inline fast-import's drain).
+    let fast_import_active = requests
+        .iter()
+        .filter(|r| r.operation == "fast_import_head" && (outstanding(r) || !extra_is_null(r, "recovery")))
+        .count();
 
     let failures: Vec<Value> = requests
         .iter()
@@ -211,6 +224,7 @@ pub(crate) fn writer_diagnostic_rows_in(
         "queue": queue,
         "effects": effect_rows,
         "failures": failures,
+        "fast_import_active": fast_import_active,
     }))
 }
 
