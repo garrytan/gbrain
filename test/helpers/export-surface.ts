@@ -115,7 +115,7 @@ function normalizeOutsideLiteralTokens(text: string, normalize: (safeText: strin
   }
   safeText += text.slice(cursor);
   const literalToken = `${prefix}\\d+__`;
-  return literals.reduce((normalized, literal, index) => normalized.replaceAll(`${prefix}${index}__`, literal), normalize(safeText, literalToken));
+  return literals.reduce((normalized, literal, index) => normalized.replaceAll(`${prefix}${index}__`, () => literal), normalize(safeText, literalToken));
 }
 
 function normalizeLiteralUnionOrder(text: string, literalToken: string): string {
