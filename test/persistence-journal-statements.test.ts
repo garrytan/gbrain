@@ -179,7 +179,7 @@ describe('written-out write-journal statements', () => {
     AND NOT COALESCE(${UNRESOLVED_CALLER_REFUSAL_SQL('r')}, false)
     ${OPEN_SYNC_CURSOR_EXCLUSION('r')}
     ${NEWEST_SYNC_RECEIPT_EXCLUSION('r')}
-    ORDER BY sequence LIMIT 100`);
+    ORDER BY completed_at, sequence LIMIT 100`);
     expect(RECEIPT_COMPACTION_CANDIDATES_SQL).toContain(`AND NOT EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.state<>'committed')
       ${OPEN_SYNC_CURSOR_EXCLUSION('r')}
       AND r.id NOT IN`);
@@ -200,7 +200,7 @@ describe('written-out write-journal statements', () => {
       ${TRUE_UP_CLAMP_SQL('SELECT count(*) FROM d JOIN persistence_counters c ON c.key=d.key WHERE d.freed>c.terminal_bytes')}
       SELECT COALESCE(SUM(freed),0)::text AS freed FROM done`);
     const principalNet = COMPACTED_RECEIPT_BYTES_SQL('w', 'e');
-    expect(CAPACITY_PRINCIPAL_DAYS_SQL).toContain(`e AS (SELECT request_id,SUM(${EFFECT_BYTES_SQL}) AS bytes FROM persistence_effects`);
+    expect(CAPACITY_PRINCIPAL_DAYS_SQL).toContain(`LEFT JOIN LATERAL (SELECT SUM(octet_length(pe.data::text)+octet_length(pe.kind)+1024) AS bytes FROM persistence_effects pe WHERE pe.request_id=w.id) e ON true`);
     expect(CAPACITY_PRINCIPAL_DAYS_SQL).toContain(`COALESCE(SUM(${principalNet}),0)::text AS net`);
     expect(CAPACITY_PRINCIPAL_DAYS_SQL).toContain(`COALESCE(SUM(${principalNet}) FILTER (WHERE w.created_at>now()-interval '1 day'),0)::text AS recent_net`);
     expect(CAPACITY_RECLAIM_SQL).toContain(`e AS (SELECT request_id,SUM(${EFFECT_BYTES_SQL}) AS bytes,`);
