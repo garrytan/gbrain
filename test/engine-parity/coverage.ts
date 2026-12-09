@@ -28,7 +28,7 @@
  */
 import ts from 'typescript';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { PARITY_ARMS, armHas, missingCapability, type EngineCapability, type ParityArmName } from './arm-capabilities.ts';
 import { rustRefusal } from './rust-arm.ts';
 
@@ -357,7 +357,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
  * Callable members of `interface BrainEngine`, in declaration order (`kind` excluded): its own members, then those of
  * the interfaces it extends (src/core/engine-members/*.ts, in `extends` order).
  */
-export function interfaceMethods(): string[] {
+export function interfaceMethods(augmentationFiles = [join(REPO, 'src/core/rust-engine/register-people-promotion-receipts.ts')]): string[] {
   const names: string[] = [];
   const declared = new Map<string, ts.InterfaceDeclaration>();
   const load = (file: string) => {
@@ -367,8 +367,27 @@ export function interfaceMethods(): string[] {
   };
   load(ENGINE_FILE);
   for (const entry of readdirSync(MEMBERS_DIR).filter((f) => f.endsWith('.ts')).sort()) load(join(MEMBERS_DIR, entry));
+  const augmentations = new Map<string, ts.InterfaceDeclaration[]>();
+  const interfaceFiles = new Set([ENGINE_FILE, ...readdirSync(MEMBERS_DIR)
+    .filter((f) => f.endsWith('.ts')).map((f) => join(MEMBERS_DIR, f))].map((f) => resolve(f)));
+  for (const file of augmentationFiles) {
+    const sf = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+    sf.forEachChild((node) => {
+      if (!ts.isModuleDeclaration(node) || !ts.isStringLiteral(node.name)
+        || !(ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Ambient)
+        || !node.body || !ts.isModuleBlock(node.body)) return;
+      const target = resolve(dirname(file), node.name.text);
+      if (!interfaceFiles.has(target)) return;
+      for (const member of node.body.statements) {
+        if (!ts.isInterfaceDeclaration(member)) continue;
+        const original = declared.get(member.name.text);
+        if (!original || resolve(original.getSourceFile().fileName) !== target) continue;
+        augmentations.set(member.name.text, [...(augmentations.get(member.name.text) ?? []), member]);
+      }
+    });
+  }
   const walk = (node: ts.InterfaceDeclaration) => {
-    for (const member of node.members) {
+    for (const member of [node, ...(augmentations.get(node.name.text) ?? [])].flatMap((part) => [...part.members])) {
       if (!member.name || !ts.isIdentifier(member.name)) continue;
       const callable = ts.isMethodSignature(member)
         || (ts.isPropertySignature(member) && member.type !== undefined && ts.isFunctionTypeNode(member.type));
@@ -446,8 +465,7 @@ export function legacyMethods(methods: readonly string[]): Set<string> {
 
 export interface CoverageReport { methods: string[]; covered: string[]; text: string }
 
-export function buildCoverage(): CoverageReport {
-  const methods = interfaceMethods();
+export function buildCoverage(methods = interfaceMethods()): CoverageReport {
   const family = new Map<string, string>();
   for (const [name, members] of Object.entries(FAMILIES)) {
     for (const m of members) {

@@ -5,9 +5,7 @@ import { peoplePromotionsPendingCheck } from '../../src/commands/doctor/checks/p
 const { parityTest } = parityArms(testBackends());
 const row = (id: string, candidate = 'cand') => ({ id, source_id: 'default', source_incarnation: 'inc', candidate_id: candidate,
   digest: 'digest', mode: 'create' as const, target_slug: 'people/example', plan: { moves: [], example: true } });
-const members = ['readPeoplePromotionReceipt', 'listPendingPeoplePromotions', 'insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt',
-  'acquirePeoplePromotionLease', 'releasePeoplePromotionLease'] as const;
-parityTest('promotion receipts keep claims, conditional leases, patches and doctor warnings', { methods: [...members], timeout: 60000 }, async engine => {
+parityTest('promotion receipts keep claims, conditional leases, patches and doctor warnings', { methods: ['readPeoplePromotionReceipt', 'listPendingPeoplePromotions', 'insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt', 'acquirePeoplePromotionLease', 'releasePeoplePromotionLease'], timeout: 60000 }, async engine => {
   expect(await engine.insertPeoplePromotionReceipt(row('one'))).toBe(true);
   expect(await engine.insertPeoplePromotionReceipt(row('two'))).toBe(false);
   expect((await engine.readPeoplePromotionReceipt({ sourceId: 'default', candidateId: 'cand', digest: 'digest' }))?.id).toBe('one');
@@ -33,7 +31,7 @@ parityTest('promotion receipts keep claims, conditional leases, patches and doct
   expect(await engine.readPeoplePromotionReceipt({ id: 'one', excludeInvalidated: true })).toBeNull();
   return { state: result?.state, page_revision: result?.page_revision, plan: result?.plan, outcome: result?.outcome };
 });
-parityTest('receipt transaction rollback removes both claims and leases', { methods: [...members], timeout: 60000 }, async engine => {
+parityTest('receipt transaction rollback removes both claims and leases', { methods: ['readPeoplePromotionReceipt', 'listPendingPeoplePromotions', 'insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt', 'acquirePeoplePromotionLease', 'releasePeoplePromotionLease'], timeout: 60000 }, async engine => {
   await expect(engine.transaction(async tx => {
     await tx.insertPeoplePromotionReceipt(row('rollback'));
     await tx.acquirePeoplePromotionLease('rollback', 'holder');

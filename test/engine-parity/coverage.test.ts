@@ -18,9 +18,9 @@
  *  - Seam: none (pure file generation).
  */
 import { describe, expect, test } from 'bun:test';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildCoverage, COVERAGE_FILE, FAMILIES, parityDeclarations } from './coverage.ts';
+import { buildCoverage, COVERAGE_FILE, FAMILIES, interfaceMethods, parityDeclarations } from './coverage.ts';
 import { armCapabilities, isCapabilityRefusal, missingCapability, PARITY_ARMS } from './arm-capabilities.ts';
 
 describe('engine parity coverage list', () => {
@@ -34,6 +34,25 @@ describe('engine parity coverage list', () => {
     const assigned = Object.values(FAMILIES).flat();
     expect([...assigned].sort()).toEqual([...report.methods].sort());
     expect(new Set(assigned).size).toBe(assigned.length);
+  });
+
+  test('an augmented method without implementation never becomes served coverage', () => {
+    const dir = mkdtempSync(join('/var/tmp', 'receipt-census-'));
+    try {
+      const file = join(dir, 'augmentation.ts');
+      const target = join(import.meta.dir, '../../src/core/engine-members/doctor.ts');
+      writeFileSync(file, `declare module ${JSON.stringify(target)} { interface DoctorMembers { unimplementedReceiptProbe(): Promise<void>; } }`);
+      const methods = interfaceMethods([file]);
+      expect(methods).toContain('unimplementedReceiptProbe');
+      expect(() => buildCoverage(methods)).toThrow('Unassigned: unimplementedReceiptProbe');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('a truly missing method remains absent and fails the census', () => {
+    const methods = interfaceMethods();
+    expect(methods).not.toContain('trulyMissingReceiptProbe');
+    const withoutReceipt = methods.filter((name) => name !== 'readPeoplePromotionReceipt');
+    expect(() => buildCoverage(withoutReceipt)).toThrow('not in BrainEngine: readPeoplePromotionReceipt');
   });
 
   test('every parity case declares at least one method, with no duplicates', () => {

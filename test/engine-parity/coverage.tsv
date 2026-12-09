@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 839/1079
+# covered: 845/1085
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -100,6 +100,7 @@
 # source_archive_direct: 2/2
 # source_page_count_direct: 1/1
 # fact_relevance_direct: 1/1
+# people_promotion_receipts: 6/6
 # fact_quoted_page_matches: 1/1
 # purge_trust_proposals_direct: 1/1
 # access_member_insert_direct: 1/1
@@ -491,6 +492,12 @@ listArchivedSourceRows	source_archive_direct	yes	2	no	yes	yes	serves
 archiveSource	source_archive_direct	yes	2	no	yes	yes	serves
 countSourcePages	source_page_count_direct	yes	2	no	yes	yes	serves
 listFactsForRelevance	fact_relevance_direct	yes	2	no	yes	yes	serves
+readPeoplePromotionReceipt	people_promotion_receipts	yes	2	no	yes	yes	serves
+listPendingPeoplePromotions	people_promotion_receipts	yes	2	no	yes	yes	serves
+insertPeoplePromotionReceipt	people_promotion_receipts	yes	2	no	yes	yes	serves
+patchPeoplePromotionReceipt	people_promotion_receipts	yes	2	no	yes	yes	serves
+acquirePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
+releasePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
 listFactQuotedPageMatches	fact_quoted_page_matches	yes	2	no	yes	yes	serves
 deletePurgedPageTrustProposals	purge_trust_proposals_direct	yes	2	no	yes	yes	serves
 insertAccessMember	access_member_insert_direct	yes	2	no	yes	yes	serves
