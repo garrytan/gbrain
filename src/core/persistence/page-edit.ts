@@ -348,7 +348,29 @@ export async function hiddenCitations(engine: BrainEngine, sourceId: string, bod
 export async function assertEditCitationsStillReadable(tx: BrainEngine, row: WriteRequest, preparedHidden: ReadonlySet<string> | undefined): Promise<void> {
   if (row.operation !== 'edit_page' || !row.authority.remote) return;
   const locked = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
-  if (!locked || locked.page.deleted_at || isSegmentedPage(locked.page)) return;
+  if (!locked || locked.page.deleted_at) return;
+  // A segmented page that declined the splice (an always-loaded page, for example) was prepared whole but is still
+  // stored in segments: its publication recheck re-runs the segmented citation scan and refuses only a citation that
+  // became unreadable since preparation (the ones preparation masked are the fallback's own view, as the inline
+  // recheck's preparedHidden is).
+  if (isSegmentedPage(locked.page)) {
+    const { splicePage } = await import('../page-body/splice.ts');
+    const spliced = await splicePage(tx, locked.page.id!);
+    if (spliced) {
+      const sources = await segmentedCitationSources(tx, row.authority, spliced);
+      const cannotRead = writerCannotRead(tx, row.authority);
+      for (const source of sources) {
+        if (preparedHidden?.has(source)) continue;
+        const target = row.slug && source.includes('](')
+          ? resolveMarkdownLinkSlug(row.slug, /\]\(([^)]+)\)/.exec(source)?.[1] ?? '') ?? source : source;
+        if (await cannotRead(await tx.resolveSlugWithAlias(target, row.source_id))) {
+          throw new OperationError('permission_denied', 'A page this edit quotes is no longer readable by this connection, so it was not published.',
+            'Read the page again, then submit the edit with a new request_id.');
+        }
+      }
+    }
+    return;
+  }
   const nowHidden = await hiddenCitationSources(tx, row.authority, `${locked.page.compiled_truth ?? ''}\n${locked.page.timeline ?? ''}`, row.slug);
   for (const source of nowHidden ?? []) if (!preparedHidden?.has(source)) {
     throw new OperationError('permission_denied', 'A page this edit quotes is no longer readable by this connection, so it was not published.',
@@ -636,15 +658,48 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
  */
 function assertHiddenBlocksIntact(page: Page, content: string, hiddenSources?: ReadonlySet<string>): string {
   if (!hiddenSources?.size) return content;
-  for (const block of citationBlocks(`${page.compiled_truth ?? ''}\n${page.timeline ?? ''}`)) {
+  const body = `${page.compiled_truth ?? ''}\n${page.timeline ?? ''}`;
+  for (const block of citationBlocks(body)) {
     if (!hiddenSources.has(block.source)) continue;
-    const at = content.indexOf(block.text);
-    if (at < 0 || (at > 0 && content[at - 1] !== '\n') || citationBlocks(block.text.split('\n')[0]!)[0]?.source !== block.source) {
+    // Every copy of an identical block must survive: the first occurrence alone can satisfy the check while a second
+    // copy (the timeline's, say) was merged into the line before it.
+    const openings = countBlockCopies(body, block);
+    let intact = 0;
+    for (let at = content.indexOf(block.text); at >= 0; at = content.indexOf(block.text, at + block.text.length)) {
+      if (at > 0 && content[at - 1] !== '\n') continue;
+      if (citationBlocks(block.text.split('\n')[0]!)[0]?.source !== block.source) continue;
+      intact++;
+    }
+    if (intact < openings) {
       throw editError('edit_protected_span', 'An edit would merge a protected citation into the line before it, which would expose it.',
         'Edit the text without joining the line that follows it, or write the page whole with put_page.');
     }
   }
   return content;
+}
+
+/** How many copies of `block` the body holds: every line-started occurrence that still parses as the same citation. */
+function countBlockCopies(body: string, block: { source: string; text: string }): number {
+  let copies = 0;
+  for (let at = body.indexOf(block.text); at >= 0; at = body.indexOf(block.text, at + block.text.length)) {
+    if (at > 0 && body[at - 1] !== '\n') continue;
+    if (citationBlocks(block.text.split('\n')[0]!)[0]?.source !== block.source) continue;
+    copies++;
+  }
+  return copies;
+}
+
+/** The hidden citation bytes as the section scan must see them: every byte inside a hidden range becomes a space, in
+ * one forward pass over the sorted, non-overlapping ranges (hiddenRanges are built in byte order), never a per-byte
+ * scan of every range. The section scan visits bytes in order, so the saved cursor keeps the walk linear. */
+function maskHiddenBytes(hiddenRanges: ReadonlyArray<{ start: number; end: number }>): (byte: number, index: number) => number {
+  let at = 0;
+  return (byte: number, index: number): number => {
+    while (at < hiddenRanges.length && index >= hiddenRanges[at]!.end) at++;
+    const range = hiddenRanges[at]!;
+    if (range && index >= range.start && index < range.end && byte !== 0x0a && byte !== 0x0d) return 0x20;
+    return byte;
+  };
 }
 
 /** Shared section resolution & byte-replacement builder used identically by inline and segmented edit_page section:. */
@@ -829,16 +884,14 @@ export function applyPageSectionEdit(
   // canonical offsets for a permitted replacement while ensuring headings in
   // a hidden citation never enter a refusal's list or match counts.
   const visibleScan = hiddenRanges.length
-    ? scanMarkdownSectionsSync(Buffer.from(truthBuf).map((byte, index) =>
-      hiddenRanges.some(range => index >= range.start && index < range.end) && byte !== 0x0a && byte !== 0x0d ? 0x20 : byte), {
+    ? scanMarkdownSectionsSync(Buffer.from(truthBuf).map(maskHiddenBytes(hiddenRanges)), {
       targetHeading: section.heading,
       skipProtectedFences: true,
       maxScanBytes,
       onScanLimitExceeded: (scanned, cap) => scanCeilingError(scanned, cap),
     })
     : scan;
-  const rep = resolveSectionReplacement(page.slug, visibleScan, section, protectedRanges, maxGrowthBytes, hiddenRanges);
-  const newTruthBuf = Buffer.concat([truthBuf.subarray(0, rep.start), rep.bytes, truthBuf.subarray(rep.end)]);
+  const rep = resolveSectionReplacement(page.slug, visibleScan, section, protectedRanges, maxGrowthBytes, hiddenRanges);  const newTruthBuf = Buffer.concat([truthBuf.subarray(0, rep.start), rep.bytes, truthBuf.subarray(rep.end)]);
   const newTruth = newTruthBuf.toString('utf8');
   const afterSegments = pageSegments({ ...page, compiled_truth: newTruth }, tags, remote, omitRows, hiddenSources);
   return { content: assertHiddenBlocksIntact(page, join(afterSegments, 'canonical'), hiddenSources), before, after: join(afterSegments, 'view') };
@@ -1441,16 +1494,73 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
  * A segmented page is edited in segments, where a hidden citation block cannot be carried as a zero-view piece, so a
  * remote writer who cannot read a page it cites is refused the edit whole (as get_page refuses its partial reads).
  */
-export async function assertSegmentedCitationsReadable(engine: BrainEngine, authority: WriteAuthority, page: Pick<SplicePage, 'id' | 'generation'>): Promise<void> {
+export async function assertSegmentedCitationsReadable(engine: BrainEngine, authority: WriteAuthority, page: Pick<SplicePage, 'id' | 'generation'>, pageSlug?: string): Promise<void> {
+  const sources = await segmentedCitationSources(engine, authority, page);
+  const cannotRead = writerCannotRead(engine, authority);
+  for (const source of sources) {
+    // A markdown-linked citation resolves to the page it points at, exactly as hiddenCitations resolves it for the
+    // whole-body scan; an unresolvable name answers through cannotRead's own missing-page rule.
+    const target = pageSlug && source.includes('](')
+      ? resolveMarkdownLinkSlug(pageSlug, /\]\(([^)]+)\)/.exec(source)?.[1] ?? '') ?? source : source;
+    if (await cannotRead(await engine.resolveSlugWithAlias(target, authority.sourceId))) {
+      throw editError('edit_protected_span', 'This page cites a page this connection cannot read, so it cannot be edited here.',
+        'Ask the owner to share the cited page, or edit it from a connection that can read every page it cites.');
+    }
+  }
+}
+
+/** The distinct citation sources a segmented page's body names, streaming its segments. A finished line is scanned
+ * once, whole. An unfinished line past `CARRY_MAX_CHARS` stops being re-scanned per row: its citation source (a page
+ * name, bounded — a long bracketed link's source can sit past the line's head) is resolved incrementally instead, so
+ * no page-sized line is ever held or re-read, and the scan's transient line state stays bounded. More than
+ * MAX_CITED_SOURCES_CHECKED distinct sources refuses the edit whole, as the whole-body scan refuses it. */
+async function segmentedCitationSources(engine: BrainEngine, authority: WriteAuthority, page: Pick<SplicePage, 'id' | 'generation'>): Promise<Set<string>> {
   const sources = new Set<string>();
   let decoder = new TextDecoder('utf-8');
   let carry = '';
-  // A citation bullet names its source within its first bytes, so an unfinished line past this bound is decided by its
-  // head (scanned once) and its remainder dropped: the scan never re-reads a page-sized line once per segment row.
   const CARRY_MAX_CHARS = 4096;
+  const SOURCE_MAX_CHARS = 8192;
   const scan = (text: string) => { for (const block of citationBlocks(text)) if (block.source) sources.add(block.source); };
+  // The unfinished cut line's source: opened by a dated bullet whose rest carries no ` — ` delimiter in its head.
+  // `source` is the rest so far (capped), `scanned`/`depth` the delimiter walk's progress through it.
+  type Cut = { source: string; scanned: number; depth: number };
+  let cut: Cut | null = null;
+  const delimiterAt = (text: string, from: number, depth: number): { at: number; depth: number } => {
+    for (let i = from; i < text.length; i++) {
+      const c = text[i]!;
+      if (c === '[' || c === '(') depth++;
+      else if (c === ']' || c === ')') { if (depth > 0) depth--; }
+      else if (depth === 0 && (c === '—' || c === '–' || c === '-') && i > 0 && /\s/.test(text[i - 1]!) && i + 1 < text.length && /\s/.test(text[i + 1]!)) return { at: i, depth };
+    }
+    return { at: -1, depth };
+  };
   const carryStep = () => {
-    if (carry.length > CARRY_MAX_CHARS) { scan(carry.slice(0, CARRY_MAX_CHARS)); carry = ''; }
+    if (cut !== null || carry.length <= CARRY_MAX_CHARS) return;
+    const head = carry.slice(0, CARRY_MAX_CHARS);
+    scan(head); // the head's finished lines, and the cut line too when its source ends inside the head
+    carry = '';
+    const lines = head.split('\n');
+    const line = lines[lines.length - 1]!;
+    const en = TIMELINE_LINE_RE.exec(line), cn = en ? null : TIMELINE_LINE_RE_CN.exec(line);
+    const rest = en ? (en[2]!.includes('|') ? en[3]! : '') : cn ? (cn[4]!.includes('|') ? cn[5]! : '') : '';
+    if (rest === '' || findTimelineSourceDelimiter(rest) >= 0) return; // no bullet, no pipe, or the source is already named
+    let depth = 0;
+    for (let i = 0; i < rest.length; i++) { const c = rest[i]!; if (c === '[' || c === '(') depth++; else if (c === ']' || c === ')') { if (depth > 0) depth--; } }
+    cut = { source: rest, scanned: rest.length, depth };
+  };
+  /** The cut line's next piece; a piece ending without a newline extends it, the newline closes it. */
+  const extendCut = (piece: string, closed: boolean): void => {
+    const state = cut!;
+    state.source += piece;
+    if (state.source.length > SOURCE_MAX_CHARS) {
+      throw editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
+        'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+    }
+    const { at, depth } = delimiterAt(state.source, state.scanned, state.depth);
+    state.scanned = state.source.length;
+    state.depth = depth;
+    if (at >= 0) { const source = state.source.slice(0, at).trim(); if (source) sources.add(source); cut = null; return; }
+    if (closed) cut = null; // the line ends without a source delimiter: it names no page
   };
   let region: 'truth' | 'timeline' | undefined;
   for await (const [row, bytes] of rowTexts(engine, authority.sourceId, await engine.readManifest(page.id, { generation: page.generation }))) {
@@ -1458,11 +1568,20 @@ export async function assertSegmentedCitationsReadable(engine: BrainEngine, auth
     // a timeline citation behind truth's final unterminated line.
     if (region !== undefined && row.region !== region) {
       scan(carry + decoder.decode());
+      cut = null; // the cut line ends here; its source was resolved piece by piece above
       carry = '';
       decoder = new TextDecoder('utf-8');
     }
     region = row.region;
-    const lines = (carry + decoder.decode(bytes, { stream: true })).split('\n');
+    let text = carry + decoder.decode(bytes, { stream: true });
+    if (cut !== null) {
+      const nl = text.indexOf('\n');
+      extendCut(nl === -1 ? text : text.slice(0, nl), nl !== -1);
+      if (nl === -1) { carry = ''; continue; }
+      cut = null;
+      text = text.slice(nl + 1);
+    }
+    const lines = text.split('\n');
     carry = lines.pop() ?? '';
     carryStep();
     scan(lines.join('\n'));
@@ -1472,13 +1591,11 @@ export async function assertSegmentedCitationsReadable(engine: BrainEngine, auth
     }
   }
   scan(carry + decoder.decode());
-  const cannotRead = writerCannotRead(engine, authority);
-  for (const source of sources) {
-    if (await cannotRead(await engine.resolveSlugWithAlias(source, authority.sourceId))) {
-      throw editError('edit_protected_span', 'This page cites a page this connection cannot read, so it cannot be edited here.',
-        'Ask the owner to share the cited page, or edit the page from a connection that can read every page it cites.');
-    }
+  if (sources.size > MAX_CITED_SOURCES_CHECKED) {
+    throw editError('edit_citation_limit', `This page cites more than ${MAX_CITED_SOURCES_CHECKED} distinct pages, over the limit one edit of this connection can check.`,
+      'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
   }
+  return sources;
 }
 
 export async function prepareSegmentedEditMutation(engine: BrainEngine, row: WriteRequest, stored: PageSnapshot): Promise<PreparedMutation | null> {
@@ -1488,7 +1605,7 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
   const head = serializePageToMarkdown({ ...withoutBody(stored.page), compiled_truth: '', timeline: '' } as Page, stored.tags).slice(0, -1);
   const readsHeld = await storedWriterReadsHeld(engine, row.authority);
   return prepareSegmentedSpliceMutation(engine, row, stored, { replacements: async page => {
-    if (row.authority.remote) await assertSegmentedCitationsReadable(engine, row.authority, page);
+    if (row.authority.remote) await assertSegmentedCitationsReadable(engine, row.authority, page, row.slug);
     const ledger = snapshotLedger(stored);
     const omitRows = readsHeld ? undefined
       : (await projectedLayout(engine, await openSegmentedBody(engine, { pageId: page.id, generation: page.generation, ledger, hideHeld: true }))).overlay?.held;

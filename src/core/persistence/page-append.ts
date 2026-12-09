@@ -65,7 +65,7 @@ import { submitPageMutation } from './page-mutations.ts';
 import { stagedUploadText } from './page-upload.ts';
 import { isWriteRequestId } from './types.ts';
 import type { PreparedMutation } from './coordinator.ts';
-import type { WriteRequest } from './model.ts';
+import type { WriteAuthority, WriteRequest } from './model.ts';
 import type { ClaimPhaseClock } from './claim-phase.ts';
 
 /** The most text one append_page call carries; a larger append goes through an upload session (mode 'append'). */
@@ -183,13 +183,34 @@ export async function admitPageAppend(ctx: OperationContext, input: AppendPageIn
     const sourceId = String(error.receiptFields?.source_id ?? input.source_id ?? ctx.sourceId ?? 'default');
     const slug = normalizeSlug(String(error.receiptFields?.slug ?? input.slug));
     const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId });
-    // The digest is withheld when the tail holds a citation this caller cannot read, or when that check fails.
-    const hidden = ctx.remote !== false ? (at: string) => remoteTargetHidden(ctx.engine, true, sourceId, at) : undefined;
+    // The digest is withheld when the tail holds a citation this caller cannot read, or when that check fails. The
+    // stored request's own write authority decides — the same predicate publication's tail guard used
+    // (writerCannotRead: visibility, the effective trust floor, the filter policy and the re-derivation hold) — so the
+    // admission refusal never discloses a digest the publication refusal withheld. A stored request that cannot be
+    // read falls back to the read-policy-only check.
+    const hidden = ctx.remote !== false ? await storedAppendHidden(ctx.engine, error, sourceId) : undefined;
     const found = snapshot && !snapshot.page.deleted_at ? await regionTail(ctx.engine, snapshot, intent.region, hidden).catch(() => null) : null;
     const tail = found && !(ctx.remote !== false && found.guarded) ? found : null;
     Object.assign(error, tailChangedError(sourceId, slug, tail));
     throw error;
   }
+}
+
+/** The tail-digest hiding rule of the stored append request itself (see admitPageAppend): the stored write authority's
+ * full cannot-read predicate, or the read-policy-only check when the row cannot be read. */
+async function storedAppendHidden(engine: BrainEngine, error: OperationError, sourceId: string): Promise<HiddenSlug> {
+  const fields = error.receiptFields;
+  const requestId = (error as { writeRequest?: { request_id?: unknown } }).writeRequest?.request_id;
+  try {
+    if (fields?.principal_kind && fields?.principal_id && typeof requestId === 'string' && isWriteRequestId(requestId)) {
+      const [row] = await engine.readWriteRequestsByRequestIds(String(fields.principal_kind), String(fields.principal_id), [requestId]);
+      const authority = (row?.authority ?? null) as WriteAuthority | null;
+      if (authority?.remote) return writerCannotRead(engine, authority);
+    }
+  } catch { // silent-read-ok: the read-policy-only fallback still withholds a revoked citation's digest, and a failed stored-read must not break the caller's own refusal rewrite
+    return (at: string) => remoteTargetHidden(engine, true, sourceId, at);
+  }
+  return (at: string) => remoteTargetHidden(engine, true, sourceId, at);
 }
 
 /** The region an append targets: `auto` is the last non-empty region (the timeline when it holds text). */
@@ -204,7 +225,9 @@ type HiddenSlug = (slug: string) => Promise<boolean>;
  * Only the sources of blocks that reach the window are resolved, so the check costs the tail, not the whole region.
  */
 async function tailCitesHidden(engine: BrainEngine, sourceId: string, slug: string, text: string, partial: boolean, hidden: HiddenSlug): Promise<boolean> {
-  if (!text.includes('|')) return false;
+  // `partial` text may be a leading continuation of a block whose bullet sits before it: that line holds no pipe of
+  // its own, so the pipe test alone would read the tail as plain text and grade a guess of its hidden detail.
+  if (!text.includes('|') && !partial) return false;
   const blocks = citationBlocks(text);
   const ends: number[] = [];
   for (let end = 0, i = 0; i < blocks.length; i++) { end += Buffer.byteLength(blocks[i]!.text, 'utf8') + 1; ends.push(end); }
@@ -542,7 +565,7 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
       // request waited refuses the edit whole, as admission did (live authorization inside the publication transaction).
       ...(row.authority.remote ? { validate: async (tx: BrainEngine) => {
         const locked = await splicePage(tx, pageId);
-        if (locked) await assertSegmentedCitationsReadable(tx, row.authority, locked);
+        if (locked) await assertSegmentedCitationsReadable(tx, row.authority, locked, row.slug);
       } } : {}),
       ...await pageDatabaseOnlyPublication(engine, row, file), ...(trust ? { trust } : {}),
       apply: async tx => {

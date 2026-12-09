@@ -83,9 +83,10 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
     takesHolders: ctx.remote === false ? null : [...(ctx.takesHoldersAllowList ?? ['world'])],
     scopes: [...(ctx.auth?.scopes ?? localGrant?.scopes ?? [])],
     // The admission-time member claim and read floor, re-resolved live at publication (assertStoredMemberLive; the
-    // citation checks take the stricter of this floor and the credential's current one).
+    // citation checks take the stricter of this floor and the credential's current one). A snapshot that carries no
+    // member claim stores no member either: publication compares a stored claim, never an absent one.
     ...(principal.kind === 'legacy_token' || principal.kind === 'oauth_client'
-      ? { admissionMember: ctx.auth?.member?.id ?? null, ...(typeof ctx.auth?.minTrust === 'string' ? { minTrust: ctx.auth.minTrust } : {}) }
+      ? { ...(ctx.auth?.member === undefined ? {} : { admissionMember: ctx.auth.member?.id ?? null }), ...(typeof ctx.auth?.minTrust === 'string' ? { minTrust: ctx.auth.minTrust } : {}) }
       : {}),
     operations: ctx.auth?.allowedOperations ? [...ctx.auth.allowedOperations] : localGrant?.operations ?? null,
     slugPrefixes: ctx.auth?.boundSlugPrefixes ? [...ctx.auth.boundSlugPrefixes] : localGrant?.slugPrefixes ?? null,

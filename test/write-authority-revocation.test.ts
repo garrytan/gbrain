@@ -172,10 +172,10 @@ for (const kind of testBackends()) {
   }), 180_000);
 
   // -------------------------------------------------------------------------
-  // B) tail_changed recomputation: request-scoped snapshot, not live groups
-  //    (NOT REAL, characterization of the design choice)
+  // B) tail_changed recomputation: the stored request's own write authority
+  //    (round-2 fix: was a frozen-snapshot disclosure, an offline guessing oracle)
   // -------------------------------------------------------------------------
-  test(`B: tail_changed detail recomputation answers under the frozen request snapshot, not live group membership (${kind})`, async () => fixture(kind, async () => {
+  test(`B: tail_changed detail recomputation answers under the stored request's own write authority (${kind})`, async () => fixture(kind, async () => {
     const ERIN = 'erin-example';
     const GROUP = 'team-a';
     const CITED = 'notes/b-team-cited';
@@ -183,6 +183,8 @@ for (const kind of testBackends()) {
     await addMember(engine, ERIN);
     await addGroup(engine, GROUP, [ERIN]);
     const auth = await memberAuth(ERIN, [GROUP]);
+    const FIONA = 'fiona-example';
+    await addMember(engine, FIONA);
     await engine.putPage(CITED, {
       type: 'note', title: 'Team cited', timeline: '',
       compiled_truth: 'A substantive team-only cited page body. '.repeat(2),
@@ -191,7 +193,7 @@ for (const kind of testBackends()) {
     await engine.putPage(TARGET, {
       type: 'note', title: 'B append target', timeline: '',
       compiled_truth: `Intro line.\n**2026-12-01** | ${CITED} — Team-only cited detail kept in the tail.`,
-      frontmatter: { readable_by: [ERIN] },
+      frontmatter: { readable_by: [ERIN, FIONA] },
     }, { sourceId: 'default' });
 
     // Live membership revoked; the request snapshot (as dispatch froze it before a
@@ -218,17 +220,25 @@ for (const kind of testBackends()) {
       return { text: out.content.map(part => part.text).join('\n'), isError: out.isError === true };
     };
 
-    // Actual behavior on current head: the digest is disclosed, because the reader
-    // match ran against the request's frozen identity, not the live group table.
+    // Actual behavior on the fixed head: the recomputation resolves the citation with the stored request's own
+    // cannot-read predicate, and a group the member no longer belongs to withholds the digest.
     const stale = await tailErrorText(auth);
     expect(stale.isError).toBe(true);
     expect(stale.text).toContain('tail_changed');
     const disclosed = digestIn(stale.text);
-    expect(disclosed).not.toBeNull(); // characterization: snapshot semantics
+    expect(disclosed).toBeNull(); // the caller cannot read the cited page, so the digest is withheld
 
-    // Control: a snapshot without the group withholds the digest (the guard works
-    // whenever the request's own view says the citation is unreadable).
-    const outsider = await memberAuth(ERIN, []);
+    // Control: a reader whose membership is live still gets the digest (the guard works exactly when the
+    // request's own authority cannot read the citation).
+    await engine.executeRaw('INSERT INTO access_group_members (group_id, member_id) VALUES ($1, $2)', [GROUP, ERIN]);
+    const member = await tailErrorText(auth);
+    expect(member.isError).toBe(true);
+    expect(member.text).toContain('tail_changed');
+    expect(digestIn(member.text)).not.toBeNull();
+
+    // Control: a member outside the group (a fresh credential whose own view cannot read the citation) withholds
+    // the digest too.
+    const outsider = await memberAuth(FIONA, []);
     const control = await tailErrorText(outsider);
     expect(control.isError).toBe(true);
     expect(control.text).toContain('tail_changed');
@@ -314,6 +324,44 @@ for (const kind of testBackends()) {
       console.log(`REDACTED_DIFF_${kind}`, JSON.stringify({ blanked: !diff.includes(citedBody) }));
       expect(diff).not.toContain(citedBody);
       expect(diff).toContain('[hidden]');
+    });
+  }, 180_000);
+
+  test(`a stored receipt's diff blanks a citation hidden by a later floor raise (${kind})`, async () => {
+    await fixture(kind, async () => {
+      const CAROL = 'carol-floor-example';
+      await addMember(engine, CAROL);
+      const auth = await memberAuth(CAROL);
+      const CITED = 'notes/e-cited-secret';
+      const TARGET = 'notes/e-edit-target';
+      const citedBody = 'A substantive cited secret page body worth quoting.';
+      // No readable_by restriction: the citation is hidden only by the credential's trust floor, raised afterwards.
+      await engine.putPage(CITED, { type: 'note', title: 'E cited secret', timeline: '', compiled_truth: citedBody, frontmatter: {} }, { sourceId: 'default' });
+      await engine.executeRaw('UPDATE pages SET trust_tier = $1 WHERE source_id = $2 AND slug = $3', ['external_untrusted', 'default', CITED]);
+      await engine.putPage(TARGET, { type: 'note', title: 'E edit target', timeline: '', compiled_truth: `Intro line.\n**2026-12-01** | ${CITED} — ${citedBody}\nClosing line.`, frontmatter: {} }, { sourceId: 'default' });
+      const remote = (a: Auth) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
+      const call = async (a: Auth, name: string, params: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, name, params, remote(a));
+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
+      };
+      // The edit commits while the credential has no floor, so the citation is readable and its diff quotes it.
+      const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+      const committed = await call(auth, 'edit_page', { slug: TARGET, expected_revision: revision, edits: [{ old_text: citedBody, new_text: 'Edited replacement text.' }], request_id: randomUUID() });
+      expect(committed.isError).toBe(false);
+      const requestId = String(committed.body.request_id);
+      const before = await call(auth, 'get_write_request', { request_id: requestId });
+      expect(String((before.body.outcome as Record<string, unknown> | undefined)?.diff ?? '')).toContain(citedBody);
+      // The credential's floor is raised over the cited page's tier: the same receipt now serves its diff blanked.
+      const { setTokenMinTrust } = await import('../src/core/trust/min-trust.ts');
+      await setTokenMinTrust(engine, auth.principal.id, 'user_confirmed');
+      const after = await call(auth, 'get_write_request', { request_id: requestId });
+      expect(after.isError).toBe(false);
+      const diff = String((after.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+      expect(diff).not.toContain(citedBody);
+      expect(diff).toContain('[hidden]');
+      // The reader's own read of the cited page is refused under the same floor (the auth snapshot carries it).
+      const denied = await call({ ...auth, minTrust: 'user_confirmed' } as Auth, 'get_page', { slug: CITED });
+      expect([denied.isError, denied.body.code]).toEqual([true, 'page_not_found']);
     });
   }, 180_000);
 }

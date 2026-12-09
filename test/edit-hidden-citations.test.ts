@@ -13,6 +13,7 @@ import { testBackends } from './helpers/test-backends.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { setTokenMinTrust } from '../src/core/trust/min-trust.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { applyPageEdits, applyPageSectionEdit } from '../src/core/persistence/page-edit.ts';
@@ -208,6 +209,52 @@ for (const kind of testBackends()) {
       await close();
     }
   }, 300_000);
+
+  for (const restriction of ['token-floor', 'held-rederive', 'global-filter'] as const) {
+    test(`append_page tail digest withheld for a ${restriction} citation (${kind})`, async () => {
+      const { engine, close } = await open(kind);
+      try {
+        const { unlisted, reader } = await setup(engine);
+        await engine.setConfig('pages.segmented_storage', 'on');
+        // A citation hidden by a trust floor, a re-derivation hold or the global filter, never by readable_by: the
+        // same credential that cannot read the cited page must not get the tail digest from its refusal either.
+        if (restriction === 'token-floor') {
+          await setTokenMinTrust(engine, (unlisted.principal as { id: string }).id, 'user_confirmed');
+          (unlisted as Record<string, unknown>).minTrust = 'user_confirmed';
+        }
+        const cited = `notes/source-${restriction}`;
+        await put(engine, cited, 'Source content.');
+        if (restriction !== 'held-rederive') await engine.executeRaw('UPDATE pages SET trust_tier = $1 WHERE source_id = $2 AND slug = $3', ['external_untrusted', 'default', cited]);
+        else {
+          const page = (await engine.getPage(cited, { sourceId: 'default' }))!;
+          await engine.executeRaw("INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'synthetic-hold')", [String(page.id)]);
+        }
+        if (restriction === 'global-filter') await engine.setConfig('trust.read_policy', 'filter');
+        try {
+          const denied = await call(engine, unlisted, 'get_page', { slug: cited });
+          expect([denied.isError, denied.body.code]).toEqual([true, 'page_not_found']);
+          const timeline = `${VISIBLE}\n- **2025-06-18** | ${cited} — hiddenword\n  private-detail`;
+          const slug = `notes/parent-append-${restriction}`;
+          await put(engine, slug, 'Body.', timeline);
+          const right = await call(engine, unlisted, 'append_page', { slug, text: 'x', expected_tail_sha256: tailSha(timeline), request_id: crypto.randomUUID() });
+          const wrong = await call(engine, unlisted, 'append_page', { slug, text: 'x', expected_tail_sha256: 'a'.repeat(64), request_id: crypto.randomUUID() });
+          expect([right.body.code, wrong.body.code]).toEqual(['tail_changed', 'tail_changed']);
+          for (const r of [right, wrong]) {
+            expect(JSON.stringify(r.body)).not.toContain(tailSha(timeline));
+            expect(JSON.parse(String(r.body.detail)).current_tail_sha256).toBeNull();
+          }
+          expect((await stored(engine, slug)).truth).toBe('Body.');
+          // A hold or the filter hides the cited page from every remote caller: their digests are withheld too. A
+          // caller without the restriction (the token-floor case) still gets the digest and appends against it.
+          const told = await call(engine, reader, 'append_page', { slug, text: 'x', expected_tail_sha256: 'a'.repeat(64), request_id: crypto.randomUUID() });
+          if (restriction === 'token-floor') expect(JSON.parse(String(told.body.detail)).current_tail_sha256).toBe(tailSha(timeline));
+          else expect(JSON.parse(String(told.body.detail)).current_tail_sha256).toBeNull();
+        } finally { if (restriction === 'global-filter') await engine.setConfig('trust.read_policy', 'label'); }
+      } finally {
+        await close();
+      }
+    }, 180_000);
+  }
 }
 
 for (const kind of testBackends()) {

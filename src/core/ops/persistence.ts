@@ -127,24 +127,46 @@ async function visible(ctx: OperationContext, row: WriteRequest): Promise<boolea
 
 /**
  * A receipt's edit diff quotes the page text the edit changed. For a remote reader, every line of a citation block
- * whose cited page that reader can no longer read (a page revoked after the edit committed) is blanked, keeping the
- * diff's structure; the receipt itself stays readable. Indented lines continue the block above them.
+ * whose cited page that reader can no longer read (a page revoked after the edit committed, a trust floor raised, a
+ * re-derivation hold or the filter policy) is blanked, keeping the diff's structure; the receipt itself stays
+ * readable. Indented lines continue the block above them. The stored body's own hidden lines decide as well, so a
+ * hunk that starts inside a hidden block (its bullet sits in a previous hunk) still blanks its continuation lines.
  */
-async function redactHiddenCitationDiff(ctx: OperationContext, sourceId: string, slug: string, diff: string): Promise<string> {
+async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest, diff: string): Promise<string> {
+  const sourceId = row.source_id;
+  const slug = String(row.slug ?? '');
   const content = (line: string) => (line.startsWith('+') || line.startsWith('-') || line.startsWith(' ') ? line.slice(1) : null);
-  const { citationBlocks } = await import('../persistence/page-edit.ts');
+  const { citationBlocks, writerCannotRead } = await import('../persistence/page-edit.ts');
   const { remoteTargetHidden } = await import('../persistence/page-visibility.ts');
   const { resolveMarkdownLinkSlug } = await import('../link-extraction.ts');
+  // The reader's own read rules decide: the stored writer's full cannot-read predicate (its read policy, the
+  // stricter of its admission and live credential floor, the filter policy, the re-derivation hold) for the request's
+  // own credential, and the read-policy check for any other remote reader.
+  const writer = row.authority?.remote ? writerCannotRead(ctx.engine, row.authority) : null;
   const hidden = new Map<string, Promise<boolean>>();
   const isHidden = (source: string) => {
     let check = hidden.get(source);
     if (!check) {
       const target = source.includes('](') ? resolveMarkdownLinkSlug(slug, /\]\(([^)]+)\)/.exec(source)?.[1] ?? '') ?? source : source;
-      check = ctx.engine.resolveSlugWithAlias(target, sourceId).then(resolved => remoteTargetHidden(ctx.engine, ctx.remote !== false, sourceId, resolved));
+      check = ctx.engine.resolveSlugWithAlias(target, sourceId).then(resolved => writer
+        ? writer(resolved)
+        : remoteTargetHidden(ctx.engine, ctx.remote !== false, sourceId, resolved));
       hidden.set(source, check);
     }
     return check;
   };
+  // Hidden blocks keep their bytes across edits, so the stored body's hidden lines are the lines the diff quotes.
+  const hiddenLines = new Set<string>();
+  try {
+    const page = await ctx.engine.getPage(slug, { sourceId });
+    if (page && !page.deleted_at) {
+      for (const block of citationBlocks(`${page.compiled_truth ?? ''}\n${page.timeline ?? ''}`)) {
+        if (!block.source || !await isHidden(block.source)) continue;
+        for (const line of block.text.split('\n')) hiddenLines.add(line);
+      }
+    }
+  } catch { // silent-read-ok: the redaction is best-effort on the stored body; a segmented page's getter refuses (page_body_segmented) and keeps the diff's own block attribution
+  }
   const out: string[] = [];
   let inHiddenBlock = false;
   for (const line of diff.split('\n')) {
@@ -154,7 +176,7 @@ async function redactHiddenCitationDiff(ctx: OperationContext, sourceId: string,
     if (block?.source) inHiddenBlock = await isHidden(block.source);
     else if (inHiddenBlock && /^\s+\S/.test(text)) { /* continuation of the hidden block */ }
     else inHiddenBlock = false;
-    out.push(inHiddenBlock ? `${line.slice(0, 1)}[hidden]` : line);
+    out.push(inHiddenBlock || hiddenLines.has(text) ? `${line.slice(0, 1)}[hidden]` : line);
   }
   return out.join('\n');
 }
@@ -215,8 +237,8 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
   const revisionFix = revisionHint ? { ...renderAction(revisionHint.fix, render), ...(revisionHint.fix.mcp ? { mcp: revisionHint.fix.mcp } : {}) } : null;
   // A receipt's edit diff quotes the page text the edit changed. A remote reader must not see the quoted text of a
   // citation whose cited page it can no longer read (revoked after the edit committed): those diff lines are blanked.
-  const diffRedacted = ctx.remote !== false && row.operation === 'edit_page' && typeof (outcome as { diff?: unknown }).diff === 'string'
-    ? { ...outcome, diff: await redactHiddenCitationDiff(ctx, row.source_id, String(row.slug ?? ''), (outcome as { diff: string }).diff) }
+  const diffRedacted = ctx.remote !== false && row.operation === 'edit_page' && typeof (outcome as { diff?: unknown } | undefined)?.diff === 'string'
+    ? { ...outcome, diff: await redactHiddenCitationDiff(ctx, row, (outcome as { diff: string }).diff) }
     : outcome;
   return {
     ...receipt,
