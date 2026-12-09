@@ -287,7 +287,10 @@ export async function readSlotRows(
   opts?: { includeScoped?: boolean },
 ): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {
   if (!slots.length) return [];
-  return engine.listSlotRows(scope, slots, opts);
+  const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
+  const scopedSlots = slots.filter(s => allowedSources.has(s.source_id));
+  if (!scopedSlots.length) return [];
+  return engine.listSlotRows(scope, scopedSlots, opts);
 }
 
 /** The pool's WHERE clause and its bound params ($1.. in order): the caller's read policy plus the filters (`poolWhere`, engine-sql/facts-trust.ts). */
@@ -312,7 +315,10 @@ export async function readUnslottedTransitionRows(
   opts: { minValidFrom?: Date | string | null; limit?: number } = {},
 ): Promise<UnslottedTransitionRow[]> {
   if (!entities.length) return [];
-  return engine.readUnslottedTransitionRows({ scope, entities, minValidFrom: opts.minValidFrom, limit: opts.limit });
+  const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
+  const scopedEntities = entities.filter(e => allowedSources.has(e.source_id));
+  if (!scopedEntities.length) return [];
+  return engine.readUnslottedTransitionRows({ scope, entities: scopedEntities, minValidFrom: opts.minValidFrom, limit: opts.limit });
 }
 
 /** Maximum cross-entity mention-matched dated facts read per branch in slot-history recovery. */
@@ -536,7 +542,9 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope
   const out = new Map<number, FactCandidate[]>();
   const keyed = facts.filter((f): f is FactCandidate & { valid_from: Date | string } => !!f.entity_slug && f.valid_from != null);
   if (!keyed.length) return out;
-  const pairs = [...new Map(keyed.map(f => [`${f.source_id}\u0000${f.entity_slug}`, f])).values()];
+  const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
+  const pairs = [...new Map(keyed.filter(f => allowedSources.has(f.source_id)).map(f => [`${f.source_id}\u0000${f.entity_slug}`, f])).values()];
+  if (!pairs.length) return out;
   const cues = await engine.listCallOffCueFacts(scope, pairs.map(f => ({ source_id: f.source_id, entity_slug: f.entity_slug! })));
   const time = (v: Date | string | null) => (v == null ? Number.NaN : new Date(v).getTime());
   const calledOff = (text: string) => [...text.matchAll(CALL_OFF_WORDS)].some(m => !NEGATED.test(text.slice(0, m.index)));
