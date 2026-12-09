@@ -452,7 +452,14 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
   // caller's visible document (its text was a hidden citation) never returns its raw stored text.
   const shownChunkText = ctx.remote === false ? chunkText
     : await (async () => {
-      const { visibleCanon, visibleChunkTextFor } = await import('./timeline-quote.ts');
+      const { visibleCanon, visibleChunkTextFor, segmentedDocHidden } = await import('./timeline-quote.ts');
+      if (doc.segments) {
+        // A segmented page's body fields are guarded getters: its chunk answers through the same
+        // derived citation state every other segmented read uses, never through the stored text.
+        const seg = await (await import('../page-window/segmented.ts')).segmentedReadDocument(ctx.engine,
+          await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { revision } }));
+        return await segmentedDocHidden(ctx, page.source_id, seg) ? '' : chunkText;
+      }
       const truth = page.compiled_truth ?? '';
       const timeline = page.timeline ?? '';
       const canon = await visibleCanon(ctx, page.source_id, truth, timeline);
