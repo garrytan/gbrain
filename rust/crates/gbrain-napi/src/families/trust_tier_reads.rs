@@ -1,5 +1,6 @@
 //! Typed reads of stamped trust tiers: `listCorePageRows`, `listTrustScanRows`,
-//! `countUnscannedTrustRows`, `listVersionTrustTiers`, `listVersionReasonWriters`, and the valid-time
+//! `countUnscannedTrustRows`, `listVersionTrustTiers`, `listVersionReasonWriters`,
+//! `listFlaggedPages`, `listActivationSuppressedPageIds`, and the valid-time
 //! reads `listValidTimeIdentities`, `pickValidTimeEdition` and `listAmendmentsNotApplied`.
 //!
 //! One `#[napi] impl Brain` block; each method runs one `gbrain_store::trust::tier_reads` (or
@@ -99,6 +100,32 @@ impl Brain {
         self.run(env, move |s| {
             let a: PageIdsQuery = required(args, "listPageRefsByIds args")?;
             s.list_page_refs_by_ids(&a)
+        })
+    }
+
+    /// `listFlaggedPages(spec)`: resolves the activation-suppressed pages awaiting review.
+    #[napi]
+    pub fn list_flagged_pages<'env>(
+        &self,
+        env: &'env Env,
+        spec: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: FlaggedPagesQuery = required(spec, "listFlaggedPages spec")?;
+            s.list_flagged_pages(&a)
+        })
+    }
+
+    /// `listActivationSuppressedPageIds({ ids })`: resolves the suppressed subset, once per id.
+    #[napi]
+    pub fn list_activation_suppressed_page_ids<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: PageIdsQuery = required(args, "listActivationSuppressedPageIds args")?;
+            s.list_activation_suppressed_page_ids(&a)
         })
     }
 
