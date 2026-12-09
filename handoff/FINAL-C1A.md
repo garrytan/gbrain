@@ -1,3 +1,56 @@
+# Current C1a checkpoint — OWN and neon repairs
+
+TL;DR: Pushed b7d7ac3e32859d3479daea9771a1ab2940131930 resolves the 47 diagnosed OWN failing tests plus five missing coverage cases. We learned that admission needed the guarded outer transaction. You should start the owner-run neon delta against c6bebb2250; do not call the new head merge-green before its required checks.
+
+## Final publication
+
+- One normal product push: c6bebb2250 -> b7d7ac3e32859d3479daea9771a1ab2940131930.
+- One no-FF master merge in this repair batch contains bb0f99b1c7af64e953e44cae75904f248e078855. Generated plugin conflict resolved by regeneration from merged sources.
+- Post-push fetched-master no-undo PASS 0/41. No force push, rebase, stash, amend, CI dispatch or GitHub comment.
+- Neon cd87c9e0 returned FIX; both new items are resolved: six SELECT/locking-read members are read-only (13 writers remain unmapped), and the orphaned facade comment is removed.
+- Old CI 48375837487 tests c6bebb2250, not the new head. Earlier cancellation attempts failed with HTTP 403. Latest owner ruling leaves it untouched. Exact-head cheap/Rust checks and new neon remain pending; no merge occurred.
+- Deferred Part 5 head 2151f1d7d1 was NOT merged. When Part 5 lands, preserve the union of every write-map entry. Owner reports inherited shadow census and MCP refresher fixes in 493fe45b00 / PR 11311; those fixes are not pulled in separately here.
+
+## Counts per fix (pass/fail)
+
+| Fix | Before and isolated revert | Green and restored |
+|---|---:|---:|
+| Guarded admitJob, unchanged zero-job tests | 4/2 | 6/0 |
+| Embed typed vector-column fixture, five suites | 3/18 | 21/0 |
+| Entity typed retirement fault injection | 22/3 | 25/0 |
+| Turn-context fact provenance fixture | 21/1 | 22/0 |
+| Facts-meta fact provenance fixture | 9/1 | 10/0 |
+| Dispatch metadata typed reads | 2/5 | 7/0 |
+| Rerank notice typed reads | 6/7 | 13/0 |
+| Readiness typed SQL recording/fault bridges | 12/10 | 22/0 |
+| N3 coverage, three new cases | 20/1 | 24/0 |
+| Doctor-stall coverage, two new cases | 29/1 | 32/0 |
+| Six shadow reads emit zero committed-write observations | 0/1 (received 6 writes) | 1/0 |
+| Canonical doctor member fold | 0/1 targeted | 11/0 full census |
+| Census augmentation removal | 0/1 targeted | 11/0 full census |
+
+The 47 failing tests across 12 suites and five missing coverage cases use different denominators. They are not 52 failed tests. No assertions were loosened: readiness checks the complete four-element parameter array. Autopilot tests were unchanged.
+
+## CI-carry local gates
+
+- Typecheck PASS; check:regen-all PASS, all 25 generated artifacts fresh.
+- Shadow PGLite 90/1: only PART 5 BASE's 197-member census remains. PostgreSQL twin 25/0.
+- Quote coverage isolated 42/0 across PGLite/PostgreSQL after master merge. An earlier combined invocation caused mock.module contamination (92/4); isolated file and both merge parents were 42/0. Do not count that combined run as a product failure or hide the wasted run.
+- Receipt parity served both PGLite/PostgreSQL arms (2 each); prior required Rust receipt parity 2/0. Receipt-map values and coverage.tsv are byte-identical across the canonical fold.
+- Adjacent owner-block coverage 22/0; engine cache proxies 13/0.
+- No full local suite or verify ran for this repair batch. Cargo N/A: Rust implementation unchanged. No shadow comparator implementation changed.
+- Raw whole-doctor JSON byte identity remains unclaimed because runtime fields differ; no output normalizer or output change was introduced.
+
+## Remaining failure classification
+
+OWN: no identified unresolved failure after local repairs. PART 5 BASE: current shadow legacy census; historical config registry, capability/abort census, MCP refresher, belief-history fixture, remote-read-floor, A12 and segmented-evidence failures remain classified as before. Old CI is not evidence for the repaired head. Salience/link failures on master were owner-reported, not freshly reproduced in this batch.
+
+## Cleanup
+
+/code fell from 21% to 12% after removing about 8.5 GB of full-suite build scratch. Tested addon preserved. Root 24%. Scratch PostgreSQL stopped; isolated implementation worktrees removed after integration. No external VM was created: 0 VMs left.
+
+## Earlier Delta 3 evidence (historical; superseded head and mappings below)
+
 # C1a Delta 3 final verification
 
 TL;DR: Delta 3 resolves all identified OWN failures. We learned that the full PostgreSQL gate exposed two stale test seams and receipt reads that lost the doctor deadline. You should integrate the checked head and retain the classified PART 5 BASE failures, not treat the gate as fully green.
