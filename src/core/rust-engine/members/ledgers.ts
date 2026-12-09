@@ -27,7 +27,7 @@ export const LEDGER_MEMBERS = {
   listTakeHorizons: 'takes',
   listHorizonScanRows: 'takes',
   readOpCheckpointDoc: 'takes',
-  writeOpCheckpointDoc: 'takes',
+
   listGuardedTakeRows: 'takes',
   listQuotedTakeRows: 'takes',
   listPageTakeRowNums: 'takes',
@@ -145,8 +145,8 @@ export const LEDGER_MEMBERS = {
   hasBeliefBaseline: 'belief_ledger',
   listBeliefBaselinePending: 'belief_ledger',
   countBeliefBaselineSlugs: 'belief_ledger',
-  listBeliefDriftCandidates: 'belief_ledger',
-  readNewestBeliefEvent: 'belief_ledger',
+
+
   listOrphanLifetimes: 'belief_ledger',
   // the cycle's changed-page window (engine-sql/cycle-reads.ts)
   readCycleListingInstant: 'pages',
@@ -158,9 +158,9 @@ export const LEDGER_MEMBERS = {
   markBeliefCommits: 'belief_ledger',
   readOpenBeliefLifetimes: 'belief_ledger',
   endBeliefLifetime: 'belief_ledger',
-  mintBeliefLifetime: 'belief_ledger',
-  renameBeliefLifetime: 'belief_ledger',
-  readMovedBeliefLifetimes: 'belief_ledger',
+
+
+
   readBeliefStateRows: 'belief_ledger',
   readBeliefFactsById: 'belief_ledger',
   bumpSourcePurgeEpoch: 'facts',
@@ -187,8 +187,8 @@ export const LEDGER_MEMBERS = {
   listVersionTrustTiers: 'page_versions',
   listVersionReasonWriters: 'page_versions',
   listPageRefsByIds: 'pages',
-  listFlaggedPages: 'pages',
-  listActivationSuppressedPageIds: 'pages',
+
+
   listPageQuoteTiers: 'pages',
   listPageTrustTiersByKey: 'pages',
   lockLivePagesByKey: 'pages',

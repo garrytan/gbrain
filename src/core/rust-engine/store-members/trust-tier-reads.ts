@@ -117,21 +117,9 @@ export const listPageRefsByIds: Member<'listPageRefsByIds'> = async (brain, ids)
 };
 
 /** Write-gate receipt reads are native to the store; an older store without receipts answers none. */
-export const listFlaggedPages: Member<'listFlaggedPages'> = async (brain, opts) => {
-  const rows: Array<Record<string, unknown>> = await storeCall({ member: 'listFlaggedPages', sourceId: opts.sourceId }, () => brain.listFlaggedPages({
-    sourceId: opts.sourceId ?? null, since: opts.since?.toISOString() ?? null,
-    ownerFloor: OWNER_TIER_FLOOR, connectorKinds: [...CONNECTOR_SOURCE_KINDS],
-  }));
-  return rows.map(r => withDates(r, ['updated_at'])) as never;
-};
 
-export const listActivationSuppressedPageIds: Member<'listActivationSuppressedPageIds'> = async (brain, ids) => {
-  const member = 'listActivationSuppressedPageIds';
-  if (ids.length === 0) return [];
-  for (const id of ids) requireInteger(member, 'page id', id);
-  const got: number[] = await storeCall({ member }, () => brain.listActivationSuppressedPageIds({ ids: [...ids] }));
-  return got.map(Number);
-};
+
+
 
 export const listPageQuoteTiers: Member<'listPageQuoteTiers'> = async (brain, spec) => {
   const member = 'listPageQuoteTiers';

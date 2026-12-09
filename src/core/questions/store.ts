@@ -2,13 +2,10 @@
  * Pinned-question rows: reads, idempotent pin, state changes and the durable
  * refresh lease. SQL runs through `engine.executeRaw` on the pinned_questions
  * table (not a canonical-writer table, so no coordinator capability is needed);
- * the question page itself is written by ./pages.ts through the coordinator. The insert and the two reads are typed
- * members every engine serves (engine-sql/pinned-questions.ts); the state change, the lease, the spend and the locked
- * read still send raw SQL, and an engine without it (the Rust engine) refuses each by name before any call
- * (refusePinStore).
+ * the question page itself is written by ./pages.ts through the coordinator.
  */
 import type { BrainEngine } from '../engine.ts';
-import { refusePinStore } from '../rust-engine/question-stops.ts';
+import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { formatQuestionId, type QuestionScope } from './identity.ts';
 
 export type PinState = 'active' | 'inactive' | 'archived';
@@ -104,37 +101,27 @@ export function pinScope(row: Pick<PinRow, 'source_id' | 'scope_slug_prefix' | '
   };
 }
 
-/**
- * The pin's question page is live and the current caller reads it (its readers and privacy, as page reads judge them):
- * a page read under `excludePrivate`, so every engine answers it through its page member (the caller's private-page
- * filter on PGLite and Postgres; the store's page policy on the Rust engine, which refuses a caller it cannot judge).
- */
-async function questionPageReadable(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
-  return (await engine.getPage(slug, { sourceId, excludePrivate: true })) !== null;
+/** The pin's question page is live and the current caller reads it (its readers and privacy, as page reads judge them). */
+function readablePageSql(): string {
+  return `EXISTS (SELECT 1 FROM pages p WHERE p.source_id = pinned_questions.source_id AND p.slug = pinned_questions.slug
+    AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')})`;
 }
 
 export async function getPin(engine: BrainEngine, sourceId: string, slug: string, opts: { forUpdate?: boolean; readablePage?: boolean } = {}): Promise<PinRow | null> {
-  if (opts.readablePage && !await questionPageReadable(engine, sourceId, slug)) return null;
-  if (!opts.forUpdate) {
-    const row = await engine.readPinnedQuestion(sourceId, slug);
-    return row ? toPinRow(row) : null;
-  }
-  refusePinStore(engine, 'getPin --for-update');
   const rows = await engine.executeRaw<Record<string, unknown>>(
-    `SELECT ${COLUMNS} FROM pinned_questions WHERE source_id = $1 AND slug = $2 FOR UPDATE`, [sourceId, slug]);
+    `SELECT ${COLUMNS} FROM pinned_questions WHERE source_id = $1 AND slug = $2${opts.readablePage ? ` AND ${readablePageSql()}` : ''}${opts.forUpdate ? ' FOR UPDATE' : ''}`, [sourceId, slug]);
   return rows[0] ? toPinRow(rows[0]) : null;
 }
 
 export async function listPins(engine: BrainEngine, opts: { sourceIds?: string[]; includeArchived?: boolean; states?: PinState[]; readablePage?: boolean } = {}): Promise<PinRow[]> {
-  // One constant statement per filter combination (engine-sql/pinned-questions.ts PINNED_QUESTION_SQL).
-  const rows = await engine.listPinnedQuestions({
-    ...(opts.sourceIds ? { sourceIds: opts.sourceIds } : {}), ...(opts.states ? { states: opts.states } : {}), includeArchived: opts.includeArchived === true,
-  });
-  if (opts.readablePage) {
-    const readable: typeof rows = [];
-    for (const row of rows) if (await questionPageReadable(engine, String(row.source_id), String(row.slug))) readable.push(row);
-    return readable.map(toPinRow);
-  }
+  const params: unknown[] = [];
+  const where: string[] = [];
+  if (opts.sourceIds) { params.push(opts.sourceIds); where.push(`source_id = ANY($${params.length}::text[])`); }
+  if (opts.states) { params.push(opts.states); where.push(`state = ANY($${params.length}::text[])`); }
+  else if (!opts.includeArchived) where.push(`state <> 'archived'`);
+  if (opts.readablePage) where.push(readablePageSql());
+  const rows = await engine.executeRaw<Record<string, unknown>>(
+    `SELECT ${COLUMNS} FROM pinned_questions ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY source_id, created_at, id`, params);
   return rows.map(toPinRow);
 }
 
@@ -151,11 +138,12 @@ export interface PinInsert {
 
 /** Idempotent insert keyed on (source_id, slug). Returns the row and whether it was created. */
 export async function insertPin(engine: BrainEngine, p: PinInsert): Promise<{ row: PinRow; created: boolean }> {
-  const inserted = await engine.insertPinnedQuestion({
-    sourceId: p.sourceId, slug: p.slug, question: p.question, scopeSlugPrefix: p.scope.slug_prefix ?? null, scopeEntity: p.scope.entity ?? null,
-    state: p.state, inactiveReason: p.inactiveReason, publishMode: p.publishMode, createdBy: p.createdBy,
-  });
-  if (inserted) return { row: toPinRow(inserted), created: true };
+  const inserted = await engine.executeRaw<Record<string, unknown>>(
+    `INSERT INTO pinned_questions (source_id, slug, question, scope_slug_prefix, scope_entity, state, inactive_reason, publish_mode, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     ON CONFLICT (source_id, slug) DO NOTHING RETURNING ${COLUMNS}`,
+    [p.sourceId, p.slug, p.question, p.scope.slug_prefix ?? null, p.scope.entity ?? null, p.state, p.inactiveReason, p.publishMode, p.createdBy]);
+  if (inserted[0]) return { row: toPinRow(inserted[0]), created: true };
   return { row: (await getPin(engine, p.sourceId, p.slug))!, created: false };
 }
 
@@ -163,7 +151,6 @@ export async function insertPin(engine: BrainEngine, p: PinInsert): Promise<{ ro
 export async function updatePinState(engine: BrainEngine, id: number, patch: {
   state?: PinState; inactiveReason?: InactiveReason | null; publishMode?: PublishMode;
 }): Promise<PinRow> {
-  refusePinStore(engine, 'updatePinState');
   const rows = await engine.executeRaw<Record<string, unknown>>(
     `UPDATE pinned_questions SET
        state = COALESCE($2, state),
@@ -183,7 +170,6 @@ export async function updatePinState(engine: BrainEngine, id: number, patch: {
  * while a live lease exists; an expired lease (a crashed worker) is taken over.
  */
 export async function acquireLease(engine: BrainEngine, id: number, token: string, owner: string, ttlMs: number): Promise<PinRow | null> {
-  refusePinStore(engine, 'acquireLease');
   const rows = await engine.executeRaw<Record<string, unknown>>(
     `UPDATE pinned_questions SET lease_token = $2, lease_owner = $3,
        lease_expires_at = now() + ($4::double precision * interval '1 millisecond'),
@@ -195,7 +181,6 @@ export async function acquireLease(engine: BrainEngine, id: number, token: strin
 
 /** Ends a refresh attempt without publishing: keeps the previous answer, records the cause and spend. */
 export async function releaseLease(engine: BrainEngine, id: number, token: string, outcome: { error: string | null; spendUsd: number }): Promise<void> {
-  refusePinStore(engine, 'releaseLease');
   await engine.executeRaw(
     `UPDATE pinned_questions SET lease_token = NULL, lease_owner = NULL, lease_expires_at = NULL,
        last_error = $3, spend_usd = spend_usd + $4, updated_at = now()
@@ -203,7 +188,5 @@ export async function releaseLease(engine: BrainEngine, id: number, token: strin
 }
 
 export async function addSpend(engine: BrainEngine, id: number, usd: number): Promise<void> {
-  if (usd <= 0) return;
-  refusePinStore(engine, 'addSpend');
-  await engine.executeRaw('UPDATE pinned_questions SET spend_usd = spend_usd + $2 WHERE id = $1', [id, usd]);
+  if (usd > 0) await engine.executeRaw('UPDATE pinned_questions SET spend_usd = spend_usd + $2 WHERE id = $1', [id, usd]);
 }

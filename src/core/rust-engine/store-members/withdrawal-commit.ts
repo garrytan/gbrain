@@ -34,14 +34,11 @@ export const lockFactForWithdrawal: Member<'lockFactForWithdrawal'> = (brain, sp
   })) as Promise<WithdrawalLockRow | null>;
 };
 
-export const queueWithdrawalReview: Member<'queueWithdrawalReview'> = (brain, sourceId, factRef) =>
-  storeCall({ member: 'queueWithdrawalReview', sourceId }, () => brain.queueWithdrawalReview(sourceId, factRef));
 
-export const listSegmentedPagesBySlug: Member<'listSegmentedPagesBySlug'> = (brain, sourceId, slugs) =>
-  storeCall({ member: 'listSegmentedPagesBySlug', sourceId }, () => brain.listSegmentedPagesBySlug(sourceId, [...slugs]));
 
-export const bumpWithdrawnPageRevisions: Member<'bumpWithdrawnPageRevisions'> = (brain, sourceId, slugs) =>
-  storeCall({ member: 'bumpWithdrawnPageRevisions', sourceId }, () => brain.bumpWithdrawnPageRevisions(sourceId, [...slugs])) as Promise<WithdrawnPageRevision[]>;
+
+
+
 
 export const readPageRevisions: Member<'readPageRevisions'> = (brain, ids) => {
   for (const id of ids) requireInteger('readPageRevisions', 'page id', id);
@@ -51,16 +48,4 @@ export const readPageRevisions: Member<'readPageRevisions'> = (brain, ids) => {
 export const appendFactForgetReason: Member<'appendFactForgetReason'> = (brain, id, sourceId, note) => {
   requireInteger('appendFactForgetReason', 'fact id', id);
   return storeCall({ member: 'appendFactForgetReason', sourceId }, () => brain.appendFactForgetReason(id, sourceId, note));
-};
-
-export const readFactWithdrawnRow: Member<'readFactWithdrawnRow'> = (brain, spec) => {
-  const member = 'readFactWithdrawnRow';
-  const remoteFloor = spec.excludePrivate ? storeRemoteFloor(member) : null;
-  return storeCall({ member, sourceId: spec.sourceId }, () => brain.readFactWithdrawnRow(claim(spec, remoteFloor))) as Promise<FactWithdrawnRow | null>;
-};
-
-export const readFactWithdrawnBacking: Member<'readFactWithdrawnBacking'> = (brain, spec) => {
-  const member = 'readFactWithdrawnBacking';
-  const remoteFloor = storeRemoteFloor(member);
-  return storeCall({ member, sourceId: spec.sourceId }, () => brain.readFactWithdrawnBacking(claim(spec, remoteFloor))) as Promise<{ visible: boolean; hidden: boolean }>;
 };

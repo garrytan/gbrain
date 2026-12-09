@@ -18,8 +18,7 @@ export const loadContradictionsTrend: Member<'loadContradictionsTrend'> = async 
   return rows.map((row) => ({ ...row, ran_at: new Date(row.ran_at).toISOString() }));
 };
 
-export const readLastContradictionsPromptVersion: Member<'readLastContradictionsPromptVersion'> = (brain) =>
-  storeCall({ member: 'readLastContradictionsPromptVersion' }, () => brain.readLastContradictionsPromptVersion());
+
 
 export const getContradictionCacheEntry: Member<'getContradictionCacheEntry'> = (brain, key) =>
   storeCall({ member: 'getContradictionCacheEntry' }, () => brain.getContradictionCacheEntry(key));
@@ -32,5 +31,3 @@ export const sweepContradictionCache: Member<'sweepContradictionCache'> = (brain
   storeCall({ member: 'sweepContradictionCache' }, () => brain.sweepContradictionCache());
 
 /** Up to three distinct non-empty contexts of one link. The SQL names no order; the store answers them in byte order. */
-export const listLinkContexts: Member<'listLinkContexts'> = (brain, fromPageId, toPageId, linkType) =>
-  storeCall({ member: 'listLinkContexts' }, () => brain.listLinkContexts(fromPageId, toPageId, linkType));

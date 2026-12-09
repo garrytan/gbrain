@@ -960,7 +960,7 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   writeDoctorLastKnown: 'readDoctorLastKnown for that check',
   writeDrainLeaseHolder: 'readDrainLeaseBeacon',
   writeFenceScanRecord: 'readFenceScanRecord for that scan',
-  writeOpCheckpointDoc: 'readOpCheckpointDoc for that checkpoint',
+
   writeSharedSkillPolicy: 'readSharedSkillPolicyRow for that brain',
   writeSharedSkillRevision: 'readSharedSkillRevision for that revision',
   writeSourceUpstreamObservation: 'getSource for that source id',

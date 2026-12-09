@@ -17,11 +17,7 @@ export const insertRetrievalEvents: StoreMember<[events: RetrievalEventInsert[]]
   }))));
 };
 
-export const readPageFeedbackWeights: StoreMember<[pageIds: readonly number[]], PageFeedbackWeightRow[]> = async (brain, pageIds) => {
-  if (!pageIds.length) return [];
-  if (!pageIds.every(Number.isSafeInteger)) refuseMember('readPageFeedbackWeights', 'a page id that is not an integer');
-  return await storeCall({ member: 'readPageFeedbackWeights' }, () => brain.readPageFeedbackWeights([...pageIds])) as PageFeedbackWeightRow[];
-};
+
 
 export const readRetrievalEvent: StoreMember<[id: string], RetrievalEventRead | null> = async (brain, id) =>
   await storeCall({ member: 'readRetrievalEvent' }, () => brain.readRetrievalEvent(id)) as RetrievalEventRead | null;

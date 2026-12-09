@@ -167,7 +167,7 @@ import * as opCheckpoint from './op-checkpoint.ts';
 import * as syncRunReads from './sync-run-reads.ts';
 import * as accessPolicy from './access-policy.ts';
 import * as accessSetup from './access-setup.ts';
-import * as trustScan from './trust-scan.ts';
+
 import * as linkTemporal from './link-temporal.ts';
 import * as aliasFanoutReads from './alias-fanout-reads.ts';
 import * as entityIdentities from './entity-identities.ts';
@@ -190,7 +190,7 @@ import * as decideProposals from './decide-proposals.ts';
 import * as fieldUsage from './field-usage.ts';
 import * as decideStore from './decide-store.ts';
 import * as engineMigration from './engine-migration.ts';
-import * as pinnedQuestions from './pinned-questions.ts';
+
 import * as writeContext from './write-context.ts';
 // The store creates its tables when it opens; initSchema seeds the embedding config rows PGLite's schema text seeds.
 import { initSchema } from './init-schema.ts';
@@ -368,7 +368,7 @@ export const STORE_MEMBERS = {
   ...accessPolicy,
   // The access setup and policy-store members outside access/policy.ts (rust/docs/store/access_rules.md).
   ...accessSetup,
-  ...trustScan,
+
   // The page write guards a page write runs around the page row (rust/docs/store/write-guards.md).
   ...writeGuards, ...trustFence, ...trustProposals,
   // The recorded-origin census a removal and a reconcile read (rust/docs/store/file-claims.md).
@@ -448,7 +448,7 @@ export const STORE_MEMBERS = {
   // The preview reads of gbrain repair visibility (rust/docs/store/repair-applies.md).
   ...visibilityScans,
   // The pinned-question insert, read and listing (rust/docs/store/pinned-questions.md).
-  ...pinnedQuestions,
+
   // The volunteered-page log insert and usage read (rust/docs/store/volunteer-events.md).
   ...volunteerEvents,
   // The retrieval event log, its read and a rating batch (rust/docs/store/retrieval-feedback.md).

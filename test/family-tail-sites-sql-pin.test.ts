@@ -3,7 +3,7 @@ import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { CONVERSATION_SLOT_SQL } from '../src/core/chronicle/ontology.ts';
 import { UNBACKED_FACT_SQL } from '../src/core/engine-sql/fact-relink-writes.ts';
 import { projectionEligibleSql } from '../src/core/eligibility/sql.ts';
-import { NON_EMPLOYER_PREFIXES, NON_EMPLOYER_TYPES } from '../src/core/link-target-roles.ts';
+
 import { callerAccessAllowedSql, ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from '../src/core/search/private-visibility.ts';
 import { pageReadFilter } from '../src/core/search/read-policy-sql.ts';
 import { chunkVisibleFilter, safeChunksFilter } from '../src/core/search/safe-chunks.ts';
@@ -131,126 +131,20 @@ const DUPLICATE = `EXISTS (SELECT 1 FROM facts d WHERE d.source_id=f.source_id A
   AND d.valid_from=f.valid_from AND d.id<>f.id)`;
 
 const PINS: Pin[] = [
-  {
-    from: 'src/core/cycle/edge-contradictions.ts:201 (no per-source arms, no cutoff)',
-    run: e => e.listEdgeContradictionCandidates({ today: TODAY, maxSubjects: 200, pendingCutoff: null, personFilter: { types: ['person'], per_source: [] } }),
-    sent: [{
-      text: candidateText('f.type = ANY($2::text[])', 't.type = ANY($3::text[])', { types: 4, prefixes: 5, max: 6, cut1: 7, cut2: 8 }),
-      params: [TODAY, ['person'], ['person'], [...NON_EMPLOYER_TYPES], [...NON_EMPLOYER_PREFIXES], 200, null, null],
-    }],
-  },
-  {
-    from: 'src/core/cycle/edge-contradictions.ts:201 (per-source arms, a cutoff)',
-    run: e => e.listEdgeContradictionCandidates({ today: TODAY, maxSubjects: 5, pendingCutoff: '2026-11-18T00:00:00Z',
-      personFilter: { types: ['person'], per_source: [{ source_id: 'src-a', types: ['person', 'founder'] }] } }),
-    sent: [{
-      text: candidateText(
-        'f.type = ANY(CASE f.source_id WHEN $2::text THEN $3::text[] ELSE $4::text[] END)',
-        't.type = ANY(CASE t.source_id WHEN $5::text THEN $6::text[] ELSE $7::text[] END)',
-        { types: 8, prefixes: 9, max: 10, cut1: 11, cut2: 12 }),
-      params: [TODAY, 'src-a', ['person', 'founder'], ['person'], 'src-a', ['person', 'founder'], ['person'], [...NON_EMPLOYER_TYPES], [...NON_EMPLOYER_PREFIXES], 5,
-        '2026-11-18T00:00:00Z', '2026-11-18T00:00:00Z'],
-    }],
-  },
-  {
-    from: 'src/core/cycle/edge-contradictions.ts:288 per-group proposal read',
-    run: e => e.listKnownEdgeProposals(7, 'works_at', ['h1', 'h2']),
-    sent: [{
-      text: `SELECT a_to_page_id AS a, b_to_page_id AS b, status, detail, updated_at > now() - interval '24 hours' AS recent FROM link_edge_proposals
-        WHERE from_page_id = $1 AND link_type = $2 AND evidence_hash = ANY($3::text[])`,
-      params: [7, 'works_at', ['h1', 'h2']],
-    }],
-  },
-  {
-    from: 'src/core/cycle/edge-contradictions.ts:303 relationship contexts',
-    run: e => e.listLinkContexts(7, 8, 'works_at'),
-    sent: [{ text: `SELECT DISTINCT context FROM links WHERE from_page_id = $1 AND to_page_id = $2 AND link_type = $3 AND context <> '' LIMIT 3`, params: [7, 8, 'works_at'] }],
-  },
-  {
-    from: 'src/core/cycle/edge-contradictions.ts:448 recordProposal',
-    run: e => e.recordEdgeProposal(PROPOSAL),
-    sent: [{
-      text: `INSERT INTO link_edge_proposals (source_id, from_page_id, a_to_page_id, b_to_page_id, link_type, evidence_hash, status,
-       ending_to_page_id, close_date, born_closed, model, confidence, generated_line, detail)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12, $13, $14)
-     ON CONFLICT (from_page_id, a_to_page_id, b_to_page_id, link_type, evidence_hash) DO UPDATE SET
-       status = EXCLUDED.status, ending_to_page_id = EXCLUDED.ending_to_page_id, close_date = EXCLUDED.close_date,
-       born_closed = EXCLUDED.born_closed, model = EXCLUDED.model, confidence = EXCLUDED.confidence,
-       generated_line = EXCLUDED.generated_line, detail = EXCLUDED.detail, updated_at = now()
-     WHERE link_edge_proposals.status = 'error'
-     RETURNING id`,
-      params: ['default', 1, 2, 3, 'works_at', 'h', 'proposed', 2, '2026-01-01', false, 'm', 0.9, 'line', null],
-    }],
-  },
-  {
-    from: 'src/core/cycle/edge-contradictions.ts:481 loadProposal',
-    run: e => e.readEdgeProposal(9),
-    sent: [{
-      text: `SELECT p.id, p.source_id, p.status, p.from_page_id, p.ending_to_page_id, p.link_type, p.close_date::text AS close_date,
-            p.generated_line, f.slug AS subject_slug, t.slug AS ending_slug
-       FROM link_edge_proposals p JOIN pages f ON f.id = p.from_page_id LEFT JOIN pages t ON t.id = p.ending_to_page_id
-      WHERE p.id = $1`,
-      params: [9],
-    }],
-  },
-  {
-    from: 'src/core/cycle/edge-contradictions.ts:491 closureLanded',
-    run: e => e.edgeClosureLanded(1, 2, 'works_at', '2026-01-01'),
-    sent: [{
-      text: `SELECT 1 FROM link_transitions WHERE origin_page_id = $1 AND from_page_id = $1 AND to_page_id = $2 AND link_type = $3
-        AND kind = 'end' AND producer = 'dream' AND occurred_on = $4::date LIMIT 1`,
-      params: [1, 2, 'works_at', '2026-01-01'],
-    }],
-  },
-  {
-    from: 'src/core/cycle/edge-contradictions.ts:511 applyEdgeProposal',
-    run: e => e.readEdgeProposalEvidence(9),
-    sent: [{
-      text: `SELECT la.evidence_hash AS a, lb.evidence_hash AS b FROM link_edge_proposals pr
-       JOIN link_relationships la ON la.from_page_id = pr.from_page_id AND la.to_page_id = pr.a_to_page_id AND la.link_type = pr.link_type AND la.scope = 'all'
-       JOIN link_relationships lb ON lb.from_page_id = pr.from_page_id AND lb.to_page_id = pr.b_to_page_id AND lb.link_type = pr.link_type AND lb.scope = 'all'
-      WHERE pr.id = $1`,
-      params: [9],
-    }],
-  },
-  {
-    from: 'src/core/cycle/edge-contradictions.ts:516 applyEdgeProposal',
-    run: e => e.readEdgeProposalHash(9),
-    sent: [{ text: `SELECT evidence_hash FROM link_edge_proposals WHERE id = $1`, params: [9] }],
-  },
-  {
-    from: 'src/core/cycle/edge-contradictions.ts:519 applyEdgeProposal',
-    run: e => e.markEdgeProposalStale(9),
-    sent: [{ text: `UPDATE link_edge_proposals SET status = 'stale', updated_at = now() WHERE id = $1`, params: [9] }],
-  },
-  {
-    from: 'src/core/cycle/edge-contradictions.ts:525 applyEdgeProposal',
-    run: e => e.setEdgeProposalStatus(9, 'applied'),
-    sent: [{ text: `UPDATE link_edge_proposals SET status = $2, updated_at = now() WHERE id = $1`, params: [9, 'applied'] }],
-  },
-  {
-    from: 'src/core/cycle/edge-contradictions.ts:531 rejectEdgeProposal',
-    run: e => e.rejectOpenEdgeProposal(9),
-    sent: [{ text: `UPDATE link_edge_proposals SET status = 'rejected', updated_at = now() WHERE id = $1 AND status IN ('proposed','undated_unresolved','ambiguous_same_date') RETURNING 1`, params: [9] }],
-  },
-  {
-    from: 'src/core/cycle/edge-contradictions.ts:542 undoEdgeProposal',
-    run: e => e.markEdgeProposalUndone(9),
-    sent: [{ text: `UPDATE link_edge_proposals SET status = 'undone', updated_at = now() WHERE id = $1`, params: [9] }],
-  },
-  {
-    from: 'src/core/cycle/edge-contradictions.ts:548 markRevertedProposals',
-    run: e => e.markRevertedEdgeProposals(),
-    sent: [{
-      text: `UPDATE link_edge_proposals p SET status = 'reverted_by_user', updated_at = now()
-      WHERE p.status = 'applied' AND p.updated_at < now() AND NOT EXISTS (
-        SELECT 1 FROM link_transitions t WHERE t.origin_page_id = p.from_page_id AND t.from_page_id = p.from_page_id
-          AND t.to_page_id = p.ending_to_page_id AND t.link_type = p.link_type AND t.kind = 'end' AND t.producer = 'dream'
-          AND t.occurred_on = p.close_date)
-      RETURNING p.id`,
-      params: [],
-    }],
-  },
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   ...POLICIES.flatMap(([label, policy]) => [undefined, 'agent_written' as const].flatMap(floor => [
     {
       from: `src/core/eval-contradictions/scoped-read.ts:55 loadChunks (${label}, floor ${floor ?? 'none'})`,
@@ -263,11 +157,7 @@ const PINS: Pin[] = [
       sent: [takesText(policy, floor)],
     },
   ])),
-  {
-    from: 'src/core/eval-contradictions/cost-prompt.ts lastPromptVersion',
-    run: e => e.readLastContradictionsPromptVersion(),
-    sent: [{ text: `SELECT prompt_version FROM eval_contradictions_runs ORDER BY ran_at DESC LIMIT 1`, params: [] }],
-  },
+
   ...MOVES.map(({ from, move }) => ({
     from: `${from} drop`,
     run: (e: PostgresEngine) => e.listRekeyLosers('default', move),
@@ -317,51 +207,15 @@ const PINS: Pin[] = [
     }],
   },
   // ─── src/commands/edge-proposals.ts (gbrain edge-proposals), at 3dd0b062cc ───
-  {
-    from: 'src/commands/edge-proposals.ts:95 list --status=all',
-    run: e => e.listEdgeProposalCliRows({ kind: 'all' }, 7),
-    sent: [{ text: EDGE_CLI_ROWS('TRUE', 7), params: [] }],
-  },
-  {
-    from: 'src/commands/edge-proposals.ts:96 list (default statuses)',
-    run: e => e.listEdgeProposalCliRows({ kind: 'statuses', statuses: ['proposed', 'undated_unresolved'] }, 50),
-    sent: [{ text: EDGE_CLI_ROWS('p.status = ANY($1::text[])', 50), params: [['proposed', 'undated_unresolved']] }],
-  },
-  {
-    from: 'src/commands/edge-proposals.ts:107 show',
-    run: e => e.listEdgeProposalCliRows({ kind: 'id', id: 4 }, 50),
-    sent: [{ text: EDGE_CLI_ROWS('p.id = $1', 50), params: [4] }],
-  },
-  {
-    from: 'src/commands/edge-proposals.ts:134 date',
-    run: e => e.listEdgeProposalCliRows({ kind: 'undated', id: 4 }, 50),
-    sent: [{ text: EDGE_CLI_ROWS(`p.id = $1 AND p.status = 'undated_unresolved'`, 50), params: [4] }],
-  },
-  {
-    from: 'src/commands/edge-proposals.ts:101 retry --all-held',
-    run: e => e.deleteHeldEdgeProposalErrors(),
-    sent: [{ text: `DELETE FROM link_edge_proposals WHERE status = 'error' AND detail LIKE 'held after %' RETURNING id`, params: [] }],
-  },
-  {
-    from: 'src/commands/edge-proposals.ts:114 undo --all-applied',
-    run: e => e.listAppliedEdgeProposalIds(),
-    sent: [{ text: `SELECT id FROM link_edge_proposals WHERE status = 'applied' ORDER BY id`, params: [] }],
-  },
-  {
-    from: 'src/commands/edge-proposals.ts:126 retry <id>',
-    run: e => e.deleteEdgeProposalError(4),
-    sent: [{ text: `DELETE FROM link_edge_proposals WHERE id = $1 AND status = 'error' RETURNING id`, params: [4] }],
-  },
-  {
-    from: 'src/commands/edge-proposals.ts:139 date source',
-    run: e => e.readEdgeProposalSourceId(4),
-    sent: [{ text: `SELECT source_id FROM link_edge_proposals WHERE id = $1`, params: [4] }],
-  },
-  {
-    from: 'src/commands/edge-proposals.ts:144 date reject',
-    run: e => e.markEdgeProposalDated(4),
-    sent: [{ text: `UPDATE link_edge_proposals SET status = 'rejected', detail = 'dated by user', updated_at = now() WHERE id = $1`, params: [4] }],
-  },
+
+
+
+
+
+
+
+
+
   {
     from: 'src/core/ops/admin.ts:267 get_versions',
     run: e => e.readPagesForVersionHistory([4, 5]),
@@ -408,12 +262,4 @@ test('the live reads refuse a holder position that is not a positive integer', a
   const { engine, statements } = recordingEngine();
   await engine.listLiveTakesByIds([1], { takesHoldersAllowList: ['x'] }, undefined);
   expect(statements()[0]!.text).toContain('t.holder = ANY($2::text[])');
-});
-
-test('the edge-proposals list refuses a limit it would not splice, before any statement runs', async () => {
-  for (const limit of [0, 1001, 2.5, Number.NaN]) {
-    const { engine, statements } = recordingEngine();
-    await expect(engine.listEdgeProposalCliRows({ kind: 'all' }, limit)).rejects.toThrow(/whole number from 1 to 1000/);
-    expect(statements()).toEqual([]);
-  }
 });

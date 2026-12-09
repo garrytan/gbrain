@@ -49,17 +49,8 @@ export const listTrustProposals: Member<'listTrustProposals'> = async (brain, fi
 export const pendingTrustProposalsFor: Member<'pendingTrustProposalsFor'> = async (brain, table, id) =>
   rows(await storeCall({ member: 'pendingTrustProposalsFor' }, () => brain.pendingTrustProposalsFor(table, id)));
 
-export const updatePendingTrustProposalAfter: Member<'updatePendingTrustProposalAfter'> = async (brain, id, after) => {
-  await storeCall({ member: 'updatePendingTrustProposalAfter' }, () => brain.updatePendingTrustProposalAfter(id, after));
-};
 
-export const transitionTrustProposal: Member<'transitionTrustProposal'> = (brain, id, from, to, opts = {}) =>
-  storeCall({ member: 'transitionTrustProposal' }, () => brain.transitionTrustProposal(id, from, to, opts.after ?? null,
-    opts.decidedBy ? { kind: opts.decidedBy.kind, id: opts.decidedBy.id } : null));
+
+
 
 /** The pending decide proposals whose two facts are both active, from the store; `created_at` is the millisecond ISO string the SQL engines return. */
-export const listPendingContradictions: Member<'listPendingContradictions'> = async (brain, filter = {}) => {
-  const rows: PendingContradictionRow[] = await storeCall({ member: 'listPendingContradictions', sourceId: filter.sourceId },
-    () => brain.listPendingContradictions({ sourceId: filter.sourceId ?? null, since: filter.since?.toISOString() ?? null }));
-  return rows.map(row => ({ ...row, created_at: new Date(row.created_at as string).toISOString() }));
-};
