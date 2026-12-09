@@ -13,10 +13,14 @@
  *     `if: github.event_name == 'pull_request'`, in a workflow that has a
  *     pull_request trigger or is reusable (workflow_call, where
  *     github.event_name is the caller's), with the action pinned to a commit SHA, the token
- *     from secrets.TRUNK_API_TOKEN, and `job-keys` naming exactly the jobs
- *     its `outputs` re-export as `steps.<id>.outputs.<key>`, and
- *     `continue-on-error: true` plus a step timeout below the job's on that
- *     step, so a failed or hung step reads as "run";
+ *     from secrets.TRUNK_API_TOKEN, and `job-keys` either naming exactly the jobs
+ *     its `outputs` re-export as `steps.<id>.outputs.<key>` or using a conditional
+ *     `${{ <cond> && '<keys>' || '<keys>' }}` expression whose branches are non-empty,
+ *     duplicate-free, and union to those exact outputs (with every `needs.<dep>`
+ *     referenced in `<cond>` listed in the filter job's `needs`, every referenced
+ *     output exported by `<dep>`, balanced quotes/parens, and no top-level `||`
+ *     before `&&`), and `continue-on-error: true` plus a step timeout below the
+ *     job's on that step, so a failed or hung step reads as "run";
  *   - a gated job (one whose key is a filter output and that needs the filter)
  *     has an `if` that is `!cancelled() && needs.<filter>.outputs.<key>
  *     != 'false'` or starts with that and ` && `, requires `needs.<other>.result == 'success'` for each
@@ -56,18 +60,176 @@ const hasTrigger = (on: unknown, trigger: string) =>
   on === trigger || (Array.isArray(on) && on.includes(trigger)) || (typeof on === 'object' && on !== null && trigger in on);
 const hasFilter = (doc: Workflow) => Object.values(doc.jobs ?? {}).some(job => (job.steps ?? []).some(s => typeof s.uses === 'string' && s.uses.startsWith(ACTION)));
 
-function topLevelOr(expression: string): boolean {
+interface NeedRef { job: string; output?: string }
+
+function scanExpr(expression: string): { balanced: boolean; topLevelOr: boolean } {
   let depth = 0;
   let quoted = false;
+  let topOr = false;
   for (let i = 0; i < expression.length; i++) {
-    const c = expression[i];
+    const c = expression[i]!;
     if (c === "'") quoted = !quoted;
     else if (quoted) continue;
     else if (c === '(') depth++;
-    else if (c === ')') depth--;
-    else if (depth === 0 && c === '|' && expression[i + 1] === '|') return true;
+    else if (c === ')') {
+      depth--;
+      if (depth < 0) return { balanced: false, topLevelOr: topOr };
+    } else if (depth === 0 && c === '|' && expression[i + 1] === '|') {
+      topOr = true;
+    }
   }
-  return false;
+  return { balanced: depth === 0 && !quoted, topLevelOr: topOr };
+}
+
+const topLevelOr = (expression: string) => scanExpr(expression).topLevelOr;
+
+function readStaticProp(src: string, pos: number): { kind: 'prop'; name: string; end: number } | { kind: 'unsupported'; end: number } | { kind: 'none' } {
+  let i = pos;
+  while (i < src.length && /\s/.test(src[i]!)) i++;
+  if (i >= src.length) return { kind: 'none' };
+  if (src[i] === '.') {
+    i++;
+    while (i < src.length && /\s/.test(src[i]!)) i++;
+    const m = src.slice(i).match(/^([A-Za-z_][\w-]*)/);
+    return m ? { kind: 'prop', name: m[1]!, end: i + m[0].length } : { kind: 'unsupported', end: i };
+  }
+  if (src[i] === '[') {
+    i++;
+    while (i < src.length && /\s/.test(src[i]!)) i++;
+    if (src[i] !== "'") return { kind: 'unsupported', end: i };
+    i++;
+    let name = '';
+    while (i < src.length) {
+      if (src[i] === "'") {
+        if (src[i + 1] === "'") { name += "'"; i += 2; continue; }
+        i++;
+        break;
+      }
+      name += src[i++];
+    }
+    while (i < src.length && /\s/.test(src[i]!)) i++;
+    return src[i] === ']' && name ? { kind: 'prop', name, end: i + 1 } : { kind: 'unsupported', end: i };
+  }
+  return { kind: 'none' };
+}
+
+function parseNeedRefs(expression: string): { refs: NeedRef[]; unsupported: boolean } {
+  const refs: NeedRef[] = [];
+  const seen = new Set<string>();
+  let unsupported = false;
+  let quoted = false;
+  for (let i = 0; i < expression.length; i++) {
+    if (expression[i] === "'") { quoted = !quoted; continue; }
+    if (quoted) continue;
+    if (expression.slice(i, i + 5).toLowerCase() !== 'needs') continue;
+    if (i > 0 && /[\w.-]/.test(expression[i - 1]!)) continue;
+    if (i + 5 < expression.length && /[\w-]/.test(expression[i + 5]!)) continue;
+    const first = readStaticProp(expression, i + 5);
+    if (first.kind !== 'prop') { unsupported = true; i += 4; continue; }
+    const job = first.name;
+    let end = first.end;
+    let output: string | undefined;
+    const second = readStaticProp(expression, end);
+    if (second.kind === 'unsupported') unsupported = true;
+    else if (second.kind === 'prop') {
+      end = second.end;
+      if (second.name.toLowerCase() === 'outputs') {
+        const third = readStaticProp(expression, end);
+        if (third.kind !== 'prop') unsupported = true;
+        else { output = third.name; end = third.end; }
+      }
+    }
+    const seenKey = `${job}\0${output ?? ''}`;
+    if (!seen.has(seenKey)) {
+      seen.add(seenKey);
+      refs.push(output ? { job, output } : { job });
+    }
+    i = end - 1;
+  }
+  return { refs, unsupported };
+}
+
+function parseKeyList(csv: string): { keys: string[]; empty: boolean; emptySegment: boolean; duplicates: string[] } {
+  const trimmed = csv.trim();
+  if (!trimmed) return { keys: [], empty: true, emptySegment: false, duplicates: [] };
+  const parts = trimmed.split(',').map(k => k.trim());
+  const emptySegment = parts.some(k => k.length === 0);
+  const keys = parts.filter(Boolean);
+  const seen = new Set<string>();
+  const duplicates: string[] = [];
+  for (const k of keys) {
+    if (seen.has(k) && !duplicates.includes(k)) duplicates.push(k);
+    seen.add(k);
+  }
+  return { keys: keys.sort(), empty: keys.length === 0, emptySegment, duplicates };
+}
+
+function checkJobKeys(at: string, raw: string, job: Job, jobs: Record<string, Job>, outputs: string[]): string[] {
+  const problems: string[] = [];
+  const trimmed = raw.trim();
+  if (!trimmed.includes('${{') && !trimmed.includes('}}')) {
+    const parsed = parseKeyList(trimmed);
+    if (parsed.empty) problems.push(`${at}: job-keys is empty; an empty job-keys asks Trunk about every job in the workflow`);
+    else if (parsed.emptySegment) problems.push(`${at}: job-keys contains an empty entry (${JSON.stringify(trimmed)})`);
+    else if (parsed.duplicates.length) problems.push(`${at}: job-keys repeats [${parsed.duplicates.join(', ')}]`);
+    else if (JSON.stringify(parsed.keys) !== JSON.stringify(outputs)) problems.push(`${at}: job-keys [${parsed.keys.join(', ')}] must name exactly the re-exported outputs [${outputs.join(', ')}]`);
+    return problems;
+  }
+  const wrapped = trimmed.match(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/);
+  if (!wrapped || wrapped[1]!.includes('${{') || wrapped[1]!.includes('}}')) {
+    return [`${at}: conditional job-keys must be a single \${{ <cond> && '<keys>' || '<keys>' }} expression`];
+  }
+  const ternary = wrapped[1]!.replace(/\s+/g, ' ').match(/^([\s\S]+?)\s*&&\s*'([^']*)'\s*\|\|\s*'([^']*)'$/);
+  if (!ternary) {
+    return [`${at}: conditional job-keys must have the form \${{ <cond> && '<keys>' || '<keys>' }}`];
+  }
+  const [, cond, thenCsv, elseCsv] = ternary;
+  const scan = scanExpr(cond!);
+  if (!scan.balanced) problems.push(`${at}: conditional job-keys has unbalanced quotes or parentheses before &&`);
+  if (scan.topLevelOr) problems.push(`${at}: wrap the condition in conditional job-keys in parentheses; a top-level || breaks the && ... || ... ternary`);
+  const filterNeeds = needsOf(job);
+  const { refs, unsupported } = parseNeedRefs(cond!);
+  if (unsupported) problems.push(`${at}: conditional job-keys uses unsupported needs reference syntax; use static needs.<job> or needs.<job>.outputs.<name>`);
+  for (const ref of refs) {
+    if (!jobs[ref.job]) {
+      problems.push(`${at}: job-keys references needs.${ref.job}, which names no job`);
+      continue;
+    }
+    if (outputs.includes(ref.job)) {
+      problems.push(`${at}: job-keys cannot depend on gated job ${ref.job}`);
+      continue;
+    }
+    if (!filterNeeds.includes(ref.job)) {
+      problems.push(`${at}: job-keys references needs.${ref.job}, so the filter job must list ${ref.job} in needs`);
+    }
+    if (ref.output && !Object.prototype.hasOwnProperty.call(jobs[ref.job]!.outputs ?? {}, ref.output)) {
+      problems.push(`${at}: job-keys references needs.${ref.job}.outputs.${ref.output}, which ${ref.job} does not export`);
+    }
+  }
+  const union = new Set<string>();
+  let branchesValid = true;
+  for (const [label, csv] of [['then', thenCsv!], ['else', elseCsv!]] as const) {
+    const parsed = parseKeyList(csv);
+    if (parsed.empty) {
+      problems.push(`${at}: the ${label} branch of conditional job-keys is empty; an empty job-keys asks Trunk about every job in the workflow`);
+      branchesValid = false;
+    } else if (parsed.emptySegment) {
+      problems.push(`${at}: the ${label} branch of conditional job-keys contains an empty entry (${JSON.stringify(csv)})`);
+      branchesValid = false;
+    } else if (parsed.duplicates.length) {
+      problems.push(`${at}: the ${label} branch of conditional job-keys repeats [${parsed.duplicates.join(', ')}]`);
+      branchesValid = false;
+    } else {
+      for (const k of parsed.keys) union.add(k);
+    }
+  }
+  if (branchesValid) {
+    const keys = [...union].sort();
+    if (JSON.stringify(keys) !== JSON.stringify(outputs)) {
+      problems.push(`${at}: job-keys [${keys.join(', ')}] must name exactly the re-exported outputs [${outputs.join(', ')}]`);
+    }
+  }
+  return problems;
 }
 
 export function checkWorkflow(file: string, doc: Workflow): string[] {
@@ -87,8 +249,7 @@ export function checkWorkflow(file: string, doc: Workflow): string[] {
     if (!(Number(step['timeout-minutes']) > 0 && Number(step['timeout-minutes']) < Number(job['timeout-minutes'] ?? 360))) problems.push(`${at}: the dynamic-ci step needs a timeout-minutes below the job's, so a hanging Trunk call times out the step (absorbed by continue-on-error) before it times out the job`);
     if (!step.id) { problems.push(`${at}: the dynamic-ci step needs an id`); continue; }
     const outputs = Object.keys(job.outputs ?? {}).sort();
-    const keys = String(step.with?.['job-keys'] ?? '').split(',').map(k => k.trim()).filter(Boolean).sort();
-    if (JSON.stringify(keys) !== JSON.stringify(outputs)) problems.push(`${at}: job-keys [${keys.join(', ')}] must name exactly the re-exported outputs [${outputs.join(', ')}]`);
+    problems.push(...checkJobKeys(at, String(step.with?.['job-keys'] ?? ''), job, jobs, outputs));
     for (const out of outputs) {
       const want = `\${{ steps.${step.id}.outputs.${out} }}`;
       if (String(job.outputs![out]).trim() !== want) problems.push(`${at}: output ${out} must be ${want}`);
