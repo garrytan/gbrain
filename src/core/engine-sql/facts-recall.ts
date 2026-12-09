@@ -177,13 +177,14 @@ export async function listSlotRows(raw: EngineRawRead, scope: FactPoolScope,
        SELECT f.* FROM facts f
        WHERE f.source_id = ANY($${n + 4}::text[]) AND f.entity_slug = ANY($${n + 5}::text[])
          AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL
-         AND COALESCE(f.dim_status, 'active') = 'active' AND ${conversationSlotSql()}
+         AND COALESCE(f.dim_status, 'active') = 'active' AND ${conversationSlotSql()} AND f.source != ALL($2::text[])
+         ${includeScoped ? '' : `AND f.dimension = ANY($${n + 6}::text[])`}
          AND ${matchText}
      )
      SELECT ${RECALL_COLUMNS} FROM cand f
      WHERE ${where}
      ORDER BY f.valid_from, f.id`;
-  params.push(slotSources, slotEntities, slotDimensions, sources, entities, ...(includeScoped ? [[...SCOPED_SLOT_BASES]] : []));
+  params.push(slotSources, slotEntities, slotDimensions, sources, entities, includeScoped ? [...SCOPED_SLOT_BASES] : [...new Set(slotDimensions)]);
   const rows = await raw<SlotFactRow>(text, params);
   return rows.map(r => ({ ...r, id: Number(r.id) }));
 }
