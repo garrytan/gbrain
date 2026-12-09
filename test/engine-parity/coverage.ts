@@ -357,7 +357,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
  * Callable members of `interface BrainEngine`, in declaration order (`kind` excluded): its own members, then those of
  * the interfaces it extends (src/core/engine-members/*.ts, in `extends` order).
  */
-export function interfaceMethods(augmentationFiles: string[] = []): string[] {
+export function interfaceMethods(): string[] {
   const names: string[] = [];
   const declared = new Map<string, ts.InterfaceDeclaration>();
   const load = (file: string) => {
@@ -367,27 +367,8 @@ export function interfaceMethods(augmentationFiles: string[] = []): string[] {
   };
   load(ENGINE_FILE);
   for (const entry of readdirSync(MEMBERS_DIR).filter((f) => f.endsWith('.ts')).sort()) load(join(MEMBERS_DIR, entry));
-  const augmentations = new Map<string, ts.InterfaceDeclaration[]>();
-  const interfaceFiles = new Set([ENGINE_FILE, ...readdirSync(MEMBERS_DIR)
-    .filter((f) => f.endsWith('.ts')).map((f) => join(MEMBERS_DIR, f))].map((f) => resolve(f)));
-  for (const file of augmentationFiles) {
-    const sf = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
-    sf.forEachChild((node) => {
-      if (!ts.isModuleDeclaration(node) || !ts.isStringLiteral(node.name)
-        || !(ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Ambient)
-        || !node.body || !ts.isModuleBlock(node.body)) return;
-      const target = resolve(dirname(file), node.name.text);
-      if (!interfaceFiles.has(target)) return;
-      for (const member of node.body.statements) {
-        if (!ts.isInterfaceDeclaration(member)) continue;
-        const original = declared.get(member.name.text);
-        if (!original || resolve(original.getSourceFile().fileName) !== target) continue;
-        augmentations.set(member.name.text, [...(augmentations.get(member.name.text) ?? []), member]);
-      }
-    });
-  }
   const walk = (node: ts.InterfaceDeclaration) => {
-    for (const member of [node, ...(augmentations.get(node.name.text) ?? [])].flatMap((part) => [...part.members])) {
+    for (const member of node.members) {
       if (!member.name || !ts.isIdentifier(member.name)) continue;
       const callable = ts.isMethodSignature(member)
         || (ts.isPropertySignature(member) && member.type !== undefined && ts.isFunctionTypeNode(member.type));

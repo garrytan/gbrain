@@ -38,7 +38,7 @@ describe('engine parity coverage list', () => {
   });
 
   test('receipt members live in the canonical doctor interface and member map', () => {
-    const methods = interfaceMethods([]);
+    const methods = interfaceMethods();
     for (const member of ['readPeoplePromotionReceipt', 'listPendingPeoplePromotions',
       'insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt',
       'acquirePeoplePromotionLease', 'releasePeoplePromotionLease'] as const) {
@@ -47,15 +47,15 @@ describe('engine parity coverage list', () => {
     }
   });
 
-  test('an augmented method without implementation never becomes served coverage', () => {
+  test('external augmentation cannot enter the canonical census or become served coverage', () => {
     const dir = mkdtempSync(join('/var/tmp', 'receipt-census-'));
     try {
       const file = join(dir, 'augmentation.ts');
       const target = join(import.meta.dir, '../../src/core/engine-members/doctor.ts');
       writeFileSync(file, `declare module ${JSON.stringify(target)} { interface DoctorMembers { unimplementedReceiptProbe(): Promise<void>; } }`);
-      const methods = interfaceMethods([file]);
-      expect(methods).toContain('unimplementedReceiptProbe');
-      expect(() => buildCoverage(methods)).toThrow('Unassigned: unimplementedReceiptProbe');
+      const methods = Reflect.apply(interfaceMethods, undefined, [[file]]) as string[];
+      expect(methods).not.toContain('unimplementedReceiptProbe');
+      expect(() => buildCoverage([...methods, 'unimplementedReceiptProbe'])).toThrow('Unassigned: unimplementedReceiptProbe');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -65,7 +65,7 @@ describe('engine parity coverage list', () => {
       const file = join(dir, 'non-ambient.ts');
       const target = join(import.meta.dir, '../../src/core/engine-members/doctor.ts');
       writeFileSync(file, `module ${JSON.stringify(target)} { interface DoctorMembers { nonAmbientReceiptProbe(): Promise<void>; } }`);
-      expect(interfaceMethods([file])).not.toContain('nonAmbientReceiptProbe');
+      expect((Reflect.apply(interfaceMethods, undefined, [[file]]) as string[])).not.toContain('nonAmbientReceiptProbe');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -76,12 +76,12 @@ describe('engine parity coverage list', () => {
       const file = join(dir, 'non-engine-target.ts');
       writeFileSync(target, 'export interface DoctorMembers {}');
       writeFileSync(file, `declare module ${JSON.stringify(target)} { interface DoctorMembers { nonEngineReceiptProbe(): Promise<void>; } }`);
-      expect(interfaceMethods([file])).not.toContain('nonEngineReceiptProbe');
+      expect((Reflect.apply(interfaceMethods, undefined, [[file]]) as string[])).not.toContain('nonEngineReceiptProbe');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   test('a truly missing method remains absent and fails the census', () => {
-    const methods = interfaceMethods([]);
+    const methods = interfaceMethods();
     expect(methods).not.toContain('trulyMissingReceiptProbe');
     expect(() => buildCoverage(methods.filter(name => name !== 'readPeoplePromotionReceipt'))).toThrow('not in BrainEngine: readPeoplePromotionReceipt');
   });
