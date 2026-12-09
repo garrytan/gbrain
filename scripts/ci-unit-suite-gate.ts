@@ -18,6 +18,8 @@ export type Scope = { unit: 'skip' | 'run'; why: string };
 
 const CHANGELOG = /^(changelog\.d\/[^/]+\.md|CHANGELOG\.md)$/;
 const VERSION = /^\d+(?:\.\d+){2,3}$/;
+const OPENCLAW_ROOT = 'openclaw.plugin.json';
+const OPENCLAW_SLIM = 'plugins/gbrain-context-engine/openclaw.plugin.json';
 
 function changedLines(patch: string): string[] {
   return patch.split('\n').filter(line => /^[+-]/.test(line)).map(line => line.slice(1));
@@ -29,17 +31,40 @@ function globMatches(glob: string, path: string): boolean {
   return want.length === got.length && want.every((part, i) => part === got[i] || (part === '*' && got[i] !== ''));
 }
 
-function stampMatches(pattern: string, line: string): boolean {
+function stampVersion(pattern: string, line: string): string | null {
   const [before, after = ''] = pattern.split('{version}');
   const trimmed = line.trim();
   const text = after.endsWith('"') && trimmed.endsWith(',') ? trimmed.slice(0, -1) : trimmed;
-  if (text.length < before!.length + after.length || !text.startsWith(before!) || !text.endsWith(after)) return false;
-  return VERSION.test(text.slice(before!.length, text.length - after.length));
+  if (text.length < before!.length + after.length || !text.startsWith(before!) || !text.endsWith(after)) return null;
+  const version = text.slice(before!.length, text.length - after.length);
+  return VERSION.test(version) ? version : null;
+}
+
+function singleBump(patch: string, extract: (line: string) => string | null): { from: string; to: string } | null {
+  const removed: string[] = [];
+  const added: string[] = [];
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('-')) {
+      if (line.startsWith('---')) return null;
+      const version = extract(line.slice(1));
+      if (!version) return null;
+      removed.push(version);
+    } else if (line.startsWith('+')) {
+      if (line.startsWith('+++')) return null;
+      const version = extract(line.slice(1));
+      if (!version) return null;
+      added.push(version);
+    }
+  }
+  if (removed.length !== 1 || added.length !== 1 || removed[0] === added[0]) return null;
+  return { from: removed[0]!, to: added[0]! };
 }
 
 export function unitScope(files: PrFile[], changed: number, policy: Policy): Scope {
   if (!files.length || files.length !== changed) return { unit: 'run', why: `the file list has ${files.length} of ${changed} files` };
   const patterns = (policy.stamp_patterns ?? []).filter(pattern => pattern.includes('{version}'));
+  const extractStamp = (line: string) => patterns.map(pattern => stampVersion(pattern, line)).find(Boolean) ?? null;
+  const bumps = new Map<string, { from: string; to: string } | null>();
   let stamps = false;
   for (const file of files) {
     if (CHANGELOG.test(file.filename) && (!file.previous_filename || CHANGELOG.test(file.previous_filename))) continue;
@@ -47,9 +72,24 @@ export function unitScope(files: PrFile[], changed: number, policy: Policy): Sco
     const lines = changedLines(file.patch);
     const ok = file.filename === 'VERSION'
       ? lines.every(line => VERSION.test(line.trim()))
-      : (policy.stamp_files ?? []).some(glob => globMatches(glob, file.filename)) && lines.every(line => patterns.some(pattern => stampMatches(pattern, line)));
+      : (policy.stamp_files ?? []).some(glob => globMatches(glob, file.filename)) && lines.every(line => extractStamp(line) !== null);
     if (!lines.length || !ok) return { unit: 'run', why: `${file.filename} changes more than a release stamp` };
+    if (file.filename === 'VERSION' || file.filename === OPENCLAW_ROOT || file.filename === OPENCLAW_SLIM) {
+      const bump = file.filename === 'VERSION'
+        ? singleBump(file.patch, line => (VERSION.test(line.trim()) ? line.trim() : null))
+        : singleBump(file.patch, extractStamp);
+      bumps.set(file.filename, bumps.has(file.filename) ? null : bump);
+    }
     stamps = true;
+  }
+  const slimAllowed = (policy.stamp_files ?? []).some(glob => globMatches(glob, OPENCLAW_SLIM));
+  if (bumps.has(OPENCLAW_SLIM) || (slimAllowed && bumps.has(OPENCLAW_ROOT))) {
+    const version = bumps.get('VERSION');
+    const root = bumps.get(OPENCLAW_ROOT);
+    const slim = bumps.get(OPENCLAW_SLIM);
+    if (!version || !root || !slim || root.from !== slim.from || root.to !== slim.to || version.from !== slim.from || version.to !== slim.to) {
+      return { unit: 'run', why: 'VERSION, openclaw.plugin.json and plugins/gbrain-context-engine/openclaw.plugin.json must bump together' };
+    }
   }
   return { unit: 'skip', why: stamps ? 'release-only: only release stamps and changelog entries change' : 'changelog-only: only changelog entries change' };
 }
