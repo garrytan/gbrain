@@ -24,7 +24,7 @@ import {
   readFenceOverlayRows as readFenceOverlayRowsSql,
   type FenceOverlayIncomingRow,
   type HeldFenceCellKey,
-} from '../../src/core/engine-sql/cli-reads-ops.ts';
+} from '../../src/core/engine-sql/fence-cell-reads.ts';
 import { readPersistenceBrainIdText } from '../../src/core/engine-sql/doctor-persistence.ts';
 import { throwIfAborted, type ExecResult, type QueryOpts, type Row, type SqlExecutor } from '../../src/core/engine-sql/executor.ts';
 import { readSegmentedVersionBodyBytes as readSegmentedVersionBodyBytesSql } from '../../src/core/engine-sql/export-reads.ts';

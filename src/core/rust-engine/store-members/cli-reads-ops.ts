@@ -5,7 +5,8 @@
  * rust/docs/store/cli-reads-ops.md.
  */
 import { ALIAS_DERIVATION_VERSION, MENTION_EXTRACTOR_VERSION } from '../../mentions/versions.ts';
-import type { ExactRescanChunkRow, ExactSnippetChunkRow, ExactSnippetKey, ExtractionPendingRow, RankCoverageRow } from '../../engine-sql/cli-reads-ops.ts';
+import type { ExactRescanChunkRow, ExactSnippetChunkRow, ExactSnippetKey, ExtractionPendingRow } from '../../engine-sql/cli-reads-ops.ts';
+import type { RankCoverageRow } from '../../engine-sql/graph-rank-reads.ts';
 import type { ExactIdentityRow, ExactIdentityStatementOpts } from '../../engine-sql/exact-identity.ts';
 import type { RankCoverageStatementOpts, RankEntitiesStatementOpts, RankEntityRow } from '../../engine-sql/graph-rank.ts';
 import type { ExactBatchRow, ExactScanOpts } from '../../search/exact-scan.ts';

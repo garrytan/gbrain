@@ -21,7 +21,8 @@
  * the writer's tier from the write trust context.
  */
 import type { FenceFactRow, GuardedTakeRow, GuardedTakeRowsQuery, HeldRowsQuery, PageTrustRestore } from '../../engine-sql/trust-fence.ts';
-import type { FenceOverlayIncomingRow, FenceOverlayRow, FenceRowKey, FenceRowTrust, HeldFenceCellKey, HeldFenceCellRow } from '../../engine-sql/cli-reads-ops.ts';
+import type { FenceRowKey, FenceRowTrust } from '../../engine-sql/cli-reads-ops.ts';
+import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFenceCellRow } from '../../engine-sql/fence-cell-reads.ts';
 import { callerMember, memberPageSlug } from '../../access/member-facts.ts';
 import { privateFactSources, privatePagesFilterForCaller } from '../../search/private-visibility.ts';
 import { assertStoreSerializedTransactions, refuseMember, storeCall, type StoreMember } from './common.ts';
