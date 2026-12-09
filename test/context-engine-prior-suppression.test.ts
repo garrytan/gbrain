@@ -205,6 +205,26 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
           { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_whois', content: `Matched slug: ${TARGET_SLUG}` }] },
         ],
       },
+      {
+        label: 'Anthropic user tool_result for entity_timeline carrying top-level entity + citation slug does not suppress unopened cited page',
+        prior: [
+          { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_timeline', name: 'entity_timeline', input: { slug: 'people/alice-example' } }] },
+          {
+            role: 'user',
+            content: [{
+              type: 'tool_result',
+              tool_use_id: 'tu_timeline',
+              content: JSON.stringify({
+                protocol_version: 1,
+                slug: 'people/alice-example',
+                found: true,
+                entity: { slug: 'people/alice-example', title: 'Alice Example' },
+                events: [{ date: '2026-12-08', citation: TARGET_SLUG, summary: 'Updated thresholds.' }],
+              }),
+            }],
+          },
+        ],
+      },
     ];
 
     for (const c of catalogCases) {

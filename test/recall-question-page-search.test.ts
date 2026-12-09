@@ -20,6 +20,9 @@ import { serializeMarkdown } from '../src/core/markdown.ts';
 import { OperationError, operations, operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { hybridSearch } from '../src/core/search/hybrid.ts';
 import { LITERAL_QUERY_OPERATORS, literalQueryOperators } from '../src/core/search/query-operators.ts';
+import { oneShotRecallResult, parseFlags } from '../src/commands/recall.ts';
+import { addMember } from '../src/core/access/members.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { allowedOpNames } from '../src/mcp/surface.ts';
 import { DEFAULT_RECALL_INLINE_BYTES } from '../src/mcp/recall-inline-budget.ts';
@@ -231,6 +234,16 @@ describe('GST-5929: recall({ question }) without query searches pages on factles
       [lit.compiledWebsearchQuery],
     );
     expect(row?.q).toBe("'budget' & 'varianc'");
+
+    // Hyphenated "-or-" compounds like "make-or-break" must stay intact and never create a negation (!'break').
+    const compound = literalQueryOperators('make-or-break milestone');
+    const [compoundRow] = await engine.executeRaw<{ q: string }>(
+      `SELECT websearch_to_tsquery('english', $1)::text AS q`,
+      [compound.compiledWebsearchQuery],
+    );
+    expect(compoundRow?.q).not.toContain('!');
+    expect(compoundRow?.q).toContain("'break'");
+    expect(compoundRow?.q).toContain("'mileston'");
   });
 
   test('budget_policy query_first without explicit query preserves facts_first packing and never drops matching facts', async () => {
@@ -320,6 +333,22 @@ describe('GST-5929: recall({ question }) without query searches pages on factles
           question: 'compiler verbose switch',
         }),
       ).rejects.toMatchObject({ code: 'scope_denied' });
+
+      // 4. GBRAIN_ENFORCED_MEMBER CLI recall passes retrieval meta to degradedStampFor on keyword timeout.
+      await addMember(engine, 'alice-example', { name: 'Alice Example' });
+      await engine.setConfig('embedding.enabled', 'false');
+      try {
+        const enforcedTimeoutEngine = Object.create(engine) as PGLiteEngine;
+        enforcedTimeoutEngine.searchKeyword = async () => {
+          throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+        };
+        const enforcedOut = await withEnv({ GBRAIN_ENFORCED_MEMBER: 'alice-example' }, () =>
+          oneShotRecallResult(enforcedTimeoutEngine, parseFlags(['--question', 'compiler verbose switch']), { cwd: process.cwd(), env: undefined }),
+        );
+        expect(enforcedOut.degraded?.reasons).toContain('keyword_arm_failed');
+      } finally {
+        await engine.setConfig('embedding.enabled', 'true');
+      }
     } finally {
       await asOwner(engine, async tx => {
         await tx.executeRaw(`DELETE FROM facts WHERE source = 'test-timeout-seed'`);

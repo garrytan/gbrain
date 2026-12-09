@@ -41,6 +41,15 @@ const OPENED_PAGE_TOOL_NAMES = new Set([
   'context_pack',
 ]);
 
+const SHELL_TOOL_NAMES = new Set([
+  'bash',
+  'sh',
+  'shell',
+  'exec',
+  'terminal',
+  'run_command',
+]);
+
 const CATALOG_WRAPPER_KEYS = ['pages', 'matches', 'results', 'resolved', 'slugs', 'links', 'backlinks', 'items'] as const;
 // 4-column `gbrain list` (slug, type, date|?, title) and 5-column `gbrain find` (slug, source_id, type, date|?|empty, title).
 const TSV_LIST_LINE = /^\S+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?)\t/;
@@ -189,7 +198,7 @@ function shouldIncludeToolResultBlock(rawToolName: unknown, text: string): boole
   const norm = normalizeToolName(rawToolName);
   if (norm && CATALOG_TOOL_NAMES.has(norm)) return false;
   if (norm && OPENED_PAGE_TOOL_NAMES.has(norm)) return true;
-  return isOpenedPagePayload(text);
+  return (!norm || SHELL_TOOL_NAMES.has(norm)) && isOpenedPagePayload(text);
 }
 
 /**
