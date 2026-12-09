@@ -192,10 +192,8 @@ export interface PreparedPagePurge {
  * The streams of the links a hard delete of the page removes by FK cascade (to or from it, recorded in another
  * page's stream): held with the page so the batch records each as `link.retracted` (review #14).
  */
-export async function linkStreamSlugs(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, pageId: number): Promise<string[]> {
-  const rows = await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT COALESCE(o.slug, f.slug) AS slug FROM links l JOIN pages f ON f.id = l.from_page_id
-    LEFT JOIN pages o ON o.id = l.origin_page_id WHERE (l.to_page_id = $2 OR l.from_page_id = $2) AND COALESCE(o.source_id, f.source_id) = $1`, [sourceId, pageId]);
-  return rows.map(r => r.slug).sort();
+export async function linkStreamSlugs(engine: Pick<BrainEngine, 'listPageLinkStreams'>, sourceId: string, pageId: number): Promise<string[]> {
+  return engine.listPageLinkStreams(sourceId, pageId);
 }
 
 /**
