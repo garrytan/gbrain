@@ -16,6 +16,7 @@
 
 /** Typed members that only read (lookups, counts, listings, probes, and the planning reads of a purge or a relink). */
 export const OWNER_IPC_TYPED_READS: readonly string[] = [
+  'listPendingPeoplePromotionReceipts',
   // repair-rust batches 6b and 6c: the segmented-write reads, the embed and provenance reads, the secret store reads and the secret-spans page reads
   // (engine-sql/segmented-writes.ts, page-spend.ts, embedding-provenance.ts, secret-store.ts, secret-spans-rows.ts; the store functions only `self.read`).
   // readSecretStoreSnapshot reads both tables from one snapshot and writes nothing.

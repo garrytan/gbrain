@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2262/2629
+# covered: 2263/2630
+# doctor_people_promotions: 1/1
 # facts_second: 17/32
 # repair_followup: 28/28
 # repair_foundations: 34/54
@@ -128,6 +129,7 @@
 # session_state: 7/7
 # doctor_join: 9/9
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listPendingPeoplePromotionReceipts	doctor_people_promotions	yes	1	no	yes	yes	serves
 listRetiredFenceItems	facts_second	no	0	no	-	-	-
 listInlineVersionTexts	facts_second	no	0	no	-	-	-
 hasActiveFactText	facts_second	no	0	no	-	-	-

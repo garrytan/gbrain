@@ -12,6 +12,7 @@ import type * as DoctorFactsTrustSql from '../engine-sql/doctor-facts-trust.ts';
 import type * as DoctorPagesSql from '../engine-sql/doctor-pages.ts';
 import type * as DoctorPersistenceSql from '../engine-sql/doctor-persistence.ts';
 import type * as DoctorReadsSql from '../engine-sql/doctor-reads.ts';
+import type { PendingPeoplePromotionReceiptRow } from '../engine-sql/people-promotions.ts';
 import type * as DoctorSearchSql from '../engine-sql/doctor-search.ts';
 import type * as DoctorSourcesSql from '../engine-sql/doctor-sources.ts';
 import type * as DoctorSyncSql from '../engine-sql/doctor-sync.ts';
@@ -24,6 +25,9 @@ import type * as DoctorJoinSql from '../engine-sql/doctor-join.ts';
 import type * as SlugSpellingRepairSql from '../engine-sql/slug-spelling-repair.ts';
 
 export interface DoctorMembers {
+  /** Owner-only pending receipts, oldest first, at most 50; null means absent storage, [] present but no match.
+   * sourceIds null reads all visible sources; [] reads none. Exactly the six doctor fields, updated_at as SQL text. */
+  listPendingPeoplePromotionReceipts(sourceIds: readonly string[] | null): Promise<PendingPeoplePromotionReceiptRow[] | null>;
   // The legacy_slug_spellings check and gbrain repair slug-spelling (engine-sql/slug-spelling-repair.ts).
   /** The tables of `tables` that row-level security applies to for the running role, in name order. */
   readRowSecurityTables(tables: readonly string[]): Promise<string[]>;

@@ -3,6 +3,7 @@ import * as repairFenceScans from './repair-fence-scans.ts';
 import * as labelRepairReads from './label-repair-reads.ts';
 import * as factTextRepair from './fact-text-repair.ts';
 import * as remediationRecords from './remediation-records.ts';
+import * as peoplePromotions from './people-promotions.ts';
 import * as factsHoldingPurges from './facts-holding-purges.ts';
 import * as factsPurgeTx from './facts-purge-tx.ts';
 import * as factsHeld from './facts-held.ts';
@@ -441,6 +442,7 @@ export const STORE_MEMBERS = {
   // The engine graduation inventory's catalog reads, answered from the store's keyspace list (rust/docs/store/keyspaces.md).
   ...graduationCatalog,
   ...remediationRecords,
+  ...peoplePromotions,
   // The source-side reads of `gbrain migrate --to <engine>` (rust/docs/store/engine-migration.md).
   ...engineMigration,
   ...pinnedQuestions,

@@ -14,7 +14,6 @@
  * This file stays the import surface: every symbol the modules took with them
  * is re-exported below.
  */
-
 import { listenOrRefuse, type AdoptableServer } from './serve-http-listen.ts';
 import express from 'express';
 import type { Socket } from 'net';
@@ -411,6 +410,8 @@ interface ServeHttpOptions {
   printAdminToken?: boolean;
   /** A status-only serve's bound listener: recovery swaps its handler to this app instead of binding (serve-http-listen.ts). */
   adoptServer?: AdoptableServer;
+  /** Optional GBRAIN_HOME override for loopback /admin/api/usage/* sidecar reads (tests/isolated instances). */
+  usageGbrainHome?: string;
 }
 
 /**
@@ -505,6 +506,7 @@ export interface ServeHttpContext {
   metricsCounters: MetricsCounters;
   sseClients: Set<express.Response>;
   broadcastEvent: (event: Record<string, unknown>) => void;
+  usageGbrainHome?: string;
 }
 
 /**
@@ -831,6 +833,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
     consumedNonces: new Set<string>(),
     requireAdmin, adminLimits, ccRateLimiter, ingestRateLimiter, githubWebhookLimiter,
     metricsCounters, sseClients, broadcastEvent,
+    usageGbrainHome: options.usageGbrainHome,
   };
 
   mountOAuth(app, ctx);
