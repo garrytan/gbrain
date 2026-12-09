@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **685 module pairs** with
-**8,611 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,609 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,7 +104,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,163 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,161 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 324 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 106 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
@@ -738,8 +738,8 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 |---|---|---:|---|---|
 | `chunk_queries` | `aliases` | 1 | `aliases::contextual_retrieval_mode` | dep search → pages |
 | `chunk_queries` | `generations` | 7 | `generations::needs_rederive::page_marked` | dep search → pages |
-| `chunk_queries` | `page_body` | 1 | `page_body::segmented_body_bytes` | dep search → pages |
-| `chunk_queries` | `pages` | 94 | `pages::PageInput`, `pages::PageRecord`, `pages::PageText`, `pages::PutPageOptions`, +6 | dep search → pages |
+| `chunk_queries` | `page_body` | 5 | `page_body::segmented_body_bytes` | dep search → pages |
+| `chunk_queries` | `pages` | 98 | `pages::PageInput`, `pages::PageRecord`, `pages::PageText`, `pages::PutPageOptions`, +6 | dep search → pages |
 | `chunk_queries` | `sources` | 13 | `sources::DEFAULT_SOURCE`, `sources::read_source` | dep search → pages |
 | `chunks` | `cascade` | 5 | `cascade::remove_chunk_rows`, `cascade::tests::FIRED` | dep search → pages |
 | `chunks` | `pages` | 61 | `pages::PageInput`, `pages::PageRecord`, `pages::PageText`, `pages::PutPageOptions`, +5 | dep search → pages |

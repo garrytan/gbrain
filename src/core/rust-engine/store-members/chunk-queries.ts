@@ -59,7 +59,7 @@ export const getChunkWindows: StoreMember<[requests: ChunkWindowRequest[], opts:
 
 export const readSegmentRegions: StoreMember<[hits: readonly SegmentRegionHit[]], SegmentRegionRow[]> = async (brain, hits) => {
   if (hits.length === 0) return [];
-  const wire = hits.map(hit => ({ pageId: hit.page_id, chunkId: hit.chunk_id }));
+  const wire = hits.map(hit => ({ chunkId: hit.chunk_id }));
   const rows: SegmentRegionRow[] = await storeCall({ member: 'readSegmentRegions' }, () => brain.readSegmentRegions(wire));
   return rows.map(row => ({ chunk_id: Number(row.chunk_id), byte_start: Number(row.byte_start) }));
 };

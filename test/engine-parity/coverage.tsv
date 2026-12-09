@@ -1013,7 +1013,7 @@ setChunkerVersion	chunks	yes	1	no	yes	yes	serves
 writeTextProjectionSeal	chunks	yes	1	no	yes	yes	refuses:chunks
 moveChunkIndexes	chunks	yes	1	no	yes	yes	refuses:chunks
 getChunkReuseRows	chunks	yes	1	no	yes	yes	refuses:chunks
-readSegmentRegions	chunks	yes	1	no	yes	yes	serves
+readSegmentRegions	chunks	yes	2	no	yes	yes	serves
 readPageEmbeddingBudget	chunks	no	0	no	-	-	-
 recordPageEmbeddingHold	chunks	no	0	no	-	-	-
 openPageEmbeddingHold	chunks	no	0	no	-	-	-
@@ -1034,8 +1034,8 @@ listStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
 stripStaleFrontmatterKeys	extraction	yes	1	no	yes	yes	serves
 addLink	links	yes	40	yes	yes	yes	serves
 addLinksBatch	links	yes	1	yes	yes	yes	serves
-replaceDerivedLinks	links	yes	1	no	yes	yes	serves
-replaceDerivedLinksBatch	links	yes	1	no	yes	yes	serves
+replaceDerivedLinks	links	yes	3	no	yes	yes	serves
+replaceDerivedLinksBatch	links	yes	3	no	yes	yes	serves
 removeLink	links	yes	2	no	yes	yes	serves
 removeLinksByPagesAndSource	links	yes	1	yes	yes	yes	serves
 getLinks	links	yes	16	yes	yes	yes	serves
