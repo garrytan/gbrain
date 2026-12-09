@@ -1,3 +1,4 @@
+import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 /**
  * Trust: the fact withdrawal ledger (`fact_withdrawals`, facts/withdrawal-schema.ts). Each function runs the statement
  * its caller ran through `executeRaw`, with the same text and parameters, on the engine's own raw path; only its home
@@ -56,4 +57,24 @@ export async function listPurgedTakeRows(exec: LegacyUnscopedRead, sourceId: str
         AND ($3::text IS NULL OR p.subject='*' OR p.subject=$3::text)`,
     [sourceId, JSON.stringify(takes.map(t => ({ row_num: t.row_num, claim: t.claim }))), subject]);
   return rows.map(r => Number(r.row_num));
+}
+
+export async function hasCoveringFactWithdrawal(exec: LegacyUnscopedRead, sourceId: string, visibility: string, factHash: string, claim: string, subject: string): Promise<boolean> {
+  const rows = await exec.executeRaw(`SELECT 1 FROM fact_withdrawals
+    WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint($5),gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1`,
+  [sourceId, visibility, factHash, subject, claim]);
+  return rows.length > 0;
+}
+
+export async function isFactWithdrawn(exec: LegacyUnscopedRead, sourceId: string, visibility: string | null, claim: string, entitySlug: string | null, memberPage: string | null): Promise<boolean> {
+  const rows = await exec.executeRaw(`SELECT 1 FROM fact_withdrawals
+    WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
+      AND (subject = '*' OR subject = $4::text OR subject = $5::text)
+    UNION ALL SELECT 1 FROM fact_purges WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash IN (gbrain_fact_fingerprint($3))
+      AND (subject = '*' OR subject = $4::text) LIMIT 1`, [sourceId, visibility, claim, entitySlug, memberPage]);
+  return rows.length > 0;
+}
+
+export async function moveFactWithdrawalSubject(exec: SqlExecutor, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
+  await exec.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, oldSlug, newSlug]);
 }

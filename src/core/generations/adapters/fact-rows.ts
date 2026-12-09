@@ -162,8 +162,8 @@ export async function consolidationRestored(db: BrainEngine, sourceId: string, e
 /** Clears the entity's `tie` holds before a consolidate pass re-records the ties it still finds. */
 export async function clearConsolidationTies(db: BrainEngine, sourceId: string, entitySlug: string): Promise<void> {
   const prefix = `entity:${entitySlug}:cluster:`;
-  await db.executeRaw(`DELETE FROM derived_generations WHERE source_id=$1 AND kind=$2 AND state='held' AND held_reason='tie' AND left(owner_key, $3)=$4`,
-    [sourceId, CONSOLIDATION_KIND, prefix.length, prefix]);
+  await db.executeRaw(`DELETE FROM derived_generations WHERE source_id=$1 AND kind=$2 AND state='held' AND held_reason='tie' AND starts_with(owner_key, $3)`,
+    [sourceId, CONSOLIDATION_KIND, prefix]);
 }
 
 /** The consolidation adapter: items are the cluster's member facts; a restore writes each member's before-state back. */

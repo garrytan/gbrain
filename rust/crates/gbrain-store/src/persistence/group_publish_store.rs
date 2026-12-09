@@ -427,6 +427,13 @@ pub(crate) fn group_write_in(
             counter_keys,
         } => {
             // All or nothing: the counters are reserved only when every member qualifies, as the statement does.
+            let counter_keys = distinct_keys(counter_keys);
+            let mut complete_counters = !counter_keys.is_empty();
+            for key in &counter_keys {
+                if read_counter(&*tx, key)?.is_none() {
+                    complete_counters = false;
+                }
+            }
             let mut ready = Vec::new();
             for m in members {
                 let Some(r) = request_by_id(&*tx, &m.id)? else {
@@ -436,7 +443,8 @@ pub(crate) fn group_write_in(
                     ready.push((r, m));
                 }
             }
-            if ready.len() == members.len() {
+            let recorded = complete_counters && ready.len() == members.len();
+            if recorded {
                 for (mut r, m) in ready.clone() {
                     r.updated_at_us = now;
                     r.extra
@@ -445,16 +453,18 @@ pub(crate) fn group_write_in(
                     write_request(tx, &r)?;
                 }
                 // A key named twice is one counter row: `WHERE key = ANY(..)` updates it once.
-                for key in &distinct_keys(counter_keys) {
+                for key in &counter_keys {
                     if let Some(mut c) = read_counter(&*tx, key)? {
                         c.recovery_bytes += *total;
                         write_counter(tx, key, &c)?;
                     }
                 }
             }
-            Ok(Value::Array(
-                ready.iter().map(|(r, _)| json!(r.id)).collect(),
-            ))
+            Ok(Value::Array(if recorded {
+                ready.iter().map(|(r, _)| json!(r.id)).collect()
+            } else {
+                Vec::new()
+            }))
         }
         GroupWrite::ClearRecoveries {
             resolved,

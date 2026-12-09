@@ -20,6 +20,8 @@ import type { BrainEngine } from '../engine.ts';
 import { loadActivePackBestEffort } from './best-effort.ts';
 import type { OperationContext } from '../operations.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 
 export interface SyncOpts {
   /** Apply UPDATE statements. Default false (dry-run). */
@@ -64,7 +66,7 @@ export interface SyncResult {
  * Count + sample untyped pages matching a prefix. Used by both dry-run
  * (sample is the drilldown signal) and apply (count for would_apply).
  */
-async function probePrefix(
+export async function probePrefix(
   engine: BrainEngine,
   prefix: string,
   sourceId: string | undefined,
@@ -76,6 +78,7 @@ async function probePrefix(
     params.push(sourceId);
   }
   try {
+    requireLegacyPart5Sql(engine, 'probeUntypedPathPrefix');
     const cntRows = await engine.executeRaw<{ cnt: string }>(
       `SELECT COUNT(*)::text AS cnt FROM pages ${where}`,
       params,
@@ -87,7 +90,8 @@ async function probePrefix(
       params,
     );
     return { count, sample: sampleRows.map((r) => r.slug) };
-  } catch {
+  } catch (error) {
+    rethrowCapabilityMissing(error);
     return { count: 0, sample: [] };
   }
 }

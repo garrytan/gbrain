@@ -5,8 +5,9 @@ Part of the Minion jobs family ([jobs.md](jobs.md), next to [oauth-clients.md](o
 
 The store keeps only the `access_tokens` columns the legacy-token mint, the read-floor command, the write grant read, the requester-scope read and the write-attribution name read
 touch. The SQL for the PGLite and PostgreSQL engines is in `src/core/engine-sql/access-tokens.ts` (mint, floor) and
-`src/core/engine-sql/access-credentials.ts` (list, grant read, liveness, revokes, the bearer check); the store serves the
-same members. Only three members return a token hash: `readLiveAccessToken` (the member-key setup compares it to the key file), doctor's
+`src/core/engine-sql/access-credentials.ts` (list, grant read, liveness, revokes, the bearer check). Native methods and
+served adapters are distinguished below: the journal's `readAccessTokenWriteGrant` engine member still refuses on Rust.
+Only three members return a token hash: `readLiveAccessToken` (the member-key setup compares it to the key file), doctor's
 `listActiveAccessTokenRows` (the whole `SELECT *` row, cli-reads-doctor-acc.md) and doctor's `listAttestCredentialRows`,
 whose `row` for an attested, unrevoked token is `to_jsonb_row()`, which carries `token_hash` through `row_with_hash()`
 (`jobs/doctor_credentials.rs:42-51`, `jobs/access_tokens.rs:426-435`). A caller treats the nested row of that last one as
@@ -21,7 +22,7 @@ below, so `gbrain auth rescope --token` marks the source on a Rust brain as on P
 
 | `brain.findActiveAccessTokens(target)` | `[{ id, name, min_trust }]`: the tokens with no `revoked_at` whose id (as text) or name is `target`, by id. Names are not unique, so there may be several |
 | `brain.readAccessTokenNames(ids)` | `[{ id, name }]` of the tokens with those ids, revoked ones included, by id; an unknown id is left out. The names `readWriteAttributionNames` shows ([write_attribution.md](write_attribution.md)) |
-| `brain.readAccessTokenWriteGrant(id)` | `{ id, scopes, permissions, private_pages, private_facts, source_grant, source_id, federated_read, allowed_operations, takes_holders, grant_revision, revoked_at }` of the token, revoked ones included (`revoked_at` as ISO text, or null), or null for an id no token has. The grant `authorizeWrite` re-checks for a write a legacy token owns ([journal.md](journal.md)) |
+| `brain.readAccessTokenWriteGrant(id)` | Native primitive: `{ id, scopes, permissions, private_pages, private_facts, source_grant, source_id, federated_read, allowed_operations, takes_holders, grant_revision, revoked_at }` of the token, revoked ones included (`revoked_at` as ISO text, or null), or null for an id no token has. The BrainEngine member `readAccessTokenWriteGrant` used by `authorizeWrite` has no Rust adapter and refuses ([journal.md](journal.md)) |
 | `brain.readLiveAccessTokenScope(id)` | `{ reads_unscoped, created_at }` of the token when it is not revoked (`created_at` as ISO text; `reads_unscoped` as the stored opt-out time in ISO text, or null), or null for a revoked token or an id no token has |
 | `brain.setAccessTokenMinTrust(id, tier)` | null. Sets the token's read floor, or clears it with null. An id no token has changes nothing |
 | `brain.listAccessTokens()` | every token, revoked ones too, newest first (`ORDER BY created_at DESC`; a tie by id): `{ id, name, scopes, created_at, last_used_at, revoked_at, private_pages, private_facts, member_id, source_grant, source_id, federated_read, grant_revision, read_shared_revision }`, the columns `gbrain auth list` prints, including the grant columns its `write: ... reads: ... (+ shared)` line needs. `last_used_at` is the stored last-use time as ISO text, or null until stamped |
@@ -69,9 +70,9 @@ The bare-name form's target lookup (`resolveRescopeTarget`) calls `readAccessCre
 
 ## Member binding
 
-The members of `src/core/engine-sql/access-members.ts`, `access-control.ts` and `persistence-journal.ts` that read and
-write a token's binding are served from these records (gbrain-store `jobs::credential_binding`; the client half is in
-[oauth-clients.md](oauth-clients.md)):
+The binding members of `src/core/engine-sql/access-members.ts` and `access-control.ts` use these records
+(gbrain-store `jobs::credential_binding`; the client half is in [oauth-clients.md](oauth-clients.md)). The table also
+distinguishes the refused journal write-grant read from its native counterpart:
 
 | Member | Store call |
 | --- | --- |
@@ -84,13 +85,15 @@ write a token's binding are served from these records (gbrain-store `jobs::crede
 | `readAccessCredentials({ tokenName })`, `readAccessCredentials({ memberId })` | `brain.readAccessCredentials`: the active tokens with that name, oldest first (a tie by id); or the active tokens bound to the member by name in byte order (a tie by id), then the live clients by client id in byte order. The SQL sorts with `COLLATE "C"` and the same tie-break, so an `en_US` Postgres gives the same order |
 | `hasNonOwnerAccessHolder(ownerMemberId)` | `brain.hasNonOwnerAccessHolder`: whoami's `shared`; besides an enabled member other than the owner ([access-members.md](access-members.md)), a token not revoked bound to a member other than the owner counts, and so does a client not deleted ([oauth-clients.md](oauth-clients.md)); expiry plays no part |
 | `listOwnerCredentialRows(memberId)` | `brain.listOwnerCredentialRows`: `[{ kind, id, name, row }]`, the tokens not revoked and the clients not deleted bound to the member, a token's row its grant columns and `min_trust` (as `jsonb_build_object` builds them), a client's row the whole row less `client_secret_hash` (as `to_jsonb(c) - 'client_secret_hash'` prints it), by kind, name and id in byte order (`COLLATE "C"` in the SQL) |
-| `readAccessTokenWriteGrant(id)` | `brain.readAccessTokenWriteGrant`: the grant columns and `revoked_at` of the token with this id, revoked or not, or null; the write re-check refuses a revoked token with PGLite's text ([journal.md](journal.md)) |
+| `readAccessTokenWriteGrant(id)` | Refuses on Rust with `engine_capability_missing` (`persistence_journal`): no adapter. The native `brain.readAccessTokenWriteGrant` exists, but does not serve this engine member ([journal.md](journal.md)) |
+| `readAccessTokenReceiptGrant(id)` | Served: projects `{ scopes, revoked_at }` from native `brain.readAccessTokenWriteGrant`, or `undefined` for a missing token (`store-members/jobs-access-tokens.ts`). This distinct receipt member does not implement the write-grant authorization read |
 
 `assertScopeSourceGrant` reads marked source configs through `readScopeSourceConfigs` and a token's own `attest_sources`
 through `readCredentialBindingForUpdate`; both reads are served on Rust.
 
 `authorizeWrite` (`src/core/persistence/authority.ts`) calls `readAccessTokenWriteGrant` when it re-checks a write a legacy
-token owns. It rejects a missing or revoked token and checks the current grant; the grant read itself is served on Rust.
+token owns. On PGLite and Postgres it rejects a missing or revoked token and checks the current grant. On Rust the
+engine member refuses; neither the native primitive nor `readAccessTokenReceiptGrant` makes that authorization path served.
 `credentialScopeFor` (`src/core/access/requester-scope.ts`) calls `readLiveAccessTokenScope` for an agent job's legacy token,
 so the requester-scope gate compares its real creation time with the time the brain began to serve several people.
 

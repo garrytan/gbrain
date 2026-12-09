@@ -15,7 +15,7 @@ import { validateSlug, warnOncePerProcess } from '../../utils.ts';
 import { isAbortedTransaction, storeErrorCode } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
 type AliasRef = { slug: string; source_id: string };
 type SlugAliasMatch = { canonical_slug: string; source_id: string; matches: number };
@@ -100,8 +100,12 @@ export const aliasCanonicalRefs: StoreMember<[refs: AliasRef[], policy?: PageRea
     if (refs.length === 0) return [];
     if (policy?.minTrust) refuseMember('aliasCanonicalRefs', 'option minTrust');
     if (policy?.suppressFlagged) refuseMember('aliasCanonicalRefs', 'option suppressFlagged');
+    if (Array.isArray(policy?.sourceIds) && policy.sourceIds.length === 0) {
+      refuseMember('aliasCanonicalRefs', 'an explicit empty sourceIds scope: the store cannot represent it without widening to sourceId or every source', 'empty_source_scope');
+    }
     const sourceIds = policy?.sourceIds?.length ? [...policy.sourceIds] : policy?.sourceId ? [policy.sourceId] : null;
     const excludePrivate = storePagePolicy('aliasCanonicalRefs', policy?.excludePrivate);
+    await refuseUnmodelledLineage(brain, 'aliasCanonicalRefs', excludePrivate);
     return storeCall({ member: 'aliasCanonicalRefs' }, () => brain.aliasCanonicalRefs({
       refs: refs.map((r) => ({ slug: r.slug, source_id: r.source_id })),
       source_ids: sourceIds,
@@ -109,3 +113,8 @@ export const aliasCanonicalRefs: StoreMember<[refs: AliasRef[], policy?: PageRea
       exclude_private: excludePrivate ?? null,
     }));
   };
+
+export const recordRenameAlias: StoreMember<[sourceId: string, oldSlug: string, newSlug: string], void> = async (brain, sourceId, oldSlug, newSlug) => {
+  if (oldSlug === newSlug) return;
+  await storeCall({ member: 'recordRenameAlias', sourceId }, () => brain.recordRenameAlias(sourceId, oldSlug, newSlug));
+};

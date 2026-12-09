@@ -47,6 +47,7 @@
  * whatever its outcome, so a `--limit` run always advances.
  */
 import type { BrainEngine } from '../engine.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { VERSION } from '../../version.ts';
@@ -274,6 +275,7 @@ export const extractorFactsRepair: RepairHandler = {
   kind: 'extractor-facts',
   embeds: false,
   async plan(engine, scope, after, opts): Promise<RepairPlan> {
+    requireLegacyPart5Sql(engine, 'recentWriterVersions');
     const includeAmbiguous = opts?.includeAmbiguous === true;
     if (!opts?.apply) {
       const managed = await managedPersistenceEnabled(engine);

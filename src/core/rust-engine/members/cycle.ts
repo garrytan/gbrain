@@ -5,4 +5,8 @@ import type { MemberClass } from '../members.ts';
 export const CYCLE_MEMBERS = {
   listLiveChunksByIds: 'chunks',
   listLiveTakesByIds: 'takes',
+  readDreamJobStatus: 'minion_queue',
+  ensureDreamMapConfigRow: 'config',
+  lockDreamMapConfigRow: 'config',
+  writeDreamMapConfigRow: 'config',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

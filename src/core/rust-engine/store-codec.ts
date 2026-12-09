@@ -110,7 +110,7 @@ export function toTimelineEntry<T extends object>(entry: T): T {
 export function toVersion<T extends object>(version: T): T {
   const { content_hash: _hash, ...rest } = withDates(version, ['snapshot_at']) as Row;
   const frontmatter = (rest.frontmatter ?? {}) as Row;
-  return { ...rest, replaced_because: null, valid_from: validDate(frontmatter.valid_from), valid_until: validDate(frontmatter.valid_until) } as T;
+  return { ...rest, replaced_because: rest.replaced_because ?? null, valid_from: validDate(frontmatter.valid_from), valid_until: validDate(frontmatter.valid_until) } as T;
 }
 
 /** The row `createVersion` returns: PGLite hands back the whole inserted row, columns and defaults included. */
@@ -127,4 +127,23 @@ export function toCreatedVersion<T extends object>(version: T): T {
 export function toSource<T extends object>(source: T): T {
   const { incarnation: _incarnation, ...rest } = source as Row;
   return withDates(rest as T, ['last_sync_at']);
+}
+
+const REQUEST_DATES = ['claim_expires_at', 'created_at', 'updated_at', 'completed_at', 'published_at', 'next_attempt_at'];
+
+/** A stored write-journal request row as PGLite returns it: the timestamps as Dates, every other column as stored. */
+export function requestRow<R extends object>(row: unknown): R | null {
+  return row === null || row === undefined ? null : withDates(row as R, REQUEST_DATES);
+}
+
+/** A stored topology change row as PGLite returns it: created_at and updated_at as Dates. */
+export function topologyRow<R extends object>(row: unknown): R | null {
+  return row === null || row === undefined ? null : withDates(row as R, ['created_at', 'updated_at']);
+}
+
+export function uuidText(value: string): string {
+  const bare = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
+  if (!/^[0-9a-f]{4}(?:-?[0-9a-f]{4}){7}$/i.test(bare)) throw Object.assign(new Error(`invalid input syntax for type uuid: "${value}"`), { code: '22P02' });
+  const hex = bare.replace(/-/g, '').toLowerCase();
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
