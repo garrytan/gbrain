@@ -12,7 +12,7 @@ import { RateLimiter } from '../mcp/rate-limit.ts';
 import { bareIp, classifyIp, isWildcardHost, localInterfaceAddresses, parseHostHeader, pickDefaultRelayHost } from './net-guard.ts';
 import { executeRelayTool, isRelayToolName, type RelayToolResult } from './operations.ts';
 import { RELAY_FROZEN_TOOL_DEFINITIONS, preScanJsonBody } from './schema.ts';
-import { RELAY_ENDPOINT_PATH, RELAY_INTENTS, RELAY_MAX_BODY_BYTES, type RelayStore, type RelayTokenPrincipal } from './types.ts';
+import { RELAY_ALL_INTENTS, RELAY_ENDPOINT_PATH, RELAY_MAX_BODY_BYTES, type RelayStore, type RelayTokenPrincipal } from './types.ts';
 import type { YoutubeFetchImpl } from './youtube-channel.ts';
 
 export const RELAY_DEFAULT_PORT = 8719;
@@ -272,7 +272,7 @@ export class RelayMcpHandler {
     const { name, arguments: args } = params;
     if (!isRelayToolName(name) || (args !== undefined && !isPlainObject(args))) return invalid;
     const rawIntent = isPlainObject(args) ? args.intent : undefined;
-    const intent = (RELAY_INTENTS as readonly unknown[]).includes(rawIntent) ? (rawIntent as string) : null;
+    const intent = (RELAY_ALL_INTENTS as readonly unknown[]).includes(rawIntent) ? (rawIntent as string) : null;
     const waits = (name === 'relay_send' || name === 'relay_poll') && isPlainObject(args) && typeof args.wait_ms === 'number' && args.wait_ms > 0;
     if (waits) {
       if ((this.held.get(principal.token_id) ?? 0) >= this.limits.heldPerToken || this.heldTotal >= this.limits.heldGlobal) {
