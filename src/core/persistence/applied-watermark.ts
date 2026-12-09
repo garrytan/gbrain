@@ -83,7 +83,7 @@ export const readGitFilesBehind: FilesBehindReader = async (root, from) => {
   return diff.error ? null : diff.stdout.split('\0').filter(Boolean).length;
 };
 
-/** The cheap watermark `get_write_request` carries: the source row, and two reads on the request journal's indexes. */
+/** The cheap watermark `get_write_request` carries: the source row and journal state from one statement snapshot. */
 export async function readWriteWatermark(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, now = Date.now()): Promise<WriteWatermark> {
   const [row] = await engine.executeRaw<{ last_commit: string | null; last_sync_at: unknown; pending_min: number | string | null;
     pending_count: number | string; pending_since: unknown; newest_sequence: number | string | null }>(`SELECT s.last_commit, s.last_sync_at, p.pending_min, p.pending_count, p.pending_since
