@@ -174,7 +174,9 @@ export async function listLocalPathSources(exec: RawQuery): Promise<LocalPathSou
  * config snapshot's `sources` read, #7147). Unscoped on master.
  */
 export async function listSourceRoutingRows(exec: RawQuery): Promise<SourceRoutingRow[]> {
-    return exec.executeRaw<SourceRoutingRow>(`SELECT id, local_path, archived, config, EXISTS (SELECT 1 FROM pages WHERE source_id = 'default' AND deleted_at IS NULL) AS default_has_pages FROM sources ORDER BY id COLLATE "C"`);
+  return exec.executeRaw<SourceRoutingRow>(
+    `SELECT id, local_path, archived, config, EXISTS (SELECT 1 FROM pages WHERE source_id = 'default' AND deleted_at IS NULL) AS default_has_pages FROM sources ORDER BY id`,
+  );
 }
 
 /**

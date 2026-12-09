@@ -1047,9 +1047,7 @@ export async function findByTitleFuzzy(
     //
     // Tie-breaker: sort by slug after similarity so re-runs return the
     // same winner when multiple pages score equally (prevents churn
-    // in put_page auto-link reconciliation). The slug sorts in byte order
-    // (COLLATE "C") so every engine and every server locale picks the same
-    // winner; a locale collation ignores '-' and picks another page.
+    // in put_page auto-link reconciliation).
     //
     // `sourceId` + `deleted_at IS NULL` mirror the filters `tryFuzzyMatch`
     // in `src/core/entities/resolve.ts` got via #1436 (v0.41.13.0). Without
@@ -1069,7 +1067,7 @@ export async function findByTitleFuzzy(
             AND slug LIKE ${prefixPattern}
             AND source_id = ${sourceId}
             AND deleted_at IS NULL
-          ORDER BY sim DESC, slug COLLATE "C" ASC
+          ORDER BY sim DESC, slug ASC
           LIMIT 1
         `)
       : await exec.run<{ slug: string; sim: number }>(sqlFragment`
@@ -1077,7 +1075,7 @@ export async function findByTitleFuzzy(
           FROM pages
           WHERE ${trgmPrefilter} similarity(title, ${name}) >= ${minSimilarity}
             AND slug LIKE ${prefixPattern}
-          ORDER BY sim DESC, slug COLLATE "C" ASC
+          ORDER BY sim DESC, slug ASC
           LIMIT 1
         `);
     if (rows.length === 0) return null;
