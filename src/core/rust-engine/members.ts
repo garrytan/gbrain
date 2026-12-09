@@ -295,6 +295,7 @@ export const RUST_ENGINE_MEMBERS = {
   getRecentSalience: 'salience',
   // health
   countOnboardSignal: 'health',
+  countBrainLivePages: 'health',
   getStats: 'health',
   getHealth: 'health',
   listEnrichCandidates: 'health',
@@ -455,4 +456,3 @@ export const RUST_ENGINE_MEMBERS = {
 } as const satisfies Record<keyof BrainEngine, MemberClass>;
 
 export type RustEngineMember = keyof typeof RUST_ENGINE_MEMBERS;
-

@@ -177,6 +177,7 @@ test/engine-parity/backlinks-hidden-target.test.ts
 test/engine-parity/belief-purge-ledger-direct.test.ts
 test/engine-parity/belief-suppressions-direct.test.ts
 test/engine-parity/belief-tombstones-direct.test.ts
+test/engine-parity/c1-count-bindings.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
 test/engine-parity/call-off-cues-direct.test.ts
 test/engine-parity/catalog-hold-triple-direct.test.ts

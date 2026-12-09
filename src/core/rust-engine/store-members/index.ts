@@ -20,6 +20,7 @@ import * as timelineRepairReads from './timeline-repair-reads.ts';
 import * as oauthClientReads from './oauth-client-reads.ts';
 import * as jobsAccessTokens from './jobs-access-tokens.ts';
 import * as c1Privacy from './c1-privacy.ts';
+import * as c1Count from './c1-count.ts';
 import * as oauthCodes from './oauth-codes.ts';
 import * as lexicalReads from './lexical-reads.ts';
 import * as repairPlanScans from './repair-plan-scans.ts';
@@ -144,7 +145,7 @@ export const STORE_MEMBERS = {
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
   // Planned families: a member is served once its family file exports it.
   ...pageOps, ...extraction, ...aliases, ...pageBody, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
-  ...evalCapture, ...codeEdges, ...salience, ...stats, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
+  ...evalCapture, ...codeEdges, ...salience, ...stats, ...c1Count, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
   ...chunkQueries, ...vectors, ...embeddings, ...transactions, ...relations,
   // The field usage sample read of schema detect --fields (rust/docs/store/field-usage.md).
   ...fieldUsage,
