@@ -141,7 +141,7 @@ const rustSlugs = async (w: World): Promise<string[]> =>
     const [seedFact] = await w.primary.listFactsKeyset('default', null, { activeOnly: false });
     await w.primary.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw(
       `UPDATE facts SET trust_tier = 'user_confirmed', write_origin = $1::text::jsonb WHERE id = $2`,
-      [JSON.stringify({ channel: 'engine-swap-native-test', imported: true }), Number(seedFact!.id)])));
+      [JSON.stringify({ channel: 'engine-swap-native-test', taint_inputs: [{ table: 'facts', id: 7, tier: 'agent_written' }] }), Number(seedFact!.id)])));
     const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps));
     expect(done.state).toBe('succeeded');
     const rust = w.rig.rust;
@@ -150,14 +150,14 @@ const rustSlugs = async (w: World): Promise<string[]> =>
     await rust.setConfig('example.failback', 'from-rust');
     const takePage = await rust.getPage('notes/rust-only-example');
     await rust.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => withWriteTrust(tx,
-      { tier: 'user_confirmed', origin: { channel: 'engine-swap-native-test', imported: true } }, async () => {
+      { tier: 'user_confirmed', origin: { channel: 'engine-swap-native-test', taint_inputs: [{ table: 'facts', id: 7, tier: 'agent_written' }] } }, async () => {
         await tx.expireFact(Number(seedFact!.id), { at: new Date('2026-11-25T00:00:00Z') });
         await tx.addTakesBatch([{ page_id: Number(takePage!.id), row_num: 1, claim: 'The native failback keeps attribution', kind: 'bet', holder: 'brain', weight: 0.6 }]);
       })));
     expect(await rust.readRowAttribution({ kind: 'fact', id: Number(seedFact!.id), sourceId: 'default', slug: 'people/alice-example', worldOnly: false, excludePrivate: false }))
-      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', imported: true } });
+      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', taint_inputs: [{ table: 'facts', id: 7, tier: 'agent_written' }] } });
     expect(await rust.readRowAttribution({ kind: 'take', pageId: Number(takePage!.id), rowNum: 1 }))
-      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', imported: true } });
+      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', taint_inputs: [{ table: 'facts', id: 7, tier: 'agent_written' }] } });
     const failback = {
       primary: w.primary, rust, recordPath: w.deps.recordPath, brainKey: 'postgres-test', runDir: join(w.home, '.gbrain', 'engine-swap', 'postgres-test'),
       writers: async () => null,
@@ -172,10 +172,10 @@ const rustSlugs = async (w: World): Promise<string[]> =>
     expect((await w.primary.getPage('notes/rust-only-example'))!.title).toBe('Rust only');
     expect(await w.primary.getConfig('example.failback')).toBe('from-rust');
     expect(await w.primary.readRowAttribution({ kind: 'fact', id: Number(seedFact!.id), sourceId: 'default', slug: 'people/alice-example', worldOnly: false, excludePrivate: false }))
-      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', imported: true } });
+      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', taint_inputs: [{ table: 'facts', id: 7, tier: 'agent_written' }] } });
     const copiedPage = await w.primary.getPage('notes/rust-only-example');
     expect(await w.primary.readRowAttribution({ kind: 'take', pageId: Number(copiedPage!.id), rowNum: 1 }))
-      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', imported: true } });
+      .toMatchObject({ trust_tier: 'user_confirmed', write_origin: { channel: 'engine-swap-native-test', taint_inputs: [{ table: 'facts', id: 7, tier: 'agent_written' }] } });
     expect(config(w)).toMatchObject({ engine: 'postgres', database_url: w.url });
     expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
     expect(await primaryFenced(w.primary, done.run_id)).toBe(false);
