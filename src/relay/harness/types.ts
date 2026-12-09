@@ -6,7 +6,12 @@
  * (OpenClaw, Codex, Claude Code, Hermes, custom) plug into the relay without
  * coupling to owner MCP registration or BrainEngine.
  */
-import type { RelayIntentName, RelayUpstreamStatus } from '../types.ts';
+import type {
+  RelayAnyIntentName,
+  RelayUpstreamStatus,
+  VideoPermissionDecidedBy,
+  VideoPermissionDecision,
+} from '../types.ts';
 
 /**
  * Deterministic, non-LLM triage card emitted to the parent's harness
@@ -18,7 +23,7 @@ export interface RelayTriageCard {
   message_id: string;
   child_id: string;
   device_id: string;
-  intent: RelayIntentName;
+  intent: RelayAnyIntentName;
   card_kind: 'binary_decision';
   untrusted_external: true;
   inert_plain_text: true;
@@ -31,7 +36,7 @@ export interface RelayTriageCard {
 
 /**
  * Resolved entry shape aligned with GHome triage `resolved.json`
- * (`garrytan/ghome@a53ba82e` + `GHOM-1` `GST-5684` additive fields).
+ * (GHome companion v1.0 + additive v1.1 fields).
  */
 export interface GHomeResolvedEntry {
   queue_id: string;
@@ -45,6 +50,12 @@ export interface GHomeResolvedEntry {
   parent_note?: string | null;
   status?: string | null;
   source?: string | null;
+  /** Additive v1.1 fields (backward-compatible extension of v1.0 reconciler schema). */
+  bobochang_decision?: VideoPermissionDecision | null;
+  decided_by?: VideoPermissionDecidedBy | null;
+  reply_message?: string | null;
+  video_id?: string | null;
+  pin_verified?: boolean | null;
 }
 
 export type ResolvedReadResult =
