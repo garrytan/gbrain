@@ -521,10 +521,10 @@ readChunkInputHashes	segmented_import	yes	1	no	yes	yes	serves
 clearCodeEdgesLeavingChunks	segmented_import	yes	2	no	yes	yes	serves
 listGlobalPurgeWithdrawals	segmented_import	yes	2	no	yes	yes	serves
 listOriginClaims	segmented_import	yes	1	no	yes	yes	serves
-lockBodyStagingState	segmented_import	yes	1	no	yes	yes	serves
-readManifestSeqAt	segmented_import	yes	1	no	yes	yes	serves
-readSegmentedProjectionPage	segmented_import	yes	1	no	yes	yes	serves
-retireStaleSegmentChunks	segmented_import	yes	1	no	yes	yes	serves
+lockBodyStagingState	segmented_import	yes	2	no	yes	yes	serves
+readManifestSeqAt	segmented_import	yes	2	no	yes	yes	serves
+readSegmentedProjectionPage	segmented_import	yes	2	no	yes	yes	serves
+retireStaleSegmentChunks	segmented_import	yes	2	no	yes	yes	serves
 deletePurgedPageTrustProposals	purge_trust_proposals_direct	yes	2	no	yes	yes	serves
 insertAccessMember	access_member_insert_direct	yes	2	no	yes	yes	serves
 recordRenameAlias	rename_alias_direct	yes	2	no	yes	yes	serves

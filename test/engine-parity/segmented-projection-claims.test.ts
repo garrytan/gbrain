@@ -37,10 +37,9 @@ const REF = { sourceId: 'default', slug: SLUG };
 const claimOf = (n: number) => `segmented_projecting:00000000-0000-4000-8000-00000000000${n}`;
 
 /** Publish ONE, TWO, THREE (one chunk each) as generation 1 of `slug`; occurrence ordinals 0..2, a fourth is spare. */
-async function publish(engine: BrainEngine, slug = SLUG, sourceId = 'default') {
+async function publish(engine: BrainEngine, slug = SLUG, sourceId = 'default', texts: SegmentTextInput[] = [ONE, TWO, THREE]) {
   const { id: pageId } = await engine.createSegmentedPageShell(slug, pageMeta('Big page'), { sourceId });
   const occ = await engine.allocateBodyOccurrenceIds(4);
-  const texts = [ONE, TWO, THREE];
   const staging = stagingInput({ slug, pageId, mode: 'create', sourceId });
   await engine.openBodyStaging(staging);
   await engine.stageSegmentTexts(sourceId, texts, { stagingId: staging.id });
@@ -126,6 +125,26 @@ describe('engine parity: segmented projection claims and segmented import member
     await engine.releaseSegmentedProjectionClaim(REF, claimOf(8));
     const result = await engine.claimSegmentedProjection(REF, claimOf(9));
     expect(result).toBe('claimed');
+    return result;
+  });
+
+  parityTest('a large segmented import keeps generation and staging reads under the page lock', {
+    methods: ['readSegmentedProjectionPage', 'lockBodyStagingState', 'readManifestSeqAt', 'retireStaleSegmentChunks'], timeout: 60_000,
+  }, async (engine) => {
+    const texts = ['quillwort', 'heron', 'ibex'].map(label => segmentText(`${label} synthetic text.\n`.repeat(20_000)));
+    const { pageId, occ, stagingId } = await publish(engine, SLUG, 'default', texts);
+    const result = await engine.transaction(async tx => {
+      await tx.lockPageKeys([REF]);
+      const page = await tx.readSegmentedProjectionPage('default', SLUG);
+      return {
+        generation: Number(page?.body_generation), bytes: Number(page?.body_bytes),
+        staging: await tx.lockBodyStagingState(stagingId),
+        middle: await tx.readManifestSeqAt(pageId, 1, texts[0]!.body.byteLength),
+        retired: await tx.retireStaleSegmentChunks(pageId, 1, occ.slice(0, 3), 10),
+      };
+    });
+    expect(result.bytes).toBeGreaterThan(1_000_000);
+    expect(result).toMatchObject({ generation: 1, staging: 'committed', middle: 1, retired: 0 });
     return result;
   });
 
