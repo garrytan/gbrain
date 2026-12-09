@@ -115,9 +115,18 @@ for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM =
       }
     });
 
-    test.skipIf(backend === 'rust')('splitManifestGeneration rolls back its populated copy when the real update fails second', async () => {
+    test('splitManifestGeneration rolls back its populated copy when the real update fails second', async () => {
       const { engine } = opened;
       const page = await publishSegmentedPage(engine, 'notes/manifest', [segmentText('Atomic manifest row.')]);
+      if (backend === 'rust') {
+        const [row] = await engine.readManifest(page.pageId);
+        await engine.stageManifestRows([{ ...row!, genFrom: 2, stagingId: STAGING }]);
+        await expect(engine.splitManifestGeneration(page.pageId, 1, STAGING)).rejects.toThrow('duplicate key');
+        expect(await engine.readManifest(page.pageId, { stagingId: STAGING })).toMatchObject([{ occurrenceId: row!.occurrenceId, genFrom: 2 }]);
+        expect(await engine.readManifest(page.pageId, { stagingId: STAGING })).toHaveLength(1);
+        expect(await engine.readManifest(page.pageId)).toHaveLength(1);
+        return;
+      }
       const restore = injectSecondStatement(engine, 'UPDATE page_body_manifest');
       try { await expect(engine.splitManifestGeneration(page.pageId, 1, STAGING)).rejects.toThrow('injected second statement'); } finally { restore(); }
       expect(await engine.countPageManifestRows(page.pageId)).toBe(1);

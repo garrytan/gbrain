@@ -187,7 +187,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readBeliefTombstones', 'readLegacyClaimFingerprints',
   'readLatestVersionId', 'listPurgeVersionBodies',
   'selectClaimableLaneHead',
-  'readWriteWatermarkRow', 'readSourceCheckoutRoot', 'readUnembeddedPageSummary',
+  'readSegmentRegions', 'countBrainLivePages', 'readLabelGuardTiers',
+  'readSourceCheckoutRoot', 'readUnembeddedPageSummary',
   'hasClaimableWrite', 'selectClaimableWrite', 'listHostConsumerRows',
   'readAdmittedWriteRequests', 'readSyncAdmissionEffects',
   'computeFactFingerprints', 'listLivePageTitles',
@@ -255,6 +256,8 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  readWriteWatermarkRow: 'readWriteWatermarkRow for that source',
+  readLedgerSource: 'readLedgerSource for that source',
   readSharedSkillCatalogIdentity: 'readPersistenceBrainId and readSharedSkillServingEpoch; the secret creation is idempotent, so retry only after those reads answer',
   ensureDreamMapConfigRow: configKey,
   writeDreamMapConfigRow: configKey,
