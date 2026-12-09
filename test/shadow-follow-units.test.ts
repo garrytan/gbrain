@@ -40,7 +40,7 @@ const RESULT = { upserted: 1, deleted: 0, skipped_older: 0, displaced: 0, droppe
 function fakeStore(over: Partial<FollowStore> = {}): FollowStore {
   return {
     replaceRelationRows: async () => RESULT, replaceInterval: async () => RESULT, relationDigest: async () => ({ rows: 0, digest: '' }),
-    relationEntries: async () => [], allocatorCheck: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
+    relationEntries: async () => [], allocatorCheck: async () => [], allocatorAdvance: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
     seedPlan: async () => ({ relations: [], carried: [], not_copied: [], gap_columns: [] }) as never, ...over,
   };
 }
@@ -1042,7 +1042,8 @@ describe('status --json', () => {
       coverage_watermark: { valid: false, through: null, invalidated_reason: 'not_started' },
     });
     expect(json.reconcile.state).toBe('never_run');
-    expect(json.write_comparisons).toEqual({ state: 'capability_missing', sample_rate: 0.05, comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, qualifying_writes: { by_day: {}, first_seen: null, in_transaction_by_day: {}, unmarked_by_day: {}, earlier_by_day: {}, earliest_seen: null } });
+    expect(json.write_comparisons).toEqual({ state: 'capability_missing', sample_rate: 0.05, comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0,
+      qualifying_writes: { by_day: {}, first_seen: null, in_transaction_by_day: {}, unmarked_by_day: {}, earlier_by_day: {}, earliest_seen: null } });
     expect(json.fingerprints).toEqual({ checked_rows: 0, mismatches: 0, relation_level_fact_writes: 0, probe: {
       state: 'not_run', checked_at: null, server_version: null, collation: null, mismatches: 0, ctype: null, locale_provider: null, locale: null,
       differing_code_points: [], differing_code_points_total: 0, corpus_mismatches: 0, corpus_mismatch_rows: [], facts_with_differing_code_points: 0,

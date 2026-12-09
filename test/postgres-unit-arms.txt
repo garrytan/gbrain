@@ -278,6 +278,7 @@ test/engine-parity/entity-variants.test.ts
 test/engine-parity/eval-harness-reads.test.ts
 test/engine-parity/extract-all-segmented.test.ts
 test/engine-parity/extract-bookkeeping.test.ts
+test/engine-parity/extract-takes-reads.test.ts
 test/engine-parity/extract-takes.test.ts
 test/engine-parity/extraction.test.ts
 test/engine-parity/fact-fingerprint-ambiguous.test.ts
@@ -304,8 +305,10 @@ test/engine-parity/facts-conversation-sites.test.ts
 test/engine-parity/facts-cycle-sites.test.ts
 test/engine-parity/facts-cycle.test.ts
 test/engine-parity/facts-doctor.test.ts
+test/engine-parity/facts-purge-sites.test.ts
 test/engine-parity/facts-purge.test.ts
 test/engine-parity/facts-relink-carry-options.test.ts
+test/engine-parity/facts-repair.test.ts
 test/engine-parity/facts-trust-owner.test.ts
 test/engine-parity/facts-trust.test.ts
 test/engine-parity/facts-unique-violation.test.ts
@@ -334,6 +337,7 @@ test/engine-parity/held-fact-folder-rule.test.ts
 test/engine-parity/held-fence-cells.test.ts
 test/engine-parity/hidden-exact-identity.test.ts
 test/engine-parity/hidden-refusals-2.test.ts
+test/engine-parity/hidden-refusals.test.ts
 test/engine-parity/holding-page-purges.test.ts
 test/engine-parity/hot-memory-meta.test.ts
 test/engine-parity/hot-memory-watermark.test.ts
@@ -423,6 +427,7 @@ test/engine-parity/page-purge-scrubs.test.ts
 test/engine-parity/page-purge-stores.test.ts
 test/engine-parity/page-purge-sweep.test.ts
 test/engine-parity/page-purge.test.ts
+test/engine-parity/page-purges.test.ts
 test/engine-parity/page-read-options.test.ts
 test/engine-parity/page-repair-writes.test.ts
 test/engine-parity/page-snapshot-alias.test.ts
@@ -481,6 +486,7 @@ test/engine-parity/retention-purge.test.ts
 test/engine-parity/retrieval-coverage.test.ts
 test/engine-parity/retrieval-reflex.test.ts
 test/engine-parity/schema-detect.test.ts
+test/engine-parity/search-caller-refusals.test.ts
 test/engine-parity/search-cjk.test.ts
 test/engine-parity/search-deep-query.test.ts
 test/engine-parity/search-feedback-and-date-headers.test.ts
@@ -532,6 +538,7 @@ test/engine-parity/sync-route.test.ts
 test/engine-parity/sync-run-reads.test.ts
 test/engine-parity/sync-stamp.test.ts
 test/engine-parity/sync-status-reads.test.ts
+test/engine-parity/take-held-rows.test.ts
 test/engine-parity/take-horizon-foundation.test.ts
 test/engine-parity/take-proposals.test.ts
 test/engine-parity/take-purge-ledger.test.ts
@@ -560,6 +567,7 @@ test/engine-parity/trust-floor-refusal.test.ts
 test/engine-parity/trust-proposals.test.ts
 test/engine-parity/trust-raise-refusal.test.ts
 test/engine-parity/trust-tier-reads.test.ts
+test/engine-parity/unfenced-facts.test.ts
 test/engine-parity/unrestricted-caller-reads.test.ts
 test/engine-parity/unrestricted-fact-list-reads.test.ts
 test/engine-parity/unrestricted-member-page-reads.test.ts
@@ -585,8 +593,12 @@ test/engine-parity/writer-status.test.ts
 test/engine-parity/writer-versions.test.ts
 test/engine-sql-fact-relink-attempts.test.ts
 test/engine-sql-facts-keyset.test.ts
+test/engine-swap-failback.test.ts
 test/engine-swap-managed-storage.test.ts
+test/engine-swap-pg-fence.test.ts
+test/engine-swap-pg-source.test.ts
 test/engine-swap-refresh-drain.test.ts
+test/engine-swap-run-postgres.serial.test.ts
 test/enrich-owner-contact.test.ts
 test/entity-company-auto-link.test.ts
 test/entity-dedupe-decisions.test.ts
@@ -1427,3 +1439,4 @@ test/write-through-leak-guard-alias-7203.test.ts
 test/writer-admin-state-embed-lease.test.ts
 test/writer-status-movement-not-read-gbra130.test.ts
 test/writer-status-owner-backends.test.ts
+test/engine-parity/take-trust-checkpoints.test.ts
