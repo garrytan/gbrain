@@ -1,0 +1,54 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-keyword-recall.test.ts:
+  Setting up brain schema (v349)...
+(pass) keyword ignores hidden citation terms (pglite) [152.55ms]
+(pass) recall hidden ignores hidden citation terms (pglite) [74.47ms]
+(pass) recall public ignores hidden citation terms (pglite) [45.65ms]
+(pass) oracle ignores hidden citation terms (pglite) [125.37ms]
+(pass) short oracle ignores hidden citation terms (pglite) [99.91ms]
+
+test/hidden-citation-segmented-read.test.ts:
+  Setting up brain schema (v349)...
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+(pass) segmented read window filters a cited private continuation (pglite) [160.98ms]
+(pass) segmented read markdown window filters a cited private continuation (pglite) [98.93ms]
+(pass) segmented read section filters a cited private continuation (pglite) [82.33ms]
+(pass) segmented read grep filters a cited private continuation (pglite) [80.67ms]
+(pass) segmented as_of filters a cited private continuation (pglite) [88.95ms]
+[gbrain] content-sanity warn: people/segmented-citation-parent-5 (1520158 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) segmented edit_page filters a cited private continuation (pglite) [1647.04ms]
+
+test/hidden-citation-known-as-of.test.ts:
+  Setting up brain schema (v349)...
+(pass) known_as_of get_page filters a citation whose source the caller cannot read (pglite) [2042.33ms]
+  Setting up brain schema (v349)...
+(pass) known_as_of get_versions filters a citation whose source the caller cannot read (pglite) [1985.12ms]
+
+test/hidden-citation-timeline.test.ts:
+  Setting up brain schema (v349)...
+(pass) hidden source entries stay out of get_timeline for a non-reader, MCP and CLI as (pglite) [58.16ms]
+(pass) limit 1 with the newest entry hidden returns the newest visible one (pglite) [14.87ms]
+(pass) a limit over the visible count with hidden entries interleaved returns all visible and none hidden (pglite) [12.30ms]
+(pass) the default limit with more than 100 newer hidden entries still returns the visible ones (pglite) [12.59ms]
+(pass) an after/before window with a limit hides its hidden entries too (pglite) [13.17ms]
+(pass) chronicle reads hide hidden source mentions before their limit (pglite) [25.07ms]
+
+test/hidden-citation-read-surfaces.test.ts:
+  Setting up brain schema (v349)...
+(pass) hidden citation text is filtered from get_page full (pglite) [35.17ms]
+(pass) hidden citation text is filtered from get_page window (pglite) [26.96ms]
+(pass) hidden citation text is filtered from get_page section (pglite) [22.78ms]
+(pass) hidden citation text is filtered from get_page grep (pglite) [19.72ms]
+(pass) hidden citation text is filtered from get_page line anchor (pglite) [39.21ms]
+(pass) hidden citation text is filtered from get_page as_of (pglite) [51.73ms]
+(pass) hidden citation text is filtered from get_versions include_body (pglite) [19.58ms]
+(pass) hidden citation text is filtered from get_chunks (pglite) [29.11ms]
+(pass) hidden citation text is filtered from get_chunks split continuation (pglite) [43.84ms]
+(pass) hidden citation text is filtered from get_page around split continuation (pglite) [23.61ms]
+(pass) hidden citation text is filtered from search keyword (pglite) [208.39ms]
+
+ 30 pass
+ 0 fail
+ 61 expect() calls
+Ran 30 tests across 5 files. [14.41s]

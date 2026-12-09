@@ -29,9 +29,9 @@ Guard surfaces that already refuse on master (stale-member writes) live in PR (i
 
 ## Byte-identity proof for callers who may read the cited page
 
-`wire-replay.ts` replays 21 surfaces (full/wire/section/grep/#line=/as_of/versions/chunks/split chunks/around/keyword/keyword-multi/short-keyword/recall hidden/recall public/known_as_of/known versions diff/segmented window/segmented markdown/segmented as_of/Facts-fence window) for three callers (owner, trusted local CLI, allowed member) against ONE persistent synthetic fixture database per backend, captured on origin/master (`pglite/`, `postgres/` baseline.json) and compared on the fix head.
+`wire-replay.ts` replays 23 surfaces (adding get_timeline and chronicle_day) (full/wire/section/grep/#line=/as_of/versions/chunks/split chunks/around/keyword/keyword-multi/short-keyword/recall hidden/recall public/known_as_of/known versions diff/segmented window/segmented markdown/segmented as_of/Facts-fence window) for three callers (owner, trusted local CLI, allowed member) against ONE persistent synthetic fixture database per backend, captured on origin/master 427f5b2504 (`pglite/`, `postgres/` baseline.json) and compared on the fix head.
 
-Result on the fix head: `WIRE_IDENTICAL backend=pglite cases=63` and `WIRE_IDENTICAL backend=postgres cases=63`. The only normalization removes elapsed-timing fields (ms numbers); every content byte matches.
+Result on the fix head: `WIRE_IDENTICAL backend=pglite cases=69` and `WIRE_IDENTICAL backend=postgres cases=69`. The only normalization removes elapsed-timing fields (ms numbers); every content byte matches.
 
 Notes:
 - The cited page in the fixture names readers (`readable_by`) without `visibility: private`: on master, `visibility: private` hides a page from every member, even one listed in `readable_by` (observed fact, unchanged by the fix).
@@ -40,3 +40,11 @@ Notes:
 ## Logs
 
 `logs/` holds the independent per-surface baseline runs (red) and the fixed-code runs plus the wire compares.
+## Timeline rows (added after the merge of origin/master 427f5b2504)
+
+Red on origin/master (PGLite and Postgres, logs/privacy-timeline-baseline*.log), green on the head:
+- (a) hidden source entry absent from get_timeline, MCP and CLI as, slug and text; a reader who can open the source keeps every entry;
+- (b) limit 1 with the newest entry hidden returns the newest visible one;
+- (c) a limit over the visible count with hidden entries interleaved returns all visible and none hidden;
+- (d) the default limit with more than 100 newer hidden entries still returns the visible ones;
+- (e) an after/before window with a limit hides its hidden entries too; chronicle_day and chronicle_since hide hidden source mentions before their limit.

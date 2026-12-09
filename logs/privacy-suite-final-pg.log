@@ -1,0 +1,97 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-keyword-recall.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) keyword ignores hidden citation terms (pglite) [150.62ms]
+(pass) recall hidden ignores hidden citation terms (pglite) [77.67ms]
+(pass) recall public ignores hidden citation terms (pglite) [45.58ms]
+(pass) oracle ignores hidden citation terms (pglite) [123.66ms]
+(pass) short oracle ignores hidden citation terms (pglite) [102.25ms]
+(pass) keyword ignores hidden citation terms (postgres) [80.82ms]
+(pass) recall hidden ignores hidden citation terms (postgres) [43.31ms]
+(pass) recall public ignores hidden citation terms (postgres) [39.19ms]
+(pass) oracle ignores hidden citation terms (postgres) [60.72ms]
+(pass) short oracle ignores hidden citation terms (postgres) [62.21ms]
+
+test/hidden-citation-segmented-read.test.ts:
+  Setting up brain schema (v349)...
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) segmented read window filters a cited private continuation (pglite) [140.39ms]
+(pass) segmented read markdown window filters a cited private continuation (pglite) [91.22ms]
+(pass) segmented read section filters a cited private continuation (pglite) [82.21ms]
+(pass) segmented read grep filters a cited private continuation (pglite) [70.20ms]
+(pass) segmented as_of filters a cited private continuation (pglite) [100.49ms]
+[gbrain] content-sanity warn: people/segmented-citation-parent-5 (1520158 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) segmented edit_page filters a cited private continuation (pglite) [1663.90ms]
+(pass) segmented read window filters a cited private continuation (postgres) [92.15ms]
+(pass) segmented read markdown window filters a cited private continuation (postgres) [88.72ms]
+(pass) segmented read section filters a cited private continuation (postgres) [56.80ms]
+(pass) segmented read grep filters a cited private continuation (postgres) [65.19ms]
+(pass) segmented as_of filters a cited private continuation (postgres) [69.83ms]
+[gbrain] content-sanity warn: people/segmented-citation-parent-5 (1520158 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) segmented edit_page filters a cited private continuation (postgres) [835.42ms]
+
+test/hidden-citation-known-as-of.test.ts:
+  Setting up brain schema (v349)...
+(pass) known_as_of get_page filters a citation whose source the caller cannot read (pglite) [2105.22ms]
+  Setting up brain schema (v349)...
+(pass) known_as_of get_versions filters a citation whose source the caller cannot read (pglite) [2024.07ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) known_as_of get_page filters a citation whose source the caller cannot read (postgres) [2224.58ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) known_as_of get_versions filters a citation whose source the caller cannot read (postgres) [2223.31ms]
+
+test/hidden-citation-timeline.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) hidden source entries stay out of get_timeline for a non-reader, MCP and CLI as (pglite) [61.19ms]
+(pass) limit 1 with the newest entry hidden returns the newest visible one (pglite) [14.87ms]
+(pass) a limit over the visible count with hidden entries interleaved returns all visible and none hidden (pglite) [12.98ms]
+(pass) the default limit with more than 100 newer hidden entries still returns the visible ones (pglite) [12.35ms]
+(pass) an after/before window with a limit hides its hidden entries too (pglite) [15.60ms]
+(pass) chronicle reads hide hidden source mentions before their limit (pglite) [25.84ms]
+(pass) hidden source entries stay out of get_timeline for a non-reader, MCP and CLI as (postgres) [49.06ms]
+(pass) limit 1 with the newest entry hidden returns the newest visible one (postgres) [9.98ms]
+(pass) a limit over the visible count with hidden entries interleaved returns all visible and none hidden (postgres) [8.88ms]
+(pass) the default limit with more than 100 newer hidden entries still returns the visible ones (postgres) [8.91ms]
+(pass) an after/before window with a limit hides its hidden entries too (postgres) [9.87ms]
+(pass) chronicle reads hide hidden source mentions before their limit (postgres) [21.51ms]
+
+test/hidden-citation-read-surfaces.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) hidden citation text is filtered from get_page full (pglite) [38.68ms]
+(pass) hidden citation text is filtered from get_page window (pglite) [27.65ms]
+(pass) hidden citation text is filtered from get_page section (pglite) [21.53ms]
+(pass) hidden citation text is filtered from get_page grep (pglite) [18.17ms]
+(pass) hidden citation text is filtered from get_page line anchor (pglite) [38.16ms]
+(pass) hidden citation text is filtered from get_page as_of (pglite) [51.90ms]
+(pass) hidden citation text is filtered from get_versions include_body (pglite) [20.24ms]
+(pass) hidden citation text is filtered from get_chunks (pglite) [29.62ms]
+(pass) hidden citation text is filtered from get_chunks split continuation (pglite) [44.62ms]
+(pass) hidden citation text is filtered from get_page around split continuation (pglite) [24.13ms]
+(pass) hidden citation text is filtered from search keyword (pglite) [197.04ms]
+(pass) hidden citation text is filtered from get_page full (postgres) [84.39ms]
+(pass) hidden citation text is filtered from get_page window (postgres) [22.05ms]
+(pass) hidden citation text is filtered from get_page section (postgres) [18.96ms]
+(pass) hidden citation text is filtered from get_page grep (postgres) [17.63ms]
+(pass) hidden citation text is filtered from get_page line anchor (postgres) [40.36ms]
+(pass) hidden citation text is filtered from get_page as_of (postgres) [39.97ms]
+(pass) hidden citation text is filtered from get_versions include_body (postgres) [16.33ms]
+(pass) hidden citation text is filtered from get_chunks (postgres) [25.39ms]
+(pass) hidden citation text is filtered from get_chunks split continuation (postgres) [31.70ms]
+(pass) hidden citation text is filtered from get_page around split continuation (postgres) [21.01ms]
+(pass) hidden citation text is filtered from search keyword (postgres) [130.51ms]
+
+ 60 pass
+ 0 fail
+ 122 expect() calls
+Ran 60 tests across 5 files. [29.12s]

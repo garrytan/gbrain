@@ -57,6 +57,8 @@ if (process.env.PRIVACY_CAPTURE === '1') {
   await claimWorktree(engine, 'default', `${root}/content`);
   const ctx = { engine, sourceId: 'default', remote: false, dryRun: false, config: { engine: backend, embedding_disabled: true }, logger: { info() {}, warn() {}, error() {} } };
   await submitPageMutation(ctx, { operation: 'put_page', params: { slug: 'people/replay-facts', content: beliefPage({ type: 'person', title: 'Facts parent', prose: truth, facts: [{ claim: 'private-first', visibility: 'private' }, { claim: 'world-second' }, { claim: 'world-third' }] }), force: true, request_id: crypto.randomUUID() } });
+  for (const [date, summary, source] of [['2026-11-01', 'replay visible entry', ''], ['2026-11-02', 'replay hidden entry', hidden]] as const)
+    await engine.addTimelineEntry(slug, { date, summary, ...(source ? { source } : {}) }, { sourceId: 'default' });
   await enableBeliefLedger(engine, 'default');
   const [clock] = await engine.executeRaw('SELECT clock_timestamp() AS t');
   fixture = { auth, chunkId: chunks.chunks.at(-1).id, at: new Date(clock.t).toISOString() };
@@ -85,6 +87,8 @@ const surfaces: Array<[string, string, any]> = [
   ['segmented_markdown', 'get_page', { slug: 'people/replay-segmented', lines: { from: 1, count: 20 }, view: 'markdown' }],
   ['segmented_as_of', 'get_page', { slug: 'people/replay-segmented', as_of: '2026-12-09' }],
   ['facts_window', 'get_page', { slug: 'people/replay-facts', lines: { from: 1, count: 80 } }],
+  ['timeline', 'get_timeline', { slug }],
+  ['chronicle_day', 'chronicle_day', { date: '2026-11-01' }],
 ];
 const outputs: Record<string, string> = {};
 try {

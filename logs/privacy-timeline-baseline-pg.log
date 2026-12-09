@@ -1,0 +1,247 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-timeline.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+72 |   const text = (rows: unknown) => JSON.stringify(rows).includes(SECRET);
+73 | 
+74 |   test(`hidden source entries stay out of get_timeline for a non-reader, MCP and CLI as (${kind})`, async () => {
+75 |     const mcp = await remote(engine, unlisted, 'get_timeline', { slug: ENTITY });
+76 |     expect(mcp.error).toBe(false);
+77 |     expect({ source: slugs(mcp.text), text: text(mcp.text) }).toEqual({ source: false, text: false });
+                                                                   ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "source": false,
+-   "text": false,
++   "source": true,
++   "text": true,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain-privacy-regression-tests/test/hidden-citation-timeline.test.ts:77:63)
+(fail) hidden source entries stay out of get_timeline for a non-reader, MCP and CLI as (pglite) [58.66ms]
+86 |   }, 180_000);
+87 | 
+88 |   test(`limit 1 with the newest entry hidden returns the newest visible one (${kind})`, async () => {
+89 |     const out = await remote(engine, unlisted, 'get_timeline', { slug: ENTITY, limit: 1 });
+90 |     expect(out.error).toBe(false);
+91 |     expect({ visible: out.text.includes('visible-three'), hidden: text(out.text) }).toEqual({ visible: true, hidden: false });
+                                                                                         ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "hidden": false,
+-   "visible": true,
++   "hidden": true,
++   "visible": false,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain-privacy-regression-tests/test/hidden-citation-timeline.test.ts:91:85)
+(fail) limit 1 with the newest entry hidden returns the newest visible one (pglite) [17.72ms]
+93 | 
+94 |   test(`a limit over the visible count with hidden entries interleaved returns all visible and none hidden (${kind})`, async () => {
+95 |     const out = await remote(engine, unlisted, 'get_timeline', { slug: ENTITY, limit: 5 });
+96 |     expect(out.error).toBe(false);
+97 |     const rows = JSON.parse(out.text.split('\n')[0] || '[]');
+98 |     expect(Array.isArray(rows) ? rows.length : 0).toBe(3);
+                                                       ^
+error: expect(received).toBe(expected)
+
+Expected: 3
+Received: 5
+
+      at <anonymous> (/code/garrytan/gbrain-privacy-regression-tests/test/hidden-citation-timeline.test.ts:98:51)
+(fail) a limit over the visible count with hidden entries interleaved returns all visible and none hidden (pglite) [13.76ms]
+101 | 
+102 |   test(`the default limit with more than 100 newer hidden entries still returns the visible ones (${kind})`, async () => {
+103 |     const out = await remote(engine, unlisted, 'get_timeline', { slug: ENTITY });
+104 |     expect(out.error).toBe(false);
+105 |     const rows = JSON.parse(out.text.split('\n')[0] || '[]');
+106 |     expect({ count: Array.isArray(rows) ? rows.length : 0, hidden: text(rows) }).toEqual({ count: 3, hidden: false });
+                                                                                       ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "count": 3,
+-   "hidden": false,
++   "count": 100,
++   "hidden": true,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain-privacy-regression-tests/test/hidden-citation-timeline.test.ts:106:82)
+(fail) the default limit with more than 100 newer hidden entries still returns the visible ones (pglite) [17.35ms]
+107 |   }, 180_000);
+108 | 
+109 |   test(`an after/before window with a limit hides its hidden entries too (${kind})`, async () => {
+110 |     const out = await remote(engine, unlisted, 'get_timeline', { slug: ENTITY, after: '2026-12-02', before: '2026-12-04', limit: 2 });
+111 |     expect(out.error).toBe(false);
+112 |     expect({ visible: out.text.includes('visible-two'), hidden: text(out.text) }).toEqual({ visible: true, hidden: false });
+                                                                                        ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "hidden": false,
++   "hidden": true,
+    "visible": true,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-privacy-regression-tests/test/hidden-citation-timeline.test.ts:112:83)
+(fail) an after/before window with a limit hides its hidden entries too (pglite) [17.46ms]
+118 |     expect({ visible: day.text.includes('visible-three'), hidden: text(day.text), source: slugs(day.text) })
+119 |       .toEqual({ visible: true, hidden: false, source: false });
+120 |     const since = await remote(engine, unlisted, 'chronicle_since', { date: '2026-12-01', limit: 1 });
+121 |     expect(since.error).toBe(false);
+122 |     expect({ visible: since.text.includes('visible-three'), hidden: text(since.text), source: slugs(since.text) })
+123 |       .toEqual({ visible: true, hidden: false, source: false });
+             ^
+error: expect(received).toEqual(expected)
+
+  {
+    "hidden": false,
+    "source": false,
+-   "visible": true,
++   "visible": false,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-privacy-regression-tests/test/hidden-citation-timeline.test.ts:123:8)
+(fail) chronicle reads hide hidden source mentions before their limit (pglite) [24.59ms]
+72 |   const text = (rows: unknown) => JSON.stringify(rows).includes(SECRET);
+73 | 
+74 |   test(`hidden source entries stay out of get_timeline for a non-reader, MCP and CLI as (${kind})`, async () => {
+75 |     const mcp = await remote(engine, unlisted, 'get_timeline', { slug: ENTITY });
+76 |     expect(mcp.error).toBe(false);
+77 |     expect({ source: slugs(mcp.text), text: text(mcp.text) }).toEqual({ source: false, text: false });
+                                                                   ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "source": false,
+-   "text": false,
++   "source": true,
++   "text": true,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain-privacy-regression-tests/test/hidden-citation-timeline.test.ts:77:63)
+(fail) hidden source entries stay out of get_timeline for a non-reader, MCP and CLI as (postgres) [17.99ms]
+86 |   }, 180_000);
+87 | 
+88 |   test(`limit 1 with the newest entry hidden returns the newest visible one (${kind})`, async () => {
+89 |     const out = await remote(engine, unlisted, 'get_timeline', { slug: ENTITY, limit: 1 });
+90 |     expect(out.error).toBe(false);
+91 |     expect({ visible: out.text.includes('visible-three'), hidden: text(out.text) }).toEqual({ visible: true, hidden: false });
+                                                                                         ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "hidden": false,
+-   "visible": true,
++   "hidden": true,
++   "visible": false,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain-privacy-regression-tests/test/hidden-citation-timeline.test.ts:91:85)
+(fail) limit 1 with the newest entry hidden returns the newest visible one (postgres) [9.01ms]
+93 | 
+94 |   test(`a limit over the visible count with hidden entries interleaved returns all visible and none hidden (${kind})`, async () => {
+95 |     const out = await remote(engine, unlisted, 'get_timeline', { slug: ENTITY, limit: 5 });
+96 |     expect(out.error).toBe(false);
+97 |     const rows = JSON.parse(out.text.split('\n')[0] || '[]');
+98 |     expect(Array.isArray(rows) ? rows.length : 0).toBe(3);
+                                                       ^
+error: expect(received).toBe(expected)
+
+Expected: 3
+Received: 5
+
+      at <anonymous> (/code/garrytan/gbrain-privacy-regression-tests/test/hidden-citation-timeline.test.ts:98:51)
+(fail) a limit over the visible count with hidden entries interleaved returns all visible and none hidden (postgres) [7.51ms]
+101 | 
+102 |   test(`the default limit with more than 100 newer hidden entries still returns the visible ones (${kind})`, async () => {
+103 |     const out = await remote(engine, unlisted, 'get_timeline', { slug: ENTITY });
+104 |     expect(out.error).toBe(false);
+105 |     const rows = JSON.parse(out.text.split('\n')[0] || '[]');
+106 |     expect({ count: Array.isArray(rows) ? rows.length : 0, hidden: text(rows) }).toEqual({ count: 3, hidden: false });
+                                                                                       ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "count": 3,
+-   "hidden": false,
++   "count": 100,
++   "hidden": true,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain-privacy-regression-tests/test/hidden-citation-timeline.test.ts:106:82)
+(fail) the default limit with more than 100 newer hidden entries still returns the visible ones (postgres) [10.06ms]
+107 |   }, 180_000);
+108 | 
+109 |   test(`an after/before window with a limit hides its hidden entries too (${kind})`, async () => {
+110 |     const out = await remote(engine, unlisted, 'get_timeline', { slug: ENTITY, after: '2026-12-02', before: '2026-12-04', limit: 2 });
+111 |     expect(out.error).toBe(false);
+112 |     expect({ visible: out.text.includes('visible-two'), hidden: text(out.text) }).toEqual({ visible: true, hidden: false });
+                                                                                        ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "hidden": false,
++   "hidden": true,
+    "visible": true,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-privacy-regression-tests/test/hidden-citation-timeline.test.ts:112:83)
+(fail) an after/before window with a limit hides its hidden entries too (postgres) [9.16ms]
+118 |     expect({ visible: day.text.includes('visible-three'), hidden: text(day.text), source: slugs(day.text) })
+119 |       .toEqual({ visible: true, hidden: false, source: false });
+120 |     const since = await remote(engine, unlisted, 'chronicle_since', { date: '2026-12-01', limit: 1 });
+121 |     expect(since.error).toBe(false);
+122 |     expect({ visible: since.text.includes('visible-three'), hidden: text(since.text), source: slugs(since.text) })
+123 |       .toEqual({ visible: true, hidden: false, source: false });
+             ^
+error: expect(received).toEqual(expected)
+
+  {
+    "hidden": false,
+    "source": false,
+-   "visible": true,
++   "visible": false,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-privacy-regression-tests/test/hidden-citation-timeline.test.ts:123:8)
+(fail) chronicle reads hide hidden source mentions before their limit (postgres) [17.32ms]
+
+ 0 pass
+ 12 fail
+ 28 expect() calls
+Ran 12 tests across 1 file. [4.86s]
