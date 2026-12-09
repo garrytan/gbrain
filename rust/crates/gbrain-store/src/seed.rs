@@ -534,7 +534,7 @@ pub(crate) fn mark_seeded_at_open(
 
 /// Held while a seed call publishes the seeded number: the check of the handle, the `FORMAT` write and the handle
 /// update run as one step. `format::write` goes through one temporary file, so two calls writing at once would have
-/// one rename consume the other's file and fail after their records committed. The lock is process-wide, so two
+/// one rename consume the other's file and fail during barrier or committed-state publication. The lock is process-wide, so two
 /// handles on one directory in this process are covered too; publishing is rare (once per store) and short.
 static PUBLISH_FORMAT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -565,8 +565,9 @@ impl Store {
         }
         Ok(())
     }
-    /// After a seed call committed: `FORMAT` follows the committed record by atomic rename (as a restore's brain id
-    /// does), then the open handle reports the seeded-store number; the next open repairs `FORMAT` if this is cut short.
+    /// After a seed call committed: align `FORMAT` and the open handle with committed records. The format-28
+    /// rollback barrier was already durably published before records commit by `prepare_seeded_format`; this
+    /// publication does not establish the precommit barrier. The next open repairs an interrupted alignment.
     /// A failure to write `FORMAT`, or a `FORMAT` that is missing, fails the call (`STORE_IO`) and leaves the handle at
     /// the number `FORMAT` holds, so the retry stores nothing again and writes `FORMAT` then (after the next open, for a
     /// missing file).

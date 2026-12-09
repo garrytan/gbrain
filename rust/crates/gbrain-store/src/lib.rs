@@ -1388,8 +1388,9 @@ pub const DEFAULT_WRITE_GATE_DETECTOR_VERSION: u32 = 2;
 /// (`keyed_index::build_segment_refs`). The format record is re-read inside the transaction:
 /// another handle on the same records may have upgraded the brain first. A store at this build's seeded number
 /// (`SEEDED_FORMAT_VERSION`) is not upgraded: the seed moves a store to that number (`seed::mark_seeded_at_open`) after
-/// its native upgrade. A store at an older seeded number (`format::OLDER_SEEDED_FORMATS`, 19) takes the native steps
-/// from the format its records are at (20) and moves to `SEEDED_FORMAT_VERSION`, in the same one transaction.
+/// its native upgrade. A store at an older seeded number (`format::OLDER_SEEDED_FORMATS`, 19, 26 or 27) takes the
+/// native steps from its records format (20 or 25), then moves to `SEEDED_FORMAT_VERSION` after context validation.
+/// The seeded FORMAT barrier is durably published before the records transaction commits.
 fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
     upgrade_format_to(kv, FORMAT_VERSION)
 }

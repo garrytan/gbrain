@@ -272,7 +272,7 @@ export interface OpenRustStoreOptions {
   /**
    * Leave a store that holds a seed record at the format number it has. The shadow seed passes it when it opens a
    * store it may resume: it checks the build and the schema before it writes a row, and its first write moves the
-   * store to the seeded-store number (rust/docs/store/format.md, format 26).
+   * store to the seeded-store number (rust/docs/store/format.md, format 28).
    */
   keepSeedFormat?: boolean;
 }

@@ -905,8 +905,8 @@ fn the_first_write_of_the_resumed_seed_moves_the_store_to_the_seeded_number() {
     }
 }
 
-/// A seed call inside a transaction writes the seeded number in the transaction's own view; the commit is what makes it
-/// the store's, so the commit is what must bring `FORMAT` and the open handle along.
+/// A seed call writes the seeded number in the transaction's view. Commit first publishes the format-28 barrier,
+/// then commits records, then updates the open handle from committed state.
 #[test]
 fn a_seed_call_in_a_transaction_publishes_the_seeded_number_when_the_transaction_commits() {
     let dir = fresh_dir("tx-commit").join("brain");
@@ -962,9 +962,9 @@ fn a_seed_call_in_a_transaction_that_rolls_back_leaves_the_native_number() {
     clean(&dir);
 }
 
-/// A snapshot that reads `FORMAT` before it pins the records can see the window of a seed call that committed its
-/// seeded number but has not renamed `FORMAT` yet: `FORMAT` at the native number beside
-/// records at the seeded number. The copy takes the number from
+/// Exercise an explicitly lagging sidecar, as an older store or injected fixture can leave it. Normal seeding
+/// publishes the format-28 barrier before committing records; the sidecar is read separately from the pin.
+/// The copy takes the number from
 /// the pinned records, so its `FORMAT`, its records and its manifest agree and it verifies.
 #[test]
 fn a_snapshot_taken_while_format_lags_the_records_carries_the_pinned_number() {

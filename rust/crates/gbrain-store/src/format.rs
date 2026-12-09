@@ -116,7 +116,7 @@ pub const SEEDED_FORMAT_VERSION: u32 = 28;
 pub const OLDER_SEEDED_FORMATS: &[(u32, u32)] = &[(19, 20), (26, 25), (27, 25)];
 
 /// Every format version this build can open, ascending: the native line (1 to 9, then 12, 13, 14, 20 and
-/// `FORMAT_VERSION`), the older seeded number 19 (opened to upgrade it) and the seeded-store number. Addon exports list
+/// `FORMAT_VERSION`), older seeded numbers 19, 26 and 27 (validated before upgrade) and seeded number 28. Addon exports list
 /// these as `formatVersions`.
 pub const FORMAT_VERSIONS: &[u32] = &[
     1,
