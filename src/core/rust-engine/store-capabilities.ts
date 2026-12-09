@@ -1,3 +1,4 @@
+import { PART7_SURFACE_STOPS } from './part7-surface-stops.ts';
 /**
  * The capabilities the Rust engine reports (engine-capabilities.ts): one whose every member in the Rust member table
  * (members.ts) is served from the store. A capability with a member still refusing is not reported, so a caller that
@@ -40,7 +41,7 @@ export function servedCapabilities(): EngineCapabilities {
   for (const [member, cls] of Object.entries(RUST_ENGINE_MEMBERS)) {
     if (cls === 'implemented') continue;
     present.add(cls);
-    if (!(member in STORE_MEMBERS)) refusing.add(cls);
+    if (!(member in STORE_MEMBERS) || Object.hasOwn(PART7_SURFACE_STOPS, member)) refusing.add(cls);
   }
   const served = new Set([...present].filter((c) => !refusing.has(c)) as Capability[]);
   for (const [cap, needs] of Object.entries(CAPABILITY_REQUIRES) as [Capability, readonly Capability[]][]) {

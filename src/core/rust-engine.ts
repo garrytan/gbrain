@@ -1,3 +1,4 @@
+import { installPart7SurfaceStops, PART7_SURFACE_STOPS } from './rust-engine/part7-surface-stops.ts';
 /**
  * The optional Rust engine shell (docs/designs/RUST_ENGINE.md, plan PR 8).
  *
@@ -933,6 +934,7 @@ export class RustEngine implements BrainEngine {
 
 /** The capability a BrainEngine member needs on Rust, or null when the shell implements it. */
 export function rustMemberCapability(member: string): Capability | null {
+  if (Object.hasOwn(PART7_SURFACE_STOPS, member)) return 'raw_sql';
   const cls = (RUST_ENGINE_MEMBERS as Record<string, string>)[member];
   return cls === undefined || cls === 'implemented' || member in STORE_MEMBERS ? null : (cls as Capability);
 }
@@ -980,3 +982,5 @@ for (const [member, cls] of Object.entries(RUST_ENGINE_MEMBERS)) {
     },
   });
 }
+
+installPart7SurfaceStops(RustEngine.prototype);

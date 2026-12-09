@@ -1,3 +1,4 @@
+import { PART7_SURFACE_STOPS } from '../../src/core/rust-engine/part7-surface-stops.ts';
 /**
  * The opt-in Rust arm of the parity suite.
  *
@@ -39,6 +40,7 @@ export function rustMemberCapability(method: string): string | null {
 
 /** The capability the Rust engine refuses `method` with, or null when it serves it (the store, or the lifecycle). */
 export function rustRefusal(method: string): string | null {
+  if (Object.hasOwn(PART7_SURFACE_STOPS, method)) return 'raw_sql';
   return Object.hasOwn(STORE_MEMBERS, method) ? null : rustMemberCapability(method);
 }
 

@@ -1,3 +1,4 @@
+import { PART7_SURFACE_STOPS } from './part7-surface-stops.ts';
 /**
  * Every BrainEngine member, classified for the Rust engine (docs/designs/RUST_ENGINE.md, "Capability gating").
  *
@@ -47,6 +48,8 @@ export const RUST_ENGINE_MEMBERS = {
   ...ACCESS_MEMBERS,
   ...JOBS_MEMBERS,
   ...LEDGER_MEMBERS,
+  // Explicit part 7 losses belong to raw_sql, never to an otherwise served family.
+  ...Object.fromEntries(Object.keys(PART7_SURFACE_STOPS).map(member => [member, 'raw_sql'])) as Record<keyof typeof PART7_SURFACE_STOPS, 'raw_sql'>,
 } as const satisfies Record<keyof BrainEngine, MemberClass>;
 
 export type RustEngineMember = keyof typeof RUST_ENGINE_MEMBERS;
