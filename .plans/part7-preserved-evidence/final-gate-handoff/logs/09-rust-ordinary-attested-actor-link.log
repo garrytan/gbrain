@@ -1,0 +1,27 @@
+
+===== 09-rust-ordinary-attested-actor-link (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/attested-actor-link.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+(pass) engine parity: the attested-actor link read > a linked id resolves to its enabled member with groups and identity, and to nothing once unlinked, disabled or removed [232.14ms]
+[rust arm] test/engine-parity/attested-actor-link.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+86 |     return null;
+87 |   }
+88 |   const target = tallyTarget(env);
+89 |   const pin = (pins ?? readPins(env)).get(file);
+90 |   const now = `${file}\t${tally.compared}\t${tally.refused}`;
+91 |   if (pin === undefined) throw new Error(`[rust arm] ${file} has no row in test/engine-parity/${target.name}; run ${target.regen}`);
+                                        ^
+error: [rust arm] test/engine-parity/attested-actor-link.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write
+      at checkRustTally (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/rust-tally.ts:91:36)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:708:22)
+(fail) (unnamed) [124.18ms]
+
+ 1 pass
+ 1 fail
+ 7 expect() calls
+Ran 2 tests across 1 file. [7.90s]

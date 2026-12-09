@@ -1,0 +1,7 @@
+
+===== 09-rust-ordinary-budget-ledger-writes (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/budget-ledger-writes.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied

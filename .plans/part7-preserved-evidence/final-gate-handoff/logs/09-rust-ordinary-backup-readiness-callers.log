@@ -1,0 +1,112 @@
+
+===== 09-rust-ordinary-backup-readiness-callers (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/backup-readiness-callers.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+100 |       const db = status.assets.find(a => a.kind === 'db_content');
+101 |       const observed: CoverageSeen = {
+102 |         degraded: status.degraded === true, pages_at_risk: status.totals.pages_at_risk, db_content: db?.state ?? null,
+103 |         maturity_items: status.maturity?.items ?? null, maturity_since: typeof status.maturity?.since === 'string',
+104 |       };
+105 |       expect({ arm: backend, observed }).toEqual({ arm: backend, observed: COVERAGE[backend] });
+                                               ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "arm": "rust",
+    "observed": {
+-     "db_content": "no_remote",
+-     "degraded": false,
+-     "maturity_items": 2,
+-     "maturity_since": true,
+-     "pages_at_risk": 2,
++     "db_content": null,
++     "degraded": true,
++     "maturity_items": null,
++     "maturity_since": false,
++     "pages_at_risk": 0,
+    },
+  }
+
+- Expected  - 5
++ Received  + 5
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/backup-readiness-callers.test.ts:105:42)
+      at async checkRustArm (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:901:32)
+      at async <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:746:21)
+(fail) engine parity: backup coverage and readiness probes, driven through their callers > computeBackupCoverage counts the pages a database-only brain holds, with the arm's placement verdict [217.96ms]
+117 |         await createSource(engine, backend, 'bound', {}, repo);
+118 |         await createSource(engine, backend, 'unbound', {});
+119 |         const entries = await inEmptyHome(() => probedReadiness(engine, { cache: createReadinessCache() }));
+120 |         const observed: ProbeSeen[] = entries.filter(e => e.capability === 'worker' || e.capability === 'sync')
+121 |           .map(e => ({ capability: e.capability, state: e.state, reason: e.reason, ...(e.capability === 'sync' ? { why: e.why } : {}) }));
+122 |         expect({ arm: backend, observed }).toEqual({ arm: backend, observed: PROBES[backend] });
+                                                 ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "arm": "rust",
+    "observed": [
+      {
+        "capability": "worker",
+        "reason": "no_pending_jobs",
+        "state": "ok",
+      },
+      {
+        "capability": "sync",
+-       "reason": "git_sources",
+-       "state": "ok",
+-       "why": "1 source(s) are bound to local repositories that `gbrain sync` reads.",
++       "reason": "probe_failed",
++       "state": "unknown",
++       "why": "The sync probe failed.",
+      },
+    ],
+  }
+
+- Expected  - 3
++ Received  + 3
+ (the case had caught 2 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/backup-readiness-callers.test.ts:122:44)
+      at async checkRustArm (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:901:32)
+      at async <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:746:21)
+(fail) engine parity: backup coverage and readiness probes, driven through their callers > the readiness worker and sync probes read the queue and the bound sources, not probe_failed [134.95ms]
+981 |     if (!sites.includes(p.member)) throw new Error(`[rust] "${c.name}" has a row in test/rust-stop-pins/ for ${p.member} (${p.owner}, due ${p.due}) but no longer catches ${p.member}; remove the row`);
+982 |   }
+983 |   const pinnedMembers = new Set(caughtPins.map((p) => p.member.split('@')[0]!));
+984 |   const stillRefusing = refusing.filter((m) => !pinnedMembers.has(m));
+985 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: stillRefusing.length > 0 && capabilities.size > 0, caughtRefusals: unpinned.length, unpinned: [...new Set(unpinned)] })
+986 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0, unpinned: [] });
+           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "case": "the readiness worker fix names the job supervisor, in the arm's own words, when a job waits and no worker runs",
+-   "caughtRefusals": 0,
+-   "reachesRefusingMember": false,
+-   "unpinned": [],
++   "caughtRefusals": 2,
++   "reachesRefusingMember": true,
++   "unpinned": [
++     "countRepoBoundSources@src/core/readiness.ts",
++     "executeRaw@src/core/sources-load.ts",
++   ],
+  }
+
+- Expected  - 3
++ Received  + 6
+
+      at checkRustArm (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:986:6)
+      at async <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:746:21)
+(fail) engine parity: backup coverage and readiness probes, driven through their callers > the readiness worker fix names the job supervisor, in the arm's own words, when a job waits and no worker runs [129.85ms]
+[rust arm] test/engine-parity/backup-readiness-callers.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 3 fail
+ 19 expect() calls
+Ran 3 tests across 1 file. [8.12s]

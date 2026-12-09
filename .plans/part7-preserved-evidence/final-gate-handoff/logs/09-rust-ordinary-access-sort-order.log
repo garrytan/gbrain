@@ -1,0 +1,33 @@
+
+===== 09-rust-ordinary-access-sort-order (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/access-sort-order.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+(pass) access reads sort text keys by byte > listAccessRules lists rules by byte id, and a rulebook proposed again in another order is unchanged [226.97ms]
+(pass) access reads sort text keys by byte > pending prefixes, folder coverage, prefix slugs and applied revisions list by byte [267.63ms]
+(pass) access reads sort text keys by byte > member, audience and group reads list ids and group ids by byte [145.37ms]
+(pass) access reads sort text keys by byte > listPagesNamingReader lists the pages by byte source id and slug [200.07ms]
+(pass) access reads sort text keys by byte > listActiveAccessMembers and the serves view list the enabled members by byte id [121.31ms]
+(pass) access reads sort text keys by byte > the raw-SQL caller copies list member groups, member ids and sources by byte [196.91ms]
+[rust arm] test/engine-parity/access-sort-order.test.ts: 5 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-sort-order.test.ts stopped: "the raw-SQL caller copies list member groups, member ids and sources by byte" on listSourceIds (sources)
+86 |     return null;
+87 |   }
+88 |   const target = tallyTarget(env);
+89 |   const pin = (pins ?? readPins(env)).get(file);
+90 |   const now = `${file}\t${tally.compared}\t${tally.refused}`;
+91 |   if (pin === undefined) throw new Error(`[rust arm] ${file} has no row in test/engine-parity/${target.name}; run ${target.regen}`);
+                                        ^
+error: [rust arm] test/engine-parity/access-sort-order.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write
+      at checkRustTally (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/rust-tally.ts:91:36)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:708:22)
+(fail) (unnamed) [154.08ms]
+
+ 6 pass
+ 1 fail
+ 59 expect() calls
+Ran 7 tests across 1 file. [8.85s]

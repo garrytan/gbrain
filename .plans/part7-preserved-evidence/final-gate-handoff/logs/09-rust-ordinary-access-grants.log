@@ -1,0 +1,65 @@
+
+===== 09-rust-ordinary-access-grants (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/access-grants.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+(pass) engine parity: access-grant reads > a receipt grant read returns a deleted client and a revoked token with their marks; a membership read returns neither [265.43ms]
+(pass) engine parity: access-grant reads > a local writer member grant carries the grant ceiling and no revocation [141.74ms]
+(pass) engine parity: access-grant reads > a revoked local writer member grant carries its revoked_at, so membership denies it [131.46ms]
+(pass) engine parity: access-grant reads > the request-id lookup spans principals and stops at two rows; the local CLI refuses a shared id [226.37ms]
+(pass) engine parity: access-grant reads > a brain with no trust_policy_state row fails the generation read, and the cache identity read fails closed [140.59ms]
+766 |           } finally {
+767 |             // A case may already have disconnected it; a second disconnect is harmless or refused.
+768 |             for (const engine of extra) await engine.disconnect().catch(() => undefined);
+769 |           }
+770 |           const missing = opts.methods.filter((m) => !calls.has(m));
+771 |           expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                                ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "readLocalWriterMemberGrant",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:771:75)
+(fail) engine parity: access-grant reads > the shared-skill serving epoch is a stable UUID; membership of an unknown installation is membership_not_found [87.50ms]
+766 |           } finally {
+767 |             // A case may already have disconnected it; a second disconnect is harmless or refused.
+768 |             for (const engine of extra) await engine.disconnect().catch(() => undefined);
+769 |           }
+770 |           const missing = opts.methods.filter((m) => !calls.has(m));
+771 |           expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                                ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "readLocalWriterMemberGrant",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:771:75)
+(fail) engine parity: access-grant reads > a brain with no shared_skill_state row reads a null serving epoch, and membership denies [66.98ms]
+[rust arm] test/engine-parity/access-grants.test.ts: 4 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-grants.test.ts stopped: "a brain with no trust_policy_state row fails the generation read, and the cache identity read fails closed" on executeRaw (raw_sql)
+
+ 5 pass
+ 2 fail
+ 65 expect() calls
+Ran 7 tests across 1 file. [9.86s]

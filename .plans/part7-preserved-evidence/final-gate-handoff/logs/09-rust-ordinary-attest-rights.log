@@ -1,0 +1,5 @@
+
+===== 09-rust-ordinary-attest-rights (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/attest-rights.test.ts:

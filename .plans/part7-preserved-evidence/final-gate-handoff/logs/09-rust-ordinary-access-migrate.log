@@ -1,0 +1,74 @@
+
+===== 09-rust-ordinary-access-migrate (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/access-migrate.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+(pass) engine parity: moving a source's folder rules between the database and git > migrate --to database from no store journals each phase and switches the store [196.99ms]
+(pass) engine parity: moving a source's folder rules between the database and git > an interrupted migrate resumes from its journal; a move the other way is refused until it finishes [135.86ms]
+85 |       await createSource(engine, backend, 'mg', {}, root);
+86 |       await addMember(engine, 'alice-example');
+87 |       await proposeRevision(engine, 'mg', [{ id: 'alice', prefix: 'partners/alice/', readable_by: ['member:alice-example'] }], { origin: 'cli', store: 'database' });
+88 |       const run = await migrate(engine, 'mg', 'git');
+89 |       const status = await policyStatus(engine, 'mg');
+90 |       const files = { yml: readFileSync(join(root, POLICY_FILE), 'utf8'), approved: readFileSync(join(root, APPROVED_FILE), 'utf8'), commits: git(root, 'log', '--format=%s').replaceAll('mg', '<src>').split('\n') };
+                                ^
+error: [rust] ENOENT: no such file or directory, open '/var/tmp/gbrain-parity-mig-rHEmvY/.gbrain/access.yml' (the case had caught 1 typed refusal(s) before this)
+    path: "/var/tmp/gbrain-parity-mig-rHEmvY/.gbrain/access.yml",
+ syscall: "open",
+   errno: -2,
+    code: "ENOENT"
+
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/access-migrate.test.ts:90:28)
+      at async checkRustArm (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:901:32)
+      at async <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:746:21)
+(fail) engine parity: moving a source's folder rules between the database and git > migrate --to git writes the rules into the work tree, journals each phase and switches the store [386.26ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=executeRaw capability=raw_sql outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "raw_sql",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/garrytan/gbrain-p7-final-gates/src/core/ops/contract.ts:206:13)
+      at refuse (/code/garrytan/gbrain-p7-final-gates/src/core/rust-engine.ts:945:29)
+      at readSyncAnchor (/code/garrytan/gbrain-p7-final-gates/src/core/sync-anchor.ts:33:31)
+      at async sourcePolicyRoot (/code/garrytan/gbrain-p7-final-gates/src/core/access/policy-git.ts:42:22)
+      at async previewMigrate (/code/garrytan/gbrain-p7-final-gates/src/core/access/policy-migrate.ts:53:22)
+      at async migrateAccessStore (/code/garrytan/gbrain-p7-final-gates/src/core/access/policy-migrate.ts:75:19)
+      at async <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/access-migrate.test.ts:105:24)
+(fail) the Rust arm migrates a source's folder rules > gbrain access rule migrate journals its phases and switches the store on Rust [26.81ms]
+[rust arm] test/engine-parity/access-migrate.test.ts: 0 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-migrate.test.ts stopped: "migrate --to database from no store journals each phase and switches the store" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/access-migrate.test.ts stopped: "an interrupted migrate resumes from its journal; a move the other way is refused until it finishes" on executeRaw (raw_sql)
+
+ 2 pass
+ 2 fail
+ 21 expect() calls
+Ran 4 tests across 1 file. [8.26s]

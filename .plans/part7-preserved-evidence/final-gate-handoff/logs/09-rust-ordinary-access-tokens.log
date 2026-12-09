@@ -1,0 +1,116 @@
+
+===== 09-rust-ordinary-access-tokens (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/access-tokens.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+766 |           } finally {
+767 |             // A case may already have disconnected it; a second disconnect is harmless or refused.
+768 |             for (const engine of extra) await engine.disconnect().catch(() => undefined);
+769 |           }
+770 |           const missing = opts.methods.filter((m) => !calls.has(m));
+771 |           expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                                ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "patchOauthClient",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:771:75)
+(fail) engine parity: access_tokens members > setMinTrust on a token target finds the one active token by id or name, refuses an ambiguous name, a revoked token and a bad tier [84.64ms]
+766 |           } finally {
+767 |             // A case may already have disconnected it; a second disconnect is harmless or refused.
+768 |             for (const engine of extra) await engine.disconnect().catch(() => undefined);
+769 |           }
+770 |           const missing = opts.methods.filter((m) => !calls.has(m));
+771 |           expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                                ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "setAccessTokenMinTrust",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:771:75)
+(fail) engine parity: access_tokens members > the mint inserts a token and returns its id; a repeated hash and a bad source grant are refused and leave no row [50.11ms]
+(pass) engine parity: access_tokens members > mint: a minted token reads back its private-pages grant and its permissions while active, and an id no token has reads none [145.61ms]
+(pass) engine parity: access_tokens members > lockActiveAccessTokens reads the active tokens with one id or one exact name, with the columns rescope reads [134.66ms]
+(pass) engine parity: access_tokens members > writeAccessTokenGrant writes the grant columns, the scopes when given, the permissions and one more revision; an unknown id writes nothing [130.47ms]
+(pass) engine parity: access_tokens members > writeAccessTokenPrivateGrant sets private_pages or private_facts, every token read shows it, and a value outside the two is refused [130.39ms]
+(pass) engine parity: access_tokens members > lockLegacyAccessTokens reads the active tokens with no source grant, oldest first, with the columns the migration reads [119.73ms]
+(pass) engine parity: access_tokens members > rescopeLegacyToken edits each grant axis and the private grants, refuses an unknown source, and migrateLegacyTokens converts the legacy tokens [176.38ms]
+(pass) engine parity: access_tokens members > resolveRescopeTarget names a token, a client by id or by name, and refuses a name that matches both, two clients, or nothing [166.88ms]
+(pass) engine parity: access_tokens members > list: every token newest first, revoked ones included, with its grant columns and never its hash [154.71ms]
+(pass) engine parity: access_tokens members > revoke: by name stamps every active token of that name once, by id returns its name once, and a revoked token reads as gone [138.57ms]
+(pass) engine parity: access_tokens members > bearer check: serve --http authenticates an active token by its hash with its grant, and refuses a revoked or unknown token [153.50ms]
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[gbrain-serve] dispatch op=get_page args_sha256=11eab23a74410a59
+766 |           } finally {
+767 |             // A case may already have disconnected it; a second disconnect is harmless or refused.
+768 |             for (const engine of extra) await engine.disconnect().catch(() => undefined);
+769 |           }
+770 |           const missing = opts.methods.filter((m) => !calls.has(m));
+771 |           expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                                ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "readActiveAccessTokenByHash",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:771:75)
+(fail) engine parity: access_tokens members > serve --http end to end: one MCP tool call with a valid access token returns the same result, and an unknown token gets 401 [266.71ms]
+(pass) engine parity: access_tokens members > bearer check, OAuth rung: a valid OAuth token authenticates with its client grant, and an expired one, a refresh token, and a deleted or soft-deleted client's token are refused [141.07ms]
+(pass) engine parity: access_tokens members > bearer check, OAuth rung, in a session set to America/Los_Angeles: the client grant timestamps read as the same UTC text and the token authenticates the same [132.77ms]
+(pass) engine parity: access_tokens members > the expired-credential sweep serve --http runs at startup deletes the expired OAuth tokens of any type and keeps the live ones [116.64ms]
+(pass) engine parity: access_tokens members > an authorization code is issued, exchanged for tokens once, and a second exchange is refused (OAuthGrants over the engine transaction) [129.58ms]
+(pass) engine parity: access_tokens members > the startup sweep deletes an expired authorization code with the expired tokens and keeps a live code; deleting a client deletes its codes [124.07ms]
+(pass) engine parity: access_tokens members > the restore quarantine expires every OAuth token and code of every client and keeps the rows, so the next sweep removes them [137.16ms]
+(pass) engine parity: access_tokens members > the grant members on one transaction: the client lock read, a code read and deleted by its own client only, a token pair written all or none [95.32ms]
+(pass) engine parity: access_tokens members > two grants for one client at the same time both finish and both tokens exist [89.34ms]
+(pass) engine parity: access_tokens members > insertOauthToken refuses a repeated token hash (23505) and a client with no row (23503) and leaves no row [119.83ms]
+(pass) engine parity: access_tokens members > bearer check on a legacy-shape token: serve --http authenticates it with its permissions grant and converts the row once, one more grant revision [130.91ms]
+(pass) engine parity: access_tokens members > a token bound to a member: the bearer check carries the live member and its groups, and refuses a token whose member is disabled or removed; a binding is read, written and cleared by id, revoked or not [283.08ms]
+(pass) engine parity: access_tokens members > bearer check stamps last_used_at: null before, set after, unchanged by a second check inside 60 seconds; the unified stamp leaves a row with no source_grant alone [605.09ms]
+(pass) engine parity: access_tokens members > the requester-scope read of a legacy token reads a live token's creation time, and nothing for a revoked or missing one [109.09ms]
+(pass) engine parity: access_tokens members > the requester-scope read of a legacy token that opted out with --reads-unscoped reads the stored opt-out, and a cleared one reads not opted out [106.32ms]
+(pass) engine parity: access_tokens members > the default-source member read of a legacy token's write answers the stored member, and no member for an unbound or missing token [108.44ms]
+[rust arm] test/engine-parity/access-tokens.test.ts: 23 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-tokens.test.ts stopped: "bearer check, OAuth rung: a valid OAuth token authenticates with its client grant, and an expired one, a refresh token, and a deleted or soft-deleted client's token are refused" on insertSource (sources)
+[rust arm] test/engine-parity/access-tokens.test.ts stopped: "bearer check on a legacy-shape token: serve --http authenticates it with its permissions grant and converts the row once, one more grant revision" on listSourceIds (sources)
+
+3 tests failed:
+(fail) engine parity: access_tokens members > setMinTrust on a token target finds the one active token by id or name, refuses an ambiguous name, a revoked token and a bad tier [84.64ms]
+(fail) engine parity: access_tokens members > the mint inserts a token and returns its id; a repeated hash and a bad source grant are refused and leave no row [50.11ms]
+(fail) engine parity: access_tokens members > serve --http end to end: one MCP tool call with a valid access token returns the same result, and an unknown token gets 401 [266.71ms]
+
+ 25 pass
+ 3 fail
+ 217 expect() calls
+Ran 28 tests across 1 file. [12.21s]

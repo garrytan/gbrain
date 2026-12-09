@@ -1,0 +1,66 @@
+
+===== 02-unit (timeout 43200s) =====
+$ bash scripts/run-unit-parallel.sh
+[run-unit-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[unit-parallel] N=4 shards | --max-concurrency=1 | timeout=43200s | kill-after=30s | logs=.context/test-shards | mem-ok (avail=29372MB)
+[heartbeat]  [s1: ~0
+0/1603f 2KB 10s] [s2: ~0
+0/1603f 1KB 10s] [s3: ~0
+0/1603f 3KB 10s] [s4: ~0
+0/1602f 1KB 10s]
+[heartbeat]  [s1: ~0
+0/1603f 5KB 21s] [s2: ~0
+0/1603f 1KB 21s] [s3: ~0
+0/1603f 5KB 21s] [s4: ~0
+0/1602f 6KB 21s]
+[heartbeat]  [s1: ~0
+0/1603f 7KB 31s] [s2: ~0
+0/1603f 1KB 31s] [s3: ~0
+0/1603f 6KB 31s] [s4: ~0
+0/1602f 8KB 31s]
+[heartbeat]  [s1: ~0
+0/1603f 20KB 41s] [s2: ~0
+0/1603f 3KB 41s] [s3: ~0
+0/1603f 8KB 41s] [s4: ~0
+0/1602f 10KB 41s]
+[heartbeat]  [s1: ~0
+0/1603f 22KB 51s] [s2: ~0
+0/1603f 3KB 51s] [s3: ~0
+0/1603f 8KB 51s] [s4: ~0
+0/1602f 11KB 51s]
+[heartbeat]  [s1: ~0
+0/1603f 24KB 1m01s] [s2: ~0
+0/1603f 5KB 1m01s] [s3: ~0
+0/1603f 12KB 1m01s] [s4: ~0
+0/1602f 11KB 1m01s]
+[heartbeat]  [s1: ~0
+0/1603f 28KB 1m11s] [s2: ~0
+0/1603f 13KB 1m11s] [s3: ~0
+0/1603f 13KB 1m11s] [s4: ~0
+0/1602f 11KB 1m11s]
+[heartbeat]  [s1: ~0
+0/1603f 32KB 1m21s] [s2: ~0
+0/1603f 23KB 1m21s] [s3: ~0
+0/1603f 14KB 1m21s] [s4: ~0
+0/1602f 12KB 1m21s]
+[heartbeat]  [s1: ~0
+0/1603f 41KB 1m31s] [s2: ~0
+0/1603f 23KB 1m31s] [s3: ~0
+0/1603f 19KB 1m31s] [s4: ~0
+0/1602f 12KB 1m31s]
+[heartbeat]  [s1: ~0
+0/1603f 49KB 1m41s] [s2: ~0
+0/1603f 23KB 1m41s] [s3: ~0
+0/1603f 22KB 1m41s] [s4: ~0
+0/1602f 14KB 1m41s]
+[heartbeat]  [s1: ~0
+0/1603f 51KB 1m51s] [s2: ~0
+0/1603f 24KB 1m51s] [s3: ~0
+0/1603f 23KB 1m51s] [s4: ~0
+0/1602f 14KB 1m51s]
+[heartbeat]  [s1: ~0
+0/1603f 51KB 2m01s] [s2: ~0
+0/1603f 24KB 2m01s] [s3: ~0
+0/1603f 25KB 2m01s] [s4: ~0
+0/1602f 14KB 2m01s]
+error: script "test" exited with code 143

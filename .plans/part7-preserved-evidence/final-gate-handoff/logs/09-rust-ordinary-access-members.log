@@ -1,0 +1,99 @@
+
+===== 09-rust-ordinary-access-members (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/access-members.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+(pass) access member writes > a member insert sets the restriction flag and reports only the groups it created [193.05ms]
+(pass) access member writes > a refused insert writes nothing: a duplicate id, a taken email, an ill-formed id and kind [109.13ms]
+(pass) access member writes > two enabled members serve several; a disable serves one and keeps serves_since and the first disable [118.66ms]
+(pass) access member writes > an email belongs to one member, and email and kind writes skip a removed member [121.62ms]
+(pass) access member writes > a tombstone clears the email, leaves the active list and frees the email [114.67ms]
+(pass) access member writes > group writes: create once, an unknown member refused, remove and delete [121.87ms]
+(pass) access member writes > a credential binding locks the row, writes member and attest columns, and stamps reads_unscoped [120.20ms]
+(pass) access member writes > a member add binds the named token, and a rescope binds, attests and refuses the same way on every engine [177.03ms]
+(pass) access member writes > bind a client to a member and list scope sources (--attest-sources): the checks, the marks and the binding commit together, and a refusal or a dry run changes nothing [219.28ms]
+(pass) access member commands, end to end > gbrain access member add, disable, enable, set --email and kind read back through getMember and listMembers [117.90ms]
+(pass) access member commands, end to end > gbrain access member labelled-only sets and clears the grant, and refuses the owner, a removed member and a remote caller [117.12ms]
+(pass) access member commands, end to end > readAudiencePrincipals names only the enabled members and the existing groups asked for [110.46ms]
+(pass) access member and group reads after the typed writes > readAccessMembers by email names the declaring member, disabled or not, and exactly that email [121.45ms]
+(pass) access member and group reads after the typed writes > two members that share an email both read back, so memberByEmail refuses email_ambiguous [113.57ms]
+(pass) access member and group reads after the typed writes > listAudienceAccessMembers names the enabled, unremoved audience members, by id [121.85ms]
+(pass) access member and group reads after the typed writes > readLiveMember finds a live member by id, by the trimmed stdio config value, or through a token not revoked or a client not deleted bound to it, and nothing else [187.94ms]
+(pass) access member and group reads after the typed writes > readAccessGroups lists each group with its members, or the one group with exactly that id [125.64ms]
+(pass) engine parity: scope sources (--attest-sources, row 32c) > a scope source refuses a grant that widens its readers or breaks the scope credential, the same way on every engine [125.49ms]
+(pass) engine parity: scope sources (--attest-sources, row 32c) > rescope --attest-sources marks, restores and refuses the same way on every engine [200.39ms]
+(pass) the Rust arm answers --attest-sources, rescope --token and the bare-name rescope (rows 32c, 32k), and refuses verifiedMember with no engine > rescope --attest-sources and assertScopeSourceGrant answer on Rust as on PGLite [105.00ms]
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+Legacy token grants: cli-tok (17fb3fb7-7332-4fd0-a5dc-3ce3dd8fdc97)
+  Sources: default (no source grant)
+  Takes holders: world
+  Operations: unrestricted (every operation the scopes allow)
+  Grant revision: 1
+  Member: none; may act for: none; attests actor: qm for memory_write; named sources read as: scope (default); scope sources: scope-cli (updated)
+  Shape: legacy permissions JSON (still enforced). The next grant edit migrates it, or run gbrain auth rescope --migrate-legacy.
+Legacy token grants: cli-tok (827178e5-685c-4e08-a0e1-f82afa5e12f6)
+  Sources: default (no source grant)
+  Takes holders: world
+  Operations: unrestricted (every operation the scopes allow)
+  Grant revision: 1
+  Member: none; may act for: none; attests actor: qm for memory_write; named sources read as: scope (default); scope sources: scope-cli (updated)
+  Shape: legacy permissions JSON (still enforced). The next grant edit migrates it, or run gbrain auth rescope --migrate-legacy.
+Legacy token grants: cli-tok (8b5db2a5-de5a-4ea6-84dc-2f6be7847684)
+  Sources: default (no source grant)
+  Takes holders: world
+  Operations: unrestricted (every operation the scopes allow)
+  Grant revision: 1
+  Member: none; may act for: none; attests actor: qm for memory_write; named sources read as: scope (default); scope sources: scope-cli (updated)
+  Shape: legacy permissions JSON (still enforced). The next grant edit migrates it, or run gbrain auth rescope --migrate-legacy.
+(pass) the Rust arm answers --attest-sources, rescope --token and the bare-name rescope (rows 32c, 32k), and refuses verifiedMember with no engine > rescope --token marks the source on every engine [2721.93ms]
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+Legacy token grants: cli-tok (d365dc04-4258-43f4-b393-ea92ed8a3e4f)
+  Sources: default (no source grant)
+  Takes holders: world
+  Operations: unrestricted (every operation the scopes allow)
+  Grant revision: 1
+  Member: none; may act for: none; attests actor: qm for memory_write; named sources read as: scope (default); scope sources: scope-cli (updated)
+  Shape: legacy permissions JSON (still enforced). The next grant edit migrates it, or run gbrain auth rescope --migrate-legacy.
+Legacy token grants: cli-tok (7f8476c2-68a1-496a-bfe4-97dd9a82f6c9)
+  Sources: default (no source grant)
+  Takes holders: world
+  Operations: unrestricted (every operation the scopes allow)
+  Grant revision: 1
+  Member: none; may act for: none; attests actor: qm for memory_write; named sources read as: scope (default); scope sources: scope-cli (updated)
+  Shape: legacy permissions JSON (still enforced). The next grant edit migrates it, or run gbrain auth rescope --migrate-legacy.
+Legacy token grants: cli-tok (6031f78f-cbae-409d-a0bc-2c91477296ed)
+  Sources: default (no source grant)
+  Takes holders: world
+  Operations: unrestricted (every operation the scopes allow)
+  Grant revision: 1
+  Member: none; may act for: none; attests actor: qm for memory_write; named sources read as: scope (default); scope sources: scope-cli (updated)
+  Shape: legacy permissions JSON (still enforced). The next grant edit migrates it, or run gbrain auth rescope --migrate-legacy.
+(pass) the Rust arm answers --attest-sources, rescope --token and the bare-name rescope (rows 32c, 32k), and refuses verifiedMember with no engine > the bare-name rescope marks the source on every engine [2642.88ms]
+(pass) the Rust arm answers --attest-sources, rescope --token and the bare-name rescope (rows 32c, 32k), and refuses verifiedMember with no engine > loss: verifiedMember with no engine stops on the raw_sql refusal [28.67ms]
+[rust arm] test/engine-parity/access-members.test.ts: 18 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-members.test.ts stopped: "two members that share an email both read back, so memberByEmail refuses email_ambiguous" on executeRaw (raw_sql)
+86 |     return null;
+87 |   }
+88 |   const target = tallyTarget(env);
+89 |   const pin = (pins ?? readPins(env)).get(file);
+90 |   const now = `${file}\t${tally.compared}\t${tally.refused}`;
+91 |   if (pin === undefined) throw new Error(`[rust arm] ${file} has no row in test/engine-parity/${target.name}; run ${target.regen}`);
+                                        ^
+error: [rust arm] test/engine-parity/access-members.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write
+      at checkRustTally (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/rust-tally.ts:91:36)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:708:22)
+(fail) (unnamed) [132.14ms]
+
+1 tests failed:
+(fail) (unnamed) [132.14ms]
+
+ 23 pass
+ 1 fail
+ 188 expect() calls
+Ran 24 tests across 1 file. [15.81s]

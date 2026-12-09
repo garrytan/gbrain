@@ -1,0 +1,41 @@
+
+===== 09-rust-ordinary-access-policy (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/access-policy.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+(pass) access policy members (engine-sql/access-policy.ts) > adding a folder rule through policy.ts hides the folder from a member the rule does not name [303.90ms]
+(pass) access policy members (engine-sql/access-policy.ts) > removing a folder rule waits for approval, then applyApproved shows the folder again [241.98ms]
+(pass) access policy members (engine-sql/access-policy.ts) > a narrowing keeps its prefix pending between install and restamp, and the restamp clears it [157.08ms]
+(pass) access policy members (engine-sql/access-policy.ts) > each rule change records one revision, numbered in order, with what was applied and approved [191.08ms]
+(pass) access policy members (engine-sql/access-policy.ts) > a rule change refused part way leaves no partial rule [170.38ms]
+(pass) access policy members (engine-sql/access-policy.ts) > two concurrent rule changes cannot both apply against the same revision [138.47ms]
+(pass) access policy members (engine-sql/access-policy.ts) > a page written or renamed under an applied rule is stamped as it is written, so a restamp counts no page [333.24ms]
+(pass) access policy members (engine-sql/access-policy.ts) > a page stamped with a folder rule that was removed reads as missing to a caller until the restamp [359.49ms]
+(pass) access policy members (engine-sql/access-policy.ts) > a reader the rule names is served the folder, except while its prefix is still pending [189.36ms]
+(pass) access policy members (engine-sql/access-policy.ts) > the salience, salience-score and anomaly reads serve a rule-named reader the folder, except while its prefix is pending [438.23ms]
+(pass) access policy members (engine-sql/access-policy.ts) > the write visibility probe says a reader identity could open a page that only a folder rule hides [196.16ms]
+(pass) access policy members (engine-sql/access-policy.ts) > a world fact held by a page under a folder rule counts as a world fact from a private page, pending or applied [184.52ms]
+(pass) access policy members (engine-sql/access-policy.ts) > the fact cache watermark moves when a folder rule is pending, applied and removed, the same digest on every arm [191.54ms]
+(pass) access policy members (engine-sql/access-policy.ts) > the consolidate buckets leave out a fact whose own page sits under a folder rule, pending or applied [180.44ms]
+(pass) access policy members (engine-sql/access-policy.ts) > a caller record with no folder coverage reads a pending prefix as its record says, not as the store holds it [196.11ms]
+[rust arm] test/engine-parity/access-policy.test.ts: 15 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+86 |     return null;
+87 |   }
+88 |   const target = tallyTarget(env);
+89 |   const pin = (pins ?? readPins(env)).get(file);
+90 |   const now = `${file}\t${tally.compared}\t${tally.refused}`;
+91 |   if (pin === undefined) throw new Error(`[rust arm] ${file} has no row in test/engine-parity/${target.name}; run ${target.regen}`);
+                                        ^
+error: [rust arm] test/engine-parity/access-policy.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write
+      at checkRustTally (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/rust-tally.ts:91:36)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:708:22)
+(fail) (unnamed) [162.55ms]
+
+ 15 pass
+ 1 fail
+ 258 expect() calls
+Ran 16 tests across 1 file. [11.07s]

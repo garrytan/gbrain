@@ -1,0 +1,53 @@
+
+===== 09-rust-ordinary-alias-fanout-reads (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/alias-fanout-reads.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+(pass) engine parity: alias fan-out reads > findPagesByTitles matches the lower-cased title of live pages of the listed sources and types, by source then slug [308.35ms]
+(pass) engine parity: alias fan-out reads > findPagesByTitles under excludePrivate drops the pages the page policy hides; without it they come back [216.35ms]
+(pass) engine parity: alias fan-out reads > findPagesByTitles under excludePrivate applies a caller's reader identity and private-readable grant [223.17ms]
+(pass) engine parity: alias fan-out reads > findPagesByTitles under excludePrivate hides an owner-only source's pages, and under the closed form every page while one exists [179.16ms]
+(pass) engine parity: alias fan-out reads > resolveCaseSensitiveAliases finds no row for frontmatter aliases, which are never case-sensitive [122.68ms]
+(pass) engine parity: alias fan-out reads > resolveCaseSensitiveAliases and readPageAliasRows return the derived rows by source, slug, alias, then origin [138.76ms]
+(pass) engine parity: alias fan-out reads > readEntityAliasRows returns every alias row of the listed slugs in one source, by alias [162.34ms]
+(pass) engine parity: alias fan-out reads > readPageTitle reads the title of a live or soft-deleted page in its own source, and null for no page [183.45ms]
+(pass) engine parity: alias fan-out reads > readPageAliasRows returns the frontmatter rows of the listed slugs in the listed sources, by source, slug, then alias [158.09ms]
+(pass) engine parity: alias fan-out reads of derived alias rows > resolveCaseSensitiveAliases returns the case-sensitive rows replaceDerivedAliases wrote, with their alias text [133.68ms]
+(pass) engine parity: alias fan-out reads of derived alias rows > readPageAliasRows returns the alias text replaceDerivedAliases wrote, and null for a frontmatter row [128.23ms]
+105 |   // linkable types, which the request's config snapshot answers), so they run at once: on a pooled Postgres
+106 |   // one round trip of wall time instead of three in series (#6721). A policy or pack failure still throws.
+107 |   const titleRead = (async () => {
+108 |     const policy = await readMentionPolicy(engine);
+109 |     const types = [...new Set((await Promise.all(sources.map(async s => linkableTypesFor(await loadSourcePack(engine, s), policy)))).flat())];
+110 |     return engine.executeRaw<{ slug: string; source_id: string; t: string }>(
+                        ^
+TypeError: engine.executeRaw is not a function. (In 'engine.executeRaw(`SELECT slug, source_id, lower(title) AS t FROM pages
+        WHERE lower(title) = ANY($1::text[]) AND source_id = ANY($2::text[]) AND type = ANY($3::text[]) AND deleted_at IS NULL
+        AND ${rederiveHiddenSql("pages", "pages")}
+        ${scope.excludePrivate ? `AND ${privatePagesFilterForCaller("pages")}` : ""}`, [norms, sources, types])', 'engine.executeRaw' is undefined)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/src/core/search/alias-fanout.ts:110:19)
+      at async resolveQueryEntities (/code/garrytan/gbrain-p7-final-gates/src/core/search/alias-fanout.ts:116:58)
+      at async withRequestConfigSnapshot (/code/garrytan/gbrain-p7-final-gates/src/core/config-snapshot.ts:136:27)
+      at async <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/alias-fanout-reads.test.ts:396:27)
+(fail) alias fan-out: a refused Rust read reads as no rows > resolveQueryEntities answers the same when the Rust findPagesByTitles refuses a widened caller as when it finds nothing [11.98ms]
+[rust arm] test/engine-parity/alias-fanout-reads.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+86 |     return null;
+87 |   }
+88 |   const target = tallyTarget(env);
+89 |   const pin = (pins ?? readPins(env)).get(file);
+90 |   const now = `${file}\t${tally.compared}\t${tally.refused}`;
+91 |   if (pin === undefined) throw new Error(`[rust arm] ${file} has no row in test/engine-parity/${target.name}; run ${target.regen}`);
+                                        ^
+error: [rust arm] test/engine-parity/alias-fanout-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write
+      at checkRustTally (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/rust-tally.ts:91:36)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:708:22)
+(fail) (unnamed) [150.13ms]
+
+ 11 pass
+ 2 fail
+ 149 expect() calls
+Ran 13 tests across 1 file. [9.68s]

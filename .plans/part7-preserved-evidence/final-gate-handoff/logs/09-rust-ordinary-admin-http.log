@@ -1,0 +1,82 @@
+
+===== 09-rust-ordinary-admin-http (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/admin-http.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] WARNING: embedding width check failed — writes that embed will fail until fixed.
+Could not check embedding width: This brain's engine does not support readChunkVectorColumn yet (it needs the embeddings capability), so nothing ran.
+Stateless hosts: embedding_model/embedding_dimensions resolve from env/config.json only — set GBRAIN_EMBEDDING_MODEL / GBRAIN_EMBEDDING_DIMENSIONS (or mount config.json) to match the brain's schema.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+Token sweep failed (non-blocking): This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+139 |         out.signOut = await call('/admin/api/sign-out-everywhere', {});
+140 |         out.afterSignOut = await call('/admin/api/stats');
+141 |         // Not vacuous: every read answered 200 with rows, the revoke took effect, and the session ended.
+142 |         const ok = ['agents', 'stats', 'health', 'sources', 'spend', 'ttl', 'revoke', 'agentsAfter', 'statsAfter', 'signOut']
+143 |           .filter(k => (out[k] as { status: number }).status !== 200);
+144 |         if (ok.length) throw new Error(`admin route not 200: ${ok.join(', ')}: ${JSON.stringify(out)}`);
+                                       ^
+error: [rust] admin route not 200: sources, revoke: {"noSession":{"status":401,"body":"unauthorized"},"wrongOwner":401,"login":{"status":200,"cookie":true},"agents":{"status":200,"body":[{"id":"admin-drop","name":"Drop","auth_type":"oauth","grant_types":["client_credentials"],"scope":"read","source_id":null,"federated_read":[],"created_at":"time","token_ttl":null,"status":"active","requests_today":0,"last_used_at":null,"total_requests":0},{"id":"admin-keep","name":"Keep","auth_type":"oauth","grant_types":["client_credentials"],"scope":"read write","source_id":"default","federated_read":["default"],"created_at":"time","token_ttl":null,"status":"active","requests_today":2,"last_used_at":"time","total_requests":2},{"id":"uuid","name":"admin-key","auth_type":"api_key","grant_types":"{\"bearer\"}","created_at":"time","token_ttl":null,"status":"active","last_used_at":null,"requests_today":1,"total_requests":1,"scope":"read","source_id":null,"federated_read":[]}]},"stats":{"status":200,"body":{"connected_agents":2,"active_tokens":2,"active_api_keys":1,"requests_today":3}},"health":{"status":200,"body":{"expiring_soon":2,"error_rate":"33.3%","pending_writes":0,"oldest_pending_write_age_seconds":"seconds","pending_writes_later_failed":0}},"sources":{"status":503,"body":{"error":"service_unavailable"}},"spend":{"status":200,"body":[]},"ttl":{"status":200,"body":{"updated":true,"tokenTtl":600}},"revoke":{"status":500,"body":{"error":"This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."}},"agentsAfter":{"status":200,"body":[{"id":"admin-drop","name":"Drop","auth_type":"oauth","grant_types":["client_credentials"],"scope":"read","source_id":null,"federated_read":[],"created_at":"time","token_ttl":null,"status":"active","requests_today":0,"last_used_at":null,"total_requests":0},{"id":"admin-keep","name":"Keep","auth_type":"oauth","grant_types":["client_credentials"],"scope":"read write","source_id":"default","federated_read":["default"],"created_at":"time","token_ttl":600,"status":"active","requests_today":2,"last_used_at":"time","total_requests":2},{"id":"uuid","name":"admin-key","auth_type":"api_key","grant_types":"{\"bearer\"}","created_at":"time","token_ttl":null,"status":"active","last_used_at":null,"requests_today":1,"total_requests":1,"scope":"read","source_id":null,"federated_read":[]}]},"statsAfter":{"status":200,"body":{"connected_agents":2,"active_tokens":2,"active_api_keys":1,"requests_today":3}},"signOut":{"status":200,"body":{"revoked_sessions":1}},"afterSignOut":{"status":401,"body":"unauthorized"}} (the case had caught 5 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/admin-http.test.ts:144:34)
+      at async checkRustArm (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:901:32)
+      at async <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:746:21)
+(fail) engine parity: admin handlers over HTTP > the owner signs in and reads, changes and revokes through the admin API the same way on every engine; no session is 401 [424.57ms]
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] WARNING: embedding width check failed — writes that embed will fail until fixed.
+Could not check embedding width: This brain's engine does not support readChunkVectorColumn yet (it needs the embeddings capability), so nothing ran.
+Stateless hosts: embedding_model/embedding_dimensions resolve from env/config.json only — set GBRAIN_EMBEDDING_MODEL / GBRAIN_EMBEDDING_DIMENSIONS (or mount config.json) to match the brain's schema.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+Token sweep failed (non-blocking): This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+981 |     if (!sites.includes(p.member)) throw new Error(`[rust] "${c.name}" has a row in test/rust-stop-pins/ for ${p.member} (${p.owner}, due ${p.due}) but no longer catches ${p.member}; remove the row`);
+982 |   }
+983 |   const pinnedMembers = new Set(caughtPins.map((p) => p.member.split('@')[0]!));
+984 |   const stillRefusing = refusing.filter((m) => !pinnedMembers.has(m));
+985 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: stillRefusing.length > 0 && capabilities.size > 0, caughtRefusals: unpinned.length, unpinned: [...new Set(unpinned)] })
+986 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0, unpinned: [] });
+           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "case": "the admin request list filters, pages and counts the request log the same way on every engine; a negative page is 503",
+-   "caughtRefusals": 0,
+-   "reachesRefusingMember": false,
+-   "unpinned": [],
++   "caughtRefusals": 2,
++   "reachesRefusingMember": true,
++   "unpinned": [
++     "readChunkVectorColumn@src/core/embedding-dim-check.ts",
++     "executeRaw@src/core/sql-query.ts",
++   ],
+  }
+
+- Expected  - 3
++ Received  + 6
+
+      at checkRustArm (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:986:6)
+      at async <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:746:21)
+(fail) engine parity: admin handlers over HTTP > the admin request list filters, pages and counts the request log the same way on every engine; a negative page is 503 [316.12ms]
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+[serve-http] WARNING: --public-url is set but --bind is not. Default bind changed to 127.0.0.1 in v0.34.1; remote clients reaching the public URL will be refused. Pass --bind 0.0.0.0 to accept all interfaces.
+[serve-http] NOTE: skill publishing is OFF — connected agents can't call list_skills / get_skill, so this brain’s skill catalog is invisible to them (core tools like search / query / think still work). Enable it with: gbrain config set mcp.publish_skills true
+(pass) engine parity: admin handlers over HTTP > the calibration admin routes read the profile, the holder's resolved takes and the abandoned threads the same way on every engine [232.40ms]
+[rust arm] test/engine-parity/admin-http.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/admin-http.test.ts stopped: "the calibration admin routes read the profile, the holder's resolved takes and the abandoned threads the same way on every engine" on executeRaw (raw_sql)
+
+ 1 pass
+ 2 fail
+ 11 expect() calls
+Ran 3 tests across 1 file. [8.91s]

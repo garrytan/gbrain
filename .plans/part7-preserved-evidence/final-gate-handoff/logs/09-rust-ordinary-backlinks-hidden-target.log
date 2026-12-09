@@ -1,0 +1,33 @@
+
+===== 09-rust-ordinary-backlinks-hidden-target (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/backlinks-hidden-target.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+(pass) engine parity: get_backlinks hidden target equals missing target > a hidden target answers like a missing one, on every read shape [646.04ms]
+(pass) engine parity: get_backlinks hidden target equals missing target > a hidden page does not shadow a readable page with the same slug in another source [357.78ms]
+(pass) engine parity: get_backlinks hidden target equals missing target > a trusted local caller still has an unknown type refused on a private page [166.89ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) engine parity: get_backlinks hidden target equals missing target > MCP: the hidden and missing answers are byte-identical on every arm [495.75ms]
+[rust arm] test/engine-parity/backlinks-hidden-target.test.ts: 1 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/backlinks-hidden-target.test.ts stopped: "a hidden target answers like a missing one, on every read shape" on listSourceIds (sources)
+[rust arm] test/engine-parity/backlinks-hidden-target.test.ts stopped: "a hidden page does not shadow a readable page with the same slug in another source" on readPageTrustRows (pages)
+86 |     return null;
+87 |   }
+88 |   const target = tallyTarget(env);
+89 |   const pin = (pins ?? readPins(env)).get(file);
+90 |   const now = `${file}\t${tally.compared}\t${tally.refused}`;
+91 |   if (pin === undefined) throw new Error(`[rust arm] ${file} has no row in test/engine-parity/${target.name}; run ${target.regen}`);
+                                        ^
+error: [rust arm] test/engine-parity/backlinks-hidden-target.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write
+      at checkRustTally (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/rust-tally.ts:91:36)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:708:22)
+(fail) (unnamed) [136.85ms]
+
+ 4 pass
+ 1 fail
+ 80 expect() calls
+Ran 5 tests across 1 file. [9.38s]

@@ -1,0 +1,8 @@
+
+===== 03-serial (timeout 14400s) =====
+$ bash scripts/run-serial-tests.sh
+warning: weights missing at /code/garrytan/gbrain-p7-final-gates/.context/shard-weights/serial-weights.json; using uniform fallback weights
+[serial-tests] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[serial-tests] 515 file(s): pool=1 (4 exclusive), lane=serial, per-file timeout=300s via timeout
+Terminated
+error: script "test:serial" exited with code 143

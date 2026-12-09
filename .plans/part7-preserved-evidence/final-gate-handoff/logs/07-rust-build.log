@@ -1,0 +1,128 @@
+
+===== 07-rust-build (timeout 3600s) =====
+$ bun rust/scripts/build.ts
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded futures-task v0.3.34
+  Downloaded foldhash v0.2.0
+  Downloaded cfg-if v1.0.5
+  Downloaded block-buffer v0.10.4
+  Downloaded getrandom v0.3.4
+  Downloaded futures-core v0.3.34
+  Downloaded cpufeatures v0.2.17
+  Downloaded equivalent v1.0.3
+  Downloaded futures-macro v0.3.34
+  Downloaded futures-sink v0.3.34
+  Downloaded itoa v1.0.19
+  Downloaded futures-io v0.3.34
+  Downloaded crypto-common v0.1.7
+  Downloaded napi-sys v3.4.1
+  Downloaded rustc-hash v2.1.3
+  Downloaded nohash-hasher v0.2.0
+  Downloaded napi-build v2.6.0
+  Downloaded generic-array v0.14.7
+  Downloaded version_check v0.9.5
+  Downloaded digest v0.10.7
+  Downloaded libloading v0.9.1
+  Downloaded slab v0.4.12
+  Downloaded futures-executor v0.3.34
+  Downloaded zmij v1.0.23
+  Downloaded sha2 v0.10.9
+  Downloaded futures-channel v0.3.34
+  Downloaded quote v1.0.47
+  Downloaded convert_case v0.12.0
+  Downloaded napi-derive-backend v7.0.1
+  Downloaded pin-project-lite v0.2.19
+  Downloaded semver v1.0.28
+  Downloaded napi-derive v3.7.1
+  Downloaded serde_core v1.0.230
+  Downloaded serde_derive v1.0.230
+  Downloaded bitflags v2.13.2
+  Downloaded ctor v1.0.14
+  Downloaded tinyvec v1.13.3
+  Downloaded unicode-ident v1.0.27
+  Downloaded proc-macro2 v1.0.107
+  Downloaded futures v0.3.34
+  Downloaded serde v1.0.230
+  Downloaded typenum v1.20.1
+  Downloaded unicode-segmentation v1.13.3
+  Downloaded memchr v2.8.3
+  Downloaded indexmap v2.14.2
+  Downloaded unicode-normalization v0.1.26
+  Downloaded futures-util v0.3.34
+  Downloaded serde_json v1.0.157
+  Downloaded hashbrown v0.17.1
+  Downloaded syn v3.0.10
+  Downloaded napi v3.16.2
+  Downloaded redb v4.6.0
+  Downloaded libc v0.2.191
+   Compiling version_check v0.9.5
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling typenum v1.20.1
+   Compiling serde_core v1.0.230
+   Compiling memchr v2.8.3
+   Compiling libc v0.2.191
+   Compiling cfg-if v1.0.5
+   Compiling futures-core v0.3.34
+   Compiling napi-build v2.6.0
+   Compiling generic-array v0.14.7
+   Compiling futures-sink v0.3.34
+   Compiling zmij v1.0.23
+   Compiling futures-channel v0.3.34
+   Compiling futures-io v0.3.34
+   Compiling hashbrown v0.17.1
+   Compiling syn v3.0.10
+   Compiling serde v1.0.230
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling futures-task v0.3.34
+   Compiling equivalent v1.0.3
+   Compiling pin-project-lite v0.2.19
+   Compiling serde_json v1.0.157
+   Compiling slab v0.4.12
+   Compiling indexmap v2.14.2
+   Compiling digest v0.10.7
+   Compiling cpufeatures v0.2.17
+   Compiling getrandom v0.3.4
+   Compiling foldhash v0.2.0
+   Compiling redb v4.6.0
+   Compiling napi-sys v3.4.1
+   Compiling unicode-segmentation v1.13.3
+   Compiling itoa v1.0.19
+   Compiling sha2 v0.10.9
+   Compiling napi v3.16.2
+   Compiling libloading v0.9.1
+   Compiling semver v1.0.28
+   Compiling tinyvec v1.13.3
+   Compiling convert_case v0.12.0
+   Compiling gbrain-napi v0.0.0 (/code/garrytan/gbrain-p7-final-gates/rust/crates/gbrain-napi)
+   Compiling unicode-normalization v0.1.26
+   Compiling bitflags v2.13.2
+   Compiling rustc-hash v2.1.3
+   Compiling ctor v1.0.14
+   Compiling nohash-hasher v0.2.0
+   Compiling napi-derive-backend v7.0.1
+   Compiling futures-macro v0.3.34
+   Compiling serde_derive v1.0.230
+   Compiling futures-util v0.3.34
+   Compiling napi-derive v3.7.1
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain-p7-final-gates/rust/crates/gbrain-store)
+   Compiling futures-executor v0.3.34
+   Compiling futures v0.3.34
+warning: function `fact_fingerprint_v2` is never used
+   --> crates/gbrain-store/src/trust/fingerprint.rs:148:15
+    |
+148 | pub(crate) fn fact_fingerprint_v2(text: &str) -> Option<String> {
+    |               ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `gbrain-store` (lib) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 4m 34s
+
+Built /code/garrytan/gbrain-p7-final-gates/rust/target/addon/gbrain_engine.linux-x64-glibc.node
+Point gbrain at it with:
+
+  export GBRAIN_RUST_ENGINE_ADDON=/code/garrytan/gbrain-p7-final-gates/rust/target/addon/gbrain_engine.linux-x64-glibc.node

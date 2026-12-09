@@ -1,0 +1,29 @@
+
+===== 09-rust-ordinary-admin-counts (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/admin-counts.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+(pass) engine parity: admin dashboard counts > an access token is counted by its expiry window; a refresh token never is [192.73ms]
+(pass) engine parity: admin dashboard counts > request counts cover the last 24 hours by kind and by token [126.51ms]
+(pass) engine parity: admin dashboard counts > the health indicators count the writes in flight and the pending writes of the last day that later ended without committing [348.57ms]
+[rust arm] test/engine-parity/admin-counts.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+86 |     return null;
+87 |   }
+88 |   const target = tallyTarget(env);
+89 |   const pin = (pins ?? readPins(env)).get(file);
+90 |   const now = `${file}\t${tally.compared}\t${tally.refused}`;
+91 |   if (pin === undefined) throw new Error(`[rust arm] ${file} has no row in test/engine-parity/${target.name}; run ${target.regen}`);
+                                        ^
+error: [rust arm] test/engine-parity/admin-counts.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write
+      at checkRustTally (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/rust-tally.ts:91:36)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:708:22)
+(fail) (unnamed) [127.23ms]
+
+ 3 pass
+ 1 fail
+ 51 expect() calls
+Ran 4 tests across 1 file. [8.49s]

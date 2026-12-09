@@ -1,0 +1,33 @@
+
+===== 09-rust-ordinary-bound-write (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/bound-write.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+(pass) a write to a worktree-bound source > the publication journal store: a recovery is recorded once, marked, blocked, requeued and cleared [283.55ms]
+(pass) a write to a worktree-bound source > claim the checkout, put_page to the bound source: the page and its file are written [603.08ms]
+[persistence] phase=publication reason=storage_error message="Injected refusal at publication." request_id=71ed495c-7c22-4684-8855-ed33e7a56aba operation=put_page source=work slug=notes/carol-example principal=local_cli elapsed_ms=89; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=storage_error message="Injected refusal at publication." request_id=012d52a4-8268-48f7-a577-bfa69cbdc35c operation=put_page source=work slug=notes/carol-example principal=local_cli elapsed_ms=86; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) a write to a worktree-bound source > a refusal at publication moves the request to recovering, then ends it failed: no page, no file [416.70ms]
+[rust arm] test/engine-parity/bound-write.test.ts: 1 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/bound-write.test.ts stopped: "claim the checkout, put_page to the bound source: the page and its file are written" on worktreeClaimStore (persistence_journal)
+[rust arm] test/engine-parity/bound-write.test.ts stopped: "a refusal at publication moves the request to recovering, then ends it failed: no page, no file" on worktreeClaimStore (persistence_journal)
+86 |     return null;
+87 |   }
+88 |   const target = tallyTarget(env);
+89 |   const pin = (pins ?? readPins(env)).get(file);
+90 |   const now = `${file}\t${tally.compared}\t${tally.refused}`;
+91 |   if (pin === undefined) throw new Error(`[rust arm] ${file} has no row in test/engine-parity/${target.name}; run ${target.regen}`);
+                                        ^
+error: [rust arm] test/engine-parity/bound-write.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write
+      at checkRustTally (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/rust-tally.ts:91:36)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:708:22)
+(fail) (unnamed) [138.97ms]
+
+ 3 pass
+ 1 fail
+ 28 expect() calls
+Ran 4 tests across 1 file. [8.99s]

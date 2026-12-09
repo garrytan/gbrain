@@ -1,0 +1,33 @@
+
+===== 09-rust-ordinary-access-setup (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/access-setup.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+(pass) access setup members (engine-sql/access-setup.ts) > a brain with no access tokens has no unbound key or client, no live key and no key reading a source [175.39ms]
+(pass) access setup members (engine-sql/access-setup.ts) > minted keys and registered clients: unbound names in byte order, the live key by name, its setup reads and a revoke by id [173.15ms]
+(pass) access setup members (engine-sql/access-setup.ts) > the unarchived ids are the asked sources that exist and are not archived [105.18ms]
+(pass) access setup members (engine-sql/access-setup.ts) > the company counts are the live pages of the source and those under company/calls/ [207.20ms]
+(pass) access setup members (engine-sql/access-setup.ts) > the people folders are the live pages of each people/<folder>/ across every source [207.63ms]
+(pass) access setup members (engine-sql/access-setup.ts) > the policy-store sources are the sources with access state, by id [118.88ms]
+(pass) access setup members (engine-sql/access-setup.ts) > a policy-store migration is unfinished from its start until it switches [115.13ms]
+[rust arm] test/engine-parity/access-setup.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+86 |     return null;
+87 |   }
+88 |   const target = tallyTarget(env);
+89 |   const pin = (pins ?? readPins(env)).get(file);
+90 |   const now = `${file}\t${tally.compared}\t${tally.refused}`;
+91 |   if (pin === undefined) throw new Error(`[rust arm] ${file} has no row in test/engine-parity/${target.name}; run ${target.regen}`);
+                                        ^
+error: [rust arm] test/engine-parity/access-setup.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write
+      at checkRustTally (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/rust-tally.ts:91:36)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:708:22)
+(fail) (unnamed) [147.75ms]
+
+ 7 pass
+ 1 fail
+ 118 expect() calls
+Ran 8 tests across 1 file. [8.77s]

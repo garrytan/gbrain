@@ -1,0 +1,29 @@
+
+===== 09-rust-ordinary-access-member-reads (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/access-member-reads.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+(pass) engine parity: access member reads > the member lists and the audience read name only enabled members, and each read matches on every engine [224.85ms]
+(pass) engine parity: access member reads > readLiveMember names an enabled member by id or by the config key, and no disabled, removed or unknown one [156.11ms]
+(pass) engine parity: access member reads > a member-scoped caller reads the page only their member names, and a world-only, a disabled or a removed caller does not [267.39ms]
+[rust arm] test/engine-parity/access-member-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+86 |     return null;
+87 |   }
+88 |   const target = tallyTarget(env);
+89 |   const pin = (pins ?? readPins(env)).get(file);
+90 |   const now = `${file}\t${tally.compared}\t${tally.refused}`;
+91 |   if (pin === undefined) throw new Error(`[rust arm] ${file} has no row in test/engine-parity/${target.name}; run ${target.regen}`);
+                                        ^
+error: [rust arm] test/engine-parity/access-member-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write
+      at checkRustTally (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/rust-tally.ts:91:36)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:708:22)
+(fail) (unnamed) [150.47ms]
+
+ 3 pass
+ 1 fail
+ 87 expect() calls
+Ran 4 tests across 1 file. [8.92s]

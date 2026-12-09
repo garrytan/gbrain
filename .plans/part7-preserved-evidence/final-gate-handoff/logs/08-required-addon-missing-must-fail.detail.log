@@ -1,0 +1,20 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-cli-parity.serial.test.ts:
+TEST-RUN GUARD: refusing to start — DATABASE_URL is set.
+
+Some tests run destructive SQL (TRUNCATE/DELETE/DROP) against whatever
+these URLs point at. A bare `bun test` with a real brain's URL in the
+environment has wiped that brain before (#3485).
+
+Pick one:
+  - unset the variable and re-run (unit tests need no database).
+    If it keeps coming back, check for a .env file in this directory or a
+    sourced ~/.gbrain/.env — bun auto-loads cwd .env into the test run.
+  - run the e2e suite through its wrapper: `bun run test:e2e`
+    (the wrapper opts in at its own boundary), or
+  - if you really mean to run tests against this database, opt in
+    ONE-SHOT: `GBRAIN_TEST_ALLOW_DATABASE_URL=1 bun test ...` — avoid a
+    shell-profile export, which would permanently disarm this guard. The
+    per-file guard (test/helpers/db-guard.ts) still requires a test-shaped
+    database name after that.

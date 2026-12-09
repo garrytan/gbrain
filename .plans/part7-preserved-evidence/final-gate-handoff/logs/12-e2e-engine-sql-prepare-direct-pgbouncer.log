@@ -1,0 +1,28 @@
+[run-e2e] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+
+=== engine-sql-prepare-parity.test.ts ===
+--- engine-sql-prepare-parity.test.ts [pgbouncer] ---
+(pass) engine-sql prepare parity on postgres-direct > executeRaw prepares parameterized statements like converted ones, and never through PgBouncer (#5984) [0.93ms]
+(pass) engine-sql prepare parity on postgres-direct > a zero-parameter multi-statement string is rejected (extended protocol) [0.36ms]
+(pass) engine-sql protocol parity on PGLite > a zero-parameter multi-statement string is rejected [1.18ms]
+
+ 4 pass
+ 0 fail
+ 4 expect() calls
+Ran 4 tests across 1 file. [6.68s]
+(pass) engine-sql prepare parity on pgbouncer > executeRaw prepares parameterized statements like converted ones, and never through PgBouncer (#5984) [1.90ms]
+(pass) engine-sql prepare parity on pgbouncer > a zero-parameter multi-statement string is rejected (extended protocol) [0.88ms]
+(pass) engine-sql protocol parity on PGLite > a zero-parameter multi-statement string is rejected [1.13ms]
+
+ 4 pass
+ 0 fail
+ 4 expect() calls
+Ran 4 tests across 1 file. [2.92s]
+
+========================================
+E2E SUMMARY (sequential execution)
+========================================
+Files: 1 total, 1 passed, 0 failed
+Tests: 8 passed, 0 failed
+Backend matrix (executed tests per backend):
+  engine-sql-prepare-parity.test.ts postgres-direct=4 pgbouncer=4

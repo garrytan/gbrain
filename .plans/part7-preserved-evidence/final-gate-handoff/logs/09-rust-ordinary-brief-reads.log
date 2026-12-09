@@ -1,0 +1,33 @@
+
+===== 09-rust-ordinary-brief-reads (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/brief-reads.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+(pass) engine parity: proactive brief reads > upcomingMeetings and meetingCounterparties read fresh google meetings and the one page an email names [330.43ms]
+(pass) engine parity: proactive brief reads > sessionStartBrief briefs the meeting counterparty with its newest world fact [350.47ms]
+(pass) engine parity: proactive brief reads > turnBrief takes the calendar trigger when a named counterparty attends, by alias or frontmatter email [569.98ms]
+(pass) engine parity: proactive brief reads > the loop arm admits a loop through its world fact, or through its evidence page on a widened pull [361.53ms]
+(pass) engine parity: proactive brief reads > the edit arm reads the newest timeline entry, or the lines a revision added [504.63ms]
+(pass) engine parity: proactive brief reads > the six brief members answer by privacy, eligibility, byte ceiling and limit [399.76ms]
+[rust arm] test/engine-parity/brief-reads.test.ts: 5 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/brief-reads.test.ts stopped: "turnBrief takes the calendar trigger when a named counterparty attends, by alias or frontmatter email" on readPageTrustRows (pages)
+86 |     return null;
+87 |   }
+88 |   const target = tallyTarget(env);
+89 |   const pin = (pins ?? readPins(env)).get(file);
+90 |   const now = `${file}\t${tally.compared}\t${tally.refused}`;
+91 |   if (pin === undefined) throw new Error(`[rust arm] ${file} has no row in test/engine-parity/${target.name}; run ${target.regen}`);
+                                        ^
+error: [rust arm] test/engine-parity/brief-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write
+      at checkRustTally (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/rust-tally.ts:91:36)
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:708:22)
+(fail) (unnamed) [159.42ms]
+
+ 6 pass
+ 1 fail
+ 91 expect() calls
+Ran 7 tests across 1 file. [10.14s]

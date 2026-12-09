@@ -1,0 +1,30 @@
+
+===== 04-slow (timeout 14400s) =====
+$ bash scripts/run-slow-tests.sh
+[run-slow-tests] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[run-slow-tests] default PGLite snapshot active: /code/garrytan/gbrain-p7-final-gates/test/fixtures/pglite-snapshot-default.tar
+[run-slow-tests] running 65 slow files (CI runs these as part of bun run test)
+bun test v1.4.5 (a7733435c)
+
+test/eval-brainbench-e2e.slow.test.ts:
+(pass) exit contract over a multi-brain run (PGLite exitCode-hijack guard) > bundled defaults resolve outside the package working directory [0.81ms]
+(pass) exit contract over a multi-brain run (PGLite exitCode-hijack guard) > clean run: exit 0, --out is complete valid JSON with the glossary block [0.20ms]
+(pass) exit contract over a multi-brain run (PGLite exitCode-hijack guard) > --update-baseline is byte-deterministic across two runs (decision 10) [0.10ms]
+(pass) exit contract over a multi-brain run (PGLite exitCode-hijack guard) > --compare against own baseline: exit 0 PASS [0.04ms]
+(pass) exit contract over a multi-brain run (PGLite exitCode-hijack guard) > doctored main baseline (pretends fewer failures): exit 1 REGRESSION with named breach [0.03ms]
+(pass) exit contract over a multi-brain run (PGLite exitCode-hijack guard) > --allow-regression flips the same comparison to exit 0 and records the reason [0.04ms]
+(pass) exit contract over a multi-brain run (PGLite exitCode-hijack guard) > fixtures_hash mismatch without a committed baseline: exit 2 INCONCLUSIVE [0.03ms]
+(pass) anti-vacuous-pass + error paths (always exit 2, never 0) > empty fixtures dir: exit 2 [0.03ms]
+(pass) anti-vacuous-pass + error paths (always exit 2, never 0) > suite filter matching zero fixtures: exit 2 [0.24ms]
+(pass) anti-vacuous-pass + error paths (always exit 2, never 0) > malformed fixture JSON: exit 2 with the validation error named [0.04ms]
+(pass) anti-vacuous-pass + error paths (always exit 2, never 0) > usage error (unknown flag): exit 2 with usage [0.03ms]
+(pass) anti-vacuous-pass + error paths (always exit 2, never 0) > seed failure (duplicate slug across seed pages in one source): exit 2, fixture named [0.03ms]
+(pass) holdout discipline (decision 22) > gate mode excludes holdout fixtures; --include-holdout scores them [2763.72ms]
+(pass) file-vs-file --compare (pure diff, no run, no DB) > identical files: exit 0 with a JSON outcome on stdout [538.62ms]
+(pass) file-vs-file --compare (pure diff, no run, no DB) > doctored current vs base: exit 1 with breaches listed [525.42ms]
+(pass) --json stdout completeness > stdout parses as a full result doc with compare embedded [0.29ms]
+(pass) --llm availability gate > no config + no keys: exit 2 with an actionable message, before any run [611.10ms]
+(pass) render-brainbench-delta.ts (the CI step-summary block) > renders verdict header + per-cell headline from the --out artifact [12.00ms]
+(pass) render-brainbench-delta.ts (the CI step-summary block) > missing path argument: exit 2 with usage [11.03ms]
+(pass) privacy guard violation branches (negative path) > a fixture with a real dollar amount + out-of-range year fails the scan (gold dir scanned too) [38.41ms]
+error: script "test:slow" was terminated by signal SIGTERM (Polite quit request)

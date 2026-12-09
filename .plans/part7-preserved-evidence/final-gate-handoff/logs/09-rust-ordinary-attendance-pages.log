@@ -1,0 +1,43 @@
+
+===== 09-rust-ordinary-attendance-pages (timeout 900s) =====
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/attendance-pages.test.ts:
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+  Setting up brain schema (v354)...
+  349 migration(s) applied
+65 |         resolved,
+66 |         edges: extracted.candidates.map(c => `${c.fromSlug ?? ''} ${c.linkType} ${c.targetSlug}`).sort(),
+67 |         unresolved: extracted.unresolved.map(u => (u as { name?: string }).name ?? JSON.stringify(u)).sort(),
+68 |         complete: extracted.attendanceComplete,
+69 |       };
+70 |       expect(result.resolved).toEqual({
+                                   ^
+error: [pglite] expect(received).toEqual(expected)
+
+  {
+    "Alice Example": "people/alice-example",
+    "CAROL example": "people/c-example-1",
+    "Dana Example": null,
+    "Erin Example": null,
+    "Fay Example": null,
+-   "Gus Example": null,
++   "Gus Example": "people/g-example",
+    "Sam Example": null,
+    "bobby": "people/bob-example",
+    "people/alice-example": "people/alice-example",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/attendance-pages.test.ts:70:31)
+      at async <anonymous> (/code/garrytan/gbrain-p7-final-gates/test/engine-parity/harness.ts:762:27)
+(fail) engine parity: attendance pages > a meeting's attendees resolve to one live person page by slug, lower(title) or a lower(alias), and an ambiguous name stays unresolved [137.62ms]
+[rust arm] test/engine-parity/attendance-pages.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 1 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [7.96s]
