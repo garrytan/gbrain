@@ -389,7 +389,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-spend.ts", "d62c721aeee6856328ba6534ec540d77529cebc1a5a7ab2de8b84322cc4f9410"],
 
-  ["store-members/page-view-digests.ts", "e97a4709600352f30a1e0fea7e03378bb02adebae2cedaf679e64b3857e1bb49"],
+  ["store-members/page-view-digests.ts", "488ebe7fd4934440588fdc36ac5dfbd8b8654acce506dd3948440a2969c87268"],
 
   ["store-members/page-visibility.ts", "c5ac404a9e787eb77499692286216ccdf0ab891947b239ab32ecd0084a9ffdfe"],
 
