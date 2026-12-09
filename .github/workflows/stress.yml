@@ -191,6 +191,23 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Reuse or build addon for addon tests
+        if: >-
+          contains(matrix.work, 'test/backup-rust-restore-format7-seed.test.ts')
+          || contains(matrix.work, 'test/e2e/shadow-en-us-purge-readiness.test.ts')
+          || contains(matrix.work, 'test/e2e/shadow-owner-only-marks-lock.test.ts')
+          || contains(matrix.work, 'test/e2e/shadow-seed-state.test.ts')
+          || contains(matrix.work, 'test/rust-engine-shadow-reseed-refusal.test.ts')
+          || contains(matrix.work, 'test/rust-engine-store.test.ts')
+          || contains(matrix.work, 'test/shadow-seed-command.test.ts')
+          || contains(matrix.work, 'test/shadow-seed-pieces.test.ts')
+          || contains(matrix.work, 'test/shadow-seed-state.test.ts')
+          || contains(matrix.work, 'test/shadow-seed.test.ts')
+          || contains(matrix.work, 'test/shadow-store-admission-format7.test.ts')
+          || contains(matrix.work, 'test/shadow-store-admission.test.ts')
+          || contains(matrix.work, 'test/shadow-write-compare.test.ts')
+        timeout-minutes: 35
+        uses: ./.github/actions/cached-rust-addon
       # Exit 1 means a test failed and the manifest says which; the result job
       # decides. Exit 2 (setup error) or a signal fails the shard, and the
       # result job reports its iterations as missing.

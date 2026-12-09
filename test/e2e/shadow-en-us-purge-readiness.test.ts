@@ -1,6 +1,8 @@
 /** A default en-US primary must remain eligible for swap after an ASCII purge, without changing locale. */
 import postgres from '#postgres';
-import { expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadRustAddon } from '../../src/core/rust-engine/addon-loader.ts';
@@ -10,9 +12,27 @@ import { FACT_FINGERPRINT_FUNCTION_STATEMENTS } from '../../src/core/facts/withd
 import { probeOnPrimary, probeRecord, PROBE_CORPUS } from '../../src/shadow/fingerprints.ts';
 import { probeSeedFingerprintContext } from '../../src/shadow/seed-fingerprint-context.ts';
 
-const socket = process.env.GBRAIN_TEST_ENUS_SOCKET;
-test.skipIf(!socket)('ordinary en-US with one ASCII purge tombstone passes swap fingerprint readiness', async () => {
-  const sql = postgres('postgres://postgres@localhost:55439/enus', { host: socket, max: 1, prepare: false });
+const databaseUrl = process.env.DATABASE_URL;
+let primaryUrl: string;
+let admin: ReturnType<typeof postgres> | undefined;
+let database: string | undefined;
+beforeAll(async () => {
+  if (!databaseUrl) return;
+  assertSafeE2eDatabaseUrl(databaseUrl);
+  admin = postgres(databaseUrl, { max: 1, prepare: false });
+  database = `gbrain_test_enus_${randomUUID().replace(/-/g, '')}`;
+  await admin.unsafe(`CREATE DATABASE ${database} TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'en_US.utf8' LC_CTYPE 'en_US.utf8'`);
+  const url = new URL(databaseUrl);
+  url.pathname = `/${database}`;
+  primaryUrl = url.toString();
+}, 60_000);
+afterAll(async () => {
+  try {
+    if (database) await admin?.unsafe(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+  } finally { await admin?.end(); }
+}, 60_000);
+test.skipIf(!databaseUrl)('ordinary en-US with one ASCII purge tombstone passes swap fingerprint readiness', async () => {
+  const sql = postgres(primaryUrl, { max: 1, prepare: false });
   try {
     await sql.unsafe('BEGIN');
     for (const statement of FACT_FINGERPRINT_FUNCTION_STATEMENTS) await sql.unsafe(statement);
@@ -53,8 +73,8 @@ async function storeFingerprints() {
 }
 
 
-test.skipIf(!socket)('en-US rejects a vertical-tab SQL fingerprint defect outside the old short corpus', async () => {
-  const sql = postgres('postgres://postgres@localhost:55439/enus', { host: socket, max: 1, prepare: false });
+test.skipIf(!databaseUrl)('en-US rejects a vertical-tab SQL fingerprint defect outside the old short corpus', async () => {
+  const sql = postgres(primaryUrl, { max: 1, prepare: false });
   try {
     await sql.unsafe('BEGIN');
     for (const statement of FACT_FINGERPRINT_FUNCTION_STATEMENTS) await sql.unsafe(statement);
