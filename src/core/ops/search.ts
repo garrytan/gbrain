@@ -1338,8 +1338,7 @@ const assemble_evidence: Operation = {
       detail: p.detail as 'low' | 'medium' | 'high' | undefined,
       caller: { remote: ctx.remote !== false, ...scope, excludePrivate },
     });
-    const filtered = await withoutHiddenCitationHits(ctx, p, out.results);
-    return ctx.remote !== false ? { ...out, results: filtered } : { ...out, results: await stampPageTrust(ctx.engine, filtered, scope.minTrust) };
+    return { ...out, results: ctx.remote !== false ? await withoutHiddenCitationHits(ctx, p, out.results) : await stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, out.results), scope.minTrust) };
   },
 };
 
