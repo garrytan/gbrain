@@ -144,6 +144,7 @@ export const DOMAIN_OF: Record<string, string> = {
   "listUnknownReaders": "out-of-scope:access_control (member=listUnknownReaders; SQL=src/core/engine-sql/doctor-acc.ts; parity=test/engine-parity/part6-access-control-proof.test.ts:90)",
   "lockAllSourceRows": "out-of-scope:sources (member=lockAllSourceRows; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:220; invariant=test/part6-source-lock-invariant.test.ts)",
   "logChatUsage": "out-of-scope:telemetry (member=logChatUsage; SQL=src/core/engine-sql/chat-usage.ts; parity=test/engine-parity/part6-telemetry-proof.test.ts:73)",
+  "readChatUsage": "out-of-scope:telemetry (member=readChatUsage; SQL=src/core/engine-sql/chat-usage.ts; parity=test/engine-parity/part6-telemetry-proof.test.ts:73)",
   "moveTwinRelationships": "out-of-scope:links (member=moveTwinRelationships; SQL=src/core/engine-sql/twin-merge-moves.ts; parity=test/engine-parity/part6-links-proof.test.ts:130)",
   "probePageTypes": "out-of-scope:links (member=probePageTypes; SQL=src/core/engine-sql/cli-reads-ops.ts; parity=test/engine-parity/part6-links-proof.test.ts:89)",
   "readLongPageSizes": "out-of-scope:links (member=readLongPageSizes; SQL=src/core/engine-sql/cli-reads-ops.ts; parity=test/engine-parity/part6-links-proof.test.ts:89)",

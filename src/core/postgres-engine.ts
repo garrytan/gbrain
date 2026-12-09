@@ -4015,3 +4015,7 @@ writeManualLinkTransitions(rel: linkTemporalImpl.ManualLinkRelationship, rows: R
 interface Part6aPostgresMembers extends BrainEngine {}
 export interface PostgresEngine extends Pick<Part6aPostgresMembers, keyof Part6aPostgresMembers> {}
 Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(Part6aPostgresMembers.prototype)).filter(([name]) => name !== 'constructor')));
+
+import { PostgresChatUsageFacadeMembers } from './postgres-engine/chat-usage-facade-members.ts';
+export interface PostgresEngine extends Pick<PostgresChatUsageFacadeMembers, keyof PostgresChatUsageFacadeMembers> {}
+Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PostgresChatUsageFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));

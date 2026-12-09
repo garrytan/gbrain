@@ -3795,3 +3795,7 @@ writeLinkRelationshipState(write: RelationshipStateWrite) { return linkTemporalI
 
 writeManualLinkTransitions(rel: linkTemporalImpl.ManualLinkRelationship, rows: ReadonlyArray<{ kind: 'start' | 'end'; occurred_on: string }>) { return linkTemporalImpl.writeManualLinkTransitions(unscopedExecutor(this.engineSql, 'link temporal: inherited executor'), rel, rows); }
 }
+
+import { PgliteChatUsageFacadeMembers } from './pglite-engine/chat-usage-facade-members.ts';
+export interface PGLiteEngine extends Pick<PgliteChatUsageFacadeMembers, keyof PgliteChatUsageFacadeMembers> {}
+Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PgliteChatUsageFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));

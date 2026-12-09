@@ -40,6 +40,7 @@ export const CONTENT_MEMBERS = {
   moveTwinRelationships: 'links',
   probePageTypes: 'links',
   readLongPageSizes: 'links',
+  readChatUsage: 'telemetry',
   readPageReferenceDate: 'links',
   readSoleSourceId: 'sources',
   readSourceChunkerVersion: 'sources',

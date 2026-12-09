@@ -47,7 +47,7 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  */
 export const FAMILIES: Record<string, readonly string[]> = {
   access_control: ['hasOAuthBoundSourceColumn', 'listDanglingOAuthClients', 'listMalformedReaderPages', 'listPageAccessKeys', 'listRecentReaderNarrowings', 'listUnknownReaders'],
-  telemetry: ['deleteVolunteerEventsOlderThan', 'insertVolunteerEvents', 'logChatUsage', 'readVolunteerUsage'],
+  telemetry: ['readChatUsage', 'deleteVolunteerEventsOlderThan', 'insertVolunteerEvents', 'logChatUsage', 'readVolunteerUsage'],
   salience: ['countZeroWeightWithTakes'],
   sources: ['renameSource', 'readDoctorSources', 'advanceSourceCommit', 'countDefaultSourceFiles', 'listAdoptedSkillPackSourceIds', 'listCheckoutRoots', 'listGuestSourceRows', 'listPendingRoster', 'listStaleSyncSourceIds', 'listTrustClaimTargets', 'lockAllSourceRows', 'readSoleSourceId', 'readSourceChunkerVersion', 'setSourceChunkerVersion', 'writeSourceUpstreamObservation'],
   keyword_search: ['backfillSearchVectors', 'ensureFactsKeywordIndex', 'replaceSearchVectorTriggerFunction'],

@@ -39,7 +39,7 @@ import { countZeroWeightWithTakes as cut32 } from './takes-reads.ts';
 import { listHeldFenceTakeRows as cut33 } from './takes-reads.ts';
 import { listTakeRowsForPage as cut34 } from './takes-reads.ts';
 import { readTakeRowTrust as cut35 } from './takes-reads.ts';
-import { logChatUsage as cut36 } from './telemetry.ts';
+import { logChatUsage as cut36, readChatUsage as cut41 } from './telemetry.ts';
 import { moveTwinRelationships as cut37 } from './twin-merge.ts';
 import { deleteVolunteerEventsOlderThan as cut38 } from './volunteer-events.ts';
 import { insertVolunteerEvents as cut39 } from './volunteer-events.ts';
@@ -149,6 +149,7 @@ export const STORE_MEMBERS = {
   listTakeRowsForPage: cut34,
   readTakeRowTrust: cut35,
   logChatUsage: cut36,
+  readChatUsage: cut41,
   moveTwinRelationships: cut37,
   deleteVolunteerEventsOlderThan: cut38,
   insertVolunteerEvents: cut39,

@@ -6,9 +6,9 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 388/633
+# covered: 389/634
 # access_control: 6/6
-# telemetry: 4/4
+# telemetry: 5/5
 # salience: 1/1
 # sources: 15/15
 # keyword_search: 3/3
@@ -89,7 +89,8 @@ listDanglingOAuthClients	access_control	yes	1	no	yes	yes	serves
 insertVolunteerEvents	telemetry	yes	1	no	yes	yes	serves
 readVolunteerUsage	telemetry	yes	2	no	yes	yes	serves
 deleteVolunteerEventsOlderThan	telemetry	yes	1	no	yes	yes	serves
-logChatUsage	telemetry	yes	1	no	yes	yes	serves
+logChatUsage	telemetry	yes	3	no	yes	yes	serves
+readChatUsage	telemetry	yes	3	no	yes	yes	serves
 countZeroWeightWithTakes	salience	yes	1	no	yes	yes	serves
 renameSource	sources	yes	2	no	yes	yes	serves
 advanceSourceCommit	sources	yes	1	no	yes	yes	serves
