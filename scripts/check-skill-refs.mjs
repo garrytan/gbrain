@@ -227,9 +227,13 @@ for (const file of files) {
         blockLines.push(line);
       }
       const slugs = [];
-      const pushString = (val) => {
+      const firstToken = (val) => {
+        const tok = String(val).trim().split(/\s+/)[0]?.replace(/^["']|["']$/g, '');
+        return tok || null;
+      };
+      const pushScalarList = (val) => {
         for (const part of String(val).split(',')) {
-          const tok = part.trim().split(/\s+/)[0]?.replace(/^["']|["']$/g, '');
+          const tok = firstToken(part);
           if (tok) slugs.push(tok);
         }
       };
@@ -241,18 +245,21 @@ for (const file of files) {
             parsedOk = true;
             const val = doc.composes;
             if (typeof val === 'string') {
-              pushString(val);
+              pushScalarList(val);
             } else if (Array.isArray(val)) {
               for (const item of val) {
                 if (typeof item === 'string') {
-                  pushString(item);
+                  const tok = firstToken(item);
+                  if (tok) slugs.push(tok);
                 } else if (item && typeof item === 'object' && !Array.isArray(item)) {
-                  if (typeof item.skill === 'string' && item.skill.trim()) {
-                    slugs.push(item.skill.trim());
+                  if (typeof item.skill === 'string') {
+                    const tok = firstToken(item.skill);
+                    if (tok) slugs.push(tok);
                   } else {
                     const keys = Object.keys(item);
-                    if (keys.length === 1 && item[keys[0]] == null && keys[0].trim()) {
-                      slugs.push(keys[0].trim());
+                    if (keys.length === 1 && item[keys[0]] == null) {
+                      const tok = firstToken(keys[0]);
+                      if (tok) slugs.push(tok);
                     }
                   }
                 }
@@ -266,7 +273,7 @@ for (const file of files) {
       if (!parsedOk) {
         const inline = composesMatch[1].trim();
         if (inline && inline !== '|' && !inline.startsWith('#')) {
-          pushString(inline.replace(/^\[|\]$/g, ''));
+          pushScalarList(inline.replace(/^\[|\]$/g, ''));
         } else {
           let itemIndent = null;
           for (const line of blockLines.slice(1)) {

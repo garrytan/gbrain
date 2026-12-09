@@ -228,6 +228,26 @@ describe('check-skill-refs', () => {
     expect(trailingColon.code).toBe(1);
     expect(trailingColon.out).toContain('dangling-composes');
     expect(trailingColon.out).toContain('ghost-colon');
+
+    const annotatedExisting = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      mkdirSync(join(skills, 'leaf-std'));
+      writeFileSync(join(skills, 'leaf-std', 'SKILL.md'), '---\nname: leaf-std\n---\nbody\n');
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        [
+          '---',
+          'name: alpha',
+          'composes:',
+          '  - skill: leaf-std (required)',
+          '  - leaf-std (required, strict)',
+          '---',
+          'body',
+          '',
+        ].join('\n'),
+      );
+    });
+    expect(annotatedExisting.code).toBe(0);
   });
 
   test('exits 2 when --skills-dir does not exist', () => {
