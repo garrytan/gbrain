@@ -206,6 +206,7 @@ test/engine-parity/cli-reads-import.test.ts
 test/engine-parity/cli-reads-ops.test.ts
 test/engine-parity/code-eval-salience.test.ts
 test/engine-parity/collate-aggregated-lists.test.ts
+test/engine-parity/collate-belief-cycle-walks.test.ts
 test/engine-parity/collate-doctor-access.test.ts
 test/engine-parity/collate-doctor.test.ts
 test/engine-parity/collate-engine-sql.test.ts
