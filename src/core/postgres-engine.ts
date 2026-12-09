@@ -7,16 +7,16 @@ import * as originHoldsImpl from './engine-sql/origin-holds.ts';
 import * as retentionPurgeImpl from './engine-sql/retention-purge.ts';
 import type { DerivedOriginPark } from './persistence/derived-origin-hold.ts';
 import * as originPurgeReads from './engine-sql/origin-purge-reads.ts';
-import type {McpRequestLogRow} from './engine-sql/telemetry.ts';
+import type { McpRequestLogRow } from './engine-sql/telemetry.ts';
 import * as takeProposals from './engine-sql/take-proposals.ts';
-import type {HeldRowsQuery,GuardedTakeRowsQuery} from './engine-sql/trust-fence.ts';
-import type {LegacyTokenGrantColumns,AccessTokenGrantWrite,AccessTokenPrivateAxis} from './engine-sql/access-credentials.ts';
-import type {ActiveTokenTarget} from './engine-sql/access-credentials.ts';
-import type {ActiveTokenGrantField} from './engine-sql/access-credentials.ts';
+import type { HeldRowsQuery, GuardedTakeRowsQuery } from './engine-sql/trust-fence.ts';
+import type { LegacyTokenGrantColumns, AccessTokenGrantWrite, AccessTokenPrivateAxis } from './engine-sql/access-credentials.ts';
+import type { ActiveTokenTarget } from './engine-sql/access-credentials.ts';
+import type { ActiveTokenGrantField } from './engine-sql/access-credentials.ts';
 import * as purgeSlugStores from './engine-sql/purge-slug-stores.ts';
-import type {OauthClientGrantPersist} from './engine-sql/client-grants.ts';
-import type {OauthTokenInsert} from './engine-sql/access-credentials.ts';
-import type {RelationshipKey} from './link-relationships.ts';
+import type { OauthClientGrantPersist } from './engine-sql/client-grants.ts';
+import type { OauthTokenInsert } from './engine-sql/access-credentials.ts';
+import type { RelationshipKey } from './link-relationships.ts';
 import * as linkTemporalImpl from './engine-sql/link-temporal.ts';
 import * as trustFenceImpl from './engine-sql/trust-fence.ts';
 import * as fenceProjectionImpl from './engine-sql/fence-projection.ts';
@@ -27,7 +27,7 @@ import * as timelineRepairImpl from './engine-sql/timeline-repair-reads.ts';
 import * as oauthRevocation from './engine-sql/oauth-revocation.ts';
 import * as connectorAttempts from './engine-sql/connector-attempts.ts';
 import * as clientGrants from './engine-sql/client-grants.ts';
-import type {OauthCodeInsert} from './engine-sql/access-credentials.ts';
+import type { OauthCodeInsert } from './engine-sql/access-credentials.ts';
 import * as accessSetupImpl from './engine-sql/access-setup.ts';
 import * as repairPlanScansImpl from './engine-sql/repair-plan-scans.ts';
 import * as readSharedSources from './engine-sql/read-shared-sources.ts';
@@ -100,7 +100,7 @@ import { composablePostgresTransaction, refuseThroughEnclosing, runTransaction, 
 import type { PageReadScope } from './types.ts';
 import type { PageReadPolicy } from './types.ts';
 import { readRelationalFanout, readChainHop, readAliases, readBacklinkCounts, readAdjacencyBoosts, readContentFlags, readExtractionStates, readEffectiveDates, readSalienceScores } from './search/read-enrichment.ts';
-import postgres from '#postgres'
+import postgres from '#postgres';
 import { reservedTransactions, type ReservedTransactions } from './postgres-engine/reserved-transactions.ts';
 import { holdSearchConnection } from './search/connection-budget.ts';
 import { traceSqlOptions } from './sql-trace.ts';
@@ -110,46 +110,19 @@ import { runBoundedStatement, runDeadlineRead } from './postgres-engine/bounded-
 import { needsJitOff, runJitOffStatement } from './postgres-engine/jit-off-statement.ts';
 import { retrySchemaReplayOnDeadlock, schemaDiagnosticConnection, withSchemaLockTimeout } from './postgres-engine/schema-lock-timeout.ts';
 export { hasPostgresCancellationCapability } from './postgres-engine/cancellation.ts';
-import type {
-  BrainEngine,
-  BatchOpts,
-  LinkBatchInput, TimelineBatchInput,
-  ReservedConnection,
-  DreamVerdict, DreamVerdictInput,
-  FileSpec, FileRow, ListFilesOptions,
-  TakeBatchInput, Take, TakesListOpts, TakeHit, StaleTakeRow, StaleTakeOpts, TakeEmbeddingInput,
-  TakeResolution, SynthesisEvidenceInput,
-  TakesScorecard, TakesScorecardOpts, CalibrationBucket, CalibrationCurveOpts,
-  FactRow, FactInsertStatus,
-  NewFact, FactListOpts, RecallFactReadOpts, FactsHealth,
-  SourceRow,
-  WantedLinkRowsReplacement,
-} from './engine.ts';
+import type { BrainEngine, BatchOpts, LinkBatchInput, TimelineBatchInput, ReservedConnection, DreamVerdict, DreamVerdictInput, FileSpec, FileRow, ListFilesOptions, TakeBatchInput, Take, TakesListOpts, TakeHit, StaleTakeRow, StaleTakeOpts, TakeEmbeddingInput, TakeResolution, SynthesisEvidenceInput, TakesScorecard, TakesScorecardOpts, CalibrationBucket, CalibrationCurveOpts, FactRow, FactInsertStatus, NewFact, FactListOpts, RecallFactReadOpts, FactsHealth, SourceRow, WantedLinkRowsReplacement } from './engine.ts';
 // Engine-path imports stay static unless a call site carries an explicit
 // engine-dynamic-import-ok justification. The gateway is the only current
 // exception because its local try/catch preserves a soft fallback.
-import {
-  withRetry,
-  BULK_RETRY_OPTS,
-  resolveBulkRetryOpts,
-  computeNextDelay,
-  isRetryableConnError,
-  type BatchAuditSite,
-} from './retry.ts';
+import { withRetry, BULK_RETRY_OPTS, resolveBulkRetryOpts, computeNextDelay, isRetryableConnError, type BatchAuditSite } from './retry.ts';
 import { isConnectionEndedError } from './retry-matcher.ts';
 import { CheckoutGauge, PoisonedDiscardCounter, PoolIncidentCounter, type PoolGaugeSnapshot } from './pool-gauge.ts';
 import { driverPoolStats, enginePoolStats, type DriverPoolStats } from './postgres-engine/pool-stats.ts';
-import {
-  valueHash,
-  normalizeDimension,
-  isNovelDimension, isBackdatedObservation, ONTOLOGY_SUPERSEDE_GUARD, NOT_CONVERSATION_SLOT_SQL, CONVERSATION_SLOT_SQL,
-} from './chronicle/ontology.ts';
+import { valueHash, normalizeDimension, isNovelDimension, isBackdatedObservation, ONTOLOGY_SUPERSEDE_GUARD, NOT_CONVERSATION_SLOT_SQL, CONVERSATION_SLOT_SQL } from './chronicle/ontology.ts';
 import { logDbDisconnect } from './audit/db-disconnect-audit.ts';
 import { logPoolRecovery } from './audit/pool-recovery-audit.ts';
 import { logBatchRetry as auditLogBatchRetry, logBatchExhausted as auditLogBatchExhausted } from './audit/batch-retry-audit.ts';
-import type {
-  DomainBankSampleOpts, CorpusSampleOpts, DomainBankRow,
-} from './types.ts';
+import type { DomainBankSampleOpts, CorpusSampleOpts, DomainBankRow } from './types.ts';
 import { DREAM_VERDICT_TTL_SECONDS, clampSearchLimit, type CycleLockFilter, type TransactionOptions } from './engine.ts';
 import { transactionAborted, withTransactionAbort, type Discardable } from './postgres-engine/transaction-abort.ts';
 import { rlsScopeBindingEnabled as isRlsScopeBindingEnabled } from './postgres-engine/rls-scope-binding.ts';
@@ -164,37 +137,11 @@ import { searchIndexWalk, searchVectorPool, readVectorPool, remainingVectorBudge
 import { BRAIN_CHUNK_ESTIMATE_SQL, BRAIN_CHUNK_ESTIMATE_TIMEOUT_MS, brainChunkEstimateLoader, buildVectorSearchStatement, PAGE_SOURCE_STATS_SQL, SCOPE_CHUNKS_SQL, SCOPE_CHUNKS_TOTAL_SQL, VECTOR_EXTENSION_VERSION_SQL, vectorScopeLoader, vectorStatementForms, type PageSourceStats, type ScopeChunkCount, type VectorSearchStatement } from './search/vector-statement.ts';
 import { VECTOR_SETTING_DEFAULTS, vectorAttemptFlags, vectorScanSettings } from './search/vector-settings.ts';
 import { guardSearchStatistics } from './search/projection-statistics.ts';
-import {
-  vectorCastSuffix,
-  resolveActiveEmbeddingColumnFromEngine,
-  resolveWriteColumnFromConfigRows,
-  quoteIdentifier,
-  COLUMN_NAME_REGEX,
-  EmbeddingColumnNotRegisteredError,
-} from './search/embedding-column.ts';
+import { vectorCastSuffix, resolveActiveEmbeddingColumnFromEngine, resolveWriteColumnFromConfigRows, quoteIdentifier, COLUMN_NAME_REGEX, EmbeddingColumnNotRegisteredError } from './search/embedding-column.ts';
 import { getFtsLanguage, applyFtsLanguagePolicy } from './fts-language.ts';
 import { splitEmbeddingSignature, currentSpaceChunkPredicate, lockEmbeddingSources } from './embedding-invalidation.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion, chunkManifestReads, currentTextProjectionFilter, requiresSafeChunks, safeChunksFilter } from './search/safe-chunks.ts';
-import type {
-  Page, PageInput, PageFilters, PageType,
-  Chunk, ChunkInput, ChunkReuseRow, StaleChunkRow, StalePageRow, ChunklessPageRow,
-  SearchResult, SearchOpts, ResolvedColumn,
-  Link, GraphNode, GraphPath,
-  TimelineEntry, TimelineInput, TimelineOpts,
-  ChronicleTimelineRow, ChronicleTimelineOpts, LastSeenResult,
-  OntologyObservationInput, OntologyMergeResult, OntologyValue, OntologyDimensionStat,
-  OntologyConflict, OntologyReadOpts,
-  RawData,
-  PageVersion,
-  BrainStats, BrainHealth,
-  IngestLogEntry, IngestLogInput,
-  EngineConfig,
-  EvalCandidate, EvalCandidateInput,
-  EvalCaptureFailure, EvalCaptureFailureReason,
-  SalienceOpts, SalienceResult, AnomaliesOpts, AnomalyResult,
-  EmotionalWeightInputRow, EmotionalWeightWriteRow,
-  EnrichCandidatesOpts, EnrichCandidate,
-} from './types.ts';
+import type { Page, PageInput, PageFilters, PageType, Chunk, ChunkInput, ChunkReuseRow, StaleChunkRow, StalePageRow, ChunklessPageRow, SearchResult, SearchOpts, ResolvedColumn, Link, GraphNode, GraphPath, TimelineEntry, TimelineInput, TimelineOpts, ChronicleTimelineRow, ChronicleTimelineOpts, LastSeenResult, OntologyObservationInput, OntologyMergeResult, OntologyValue, OntologyDimensionStat, OntologyConflict, OntologyReadOpts, RawData, PageVersion, BrainStats, BrainHealth, IngestLogEntry, IngestLogInput, EngineConfig, EvalCandidate, EvalCandidateInput, EvalCaptureFailure, EvalCaptureFailureReason, SalienceOpts, SalienceResult, AnomaliesOpts, AnomalyResult, EmotionalWeightInputRow, EmotionalWeightWriteRow, EnrichCandidatesOpts, EnrichCandidate } from './types.ts';
 import { GBrainError, PAGE_SORT_SQL } from './types.ts';
 import { finalizeLastSeen } from './chronicle/last-seen.ts';
 import * as db from './db.ts';
@@ -280,8 +227,7 @@ import type { DerivedAliasRow } from './engine-sql/pages.ts';
 import * as ownerOnlyMarksImpl from './engine-sql/owner-only-marks.ts';
 import type { OwnerOnlyTriggerState } from './access/owner-only-marks.ts';
 import * as pageBodyImpl from './engine-sql/page-body.ts';
-import type { BodyFlipInput, BodyFlipResult, BodyRegion, BodyStagingInput, BodyStagingState, ManifestRow, ManifestRowInput, SegmentChunkInput,
-  SegmentedPageMeta, SegmentSweepOptions, SegmentSweepResult, SegmentTextInput } from './page-body/types.ts';
+import type { BodyFlipInput, BodyFlipResult, BodyRegion, BodyStagingInput, BodyStagingState, ManifestRow, ManifestRowInput, SegmentChunkInput, SegmentedPageMeta, SegmentSweepOptions, SegmentSweepResult, SegmentTextInput } from './page-body/types.ts';
 import type { SegmentDerivationInput, SegmentDerivationKind, SegmentDerivationRow } from './page-body/derivations.ts';
 import { hasCJK } from './cjk.ts';
 import { searchKeywordCJK as searchKeywordCJKImpl } from './engine-sql/cjk-search.ts';
@@ -3914,7 +3860,71 @@ export class PostgresEngine implements BrainEngine {
   async applyDecideReviewQueue(op: decideProposals.ReviewQueueOp) { return decideProposals.applyDecideReviewQueue(this, op); }
   async listDueDecideSweepDeferred(sourceId: string, limit: number) { return decideProposals.listDueDecideSweepDeferred(this, sourceId, limit); }
   async applyDecideSweepDeferred(sourceId: string, op: decideProposals.SweepDeferredOp) { return decideProposals.applyDecideSweepDeferred(this, sourceId, op); }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 }
 import { PostgresFacadeMembers } from './postgres-engine/facade-members.ts';
 export interface PostgresEngine extends Pick<PostgresFacadeMembers, keyof PostgresFacadeMembers> {}
 Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PostgresFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));
+
+import type { RelationshipStateWrite } from './link-relationships.ts';
+import * as graduationDrainImpl from './engine-sql/graduation-drain.ts';
+import * as repairAppliesImpl from './engine-sql/repair-applies.ts';
+import * as twinMergeMoves from './engine-sql/twin-merge-moves.ts';
+import * as volunteerEventsImpl from './engine-sql/volunteer-events.ts';
+import type { VolunteerEventInsert } from './engine-sql/volunteer-events.ts';
+import * as graduationCatalog from './engine-sql/graduation-catalog.ts';
+import { backfillChunkVectors, backfillPageVectors, type VectorBackfillOpts } from './search-vector-backfill.ts';
+import { ensureFactsFtsIndex } from './facts/fts-index.ts';
+import * as chatUsageImpl from './engine-sql/chat-usage.ts';
+import * as doctorFactsTrustImpl from './engine-sql/doctor-facts-trust.ts';
+import * as doctorSourcesImpl from './engine-sql/doctor-sources.ts';
+
+import { PostgresChatUsageFacadeMembers } from './postgres-engine/chat-usage-facade-members.ts';
+export interface PostgresEngine extends Pick<PostgresChatUsageFacadeMembers, keyof PostgresChatUsageFacadeMembers> {}
+Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PostgresChatUsageFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));

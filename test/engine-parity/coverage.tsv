@@ -7,7 +7,12 @@
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
-# covered: 790/1030
+# covered: 838/1078
+# keyword_search: 3/3
+# sources: 15/15
+# salience: 1/1
+# telemetry: 5/5
+# access_control: 6/6
 # dream_config_direct: 4/4
 # wake_forget_direct: 5/5
 # access_credentials_direct: 9/9
@@ -186,7 +191,7 @@
 # trust: 2/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 9/43
+# persistence_journal: 10/44
 # facts_recall: 0/1
 # facts_trust: 1/6
 # purge_plan: 0/3
@@ -204,12 +209,12 @@
 # search_reads: 11/11
 # chunks: 23/33
 # extraction: 7/7
-# links: 23/23
+# links: 35/35
 # tags: 5/5
 # timeline: 19/19
 # ontology: 4/4
 # raw_files: 5/6
-# takes: 17/18
+# takes: 21/22
 # dream: 3/3
 # contradictions: 5/7
 # facts: 14/14
@@ -222,7 +227,7 @@
 # withdrawal_fence: 0/1
 # import_guards: 9/12
 # cycle_locks: 6/9
-# raw_sql: 4/4
+# raw_sql: 5/5
 # code_edges: 8/8
 # eval_capture: 5/5
 # large_page: 2/2
@@ -243,6 +248,36 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+replaceSearchVectorTriggerFunction	keyword_search	yes	1	no	yes	yes	serves
+backfillSearchVectors	keyword_search	yes	1	no	yes	yes	serves
+ensureFactsKeywordIndex	keyword_search	yes	1	no	yes	yes	serves
+renameSource	sources	yes	2	no	yes	yes	serves
+advanceSourceCommit	sources	yes	1	no	yes	yes	serves
+readDoctorSources	sources	yes	1	no	yes	yes	serves
+listGuestSourceRows	sources	yes	1	no	yes	yes	serves
+listCheckoutRoots	sources	yes	2	no	yes	yes	serves
+listPendingRoster	sources	yes	2	no	yes	yes	serves
+countDefaultSourceFiles	sources	yes	1	no	yes	yes	serves
+listAdoptedSkillPackSourceIds	sources	yes	1	no	yes	yes	serves
+listTrustClaimTargets	sources	yes	1	no	yes	yes	serves
+listStaleSyncSourceIds	sources	yes	1	no	yes	yes	serves
+readSoleSourceId	sources	yes	1	no	yes	yes	serves
+lockAllSourceRows	sources	yes	1	no	yes	yes	serves
+readSourceChunkerVersion	sources	yes	1	no	yes	yes	serves
+setSourceChunkerVersion	sources	yes	1	no	yes	yes	serves
+writeSourceUpstreamObservation	sources	yes	1	no	yes	yes	serves
+countZeroWeightWithTakes	salience	yes	1	no	yes	yes	serves
+insertVolunteerEvents	telemetry	yes	1	no	yes	yes	serves
+readVolunteerUsage	telemetry	yes	2	no	yes	yes	serves
+deleteVolunteerEventsOlderThan	telemetry	yes	1	no	yes	yes	serves
+logChatUsage	telemetry	yes	3	no	yes	yes	serves
+readChatUsage	telemetry	yes	3	no	yes	yes	serves
+listMalformedReaderPages	access_control	yes	1	no	yes	yes	serves
+listUnknownReaders	access_control	yes	1	no	yes	yes	serves
+listRecentReaderNarrowings	access_control	yes	1	no	yes	yes	serves
+listPageAccessKeys	access_control	yes	1	no	yes	yes	serves
+hasOAuthBoundSourceColumn	access_control	yes	1	no	yes	yes	serves
+listDanglingOAuthClients	access_control	yes	1	no	yes	yes	serves
 readDreamJobStatus	dream_config_direct	yes	2	no	yes	yes	serves
 ensureDreamMapConfigRow	dream_config_direct	yes	1	no	yes	yes	serves
 lockDreamMapConfigRow	dream_config_direct	yes	1	no	yes	yes	serves
@@ -724,6 +759,7 @@ readBeliefStateRows	belief_ledger	no	0	no	-	-	-
 readBeliefFactsById	belief_ledger	no	0	no	-	-	-
 readNotifierStatusRows	persistence_journal	no	0	no	-	-	-
 hasNotifierCoverage	persistence_journal	no	0	no	-	-	-
+recordHeldGenerationRow	persistence_journal	yes	1	no	yes	yes	serves
 writeOpCheckpointKeys	persistence_journal	yes	1	no	yes	yes	serves
 appendOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 deleteOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
@@ -876,7 +912,7 @@ applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
 listAllPageRefs	pages	yes	1	yes	yes	yes	serves
 listAllSources	pages	yes	5	no	yes	yes	serves
 updateSourceConfig	pages	yes	18	no	yes	yes	serves
-getSource	pages	yes	7	no	yes	yes	serves
+getSource	pages	yes	8	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listLocalPathSources	pages	no	0	no	-	-	-
 listSourceRoutingRows	pages	no	0	no	-	-	-
@@ -977,6 +1013,18 @@ getPageTimestamps	links	yes	1	no	yes	yes	serves
 getEffectiveDates	links	yes	6	no	yes	yes	serves
 getSalienceScores	links	yes	9	yes	yes	yes	serves
 findOrphanPages	links	yes	1	yes	yes	yes	serves
+writeLinkRelationshipState	links	yes	1	no	yes	yes	serves
+writeManualLinkTransitions	links	yes	1	no	yes	yes	serves
+moveTwinRelationships	links	yes	1	no	yes	yes	serves
+probePageTypes	links	yes	1	no	yes	yes	serves
+readLongPageSizes	links	yes	1	no	yes	yes	serves
+listAttendedOriginSlugs	links	yes	1	no	yes	yes	serves
+linkRelationshipKeysForPages	links	yes	2	no	yes	yes	serves
+staleLinkRelationshipKeys	links	yes	1	no	yes	yes	serves
+removeManualLinkTransitions	links	yes	1	no	yes	yes	serves
+edgeValidityCounts	links	yes	1	no	yes	yes	serves
+listPageStatusByRef	links	yes	2	no	yes	yes	serves
+readPageReferenceDate	links	yes	1	no	yes	yes	serves
 addTag	tags	yes	10	yes	yes	yes	serves
 removeTag	tags	yes	1	no	yes	yes	serves
 pruneFrontmatterTags	tags	yes	1	no	yes	yes	serves
@@ -1028,6 +1076,10 @@ addSynthesisEvidence	takes	yes	2	no	yes	yes	serves
 listActiveTakesForPages	takes	yes	2	no	yes	yes	serves
 matchTakeRows	takes	yes	1	no	yes	yes	refuses:takes
 deleteTakeRows	takes	yes	1	no	yes	yes	refuses:takes
+countOffGridTakeWeights	takes	yes	2	no	yes	yes	serves
+listTakeRowsForPage	takes	yes	1	no	yes	yes	serves
+listHeldFenceTakeRows	takes	yes	1	no	yes	yes	serves
+readTakeRowTrust	takes	yes	1	no	yes	yes	serves
 findTakeId	takes	no	0	no	-	-	-
 getDreamVerdict	dream	yes	1	yes	yes	yes	serves
 putDreamVerdict	dream	yes	1	yes	yes	yes	serves
@@ -1123,6 +1175,7 @@ runMigration	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 executeRaw	raw_sql	yes	7	yes	yes	yes	refuses:raw_sql
 executeRawDirect	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 keywordBoundedRead	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
+listCatalogForeignKeys	raw_sql	yes	1	no	yes	yes	serves
 addCodeEdges	code_edges	yes	3	yes	yes	yes	serves
 deleteCodeEdgesForChunks	code_edges	yes	1	no	yes	yes	serves
 getCallersOf	code_edges	yes	3	no	yes	yes	serves

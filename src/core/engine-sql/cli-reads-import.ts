@@ -1,4 +1,4 @@
-import type {StoredTimelineRow} from '../engine.ts';
+import type { StoredTimelineRow } from '../engine.ts';
 /**
  * The reads the CLI import and extract paths ran through `executeRaw` before they had typed members
  * (docs/research/rust-cli-executeraw-map.md, "Source lists and source rows", "Guest-source checks", "Extract reads").
@@ -178,3 +178,7 @@ export async function listStoredTimelineRows(exec: LegacyUnscopedRead, sourceId:
       JOIN pages p ON p.id = t.page_id
       WHERE p.source_id = $1 AND p.slug = $2 AND t.event_page_id IS NULL`, [sourceId, slug]);
 }
+
+
+
+export * from './cli-reads-import-part6a.ts';

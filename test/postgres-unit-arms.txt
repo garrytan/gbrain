@@ -1212,3 +1212,12 @@ test/write-through-leak-guard-alias-7203.test.ts
 test/writer-admin-state-embed-lease.test.ts
 test/writer-status-movement-not-read-gbra130.test.ts
 test/writer-status-owner-backends.test.ts
+test/engine-parity/part6-sources-proof.test.ts
+test/engine-parity/part6-chunks-proof.test.ts
+test/engine-parity/part6-links-proof.test.ts
+test/engine-parity/part6-takes-proof.test.ts
+test/engine-parity/part6-telemetry-proof.test.ts
+test/engine-parity/part6-access-control-proof.test.ts
+test/engine-parity/part6-keyword-proof.test.ts
+test/engine-parity/part6-catalog-proof.test.ts
+test/part6-source-lock-invariant.test.ts

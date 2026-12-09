@@ -1,4 +1,4 @@
-import {rehomeNeedsRederiveSql} from '../facts/purge-schema.ts';
+import { rehomeNeedsRederiveSql } from '../facts/purge-schema.ts';
 /**
  * Sources: one SQL implementation for both engines (refactor wave 1,
  * W1-extended). Statement text is PostgresEngine's master text (SQL-text
@@ -472,3 +472,11 @@ export async function listSourceIds(exec: LegacyUnscopedRead): Promise<string[]>
   const rows = await exec.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id COLLATE "C"');
   return rows.map(r => r.id);
 }
+
+
+
+export * from './sources-producers6a.ts';
+
+export * from './sources-part6a.ts';
+
+export * from './sources-producers6a.ts';

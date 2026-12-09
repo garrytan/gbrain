@@ -114,3 +114,7 @@ export async function refreshRelationshipsSql(exec: Exec, keys: Iterable<Relatio
   if (rows.length === 0) return 0;
   return writeLinkRelationshipState(exec, buildRelationshipStateWrite(rows, await readLinkRelationshipEvidence(exec, rows)));
 }
+
+export * from './link-temporal-part6a.ts';
+
+export * from './link-temporal-producers6a.ts';
