@@ -545,7 +545,11 @@ export async function resolveEntitiesToPointers(
       }
     }
     const display = displayForRow(row, displayByNorm);
-    const synopsis = safeSynopsis((await overlaidBoundedRows(engine, [row]))[0]!);
+    const bounded = (await overlaidBoundedRows(engine, [row]))[0]!;
+    // C3-4: a remote caller's synopsis is cut from the body with citation blocks naming pages it cannot read dropped.
+    const synopsis = safeSynopsis(opts.forCaller === true
+      ? { ...bounded, compiled_truth: await (await import('../ops/timeline-quote.ts')).withoutHiddenSourceBullets({ engine }, row.source_id, bounded.compiled_truth ?? '') }
+      : bounded);
     pointers.push({ display, slug, source_id, synopsis, arm, confidence: ARM_CONFIDENCE[arm], matchedNorm, ...trust.get(pageKey({ source_id, slug })) });
     if (pointers.length >= maxPointers) break;
   }

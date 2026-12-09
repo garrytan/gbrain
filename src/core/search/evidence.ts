@@ -176,11 +176,12 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
   for (const row of rows) {
     const id = Number(row.page_id);
     const state = states.get(id);
-    // Nothing hidden for this caller (unknown page, or a page whose every citation it can read): bytes unchanged.
-    if ('clean' in state || !('hasHidden' in state) || !state.hasHidden) { out.push(row); continue; } // nothing hidden for this caller
-    if (state === undefined) { out.push({ ...row, ...(text ? { chunk_text: '' } : {}) }); continue; } // unknown page: fail closed
+    // A page whose row the caller cannot even resolve fails closed: the row stays, its text does not.
+    if (state === undefined) { out.push({ ...row, ...(row.chunk_text ? { chunk_text: '' } : {}) }); continue; }
     const sourceId = refs.get(id)?.source_id ?? 'default';
     const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
+    // Nothing hidden for this caller (a segmented page it can cut safely, or a page whose every citation it can read): bytes unchanged.
+    if ('clean' in state || !('hasHidden' in state) || !state.hasHidden) { out.push(row); continue; }
     if ('segHidden' in state) {
       // A segmented page with a hidden citation cannot be cut safely for this caller: the hit stays, the text does not.
       if (!keyword) out.push({ ...row, chunk_text: '' });

@@ -14,7 +14,12 @@ import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transc
  * or none for a trusted local read. A read that passes it hands its rows to quoteTimelineRows with `sourcesFiltered`.
  */
 export async function sourceMentionPolicy(ctx: Pick<OperationContext, 'engine' | 'remote' | 'applyRemoteReadPolicy'>): Promise<{ hideSourceMentions?: 'read' | 'access' }> {
-  return ctx.remote !== false || ctx.applyRemoteReadPolicy ? { hideSourceMentions: await remoteReadPolicyPart(ctx.engine) } : {};
+  if (ctx.remote === false && ctx.applyRemoteReadPolicy !== true) return {};
+  // Only the SQL engines carry the WHERE-clause conjunct. Another engine keeps the exact refusal
+  // order its replays pin (the Rust store refuses by capability, not by this option), and
+  // quoteTimelineRows' fallback filter still answers for it row by row.
+  if (ctx.engine.kind !== 'pglite' && ctx.engine.kind !== 'postgres') return {};
+  return { hideSourceMentions: await remoteReadPolicyPart(ctx.engine) };
 }
 
 export async function quoteTimelineRows<T extends { page_id: number; summary: string; detail?: string | null; source?: string | null; trust_tier: string | null }>(

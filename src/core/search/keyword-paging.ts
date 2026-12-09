@@ -204,6 +204,28 @@ export function withCountMeta(meta: Record<string, unknown>, extra: { meta: Reco
   return { ...meta, ...extra.meta, degraded: [...((meta.degraded as unknown[] | undefined) ?? []), extra.degraded] };
 }
 
+/**
+ * C3-6: the keyword count runs engine-shared SQL over canonical text, so a page whose only match is citation
+ * text this remote caller cannot read still counts — an existence oracle. The count statement cannot take a
+ * per-caller visibility conjunct cheaply (citation-block visibility is parsed in TypeScript, and the Rust
+ * engine serves the same member), so the count gives up the delivered-page rows the hidden-citation filter
+ * dropped instead. Residual oracle: a page past the delivered page still counts, and a non-keyword match
+ * keeps its row with the text withheld.
+ */
+export function keywordCountLessHidden(count: Promise<KeywordCount>, dropped: ReadonlySet<number>): Promise<KeywordCount> {
+  return count.then((c) => (dropped.size === 0 || !('total' in c) || typeof c.total !== 'number' ? c : { ...c, total: Math.max(0, c.total - dropped.size) }));
+}
+
+/** The distinct page ids the `before` enumeration held that `after` lost — the rows a filter pass dropped. */
+export function droppedFilterPages(pairs: Array<[SearchResult[], SearchResult[]]>): Set<number> {
+  const out = new Set<number>();
+  for (const [before, after] of pairs) {
+    const kept = new Set(after.map(r => Number(r.page_id)));
+    for (const r of before) if (!kept.has(Number(r.page_id))) out.add(Number(r.page_id));
+  }
+  return out;
+}
+
 /** Response meta for the hybrid path: `keyword_total` / `keyword_truncated`, or the unavailable stage. `entityResolved`: the query names an entity or fanned out to another name. */
 export function keywordCountMeta(count: KeywordCount, shownThrough: number, entityResolved = false, unlisted: string[] = []): { meta: Record<string, unknown>; degraded?: DegradedStageEntry } {
   if ('unavailable' in count) {

@@ -134,6 +134,15 @@ for (const kind of testBackends()) {
   }, 180_000);
   afterAll(async () => { await close(); });
 
+  test(`a search row with no resolvable page fails closed, not with a crash (${kind})`, async () => {
+    const { withoutHiddenCitationHits } = await import('../src/core/search/evidence.ts');
+    const rows = [{ slug: 'people/ghost-parent', page_id: 999_999_999, chunk_text: 'canary orphan chunk text', score: 1 } as never];
+    const filtered = await withoutHiddenCitationHits({ engine, remote: true, applyRemoteReadPolicy: true } as never, { match: 'hybrid' }, rows);
+    expect(filtered.length).toBe(1);
+    expect({ text: (filtered[0] as { chunk_text?: string }).chunk_text, leak: JSON.stringify(filtered).includes('canary orphan chunk text') })
+      .toEqual({ text: '', leak: false });
+  }, 180_000);
+
   for (const [surface, surfaceParams, redactions] of ALL_SURFACES) test(`hidden citation text is filtered from ${surface} (${kind})`, async () => {
     const op = surface.startsWith('search') ? 'search' : surface.startsWith('get_versions') ? 'get_versions' : surface.startsWith('get_chunks') ? 'get_chunks' : 'get_page';
     const params = surfaceParams.__around === true ? { slug: surfaceParams.slug, around_chunk_id: aroundChunkId } : surfaceParams;

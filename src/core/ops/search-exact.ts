@@ -72,6 +72,57 @@ async function withoutHeldSnippets<M extends ExactMatch>(engine: BrainEngine, ma
   });
 }
 
+/**
+ * C3-4: a snippet cut from a citation block naming a page this remote caller cannot read discloses that
+ * page's text. Each snippet is re-cut to the text its page shows this caller (visibleCanon +
+ * visibleChunkTextFor); a snippet with no provably visible text goes, and a match whose every snippet goes
+ * goes with it (matching_chunks loses the chunks that matched only through hidden text). Local callers keep
+ * their exact bytes, and so does every caller who can read each cited page (nothing hidden — bytes unchanged).
+ */
+async function withoutHiddenExactSnippets(ctx: OperationContext, matches: ExactMatch[], find: (text: string) => [number, number] | null): Promise<ExactMatch[]> {
+  if (!matches.length) return matches;
+  const ids = [...new Set(matches.map(m => m.page_id))];
+  const refs = new Map((await ctx.engine.executeRaw<{ id: unknown; slug: string; source_id: string; body_storage: string | null }>(
+    'SELECT id, slug, source_id, body_storage FROM pages WHERE id = ANY($1)', [ids])).map(r => [Number(r.id), r] as const));
+  const { visibleCanon, visibleChunkTextFor, segmentedDocHidden } = await import('./timeline-quote.ts');
+  const canons = new Map<number, { canon: string[]; hasHidden: boolean }>();
+  const out: ExactMatch[] = [];
+  for (const match of matches) {
+    const ref = refs.get(match.page_id);
+    if (!ref) continue; // fail closed: a page this caller cannot even resolve keeps neither match nor snippet
+    if (ref.body_storage === 'segmented') {
+      // A segmented page with a citation this caller cannot read cannot be cut safely: its snippets go.
+      if (match.snippets.length) {
+        const body = await (await import('../page-body/read-range.ts')).openSegmentedBody(ctx.engine, { pageId: match.page_id });
+        const seg = await segmentedDocHidden(ctx, ref.source_id, await (await import('../page-window/segmented.ts')).segmentedReadDocument(ctx.engine, body));
+        if (seg) continue;
+      }
+      out.push(match);
+      continue;
+    }
+    let state = canons.get(match.page_id);
+    if (!state) {
+      const snap = await ctx.engine.readPageSnapshot(ref.slug, { sourceId: ref.source_id });
+      const truth = snap?.page.compiled_truth ?? '';
+      const timeline = snap?.page.timeline ?? '';
+      const canon = snap?.page ? await visibleCanon(ctx, ref.source_id, truth, timeline) : [];
+      state = { canon, hasHidden: !!snap?.page && (canon[0] !== truth || canon[1] !== timeline) };
+      canons.set(match.page_id, state);
+    }
+    const snippets: ExactMatch['snippets'] = [];
+    for (const s of match.snippets) {
+      const text = await visibleChunkTextFor(ctx, ref.source_id, s.text, state.canon);
+      // The match is the phrase: a snippet whose visible text no longer contains it (its only occurrence sat
+      // inside the dropped citation block) would confirm the phrase without showing it, so it goes too.
+      if (text && find(text)) snippets.push(text === s.text ? s : { ...s, text });
+    }
+    const dropped = match.snippets.length - snippets.length;
+    if (!snippets.length) continue;
+    out.push(dropped > 0 ? { ...match, matching_chunks: Math.max(snippets.length, match.matching_chunks - dropped), snippets } : { ...match, snippets });
+  }
+  return out;
+}
+
 function parseParams(ctx: OperationContext, p: Record<string, unknown>) {
   const bad = (param: string, message: string, example: unknown) =>
     invalidParam(ctx, 'search_exact', param, 'search_exact: ' + message, { def: search_exact.params[param], example });
@@ -162,9 +213,10 @@ const search_exact: Operation = {
       const o = folded.indexOf(needle);
       return o === -1 ? null : [at[o]!, at[o + needle.length - 1]! + 1];
     };
-    const visible = worldOnlyFacts(ctx.remote)
+    const held = worldOnlyFacts(ctx.remote)
       ? pattern ? await withoutHeldSnippets(ctx.engine, result.matches, find) : []
       : result.matches;
+    const visible = ctx.remote === false ? held : await withoutHiddenExactSnippets(ctx, held, find);
     const matches = await stampPageTrust(ctx.engine, visible.map(m => ({ ...m, chunk_text: m.snippets.map(s => s.text).join('\n') })), floor);
     // GST-687: an untrusted reader gets a chat page's snippets, or snippets below the owner's tier, quoted (tool calls summarized on a chat page).
     const { quotePageText, quotesStored } = await import('../search/transcript-quote.ts');

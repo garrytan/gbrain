@@ -14,7 +14,7 @@ import { storeCall, takeOptions, type StoreMember } from './common.ts';
 // engines apply a privacy filter for it, so it refuses.
 const UNREAD_SCOPE = ['requireSafeChunks', 'minTrust', 'suppressFlagged'] as const;
 // getTimelineForDate ignores `kind` and getSince ignores `week` on PGLite; the store ignores them the same way.
-const CHRONICLE = ['week', 'kind', 'limit', 'sourceId', 'sourceIds'] as const;
+const CHRONICLE = ['week', 'kind', 'limit', 'sourceId', 'sourceIds', 'hideSourceMentions'] as const; // hideSourceMentions ignored: the TS caller filters rows itself
 
 export const getTimelineForDate: StoreMember<[date: string, opts?: ChronicleTimelineOpts], ChronicleTimelineRow[]> = (brain, date, opts) => {
   const options = takeOptions('getTimelineForDate', opts, CHRONICLE, UNREAD_SCOPE);
@@ -27,7 +27,7 @@ export const getSince: StoreMember<[date: string, opts?: ChronicleTimelineOpts],
 };
 
 export const getOnThisDay: StoreMember<[opts?: PageReadScope & { date?: string; limit?: number }], ChronicleTimelineRow[]> = (brain, opts) => {
-  const options = takeOptions('getOnThisDay', opts, ['date', 'limit', 'sourceId', 'sourceIds'], UNREAD_SCOPE);
+  const options = takeOptions('getOnThisDay', opts, ['date', 'limit', 'sourceId', 'sourceIds', 'hideSourceMentions'], UNREAD_SCOPE);
   return storeCall({ member: 'getOnThisDay' }, () => brain.getOnThisDay(options));
 };
 

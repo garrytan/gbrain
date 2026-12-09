@@ -119,15 +119,16 @@ const get_timeline: Operation = {
     const before = typeof p.before === 'string' ? p.before : typeof p.until === 'string' ? p.until : undefined;
     const limit = typeof p.limit === 'number' ? p.limit : undefined;
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
+    const policy = await sourceMentionPolicy(ctx);
     const entries = await ctx.engine.getTimeline(p.slug as string, {
       ...scope,
       ...(after ? { after } : {}),
       ...(before ? { before } : {}),
       ...(limit !== undefined ? { limit } : {}),
       eligibility,
-      ...await sourceMentionPolicy(ctx),
+      ...policy,
     });
-    return quoteTimelineRows(ctx, p.slug as string, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => (e as { id: number }).id), { sourcesFiltered: true });
+    return quoteTimelineRows(ctx, p.slug as string, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => (e as { id: number }).id), { sourcesFiltered: policy.hideSourceMentions !== undefined });
   },
   scope: 'read',
   cliHints: { name: 'timeline', positional: ['slug'] },

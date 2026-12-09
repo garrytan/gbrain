@@ -42,7 +42,8 @@ function redactDiaryTimeline<
  * and an event projection's `kind` (its event page's frontmatter) quoted by that event page's type and tier (#8384).
  */
 async function remoteTimeline(ctx: OperationContext, rows: ChronicleTimelineRow[]) {
-  const quoted = await quoteTimelineRows(ctx, r => r.page_slug, redactDiaryTimeline(ctx, rows), { sourcesFiltered: true });
+  const policy = await sourceMentionPolicy(ctx);
+  const quoted = await quoteTimelineRows(ctx, r => r.page_slug, redactDiaryTimeline(ctx, rows), { sourcesFiltered: policy.hideSourceMentions !== undefined });
   const events = quoted.flatMap(r => (r.kind ? [Number(r.event_page_id)] : []));
   if (ctx.remote === false || events.length === 0) return quoted;
   const pages = new Map((await ctx.engine.executeRaw<{ id: number | string; type: string | null; trust_tier: string | null }>(
