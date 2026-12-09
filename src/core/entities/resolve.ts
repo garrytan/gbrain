@@ -237,6 +237,28 @@ export function sameEntityName(reference: string, candidateTitle: string | null 
  * and a merged company or a superseded decision is still a record of its own
  * unless it names a target.
  */
+const RETIRED_STATUS_RE = /(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)/i;
+
+/** True when frontmatter names an explicit `superseded_by` or `merged_into` redirect target. */
+export function hasExplicitRedirect(frontmatter: Record<string, unknown> | null | undefined): boolean {
+  if (!frontmatter || typeof frontmatter !== 'object') return false;
+  return (typeof frontmatter.superseded_by === 'string' && frontmatter.superseded_by.trim() !== '')
+    || (typeof frontmatter.merged_into === 'string' && frontmatter.merged_into.trim() !== '');
+}
+
+/** JS mirror of `retiredPageSql` for in-memory frontmatter checks. */
+export function isRetiredPageFrontmatter(frontmatter: Record<string, unknown> | null | undefined): boolean {
+  if (!frontmatter || typeof frontmatter !== 'object') return false;
+  const canonical = frontmatter.canonical;
+  if (canonical === false || (typeof canonical === 'string' && ['false', 'no'].includes(canonical.toLowerCase()))) {
+    return true;
+  }
+  if (typeof frontmatter.superseded_by === 'string' && frontmatter.superseded_by.trim() !== '') return true;
+  if (typeof frontmatter.merged_into === 'string' && frontmatter.merged_into.trim() !== '') return true;
+  if (typeof frontmatter.status === 'string' && RETIRED_STATUS_RE.test(frontmatter.status)) return true;
+  return false;
+}
+
 export function retiredPageSql(p: string): string {
   return `(lower(COALESCE(${p}.frontmatter->>'canonical', '')) IN ('false', 'no')
     OR btrim(COALESCE(${p}.frontmatter->>'superseded_by', '')) <> ''
@@ -283,6 +305,43 @@ export async function followRetirement(
     if (!row) return null;
     if (!row.retired) return { slug: row.slug, type: row.type };
     current = row.target ? redirectSlug(row.target) : null;
+  }
+  return null;
+}
+
+/**
+ * Given a page already fetched by `getPage`, return its live canonical slug:
+ * returns `slug` immediately when not retired (0 extra queries), or follows
+ * `superseded_by` / `merged_into` up to `MAX_RETIREMENT_HOPS` with cycle guard.
+ * Returns null on dead-ends, cycles, or hop-cap overflow (never the retired slug).
+ */
+export async function resolveLivePageSlug(
+  engine: Pick<BrainEngine, 'getPage'> & Partial<Pick<BrainEngine, 'executeRaw'>>,
+  slug: string,
+  page: { source_id?: string; frontmatter?: Record<string, unknown> | null },
+  sourceId?: string,
+): Promise<string | null> {
+  if (!isRetiredPageFrontmatter(page.frontmatter)) return slug;
+  const scope = sourceId ?? page.source_id ?? 'default';
+  if (typeof engine.executeRaw === 'function') {
+    const live = await followRetirement(engine as BrainEngine, scope, slug);
+    return live?.slug ?? null;
+  }
+  const seen = new Set<string>([slug]);
+  let current: { frontmatter?: Record<string, unknown> | null } | null = page;
+  while (current && seen.size <= MAX_RETIREMENT_HOPS) {
+    const fm = current.frontmatter;
+    const rawTarget =
+      (typeof fm?.superseded_by === 'string' && fm.superseded_by.trim()) ||
+      (typeof fm?.merged_into === 'string' && fm.merged_into.trim()) ||
+      '';
+    const next = rawTarget ? redirectSlug(rawTarget) : null;
+    if (!next || seen.has(next)) return null;
+    seen.add(next);
+    const nextPage = await engine.getPage(next, { sourceId: scope }); // gbrain-allow-unscoped-getpage: scoped to resolved source
+    if (!nextPage) return null;
+    if (!isRetiredPageFrontmatter(nextPage.frontmatter)) return next;
+    current = nextPage;
   }
   return null;
 }

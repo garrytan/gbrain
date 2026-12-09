@@ -1,0 +1,266 @@
+/**
+ * #11255 (GST-5957): Retired (merged_into / superseded_by / canonical: false) meeting pages
+ * must not produce attendee links, meeting-timeline entries, or chronicle extractions.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { extractPageLinks, makeResolver } from '../src/core/link-extraction.ts';
+import { extractLinksFromFile } from '../src/commands/extract.ts';
+import { extractTimelineFromMeetings } from '../src/core/extract-timeline-from-meetings.ts';
+import { buildGazetteer } from '../src/core/by-mention.ts';
+import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
+import { runChronicleBackfill } from '../src/core/chronicle/backfill.ts';
+import { isChronicleEligible } from '../src/core/chronicle/eligibility.ts';
+import { decideChronicle, RETIRE_REASONS } from '../src/core/chronicle/ledger.ts';
+import { chronicleBackstopReceipt } from '../src/core/chronicle/reasons.ts';
+import { runBackfillAttended } from '../src/core/repair/backfill-attended.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+
+let engine: PGLiteEngine;
+const TODAY = new Date().toISOString().slice(0, 10);
+const MEETING_BODY = [
+  '## Attendees',
+  '- Alice Example',
+  '',
+  'Alice Example and Bob Example reviewed the release schedule and agreed on the Q4 delivery plan.',
+  'They documented every milestone and follow-up item for the team.',
+].join('\n');
+
+beforeAll(async () => {
+  engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+}, 120_000);
+
+afterAll(async () => {
+  if (engine) await engine.disconnect();
+}, 60_000);
+
+beforeEach(async () => {
+  await resetPgliteState(engine);
+  await engine.putPage('people/alice-example', {
+    type: 'person',
+    title: 'Alice Example',
+    compiled_truth: 'Alice Example profile.',
+    timeline: '',
+    frontmatter: {},
+  });
+  await engine.putPage('people/bob-example', {
+    type: 'person',
+    title: 'Bob Example',
+    compiled_truth: 'Bob Example profile.',
+    timeline: '',
+    frontmatter: {},
+  });
+});
+
+describe('#11255 — retired meeting pages skipped across attendee links, timeline, and chronicle', () => {
+  test('attendee link extraction (DB, FS, and backfill-attended) skips retired meetings', async () => {
+    const liveFm = { attendees: ['Alice Example'], date: TODAY };
+    const retiredMergedFm = { attendees: ['Alice Example'], date: TODAY, merged_into: 'meetings/sync-live' };
+    const retiredSupersededFm = { attendees: ['Alice Example'], date: TODAY, superseded_by: 'meetings/sync-live' };
+    const retiredNonCanonicalFm = { attendees: ['Alice Example'], date: TODAY, canonical: false };
+
+    await engine.putPage('meetings/sync-live', {
+      type: 'meeting',
+      title: 'Team Sync',
+      compiled_truth: MEETING_BODY,
+      timeline: '',
+      frontmatter: liveFm,
+      effective_date: new Date('2026-04-20T00:00:00.000Z'),
+    });
+    await engine.putPage('meetings/sync-retired', {
+      type: 'meeting',
+      title: 'Team Sync Duplicate',
+      compiled_truth: MEETING_BODY,
+      timeline: '',
+      frontmatter: retiredMergedFm,
+      effective_date: new Date('2026-04-20T00:00:00.000Z'),
+    });
+
+    const resolver = makeResolver(engine, { mode: 'batch', sourceId: 'default' });
+    const targetType = (slug: string) => (slug.startsWith('people/') ? 'person' : 'meeting');
+
+    const liveExtracted = await extractPageLinks('meetings/sync-live', MEETING_BODY, liveFm, 'meeting', resolver, { targetType });
+    expect(liveExtracted.candidates.some(c => c.linkType === 'attended')).toBe(true);
+
+    for (const [slug, fm] of [
+      ['meetings/sync-retired', retiredMergedFm],
+      ['meetings/sync-superseded', retiredSupersededFm],
+      ['meetings/sync-noncanonical', retiredNonCanonicalFm],
+    ] as const) {
+      const extracted = await extractPageLinks(slug, MEETING_BODY, fm, 'meeting', resolver, { targetType });
+      expect(extracted.candidates.filter(c => c.linkType === 'attended'), slug).toEqual([]);
+    }
+
+    // FS extraction path (extractLinksFromFile)
+    const allSlugs = new Set(['people/alice-example', 'people/bob-example', 'meetings/sync-live', 'meetings/sync-retired']);
+    const pageTypes = new Map([
+      ['people/alice-example', 'person'],
+      ['people/bob-example', 'person'],
+      ['meetings/sync-live', 'meeting'],
+      ['meetings/sync-retired', 'meeting'],
+    ]);
+    const retiredMd = [
+      '---',
+      'type: meeting',
+      'title: Team Sync Duplicate',
+      'merged_into: meetings/sync-live',
+      'attendees:',
+      '  - Alice Example',
+      '---',
+      '',
+      MEETING_BODY,
+    ].join('\n');
+    const fsLinks = await extractLinksFromFile('meetings/sync-retired.md', retiredMd, allSlugs, {
+      includeFrontmatter: true,
+      pageTypes,
+    });
+    expect(fsLinks.filter(l => l.link_type === 'attended')).toEqual([]);
+
+    // backfill-attended repair path
+    const backfill = await runBackfillAttended(engine, { apply: true, sourceId: 'default' });
+    expect(backfill.edges_inserted).toBeGreaterThan(0);
+    const attendedTargets = await engine.executeRaw<{ to_slug: string }>(
+      `SELECT t.slug AS to_slug
+         FROM links l
+         JOIN pages t ON t.id = l.to_page_id
+        WHERE l.link_type = 'attended'
+        ORDER BY t.slug`,
+    );
+    expect(attendedTargets.map(r => r.to_slug)).toEqual(['meetings/sync-live']);
+  }, 60_000);
+
+  test('extractTimelineFromMeetings skips retired meetings (both attended links and body mentions)', async () => {
+    await engine.putPage('meetings/sync-live', {
+      type: 'meeting',
+      title: 'Team Sync',
+      compiled_truth: 'Discussed roadmap with Bob Example.',
+      timeline: '',
+      frontmatter: { date: '2026-04-20' },
+      effective_date: new Date('2026-04-20T00:00:00.000Z'),
+    });
+    await engine.putPage('meetings/sync-retired', {
+      type: 'meeting',
+      title: 'Team Sync Copy',
+      compiled_truth: 'Discussed roadmap with Bob Example.',
+      timeline: '',
+      frontmatter: { date: '2026-04-20', merged_into: 'meetings/sync-live' },
+      effective_date: new Date('2026-04-20T00:00:00.000Z'),
+    });
+    await engine.addLinksBatch([
+      { from_slug: 'people/alice-example', to_slug: 'meetings/sync-live', link_type: 'attended', link_source: 'manual' },
+      { from_slug: 'people/alice-example', to_slug: 'meetings/sync-retired', link_type: 'attended', link_source: 'manual' },
+    ]);
+
+    const gazetteer = await buildGazetteer(engine);
+    const res = await extractTimelineFromMeetings(engine, { gazetteer });
+    expect(res.meetings_scanned).toBe(1);
+
+    const aliceTimeline = await engine.getTimeline('people/alice-example', { sourceId: 'default' });
+    const bobTimeline = await engine.getTimeline('people/bob-example', { sourceId: 'default' });
+    expect(aliceTimeline.map(t => t.source)).toEqual(['extract-timeline-from-meetings:meetings/sync-live']);
+    expect(bobTimeline.map(t => t.source)).toEqual(['extract-timeline-from-meetings:meetings/sync-live']);
+  }, 60_000);
+
+  test('chronicle eligibility, discovery, phase execution, and backfill skip retired meeting pages', async () => {
+    const elig = isChronicleEligible({
+      type: 'meeting',
+      slug: 'meetings/sync-retired',
+      body: MEETING_BODY,
+      frontmatter: { date: TODAY, merged_into: 'meetings/sync-live' },
+    });
+    expect(elig).toEqual({ ok: false, reason: 'retired_page' });
+
+    const decision = decideChronicle({
+      page: {
+        type: 'meeting',
+        slug: 'meetings/sync-retired',
+        compiled_truth: MEETING_BODY,
+        frontmatter: { date: TODAY, merged_into: 'meetings/sync-live' },
+      },
+      authority: null,
+      noExtract: false,
+      enabled: true,
+      settings: { recentDays: 30, settleSeconds: 0 },
+      now: new Date(),
+    });
+    expect(decision).toEqual({ state: 'skipped', reason: 'retired_page', nextAttemptAt: null });
+    expect((RETIRE_REASONS as readonly string[]).includes('retired_page')).toBe(true);
+    expect(chronicleBackstopReceipt(decision, { sourceId: 'default', since: TODAY })).toBeUndefined();
+
+    await engine.setConfig('chronicle.auto_settle_seconds', '0');
+    await engine.setConfig('chronicle.activated_at', new Date(Date.now() - 60_000).toISOString());
+
+    await engine.putPage('meetings/sync-live', {
+      type: 'meeting',
+      title: 'Team Sync',
+      compiled_truth: MEETING_BODY,
+      timeline: '',
+      frontmatter: { date: TODAY },
+    });
+    await engine.putPage('meetings/sync-retired', {
+      type: 'meeting',
+      title: 'Team Sync Copy',
+      compiled_truth: MEETING_BODY,
+      timeline: '',
+      frontmatter: { date: TODAY, merged_into: 'meetings/sync-live' },
+    });
+    await engine.putPage('meetings/note-retired', {
+      type: 'note',
+      title: 'Team Sync Note Copy',
+      compiled_truth: MEETING_BODY,
+      timeline: '',
+      frontmatter: { date: TODAY, merged_into: 'meetings/sync-live' },
+    });
+
+    const judgedSlugs: string[] = [];
+    const phaseResult = await runPhaseChronicle(engine, {
+      judge: async (input) => {
+        judgedSlugs.push(input.slug);
+        return {
+          events: [{ when: TODAY, who: ['people/alice-example'], what: 'Alice agreed to the Q4 plan', kind: 'commitment' }],
+        };
+      },
+    });
+    expect(judgedSlugs).toEqual(['meetings/sync-live']);
+    expect(phaseResult.details).toMatchObject({ extracted: 1, events_written: 1 });
+
+    // Backfill dry-run must also exclude retired meeting copies
+    await engine.putPage('meetings/history-live', {
+      type: 'meeting',
+      title: 'Older Sync',
+      compiled_truth: MEETING_BODY,
+      timeline: '',
+      frontmatter: { date: '2025-01-15' },
+    });
+    await engine.putPage('meetings/history-retired', {
+      type: 'meeting',
+      title: 'Older Sync Copy',
+      compiled_truth: MEETING_BODY,
+      timeline: '',
+      frontmatter: { date: '2025-01-15', merged_into: 'meetings/history-live' },
+    });
+    const backfillDry = await runChronicleBackfill(engine, { dryRun: true, sourceId: 'default' });
+    // meetings/sync-live is already extracted; only meetings/history-live is eligible to queue
+    expect(backfillDry.queued).toBe(1);
+
+    // Retiring a previously-extracted meeting retires its orphaned chronicle events without calling the judge
+    await engine.putPage('meetings/sync-live', {
+      type: 'meeting',
+      title: 'Team Sync',
+      compiled_truth: MEETING_BODY,
+      timeline: '',
+      frontmatter: { date: TODAY, merged_into: 'meetings/sync-canonical' },
+    });
+    const retireCalls: string[] = [];
+    const retirePhase = await runPhaseChronicle(engine, {
+      judge: async (input) => {
+        retireCalls.push(input.slug);
+        return { events: [] };
+      },
+    });
+    expect(retireCalls).toEqual([]);
+    expect(retirePhase.details).toMatchObject({ events_retired: 1 });
+  }, 60_000);
+});

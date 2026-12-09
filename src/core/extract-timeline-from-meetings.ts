@@ -10,6 +10,7 @@
 // page would silently drop the second one.
 
 import type { BrainEngine } from './engine.ts';
+import { retiredPageSql } from './entities/resolve.ts';
 import type { TimelineBatchInput } from './engine.ts';
 import { buildGazetteer, findMentionedEntities, type Gazetteer } from './by-mention.ts';
 import { isCrossSourceLinksEnabled } from './link-extraction.ts';
@@ -121,6 +122,7 @@ export async function extractTimelineFromMeetings(
        FROM pages
       WHERE ${MEETING_PAGE_PREDICATE}
         AND deleted_at IS NULL
+        AND NOT ${retiredPageSql('pages')}
         AND ${quarantineFilterFragment('pages')}
         ${sourceFilter}
       ORDER BY effective_date DESC NULLS LAST, slug`,
@@ -146,7 +148,9 @@ export async function extractTimelineFromMeetings(
         AND ${MEETING_EDGE_PREDICATE}
         AND attendee.type = 'person'
         AND meeting.deleted_at IS NULL
-        AND attendee.deleted_at IS NULL`,
+        AND attendee.deleted_at IS NULL
+        AND NOT ${retiredPageSql('meeting')}
+        AND NOT ${retiredPageSql('attendee')}`,
   );
   const attendeesByMeeting = new Map<string, AttendedEdgeRow[]>();
   for (const e of attendedEdges) {
@@ -473,7 +477,7 @@ export async function prepareMeetingTimeline(engine: BrainEngine, row: WriteRequ
     validate: async tx => { await authorizeWrite(tx, row.authority, 'submit_job', row.slug); },
     apply: async tx => {
       const meetings = new Map((await tx.executeRaw<{ id: number; slug: string; title: string; trust_tier: string | null; frontmatter: unknown; folder_restricted: boolean }>(
-        `SELECT id, slug, title, trust_tier, frontmatter, ${folderRestrictedSql('pages')} AS folder_restricted FROM pages WHERE id = ANY($1::int[]) AND deleted_at IS NULL AND ${MEETING_PAGE_PREDICATE}`,
+        `SELECT id, slug, title, trust_tier, frontmatter, ${folderRestrictedSql('pages')} AS folder_restricted FROM pages WHERE id = ANY($1::int[]) AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')} AND ${MEETING_PAGE_PREDICATE}`,
         [[...new Set(queued.map(r => r.meeting_id))]])).map(m => [Number(m.id), m]));
       const current = queued.filter(r => {
         const meeting = meetings.get(r.meeting_id);

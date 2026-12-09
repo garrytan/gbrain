@@ -3,6 +3,7 @@
  * Extracted from link-extraction.ts to keep cross-source exact resolution isolated and testable.
  */
 import type { BrainEngine } from './engine.ts';
+import { resolveLivePageSlug } from './entities/resolve.ts';
 import { isValidSourceId } from './source-id.ts';
 
 export interface QualifiedFrontmatterTarget {
@@ -27,7 +28,7 @@ export function parseQualifiedFrontmatterTarget(value: string): QualifiedFrontma
  * (exact slug or same-source rename alias; zero fuzzy or cross-source fallback).
  */
 export async function resolveQualifiedSlug(
-  engine: Pick<BrainEngine, 'getPage'> & { resolveSlugWithAlias?: (slug: string, sourceId: string) => Promise<string> },
+  engine: Pick<BrainEngine, 'getPage'> & Partial<Pick<BrainEngine, 'executeRaw'>> & { resolveSlugWithAlias?: (slug: string, sourceId: string) => Promise<string> },
   cache: Map<string, string | null>,
   exactSlugCandidates: (raw: string) => string[],
   targetSourceId: string,
@@ -38,15 +39,15 @@ export async function resolveQualifiedSlug(
   for (const candidate of exactSlugCandidates(targetSlug)) {
     const page = await engine.getPage(candidate, { sourceId: targetSourceId }); // gbrain-allow-unscoped-getpage: scoped explicitly to targetSourceId
     if (page) {
-      cache.set(qKey, candidate);
-      return candidate;
+      const live = await resolveLivePageSlug(engine, candidate, page, targetSourceId);
+      if (live) { cache.set(qKey, live); return live; }
+      continue;
     }
     if (typeof engine.resolveSlugWithAlias === 'function') {
       const canonical = await engine.resolveSlugWithAlias(candidate, targetSourceId);
-      if (canonical !== candidate && await engine.getPage(canonical, { sourceId: targetSourceId })) {
-        cache.set(qKey, canonical);
-        return canonical;
-      }
+      const aliased = canonical !== candidate ? await engine.getPage(canonical, { sourceId: targetSourceId }) : null;
+      const live = aliased ? await resolveLivePageSlug(engine, canonical, aliased, targetSourceId) : null;
+      if (live) { cache.set(qKey, live); return live; }
     }
   }
   cache.set(qKey, null);

@@ -21,6 +21,7 @@
 import { randomUUID } from 'crypto';
 import type { BrainEngine } from '../engine.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { retiredPageSql } from '../entities/resolve.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { usageCostUsd } from '../budget/reservation-cost.ts';
@@ -147,6 +148,7 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
                 AND c.extractor_version=$3 AND (c.state='extracted' OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < ${CHRONICLE_DEFAULTS.maxAttempts}))) AS done
          FROM pages p
         WHERE p.deleted_at IS NULL
+          AND NOT ${retiredPageSql('p')}
           AND ${rederiveHiddenSql('pages', 'p')} AND ${quarantineFilterFragment('p')}
           AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)
           AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[]))${scope} AND p.id > $${cursor}

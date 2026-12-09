@@ -28,6 +28,7 @@ import { rangedRelationLines } from '../link-effective.ts';
 import type { TemporalBody } from '../link-temporal-apply.ts';
 import { PageRegexBudget } from '../schema-pack/redos-guard.ts';
 import { collectPlainColonSpeakerKeys, isAttendanceOriginPage, isTranscriptLikeOrigin, transcriptSectionLevelFromHeadings } from '../attendance-extraction.ts';
+import { isRetiredPageFrontmatter } from '../entities/resolve.ts';
 import type { PageType } from '../types.ts';
 import { bodyBlocks, detachedValue, segmentedPassWork, type BodyBlock, type BodyBlockOptions } from './segment-blocks.ts';
 import { commitRuns, derivationScope, keyDigest, planRuns, readRuns, runIdentity, SEGMENT_PIPELINE_VERSIONS, type DeriveRun } from './segment-derive.ts';
@@ -144,6 +145,7 @@ export async function extractSegmentedPageLinks(engine: BrainEngine, page: Segme
   const roleText = opts.roleText ?? await segmentedRoleText(engine, page, opts);
   let plainColonMinSpeakers = opts.plainColonMinSpeakers;
   if (!opts.skipBodyLinks && plainColonMinSpeakers === undefined && resolver.resolveAttendance
+    && !isRetiredPageFrontmatter(page.frontmatter)
     && isAttendanceOriginPage({ type: page.type, slug: page.slug, frontmatter: page.frontmatter })) {
     const isTranscriptLike = isTranscriptLikeOrigin({ type: page.type, slug: page.slug, frontmatter: page.frontmatter });
     const speakers = new Set<string>();
@@ -266,7 +268,7 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
 
   // The chain: each run's chars, role phrases, headings and context digests, read only where no stored output holds
   // for the headings open before it.
-  const attendanceOrigin = isAttendanceOriginPage({ type: page.type, slug: page.slug, frontmatter: page.frontmatter });
+  const attendanceOrigin = !isRetiredPageFrontmatter(page.frontmatter) && isAttendanceOriginPage({ type: page.type, slug: page.slug, frontmatter: page.frontmatter });
   const transcriptLike = isTranscriptLikeOrigin({ type: page.type, slug: page.slug, frontmatter: page.frontmatter });
   const info = new Map<number, RunInfo>();
   let open: Array<string | null> = [];
