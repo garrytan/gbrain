@@ -55,6 +55,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listAudienceAccessMembers',
   'listAccessMemberLinks',
   'listSegmentChunkRows',
+  'readSegmentRegions',
   'listLiveEmbedSegments',
   'readSegmentChunkInputHashes',
   'listSegmentedStaleRows',
