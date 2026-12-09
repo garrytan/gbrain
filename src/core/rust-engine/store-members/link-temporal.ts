@@ -1,7 +1,8 @@
 import type * as LinkTemporalSql from '../../engine-sql/link-temporal.ts';
 import type { RelationshipKey } from '../../link-relationships.ts';
 import { temporalLinkTypes } from '../../link-validity.ts';
-import type { VectorBackfillOpts } from '../../search-vector-backfill.ts';
+import { BACKFILL_RANGE, type VectorBackfillOpts } from '../../search-vector-backfill.ts';
+import { checkpointKey } from '../../backfill-base.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
@@ -56,11 +57,16 @@ export const replaceSearchVectorTriggerFunction: StoreMember<[target: 'pages' | 
 export const backfillSearchVectors: StoreMember<[target: 'pages' | 'chunks', opts: Pick<VectorBackfillOpts, 'lang' | 'checkpoint' | 'tick'>], number> =
   async (brain, target, opts) => {
     storeLanguage('backfillSearchVectors', opts.lang);
-    // The native index already reflects every stored row. Report the rows maintained,
-    // including progress, rather than pretending a populated index contains no work.
+    // The native index already reflects every stored row, but the caller still
+    // needs the SQL backfill's durable cursor: reruns must not report the same
+    // rows again. Its next empty keyset range advances the cursor too.
+    const key = checkpointKey(opts.checkpoint);
+    const saved = Number(await brain.getConfig(key));
+    const cursor = Number.isFinite(saved) && saved > 0 ? saved : 0;
     const counts = await countSearchVectorRows(brain);
-    const count = counts[target];
+    const count = cursor === 0 ? counts[target] : 0;
     if (count > 0) opts.tick?.(count);
+    await storeCall({ member: 'backfillSearchVectors' }, () => brain.setConfig(key, String(cursor + BACKFILL_RANGE)));
     return count;
   };
 
