@@ -93,6 +93,7 @@ for (const backend of testBackends()) {
           expect((await facts(engine, slug)).map(f => [f.fact, f.row_num, f.expired])).toEqual([[FACT_A, 1, false]]);
           await remember(ctx, slug, FACT_B);
           expect(await fenceFacts(engine, slug)).toEqual([FACT_A, FACT_B].sort());
+          expect(await held(engine, slug)).toEqual([]);
           await followUp(ctx, slug);
           expect((await facts(engine, slug)).map(f => [f.fact, f.row_num, f.expired])).toEqual([[FACT_A, 1, false], [FACT_B, 2, false]]);
           expect(await fenceFacts(engine, slug)).toEqual([FACT_A, FACT_B].sort());
@@ -109,6 +110,7 @@ for (const backend of testBackends()) {
         await publishManagedEntityFacts(engine, 'default', slug, [{ fact: FACT_B, kind: 'fact', notability: 'medium', source: 'test-extractor',
           visibility: 'world', validFrom: new Date('2026-01-01'), sessionId: null, confidence: 1 } as never]);
         expect(await fenceFacts(engine, slug)).toEqual([FACT_A, FACT_B].sort());
+        expect(await held(engine, slug)).toEqual([]);
         await op(ctx, 'add_tag', { slug, tag: 'example' });
         expect((await facts(engine, slug)).map(f => [f.fact, f.row_num, f.expired])).toEqual([[FACT_A, 1, false], [FACT_B, 2, false]]);
         expect(await held(engine, slug)).toEqual([]);
@@ -124,6 +126,7 @@ for (const backend of testBackends()) {
           visibility: 'world', source: 'chat' } as never, { source_id: 'default' }), TEST_WRITE_ATTRIBUTION));
         expect((await runFactsRelink(engine, { sourceId: 'default', config: ctx.config, llm: false })).linked).toBe(1);
         expect(await fenceFacts(engine, slug)).toEqual([FACT_A, FACT_B].sort());
+        expect(await held(engine, slug)).toEqual([]);
         await op(ctx, 'add_tag', { slug, tag: 'example' });
         expect((await facts(engine, slug)).map(f => [f.fact, f.expired])).toEqual([[FACT_A, false], [FACT_B, false]]);
         expect(await held(engine, slug)).toEqual([]);
@@ -143,6 +146,7 @@ for (const backend of testBackends()) {
         writeFileSync(join(root, 'alice.md'), serializePageToMarkdown(phantom.page, phantom.tags));
         expect(await redirectManagedPhantom(engine, phantom.page, slug, 'default')).toEqual({ outcome: 'redirected', canonical: slug });
         expect(await fenceFacts(engine, slug)).toEqual([FACT_A, FACT_B].sort());
+        expect(await held(engine, slug)).toEqual([]);
         await op(ctx, 'add_tag', { slug, tag: 'example' });
         expect((await facts(engine, slug)).filter(f => !f.expired).map(f => f.fact).sort()).toEqual([FACT_A, FACT_B].sort());
         expect(await held(engine, slug)).toEqual([]);

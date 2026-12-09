@@ -5,6 +5,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
+import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
 import { factsFenceEditor, factsFenceSection, parseFactsFenceFor, formatFenceDate, isHoldingSlug } from '../facts-fence.ts';
 import { getWorktreeBinding } from './ownership.ts';
@@ -195,6 +196,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   // #5575 B3: the extraction's declared tier, never above its origin page's; a new holding page's marker carries it too.
   const taint = await managedFactsTrust(engine, p);
   const page0 = snapshot?.page ?? (holding ? { slug: row.slug, source_id: row.source_id, type: 'note', title: 'Unattributed memory', compiled_truth: '', timeline: '', frontmatter: newHoldingPageFrontmatter(row, taint?.trust.tier) } as unknown as NonNullable<typeof snapshot>['page'] : null);
+  const priorHadParsedFence = snapshot !== null && readFenceBlocks({ compiled_truth: snapshot.page.compiled_truth ?? '', timeline: snapshot.page.timeline ?? '' }, 'facts').state === 'parsed';
   // #6188 (D20): the entity's stored fence is normalized in this same write; a residual refuses typed `target_fence_malformed`.
   const target = snapshot ? await normalizeTargetFences(engine, { sourceId: row.source_id, slug: row.slug, kind: 'facts', page: snapshot.page }) : null;
   // #6686: the fence is edited in the section it lives in (a lone timeline fence stays below the sentinel); the other section is kept byte for byte.
@@ -257,6 +259,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     entries.push({ fact: filed, duplicateId: null, rowNum, supersedes, gate });
   }
   const next = fence.page();
+  const clearHold = !priorHadParsedFence && readFenceBlocks(next, 'facts').state === 'parsed';
   const canonicalFacts = extractFactsFromFenceText(parseFactsFenceFor(next[section], { slug: row.slug }).facts, row.slug, row.source_id, { pageEffectiveDate: pageDate ?? undefined });
   for (const entry of entries) {
     if (entry.rowNum === undefined) continue;
@@ -308,7 +311,10 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       }
       await page?.validate?.(tx);
     }, apply: async tx => {
-      if (page) await withPageTierKept(tx, { sourceId: row.source_id, slug: row.slug }, () => page!.apply(tx));
+      if (page) {
+        await withPageTierKept(tx, { sourceId: row.source_id, slug: row.slug }, () => page!.apply(tx));
+        if (clearHold && !page.noop) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: row.source_id, ownerKey: fenceOwnerKey(row.slug) });
+      }
       const ids: number[] = [];
       let inserted = 0;
       let superseded = 0;

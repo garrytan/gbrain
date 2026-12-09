@@ -58,6 +58,7 @@ import type { TrustTier } from '../trust/tier.ts';
 import { extractFactsFromFenceText, pageFactDate } from './extract-from-fence.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { rememberAcceptsPageCreatedSince } from '../persistence/page-identity.ts';
+import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { fenceRowOf, withHeldFactsFence, type FenceRowInput } from './unfenced-facts.ts';
 import { rewriteVersionBodies } from './purge.ts';
 import { carriesClaimSql, claimNeedles } from './purge-verify.ts';
@@ -170,6 +171,7 @@ export async function prepareFenceFactCreate(engine: BrainEngine, row: WriteRequ
   }
   return { prepared, rowNum, fencesNormalized: {}, apply: async tx => {
     const pageReceipt = await withPageTierKept(tx, page, () => prepared.apply(tx));
+    if (!prepared.noop) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: row.source_id, ownerKey: fenceOwnerKey(row.slug) });
     return { id: await insertFenceFactRow(tx, row, rowNum, input.storedVisibility ? { ...input.fact, visibility: input.storedVisibility as NewFact['visibility'] } : input.fact), pageReceipt };
   } };
 }
@@ -209,6 +211,7 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
     return { prepared: null, rowNum, fencesNormalized: {}, apply: async tx => ({ id: await insert(tx, rowNum, indexed) }) };
   }
 
+  const priorHadParsedFence = snapshot !== null && readFenceBlocks({ compiled_truth: base.compiled_truth, timeline: base.timeline ?? '' }, 'facts').state === 'parsed';
   // #6188 (D20): the stored fence is normalized in this same write; a residual refuses typed `target_fence_malformed`.
   const target = snapshot ? await normalizeTargetFences(engine, { sourceId: row.source_id, slug: row.slug, kind: 'facts', page: base })
     : { page: { compiled_truth: '', timeline: '' }, fixes: [] };
@@ -226,6 +229,7 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
   const appended = refuseUnparsedRewrite(target.page, row.slug, row.source_id, () => upsertFactRow(unfenced, cell, page));
   let next = { ...fenced, [section]: appended.body };
   if (input.supersede) next = strikeFactRowInPage({ ...next, slug: row.slug }, input.supersede.rowNum, rowNum, input.supersede.validUntil ? formatFenceDate(input.supersede.validUntil) : undefined);
+  const clearHold = !priorHadParsedFence && readFenceBlocks(next, 'facts').state === 'parsed';
   const content = serializePageToMarkdown({ ...base, ...next }, snapshot?.tags ?? []);
   // The canonical parser/chunker and durable filesystem publication; the CAS binds this render to the snapshot.
   // #5575 ENG-1: the new row has no facts row yet; its chunks are cut at the append's tier.
@@ -271,6 +275,7 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
   }
   return { prepared, rowNum, fencesNormalized, apply: async tx => {
     const pageReceipt = await withPageTierKept(tx, page, () => prepared.apply(tx));
+    if (clearHold && !prepared.noop) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: row.source_id, ownerKey: fenceOwnerKey(row.slug) });
     if (snapshot && isHoldingSlug(row.slug) && !isSegmentedPage(snapshot.page)) await pruneHoldingPageVersions(tx, snapshot.page.id);
     const indexed = { ...fact, valid_from: fact.valid_from ?? pageDate };
     return { id: await insert(tx, rowNum, input.storedVisibility ? { ...indexed, visibility: input.storedVisibility as NewFact['visibility'] } : indexed), pageReceipt };
@@ -292,6 +297,7 @@ export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteR
   if (!snapshot || snapshot.page.deleted_at) return null;
   if (segmentedOverCeiling(snapshot.page)) throw pageBodyOverCeilingError(snapshot.page, `${row.operation} facts fence write`);
   const base = await materializedPage(engine, snapshot.page);
+  const priorHadParsedFence = readFenceBlocks({ compiled_truth: base.compiled_truth, timeline: base.timeline ?? '' }, 'facts').state === 'parsed';
   // #6188 / #6385 R12, as the append: the stored fence is normalized first and a residual refuses typed instead of losing the rows it skipped.
   const target = await normalizeTargetFences(engine, { sourceId: row.source_id, slug, kind: 'facts', page: base });
   const fenced = { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline ?? '' };
@@ -305,11 +311,18 @@ export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteR
   // `drop` takes out struck rows (the withdrawn held rows of an entity that leaves the holding page).
   const rows = parsed.facts.filter(f => !(drop.has(f.rowNum) && !f.active) && (!retire.remove || !retired.has(f.rowNum) || !f.active)).map(f => !retired.has(f.rowNum) || !f.active ? f : retire.forgotten ? withdrawnFact(f, (retire.validUntil ?? new Date()).toISOString().slice(0, 10), retire.note)
     : { ...f, active: false, context: [retire.note, f.context?.trim()].filter(Boolean).join(' | '), ...(until ? { validUntil: until } : {}) });
-  const content = serializePageToMarkdown({ ...base, ...fenced, [section]: replaceOrInsertFactsFence(fenced[section], renderFactsTable(rows)) }, snapshot.tags);
+  const next = { ...fenced, [section]: replaceOrInsertFactsFence(fenced[section], renderFactsTable(rows)) };
+  const clearHold = !priorHadParsedFence && readFenceBlocks(next, 'facts').state === 'parsed';
+  const content = serializePageToMarkdown({ ...base, ...next }, snapshot.tags);
   const prepared = await preparePageMutation(engine, { ...row, slug, page_id: snapshot.page.id,
     intent: { ...row.intent, content, expected_revision: snapshot.revision, force: false } }, config, undefined, signal, { unprojected: true, ...(retire.multiPageTargets ? { multiPageTargets: true } : {}) });
   return { slug, pageId: snapshot.page.id, observedRevision: prepared.observedRevision, mutation: prepared, ...(prepared.file ? { file: prepared.file } : {}),
-    ...(prepared.validate ? { validate: (tx: BrainEngine) => prepared.validate!(tx) } : {}), apply: (tx, preimage) => prepared.apply(tx, preimage) };
+    ...(prepared.validate ? { validate: (tx: BrainEngine) => prepared.validate!(tx) } : {}),
+    apply: async (tx, preimage) => {
+      const receipt = await prepared.apply(tx, preimage);
+      if (clearHold && !prepared.noop) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: row.source_id, ownerKey: fenceOwnerKey(slug) });
+      return receipt;
+    } };
 }
 
 
