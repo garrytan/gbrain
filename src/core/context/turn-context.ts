@@ -513,6 +513,16 @@ function renderWithinBudget(
     return { text, pointers: keptPointers, volunteered: keptVolunteered, facts: keptFacts };
   }
   const rankedMode = keptFacts.some((f) => f.lane !== undefined);
+  if (rankedMode) {
+    // Drop any single fact that cannot fit inside maxBytes alongside the current
+    // pointers and volunteered pages before evicting shorter facts that do fit.
+    for (let i = keptFacts.length - 1; i >= 0; i--) {
+      if (byteLen(render(keptPointers, keptVolunteered, [keptFacts[i]!])) > maxBytes) {
+        keptFacts.splice(i, 1);
+      }
+    }
+    text = render(keptPointers, keptVolunteered, keptFacts);
+  }
   while (byteLen(text) > maxBytes && keptFacts.length) {
     if (rankedMode) dropRankedFact(keptFacts);
     else dropLowestConfidence(keptFacts);
