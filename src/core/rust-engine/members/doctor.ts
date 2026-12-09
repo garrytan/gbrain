@@ -3,7 +3,6 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const DOCTOR_MEMBERS = {
-  listPendingPeoplePromotionReceipts: 'health',
   // health: doctor reads, second set (engine-sql/doctor-derived.ts)
   readIgnoredPrivacyLabelCounts: 'health',
   countSafeIndexPending: 'health',

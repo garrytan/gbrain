@@ -13,7 +13,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/cycle.ts", "69a70aa41ae0b80e19fa67cbc7a958c4b38516cd39de7bda0f121b77c3c4c289"],
 
-  ["members/doctor.ts", "68cbaa19bec378e0ce948274798757c661e677582a3ea589c1c9eecd058e61cf"],
+  ["members/doctor.ts", "ec5940352710ef03f1c20ed85067657009139d73a4a0eabec69cd0614e05ffe9"],
 
   ["members/facts.ts", "139a0972632b85729ffeb378c977eee9493d5c0ab0d222fdb505120f0afe4074"],
 
@@ -271,7 +271,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "f5b33ee8bccb394c9dc3fd00fc4bc6c00a89524df38c532538df52980c4bb796"],
 
-  ["store-members/index.ts", "fa8b769fcf2575bc5ddc0ef4b015a8cec6837eb124d1ac49fa240111493871ff"],
+  ["store-members/index.ts", "c185d45c9ad655c27c4f0e7f3d3c04d79d7a13bf17038a339671a855e01b4430"],
 
   ["store-members/init-schema.ts", "29264950e7efdb0fb4928a764d3cb0cb921fbde7ad35ccd51c460905c02bb324"],
 
@@ -379,7 +379,6 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pages.ts", "33bb92b7f9271d1c69d6417d3097708775ad09358a8390d75372e962d4086121"],
 
-  ["store-members/people-promotions.ts", "a95f3b68f56a2e0ecd4d372e9d8c38ec81263bbd84a7ccdfb16e580888bef6ab"],
 
   ["store-members/persistence-admission.ts", "13ddb7af1960723c4ab593499d2b83f78c28cbd5b67a54fba432082b1cffbae2"],
 

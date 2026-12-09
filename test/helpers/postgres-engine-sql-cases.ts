@@ -32,7 +32,6 @@ export type W1Domain = typeof W1_DOMAINS[number];
  * `cjk-search` domain (cases tagged `#cjk`), the FTS branch is `search`.
  */
 const OOS = {
-  peoplePromotions: 'out-of-scope:people-promotions (9.4 doctor read, engine-sql/people-promotions.ts; pinned by test/engine-parity/repair-visibility-default.test.ts)',
   evalHarness: 'out-of-scope:eval-harness (born in engine-sql/eval-harness-reads.ts; pinned by test/eval-harness-sql-pin.test.ts and test/engine-parity/eval-harness-reads.test.ts)',
   listReads: 'out-of-scope:list-reads (born in engine-sql/list-reads.ts; pinned by test/list-reads-sql-pin.test.ts and the engine-parity collate files)',
   lifecycle: 'out-of-scope:lifecycle (connection, pool, transaction, raw seams)',
@@ -322,7 +321,6 @@ export const DOMAIN_OF: Record<string, string> = {
   'hasChunkImageVectors': OOS.embeddingCatalog,
   'countPageChildOrphans': OOS.doctorReads,
   'listSchemaPackSourceOverrides': OOS.doctorReads,
-  'listPendingPeoplePromotionReceipts': OOS.peoplePromotions,
   'countContextualCoverage': OOS.doctorReads,
   'countAbandonedTakes': OOS.doctorReads,
   'countAppliedTakeGrades': OOS.doctorReads,
@@ -2672,12 +2670,6 @@ export const SQL_CASES: SqlCase[] = [
  * scoping is pinned, including the search paths that open transactions.
  */
 export const EXTRA_READ_CASES: SqlCase[] = [
-  ...variants('listPendingPeoplePromotionReceipts', [
-    ['absent', (e) => e.listPendingPeoplePromotionReceipts(null), [[/to_regclass\('people_promotion_receipts'\)/, [{ t: false }]]]],
-    ['all', (e) => e.listPendingPeoplePromotionReceipts(null), [[/to_regclass\('people_promotion_receipts'\)/, [{ t: true }]]]],
-    ['empty', (e) => e.listPendingPeoplePromotionReceipts([]), [[/to_regclass\('people_promotion_receipts'\)/, [{ t: true }]]]],
-    ['sourceIds', (e) => e.listPendingPeoplePromotionReceipts(SRCS), [[/to_regclass\('people_promotion_receipts'\)/, [{ t: true }]]]],
-  ]),
   ...variants('readVersionHistoryPageRows', [
     ['default', (e) => e.readVersionHistoryPageRows({ ids: [4, 5], slug: SLUG })],
     ['sourceId', (e) => e.readVersionHistoryPageRows({ ids: [4, 5], slug: SLUG, sourceId: SRC })],

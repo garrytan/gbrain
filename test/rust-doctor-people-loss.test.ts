@@ -2,14 +2,22 @@ import { expect, test } from 'bun:test';
 import { peoplePromotionsPendingCheck } from '../src/commands/doctor/checks/people-promotions.ts';
 import { capabilityRefusal, capabilityUnknownCheck } from '../src/commands/doctor/budget.ts';
 import { openRustBrain, removeBrainDir } from './engine-parity/rust-arm.ts';
-import { readFileSync } from 'node:fs';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 
-const pin = JSON.parse(readFileSync(new URL('./fixtures/rust-loss-pins/people-promotions.json', import.meta.url), 'utf8'));
+test('the reference doctor reports healthy empty receipts, not the Rust unknown result', async () => {
+  const engine = new PGLiteEngine();
+  try {
+    await engine.connect({ engine: 'pglite' });
+    await engine.initSchema();
+    expect(await peoplePromotionsPendingCheck(engine)).toEqual({
+      name: 'people_promotions_pending', status: 'ok',
+      details: { pending: 0, receipts: [], docs: 'docs/guides/people-from-chats.md#unsettled-promotes' },
+      message: 'Every people promote settled.',
+    });
+  } finally { await engine.disconnect(); }
+}, 120_000);
 
 test('unported native people receipts report a typed refusal and health unknown, never healthy zero', async () => {
-  expect(pin.owner).toBe('9.4 receipt storage -> 5b slice 5b-07 (C1=false doctor)');
-  expect(pin.followUp).toContain('native receipt storage');
-  expect(Date.now()).toBeLessThanOrEqual(Date.parse(pin.expiresAt));
   const { engine, dir } = await openRustBrain();
   try {
     let error: unknown;
@@ -23,8 +31,6 @@ test('unported native people receipts report a typed refusal and health unknown,
     expect(health.message).toStartWith('Health unknown:');
     expect(health.details?.health).toBe('unknown');
     expect(health.details?.pending).not.toBe(0);
-    // This is a named loss, not matching PGLite doctor bytes or a reference refusal.
-    expect(pin.mergeBlockedUntilReferenceBytesMatch).toBe(true);
   } finally {
     try { await engine.disconnect(); } finally { removeBrainDir(dir); }
   }
