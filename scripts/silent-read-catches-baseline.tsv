@@ -1377,7 +1377,6 @@ src/core/owned-folder/writer.ts#adoptRedactions	catch_empty	1
 src/core/owned-folder/writer.ts#commitOwnedBatch	catch_empty	1
 src/core/owned-folder/writer.ts#holdsFiles	catch_empty	1
 src/core/pace-mode.ts#loadPaceModeConfig>safeGet	catch_empty	1
-src/core/page-body/projection.ts#projectSegmentedPage	capability_refusal_swallowed	1
 src/core/page-body/projection.ts#projectSegmentedPage	promise_catch_empty	1
 src/core/page-body/projection.ts#rebuildPendingSegmentedProjections	capability_refusal_swallowed	1
 src/core/page-body/segment-derive.ts#runDerivationSweep	capability_refusal_swallowed	2	pure extraction move: the two existing refusal catches moved with the sweep implementation; behavior unchanged
