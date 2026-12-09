@@ -11,9 +11,8 @@ import { openTwins } from '../src/core/access/open-twins.ts';
 import { listLivePagesByFileName, listLivePagesSharingFrontmatterId } from '../src/core/persistence/moved-pages.ts';
 import { readConceptInputRows, readAtomLineageRows } from '../src/core/repair/visibility.ts';
 import { listUnembeddedChunkPages } from '../src/core/repair/private-labels.ts';
-import { listLivePagesByFileName, listLivePagesSharingFrontmatterId } from '../src/core/persistence/moved-pages.ts';
-import { readConceptInputRows, readAtomLineageRows } from '../src/core/repair/visibility.ts';
-import { listUnembeddedChunkPages } from '../src/core/repair/private-labels.ts';
+import { countConversationPipelinePages, countLegacyUnknownBySource } from '../src/core/engine-sql/doctor-facts-trust.ts';
+import { readPurgeSourceLocalPath, listGitEffectsCarryingReason } from '../src/core/engine-sql/facts-purge.ts';
 import { openRustBrain, removeBrainDir, type RustBrainDir } from './engine-parity/rust-arm.ts';
 
 let sql: PGLiteEngine;
@@ -111,5 +110,20 @@ describe('Part 5 legacy refusal product paths', () => {
     expectRawSqlMember(await refusalOf(() => readConceptInputRows(rust.engine, [])), 'listConceptInputRows');
     expectRawSqlMember(await refusalOf(() => readAtomLineageRows(rust.engine, ['default'], [])), 'listAtomLineageRows');
     expectRawSqlMember(await refusalOf(() => listUnembeddedChunkPages(rust.engine, [])), 'listUnembeddedChunkPages');
+  });
+
+  test('legacy raw-read helpers preserve callback mode and accept real engines', async () => {
+    const legacyCallback = async () => [{ n: 7 }];
+    expect(await countConversationPipelinePages(legacyCallback, [], [])).toBe(7);
+    for (const engine of [sql, postgres]) {
+      expect(await countConversationPipelinePages(engine, [], [])).toBe(0);
+      expect(await countLegacyUnknownBySource(engine, null)).toEqual([]);
+      expect(await readPurgeSourceLocalPath(engine, 'default')).toBeNull();
+      expect(await listGitEffectsCarryingReason(engine, 'default', 'x', 'x', 'x')).toEqual([]);
+    }
+    expectRawSqlMember(await refusalOf(() => countConversationPipelinePages(rust.engine, [], [])), 'countConversationPipelinePages');
+    expectRawSqlMember(await refusalOf(() => countLegacyUnknownBySource(rust.engine, null)), 'countLegacyUnknownBySource');
+    expectRawSqlMember(await refusalOf(() => readPurgeSourceLocalPath(rust.engine, 'default')), 'readPurgeSourceLocalPath');
+    expectRawSqlMember(await refusalOf(() => listGitEffectsCarryingReason(rust.engine, 'default', 'x', 'x', 'x')), 'listGitEffectsCarryingReason');
   });
 });
