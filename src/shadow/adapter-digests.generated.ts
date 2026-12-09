@@ -63,7 +63,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/chronicle-events.ts", "06212f3251723c24566189dcd118ee70848b1c3ae35a33dca26503e2b8d5c0b7"],
 
-  ["store-members/chronicle-ledger.ts", "a7f00af7d57e4d97a59cb0e92ec35a082212f2cd87b12fe9b13934a3688e520d"],
+  ["store-members/chronicle-ledger.ts", "03821bf3c55b03d13af27750248e0f09cd2924fe1305f550c54d974b3ff2f205"],
 
   ["store-members/chronicle-reads.ts", "54b9299bc78597df39634304b14b9822e184cea68b2b9652d7a912da0b7e5621"],
 
