@@ -59,7 +59,7 @@ describe('engine parity: the chronicle executor', () => {
   });
 
   parityTest('a campaign row whose attempts a crashed executor used fails as campaign_exhausted once its lease ends', {
-    methods: ['putPage', 'getPage', 'readChronicleRow', 'chronicleStore'],
+    methods: ['putPage', 'getPage', 'upsertChronicleRow', 'readChronicleRow', 'chronicleStore'],
   }, async (engine) => {
     const w = await meeting(engine, 'meetings/campaign-example');
     const key = { ...w, extractorVersion: CHRONICLE_EXTRACTOR_VERSION };
@@ -74,11 +74,24 @@ describe('engine parity: the chronicle executor', () => {
     await (await engine.chronicleStore()).setNextAttempt([w.sourceId, w.pageId, w.contentHash, CHRONICLE_EXTRACTOR_VERSION], new Date(Date.now() - 1000).toISOString());
     await failExhaustedCampaignRows(engine);
     const after = (await engine.readChronicleRow(key))!;
+    const reopened = await meeting(engine, 'meetings/retirement-reopened-example');
+    const reopenedKey = { ...reopened, extractorVersion: CHRONICLE_EXTRACTOR_VERSION };
+    const write = (contentHash: string, state: string, reason: string | null) => engine.upsertChronicleRow({ ...reopenedKey, contentHash,
+      state, reason, trigger: 'auto', principalKind: null, principalId: null, requestId: null, noExtract: false, nextAttemptAt: null });
+    await write(reopened.contentHash, 'extracted', null);
+    await Bun.sleep(5);
+    await write('retired-generation', 'skipped', 'retired_page');
+    const discovered = await (await engine.chronicleStore()).discoveryPages('default', new Date(Date.now() - 60_000).toISOString(),
+      ['meeting'], ['meetings/%'], CHRONICLE_EXTRACTOR_VERSION, 200, ['not_chronicle_shaped', 'dream_generated', 'too_short', 'retired_page']);
+    const reopenedByUpsert = await write(reopened.contentHash, 'pending', null);
+    const queuedAfterRetirement = await queueCampaignRow(engine, reopened, { campaignId: randomUUID(), attemptCapUsd: 0.5, maxAttempts: 1, maxUsd: 5 } as never);
     const out = { queued, before: { state: row.state, trigger: row.trigger, campaign: row.campaign_id != null, attempts: row.attempts },
       claimedAttempts: claim?.attempts ?? null, again, whileLeased: leased.state,
-      after: { state: after.state, reason: after.reason, next: after.next_attempt_at } };
+      after: { state: after.state, reason: after.reason, next: after.next_attempt_at }, reopenedByUpsert, queuedAfterRetirement,
+      discovered: discovered.map(page => page.slug).includes('meetings/retirement-reopened-example') };
     expect(out).toEqual({ queued: true, before: { state: 'pending', trigger: 'backfill', campaign: true, attempts: 0 },
-      claimedAttempts: 1, again: null, whileLeased: 'pending', after: { state: 'failed', reason: 'campaign_exhausted', next: null } });
+      claimedAttempts: 1, again: null, whileLeased: 'pending', after: { state: 'failed', reason: 'campaign_exhausted', next: null },
+      reopenedByUpsert: true, queuedAfterRetirement: true, discovered: true });
     return out;
   });
 
