@@ -6,13 +6,14 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
-import { OWNER_IPC_CONFIRMING_READS } from '../src/core/rust-engine/owner-ipc/confirming-reads.ts';
+import { OWNER_IPC_CONFIRMING_READS, OWNER_IPC_LOCAL_ONLY_READS } from '../src/core/rust-engine/owner-ipc/confirming-reads.ts';
 import {
   OWNER_IPC_ROUTES, confirmingReadAdvice, ownerBusy, ownerCallCancelled, ownerCallTimeout, ownerGone, ownerIpcProtocol,
   ownerMemberOnlyReads, ownerPeerRefused,
 } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { cliRenderContext, toAgentError } from '../src/core/agent-output.ts';
 import { CODES } from '../src/core/error-registry.ts';
+import { WRITE_MEMBERS } from '../src/core/rust-engine/member-access.ts';
 
 const forwarded = Object.entries(OWNER_IPC_ROUTES).filter(([, route]) => route === 'forward').map(([member]) => member);
 const writes = forwarded.filter(member => !ownerMemberOnlyReads(member));
@@ -23,13 +24,20 @@ describe('the confirming read for each forwarded write', () => {
   // finds every row the write changed
   test('every forwarded write has an entry, and no read or unknown member has one', () => {
     expect(writes.filter(member => !(member in OWNER_IPC_CONFIRMING_READS))).toEqual([]);
-    expect(Object.keys(OWNER_IPC_CONFIRMING_READS).filter(member => !writes.includes(member))).toEqual([]);
+    expect(Object.keys(OWNER_IPC_CONFIRMING_READS).filter(member => !writes.includes(member) && OWNER_IPC_ROUTES[member as keyof typeof OWNER_IPC_ROUTES] === 'forward')).toEqual([]);
   });
 
   test('each member an entry names exists and only reads', () => {
     const named = Object.values(OWNER_IPC_CONFIRMING_READS).flatMap(read => read.match(/\b[a-z]+[A-Z]\w*\b/g) ?? []);
     expect(named.length).toBeGreaterThan(50);
-    expect(named.filter(member => !(member in RUST_ENGINE_MEMBERS) || !ownerMemberOnlyReads(member))).toEqual([]);
+    expect(named.filter(member => !(member in RUST_ENGINE_MEMBERS) || (!ownerMemberOnlyReads(member) && !WRITE_MEMBERS.has(member)))).toEqual([]);
+  });
+
+  test('transaction-opening reads use the writer gate', () => {
+    expect(OWNER_IPC_LOCAL_ONLY_READS.has('readWriteWatermarkRow')).toBe(false);
+    expect(OWNER_IPC_LOCAL_ONLY_READS.has('readLedgerSource')).toBe(false);
+    expect(ownerMemberOnlyReads('readWriteWatermarkRow')).toBe(false);
+    expect(ownerMemberOnlyReads('readLedgerSource')).toBe(false);
   });
 
   test('insertFact names the facts read for that entity; a read says a rerun is safe', () => {

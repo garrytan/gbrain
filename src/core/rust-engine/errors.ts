@@ -30,7 +30,7 @@ export function capabilityMissing(capability: Capability, member: string, outcom
  * the capability (shadow/classify.ts), so the swap report counts each by name (evidence.ts `uncomparable_by_reason`).
  */
 export type NamedRefusal = 'suppress_flagged_unseeded' | 'owner_only_lineage' | 'owner_only_closed' | 'withdrawal_overlay'
-  | 'private_grant' | 'folder_rules_unseeded';
+  | 'private_grant' | 'folder_rules_unseeded' | 'empty_source_scope';
 const NAMED_REFUSAL = Symbol('gbrain.namedRefusal');
 
 /** Marks `error` with its named refusal, as a hidden symbol key: the error's text, envelope and JSON stay as they are. */

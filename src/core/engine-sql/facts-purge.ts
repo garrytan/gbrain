@@ -9,7 +9,7 @@ import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { privateProvenanceFilterUnderPolicy, privatePagesFilterFragment, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
-import type { FactAttribution, FactRow } from '../engine.ts';
+import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
 import type { FenceRowInput, UnfencedFactRow } from '../facts/unfenced-facts.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
@@ -22,6 +22,7 @@ import type { WriteRequest } from '../persistence/model.ts';
 import { carriesClaimSql } from '../facts/claim-match-sql.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export type { EngineRawRead } from './cli-reads-ops.ts';
 export type { UnfencedFactRow } from '../facts/unfenced-facts.ts';
@@ -387,8 +388,10 @@ export async function expireFactsOfGonePages(raw: EngineRawRead, sourceIds: stri
 export interface PurgeGitEffectRow { id: string; state: string; request_id: string; data: Record<string, unknown> }
 
 /** scanPurgeTrailers: the checkout of the source, null for none or a source without one. */
-export async function readPurgeSourceLocalPath(raw: EngineRawRead, sourceId: string): Promise<string | null> {
-  const [source] = await raw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id = $1', [sourceId]);
+export async function readPurgeSourceLocalPath(raw: EngineRawRead | Pick<BrainEngine, 'executeRaw' | 'capabilities'>, sourceId: string): Promise<string | null> {
+  if (typeof raw !== 'function') requireLegacyPart5Sql(raw, 'readPurgeSourceLocalPath');
+  const query: EngineRawRead = typeof raw === 'function' ? raw : raw.executeRaw.bind(raw);
+  const [source] = await query<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id = $1', [sourceId]);
   return source?.local_path ?? null;
 }
 
@@ -396,8 +399,10 @@ export async function readPurgeSourceLocalPath(raw: EngineRawRead, sourceId: str
  * redactGitEffectReasons: the source's Git effects whose data carries the claim in any of its three forms, locked for the
  * redaction; `foldedJson` is the folded needle as JSON text without its quotes.
  */
-export async function listGitEffectsCarryingReason(raw: EngineRawRead, sourceId: string, needle: string, escaped: string, foldedJson: string): Promise<PurgeGitEffectRow[]> {
-  return raw<PurgeGitEffectRow>(`SELECT e.id::text AS id, e.state, r.request_id::text AS request_id, e.data
+export async function listGitEffectsCarryingReason(raw: EngineRawRead | Pick<BrainEngine, 'executeRaw' | 'capabilities'>, sourceId: string, needle: string, escaped: string, foldedJson: string): Promise<PurgeGitEffectRow[]> {
+  if (typeof raw !== 'function') requireLegacyPart5Sql(raw, 'listGitEffectsCarryingReason');
+  const query: EngineRawRead = typeof raw === 'function' ? raw : raw.executeRaw.bind(raw);
+  return query<PurgeGitEffectRow>(`SELECT e.id::text AS id, e.state, r.request_id::text AS request_id, e.data
     FROM persistence_effects e JOIN persistence_requests r ON r.id = e.request_id
     WHERE e.source_id = $1 AND e.kind = 'git' AND (strpos(lower(e.data::text), $2) > 0 OR strpos(lower(e.data::text), $3) > 0 OR strpos(lower(e.data::text), $4) > 0)
     ORDER BY e.id FOR UPDATE OF e`, [sourceId, needle, escaped, foldedJson]);
@@ -918,3 +923,5 @@ export async function insertPurgeEffects(raw: EngineRawRead, requestId: string, 
         CROSS JOIN (VALUES ('withdrawal-mirror'),('git'),('embedding')) AS k(kind)
         WHERE s.id=$2 ON CONFLICT(request_id,kind) DO NOTHING`, [requestId, sourceId, JSON.stringify(data)]);
 }
+
+export interface PurgeSourceLock { incarnation: string; archived: boolean }

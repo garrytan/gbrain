@@ -464,11 +464,13 @@ fn a_legacy_token_converts_once_with_one_more_revision_and_a_bad_kind_leaves_it(
     assert_eq!(converted["takes_holders"], json!(["world"]));
     assert_eq!(converted["grant_revision"], json!(before + 1));
     assert!(converted["last_used_at"].is_string());
-    assert!(converted.get("token_hash").is_none());
-    let row = b
+    assert_eq!(converted["token_hash"], json!("hash-l"));
+    let mut row = b
         .read_active_access_token_by_hash("hash-l")
         .unwrap()
         .unwrap();
+    assert!(row.get("token_hash").is_none());
+    row["token_hash"] = json!("hash-l");
     assert_eq!(row, converted);
     assert_eq!(
         b.convert_legacy_access_token_grant(&id, &columns("default"))
