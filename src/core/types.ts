@@ -1842,21 +1842,8 @@ export interface ChronicleTimelineOpts extends PageReadScope {
   sourceIds?: string[];
 }
 
-export interface LastSeenOpts extends PageReadScope {
-  asof?: string;
-  /** As ChronicleTimelineOpts.hideSourceMentions: a hidden source mention never consumes the newest-row selection. */
-  hideSourceMentions?: 'read' | 'access';
-}
-
-export interface LastSeenResult {
-  entity_slug: string;
-  /** Most recent timeline date the entity appears in (own page or an event's who). NULL if never. */
-  last_date: string | null;
-  /** The most recent event page slug involving the entity, if the last hit was an event. */
-  last_event_slug: string | null;
-  /** Whole days between last_date and `asof` (default today). NULL when last_date is NULL. */
-  days_ago: number | null;
-}
+// LastSeenOpts/LastSeenResult live in types-last-seen.ts (module-size ratchet split; same shape, re-exported).
+export type { LastSeenOpts, LastSeenResult } from './types-last-seen.ts';
 
 // v0.42.x — Life Chronicle (#2390) per-entity ontology (rides the `facts` table).
 // An observation is a sourced, confidence-weighted, bi-temporal claim that an

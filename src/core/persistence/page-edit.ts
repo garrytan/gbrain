@@ -28,11 +28,12 @@ import type { ManifestRow } from '../page-body/types.ts';
 import type { StoredRegion } from '../page-body/segmenter.ts';
 import type { BodyReplacement, SplicePage } from '../page-body/splice.ts';
 import { spliceWork } from '../page-body/splice.ts';
-import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
+import { isSegmentedPage, fenceBody, withoutBody } from '../page-body/page-shape.ts';
 import { stageBatchBytes } from '../page-body/limits.ts';
 import { readEntryState } from '../page-body/entry-state.ts';
 import { hiddenBefore, openSegmentedBody, projectedLayout, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
-import { remoteTargetHidden, storedWriterReadsHeld } from './page-visibility.ts';
+import { remoteTargetHidden, storedWriterCallerAccess, storedWriterReadsHeld } from './page-visibility.ts';
+import { pageFix, pageRefusal } from './page-refusal.ts';
 import { ledgerApplies, type BodyLedger } from '../page-body/segment-ledger.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { HEADING, HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
@@ -47,6 +48,8 @@ import {
 } from '../markdown-sections.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { WriteRequest } from './model.ts';
+import { withCallerAccess } from '../search/private-visibility.ts';
+import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import type { PreparedMutation } from './coordinator.ts';
 
 export const EDIT_PAGE_MAX_EDITS = 50;
@@ -1342,4 +1345,28 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
       : await locateSegmentedSectionEdit(engine, { sourceId: row.source_id, slug: row.slug, page, section: target.section, remote: row.authority.remote, head, ledger, omitRows });
     return located && { replacements: located.replacements, outcome: located.diff };
   } });
+}
+
+/**
+ * edit_page's whole-body preparation over the locked snapshot (#5616: the revision was checked above). Moved out of
+ * persistence/page-prepare.ts (module-size ratchet; same code, exported here).
+ */
+export async function editLockedPage(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot | null) {
+  if (!snapshot || snapshot.page.deleted_at) throw pageRefusal('page_not_found', 'Page not found.', row,
+    `Page ${row.slug} does not exist in source ${row.source_id} or is deleted, so the edit changed nothing. If it is soft-deleted, restore it with restore_page; otherwise write it whole with put_page.`,
+    pageFix(row.source_id, row.slug));
+  // GST-2891: an enforced member's edit (keep_hidden_rows) read the page as a remote caller does, so its diff shows that view.
+  const remoteView = row.authority.remote || row.intent?.keep_hidden_rows === true;
+  const omitRows = row.intent?.keep_hidden_rows !== true && await storedWriterReadsHeld(engine, row.authority) ? undefined
+    : (await loadFenceChunkOverlay(engine, { sourceId: row.source_id, slug: row.slug, ...fenceBody(snapshot.page) }, { hideHeld: true }))?.held;
+  const target = parseEditTarget(row.intent);
+  // The caller's edit view hides the citation blocks its read hides, so the diff and receipt never hold them and no
+  // match or section edit reaches them; their stored bytes publish untouched. Preparation runs outside the request's
+  // access record (page-append.ts), so the decision is made under the stored writer's own caller access.
+  const hiddenSources = remoteView
+    ? await withCallerAccess(await storedWriterCallerAccess(engine, row.authority), () => hiddenEditSources(engine, row.source_id, snapshot.page))
+    : undefined;
+  return target.kind === 'edits'
+    ? applyPageEdits(snapshot.page, snapshot.tags, remoteView, target.edits, target.within, omitRows, undefined, hiddenSources)
+    : applyPageSectionEdit(snapshot.page, snapshot.tags, remoteView, target.section, omitRows, undefined, hiddenSources);
 }
