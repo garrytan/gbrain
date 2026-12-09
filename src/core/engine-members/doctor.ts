@@ -8,13 +8,6 @@ import type * as FenceCensusSql from '../engine-sql/fence-census.ts';
 import type { FileFinding, PageFinding, ScanRecord } from '../fence-repair/census-store.ts';
 
 export interface DoctorMembers {
-  readPeoplePromotionReceipt(q: import('../engine-sql/people-promotions.ts').PeoplePromotionQuery): Promise<import('../engine-sql/people-promotions.ts').PeoplePromotionReceipt | null>;
-  listPendingPeoplePromotions(sourceIds?: readonly string[]): Promise<import('../engine-sql/people-promotions.ts').PeoplePromotionReceipt[]>;
-  insertPeoplePromotionReceipt(row: import('../engine-sql/people-promotions.ts').PeoplePromotionInsert): Promise<boolean>;
-  patchPeoplePromotionReceipt(id: string, patch: import('../engine-sql/people-promotions.ts').PeoplePromotionPatch): Promise<void>;
-  acquirePeoplePromotionLease(id: string, holder: string): Promise<boolean>;
-  releasePeoplePromotionLease(id: string, holder: string): Promise<void>;
-
   listAccessGroupMemberships(): Promise<DoctorJoinSql.AccessGroupMembershipRow[]>;
   listAccessMemberStatuses(): Promise<DoctorJoinSql.AccessMemberStatusRow[]>;
   readFeedbackStatus(): Promise<DoctorAccSql.FeedbackStatusRow>;
@@ -38,4 +31,14 @@ export interface DoctorMembers {
   upsertFenceCandidatePart(op: string, fingerprint: string, ids: { sourceId: string; incarnation: string; key: string }, part: 'page' | 'file', finding: PageFinding | FileFinding): Promise<void>;
   clearFenceCandidateParts(op: string, fingerprints: readonly string[], part: 'page' | 'file'): Promise<void>;
   readFenceTrendRecords(op: string, sourceIds: readonly string[], fromDay: string): Promise<FenceCensusSql.FenceTrendRecord[]>;
+}
+
+export interface DoctorMembers {
+  readPeoplePromotionReceipt(q: import('../engine-sql/people-promotions.ts').PeoplePromotionQuery): Promise<import('../engine-sql/people-promotions.ts').PeoplePromotionReceipt | null>;
+  listPendingPeoplePromotions(sourceIds?: readonly string[]): Promise<import('../engine-sql/people-promotions.ts').PeoplePromotionReceipt[]>;
+  insertPeoplePromotionReceipt(row: import('../engine-sql/people-promotions.ts').PeoplePromotionInsert): Promise<boolean>;
+  patchPeoplePromotionReceipt(id: string, patch: import('../engine-sql/people-promotions.ts').PeoplePromotionPatch): Promise<void>;
+  acquirePeoplePromotionLease(id: string, holder: string): Promise<boolean>;
+  releasePeoplePromotionLease(id: string, holder: string): Promise<void>;
+
 }

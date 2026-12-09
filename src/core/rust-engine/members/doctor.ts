@@ -3,13 +3,6 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const DOCTOR_MEMBERS = {
-  readPeoplePromotionReceipt: 'persistence_journal',
-  listPendingPeoplePromotions: 'persistence_journal',
-  insertPeoplePromotionReceipt: 'persistence_journal',
-  patchPeoplePromotionReceipt: 'persistence_journal',
-  acquirePeoplePromotionLease: 'persistence_journal',
-  releasePeoplePromotionLease: 'persistence_journal',
-
   listAccessGroupMemberships: 'access_control',
   listAccessMemberStatuses: 'access_control',
   readFeedbackStatus: 'health',
@@ -34,4 +27,11 @@ export const DOCTOR_MEMBERS = {
   upsertFenceCandidatePart: 'persistence_journal',
   clearFenceCandidateParts: 'persistence_journal',
   readFenceTrendRecords: 'persistence_journal',
+  readPeoplePromotionReceipt: 'persistence_journal',
+  listPendingPeoplePromotions: 'persistence_journal',
+  insertPeoplePromotionReceipt: 'persistence_journal',
+  patchPeoplePromotionReceipt: 'persistence_journal',
+  acquirePeoplePromotionLease: 'persistence_journal',
+  releasePeoplePromotionLease: 'persistence_journal',
+
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;
