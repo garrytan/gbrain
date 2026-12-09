@@ -91,3 +91,16 @@ Product placement: 731afb191c. Inherited conflict hunks remain unresolved.
 - `src/core/pglite-engine/facade-members.ts`: own block outside conflict hunks (file clean).
 - `src/core/postgres-engine/facade-members.ts`: own block outside conflict hunks (file clean).
 - `src/core/statement-deadline.ts`: own block outside conflict hunks (file clean).
+
+## Final integrated checkpoint and DECISION
+
+Product a75ffbe0e4 integrates moved part5 2757db49f99e7bc319d099c4373258f296ef3db4 via plain no-ff cff02d49ba. Current master is d7405cb98a18f6131f6eeb00bc94b30752b79ec6; no-undo PASS (0/32).
+Typecheck PASS; integrated verify 111 pass, 0 fail, 1 self-skip (moved-skills no destination), 58 seconds.
+The integration touched only upstream link visibility, list counts, deferral refusal and corresponding tests plus regenerated accounting. Receipt/doctor files did not change.
+Doctor targeted verification PASS (11/11 commands), including initialized Rust JSON and Rust/Postgres human-text base-vs-placement comparisons. Output normalizers removed only disposable paths/database names and timings. No user-visible order or output change. Dedicated Rust doctor snapshots do not exist; used direct base comparison instead.
+
+Final census remains BLOCKED. Existing test/engine-parity/coverage.ts interfaceMethods() scans only top-level interface declarations in engine.ts and engine-members/*.ts; it does not traverse module augmentation in register-people-promotion-receipts.ts. coverage.ts --write fails: not in BrainEngine: readPeoplePromotionReceipt, listPendingPeoplePromotions, insertPeoplePromotionReceipt, patchPeoplePromotionReceipt, acquirePeoplePromotionLease, releasePeoplePromotionLease. TypeScript typecheck passes; this is an AST census limitation, not a runtime/refusal failure.
+
+DECISION recommendation: allow the smallest augmentation-aware edit to the existing coverage reader (and any other existing interface census reader that shows the same omission), plus regenerated accounting only. Keep both doctor files exact, add no new file, retain one contiguous shared registration block. No implementation of this extra reader edit before approval.
+
+Honest intermediate failures: first monolithic census OOM signal9; recovery shard0 was rejected (shards are one-based); corrected shard1 stopped before dependency integration. Initial generated merge-conflict regeneration failed because of this census limitation; a shell chain nevertheless committed markers locally. Follow-up a75ffbe0e4 removed all markers before push; verify green. No markers remain in current checkpoint.

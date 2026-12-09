@@ -1,3 +1,5 @@
+> Current: product a75ffbe0e4, BLOCKED on augmentation-aware census reader decision. Read [RECEIPT-PLACEMENT.md](RECEIPT-PLACEMENT.md). Integrated verify green; doctor output checks 11/11.
+
 > Latest receipt placement: [RECEIPT-PLACEMENT.md](RECEIPT-PLACEMENT.md). Product a95d78101c is pushed. Ember approved placement; 52 own-block trial checks pass. Final census/verify and human-text checks pending.
 
 > Latest receipt work: [RECEIPT-CHECKPOINT.md](RECEIPT-CHECKPOINT.md). Product 4105e3f39b is pushed, not READY; own-hunk placement decision pending.
