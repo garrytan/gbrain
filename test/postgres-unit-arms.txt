@@ -80,6 +80,7 @@ test/belief-mention-disable-9548.test.ts
 test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
+test/carbon-en-us-sql-collation.test.ts
 test/chronicle-backfill-max-usd.test.ts
 test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
@@ -171,6 +172,7 @@ test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
 test/engine-parity/duplicate-import.test.ts
 test/engine-parity/extraction.test.ts
+test/engine-parity/facts-doctor-part6.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/field-usage.test.ts
 test/engine-parity/hidden-exact-identity.test.ts
@@ -185,6 +187,7 @@ test/engine-parity/ledger-reads.test.ts
 test/engine-parity/lifecycle.test.ts
 test/engine-parity/links.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
+test/engine-parity/notifier.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/page-twin.test.ts
@@ -197,7 +200,9 @@ test/engine-parity/put-source-fork.test.ts
 test/engine-parity/raw-sql.test.ts
 test/engine-parity/reads-privacy.test.ts
 test/engine-parity/repair-frontmatter-holds.test.ts
+test/engine-parity/repair-scope-typed.test.ts
 test/engine-parity/repair-slug-spelling.test.ts
+test/engine-parity/repair-visibility-default.test.ts
 test/engine-parity/search-deep-query.test.ts
 test/engine-parity/search-privacy-retention.test.ts
 test/engine-parity/search-privacy.test.ts
@@ -221,6 +226,7 @@ test/engine-parity/trust-floor-refusal.test.ts
 test/engine-parity/trust-tier-reads.test.ts
 test/engine-parity/versions-raw.test.ts
 test/engine-parity/wanted-links.test.ts
+test/engine-parity/withdrawal-coverage-direct.test.ts
 test/engine-parity/withdrawal-discovery-reads.test.ts
 test/engine-sql-facts-keyset.test.ts
 test/engine-swap-managed-storage.test.ts

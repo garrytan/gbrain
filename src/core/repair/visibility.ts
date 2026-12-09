@@ -205,9 +205,7 @@ export async function planVisibilityRepair(engine: BrainEngine, sourceIds: strin
  * through the provenance filter.
  */
 export async function worldFactsFromPrivateSources(engine: BrainEngine, sourceIds: string[], ids?: number[]) {
-  return servesRawSql(engine)
-    ? factsRepairSql.listWorldFactsFromPrivateSources(engine.executeRaw.bind(engine), sourceIds, ids ?? null)
-    : engine.listWorldFactsFromPrivateSources(sourceIds, ids ?? null);
+  return engine.listWorldFactsFromPrivateSources(sourceIds, ids ?? null);
 }
 
 /** Pages that carry a privacy alias but no `visibility` (moved to engine-sql/visibility-scans.ts; re-exported for its callers). */

@@ -2,6 +2,9 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError } from '../check-fix.ts';
 import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
+import { lacksRawSql } from '../../../core/engine-capabilities.ts';
+import { capabilityMissing } from '../../../core/rust-engine/errors.ts';
+import { capabilityUnknownCheck } from '../budget.ts';
 
 /**
  * #9906: `gbrain people promote` runs that stopped before their receipt settled (a crash, a pending managed write, a
@@ -9,6 +12,20 @@ import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusa
  * receipt ids, candidate ids and digests only (no names).
  */
 export async function peoplePromotionsPendingCheck(engine: BrainEngine, sourceIds?: string[]): Promise<Check> {
+  // Rust has no people-promotion receipt store. Unsupported inspection is unknown health,
+  // not evidence that every receipt settled; do not issue SQL just to rediscover that limit.
+  if (lacksRawSql(engine)) {
+    const unknown = capabilityUnknownCheck('people_promotions_pending',
+      capabilityMissing('raw_sql', 'people_promotions_pending (inspect people promote receipts)'));
+    return {
+      ...unknown,
+      details: {
+        ...unknown.details,
+        pending: 'unknown',
+        docs: 'docs/guides/people-from-chats.md#unsettled-promotes',
+      },
+    };
+  }
   try {
     const [present] = await engine.executeRaw<{ t: boolean }>("SELECT to_regclass('people_promotion_receipts') IS NOT NULL AS t");
     if (!present?.t) return { name: 'people_promotions_pending', status: 'ok', details: { pending: 0 }, message: 'No people promote receipts.' };
