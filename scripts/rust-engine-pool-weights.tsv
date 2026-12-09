@@ -133,3 +133,10 @@ addon-page-purge	2
 # The two lines below are Linux sandbox times (no macOS run yet); rebalance from the next macOS run.
 seeded-suppress-flagged	14
 link-write-atomic	2
+
+# New required contract lanes use the documented 30-second default until CI supplies measurements.
+part9-addon-contracts-1	30
+part9-addon-contracts-2	30
+part9-addon-contracts-3	30
+part9-addon-contracts-4	30
+part9-addon-contracts-5	30
