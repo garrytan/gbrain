@@ -1,0 +1,133 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-served-nonowner-claims.serial.test.ts:
+(pass) remote writes a served client claims for a member credential > the owner runs multi-user and the client is a served client [0.28ms]
+(pass) remote writes a served client claims for a member credential > the honest claim of a member credential writes inside its grant; a frame with no record writes a page every member may read [261.84ms]
+(pass) remote writes a served client claims for a member credential > a member credential claimed with the owner's record, a wider identity or relaxed privacy is refused and writes nothing [9.29ms]
+(pass) remote writes a served client claims for a member credential > owner restricted reads cannot widen a claim but can narrow the stored grant [17.77ms]
+(pass) remote writes a served client claims for a member credential > a replaced member claim never promotes: it answers member_mismatch and the honest claim still works [18.93ms]
+(pass) remote writes a served client claims for a member credential > a forged member claim is refused everywhere and writes nothing [4.98ms]
+(pass) remote writes a served client claims for a member credential > a stale or forged caller snapshot never widens a served claim [18.12ms]
+(pass) remote writes a served client claims for a member credential > a claim of another OAuth client id is refused, and request_tools never sets another client's surface [7.73ms]
+(pass) remote writes a served client claims for a member credential > a claim for a deleted OAuth client or a revoked token is refused, nothing written [4.62ms]
+
+test/receipt-disabled-member-refusal.test.ts:
+  Setting up brain schema (v355)...
+(pass) receipt access for a credential bound to a disabled member > token: get and list refuse with the member_mismatch snapshot answer, cancel with the disabled-member refusal [35.57ms]
+(pass) receipt access for a credential bound to a disabled member > client: get and list refuse with the member_mismatch snapshot answer, cancel with the disabled-member refusal [17.26ms]
+
+test/belief-ledger-trust.test.ts:
+  Setting up brain schema (v355)...
+(pass) belief ledger trust and identity writers (pglite) > forget: fact.withdrawn and page.view_changed with the pre-withdrawal body kept as a version; the struck body publishes with them [911.33ms]
+  Setting up brain schema (v355)...
+(pass) belief ledger trust and identity writers (pglite) > review #25: the withdrawal and an unmanaged forget each leave a commit mark [2051.97ms]
+(pass) belief ledger trust and identity writers (pglite) > probe 8: a lower-tier fence rewrite, remember.replaces, takes_supersede and a refused remote forget each append trust.contested with the proposal [575.69ms]
+[persistence] phase=preparation reason=forget_requires_owner message="Take row #5 on people/gina-example is user_confirmed; this write cannot remove it. Proposal tp13 asks the owner." request_id=74718ff9-cd5d-4e6c-8c5d-b1ed9dd16f14 operation=takes_remove source=belief-trust-a749b3b5 slug=people/gina-example principal=legacy_token elapsed_ms=24; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) belief ledger trust and identity writers (pglite) > probes 24 and 28: every destructive path on a more trusted take or row leaves it, files a proposal and appends trust.contested; only the owner accept retracts [670.45ms]
+[gbrain] content-sanity warn: companies/huge-example (1200030 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) belief ledger trust and identity writers (pglite) > probe 23: destructive events carry the preimage tier and a separate writer_tier; a baseline link event carries trust_tier unknown [1414.58ms]
+(pass) belief ledger trust and identity writers (pglite) > probe 25: a lowered input lowers each dependent with its own trust.retiered citing the input's event; a raised input promotes none [128.66ms]
+(pass) belief ledger trust and identity writers (pglite) > probe 26: a bulk trust backfill appends one summary trust.retiered per stream and batch, and a manifest row for every changed subject [203.78ms]
+(pass) belief ledger trust and identity writers (pglite) > probe 20: ontology stints with identical claim text are distinct keys; an agent observation against a confirmed stint is contested [102.91ms]
+(pass) belief ledger trust and identity writers (pglite) > owner decisions: accepting a contested supersession supersedes the old belief and confirms the new one; undo reverses both [219.95ms]
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [184.26ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: narrowed owner cannot overwrite a private page [159.05ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: an honest record-less call emits no replacement warning [132.19ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-2 token: explicit null/null binding succeeds but a forged owner record refuses [126.33ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-3 token: group additions and removals refuse with and without a record [140.53ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-10 token: omitted member cannot become the replacement owner [122.83ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) R1 token: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [163.34ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-9 token: malformed member claims produce the typed authority refusal [136.76ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-2 token: a stored private-source grant reads the private page it names [199.29ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-3 token: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [162.67ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [132.70ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: narrowed owner cannot overwrite a private page [150.08ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: an honest record-less call emits no replacement warning [134.67ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-2 client: explicit null/null binding succeeds but a forged owner record refuses [143.35ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-3 client: group additions and removals refuse with and without a record [137.08ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-10 client: omitted member cannot become the replacement owner [130.73ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) R1 client: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [152.20ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-9 client: malformed member claims produce the typed authority refusal [130.00ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-2 client: a stored private-source grant reads the private page it names [180.28ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-3 client: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [154.36ms]
+[rust-mu-config arm] : 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/authorization-boundaries.test.ts:
+(pass) operation authorization boundaries > scalar and empty-array remote grants reject an explicit foreign source [0.54ms]
+(pass) operation authorization boundaries > unqualified reads retain the scalar default and local explicit routing [0.10ms]
+  Setting up brain schema (v355)...
+(pass) operation authorization boundaries > forget_fact with a durable source-scoped remote grant > cannot expire a source-b/world fact [22.32ms]
+(pass) operation authorization boundaries > forget_fact with a durable source-scoped remote grant > cannot expire a source-a/private fact [10.11ms]
+[access-read-log] write failed; reads are unaffected (best-effort): The Rust engine's store is closed, so insertAccessReadLogRows did not run.
+(pass) operation authorization boundaries > forget_fact with a durable source-scoped remote grant > the same grant can withdraw a world-visible fact in its source [173.53ms]
+(pass) operation authorization boundaries > delegated registry contains no attachments or local-only operations [1.45ms]
+
+test/engine-parity/publication-retry-limit.test.ts:
+  Setting up brain schema (v355)...
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=fbd4bc32-4cfd-4612-ba95-288b384842b5 operation=put_page source=default slug=notes/refused-example principal=local_cli elapsed_ms=1708; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=bc348671-7cf1-416b-8d80-2d2d350023d6 operation=put_page source=default slug=notes/refused-example principal=local_cli elapsed_ms=1593; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) the publication retry limit > a write refused at publication ends failed and typed after the limit, and the next write in its source commits [3589.32ms]
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=bd8520da-601e-40b6-8d77-410460f1cadb operation=put_page source=default slug=notes/mcp-refused-stdio principal=local_cli elapsed_ms=1693; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=f91533a5-f199-45df-913f-37314677a924 operation=put_page source=default slug=notes/mcp-refused-http principal=legacy_token elapsed_ms=1605; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=ef972370-fc73-4c71-a9ae-ffd900324b01 operation=put_page source=default slug=notes/mcp-refused-stdio principal=local_cli elapsed_ms=1575; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) the publication retry limit > over MCP, put_page refused at publication answers the typed refusal in the tool result, on stdio and http [5176.50ms]
+(pass) the publication retry limit > a write refused once at publication commits on its next claim, and its count is forgotten [1832.82ms]
+[rust-mu-config arm] test/engine-parity/publication-retry-limit.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/page-mutation-reads.test.ts:
+  Setting up brain schema (v355)...
+(pass) the reads a page write makes before admission > the members: a source local path, a stored page head (soft-deleted too) and a version file of its own page [185.60ms]
+(pass) the reads a page write makes before admission > readStoredPageHead answers the page id and body storage: inline for a stored body, segmented for a segmented page [120.88ms]
+(pass) the reads a page write makes before admission > a remote put_page of a page's own quoted read reads the stored head before admission [469.78ms]
+(pass) the reads a page write makes before admission > a trusted capture of a local file outside any source root commits as cli-file [304.77ms]
+(pass) the reads a page write makes before admission > a first write on an unclaimed rooted source refused by file drift keeps its automatic claim [492.10ms]
+(pass) the reads a page write makes before admission > a revert_version on an unclaimed rooted source is judged by the version file [609.28ms]
+[rust-mu-config arm] test/engine-parity/page-mutation-reads.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 55 pass
+ 0 fail
+ 391 expect() calls
+Ran 55 tests across 7 files. [32.66s]

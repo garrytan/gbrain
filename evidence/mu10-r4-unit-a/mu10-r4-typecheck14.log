@@ -1,0 +1,3 @@
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+src/core/rust-engine/served/remote-claim.ts(168,22): error TS2304: Cannot find name 'audience'.
+error: script "typecheck" exited with code 1

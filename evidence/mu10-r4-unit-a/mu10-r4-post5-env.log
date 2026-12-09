@@ -1,0 +1,346 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-served-nonowner-claims.serial.test.ts:
+(pass) remote writes a served client claims for a member credential > the owner runs multi-user and the client is a served client [0.24ms]
+(pass) remote writes a served client claims for a member credential > the honest claim of a member credential writes inside its grant; a frame with no record writes a page every member may read [253.06ms]
+(pass) remote writes a served client claims for a member credential > a member credential claimed with the owner's record, a wider identity or relaxed privacy is refused and writes nothing [8.18ms]
+(pass) remote writes a served client claims for a member credential > owner restricted reads cannot widen a claim but can narrow the stored grant [17.92ms]
+(pass) remote writes a served client claims for a member credential > a replaced member claim never promotes: it answers member_mismatch and the honest claim still works [19.78ms]
+(pass) remote writes a served client claims for a member credential > a forged member claim is refused everywhere and writes nothing [4.80ms]
+(pass) remote writes a served client claims for a member credential > a stale or forged caller snapshot never widens a served claim [17.65ms]
+(pass) remote writes a served client claims for a member credential > a claim of another OAuth client id is refused, and request_tools never sets another client's surface [7.85ms]
+(pass) remote writes a served client claims for a member credential > a claim for a deleted OAuth client or a revoked token is refused, nothing written [4.46ms]
+
+test/receipt-disabled-member-refusal.test.ts:
+  Setting up brain schema (v355)...
+(pass) receipt access for a credential bound to a disabled member > token: get and list refuse with the member_mismatch snapshot answer, cancel with the disabled-member refusal [35.44ms]
+(pass) receipt access for a credential bound to a disabled member > client: get and list refuse with the member_mismatch snapshot answer, cancel with the disabled-member refusal [17.64ms]
+
+test/belief-ledger-trust.test.ts:
+  Setting up brain schema (v355)...
+(pass) belief ledger trust and identity writers (pglite) > forget: fact.withdrawn and page.view_changed with the pre-withdrawal body kept as a version; the struck body publishes with them [928.81ms]
+  Setting up brain schema (v355)...
+(pass) belief ledger trust and identity writers (pglite) > review #25: the withdrawal and an unmanaged forget each leave a commit mark [2035.33ms]
+(pass) belief ledger trust and identity writers (pglite) > probe 8: a lower-tier fence rewrite, remember.replaces, takes_supersede and a refused remote forget each append trust.contested with the proposal [574.76ms]
+[persistence] phase=preparation reason=forget_requires_owner message="Take row #5 on people/gina-example is user_confirmed; this write cannot remove it. Proposal tp13 asks the owner." request_id=09846a1e-e9e5-4e93-9271-3806dfc80c8a operation=takes_remove source=belief-trust-f419a026 slug=people/gina-example principal=legacy_token elapsed_ms=18; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) belief ledger trust and identity writers (pglite) > probes 24 and 28: every destructive path on a more trusted take or row leaves it, files a proposal and appends trust.contested; only the owner accept retracts [669.09ms]
+[gbrain] content-sanity warn: companies/huge-example (1200030 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) belief ledger trust and identity writers (pglite) > probe 23: destructive events carry the preimage tier and a separate writer_tier; a baseline link event carries trust_tier unknown [1404.03ms]
+(pass) belief ledger trust and identity writers (pglite) > probe 25: a lowered input lowers each dependent with its own trust.retiered citing the input's event; a raised input promotes none [128.26ms]
+(pass) belief ledger trust and identity writers (pglite) > probe 26: a bulk trust backfill appends one summary trust.retiered per stream and batch, and a manifest row for every changed subject [202.98ms]
+(pass) belief ledger trust and identity writers (pglite) > probe 20: ontology stints with identical claim text are distinct keys; an agent observation against a confirmed stint is contested [99.47ms]
+(pass) belief ledger trust and identity writers (pglite) > owner decisions: accepting a contested supersession supersedes the old belief and confirms the new one; undo reverses both [218.36ms]
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] FAIL 78 |       const f = await fixture(arm.engine, arm.backend, kind);
+79 |       const access = await record(f);
+80 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+81 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+82 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+83 |       else expect(result.access).toEqual(narrowed);
+                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "actor": null,
+    "applyRemoteReadPolicy": false,
+    "audience": null,
+    "audienceIdentities": [],
+    "audienceKindMembers": [],
+    "folderCoverage": [],
+    "hidePrivate": true,
+    "identity": [
+      "member:alice-example",
+    ],
+    "labelledOnly": false,
+    "lineage": false,
+    "owner": false,
+-   "ownerReads": false,
++   "ownerReads": true,
+    "ownerReadsRestricted": false,
+    "privateFactSources": [],
+    "privateReadableSources": [],
+    "remotePolicy": {
+      "membersReadLineage": false,
+      "ownerMember": "alice-example",
+      "ownerReadsRestricted": false,
+      "privacyRelaxed": false,
+      "restricted": true,
+      "schemaVersion": 355,
+      "serves": {
+        "enforce": true,
+        "from": "members",
+        "several": true,
+        "since": 1796837980.184,
+      },
+    },
+    "restricted": true,
+    "satisfiedRuleIds": [],
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:83:34)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:76:11)
+
+[mu10-r4 rust] PASS
+78 |       const f = await fixture(arm.engine, arm.backend, kind);
+79 |       const access = await record(f);
+80 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+81 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+82 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+83 |       else expect(result.access).toEqual(narrowed);
+                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "actor": null,
+    "applyRemoteReadPolicy": false,
+    "audience": null,
+    "audienceIdentities": [],
+    "audienceKindMembers": [],
+    "folderCoverage": [],
+    "hidePrivate": true,
+    "identity": [
+      "member:alice-example",
+    ],
+    "labelledOnly": false,
+    "lineage": false,
+    "owner": false,
+-   "ownerReads": false,
++   "ownerReads": true,
+    "ownerReadsRestricted": false,
+    "privateFactSources": [],
+    "privateReadableSources": [],
+    "remotePolicy": {
+      "membersReadLineage": false,
+      "ownerMember": "alice-example",
+      "ownerReadsRestricted": false,
+      "privacyRelaxed": false,
+      "restricted": true,
+      "schemaVersion": 355,
+      "serves": {
+        "enforce": true,
+        "from": "members",
+        "several": true,
+        "since": 1796837980.184,
+      },
+    },
+    "restricted": true,
+    "satisfiedRuleIds": [],
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:83:34)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:76:11)
+(fail) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [167.58ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: narrowed owner cannot overwrite a private page [148.49ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: an honest record-less call emits no replacement warning [119.71ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-2 token: explicit null/null binding succeeds but a forged owner record refuses [112.30ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-3 token: group additions and removals refuse with and without a record [125.06ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-10 token: omitted member cannot become the replacement owner [113.03ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) R1 token: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [134.31ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-9 token: malformed member claims produce the typed authority refusal [130.98ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-2 token: a stored private-source grant reads the private page it names [185.98ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-3 token: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [147.19ms]
+[mu10-r4 pglite] FAIL 78 |       const f = await fixture(arm.engine, arm.backend, kind);
+79 |       const access = await record(f);
+80 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+81 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+82 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+83 |       else expect(result.access).toEqual(narrowed);
+                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "actor": null,
+    "applyRemoteReadPolicy": false,
+    "audience": null,
+    "audienceIdentities": [],
+    "audienceKindMembers": [],
+    "folderCoverage": [],
+    "hidePrivate": true,
+    "identity": [
+      "member:alice-example",
+    ],
+    "labelledOnly": false,
+    "lineage": false,
+    "owner": false,
+-   "ownerReads": false,
++   "ownerReads": true,
+    "ownerReadsRestricted": false,
+    "privateFactSources": [],
+    "privateReadableSources": [],
+    "remotePolicy": {
+      "membersReadLineage": false,
+      "ownerMember": "alice-example",
+      "ownerReadsRestricted": false,
+      "privacyRelaxed": false,
+      "restricted": true,
+      "schemaVersion": 355,
+      "serves": {
+        "enforce": true,
+        "from": "members",
+        "several": true,
+        "since": 1796837981.534,
+      },
+    },
+    "restricted": true,
+    "satisfiedRuleIds": [],
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:83:34)
+      at async onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:76:11)
+
+[mu10-r4 rust] PASS
+78 |       const f = await fixture(arm.engine, arm.backend, kind);
+79 |       const access = await record(f);
+80 |       const narrowed = { ...access, ownerReads: false, owner: false, hidePrivate: true, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [] };
+81 |       const result = await check(f, f.auth, narrowed) as { access?: CallerAccess; logs?: Array<[string, string]> };
+82 |       if (servedConnectionOf(f.engine)) expect(result.logs?.filter(([level]) => level === 'warn')).toEqual([]);
+83 |       else expect(result.access).toEqual(narrowed);
+     ^
+error: expect(received).toEqual(expected)
+
+  {
+    "actor": null,
+    "applyRemoteReadPolicy": false,
+    "audience": null,
+    "audienceIdentities": [],
+    "audienceKindMembers": [],
+    "folderCoverage": [],
+    "hidePrivate": true,
+    "identity": [
+      "member:alice-example",
+    ],
+    "labelledOnly": false,
+    "lineage": false,
+    "owner": false,
+-   "ownerReads": false,
++   "ownerReads": true,
+    "ownerReadsRestricted": false,
+    "privateFactSources": [],
+    "privateReadableSources": [],
+    "remotePolicy": {
+      "membersReadLineage": false,
+      "ownerMember": "alice-example",
+      "ownerReadsRestricted": false,
+      "privacyRelaxed": false,
+      "restricted": true,
+      "schemaVersion": 355,
+      "serves": {
+        "enforce": true,
+        "from": "members",
+        "several": true,
+        "since": 1796837981.534,
+      },
+    },
+    "restricted": true,
+    "satisfiedRuleIds": [],
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at toEqual (unknown:1:1)
+      at /code/garrytan/gbrain/test/mu10-r4-claims.test.ts:83:34
+      at onArms (/code/garrytan/gbrain/test/mu10-r4-claims.test.ts:68:17)
+      at /code/garrytan/gbrain/test/mu10-r4-claims.test.ts:76:11
+(fail) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [125.79ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: narrowed owner cannot overwrite a private page [144.25ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: an honest record-less call emits no replacement warning [119.95ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-2 client: explicit null/null binding succeeds but a forged owner record refuses [111.62ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-3 client: group additions and removals refuse with and without a record [129.84ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-10 client: omitted member cannot become the replacement owner [110.72ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) R1 client: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [135.84ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) N3-9 client: malformed member claims produce the typed authority refusal [118.95ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-2 client: a stored private-source grant reads the private page it names [168.02ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 rust] PASS
+(pass) C3-3 client: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [141.18ms]
+[rust-mu-env arm] : 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/authorization-boundaries.test.ts:
+(pass) operation authorization boundaries > scalar and empty-array remote grants reject an explicit foreign source [0.40ms]
+(pass) operation authorization boundaries > unqualified reads retain the scalar default and local explicit routing [0.06ms]
+  Setting up brain schema (v355)...
+(pass) operation authorization boundaries > forget_fact with a durable source-scoped remote grant > cannot expire a source-b/world fact [29.74ms]
+(pass) operation authorization boundaries > forget_fact with a durable source-scoped remote grant > cannot expire a source-a/private fact [10.21ms]
+[access-read-log] write failed; reads are unaffected (best-effort): The Rust engine's store is closed, so insertAccessReadLogRows did not run.
+(pass) operation authorization boundaries > forget_fact with a durable source-scoped remote grant > the same grant can withdraw a world-visible fact in its source [160.69ms]
+(pass) operation authorization boundaries > delegated registry contains no attachments or local-only operations [1.50ms]
+
+test/engine-parity/publication-retry-limit.test.ts:
+  Setting up brain schema (v355)...
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=a3dd592a-f212-46d8-85fa-f496644d6920 operation=put_page source=default slug=notes/refused-example principal=local_cli elapsed_ms=1694; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=7564d81c-e159-418f-8c08-2be49d2f5eda operation=put_page source=default slug=notes/refused-example principal=local_cli elapsed_ms=1605; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) the publication retry limit > a write refused at publication ends failed and typed after the limit, and the next write in its source commits [3577.20ms]
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=4262cf22-f935-4beb-849d-492d2cd8d274 operation=put_page source=default slug=notes/mcp-refused-stdio principal=local_cli elapsed_ms=1687; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=8d6384fe-f91a-40d8-b169-3ac2e5ac6166 operation=put_page source=default slug=notes/mcp-refused-http principal=legacy_token elapsed_ms=1608; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=9b8fac33-d374-4f48-b824-d68da5a212a0 operation=put_page source=default slug=notes/mcp-refused-stdio principal=local_cli elapsed_ms=1581; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) the publication retry limit > over MCP, put_page refused at publication answers the typed refusal in the tool result, on stdio and http [5176.17ms]
+(pass) the publication retry limit > a write refused once at publication commits on its next claim, and its count is forgotten [1835.08ms]
+[rust-mu-env arm] test/engine-parity/publication-retry-limit.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/page-mutation-reads.test.ts:
+  Setting up brain schema (v355)...
+(pass) the reads a page write makes before admission > the members: a source local path, a stored page head (soft-deleted too) and a version file of its own page [170.31ms]
+(pass) the reads a page write makes before admission > readStoredPageHead answers the page id and body storage: inline for a stored body, segmented for a segmented page [110.03ms]
+(pass) the reads a page write makes before admission > a remote put_page of a page's own quoted read reads the stored head before admission [460.59ms]
+(pass) the reads a page write makes before admission > a trusted capture of a local file outside any source root commits as cli-file [294.10ms]
+(pass) the reads a page write makes before admission > a first write on an unclaimed rooted source refused by file drift keeps its automatic claim [487.46ms]
+(pass) the reads a page write makes before admission > a revert_version on an unclaimed rooted source is judged by the version file [601.55ms]
+[rust-mu-env arm] test/engine-parity/page-mutation-reads.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+2 tests failed:
+(fail) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [167.58ms]
+(fail) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [125.79ms]
+
+ 53 pass
+ 2 fail
+ 391 expect() calls
+Ran 55 tests across 7 files. [32.27s]
