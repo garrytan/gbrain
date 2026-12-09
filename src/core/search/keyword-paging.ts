@@ -34,6 +34,7 @@ import { hasCJK } from '../cjk.ts';
 import { loadConfigWithEngine } from '../config.ts';
 import { resolveCjkKeywordDeadlineMs } from './cjk-keyword-deadline.ts';
 import { resolveSearchDateBounds } from './date-bounds.ts';
+import { requestSignal, withRequestSignal } from '../request-signal.ts';
 
 export type SearchMatch = 'hybrid' | 'keyword';
 
@@ -127,13 +128,23 @@ let countErrorLogged = false;
  */
 export async function countKeywordMatches(engine: BrainEngine, query: string, opts: SearchOpts & { timeoutMs?: number }, floorMs = KEYWORD_COUNT_TIMEOUT_MS, searchDone?: Promise<unknown>): Promise<KeywordCount> {
   const timers: Array<ReturnType<typeof setTimeout>> = [];
-  const sleep = (ms: number) => new Promise<void>(resolve => { timers.push(setTimeout(resolve, ms)); });
+  let settled = false;
+  const sleep = (ms: number) => new Promise<void>(resolve => {
+    if (settled) return;
+    timers.push(setTimeout(resolve, ms));
+  });
+  const cancel = new AbortController();
+  const parentSignal = requestSignal();
+  const countSignal = parentSignal ? AbortSignal.any([parentSignal, cancel.signal]) : cancel.signal;
   const searchGrace = searchDone ? searchDone.then(() => {}, () => {}).then(() => sleep(KEYWORD_COUNT_GRACE_MS)) : undefined;
-  const deadline = Promise.all([sleep(floorMs), searchGrace]).then((): KeywordCount => ({ unavailable: 'timeout' }));
-  const count = engine.countKeywordPages(query, opts)
+  const deadline = Promise.all([sleep(floorMs), searchGrace]).then((): KeywordCount => {
+    if (!settled) cancel.abort(new Error('keyword count deadline'));
+    return { unavailable: 'timeout' };
+  });
+  const count = withRequestSignal(countSignal, () => engine.countKeywordPages(query, opts))
     .then((n): KeywordCount => ({ total: Math.min(n, KEYWORD_COUNT_CAP), capped: n > KEYWORD_COUNT_CAP }))
     .catch((e): KeywordCount => {
-      if (isTimeout(e)) return { unavailable: 'timeout' };
+      if (countSignal.aborted || isTimeout(e)) return { unavailable: 'timeout' };
       if (!countErrorLogged) {
         countErrorLogged = true;
         const code = (e as { code?: unknown } | null)?.code;
@@ -144,6 +155,7 @@ export async function countKeywordMatches(engine: BrainEngine, query: string, op
   try {
     return await Promise.race([count, deadline]);
   } finally {
+    settled = true;
     for (const t of timers) clearTimeout(t);
   }
 }

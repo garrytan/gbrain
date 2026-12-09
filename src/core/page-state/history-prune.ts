@@ -52,6 +52,8 @@ export interface HistoryPrunePlan {
   totals: { pages: number; versions: number; bytes: number; oldest_at: string | null; newest_at: string | null };
   /** Matching history this command never prunes, so the preview says it stays. */
   kept_by_rule: { segmented_versions: number; agent_policy_pages: number };
+  /** Total rows in `page_versions` across the store (denominator for the >50% bulk-purge safety breaker). */
+  store_versions: number;
   /** A bare slug only: every source with a live page at that slug, whatever its history (more than one needs --source). */
   slug_sources?: string[];
 }
@@ -83,9 +85,10 @@ export async function planHistoryPrune(engine: BrainEngine, sel: HistoryPruneSel
        AND ($8::int[] IS NULL OR v.id = ANY($8::int[]))
      ORDER BY p.source_id, p.slug, v.id`,
   [...filter, AGENT_POLICY_TYPE, sel.keep ?? null, sel.olderThanHours ?? null, sel.versionIds ?? null]);
-  const [kept] = await engine.executeRaw<{ segmented: number | string; policy: number | string }>(`SELECT
+  const [kept] = await engine.executeRaw<{ segmented: number | string; policy: number | string; store_versions: number | string }>(`SELECT
       count(*) FILTER (WHERE pv.body_storage = 'segmented' AND p.type IS DISTINCT FROM $5) AS segmented,
-      count(DISTINCT p.id) FILTER (WHERE p.type = $5) AS policy
+      count(DISTINCT p.id) FILTER (WHERE p.type = $5) AS policy,
+      (SELECT count(*) FROM page_versions) AS store_versions
     FROM page_versions pv JOIN pages p ON p.id = pv.page_id WHERE p.deleted_at IS NULL AND ${PAGE_FILTER}`, [...filter, AGENT_POLICY_TYPE]);
   const byPage = new Map<number, HistoryPrunePage>();
   for (const row of rows) {
@@ -115,6 +118,7 @@ export async function planHistoryPrune(engine: BrainEngine, sel: HistoryPruneSel
     totals: { pages: pages.length, versions: pages.reduce((n, p) => n + p.versions_pruned, 0), bytes: pages.reduce((n, p) => n + p.bytes_pruned, 0),
       oldest_at: stamps[0] ?? null, newest_at: stamps[stamps.length - 1] ?? null },
     kept_by_rule: { segmented_versions: Number(kept?.segmented ?? 0), agent_policy_pages: Number(kept?.policy ?? 0) },
+    store_versions: Number(kept?.store_versions ?? 0),
     ...(slugSources ? { slug_sources: slugSources } : {}),
   };
 }

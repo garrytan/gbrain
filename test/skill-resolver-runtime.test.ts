@@ -23,8 +23,9 @@ import {
   type ResolveResult, type TurnInput,
 } from '../src/core/skills/resolver/index.ts';
 import { catalogFile } from '../src/core/skills/resolver/paths.ts';
-import { __setPickerTransportForTests } from '../src/core/skills/resolver/router-http.ts';
-import { GC_INTERVAL_MS, SESSION_TTL_MS, sessionGcSettled } from '../src/core/skills/resolver/session.ts';
+import { __setPickerTransportForTests, sessionGcSettled } from '@gskills/core/testing';
+const GC_INTERVAL_MS = 10 * 60 * 1000;
+const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 
 const scratch: string[] = [];
 afterEach(() => { __setPickerTransportForTests(null); });
@@ -227,6 +228,22 @@ describe('off-thread build', () => {
     }
     expect(RESOLVER_FEATURES).toContain('build_off_thread');
   }, 60_000);
+
+  test('openCatalog honors per-turn GBRAIN_HOME when no explicit home is pinned (GST-5215)', async () => {
+    const blueRoot = tmp();
+    const greenRoot = tmp();
+    const blueEnv = { ...process.env, GBRAIN_HOME: blueRoot };
+    const greenEnv = { ...process.env, GBRAIN_HOME: greenRoot };
+    await buildSkillIndex({ catalog: 'same', fromJson: JSON.stringify([{ id: 'blue', name: 'blue', description: 'Deploy widgets in blue cluster', triggers: ['deploy widget'] }]), fromJsonStdin: true }, { env: blueEnv });
+    await buildSkillIndex({ catalog: 'same', fromJson: JSON.stringify([{ id: 'green', name: 'green', description: 'Deploy widgets in green cluster', triggers: ['deploy widget'] }]), fromJsonStdin: true }, { env: greenEnv });
+    const h = openCatalog(['same'], { env: blueEnv });
+    try {
+      expect((await h.resolve({ message: 'deploy widget' }, { env: blueEnv })).output.suggestions.map(s => s.id)).toEqual(['blue']);
+      expect((await h.resolve({ message: 'deploy widget' }, { env: greenEnv })).output.suggestions.map(s => s.id)).toEqual(['green']);
+    } finally {
+      h.close();
+    }
+  });
 });
 
 describe('session GC on the resolve path', () => {

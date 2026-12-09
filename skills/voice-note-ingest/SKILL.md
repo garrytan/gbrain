@@ -149,65 +149,36 @@ analysis is the agent's interpretation; the transcript above is sacred.]
 - **YYYY-MM-DD** | voice note from <channel> — [Brief description]
 ```
 
-## Citation format
+## Hardening notes
 
-```
-[Source: voice note, <channel>, YYYY-MM-DD]
-```
-
-Include timestamps when available:
-
-```
-[Source: voice note, <channel>, YYYY-MM-DD HH:MM PT]
-```
-
-## Naming convention
-
-- Audio files: `YYYY-MM-DD-<brief-slug>.<ext>` (e.g.,
-  `2026-04-13-alice-example-creative-process.ogg`)
-- Brain pages: match the slug of the destination directory.
-
-## Bulk vs. single
-
-This skill handles ONE voice note at a time. Each is its own ingest cycle.
-No batching.
-
-## When it fails
-
-Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) for any gbrain error `code`, exit code, `[AGENT]` block or notice block. Specific to this skill:
-
-- Transcription is unavailable or the storage backend refuses the audio (`gbrain storage` shows no backend): file the note text you have and tell the user the audio was not stored.
-- The routed page write returns `revision_conflict` or `write_pending`: re-read and merge, or poll `gbrain write-request <request_id>`; never paraphrase to resolve a conflict.
-
-## Anti-Patterns
-
-- ❌ **Paraphrasing the transcript.** The exact words are the signal.
-- ❌ **Cleaning up hesitations or filler words** ("um", "like", "you
-  know"). The texture matters.
-- ❌ **Creating a page with no entity cross-links** when people/companies
-  were mentioned. Iron Law fail.
-- ❌ **Skipping the audio storage step.** Always upload the original; the
-  brain page has a `🔊 [Audio]` link back to it.
-
-## Related skills
-
-- `skills/signal-detector/SKILL.md` — same exact-phrasing pattern for
-  text-channel idea capture
-- `skills/idea-ingest/SKILL.md` — for typed-text idea ingestion
-- `skills/conventions/quality.md` — citation + back-link rules
-
+Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened operational workflow, safety gates, and verified CLI/MCP commands for this skill (kept past the 4,096-byte BM25F routing prefix so calibrated `v0.60.781.0` routing stays intact).
 
 ## Contract
 
-This skill guarantees:
-
-- Routing matches the canonical triggers in the frontmatter.
-- Output written under the directories listed in `writes_to:` (when applicable).
-- Conventions referenced (`quality.md`, `brain-first.md`, `_brain-filing-rules.md`) are followed.
-- Examples use placeholder names and paths.
-
-The full behavior contract is documented in the body sections above.
+- **Inputs:** a solo voice note audio file or transcript plus target brain visibility.
+- **Guarantees:** prefers local transcription, redacts unapproved secrets/PII tracking `detected`/`removed`/`retained` separately, deduplicates on raw-byte `source_id`, guards `personal/` on shared brains, handles Hosted `folder_not_allowed` on `voice-notes/`, writes the target page before optional Local CLI `upload-raw`, and verifies with read-back.
 
 ## Output Format
 
-The skill's output shape is documented inline in the body sections above (see "Output", "Brain page format", or equivalent).
+Report:
+- **Route & Slug:** route number, branch (new/append), exact slug(s)
+- **Target Brain & Visibility:** personal vs shared
+- **Sensitive Spans:** `detected`, `removed`, `retained`
+- **Extraction Receipt:** `facts_backstop` and `chronicle_backstop` from write
+  receipt
+- **Raw Audio:** `storagePath` or `skipped (text-only / hosted transport)`
+- **Read-Back & Cleanup:** confirmed / any discrepancy
+
+## When it fails
+
+Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) for any gbrain error `code`, exit code, `[AGENT]` block, or notice block. Specific to this skill:
+
+- **`folder_not_allowed` on `voice-notes/` (Hosted MCP):** ask an admin to enable `voice-notes/` or file into an approved built-in folder (`ideas/`, `daily/`, or `personal/` on a personal brain).
+- **`write_pending` (exit 10):** poll `gbrain write-request` / `get_write_request` before running dependent timeline or audio-attach steps.
+
+## Anti-Patterns
+
+- Uploading raw audio to a cloud transcriber or calling `gbrain files upload-raw` before the target page exists (orphans audio in `unsorted/`).
+- Hashing post-redaction text instead of raw input bytes for `source_id`.
+- Filing private reflections under `personal/` on a shared workspace without explicit confirmation.
+- Calling local-only `file_upload` on Hosted MCP or leaving unredacted temporary transcript files on disk.

@@ -21,7 +21,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { BrainEngine } from '../engine.ts';
-import { resolveSourceLocalFilePath } from '../markdown.ts';
+import { resolveRecordedSourceFilePath, resolveSourceLocalFilePath } from '../markdown.ts';
 import { opError } from '../ops/contract.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { recordedPathFromFileUri } from '../write-through.ts';
@@ -31,6 +31,8 @@ export interface FileClaimTarget {
   path: string; canonicalPath: string; recordedUri: string | null;
   /** #6712 wave: the target file is gone (`absentCanonicalPath`), so a candidate whose recorded file is gone too claims it by path. */
   absent?: true;
+  /** #11057: also resolve non-Markdown recorded paths (code/image files) when checking absent hold claimants. */
+  includeNonMarkdown?: boolean;
 }
 export interface FileClaimant { id: number; slug: string }
 
@@ -43,8 +45,10 @@ export function absentCanonicalPath(path: string): string {
 }
 
 export function recordedReconcilePath(root: string, page: { slug: string; source_path?: string | null; source_uri?: string | null },
-  mode: 'git-root' | 'source-root'): string | null {
-  const path = resolveSourceLocalFilePath(root, page.source_path, page.slug, mode);
+  mode: 'git-root' | 'source-root', includeNonMarkdown = false): string | null {
+  const path = includeNonMarkdown
+    ? resolveRecordedSourceFilePath(root, page.source_path, page.slug, mode)
+    : resolveSourceLocalFilePath(root, page.source_path, page.slug, mode);
   if (path) return path;
   const recorded = recordedPathFromFileUri(page.source_uri, root);
   return recorded ? join(root, recorded) : null;
@@ -60,7 +64,7 @@ export async function findLiveFileClaimants(engine: Pick<BrainEngine, 'readSourc
   for (let afterId = 0; ;) {
     const candidates = await engine.listFileClaimCandidates({ sourceId, pageId: target.pageId, afterId, maxId, fileName, uriNames, win32: process.platform === 'win32' });
     for (const candidate of candidates) {
-      const candidatePath = recordedReconcilePath(root, candidate, mode);
+      const candidatePath = recordedReconcilePath(root, candidate, mode, target.includeNonMarkdown);
       if (!candidatePath || !isWriteTargetContained(candidatePath, root)) continue;
       let canonicalCandidate: string;
       try { canonicalCandidate = realpathSync(candidatePath); }

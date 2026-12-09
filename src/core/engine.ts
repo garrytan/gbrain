@@ -1493,8 +1493,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
    */
   upsertWantedMarker(marker: WantedMarkerInput): Promise<WantedMarker | null>;
 
-  /** Names the queued job that drains a wanted marker, only while the marker is still at `generation`. notifier/store.ts attachMarkerJob. */
-  attachWantedMarkerJob(sourceId: string, intent: MarkerIntent, generation: number, jobId: number): Promise<void>;
+  /** Names or clears the queued job that drains a wanted marker, only while it remains at `generation`. notifier/store.ts attachMarkerJob. */
+  attachWantedMarkerJob(sourceId: string, intent: MarkerIntent, generation: number, jobId: number | null): Promise<void>;
 
   /** The wanted markers of `sourceIds` (every marker when null), oldest first_due_at first, at most 1000. notifier/store.ts readMarkers. */
   readWantedMarkers(sourceIds: string[] | null): Promise<WantedMarker[]>;

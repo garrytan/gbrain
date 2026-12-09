@@ -37,7 +37,7 @@ import { harnessAdapter } from '../core/harness/registry.ts';
  *   - generic: prints the connector fields for any other MCP client.
  */
 
-import { execFileSync } from '../core/spawn.ts';
+import { execFileSync, isClaudeBinary } from '../core/spawn.ts';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { ConnectProbeResult } from '../core/connect-probe.ts';
@@ -464,7 +464,8 @@ async function defaultPromptYesNo(question: string): Promise<boolean> {
 
 function defaultRunBinary(binary: string, argv: string[]): { code: number; stdout: string; stderr: string } {
   try {
-    const stdout = execFileSync(binary, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const env = isClaudeBinary(binary) ? { ...process.env, GBRAIN_HOOKS: '0' } : undefined;
+    const stdout = execFileSync(binary, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env } : {}) });
     return { code: 0, stdout: stdout ?? '', stderr: '' };
   } catch (e) {
     const err = e as { status?: number; stdout?: string | Buffer; stderr?: string | Buffer; message?: string };
@@ -500,7 +501,8 @@ const defaultDeps: ConnectDeps = {
   promptYesNo: defaultPromptYesNo,
   hasBinary: (binary) => {
     try {
-      execFileSync(binary, ['--version'], { stdio: 'ignore' });
+      const env = isClaudeBinary(binary) ? { ...process.env, GBRAIN_HOOKS: '0' } : undefined;
+      execFileSync(binary, ['--version'], { stdio: 'ignore', ...(env ? { env } : {}) });
       return true;
     } catch {
       return false;

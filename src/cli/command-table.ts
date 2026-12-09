@@ -155,6 +155,10 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   { name: 'errors', phase: 'pre-connect', thinClient: 'none', selfHelp: true, json: 'document', read_only: true, load: () => import('./commands/errors.ts') },
   // gbrain telemetry: opt-in usage telemetry controls; engine-free, and the detached `telemetry sync` child skips startup hooks.
   { name: 'telemetry', phase: 'pre-connect', thinClient: 'none', selfHelp: true, json: 'document', skipStartupHooks: true, load: () => import('./commands/telemetry.ts') },
+  // Standalone, engine-free MCP relay surface (surface: 'relay', POST /relay/mcp); never touches BrainEngine.
+  { name: 'relay', phase: 'pre-connect', thinClient: 'none', selfHelp: true, skipStartupHooks: true, jsonSubcommands: { status: 'document', canary: 'document', 'catalog-refresh': 'document', token: 'document', 'sync-decision': 'document' }, load: () => import('./commands/relay.ts') },
+  // GST-5756 (Wave 1B): standalone box-local usage/spend/prompt-cache ledger sidecar (~/.gbrain/usage.sqlite); engine-free.
+  { name: 'usage', phase: 'pre-connect', thinClient: 'none', selfHelp: true, json: 'document', skipStartupHooks: true, load: () => import('./commands/usage.ts') },
   { name: 'bundled-skill', phase: 'pre-connect', thinClient: 'none', selfHelp: true, json: 'document', read_only: true, skipStartupHooks: true, load: () => import('./commands/bundled-skill.ts') },
   // GBRA-377: `skills index|resolve` (routed by cli/command-route.ts); engine-free on every install shape.
   { name: 'skill-resolver', phase: 'pre-connect', thinClient: 'none', selfHelp: true, skipStartupHooks: true, load: () => import('./commands/skill-resolver.ts') },
@@ -436,6 +440,9 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   // selfHelp: Apple Contacts writes through GBrain Helper (commands/apple-contacts.ts HELP), docs/guides/apple-contacts.md. Thin client:
   // refused, because the owner signing key and the helper route live on the brain host, never behind a remote brain.
   { name: 'apple-contacts', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/apple-contacts.ts') },
+  // selfHelp: published-works catalog CLI (commands/works.ts WORKS_HELP), docs/guides/published-works.md.
+  // Thin client: refused on registration/sync/management; remote agents read published works via search and get_page.
+  { name: 'works', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/works.ts') },
   // selfHelp: Wakeshift report-back switch (commands/wakeshift.ts HELP), docs/guides/wakeshift.md. Thin client: only
   // `watch` routes (watch_job / watch_write_request / watch_cron over MCP); the rest writes the host file plane and key.
   { name: 'wakeshift', phase: 'post-connect', thinClient: 'route-then-refuse', selfHelp: true, load: () => import('./commands/wakeshift.ts') },

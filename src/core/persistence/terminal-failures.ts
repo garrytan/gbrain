@@ -37,6 +37,7 @@ import { classifyTerminal, dispositionOf, driftSinceAction, faultOperation, TERM
   type TerminalDisposition, type TerminalVerdict, CONNECTION_MESSAGE_PATTERN, LEGACY_PUBLICATION_PREFIX } from './terminal-classify.ts';
 import { readConfigRows, type ConfigReader } from '../config-values.ts';
 import type { TerminalReadOpts } from '../engine-sql/doctor-terminal.ts';
+import { DOCTOR_TERMINAL_STATEMENTS } from '../engine-sql/doctor-terminal.ts';
 
 export const TERMINAL_WINDOW_KEY = 'persistence.terminal_failures.window_days';
 export const TERMINAL_SPIKE_FACTOR_KEY = 'persistence.terminal_failures.spike_factor';
@@ -96,6 +97,11 @@ const SCHEMA_AWARE_REASON = (r: string) => `COALESCE(${r}.error_detail->>'reason
 const RECOVERY = (r: string) => `(${r}.recovery IS NOT NULL AND ${r}.state IN ('committed','recovering','failed','conflict','cancelled'))`;
 /** The SQL builders the two terminal statements (engine-sql/doctor-terminal.ts) were composed from; test/doctor-terminal-sql.test.ts composes them again to pin the statements' text. */
 export const TERMINAL_SQL_PARTS = { ROUTED_MESSAGE, BUILD, ENDED, TERMINAL, RECOVERY, SCHEMA_AWARE_REASON, HISTORICAL_BY_BUILD, terminalKnockOnSql, supersessionSql, supersessionOrderSql } as const;
+
+/** The exact typed-member aggregate statement, retained for parity and EXPLAIN tests. */
+export function terminalFailureSummarySql(): string {
+  return DOCTOR_TERMINAL_STATEMENTS.groups;
+}
 
 interface KeyColumns { source_id: string; state: string; error_code: string | null; origin: string | null; reason: string | null; cause: string | null; operation: string; intent_kind?: string | null;
   has_recovery: boolean; blocked_reason: string | null; compacted: boolean; knock_on: boolean; routed_message: string | null; build: string | null }

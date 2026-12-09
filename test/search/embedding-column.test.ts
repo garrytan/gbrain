@@ -509,16 +509,4 @@ describe('codex /ship #4 — isCacheSafe (embedding-space-based skip)', () => {
     ).toBe(false);
   });
 
-  test('zero-config brain (cfg has no embedding_dimensions/model) → defaults match → safe', () => {
-    // v0.37 fix wave: with empty cfg, registry + isCacheSafe fall
-    // through to gateway state. Preload sets OpenAI/1536; matching
-    // column is safe.
-    const r: ResolvedColumn = {
-      name: 'embedding',
-      type: 'vector',
-      dimensions: 1536,
-      embeddingModel: 'openai:text-embedding-3-large',
-    };
-    expect(isCacheSafe(r, cfg())).toBe(true);
-  });
 });

@@ -24,7 +24,7 @@ import { parseModelJSON } from './json-repair.ts';
 import { receiptName, sha8 } from './receipt-name.ts';
 import { writeReceipt } from './receipt-write.ts';
 import { canonicalLookup } from '../model-pricing.ts';
-import { DEFAULT_ALIASES, TIER_DEFAULTS } from '../model-config.ts';
+import { TIER_DEFAULTS } from '../model-config.ts';
 
 export const RECEIPT_SCHEMA_VERSION = 1;
 
@@ -46,10 +46,10 @@ export const DEFAULT_DIMENSIONS: string[] = [
  * `--slot-a-model`, `--slot-b-model`, `--slot-c-model` on the CLI.
  */
 export const DEFAULT_SLOTS: SlotConfig[] = [
-  // Derived from model-config.ts defaults so slots track family bumps.
+  // Three distinct provider families (Google, Anthropic, DeepSeek).
   // Every default MUST be listed in its recipe's chat touchpoint and priced
   // canonically (pinned by test/cross-modal-default-slots.test.ts).
-  { id: 'A', model: DEFAULT_ALIASES.gpt! },
+  { id: 'A', model: 'google:gemini-4-neon' },
   { id: 'B', model: TIER_DEFAULTS.deep },
   { id: 'C', model: 'deepseek:deepseek-v4-pro' },
 ];
@@ -106,6 +106,18 @@ export interface RunEvalOpts {
   abortSignal?: AbortSignal;
   /** Stderr progress callback (cycle 1/3, slot A done, etc.). */
   onProgress?: (event: ProgressEvent) => void;
+  /**
+   * Require every declared dimension key to be present on each slot response
+   * (with one same-model correction retry on schema/parse failure). Defaults
+   * to true whenever `dimensions` is passed explicitly.
+   */
+  strictDimensions?: boolean;
+  /**
+   * Optional gate invoked before sending a correction retry for a slot that
+   * failed JSON/schema parsing. Returning false skips the retry (e.g. when a
+   * batch run's `--max-usd` cap has no remaining headroom).
+   */
+  canRetry?: (slot: SlotConfig) => boolean;
 }
 
 export type ProgressEvent =
@@ -149,6 +161,18 @@ export interface RunEvalResult {
 /** Run up to `cycles` cycles. Stops early on PASS. */
 export async function runEval(opts: RunEvalOpts): Promise<RunEvalResult> {
   const dimensions = opts.dimensions ?? DEFAULT_DIMENSIONS;
+  if (dimensions.length === 0) {
+    throw new Error('runEval: dimensions must not be empty');
+  }
+  const dimensionKeys = dimensions.map(dimensionScoreKey);
+  for (let i = 0; i < dimensionKeys.length; i++) {
+    if (!dimensionKeys[i]) {
+      throw new Error(`runEval: dimension has an empty score key: ${JSON.stringify(dimensions[i])}`);
+    }
+  }
+  const expectedDimensions = (opts.strictDimensions ?? Boolean(opts.dimensions))
+    ? dimensionKeys
+    : undefined;
   const slots = opts.slots ?? DEFAULT_SLOTS;
   const cycles = clampCycles(opts.cycles);
   const slug = opts.slug ?? `eval-${sha8(opts.output).slice(0, 6)}`;
@@ -164,9 +188,11 @@ export async function runEval(opts: RunEvalOpts): Promise<RunEvalResult> {
       task: opts.task,
       output: opts.output,
       dimensions,
+      expectedDimensions,
       slots,
       maxTokens: opts.maxTokens ?? 4000,
       abortSignal: opts.abortSignal,
+      canRetry: opts.canRetry,
       cycle,
       onProgress: opts.onProgress,
     });
@@ -221,9 +247,11 @@ interface OneCycleOpts {
   task: string;
   output: string;
   dimensions: string[];
+  expectedDimensions?: readonly string[];
   slots: SlotConfig[];
   maxTokens: number;
   abortSignal?: AbortSignal;
+  canRetry?: (slot: SlotConfig) => boolean;
   cycle: number;
   onProgress?: (event: ProgressEvent) => void;
 }
@@ -243,18 +271,67 @@ async function runOneCycle(opts: OneCycleOpts): Promise<SlotResult[]> {
   return slotResults;
 }
 
+/**
+ * Map a parse/schema failure to a fixed, trusted summary for the retry prompt
+ * so raw model-generated keys from the first reply never re-enter the prompt
+ * outside the data boundary.
+ */
+function trustedSchemaErrorSummary(err: unknown): string {
+  const msg = errorMessage(err);
+  if (msg.includes('reserved key')) {
+    return 'used reserved key "scores" as a dimension name';
+  }
+  if (msg.includes('"scores" must be an object')) {
+    return '"scores" must be a JSON object mapping dimension keys to score objects';
+  }
+  if (msg.includes('missing expected dimension')) {
+    return 'omitted one or more required dimension keys or used out-of-range/null scores';
+  }
+  if (msg.includes('no usable scores')) {
+    return 'contained no valid 1-10 dimension scores';
+  }
+  if (msg.includes('empty or non-string input')) {
+    return 'empty judge response';
+  }
+  if (msg.includes('no JSON object found')) {
+    return 'no JSON object found in judge response';
+  }
+  return 'response was not strict valid JSON matching the requested schema';
+}
+
+function formatSafeSlotParseError(err: unknown): string {
+  return `parseModelJSON: ${trustedSchemaErrorSummary(err)}`;
+}
+
+function buildCorrectionPrompt(
+  prompt: string,
+  firstParseErr: unknown,
+  expectedDimensions?: readonly string[],
+): string {
+  const expectedLine = expectedDimensions && expectedDimensions.length > 0
+    ? `Required keys under "scores": ${expectedDimensions.map(k => JSON.stringify(k)).join(', ')}. `
+    : '';
+  return (
+    `${prompt}\n\n` +
+    `Your previous response failed JSON schema validation: ${trustedSchemaErrorSummary(firstParseErr)}.\n` +
+    `${expectedLine}` +
+    'Return one strict valid JSON object (no markdown fences, no trailing commas) where "scores" is a JSON object ' +
+    'mapping each required dimension key to { "score": <integer 1-10>, "feedback": "<string>" }. ' +
+    'Never assign a bare number to "scores" and never use "scores" as a dimension key.'
+  );
+}
+
 async function callSlot(
   slot: SlotConfig,
   prompt: string,
   opts: OneCycleOpts,
 ): Promise<SlotResult> {
   const start = Date.now();
-  try {
-    const messages: ChatMessage[] = [
-      { role: 'user', content: prompt },
-    ];
-    const callOpts = resolveCrossModalSlotCallOptions(slot.model, opts.maxTokens);
-    const result = await gwChat({
+  const callOpts = resolveCrossModalSlotCallOptions(slot.model, opts.maxTokens);
+  const parseOpts = opts.expectedDimensions ? { expectedDimensions: opts.expectedDimensions } : undefined;
+  const invoke = (userPrompt: string) => {
+    const messages: ChatMessage[] = [{ role: 'user', content: userPrompt }];
+    return gwChat({
       model: slot.model,
       system: EVALUATOR_SYSTEM_PROMPT,
       messages,
@@ -264,8 +341,35 @@ async function callSlot(
       ...(callOpts.thinking ? { thinking: callOpts.thinking } : {}),
       ...(callOpts.providerOptions ? { providerOptions: callOpts.providerOptions } : {}),
     });
-
-    const parsed = parseModelJSON(result.text ?? '');
+  };
+  try {
+    const result = await invoke(prompt);
+    let parsed;
+    try {
+      parsed = parseModelJSON(result.text ?? '', parseOpts);
+    } catch (firstParseErr) {
+      const firstSafe = formatSafeSlotParseError(firstParseErr);
+      if (opts.abortSignal?.aborted || (opts.canRetry && !opts.canRetry(slot))) {
+        throw new Error(firstSafe);
+      }
+      let retryResult;
+      try {
+        retryResult = await invoke(
+          buildCorrectionPrompt(prompt, firstParseErr, opts.expectedDimensions),
+        );
+      } catch (retryInvokeErr) {
+        throw new Error(
+          `first attempt: ${firstSafe}; after correction retry: ${errorMessage(retryInvokeErr)}`,
+        );
+      }
+      try {
+        parsed = parseModelJSON(retryResult.text ?? '', parseOpts);
+      } catch (retryParseErr) {
+        throw new Error(
+          `first attempt: ${firstSafe}; after correction retry: ${formatSafeSlotParseError(retryParseErr)}`,
+        );
+      }
+    }
     const ms = Date.now() - start;
     opts.onProgress?.({
       kind: 'slot_done',
@@ -324,8 +428,8 @@ export function buildPrompt(task: string, dimensions: string[], output: string):
   // aggregate.ts's trim+lowercase normalization stays as the deterministic
   // backstop for judges that ignore the pinning.
   const scoreKeys = dimensions
-    .map((d) => `    ${JSON.stringify(dimensionScoreKey(d))}: { "score": N, "feedback": "..." },`)
-    .join('\n');
+    .map((d) => `    ${JSON.stringify(dimensionScoreKey(d))}: { "score": N, "feedback": "..." }`)
+    .join(',\n');
   return [
     'EVALUATION INPUT — DO NOT ANSWER THE ORIGINAL TASK.',
     '',
@@ -351,7 +455,7 @@ export function buildPrompt(task: string, dimensions: string[], output: string):
     '',
     'Then list exactly 10 specific, actionable improvements — concrete changes with examples, prioritized by impact.',
     '',
-    'Return exactly one JSON object (no prose and no markdown fences), using EXACTLY these keys under "scores":',
+    'Return exactly one strict valid JSON object (no prose, no markdown fences, and no trailing commas), using EXACTLY these keys under "scores":',
     '{',
     '  "scores": {',
     scoreKeys,
@@ -359,6 +463,7 @@ export function buildPrompt(task: string, dimensions: string[], output: string):
     '  "overall": N,',
     '  "improvements": ["1. ...", "2. ...", ... "10. ..."]',
     '}',
+    'Schema rules: "scores" must be a JSON object mapping every listed dimension key to { "score": <integer 1-10>, "feedback": "<string>" }. Never assign a bare number to "scores", never nest "scores" inside "scores", and never use "scores" as a dimension key.',
     '',
     'You are grading the candidate output. Do not answer or continue the original task. Your entire response must be the JSON object.',
   ].join('\n');
@@ -412,6 +517,21 @@ export interface CostEstimate {
   notes: string[];
 }
 
+const ESTIMATED_INPUT_TOKENS = 5000;
+
+/**
+ * Exact upper-bound cost for one slot call in integer microdollars
+ * ($1 = 1_000_000 microdollars), or `null` when the model has no canonical
+ * pricing entry on file. Used by budget gates so sub-cent calls do not round
+ * to $0 and unpriced models are never silently treated as free.
+ */
+export function estimateSlotCallMicros(slot: SlotConfig, maxTokens: number): number | null {
+  const cap = resolveCrossModalSlotCallOptions(slot.model, maxTokens).budgetedOutputTokens;
+  const p = canonicalLookup(slot.model);
+  if (!p) return null;
+  return Math.ceil(ESTIMATED_INPUT_TOKENS * p.input + cap * p.output);
+}
+
 export function estimateCost(slots: SlotConfig[], cycles: number, maxTokens: number): CostEstimate {
   // Per-call cost = (input_tokens × input_price + output_tokens × output_price) / 1e6.
   // Without knowing prompt size, estimate input ~5k tokens (a SKILL.md + scoring rubric).
@@ -422,7 +542,6 @@ export function estimateCost(slots: SlotConfig[], cycles: number, maxTokens: num
   // for Anthropic; OpenAI/Google/Together/DeepSeek panel models no longer carry
   // inline rates here. Slots with no canonical entry fall to the "no pricing on
   // file" note (cost estimate may be low), preserving prior behavior.
-  const ESTIMATED_INPUT_TOKENS = 5000;
 
   // Each slot is priced at the output cap its thinking-off call sends, which
   // is above `maxTokens` on a route that cannot turn reasoning off.

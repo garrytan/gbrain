@@ -331,7 +331,7 @@ describe('#6188 fence holds on every DB-backed surface: the router and the fix b
   const fenceAt = { reason: 'holder_unresolved' as const, fence: 'takes' as const, section: 'body' as const, rows: [3], columns: ['who'], line: 7 };
   const fenceHold = (sourceId: string, incarnation: string, path: string, pageId: number | null, extra: Partial<HoldInput['meta']> = {}): HoldInput => hold(sourceId, incarnation, path, {
     code: 'invalid_fence', page_id: pageId, message: fenceMessage(fenceAt),
-    meta: { reason: 'holder_unresolved', line: 12, recovery_version: RECOVERY_VERSION, fence: fenceAt, fence_version: 1, ...extra } });
+    meta: { reason: 'holder_unresolved', line: 12, recovery_version: RECOVERY_VERSION, fence: fenceAt, fence_version: 1, ...extra } }); // pregate-literal: RECOVERY_VERSION=1 fence_version: 1 is the fence version; recovery_version uses RECOVERY_VERSION
   const ctx = (sourceId: string, remote: boolean) => ({ engine, config: { engine: 'pglite', embedding_disabled: true }, logger: { info() {}, warn() {}, error() {} },
     dryRun: false, remote, sourceId, emitNotice() {}, emitResponseMeta() {} }) as unknown as OperationContext;
   const pageId = async (sourceId: string, slug: string) => {

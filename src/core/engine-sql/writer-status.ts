@@ -39,6 +39,7 @@ export interface WriterDiagnosticFailureRow {
 export interface WriterDiagnosticRows {
   worktrees: WriterDiagnosticWorktreeRow[]; counters: WriterDiagnosticCounterRow[]; blockers: WriterDiagnosticBlockerRow[];
   queue: WriterDiagnosticQueueRow[]; effects: WriterDiagnosticEffectRow[]; failures: WriterDiagnosticFailureRow[];
+  fast_import_active_count: number; pinned_git_effects_active_count: number;
 }
 
 /** One source binding as writer status prints it, with this host's root and Git durability. */
@@ -99,10 +100,15 @@ export async function readWriterDiagnosticRows(engine: RawSql, abandonedCutoff: 
   const effects = await engine.executeRaw<WriterDiagnosticEffectRow>(`SELECT e.kind,e.state,COUNT(*)::integer AS count,MIN(r.created_at) AS oldest_at
     FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id
     WHERE e.state<>'committed' AND NOT (e.data ? 'settled') GROUP BY e.kind,e.state ORDER BY e.kind COLLATE "C",e.state COLLATE "C"`);
+  const [fastImport] = await engine.executeRaw<{ count: number }>(`SELECT COUNT(*)::integer AS count FROM persistence_requests
+    WHERE operation='fast_import_head' AND (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL)`);
+  const [pinnedEffects] = await engine.executeRaw<{ count: number }>(`SELECT COUNT(*)::integer AS count FROM persistence_effects e
+    WHERE e.kind='git' AND e.state<>'committed' AND NOT (e.data ? 'settled') AND (e.data ? 'head_pin' OR e.data ? 'head_pins')`);
   const failures = await engine.executeRaw<WriterDiagnosticFailureRow>(
     `SELECT request_id,operation,source_id,state,error_code,error_detail,completed_at FROM persistence_requests
     WHERE error_detail IS NOT NULL AND NOT COALESCE(error_detail->>'origin','')=ANY($1::text[]) ORDER BY sequence DESC LIMIT 20`, [[...excludedOrigins]]);
-  return { worktrees, counters, blockers, queue, effects, failures };
+  return { worktrees, counters, blockers, queue, effects, failures,
+    fast_import_active_count: Number(fastImport?.count ?? 0), pinned_git_effects_active_count: Number(pinnedEffects?.count ?? 0) };
 }
 
 /** The source bindings (one source, or all) with `hostId`'s root, and the stopped retire requests (newest first, at most 20). */

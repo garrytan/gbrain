@@ -635,6 +635,7 @@ of an MCP `isError` result, and HTTP error bodies.
 | `docs_cmd` | string[] | `["gbrain","errors","<code>"]`: the same row, offline. |
 | `class` | enum | `caller` · `consent` · `retryable` · `unavailable` · `server` · `host_only`. |
 | `retryable` | boolean | True only when a retry with the same request identity is safe. |
+| `not_admitted` | `true`? | Additive flag emitted only on a mutating write refusal that proves nothing was admitted (so retrying the same `request_id` after `retry_after_ms` is safe across CLI, IPC, and remote MCP). |
 | `notices` | RenderedNotice[]? | Notices attached to an error result (see below). |
 | `contract_version` | `1` | This contract. |
 

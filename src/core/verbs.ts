@@ -125,7 +125,7 @@ const remember: Operation = {
   mutating: true,
   scope: 'write',
   verb: true,
-  annotations: { title: 'remember (memory write)', destructiveHint: true, idempotentHint: true },
+  annotations: { title: 'remember (memory write)', destructiveHint: false, idempotentHint: true },
   handler: async (ctx, p) => {
     const [{ verbError }, { parseTtlParam }] = await Promise.all([import('./ops/contract.ts'), import('./ops/facts.ts')]);
     if (p.items !== undefined) {
@@ -919,6 +919,19 @@ export const RESPONSE_SCHEMAS: Record<VerbName, Record<string, unknown>> = {
           candidates: { type: 'array', items: { type: 'object', properties: { fact_id: { type: 'string' }, similarity: { type: 'number' } } } },
           semantic_review: { type: 'string', enum: ['scheduled', 'off', 'unavailable', 'opted_out'] },
           next: { type: 'string' },
+        },
+      },
+      stale_compiled_views: {
+        type: 'array',
+        description: 'Local-only (never populated for remote callers): tracked compiled summary files whose rendered pages or source were touched by this world withdrawal.',
+        items: {
+          type: 'object',
+          required: ['path', 'command', 'cwd'],
+          properties: {
+            path: { type: 'string' },
+            command: { type: 'string' },
+            cwd: { type: 'string' },
+          },
         },
       },
     },

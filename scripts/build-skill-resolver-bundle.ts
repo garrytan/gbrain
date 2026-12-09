@@ -38,14 +38,16 @@ if (args.includes('--smoke')) {
       "if (t.output.suggestions[0]?.id !== 'x:deploy' || t.output.suggestions[0]?.match_strength !== 'name' || b.catalog.skill_count < 1) { console.error(JSON.stringify(t.output)); process.exit(1); }",
       "if (!(await m.commitSessionAsync(home, t.pending.key, t.pending.delta))) { console.error('commitSessionAsync did not commit'); process.exit(1); }",
       `if (m.GBRAIN_VERSION !== ${JSON.stringify(VERSION)}) { console.error('GBRAIN_VERSION ' + m.GBRAIN_VERSION); process.exit(1); }`,
+      "if (typeof m.noteActivated !== 'function' || !(await m.noteActivated(home, 'x:deploy', 'openclaw'))) { console.error('noteActivated failed'); process.exit(1); }",
       "const off = await m.buildSkillIndexOffThread({ catalog: 'w', fromJson: JSON.stringify([{ id: 'x:invoice', name: 'invoice', description: 'Draft an invoice for a customer' }]), fromJsonStdin: true }, { home });",
+      "const offBundled = await m.buildSkillIndexOffThread({ catalog: 'gb-off', bundled: true }, { home });",
       "const bad = await m.buildSkillIndexOffThread({ catalog: '../w', fromJson: '[]', fromJsonStdin: true }, { home }).then(() => null, e => e);",
       "if (!(bad instanceof m.ResolverError) || bad.code !== 'skill_catalog_unknown' || !bad.fix.suggestion) { console.error('off-thread error ' + String(bad)); process.exit(1); }",
       "const h = m.openCatalog(['w'], { home });",
       "const w = await h.resolve({ message: 'draft an invoice' });",
       "h.close();",
-      "if (off.catalog.skill_count !== 1 || w.output.suggestions[0]?.id !== 'x:invoice') { console.error(JSON.stringify(w.output)); process.exit(1); }",
-      "console.log(JSON.stringify({ node: process.version, gbrain_version: m.GBRAIN_VERSION, bundled_skills: b.catalog.skill_count, top: t.output.suggestions[0].id, off_thread: off.catalog.name, warm_top: w.output.suggestions[0].id }));",
+      "if (off.catalog.skill_count !== 1 || offBundled.catalog.skill_count !== b.catalog.skill_count || w.output.suggestions[0]?.id !== 'x:invoice') { console.error(JSON.stringify({ w: w.output, offBundled: offBundled.catalog.skill_count })); process.exit(1); }",
+      "console.log(JSON.stringify({ node: process.version, gbrain_version: m.GBRAIN_VERSION, bundled_skills: b.catalog.skill_count, off_thread_bundled: offBundled.catalog.skill_count, top: t.output.suggestions[0].id, off_thread: off.catalog.name, warm_top: w.output.suggestions[0].id }));",
     ].join('\n'));
     const run = Bun.spawnSync(['node', probe], { stdout: 'pipe', stderr: 'pipe', cwd: home });
     process.stdout.write(run.stdout.toString());

@@ -26,7 +26,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import type { CliDispatchContext } from '../command-table.ts';
 import { loadConfig, isThinClient } from '../../core/config.ts';
 import { getCliOptions } from '../../core/cli-options.ts';
-import { currentCliWriteWait } from '../../core/persistence/write-wait.ts';
+import { currentCliWriteWait, replayWhilePending } from '../../core/persistence/write-wait.ts';
 import { RemoteMcpError } from '../../core/remote-mcp-error.ts';
 import { OperationError, opError } from '../../core/ops/contract.ts';
 import { PAGE_MAX_BYTES } from '../../core/page-size-policy.ts';
@@ -90,7 +90,7 @@ export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: str
         sourceId = (await resolveSourceWithTier(engine, source)).source_id;
       }
       const { handleToolCall } = await import('../../mcp/server.ts');
-      return await handleToolCall(engine, tool, wire, { sourceId, writeWaitMs }) as Record<string, unknown>;
+      return await replayWhilePending(() => handleToolCall(engine!, tool, wire, { sourceId, writeWaitMs }) as Promise<Record<string, unknown>>, writeWaitMs);
     },
     transient: () => false,
     close: async () => { if (engine && opts.teardown !== false) await finishCliTeardown({ engine, drainTimeoutMs: 1000 }); },
@@ -204,7 +204,7 @@ export function parseAppendArgs(args: string[]): AppendArgs {
     if (arg === '--') { if (args[i + 1] !== undefined && out.slug === undefined) out.slug = args[++i]; continue; }
     if (arg === '--help' || arg === '-h') { out.help = true; continue; }
     if (arg === '--json') { out.json = true; continue; }
-    const m = /^(--[a-z-]+)(?:=(.*))?$/.exec(arg);
+    const m = /^(--[a-z-]+)(?:=(.*))?$/s.exec(arg);
     if (m && APPEND_FLAGS[m[1]!]) {
       const key = APPEND_FLAGS[m[1]!]!;
       const value = m[2] ?? args[++i];

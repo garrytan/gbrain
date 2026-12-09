@@ -53,7 +53,12 @@ import { getWorktreeBinding, managedPersistenceEnabled } from '../persistence/ow
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { preparePageMutation } from '../persistence/page-prepare.ts';
 import { nativeFileTarget } from '../persistence/native-file-target.ts';
-import { clearDeletionHold, readSyncImportProvenance } from '../persistence/sync-holds.ts';
+import { slugPathFile } from '../persistence/unbound-pages.ts';
+import { canonicalDeletionState } from '../persistence/reconcile-state.ts';
+import { clearDeletedPageHolds } from '../persistence/sync-hold-delete.ts';
+import { readSyncImportProvenance } from '../persistence/sync-holds.ts';
+import { isSyncMetafile } from '../sync.ts';
+import { scannerSlugRootMode } from '../write-through.ts';
 import { readRevisionAttestations } from '../persistence/sync-pass.ts';
 import { blobBeforeDeletion, readDeletionProvenance, type DeletionProvenance } from '../persistence/sync-origin-evidence.ts';
 import { syncGit } from '../persistence/sync-discovery.ts';
@@ -451,6 +456,9 @@ async function stillApproved(engine: BrainEngine, ghost: GhostPage, owner: Ghost
   return await ghostMoveVeto(engine, ghost, owner);
 }
 
+const GHOST_REFUSED_RE = /^Ghost retirement refused \(([a-z0-9_]+)\): ([\s\S]*)$/;
+const ghostRefusalMessage = (reason: string, detail: string) => `Ghost retirement refused (${reason}): ${detail}`;
+
 /** Soft-deletes one approved ghost; a managed brain submits it under `requestId()` (also `gbrain repair file-drift --prefer file` on a page whose file is gone, #6712 wave). */
 export async function retireGhost(ctx: OperationContext, ghost: GhostPage, owner: GhostOwner, requestId: () => Promise<string>): Promise<RepairItemOutcome> {
   const engine = ctx.engine;
@@ -461,14 +469,19 @@ export async function retireGhost(ctx: OperationContext, ghost: GhostPage, owner
     try {
       await submitMaintenanceIntent(engine, authority, ghost.slug, { kind: GHOST_PAGES_INTENT, expected_revision: ghost.revision, ghost, owner }, await requestId());
     } catch (error) {
-      if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed'].includes(error.code)) return changed(error.message);
+      if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed'].includes(error.code)) {
+        const refused = error.code === 'revision_conflict' ? GHOST_REFUSED_RE.exec(error.message) : null;
+        if (refused) return { applied: false, outcome: 'refused', reason: refused[1]!, detail: { message: refused[2]! } };
+        return changed(error.message);
+      }
       if (error instanceof OperationError && error.code === 'source_changed') return restored(ghost);
       throw error;
     }
     return { applied: true, outcome: 'soft_deleted' };
   }
   const binding = await getWorktreeBinding(engine, ghost.source_id, owner.host_id);
-  const file = binding?.local_path ? join(binding.local_path, binding.relative_path, ghost.path) : null;
+  const root = binding?.local_path ? join(binding.local_path, binding.relative_path) : null;
+  const file = root ? join(root, ghost.path) : null;
   const result = await maintenanceTransaction(engine, async tx => {
     await tx.lockPageKeys([{ sourceId: ghost.source_id, slug: ghost.slug }]);
     const snapshot = await tx.readPageSnapshot(ghost.slug, { sourceId: ghost.source_id });
@@ -476,6 +489,7 @@ export async function retireGhost(ctx: OperationContext, ghost: GhostPage, owner
     if (!file || existsSync(file)) return 'restored';
     await tx.createVersion(ghost.slug, { sourceId: ghost.source_id });
     await tx.softDeletePage(ghost.slug, { sourceId: ghost.source_id });
+    await clearDeletedPageHolds(tx, { sourceId: ghost.source_id, incarnation: owner.source_incarnation, pageId: ghost.page_id, slug: ghost.slug, paths: [ghost.path], checkoutRoot: root, gitRoot: binding?.local_path ?? null, fileRemoved: true, removedPath: ghost.path });
     return 'deleted';
   });
   if (result === 'deleted') return { applied: true, outcome: 'soft_deleted' };
@@ -502,32 +516,76 @@ export async function prepareGhostPageRetirement(engine: BrainEngine, row: Write
   const refuse = (outcome: RepairItemOutcome) => outcome.outcome === 'file_restored'
     ? opError('source_changed', FILE_CHANGED, `The canonical file ${ghost.path} of ${row.slug} in source ${row.source_id} exists again, so request ${row.request_id} removed nothing. Preview the repair again; a restored page is kept.`,
       { detail: 'ghost_file_restored', fix: previewFix(row.source_id) })
-    : opError('revision_conflict', 'The ghost page changed since the preview.',
-      `Page ${row.slug} in source ${row.source_id} changed after the preview (${outcome.reason}), so request ${row.request_id} removed nothing. Preview the repair again and apply the new preview after the user agrees.`,
-      { fix: previewFix(row.source_id) });
+    : outcome.outcome === 'refused'
+      ? opError('revision_conflict', ghostRefusalMessage(outcome.reason ?? 'refused', typeof outcome.detail?.message === 'string' ? outcome.detail.message : outcome.reason ?? 'refused'),
+        `Page ${row.slug} in source ${row.source_id} could not be retired (${outcome.reason}), so request ${row.request_id} removed nothing.`,
+        { fix: previewFix(row.source_id) })
+      : opError('revision_conflict', `The ghost page changed since the preview (${outcome.reason ?? 'state_changed'}).`,
+        `Page ${row.slug} in source ${row.source_id} changed after the preview (${outcome.reason}), so request ${row.request_id} removed nothing. Preview the repair again and apply the new preview after the user agrees.`,
+        { fix: previewFix(row.source_id) });
   const head = await ghostCheckoutHead(engine, ghost, owner);
   const skip = await stillApproved(engine, ghost, owner);
   if (skip) throw refuse(skip);
   await authorizeWrite(engine, row.authority, 'delete_page', row.slug);
-  const page = await preparePageMutation(engine, { ...row, operation: 'delete_page' }, config, undefined, undefined, { allowMissingFile: true });
-  const target = page.file ? relative(page.file.root, page.file.path).split(sep).join('/') : null;
-  // #7736: a code or image page's write target is its slug path (prepareFileTarget resolves Markdown paths only), not the
-  // recorded file the classifier just found missing again; that target must expect no bytes like any other.
-  const recordedFile = !/\.mdx?$/i.test(ghost.path) && target === `${ghost.slug}.md`;
-  if (!page.file || (target !== ghost.path && !recordedFile)) throw refuse(changed('its canonical file target moved'));
-  if (page.file.expectedBeforeHash !== null) throw refuse(restored(ghost));
-  const file = recordedFile ? { ...page.file, path: nativeFileTarget(page.file.root, join(page.file.root, ghost.path)) } : page.file;
-  return { ...page, file, validate: async tx => {
+  const page = await preparePageMutation(engine, { ...row, operation: 'delete_page' }, config, undefined, undefined, { allowMissingFile: true, skipHoldCleanup: true });
+  if (page.target === 'skill_bundle') throw refuse(changed('its canonical file target moved'));
+  const binding = await getWorktreeBinding(engine, row.source_id, owner.host_id);
+  const checkoutRoot = page.file?.root ?? (binding?.local_path ? join(binding.local_path, binding.relative_path) : null);
+  const localRoot = binding?.local_path ?? page.file?.root ?? null;
+  const expectedPath = checkoutRoot && localRoot ? nativeFileTarget(localRoot, join(checkoutRoot, ghost.path)) : null;
+  // #8920 / #11057: root metafiles (README.md, AGENTS.md, ...) publish delete_page database-only (page.file is undefined,
+  // databaseOnlyReason === 'sync_excluded') even though liveFileDrift classified their missing file as a ghost.
+  const excludedMetafile = !page.file && page.databaseOnlyReason === 'sync_excluded' && !ghost.path.includes('/') && isSyncMetafile(ghost.path);
+  const assertGhostAbsentFromHead = () => {
+    if (!checkoutRoot || !expectedPath) throw refuse(changed('no_checkout'));
+    if (existsSync(expectedPath)) throw refuse(restored(ghost));
+    const deletion = canonicalDeletionState(checkoutRoot, expectedPath);
+    if (deletion === 'in_head') throw refuse({ applied: false, outcome: 'refused', reason: 'ghost_worktree_only', detail: { message: ghostKeptDetail('ghost_worktree_only', ghost, checkoutRoot) } });
+    if (deletion !== 'gone') throw refuse(changed('deletion_state_unknown'));
+  };
+  let file: PreparedMutation['file'];
+  if (excludedMetafile) {
+    assertGhostAbsentFromHead();
+    file = undefined;
+  } else {
+    const target = page.file ? relative(page.file.root, page.file.path).split(sep).join('/') : null;
+    const targetMatches = Boolean(page.file && expectedPath && (target === ghost.path || page.file.path === expectedPath));
+    // #7736 / #11057: only resolve the slug-derived fallback when an unmatched non-Markdown page did not already match expectedPath.
+    let recordedFile = false;
+    if (page.file && !targetMatches && !/\.mdx?$/i.test(ghost.path)) {
+      if (target === `${ghost.slug}.md`) {
+        recordedFile = true;
+      } else if (localRoot) {
+        try {
+          const mode = await scannerSlugRootMode(engine, row.source_id, page.file.root);
+          recordedFile = page.file.path === nativeFileTarget(localRoot, slugPathFile(page.file.root, ghost.slug, mode));
+        } catch {
+          recordedFile = false;
+        }
+      }
+    }
+    if (!page.file || (!targetMatches && !recordedFile)) throw refuse(changed('its canonical file target moved'));
+    if (page.file.expectedBeforeHash !== null) throw refuse(restored(ghost));
+    if (recordedFile && expectedPath && existsSync(expectedPath)) throw refuse(restored(ghost));
+    file = recordedFile && expectedPath ? { ...page.file, path: expectedPath } : page.file;
+  }
+  return { ...page, ...(file ? { file } : {}), validate: async tx => {
     await page.validate?.(tx);
     await authorizeWrite(tx, row.authority, 'delete_page', row.slug);
-    // A commit since the preparer's move check can show the file moved: the check runs again before the delete is published.
-    if (head !== null && await ghostCheckoutHead(tx, ghost, owner) === head) return;
+    const currentHead = await ghostCheckoutHead(tx, ghost, owner);
+    if (head !== null && currentHead === null) throw refuse(changed('no_checkout'));
+    if (excludedMetafile) assertGhostAbsentFromHead();
+    // A commit since preparation can restore the file in HEAD (even with working copy absent) or move it.
+    if (head !== null && currentHead === head) return;
+    if (!excludedMetafile) assertGhostAbsentFromHead();
     const veto = await ghostMoveVeto(tx, ghost, owner);
     if (veto) throw refuse(veto);
   },
-    // GBRA-133: the soft delete is the decision a held deletion of this file waited for, so its hold clears with it.
+    // GBRA-133 / #11057: run hold cleanup once using the final published target (never a redirected slug-derived target).
     apply: async (tx, preimage) => {
       const outcome = await page.apply(tx, preimage);
-      return await clearDeletionHold(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, path: ghost.path }) ? { ...outcome, hold_cleared: true } : outcome;
+      const cleared = await clearDeletedPageHolds(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, pageId: ghost.page_id, slug: row.slug,
+        paths: [ghost.path], checkoutRoot, gitRoot: localRoot, fileRemoved: !excludedMetafile, removedPath: excludedMetafile ? null : ghost.path });
+      return cleared > 0 ? { ...outcome, hold_cleared: true } : outcome;
     } };
 }

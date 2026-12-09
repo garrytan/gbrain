@@ -309,7 +309,8 @@ reads serve both forms of `hasAttempts`.
   reads consult `fact_relink_attempts` and compute those counts and the `relink`, `reextract` and `manual` targets from it.
 - `countFactEmbeddingCoverage`, `countStaleFactEmbeddings` and `listOversizedStaleFacts` share one scan
   (`for_each_embeddable_fact`), which skips a withdrawn fact as `retainedFactEmbedding` does: a withdrawal at the
-  fact's source and visibility under `gbrain_fact_fingerprint` or `gbrain_fact_fingerprint_v1` of its text, whose
+  fact's source and visibility under `gbrain_fact_fingerprint` or `gbrain_fact_fingerprint_v1` of its text, or under a
+  hash a Postgres primary on glibc `en_US.utf8` gave it and a shadow seed copied (`trust::fingerprint::withdrawal_fingerprints`), whose
   subject is the fact's page for a fact on `memory/members/...`, else `*` or the fact's entity. Unlike the write-time guard it gives an unbacked name key no extra subjects.
   A fact is `partial` when its text is over 8000 UTF-16 units and the row is not stale.
 - The window reads sort by `created_at DESC` then `id DESC`; PGLite leaves a tie in
@@ -328,7 +329,7 @@ Each member is one store call (a scan of the fact rows, no SQL). The TypeScript 
 | --- | --- | --- |
 | `listActiveFactsForEntity` | an entity's unexpired, unlapsed facts, highest confidence then newest id first, at most `limit` | served |
 | `listFreshExtractionOutcomes` | the unexpired `audit:` rows of named pages, the preferred source first within a page | served (exact ties break by id) |
-| `listFenceRowGroups` | per page coordinate with fenced rows (no `cli:` rows): row numbers and whether all are expired | served (no set order) |
+| `listFenceRowGroups` | per page coordinate with `row_num` rows: fence-owned `row_nums`, conversation-miner `cli_rows` (`{ row_num, fact, visibility, expired }`), and whether all fence-owned rows are expired | served (no set order) |
 | `readFactSubject` | a fact's source and page slug (its page, else its entity), or null | served |
 | `listFactProvenance` | `{ id, source }` of each listed fact of the source, by id | served |
 | `factsOrAliasesMayMatch` | whether a fact slug segment of the source starts with a token, or a page alias of the source is listed | served |
@@ -510,7 +511,7 @@ redaction, the generation ledger scrub), so `delete_page --purge` is guarded unt
 | `listOrphanedFenceRows` | The unexpired fence rows of a source whose page is not live, with that page's slug. | Served from `facts/repair_home.rs`: by id |
 | `readFactSnapshots` | The named facts of a source as the 27-column `jsonb_build_object` snapshot. | Served from `facts/repair_home.rs`: times are the text `jsonb` gives a `timestamptz` (`2026-02-03T10:11:12.345+00:00`); `lock` (FOR UPDATE, a SQL transaction only) refuses on Rust. By id |
 | `countPurgedPageFacts` | The bounded count of facts of a purged page, by class. | Served: the active facts of a page-extraction source (`mcp:put_page`, `sync:import`, `file_upload`, `code_import`) filed on no page, whose context head (the text before the first ` — `) is not empty, holds no `[[:space:]]` (the musl set PGLite reads, where Postgres on glibc also counts U+1680) and names no page row, live or soft-deleted, of the fact's source. A fact counts when its head holds a `/` (ambiguous) or a `page_purges` row of its source names the head at or after its `created_at` (evidenced), and no withdrawal, successor, referring row or loop holds it. The store lists up to `cap + 1` and the member caps and counts them; a cap that is not an integer refuses |
-| `listUnwithdrawnFacts` | Facts a facts-fence generation retired that no withdrawal covers. | Served: per fact id the newest `fenceKind` generation of the sources (not `held`, owner `page:<slug>`, `slug` when set) whose retired item has an object preimage with an `id`, a `row_num` and no `expired_at`; listed when the fact, in the same source, is expired, has no `row_num`, has the preimage's `fact` and `visibility` and is not a conversation extractor's. `withdrawn` applies `withdrawalCoversFactSql` to the source's withdrawals at the current fingerprint (the store's only withdrawal writer keys by it, so it holds no v1 key); `active_duplicate` is an active row on the page with the same fingerprint and entity and a compatible attribution. By (source, slug) byte order (the SQL pins `COLLATE "C"`), then id |
+| `listUnwithdrawnFacts` | Facts a facts-fence generation retired that no withdrawal covers. | Served: per fact id the newest `fenceKind` generation of the sources (not `held`, owner `page:<slug>`, `slug` when set) whose retired item has an object preimage with an `id`, a `row_num` and no `expired_at`; listed when the fact, in the same source, is expired, has no `row_num`, has the preimage's `fact` and `visibility` and is not a conversation extractor's. `withdrawn` applies `withdrawalCoversFactSql` to the source's withdrawals under any of the fact's `withdrawal_fingerprints` (the current and v1 fingerprints and the hashes a Postgres primary on glibc `en_US.utf8` gives a claim holding U+0085, U+1680 or a letter that locale lowercases differently, which a shadow seed copies as they are).; `active_duplicate` is an active row on the page with the same fingerprint and entity and a compatible attribution. By (source, slug) byte order (the SQL pins `COLLATE "C"`), then id. The `gbrain repair unwithdrawn-facts` command does not call this read on the Rust engine (it uses `executeRaw`, which the Rust engine refuses) |
 
 
 Rules of the four served members:
@@ -616,7 +617,8 @@ source).
 `withdrawal_guard.rs` is `gbrain_preserve_fact_withdrawal`. It runs on every insert (`write_fact` with no stored
 row, the withdrawal half of `gbrain_guard_inserted_facts`) and on the rows these two writes (and the ontology repair
 writes) change. A row that is already expired is left alone. Otherwise the earliest withdrawal of the same source and
-visibility whose claim fingerprint (current or v1) and subject reach the row expires it and clamps `valid_until` to
+visibility whose claim fingerprint (current, v1, or a hash a Postgres primary on `en_US.utf8` gave it that a shadow seed
+copied: `withdrawal_fingerprints`) and subject reach the row expires it and clamps `valid_until` to
 the withdrawal time when that is earlier. A row on a `memory/members/` page matches only a withdrawal of its own page
 slug; any other row matches subject `*`, its entity, or (when it is unbacked and not an owned memory subject) any
 subject. So `insertFact`, `insertFacts` and the ontology inserts run it on every row they insert, after the purge

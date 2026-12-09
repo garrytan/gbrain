@@ -1,0 +1,4 @@
+---
+kind: default
+---
+Near-duplicate fact deduplication during automatic fact extraction, untyped nightly consolidation, and background rewording measurements now applies a zero-database discriminator safety guard by default (controlled by facts.dedup_veto, accepting on, shadow, or off). Differently worded similar claims that differ in technical identifiers, versions, case-sensitive file paths, signed numbers, comparison operators, paired slot labels, or mid-sentence proper names are now preserved as distinct facts instead of being dropped or merged, while genuine paraphrases continue to deduplicate and cluster. Manual remember same-kind updates, exact-text deduplication, people and company page deduplication, and post-forget similarity checks are unchanged. Set gbrain config set facts.dedup_veto shadow to observe without blocking or off to restore the previous behavior.

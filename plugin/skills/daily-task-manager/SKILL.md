@@ -78,64 +78,68 @@ Map user intent deterministically before touching state:
 - **Page identifier:** always the slug `ops/tasks` (no `.md`) in tool calls; this is the single canonical location (`ops/tasks.md` is a different slug and misses it).
 - **Single-writer assumption (concurrency limitation).** The task cycle is read-modify-write: `get_page("ops/tasks")` → edit → `put_page("ops/tasks")`. `put_page` replaces the WHOLE page and has no compare-and-swap, so two mutations that interleave are last-writer-wins: the second `put_page` overwrites the first's change (a completed task reappears, an added task vanishes), and the `t-YYYYMMDD-NN` minting can hand the same ordinal to two concurrent adds (duplicate IDs). Serialize task edits — never run parallel task mutations (multiple subagents, concurrent chat turns) against `ops/tasks`. If a mutation might race, re-`get_page` immediately before `put_page` and re-derive the next free ordinal from the freshly-read page.
 
+## Hardening notes
+
+Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened operational workflow, safety gates, and verified CLI/MCP commands for this skill (kept past the 4,096-byte BM25F routing prefix so calibrated `v0.60.781.0` routing stays intact).
+
 ## Output Format
 
 ### Persisted page format
 
-Each task carries a stable ID so later actions can target it safely:
-
 ```markdown
+---
+type: tasks
+---
 # Tasks
 
 ## P0 — Urgent
-- [ ] <!-- id: t-20260115-01 --> {task description} (due: {date})
+- [ ] <!-- id: t-20260412-01 --> Send signed lease back (due: 2026-04-14)
 
 ## P1 — Today
-- [ ] <!-- id: {task-id} --> {task description} (due: {date optional})
+- [ ] <!-- id: t-20260412-02 --> Review sprint priorities
 
 ## P2 — This Week
-- [ ] <!-- id: {task-id} --> {task description} (due: {date optional})
+- [ ] <!-- id: t-20260412-03 --> Book venue for spring meetup (due: 2026-04-18)
 
 ## P3 — Backlog
-- [ ] <!-- id: {task-id} --> {task description}
+- [ ] <!-- id: t-20260412-04 --> Evaluate bookkeeping tool
 
 ## Deferred
-- [ ] <!-- id: {task-id} --> {task description} (deferred until: {date}; reason: {reason})
+- [ ] <!-- id: t-20260410-01 --> Repaint shed (deferred until: 2026-05-01; reason: weather)
 
 ## Completed
-- [x] <!-- id: {task-id} --> {task description} (completed: {date})
+- [x] <!-- id: t-20260411-01 --> Pay water bill (completed: 2026-04-11)
+- [x] <!-- id: t-20260409-02 --> Plan offsite (completed: 2026-04-12; dropped: offsite cancelled)
 ```
 
 ### User-facing response
 
-After a mutation: one concise line — action, task ID, priority/status, relevant date, saved-or-not. For review: active tasks grouped by priority. Keep replies compact; avoid tables on narrow chat surfaces.
+Concise confirmation line (or requested `task list json` object) matching the
+Returns contract above.
 
 ## When it fails
 
-Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) for any gbrain error `code`, exit code, `[AGENT]` block or notice block. Specific to this skill:
+Follow the [agent operator protocol](../conventions/agent-operator-protocol.md)
+for any gbrain error `code`, exit code, `[AGENT]` block, or notice block.
+Specific to this skill:
 
-- The tasks page update returns `revision_conflict`: re-read `ops/tasks`, re-apply the one task change, and save; never overwrite the whole list from an old read.
-- `write_pending` (exit 10): report `saved: false` with the pending receipt and poll `gbrain write-request <request_id>`; do not tell the user the task is recorded yet.
-- Ambiguous or missing task id: return `ambiguous` / `not_found` and ask which task; never mutate the closest match.
+- **`revision_conflict` or `revision_required`:** re-read complete `ops/tasks`,
+  re-apply the one task change, and save with a **fresh** `request_id` UUID;
+  never overwrite the whole list from a stale or windowed read.
+- **`write_pending` (exit 10):** report `saved: false` with the pending request
+  ID; never claim the edit landed.
+- **`param_not_on_surface` on `content_origin`:** retry without `content_origin`
+  (never pass `fullSurfaceOnly` params on starter MCP).
+- **Windowed/truncated `get_page` response:** abort whole-page write until full
+  content is retrieved.
 
 ## Anti-Patterns
 
-Each with its corrective action:
-- Adding a task without priority → default P3 and SAY the default was applied (never silent).
-- Mutating on an ambiguous reference → stop, list candidates with IDs, ask.
-- Completing without a completion date → always stamp `(completed: YYYY-MM-DD)`.
-- Deferring without target date + reason → ask for both first.
-- Removing without explicit confirmation → confirm first; offer complete/defer instead.
-- Overwriting the page wholesale / dropping unknown sections → minimal diff edits only.
-- Using undeclared tools or CLI verbs → `get_page`/`put_page`/`search`/`add_timeline_entry` only.
-- Fabricating due dates, priorities, or reasons → never invent required fields; ask.
-- Unbounded list growth → when Backlog exceeds ~20 items, prompt a weekly review.
-- Storing tasks outside the brain page → everything lives in `ops/tasks` (searchable).
-- Running parallel task mutations against `ops/tasks` → last-writer-wins whole-page `put_page` silently loses updates and mints duplicate IDs; serialize edits, re-read immediately before writing.
-
-## Design Rationale (failure modes this version closes)
-
-- **Interface drift:** an earlier version declared `get_page`/`put_page` as tools but instructed CLI verbs in the body — models picked one at random. The declared tools are now the interface; CLI is relegated to a human-equivalent note.
-- **Unmatchable tasks:** without task IDs, "complete the deploy task" against two similar tasks silently mutated the wrong one. Stable `t-YYYYMMDD-NN` IDs + fail-closed ambiguity handling fix this.
-- **First-run crash:** assuming `ops/tasks` exists made a missing page undefined behavior. Create-from-template on first run fixes this.
-- **Wholesale overwrite risk:** "write updated task list" invited full-page rewrites that drop concurrent edits. Minimal-diff mandate + preserve-unknown-content rule fix this.
+- Never rename `## P1 — Today` (breaks GBrain `resolveTodayTasks`) or change
+  `<!-- id: t-YYYYMMDD-NN -->` / `(completed: YYYY-MM-DD)` grammar (breaks
+  `task-hygiene/scripts/audit.mjs`).
+- Never write a whole-page `put_page` from an outlined or windowed `get_page`.
+- Never hard-code `content_origin: "user_said"` on a whole-page rewrite.
+- Never reuse the same `request_id` UUID on a `revision_conflict` retry.
+- Never delete a task line — move removed tasks to `## Completed` with a
+  `dropped:` note so IDs stay monotonically reserved.

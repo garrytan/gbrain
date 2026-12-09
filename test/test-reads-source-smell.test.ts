@@ -97,7 +97,6 @@ const GRANDFATHERED: Record<string, number> = {
   'migrate.test.ts': 2,
   'migration-in-process.serial.test.ts': 3,
   'migration-resume.test.ts': 6,
-  'migrations-v0_13_0.test.ts': 4,
   'migrations-v0_14_0.test.ts': 4,
   'migrations-v0_22_4.test.ts': 1,
   'model-pricing.test.ts': 1,

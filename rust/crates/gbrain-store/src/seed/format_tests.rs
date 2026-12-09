@@ -101,27 +101,31 @@ fn clean(dir: &Path) {
 #[test]
 fn the_numbers_are_pinned() {
     assert_eq!(
-        FORMAT_VERSION, 20,
+        FORMAT_VERSION, 25,
         "the native line, which this change does not move"
     );
     assert_eq!(
-        SEEDED_FORMAT_VERSION, 19,
+        SEEDED_FORMAT_VERSION, 26,
         "the number reserved for seeded stores"
     );
     assert_eq!(
         FORMAT_VERSIONS,
-        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20]
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20, 25, 26]
     );
-    assert!(crate::format::is_seeded(19));
-    for &native in FORMAT_VERSIONS
-        .iter()
-        .filter(|&&v| v != SEEDED_FORMAT_VERSION)
-    {
+    assert!(crate::format::is_seeded(26));
+    assert!(
+        crate::format::is_seeded(19),
+        "the number the previous build wrote for a seeded store"
+    );
+    assert_eq!(crate::format::records_format(19), 20);
+    assert!(crate::format::needs_upgrade(19));
+    assert!(!crate::format::needs_upgrade(26));
+    for &native in FORMAT_VERSIONS.iter().filter(|&&v| v != 19 && v != 26) {
         assert!(!crate::format::is_seeded(native));
         assert!(crate::format::needs_native_upgrade(native) == (native < FORMAT_VERSION));
     }
     assert!(
-        !crate::format::needs_native_upgrade(19),
+        !crate::format::needs_native_upgrade(19) && !crate::format::needs_native_upgrade(26),
         "a seeded store is not a native store to upgrade"
     );
 }
@@ -157,11 +161,11 @@ fn a_seed_writes_the_seeded_number_in_the_record_in_format_and_in_the_open_handl
         .import_relation("seed-1", "config", vec![config_row("k", "v")])
         .unwrap();
     assert_eq!(first.imported, 1);
-    assert_eq!(store.info().format_version, 19);
-    assert_eq!(stored_format(&store).format_version, 19);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
+    assert_eq!(stored_format(&store).format_version, SEEDED_FORMAT_VERSION);
     assert_eq!(
         crate::format::read(&dir).unwrap().unwrap().format_version,
-        19
+        SEEDED_FORMAT_VERSION
     );
     // A retried batch and a later batch keep the number.
     let retry = store
@@ -171,20 +175,23 @@ fn a_seed_writes_the_seeded_number_in_the_record_in_format_and_in_the_open_handl
     store
         .import_relation("seed-1", "config", vec![config_row("k2", "v2")])
         .unwrap();
-    assert_eq!(store.info().format_version, 19);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
     drop(store);
     // This build opens it as it is: not upgraded, not rewritten to the native number, not refused, not changed.
     let before = fs::read(dir.join(FORMAT_FILE)).unwrap();
     let again = open(&dir);
-    assert_eq!(again.info().format_version, 19);
+    assert_eq!(again.info().format_version, SEEDED_FORMAT_VERSION);
     assert!(!again.info().created);
     assert_eq!(again.stored_seed_id().unwrap().as_deref(), Some("seed-1"));
     drop(again);
     assert_eq!(fs::read(dir.join(FORMAT_FILE)).unwrap(), before);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     // A read-only open, the way a status read or a drill opens it, reads it too.
     let read_only = open_read_only(&dir);
-    assert_eq!(read_only.info().format_version, 19);
+    assert_eq!(read_only.info().format_version, SEEDED_FORMAT_VERSION);
     clean(&dir);
 }
 
@@ -193,9 +200,12 @@ fn the_owner_only_hold_record_alone_also_moves_a_store_to_the_seeded_number() {
     let dir = fresh_dir("hold").join("brain");
     let store = open(&dir);
     assert!(store.seed_owner_only_held("seed-1").unwrap());
-    assert_eq!(store.info().format_version, 19);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
     drop(store);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     clean(&dir);
 }
 
@@ -212,7 +222,11 @@ fn a_reseed_into_a_new_store_is_written_at_the_seeded_number_too() {
             )
             .unwrap();
         drop(store);
-        assert_eq!(numbers(&dir), (19, 19), "seed {round}");
+        assert_eq!(
+            numbers(&dir),
+            (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION),
+            "seed {round}"
+        );
         clean(&dir);
     }
 }
@@ -253,9 +267,12 @@ fn a_follow_and_a_digest_pass_on_a_seeded_store_keep_the_number() {
             &[digest(1)],
         )
         .unwrap();
-    assert_eq!(store.info().format_version, 19);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
     drop(store);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     clean(&dir);
 }
 
@@ -285,7 +302,7 @@ fn a_store_at_a_number_this_build_does_not_know_is_refused_and_changes_no_byte()
             assert!(
                 error
                     .message
-                    .contains("[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20]"),
+                    .contains("[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20, 25, 26]"),
                 "{}",
                 error.message
             );
@@ -323,7 +340,7 @@ fn an_older_native_store_upgrades_to_the_native_number_not_the_seeded_one() {
     for older in FORMAT_VERSIONS
         .iter()
         .copied()
-        .filter(|&v| v < FORMAT_VERSION && v != SEEDED_FORMAT_VERSION)
+        .filter(|&v| v < FORMAT_VERSION && !crate::format::is_seeded(v))
     {
         let dir = fresh_dir(&format!("older-{older}")).join("brain");
         drop(open(&dir));
@@ -399,7 +416,7 @@ fn a_store_the_previous_build_seeded_at_format_7_moves_to_the_seeded_number_when
     );
     // The writable open moves it, records and FORMAT together, and keeps every record.
     let store = open(&dir);
-    assert_eq!(store.info().format_version, 19);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
     assert!(!store.info().created);
     assert_eq!(store.stored_seed_id().unwrap().as_deref(), Some("seed-1"));
     let config = store
@@ -409,12 +426,111 @@ fn a_store_the_previous_build_seeded_at_format_7_moves_to_the_seeded_number_when
         .unwrap();
     assert_eq!(config.as_deref(), Some(&b"v3"[..]));
     drop(store);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     // A build before the row marks refuses it from now on.
     let error = Store::open_dir_in(&dir, OpenOptions::default(), &[1, 2, 3, 4, 5, 6, 7])
         .err()
         .expect("refused");
     assert_eq!(error.code, crate::error::FORMAT_UNKNOWN);
+    clean(&dir);
+}
+
+/// (MF-2) A shadow store the build before format 25 seeded carries the seeded number 19. This build opens it, builds
+/// the segment-text index in the upgrade's one transaction and moves it to the seeded number 26, with its owner-only
+/// marks, its seed record and its rows intact. From then on the build that knows 19 but not 26 refuses it and changes
+/// no byte: it would write pages without keeping the new index up to date.
+#[test]
+fn a_store_the_previous_build_seeded_at_19_moves_to_26_with_its_marks_and_the_previous_build_refuses_it()
+ {
+    let dir = seeded_dir("previous-19");
+    let marker = |store: &Store| {
+        store
+            .read()
+            .unwrap()
+            .get(&keys::meta(crate::owner_only_marks::MIRROR_MARKER))
+            .unwrap()
+    };
+    let kept = {
+        let store = open(&dir);
+        assert!(store.seed_owner_only_held("seed-1").unwrap());
+        store
+            .import_relation("seed-1", "config", vec![config_row("k3", "v3")])
+            .unwrap();
+        marker(&store)
+    };
+    assert_eq!(kept.as_deref(), Some(&b"2"[..]));
+    set_record_raw(&dir, 19);
+    assert_eq!(numbers(&dir), (19, 19));
+    // Every record but the format record and the derived index entries, which the upgrade rewrites.
+    let records = || {
+        let kv = crate::redb_kv::RedbKv::open_path(&dir.join(crate::format::RECORDS_FILE)).unwrap();
+        let mut out = Vec::new();
+        kv.snapshot()
+            .unwrap()
+            .scan(&[], &[0xFF; 64], false, &mut |k, v| {
+                if k != keys::meta("format").as_slice() && !k.starts_with(&keys::KEYED_INDEX) {
+                    out.push((k.to_vec(), v.to_vec()));
+                }
+                true
+            })
+            .unwrap();
+        out
+    };
+    let at_19 = records();
+    let store = open(&dir);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
+    assert_eq!(SEEDED_FORMAT_VERSION, 26);
+    assert_eq!(marker(&store), kept, "the owner-only mark marker");
+    assert!(
+        crate::owner_only_marks::any_marked(&*store.read().unwrap()).unwrap(),
+        "the owner-only hold"
+    );
+    assert_eq!(store.stored_seed_id().unwrap().as_deref(), Some("seed-1"));
+    let read = store.read().unwrap();
+    assert_eq!(
+        read.get(&keys::text(keys::CONFIG, &["k3"]))
+            .unwrap()
+            .as_deref(),
+        Some(&b"v3"[..])
+    );
+    assert_eq!(
+        crate::keyed_index::stored_entries(&*read).unwrap(),
+        crate::keyed_index::expected_entries(&*read).unwrap()
+    );
+    drop(read);
+    drop(store);
+    assert!(
+        records() == at_19,
+        "the upgrade changed a record other than the format and the index"
+    );
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
+    let files = || -> Vec<_> {
+        ["records.redb", FORMAT_FILE]
+            .iter()
+            .map(|f| fs::read(dir.join(f)).ok())
+            .collect()
+    };
+    let before = files();
+    let error = Store::open_dir_in(
+        &dir,
+        OpenOptions::default(),
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20],
+    )
+    .err()
+    .expect("the build that knows 19 but not 26 must refuse the store");
+    assert_eq!(error.code, crate::error::FORMAT_UNKNOWN);
+    assert!(
+        error.message.contains("store format 26,"),
+        "{}",
+        error.message
+    );
+    assert_eq!(before, files(), "a refused open changed a file");
     clean(&dir);
 }
 
@@ -451,12 +567,15 @@ fn format_write_failure_then_retry(name: &str, call: impl Fn(&Store) -> Result<(
     call(&store).unwrap();
     assert_eq!(
         crate::format::read(&dir).unwrap().unwrap().format_version,
-        19,
+        SEEDED_FORMAT_VERSION,
         "the retry on the same handle writes FORMAT"
     );
-    assert_eq!(store.info().format_version, 19);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
     drop(store);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     let report = crate::verify::verify_store_dir(&dir, None).unwrap();
     assert_eq!(report.mismatches, Vec::<String>::new());
     assert_eq!(report.verdict, crate::verify::Verdict::Ok);
@@ -481,7 +600,7 @@ fn a_failed_format_write_after_the_hold_record_is_repaired_by_the_retry_on_the_s
 
 /// Many seed calls publishing the seeded number at once on one handle: the handle sat at the native number because an earlier publish
 /// failed (an obstacle where `format::write` puts its temporary file), the seed record is committed, and every call
-/// then finds the native number. Each call must succeed, whichever of them writes `FORMAT`, and `FORMAT` must end at 19.
+/// then finds the native number. Each call must succeed, whichever of them writes `FORMAT`, and `FORMAT` must end at the seeded number.
 #[test]
 fn concurrent_publications_of_the_seeded_number_all_succeed() {
     const THREADS: usize = 8;
@@ -511,16 +630,19 @@ fn concurrent_publications_of_the_seeded_number_all_succeed() {
         }
         assert_eq!(
             crate::format::read(&dir).unwrap().unwrap().format_version,
-            19
+            SEEDED_FORMAT_VERSION
         );
-        assert_eq!(store.info().format_version, 19);
+        assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
         drop(store);
-        assert_eq!(numbers(&dir), (19, 19));
+        assert_eq!(
+            numbers(&dir),
+            (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+        );
         clean(&dir);
     }
 }
 
-/// Concurrent imports into one seeded store, as the addon runs them: all succeed and the store ends at 19.
+/// Concurrent imports into one seeded store, as the addon runs them: all succeed and the store ends at the seeded number.
 #[test]
 fn concurrent_imports_into_a_new_store_all_succeed() {
     const THREADS: usize = 8;
@@ -549,9 +671,12 @@ fn concurrent_imports_into_a_new_store_all_succeed() {
         for result in results {
             result.unwrap_or_else(|e| panic!("round {round}: {}: {}", e.code, e.message));
         }
-        assert_eq!(store.info().format_version, 19);
+        assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
         drop(store);
-        assert_eq!(numbers(&dir), (19, 19));
+        assert_eq!(
+            numbers(&dir),
+            (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+        );
         clean(&dir);
     }
 }
@@ -576,9 +701,12 @@ fn a_missing_format_file_fails_the_seed_call_and_leaves_the_handle_at_the_native
     store
         .import_relation("seed-1", "config", vec![config_row("k", "v")])
         .unwrap();
-    assert_eq!(store.info().format_version, 19);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
     drop(store);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     clean(&dir);
 }
 
@@ -612,12 +740,20 @@ fn a_partial_seed_store_opened_to_resume_it_stays_at_the_native_number() {
         keep_seed_format: true,
         ..OpenOptions::default()
     };
-    drop(Store::open_dir_in(&dir, keep, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 20]).unwrap());
+    let native_line: Vec<u32> = FORMAT_VERSIONS
+        .iter()
+        .copied()
+        .filter(|&v| v != SEEDED_FORMAT_VERSION)
+        .collect();
+    drop(Store::open_dir_in(&dir, keep, &native_line).unwrap());
     drop(open_to_resume(&dir));
     assert_eq!(numbers(&dir), (FORMAT_VERSION, FORMAT_VERSION));
     // Any other writable open of it, as a follower's or a status check's, moves it.
-    assert_eq!(open(&dir).info().format_version, 19);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(open(&dir).info().format_version, SEEDED_FORMAT_VERSION);
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     clean(&dir);
 }
 
@@ -680,9 +816,13 @@ fn the_first_write_of_the_resumed_seed_moves_the_store_to_the_seeded_number() {
         let dir = partial_dir(&format!("resume-write-{name}"));
         let store = open_to_resume(&dir);
         call(&store);
-        assert_eq!(store.info().format_version, 19, "{name}");
+        assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION, "{name}");
         drop(store);
-        assert_eq!(numbers(&dir), (19, 19), "{name}");
+        assert_eq!(
+            numbers(&dir),
+            (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION),
+            "{name}"
+        );
         clean(&dir);
     }
 }
@@ -706,17 +846,20 @@ fn a_seed_call_in_a_transaction_publishes_the_seeded_number_when_the_transaction
     bound.commit_transaction().unwrap();
     assert_eq!(
         store.info().format_version,
-        19,
+        SEEDED_FORMAT_VERSION,
         "the handle follows the commit"
     );
     assert_eq!(
         crate::format::read(&dir).unwrap().unwrap().format_version,
-        19,
+        SEEDED_FORMAT_VERSION,
         "FORMAT follows the commit"
     );
     drop(bound);
     drop(store);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     let report = crate::verify::verify_store_dir(&dir, None).unwrap();
     assert_eq!(report.mismatches, Vec::<String>::new());
     assert_eq!(report.verdict, crate::verify::Verdict::Ok);
@@ -741,27 +884,27 @@ fn a_seed_call_in_a_transaction_that_rolls_back_leaves_the_native_number() {
 
 /// A snapshot that reads `FORMAT` before it pins the records can see the window of a seed call that committed its
 /// seeded number but has not renamed `FORMAT` yet: `FORMAT` at the native number beside
-/// records at 19. The copy takes the number from
+/// records at the seeded number. The copy takes the number from
 /// the pinned records, so its `FORMAT`, its records and its manifest agree and it verifies.
 #[test]
 fn a_snapshot_taken_while_format_lags_the_records_carries_the_pinned_number() {
     let dir = seeded_dir("snapshot-format-lag");
     let store = open(&dir);
     let mut lagging = crate::format::read(&dir).unwrap().unwrap();
-    assert_eq!(lagging.format_version, 19);
+    assert_eq!(lagging.format_version, SEEDED_FORMAT_VERSION);
     lagging.format_version = FORMAT_VERSION;
     crate::format::write(&dir, &lagging).unwrap();
     let target = dir.parent().unwrap().join("copy");
     let manifest = store
         .snapshot_to(&target, &crate::snapshot::SnapshotOp::new())
         .unwrap();
-    assert_eq!(manifest.engine_format_version, 19);
+    assert_eq!(manifest.engine_format_version, SEEDED_FORMAT_VERSION);
     assert_eq!(
         crate::format::read(&target)
             .unwrap()
             .unwrap()
             .format_version,
-        19,
+        SEEDED_FORMAT_VERSION,
         "the copy's FORMAT follows its records"
     );
     let report = crate::verify::verify_store_dir(&target, None).unwrap();
@@ -855,7 +998,7 @@ fn record_number(dir: &Path) -> u32 {
 /// A store an earlier build seeded at an older native format is upgraded along the native line and moved to the seeded
 /// number. A crash after the first commit of that open must not leave the store at the native number with its seed
 /// record: a build of the native line would open it and read it without its row marks. The move is part of the
-/// upgrade's transaction, so the first commit already holds 19; a reopen finds 19 and the native line refuses it.
+/// upgrade's transaction, so the first commit already holds the seeded number; a reopen finds it and the native line refuses it.
 #[test]
 fn a_crash_after_the_native_upgrade_commits_never_leaves_a_seeded_store_at_the_native_number() {
     for keep_seed_format in [false, true] {
@@ -883,6 +1026,16 @@ fn a_crash_after_the_native_upgrade_commits_never_leaves_a_seeded_store_at_the_n
             options,
             FORMAT_VERSIONS,
         );
+        if keep_seed_format {
+            // An open that keeps the number never upgrades: it refuses before the first commit.
+            assert_eq!(
+                opened.err().map(|e| e.code),
+                Some(crate::error::FORMAT_UPGRADE_REFUSED)
+            );
+            assert_eq!(record_number(&dir), 7);
+            clean(&dir);
+            continue;
+        }
         drop(opened);
         let after_crash = record_number(&dir);
         assert_ne!(
@@ -902,7 +1055,7 @@ fn a_crash_after_the_native_upgrade_commits_never_leaves_a_seeded_store_at_the_n
         .err()
         .expect("a build of the native line must refuse the store");
         assert_eq!(error.code, crate::error::FORMAT_UNKNOWN);
-        // This build's reopen finishes the move: records and FORMAT at 19, the seed record kept.
+        // This build's reopen finishes the move: records and FORMAT at the seeded number, the seed record kept.
         let store = open(&dir);
         assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
         assert_eq!(store.stored_seed_id().unwrap().as_deref(), Some("seed-1"));
@@ -912,5 +1065,712 @@ fn a_crash_after_the_native_upgrade_commits_never_leaves_a_seeded_store_at_the_n
             (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
         );
         clean(&dir);
+    }
+}
+
+/// A copy of the closed store in `dir`, taken while a writable handle has the record file open: a record file left as a
+/// crash leaves it (not closed cleanly), which a read-only open refuses until a writable open repairs it.
+fn unclean_copy(dir: &Path, name: &str) -> PathBuf {
+    let copy = fresh_dir(name).join("brain");
+    fs::create_dir_all(&copy).unwrap();
+    let records = dir.join(crate::format::RECORDS_FILE);
+    let held = crate::redb_kv::RedbKv::open_existing_path(&records).unwrap();
+    fs::copy(&records, copy.join(crate::format::RECORDS_FILE)).unwrap();
+    drop(held);
+    fs::copy(dir.join(FORMAT_FILE), copy.join(FORMAT_FILE)).unwrap();
+    assert_eq!(
+        crate::redb_kv::RedbReadOnlyKv::open_path(&copy.join(crate::format::RECORDS_FILE))
+            .err()
+            .map(|e| e.code),
+        Some(crate::error::STORE_IO),
+        "the copy must need redb's recovery"
+    );
+    copy
+}
+
+/// A store an older build wrote, opened to resume a seed (`keep_seed_format`), is refused with `format_upgrade_refused`
+/// and stays at its format, with or without `FORMAT`, with or without the concurrent-writes layer (whose open upgraded a
+/// store before the store looked at the options) and when the crash left its record file open. The usual open then
+/// upgrades it. Before the refusal, this open upgraded the store to this build's format, which the older build refuses.
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_a_store_an_older_build_wrote() {
+    for (version, with_format, concurrent_writes, unclean) in [
+        (20, true, false, false),
+        (20, false, false, false),
+        (20, true, true, false),
+        (20, false, true, false),
+        (20, false, true, true),
+        (20, false, false, true),
+        (19, true, false, false),
+        (19, false, true, false),
+        (19, true, true, true),
+        (19, false, false, true),
+    ] {
+        let name = format!("keep-refuses-{version}-{with_format}-{concurrent_writes}-{unclean}");
+        let closed = seeded_dir(&name);
+        set_record_raw(&closed, version);
+        let dir = if unclean {
+            unclean_copy(&closed, &format!("{name}-copy"))
+        } else {
+            closed.clone()
+        };
+        if !with_format {
+            fs::remove_file(dir.join(FORMAT_FILE)).unwrap();
+        }
+        let records = fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap();
+        let options = OpenOptions {
+            keep_seed_format: true,
+            concurrent_writes,
+            ..OpenOptions::default()
+        };
+        let case = format!(
+            "format {version}, FORMAT {with_format}, concurrent {concurrent_writes}, unclean {unclean}"
+        );
+        let error = Store::open_dir(&dir, options).err().unwrap_or_else(|| {
+            panic!("an open that keeps the number opened an older store ({case})")
+        });
+        assert_eq!(
+            error.code,
+            crate::error::FORMAT_UPGRADE_REFUSED,
+            "{case}: {}",
+            error.message
+        );
+        assert_eq!(record_number(&dir), version, "{case}");
+        if !unclean {
+            // redb's recovery of an unclean file rewrites its own pages; a clean file keeps every byte.
+            assert!(
+                fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap() == records,
+                "{case}"
+            );
+        }
+        assert_eq!(dir.join(FORMAT_FILE).exists(), with_format, "{case}");
+        if with_format {
+            assert_eq!(
+                crate::format::read(&dir).unwrap().unwrap().format_version,
+                version,
+                "{case}"
+            );
+        }
+        // The usual open upgrades it and moves it to the seeded number.
+        assert_eq!(
+            open(&dir).info().format_version,
+            SEEDED_FORMAT_VERSION,
+            "{case}"
+        );
+        clean(&dir);
+        clean(&closed);
+    }
+}
+
+/// The admission asks which seed a store holds before any open that could move its format (`stored_seed_id_at`). A
+/// record file a crash left open used to fail that read, and the admission then asked through a writable open, which
+/// upgraded the store of another seed before it was refused. The read now repairs the file with redb's own recovery and
+/// answers, and the store stays at its format.
+#[test]
+fn the_seed_id_of_a_store_a_crash_left_open_is_read_without_moving_its_format() {
+    let closed = seeded_dir("unclean-seed-id");
+    set_record_raw(&closed, 20);
+    let dir = unclean_copy(&closed, "unclean-seed-id-copy");
+    assert_eq!(
+        Store::stored_seed_id_at(&dir).unwrap().as_deref(),
+        Some("seed-1")
+    );
+    assert_eq!(numbers(&dir), (20, 20));
+    // A second read needs no repair.
+    assert_eq!(
+        Store::stored_seed_id_at(&dir).unwrap().as_deref(),
+        Some("seed-1")
+    );
+    clean(&dir);
+    clean(&closed);
+}
+
+fn keep_options(concurrent_writes: bool) -> OpenOptions {
+    OpenOptions {
+        keep_seed_format: true,
+        concurrent_writes,
+        ..OpenOptions::default()
+    }
+}
+
+/// Sets the number in `FORMAT` only, as a crash between the record commit and the `FORMAT` write leaves it.
+fn set_format_file(dir: &Path, version: u32) {
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join(FORMAT_FILE)).unwrap()).unwrap();
+    json["format_version"] = version.into();
+    fs::write(
+        dir.join(FORMAT_FILE),
+        serde_json::to_string_pretty(&json).unwrap(),
+    )
+    .unwrap();
+}
+
+/// An open that keeps the format number judges the format the records are at, not `FORMAT`, which can lag them: a store
+/// whose records are at this build's seeded number opens, also when `FORMAT` still names the older number and the crash
+/// left the record file needing redb's recovery. Before, a record file that could not be read without a write was judged
+/// by the stale `FORMAT` and refused for good as a store an older build wrote.
+#[test]
+fn an_open_that_keeps_the_format_number_judges_the_records_not_a_format_file_that_lags_them() {
+    for (stale, concurrent_writes, unclean) in [
+        (19, false, false),
+        (19, false, true),
+        (19, true, true),
+        (20, false, true),
+        (20, true, true),
+    ] {
+        let case = format!("FORMAT {stale}, concurrent {concurrent_writes}, unclean {unclean}");
+        let name = format!("keep-stale-{stale}-{concurrent_writes}-{unclean}");
+        let closed = seeded_dir(&name);
+        assert_eq!(record_number(&closed), SEEDED_FORMAT_VERSION, "{case}");
+        set_format_file(&closed, stale);
+        let dir = if unclean {
+            unclean_copy(&closed, &format!("{name}-copy"))
+        } else {
+            closed.clone()
+        };
+        let store = Store::open_dir(&dir, keep_options(concurrent_writes))
+            .unwrap_or_else(|e| panic!("{case}: {} {}", e.code, e.message));
+        assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION, "{case}");
+        drop(store);
+        // `FORMAT` follows the records again.
+        assert_eq!(
+            numbers(&dir),
+            (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION),
+            "{case}"
+        );
+        clean(&dir);
+        clean(&closed);
+    }
+}
+
+/// A store of an older build that another handle holds is `store_locked` to an open that keeps the format number, and to
+/// the admission's seed-id read, never `format_upgrade_refused` read from `FORMAT`: the shadow child asks a locked store
+/// again, and refuses one an older build wrote for good. Once the handle lets go, the store, still at its format, is
+/// refused as one an older build wrote.
+#[test]
+fn a_store_another_handle_holds_is_locked_to_an_open_that_keeps_the_format_number() {
+    for (version, with_format, concurrent_writes) in [
+        (19, true, false),
+        (19, true, true),
+        (20, true, false),
+        (19, false, false),
+    ] {
+        let case =
+            format!("format {version}, FORMAT {with_format}, concurrent {concurrent_writes}");
+        let dir = seeded_dir(&format!(
+            "keep-held-{version}-{with_format}-{concurrent_writes}"
+        ));
+        set_record_raw(&dir, version);
+        if !with_format {
+            fs::remove_file(dir.join(FORMAT_FILE)).unwrap();
+        }
+        let records = dir.join(crate::format::RECORDS_FILE);
+        let held = crate::redb_kv::RedbKv::open_existing_path(&records).unwrap();
+        let error = Store::open_dir(&dir, keep_options(concurrent_writes))
+            .err()
+            .unwrap_or_else(|| panic!("{case}: a held store opened"));
+        assert_eq!(
+            error.code,
+            crate::error::STORE_LOCKED,
+            "{case}: {}",
+            error.message
+        );
+        let probe = Store::stored_seed_id_at(&dir)
+            .err()
+            .unwrap_or_else(|| panic!("{case}: a held store was read"));
+        assert_eq!(
+            probe.code,
+            crate::error::STORE_LOCKED,
+            "{case}: {}",
+            probe.message
+        );
+        drop(held);
+        assert_eq!(record_number(&dir), version, "{case}");
+        let error = Store::open_dir(&dir, keep_options(concurrent_writes))
+            .err()
+            .unwrap_or_else(|| panic!("{case}: an older store opened"));
+        assert_eq!(error.code, crate::error::FORMAT_UPGRADE_REFUSED, "{case}");
+        assert_eq!(record_number(&dir), version, "{case}");
+        clean(&dir);
+    }
+}
+
+/// A record at a number of another line (21 to 24: neither the native line nor a seeded number) is `format_unknown`
+/// to an open that keeps the format number, as to every other open, not a store an older build wrote: "known" is
+/// checked before "would upgrade". The store keeps every byte.
+#[test]
+fn an_open_that_keeps_the_format_number_reports_a_record_of_another_line_as_unknown() {
+    for (version, concurrent_writes) in [(21, false), (24, true)] {
+        let case = format!("record {version}, concurrent {concurrent_writes}");
+        let dir = seeded_dir(&format!("keep-unknown-{version}-{concurrent_writes}"));
+        set_record_raw(&dir, version);
+        set_format_file(&dir, 20);
+        let before = fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap();
+        let error = Store::open_dir(&dir, keep_options(concurrent_writes))
+            .err()
+            .unwrap_or_else(|| panic!("{case}: opened"));
+        assert_eq!(
+            error.code,
+            crate::error::FORMAT_UNKNOWN,
+            "{case}: {}",
+            error.message
+        );
+        assert!(
+            fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap() == before,
+            "{case}"
+        );
+        clean(&dir);
+    }
+}
+
+/// Every record of a store, key and value.
+type Records = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// The commit sequence and every record of the store at `dir`, read through a writable open that commits nothing
+/// (redb's recovery of a file a crash left open rewrites pages, not records). The commit sequence moves on every commit,
+/// an empty one too, so an unchanged pair says nothing was committed.
+fn every_record(dir: &Path) -> (u64, Records) {
+    let kv =
+        crate::redb_kv::RedbKv::open_existing_path(&dir.join(crate::format::RECORDS_FILE)).unwrap();
+    let mut out = Vec::new();
+    kv.snapshot()
+        .unwrap()
+        .scan(&[], &[0xFF; 64], false, &mut |k, v| {
+            out.push((k.to_vec(), v.to_vec()));
+            true
+        })
+        .unwrap();
+    (kv.version().unwrap(), out)
+}
+
+/// Runs `edit` in one committed write on the closed record file at `dir` (created when missing), as a damaged file or
+/// another build leaves it, without opening the store through this build.
+fn edit_closed(dir: &Path, edit: impl FnOnce(&mut dyn crate::kv::KvWrite)) {
+    let kv = crate::redb_kv::RedbKv::open_path(&dir.join(crate::format::RECORDS_FILE)).unwrap();
+    let mut tx = kv.begin_write().unwrap();
+    edit(&mut *tx);
+    tx.commit().unwrap();
+}
+
+/// A closed store at `dir` that holds a seed record but lost its format record, as a damaged file leaves it.
+fn drop_format_record(dir: &Path, case: &str) {
+    edit_closed(dir, |tx| {
+        assert!(
+            tx.get(&keys::meta(crate::seed::MANIFEST))
+                .unwrap()
+                .is_some(),
+            "{case}"
+        );
+        tx.delete(&keys::meta("format")).unwrap();
+    });
+}
+
+/// A store that holds a seed record but lost its format record is damaged. An open that keeps the format number refuses
+/// it with `store_corrupt` before it would set it up as a new brain: no brain id, source or config is written, with or
+/// without the concurrent-writes layer, and also when the crash left the record file open (the read-only look fails, so
+/// the writable open judges it). Before, the writable open committed a new brain into the damaged store.
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_a_seeded_store_without_a_format_record() {
+    for (concurrent_writes, unclean) in [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let case = format!("concurrent {concurrent_writes}, unclean {unclean}");
+        let closed = seeded_dir(&format!("keep-no-record-{concurrent_writes}-{unclean}"));
+        drop_format_record(&closed, &case);
+        let before = every_record(&closed);
+        let dir = if unclean {
+            unclean_copy(
+                &closed,
+                &format!("keep-no-record-{concurrent_writes}-{unclean}-copy"),
+            )
+        } else {
+            closed.clone()
+        };
+        let bytes = fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap();
+        let error = Store::open_dir(&dir, keep_options(concurrent_writes))
+            .err()
+            .unwrap_or_else(|| panic!("{case}: opened a seeded store without a format record"));
+        assert_eq!(
+            error.code,
+            crate::error::STORE_CORRUPT,
+            "{case}: {}",
+            error.message
+        );
+        if !unclean {
+            assert!(
+                fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap() == bytes,
+                "{case}"
+            );
+        }
+        // Nothing was committed, and no record was added or changed: no format record (brain id), no source, no config.
+        assert!(every_record(&dir) == before, "{case}");
+        clean(&dir);
+        if unclean {
+            clean(&closed);
+        }
+    }
+}
+
+/// The seed check the shadow admission runs before its usual open (`Store::stored_seed_id_at`) refuses a store that holds
+/// a seed record but lost its format record with `store_corrupt`, and commits nothing, also when a crash left the record
+/// file open. Before, it answered with the seed id, so the admission went on to the usual open, which set the damaged
+/// store up as a new brain.
+#[test]
+fn the_seed_check_refuses_a_seeded_store_without_a_format_record() {
+    for unclean in [false, true] {
+        let case = format!("unclean {unclean}");
+        let closed = seeded_dir(&format!("seed-check-no-record-{unclean}"));
+        drop_format_record(&closed, &case);
+        let before = every_record(&closed);
+        let dir = if unclean {
+            unclean_copy(&closed, &format!("seed-check-no-record-{unclean}-copy"))
+        } else {
+            closed.clone()
+        };
+        let error = Store::stored_seed_id_at(&dir).err().unwrap_or_else(|| {
+            panic!("{case}: answered for a seeded store without a format record")
+        });
+        assert_eq!(
+            error.code,
+            crate::error::STORE_CORRUPT,
+            "{case}: {}",
+            error.message
+        );
+        assert!(every_record(&dir) == before, "{case}");
+        clean(&dir);
+        if unclean {
+            clean(&closed);
+        }
+    }
+}
+
+/// `test/fixtures/shadow-seed-without-format-record` is what its README says: a store with the seed record of `seed-1`
+/// and no format record, so the seed check refuses it as damaged.
+#[test]
+fn the_fixture_without_a_format_record_is_a_seeded_store_the_seed_check_refuses() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../test/fixtures/shadow-seed-without-format-record");
+    let dir = fresh_dir("fixture-no-format-record").join("brain");
+    fs::create_dir_all(&dir).unwrap();
+    for name in [crate::format::RECORDS_FILE, FORMAT_FILE] {
+        fs::copy(fixture.join(name), dir.join(name)).unwrap();
+    }
+    let (_, records) = every_record(&dir);
+    let value = |key: &[u8]| {
+        records
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    };
+    assert!(value(&keys::meta("format")).is_none());
+    let manifest: SeedManifest =
+        serde_json::from_slice(&value(&keys::meta(crate::seed::MANIFEST)).unwrap()).unwrap();
+    assert_eq!(manifest.seed_id, "seed-1");
+    assert_eq!(
+        Store::stored_seed_id_at(&dir).err().map(|e| e.code),
+        Some(crate::error::STORE_CORRUPT)
+    );
+    clean(&dir);
+}
+
+/// An older store no seed owns (format 20, no seed record) is refused by an open that keeps the format number, like a
+/// seeded one: `format_upgrade_refused`, nothing committed, no record and no `FORMAT` changed, with or without `FORMAT`,
+/// with or without the concurrent-writes layer, and when a crash left the record file open. An older build's seed writes
+/// its progress before it claims the store, so such a store can be one a stopped seed left.
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_an_older_store_no_seed_owns() {
+    for (with_format, concurrent_writes, unclean) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (false, true, false),
+        (true, false, true),
+        (true, true, true),
+    ] {
+        let case =
+            format!("FORMAT {with_format}, concurrent {concurrent_writes}, unclean {unclean}");
+        let name = format!("keep-unowned-{with_format}-{concurrent_writes}-{unclean}");
+        let closed = fresh_dir(&name).join("brain");
+        drop(open(&closed));
+        set_record_raw(&closed, 20);
+        // Read from the clean store before the copy: a read of the unclean copy would run redb's recovery on it first.
+        let before = every_record(&closed);
+        let dir = if unclean {
+            unclean_copy(&closed, &format!("{name}-copy"))
+        } else {
+            closed.clone()
+        };
+        if !with_format {
+            fs::remove_file(dir.join(FORMAT_FILE)).unwrap();
+        }
+        assert!(
+            !before
+                .1
+                .iter()
+                .any(|(k, _)| k == &keys::meta(crate::seed::MANIFEST)),
+            "{case}"
+        );
+        let format_before = fs::read(dir.join(FORMAT_FILE)).ok();
+        let error = Store::open_dir(&dir, keep_options(concurrent_writes))
+            .err()
+            .unwrap_or_else(|| panic!("{case}: upgraded an older store no seed owns"));
+        assert_eq!(
+            error.code,
+            crate::error::FORMAT_UPGRADE_REFUSED,
+            "{case}: {}",
+            error.message
+        );
+        assert!(every_record(&dir) == before, "{case}");
+        assert_eq!(
+            fs::read(dir.join(FORMAT_FILE)).ok(),
+            format_before,
+            "{case}"
+        );
+        assert_eq!(record_number(&dir), 20, "{case}");
+        clean(&dir);
+        if unclean {
+            clean(&closed);
+        }
+    }
+}
+
+/// A damaged store with no format record, made in the closed directory `dir`.
+#[derive(Clone, Copy, Debug)]
+enum NoFormatRecord {
+    /// `FORMAT` names a brain, and the record file holds nothing.
+    FormatFileEmptyRecords,
+    /// No `FORMAT`, and the record file holds one stray record and no format record.
+    StrayRecordNoFormatFile,
+    /// No `FORMAT`, and the record file holds no record but has a commit (every record was deleted).
+    CommitNoRecordNoFormatFile,
+}
+
+fn make_no_format_record(dir: &Path, damage: NoFormatRecord) {
+    fs::create_dir_all(dir).unwrap();
+    match damage {
+        NoFormatRecord::FormatFileEmptyRecords => {
+            drop(open(dir));
+            fs::remove_file(dir.join(crate::format::RECORDS_FILE)).unwrap();
+            drop(
+                crate::redb_kv::RedbKv::open_path(&dir.join(crate::format::RECORDS_FILE)).unwrap(),
+            );
+        }
+        NoFormatRecord::StrayRecordNoFormatFile => {
+            edit_closed(dir, |tx| {
+                tx.put(&keys::meta("test/stray"), b"kept").unwrap()
+            });
+        }
+        NoFormatRecord::CommitNoRecordNoFormatFile => {
+            edit_closed(dir, |tx| {
+                tx.put(&keys::meta("test/stray"), b"gone").unwrap()
+            });
+            edit_closed(dir, |tx| tx.delete(&keys::meta("test/stray")).unwrap());
+        }
+    }
+}
+
+/// An open that keeps the format number sets a store up as a new brain only when it is empty: no `FORMAT` file and
+/// records that hold nothing. A store with no format record but a `FORMAT` file, a stray record or a commit is damaged:
+/// `store_corrupt`, and the records and the commit sequence stay as they were, with or without the concurrent-writes
+/// layer, and when a crash left the record file open (the read-only look fails, so the writable open judges it).
+/// Before, the open set such a store up as a new brain and then refused it (a `FORMAT` file) or kept it (a stray record).
+fn refuses_a_store_without_a_format_record_that_is_not_empty(damage: NoFormatRecord) {
+    {
+        for (concurrent_writes, unclean) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let case = format!("{damage:?}, concurrent {concurrent_writes}, unclean {unclean}");
+            let name = format!("keep-not-empty-{damage:?}-{concurrent_writes}-{unclean}");
+            let closed = fresh_dir(&name).join("brain");
+            make_no_format_record(&closed, damage);
+            let format_before = fs::read(closed.join(FORMAT_FILE)).ok();
+            let before = every_record(&closed);
+            assert!(
+                !before.1.iter().any(|(k, _)| k == &keys::meta("format")),
+                "{case}"
+            );
+            let dir = if unclean {
+                // `unclean_copy` copies `FORMAT` too; a case without one has it removed from the copy.
+                fs::write(closed.join(FORMAT_FILE), b"{}").ok();
+                let copy = unclean_copy(&closed, &format!("{name}-copy"));
+                match &format_before {
+                    Some(bytes) => {
+                        fs::write(closed.join(FORMAT_FILE), bytes).unwrap();
+                        fs::write(copy.join(FORMAT_FILE), bytes).unwrap();
+                    }
+                    None => {
+                        fs::remove_file(closed.join(FORMAT_FILE)).unwrap();
+                        fs::remove_file(copy.join(FORMAT_FILE)).unwrap();
+                    }
+                }
+                copy
+            } else {
+                closed.clone()
+            };
+            let bytes = fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap();
+            let error = Store::open_dir(&dir, keep_options(concurrent_writes))
+                .err()
+                .unwrap_or_else(|| panic!("{case}: set a damaged store up as a new brain"));
+            assert_eq!(
+                error.code,
+                crate::error::STORE_CORRUPT,
+                "{case}: {}",
+                error.message
+            );
+            if !unclean {
+                assert!(
+                    fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap() == bytes,
+                    "{case}"
+                );
+            }
+            assert!(every_record(&dir) == before, "{case}");
+            assert_eq!(
+                fs::read(dir.join(FORMAT_FILE)).ok(),
+                format_before,
+                "{case}"
+            );
+            clean(&dir);
+            if unclean {
+                clean(&closed);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_a_format_file_with_empty_records() {
+    refuses_a_store_without_a_format_record_that_is_not_empty(
+        NoFormatRecord::FormatFileEmptyRecords,
+    );
+}
+
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_a_stray_record_without_a_format_file() {
+    refuses_a_store_without_a_format_record_that_is_not_empty(
+        NoFormatRecord::StrayRecordNoFormatFile,
+    );
+}
+
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_a_store_with_a_commit_and_no_record() {
+    refuses_a_store_without_a_format_record_that_is_not_empty(
+        NoFormatRecord::CommitNoRecordNoFormatFile,
+    );
+}
+
+/// A `FORMAT` file with no record file is damaged too: an open that keeps the format number refuses it with
+/// `store_corrupt` and creates no record file. Before, it created one and set it up as a new brain.
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_a_format_file_without_records() {
+    for concurrent_writes in [false, true] {
+        let dir = fresh_dir(&format!("keep-format-no-records-{concurrent_writes}")).join("brain");
+        drop(open(&dir));
+        fs::remove_file(dir.join(crate::format::RECORDS_FILE)).unwrap();
+        let format_before = fs::read(dir.join(FORMAT_FILE)).unwrap();
+        let error = Store::open_dir(&dir, keep_options(concurrent_writes))
+            .err()
+            .expect("set a FORMAT file without records up as a new brain");
+        assert_eq!(error.code, crate::error::STORE_CORRUPT, "{}", error.message);
+        assert!(!dir.join(crate::format::RECORDS_FILE).exists());
+        assert_eq!(fs::read(dir.join(FORMAT_FILE)).unwrap(), format_before);
+        clean(&dir);
+    }
+}
+
+/// The only store an open that keeps the format number sets up as a new brain: an empty one, with no `FORMAT` file and
+/// a record file that is missing or holds nothing. A positive control: it passes on the code before the fix too, and
+/// shows the refusals above do not refuse an empty store.
+#[test]
+fn an_open_that_keeps_the_format_number_sets_up_an_empty_store() {
+    for (concurrent_writes, empty_file) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let dir = fresh_dir(&format!("keep-empty-{concurrent_writes}-{empty_file}")).join("brain");
+        if empty_file {
+            fs::create_dir_all(&dir).unwrap();
+            drop(
+                crate::redb_kv::RedbKv::open_path(&dir.join(crate::format::RECORDS_FILE)).unwrap(),
+            );
+        }
+        let store = Store::open_dir(&dir, keep_options(concurrent_writes)).unwrap();
+        assert!(store.info().created);
+        assert_eq!(store.info().format_version, FORMAT_VERSION);
+        drop(store);
+        assert_eq!(numbers(&dir), (FORMAT_VERSION, FORMAT_VERSION));
+        clean(&dir);
+    }
+}
+
+/// Removes the native-store marker of the closed store at `dir`, so the next writable open writes it again: the open-time
+/// write an open that keeps the format number must not make before it refuses.
+fn drop_native_marker(dir: &Path) {
+    edit_closed(dir, |tx| {
+        tx.delete(&crate::owner_only_marks::native_key()).unwrap()
+    });
+}
+
+/// The refusals a plain open makes after its open-time writes, an open that keeps the format number makes before any:
+/// a `FORMAT` that names another brain, and a keyword index of a newer layout. The records and the commit sequence stay
+/// as they were. Before, the open wrote the native-store marker first.
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_before_its_open_time_writes() {
+    for (other_brain, concurrent_writes, unclean) in [
+        (true, false, false),
+        (true, true, false),
+        (true, false, true),
+        (false, false, false),
+        (false, true, false),
+        (false, true, true),
+    ] {
+        let case =
+            format!("other brain {other_brain}, concurrent {concurrent_writes}, unclean {unclean}");
+        let name = format!("keep-before-writes-{other_brain}-{concurrent_writes}-{unclean}");
+        let closed = fresh_dir(&name).join("brain");
+        drop(open(&closed));
+        drop_native_marker(&closed);
+        if other_brain {
+            let mut json: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(closed.join(FORMAT_FILE)).unwrap())
+                    .unwrap();
+            json["brain_id"] = "00000000-0000-4000-8000-000000000000".into();
+            fs::write(
+                closed.join(FORMAT_FILE),
+                serde_json::to_string_pretty(&json).unwrap(),
+            )
+            .unwrap();
+        } else {
+            edit_closed(&closed, |tx| {
+                let key = keys::keyword_index_state();
+                let mut state: serde_json::Value =
+                    serde_json::from_slice(&tx.get(&key).unwrap().unwrap()).unwrap();
+                state["version"] = 1_000_000.into();
+                tx.put(&key, &serde_json::to_vec(&state).unwrap()).unwrap();
+            });
+        }
+        let before = every_record(&closed);
+        let format_before = fs::read(closed.join(FORMAT_FILE)).unwrap();
+        let dir = if unclean {
+            unclean_copy(&closed, &format!("{name}-copy"))
+        } else {
+            closed.clone()
+        };
+        let error = Store::open_dir(&dir, keep_options(concurrent_writes))
+            .err()
+            .unwrap_or_else(|| panic!("{case}: opened"));
+        let code = if other_brain {
+            crate::error::STORE_CORRUPT
+        } else {
+            crate::error::FORMAT_UNKNOWN
+        };
+        assert_eq!(error.code, code, "{case}: {}", error.message);
+        assert!(every_record(&dir) == before, "{case}");
+        assert_eq!(
+            fs::read(dir.join(FORMAT_FILE)).unwrap(),
+            format_before,
+            "{case}"
+        );
+        clean(&dir);
+        if unclean {
+            clean(&closed);
+        }
     }
 }

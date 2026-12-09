@@ -211,7 +211,7 @@ export function privateCommitRefused(row: Pick<WriteRequest, 'source_id' | 'slug
 /** What the publication checks read of a prepared publication: its file target, noop flag and database-only reason. */
 type StrictPublication = { noop?: boolean; databaseOnlyReason?: string; file?: Pick<PageMutationFile, 'content'> };
 
-const syncRow = (row: Pick<WriteRequest, 'operation' | 'intent'>) => row.operation === 'submit_job' && /^managed_sync_/.test(String(row.intent?.kind ?? ''));
+const syncRow = (row: Pick<WriteRequest, 'operation' | 'intent'>) => row.operation === 'fast_import_head' || (row.operation === 'submit_job' && /^managed_sync_/.test(String(row.intent?.kind ?? '')));
 
 /**
  * Before a strict publication writes or commits anything: refuses one whose file target carries the bytes of a private,

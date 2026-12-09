@@ -285,5 +285,140 @@ for (const backendName of testBackends()) {
         await engine.unsetConfig('trust.read_policy');
       }
     });
+
+    test('sb2-01 A1: fact_withdrawals (entity, *, and subject move) immediately bust the 60s core memo on direct engine and IPC coreOnly', async () => {
+      const engine = engineOf();
+      const marker = `cnrywd${randomUUID().slice(0, 8)}`;
+      const claim = `Prefers quiet mornings ${marker}`;
+      const bodyWithFence = [
+        `Profile note ${marker}.`,
+        '',
+        '<!--- gbrain:facts:begin -->',
+        '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
+        '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|',
+        `| 1 | ${claim} | preference | 1.00 | world | high |  |  |  |  |`,
+        '<!--- gbrain:facts:end -->',
+      ].join('\n');
+      const slug = await corePage(engine, bodyWithFence);
+
+      const { text, kinds } = lane(engine);
+      const firstDirect = await text();
+      expect(firstDirect).toContain(claim);
+      // Warm hit with no withdrawal change stays unchanged.
+      expect(await text()).toContain(claim);
+      expect(kinds).toEqual(['fresh', 'unchanged']);
+
+      // Direct SQL withdrawal on the core slug (no in-process hook, no trust_policy_state bump):
+      // memo MUST rebuild immediately without waiting 60s.
+      await engine.executeRaw(
+        `INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at)
+         VALUES ('default', 'world', $1, gbrain_fact_fingerprint($2), now()) ON CONFLICT DO NOTHING`,
+        [slug, claim],
+      );
+      const afterEntityWd = await text();
+      expect(afterEntityWd).not.toContain(claim);
+      expect(kinds).toEqual(['fresh', 'unchanged', 'fresh']);
+
+      // IPC coreOnly arm returns a v2/ identity and busts immediately on '*' withdrawal and subject move.
+      const handler = makeContextPackIpcHandler(engine, 'default');
+      const ipcFirst = await handler({ kind: 'context_pack', protocol: 2, secret: 's', coreOnly: true });
+      const id1 = ipcFirst?.coreTrust?.identity;
+      expect(typeof id1).toBe('string');
+      expect(id1!.startsWith('v2/')).toBe(true);
+      const ipcWarm = await handler({ kind: 'context_pack', protocol: 2, secret: 's', coreOnly: true, coreIdentity: id1 });
+      expect(ipcWarm?.coreTrust).toEqual({ identity: id1!, unchanged: true });
+
+      // '*' withdrawal busts IPC identity immediately.
+      const starClaim = `Starred withdrawal ${marker}`;
+      await engine.executeRaw(
+        `INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at)
+         VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1), now()) ON CONFLICT DO NOTHING`,
+        [starClaim],
+      );
+      const ipcAfterStar = await handler({ kind: 'context_pack', protocol: 2, secret: 's', coreOnly: true, coreIdentity: id1 });
+      expect(ipcAfterStar?.coreTrust?.unchanged).toBe(false);
+      const id2 = ipcAfterStar?.coreTrust?.identity;
+      expect(id2).not.toBe(id1);
+      expect(id2!.startsWith('v2/')).toBe(true);
+
+      // Subject move (same row count & max timestamp — tests collision immunity vs count/max).
+      const movedSubject = `people/moved-${marker}`;
+      await engine.executeRaw(
+        `UPDATE fact_withdrawals SET subject = $1 WHERE source_id = 'default' AND visibility = 'world' AND subject = '*' AND fact_hash = gbrain_fact_fingerprint($2)`,
+        [movedSubject, starClaim],
+      );
+      const ipcAfterMove = await handler({ kind: 'context_pack', protocol: 2, secret: 's', coreOnly: true, coreIdentity: id2 });
+      expect(ipcAfterMove?.coreTrust?.unchanged).toBe(false);
+      const id3 = ipcAfterMove?.coreTrust?.identity;
+      expect(id3).not.toBe(id2);
+
+      // Direct world fact_purges tombstone (with no prior fact_withdrawals) also busts the 60s memo immediately.
+      await engine.executeRaw(
+        `INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, actor)
+         VALUES ('default', 'world', $1, gbrain_fact_fingerprint($2), 'local_cli:owner') ON CONFLICT DO NOTHING`,
+        [slug, `Direct purge only ${marker}`],
+      );
+      const ipcAfterPurge = await handler({ kind: 'context_pack', protocol: 2, secret: 's', coreOnly: true, coreIdentity: id3 });
+      expect(ipcAfterPurge?.coreTrust?.unchanged).toBe(false);
+      const id4 = ipcAfterPurge?.coreTrust?.identity;
+      expect(id4).not.toBe(id3);
+
+      // Removing always_load from a cached core page and then withdrawing its world fact MUST still bust the 60s memo.
+      await engine.executeRaw(
+        `UPDATE pages SET frontmatter = '{}'::jsonb WHERE source_id = 'default' AND slug = $1`,
+        [slug],
+      );
+      await engine.executeRaw(
+        `INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at)
+         VALUES ('default', 'world', $1, gbrain_fact_fingerprint($2), now()) ON CONFLICT DO NOTHING`,
+        [slug, `After always_load dropped ${marker}`],
+      );
+      const ipcAfterFlagDrop = await handler({ kind: 'context_pack', protocol: 2, secret: 's', coreOnly: true, coreIdentity: id4 });
+      expect(ipcAfterFlagDrop?.coreTrust?.unchanged).toBe(false);
+      expect(ipcAfterFlagDrop?.coreTrust?.identity).not.toBe(id4);
+    });
+
+    test('sb2-01 A1: v1 server identity is never accepted for memo reuse or memoization, and SQL failure delivers nothing', async () => {
+      const engine = engineOf();
+      const marker = `cnryv1${randomUUID().slice(0, 8)}`;
+      await corePage(engine, `Core text ${marker}`);
+
+      // Simulate an older serve returning a v1 generation-only identity: fresh text delivers, never memoized;
+      // an unchanged v1 answer is rejected and delivers empty.
+      const calls: Array<string | null> = [];
+      let mode: 'v1-fresh' | 'v1-unchanged' = 'v1-fresh';
+      const v1Lane = createOpenClawCoreLane({
+        timeoutMs: 5_000,
+        fetcher: async (_s, memoIdentity): Promise<CoreRefresh> => {
+          calls.push(memoIdentity);
+          if (mode === 'v1-fresh') {
+            return { kind: 'fresh', value: { text: `Fresh v1 ${marker}`, pressure: null }, identity: 'gen=7/floor=none/activation=allow' };
+          }
+          return { kind: 'unchanged', identity: 'gen=7/floor=none/activation=allow', pressure: null };
+        },
+      });
+      expect((await v1Lane.additions({ sessionId: 's', messages: [] })).join('\n')).toContain(`Fresh v1 ${marker}`);
+      // Because v1 identity must NOT be memoized, the next call sees memoIdentity === null.
+      expect((await v1Lane.additions({ sessionId: 's', messages: [] })).join('\n')).toContain(`Fresh v1 ${marker}`);
+      expect(calls).toEqual([null, null]);
+      mode = 'v1-unchanged';
+      expect((await v1Lane.additions({ sessionId: 's', messages: [] })).join('\n')).toBe('');
+
+      // SQL failure on fact_withdrawals delivers nothing (never stale cached core).
+      const { text } = lane(engine);
+      expect(await text()).toContain(marker);
+      const mutable = engine as unknown as Record<string, unknown>;
+      const realRaw = engine.executeRaw.bind(engine);
+      mutable.executeRaw = async (sql: string, params?: unknown[]) => {
+        if (sql.includes('fact_withdrawals')) throw new Error('withdrawal digest query failed');
+        return realRaw(sql, params);
+      };
+      try {
+        expect(await text()).toBe('');
+      } finally {
+        delete mutable.executeRaw;
+      }
+      expect(await text()).toContain(marker);
+    });
   });
 }

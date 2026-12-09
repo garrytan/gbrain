@@ -51,7 +51,7 @@ export const findByTitleFuzzy: StoreMember<[name: string, dirPrefix?: string, mi
 /** Options no keyword statement reads: hybrid-search, vector and reporting knobs. */
 const NOT_READ = new Set([
   'onVectorPoolMeta', 'vectorLegacyGuard', 'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn',
-  'autocut', 'nearSymbol', 'walkDepth', 'orFallback', 'orFill', 'keywordTimeoutCache', 'rankQuery', 'embeddingColumn',
+  'autocut', 'nearSymbol', 'walkDepth', 'orFallback', 'recallProbes', 'orFill', 'keywordTimeoutCache', 'rankQuery', 'embeddingColumn',
   'recencyBoost', 'salience', 'recency', 'since', 'until', 'tokenBudget', 'takesHoldersAllowList', 'useCache',
   'intentWeighting', 'reranker', 'floorRatio', 'crossModal', 'graph_signals', 'relationalRetrieval',
   'relationalRetrievalDepth', 'relationalRerankPin', 'relationalPlanner', 'relationalOrientOneHop',
@@ -263,9 +263,9 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
   const strict = opts?.orFill ? [] : await call(collapsed, rankQuery ?? collapsed);
   // PGLite's `run`: the match replaces `$1`; the rank is the caller's rankQuery, else (orFallback) the retry's rank,
   // else `$1` itself.
-  const run = (match: string, rank: string) => call(match, rankQuery ?? (opts?.orFallback ? rank : match));
+  const run = (match: string, rank: string) => call(match, rankQuery ?? (opts?.orFallback || opts?.recallProbes ? rank : match));
   return keywordArmRows({
-    query, strict, orFallback: opts?.orFallback, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult,
+    query, strict, orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult,
     runProbe: run, onIncomplete: opts?.onKeywordIncomplete,
     runHandles: async handles => {
       if (query.trim() === '' || handles.length === 0) return [];

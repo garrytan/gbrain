@@ -720,40 +720,31 @@ describe('buildGazetteer — engine integration', () => {
     expect(g.has('ai')).toBe(false);
   });
 
-  test('8. ignore-list at build — "Apple" suppressed when no companies/apple page', async () => {
-    // Seed a different entity page named "Apple" — but importantly NO
-    // companies/apple slug exists. Wait — actually the ignore-list keys
-    // on TITLE not slug. So even a non-companies slug with title="Apple"
-    // would be in the gazetteer because `existingTitles.has("Apple")` is true.
-    // The ignore list only fires when NO row has title="Apple". To exercise
-    // suppression: seed no entity with title="Apple" — duh, then there's
-    // nothing in the gazetteer for Apple anyway. The ignore-list rule is
-    // only meaningful if a HYPOTHETICAL entity named "Apple" would otherwise
-    // appear; in practice, the ignore-list short-circuits ANY row whose
-    // title is in the ignore set AND whose title isn't in existingTitles.
-    // For a deterministic test: seed one entity with title="Apple" and
-    // verify it IS in the gazetteer (per CK12 inverse rule); seed another
-    // run with no Apple entity and verify the ignore-list doesn't add one.
-    // Both behaviors covered by the existingTitles vs ignore_set logic.
+  test('8. ignore-list at build — "Apple" suppressed even when companies/apple exists (GST-5451)', async () => {
     await engine.putPage('people/alice', {
       type: 'person', title: 'Alice Example', compiled_truth: 'b', timeline: '', frontmatter: {},
     });
-    const g = await buildGazetteer(engine);
-    // No Apple entity seeded → 'apple' not a gazetteer key (trivially).
-    expect(g.has('apple')).toBe(false);
-    // Alice IS in gazetteer.
-    expect(g.has('alice')).toBe(true);
-  });
-
-  test('9. ignore-list inverse — title "Apple" matches when companies/apple exists (CK12)', async () => {
     await engine.putPage('companies/apple', {
       type: 'company', title: 'Apple', compiled_truth: 'b', timeline: '', frontmatter: {},
     });
     const g = await buildGazetteer(engine);
-    // existingTitles has "Apple" so the ignore-list does NOT suppress;
-    // gazetteer presence wins per CK12 rule.
-    expect(g.has('apple')).toBe(true);
-    expect(g.get('apple')![0]!.slug).toBe('companies/apple');
+    expect(g.has('apple')).toBe(false);
+    expect(g.has('alice')).toBe(true);
+  });
+
+  test('9. ignore-list opt-in — title "Apple" matches only when explicitly allowed via mentions.allow', async () => {
+    await engine.putPage('companies/apple', {
+      type: 'company', title: 'Apple', compiled_truth: 'b', timeline: '', frontmatter: {},
+    });
+    expect((await buildGazetteer(engine)).has('apple')).toBe(false);
+    await engine.setConfig('mentions.allow', 'Apple');
+    try {
+      const g = await buildGazetteer(engine);
+      expect(g.has('apple')).toBe(true);
+      expect(g.get('apple')![0]!.slug).toBe('companies/apple');
+    } finally {
+      await engine.unsetConfig('mentions.allow');
+    }
   });
 
   test('#6158: a page carrying google_contact_id builds a connector_stub entry; a hand-written page does not', async () => {
@@ -778,22 +769,18 @@ describe('buildGazetteer — engine integration', () => {
     expect(bucket!.some((e) => e.slug === 'people/saoirse-x')).toBe(true);
   });
 
-  test('REGRESSION (v0.46.15): ignore-list rejects ALIAS entries case-insensitively; CK12 title behavior unchanged', async () => {
-    // Title side (unchanged CK12 policy): a real page titled "Apple" stays.
+  test('REGRESSION (v0.46.15, GST-5451): ignore-list rejects both TITLE and ALIAS entries case-insensitively unless opted in', async () => {
     await engine.putPage('companies/apple', {
       type: 'company', title: 'Apple', compiled_truth: 'b', timeline: '', frontmatter: {},
     });
-    // Alias side (new teeth): an alias "apple" on an unrelated page is
-    // suppressed — aliases are not user-created pages; the cased ignore list
-    // must match the normalized-lowercase alias store.
     await engine.putPage('people/annie-p', {
       type: 'person', title: 'Annie P Example', compiled_truth: 'b', timeline: '', frontmatter: {},
     });
     await engine.setPageAliases('people/annie-p', 'default', ['apple']);
     const g = await buildGazetteer(engine);
     const bucket = g.get('apple') ?? [];
-    expect(bucket.some((e) => e.slug === 'companies/apple')).toBe(true); // title entry survives
-    expect(bucket.some((e) => e.slug === 'people/annie-p')).toBe(false); // alias entry rejected
+    expect(bucket.some((e) => e.slug === 'companies/apple')).toBe(false);
+    expect(bucket.some((e) => e.slug === 'people/annie-p')).toBe(false);
   });
 
   test('alias entries: ambiguous alias (two slugs, same source) is skipped', async () => {

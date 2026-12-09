@@ -28,7 +28,7 @@ import {
   installRustAddon, refreshRustAddonAfterUpgrade, rustAddonStatus, type RustAddonInstallDeps,
 } from '../src/core/rust-engine/addon-install.ts';
 import { loadRustAddon, loadRustEngineAddon } from '../src/core/rust-engine/addon-loader.ts';
-import { RUST_ADDON_MANIFEST_ASSET, RUST_ENGINE_ABI, rustAddonAssetName } from '../src/core/rust-engine/addon-manifest.ts';
+import { RUST_ABORTED_TRANSACTION_REVISION, RUST_ADDON_MANIFEST_ASSET, RUST_ENGINE_ABI, rustAddonAssetName } from '../src/core/rust-engine/addon-manifest.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { runEngineInstall } from '../src/commands/engine-install.ts';
 import { configuredBrainUsesRust, installAddonWithInstalledBinary } from '../src/commands/rust-addon-upgrade.ts';
@@ -119,7 +119,7 @@ async function refusal(p: Promise<unknown>): Promise<{ code: string; reason: str
   throw new Error('expected a refusal');
 }
 
-const fakeDlopen = (target = TARGET, engineBuild = BUILD) => () => ({ target, engineAbi: RUST_ENGINE_ABI, engineBuild, catalogVersion: 1, formatVersions: [] });
+const fakeDlopen = (target = TARGET, engineBuild = BUILD) => () => ({ target, engineAbi: RUST_ENGINE_ABI, abortedTransactionRevision: RUST_ABORTED_TRANSACTION_REVISION, engineBuild, catalogVersion: 1, formatVersions: [], Brain: class { checkTransaction() { return Promise.resolve(); } } });
 
 describe('installRustAddon', () => {
   test('installs the checked addon where the loader finds it with no GBRAIN_RUST_ENGINE_ADDON', async () => {

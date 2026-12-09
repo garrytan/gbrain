@@ -49,6 +49,15 @@ import { maintenancePreflight, publishMaintenancePage } from '../persistence/pre
 import { serializeMarkdown } from '../markdown.ts';
 
 /** Anthropic Messages client interface — same shape used by subagent.ts so test stubs can be shared. */
+export {
+  composeFromEvidenceCards,
+  renderEvidenceCardsBlock,
+  type ComposeCardsClient,
+  type ComposeFromCardsOpts,
+  type ComposeFromCardsResult,
+  type EvidenceCard,
+} from './compose-cards.ts';
+
 export interface ThinkLLMClient {
   create(params: Anthropic.MessageCreateParamsNonStreaming, opts?: { signal?: AbortSignal }): Promise<Anthropic.Message>;
 }

@@ -17,7 +17,10 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { __setPickerTransportForTests, PickerHttpError, type PickerRequest } from '../src/core/skills/resolver/router-http.ts';
+import { __setPickerTransportForTests, PickerHttpError, type PickerRequest } from '@gskills/core/testing';
+import { CJK_SLUG_CHARS } from '../src/core/cjk.ts';
+const CJK_RE = new RegExp(`[${CJK_SLUG_CHARS}]`, 'g');
+const estimateTokens = (s: string) => { if (!s) return 0; const cjk = s.match(CJK_RE)?.length ?? 0; return cjk + Math.ceil((s.length - cjk) / 4); };
 import { buildSkillIndex, resolveSkills } from '../src/core/skills/resolver/index.ts';
 import { parsePickerReply, PICKER_DESCRIPTION_CHARS, PICKER_FULL_CATALOG_MAX, PICKER_MAX_OUTPUT_TOKENS, PICKER_PICKS, PICKER_PROMPT_VERSION, PICKER_REASONING_OUTPUT_TOKENS, PICKER_SHORTLIST, pickerPrompt, readRouterSpend, routerTimeoutMs } from '../src/core/skills/resolver/router.ts';
 import { catalogFile } from '../src/core/skills/resolver/paths.ts';
@@ -674,7 +677,9 @@ describe('a compat: model on an OpenAI-compatible endpoint', () => {
       return (await readRouterSpend(h)).charged_usd;
     };
     const body = { chat_template_kwargs: { note: 'x'.repeat(3000) } };
-    expect(await spent({ router_extra_body: body }) - await spent({})).toBeCloseTo(Buffer.byteLength(JSON.stringify(body)) / 1e6, 6);
+    const delta = await spent({ router_extra_body: body }) - await spent({});
+    expect(delta).toBeCloseTo(Math.ceil(estimateTokens(JSON.stringify(body)) * 1.25) / 1e6, 5);
+    expect(delta).toBeGreaterThan(0);
   });
 
   test('partial or non-finite token counts keep the whole reservation, and the ledger stays a number', async () => {
@@ -829,7 +834,7 @@ describe('the daily spend cap', () => {
     let reserved = -1;
     __setPickerTransportForTests(async (req) => {
       reserved = (await readRouterSpend(h)).charged_usd;
-      return { text: '{"needed": true, "skills": ["gbrain:people"]}', refused: false, usage: { input: 0, cacheRead: 0, cacheWrite: req.system.length + req.message.length, output: req.maxTokens } };
+      return { text: '{"needed": true, "skills": ["gbrain:people"]}', refused: false, usage: { input: 0, cacheRead: 0, cacheWrite: estimateTokens(req.system) + estimateTokens(req.message), output: req.maxTokens } };
     });
     await turn(h, '会议纪要'.repeat(200));
     const settled = (await readRouterSpend(h)).charged_usd;
@@ -1006,7 +1011,7 @@ describe('the picker and deprecated skills', () => {
     const out = (await resolveSkills({ message: 'alpha-widget reconciliation', harness: 'claude-code' }, { home: h, catalogs: ['c'], router: true })).output;
     expect(seenReq!.cacheSystem).toBe(false);
     const p = canonicalLookup('anthropic:claude-haiku-5-5')!;
-    const estIn = Buffer.byteLength(seenReq!.system) + Buffer.byteLength(seenReq!.message) + 64;
+    const estIn = Math.ceil((estimateTokens(seenReq!.system) + estimateTokens(seenReq!.message) + 64) * 1.25);
     const expectedBase = Math.round(((estIn * p.input + PICKER_MAX_OUTPUT_TOKENS * p.output) / 1e6) * 1e6) / 1e6;
     const withWriteSurcharge = Math.round(((estIn * p.cache_write! + PICKER_MAX_OUTPUT_TOKENS * p.output) / 1e6) * 1e6) / 1e6;
     expect(out.router?.est_usd).toBe(expectedBase);

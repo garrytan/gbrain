@@ -10,19 +10,19 @@
 use super::effects::all_effects;
 use super::topology::retire_requests_in;
 use super::worktrees::{
-    HOST_BINDING, HostBindingRecord, SOURCE_BINDING, SourceBindingRecord, WORKTREE, WorktreeRecord,
-    kind_text, scan_records,
+    kind_text, scan_records, HostBindingRecord, SourceBindingRecord, WorktreeRecord, HOST_BINDING,
+    SOURCE_BINDING, WORKTREE,
 };
 use super::{
-    OUTSTANDING_STATES, RequestRecord, all_counters, all_requests, extra_bool, extra_i64,
-    extra_is_null, extra_time, json_text, uuid_param,
+    all_counters, all_requests, extra_bool, extra_i64, extra_is_null, extra_time, json_text,
+    uuid_param, RequestRecord, OUTSTANDING_STATES,
 };
 use crate::env::iso;
 use crate::error::Result;
 use crate::kv::KvRead;
 use crate::sources::all_sources;
-use crate::{Store, jsonb};
-use serde_json::{Value, json};
+use crate::{jsonb, Store};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 fn outstanding(r: &RequestRecord) -> bool {
@@ -43,7 +43,7 @@ fn age_ms(now: i64, then: i64) -> i64 {
 }
 
 /// `readWriterDiagnosticRows(abandonedCutoff, excludedOrigins)`:
-/// `{ worktrees, counters, blockers, queue, effects, failures }`.
+/// `{ worktrees, counters, blockers, queue, effects, failures, fast_import_active_count, pinned_git_effects_active_count }`.
 pub(crate) fn writer_diagnostic_rows_in(
     read: &dyn KvRead,
     now: i64,
@@ -179,6 +179,26 @@ pub(crate) fn writer_diagnostic_rows_in(
             json!({ "kind": kind, "state": state, "count": count, "oldest_at": iso(*oldest) })
         })
         .collect();
+    let fast_import_active_count = requests
+        .iter()
+        .filter(|r| {
+            r.operation == "fast_import_head" && (outstanding(r) || !extra_is_null(r, "recovery"))
+        })
+        .count();
+    let pinned_git_effects_active_count = effects
+        .iter()
+        .filter(|e| {
+            e.kind == "git"
+                && e.state != "committed"
+                && !e
+                    .data
+                    .as_object()
+                    .is_some_and(|d| d.contains_key("settled"))
+                && e.data
+                    .as_object()
+                    .is_some_and(|d| d.contains_key("head_pin") || d.contains_key("head_pins"))
+        })
+        .count();
 
     let failures: Vec<Value> = requests
         .iter()
@@ -211,6 +231,8 @@ pub(crate) fn writer_diagnostic_rows_in(
         "queue": queue,
         "effects": effect_rows,
         "failures": failures,
+        "fast_import_active_count": fast_import_active_count,
+        "pinned_git_effects_active_count": pinned_git_effects_active_count,
     }))
 }
 

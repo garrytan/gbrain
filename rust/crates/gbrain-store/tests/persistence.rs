@@ -2069,3 +2069,141 @@ fn pending_write_health_counts_in_flight_writes_and_the_named_pending_writes_tha
     );
     assert!(health["oldest_pending_write_age_seconds"].as_i64().unwrap() >= 0);
 }
+
+#[test]
+fn compactable_receipts_order_by_completed_at_then_sequence_and_skip_unfinished_effects() {
+    use gbrain_store::env::uuid_from_bytes;
+    use gbrain_store::persistence::PublicationEffectsSpec;
+    use gbrain_store::redb_kv::RedbKv;
+    use gbrain_store::{Env, OpenOptions};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+
+    const BASE_US: i64 = 1_800_000_000_000_000;
+    const DAY_US: i64 = 86_400_000_000;
+
+    struct Clock {
+        now: AtomicI64,
+        ids: AtomicU64,
+    }
+    impl Env for Clock {
+        fn now_micros(&self) -> i64 {
+            self.now.load(Ordering::SeqCst)
+        }
+        fn new_uuid(&self) -> String {
+            let n = self.ids.fetch_add(1, Ordering::SeqCst);
+            let mut bytes = [0u8; 16];
+            bytes[8..].copy_from_slice(&n.to_be_bytes());
+            uuid_from_bytes(bytes)
+        }
+    }
+
+    let dir = TempDir::new("persist-compactable-order");
+    let kv = Arc::new(RedbKv::open_path(&dir.path().join("records.redb")).unwrap());
+    let clock = Arc::new(Clock {
+        now: AtomicI64::new(BASE_US),
+        ids: AtomicU64::new(1),
+    });
+    let store = Store::open_kv(kv, clock.clone(), OpenOptions::default()).unwrap();
+    store.lock_persistence_counters(&keys()).unwrap();
+
+    // Admit 5 requests in sequence order 1..=5.
+    let mut ids = Vec::new();
+    for i in 1..=5u8 {
+        let req = format!("b1000000-0000-4000-8000-0000000000{i:02}");
+        let row = store
+            .insert_write_request(&insert_input(
+                &store,
+                &req,
+                &format!("notes/o-{i}"),
+                json!({}),
+            ))
+            .unwrap();
+        ids.push(row["id"].as_str().unwrap().to_string());
+    }
+
+    let complete_at = |id: &str, at_us: i64| {
+        clock.now.store(at_us, Ordering::SeqCst);
+        store.stamp_write_claim(&stamp(id, 1000.0, None)).unwrap();
+        store
+            .complete_write_row(&completion(id, "committed", 512))
+            .unwrap()
+            .unwrap();
+    };
+
+    // Complete out of sequence order:
+    // - seq 4 at day 10 (oldest) WITH an unfinished queued effect -> must be excluded
+    // - seq 5 at day 20 -> must be listed 1st
+    // - seq 3 at day 40 -> must be listed 2nd
+    // - seq 1 & seq 2 tied at day 55 -> tie-broken by sequence ASC (seq 1 then seq 2)
+    let inc = incarnation(&store);
+    let effect_spec: PublicationEffectsSpec = serde_json::from_value(json!({
+        "requestId": ids[3],
+        "revision": "e0000000-0000-4000-8000-0000000000e4",
+        "sourceId": "default",
+        "sourceIncarnation": inc,
+        "worktreeId": null,
+        "effects": [{ "kind": "git", "data": { "slug": "notes/o-4" } }],
+    }))
+    .unwrap();
+    store.insert_publication_effects(&effect_spec).unwrap();
+    complete_at(&ids[3], BASE_US + 10 * DAY_US);
+    complete_at(&ids[4], BASE_US + 20 * DAY_US);
+    complete_at(&ids[2], BASE_US + 40 * DAY_US);
+    complete_at(&ids[0], BASE_US + 55 * DAY_US);
+    complete_at(&ids[1], BASE_US + 55 * DAY_US);
+
+    clock.now.store(BASE_US + 100 * DAY_US, Ordering::SeqCst);
+    let listed = store.list_compactable_receipts(30.0).unwrap();
+    let got: Vec<&str> = listed.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        got,
+        vec![
+            ids[4].as_str(),
+            ids[2].as_str(),
+            ids[0].as_str(),
+            ids[1].as_str()
+        ]
+    );
+
+    // Verify 100-row batch boundary selects oldest completed_at even when those rows have higher sequences.
+    let dir2 = TempDir::new("persist-compactable-batch");
+    let kv2 = Arc::new(RedbKv::open_path(&dir2.path().join("records.redb")).unwrap());
+    let clock2 = Arc::new(Clock {
+        now: AtomicI64::new(BASE_US),
+        ids: AtomicU64::new(1),
+    });
+    let store2 = Store::open_kv(kv2, clock2.clone(), OpenOptions::default()).unwrap();
+    store2.lock_persistence_counters(&keys()).unwrap();
+    let mut batch_ids = Vec::new();
+    for i in 1..=105u32 {
+        let req = format!("b2000000-0000-4000-8000-{i:012}");
+        let row = store2
+            .insert_write_request(&insert_input(
+                &store2,
+                &req,
+                &format!("notes/b-{i}"),
+                json!({}),
+            ))
+            .unwrap();
+        batch_ids.push(row["id"].as_str().unwrap().to_string());
+    }
+    for (idx, id) in batch_ids.iter().enumerate() {
+        let day = if idx >= 100 { 10 } else { 60 };
+        clock2.now.store(BASE_US + day * DAY_US, Ordering::SeqCst);
+        store2.stamp_write_claim(&stamp(id, 1000.0, None)).unwrap();
+        store2
+            .complete_write_row(&completion(id, "committed", 512))
+            .unwrap()
+            .unwrap();
+    }
+    clock2.now.store(BASE_US + 100 * DAY_US, Ordering::SeqCst);
+    let batch = store2.list_compactable_receipts(30.0).unwrap();
+    assert_eq!(batch.len(), 100);
+    let first_five: Vec<&str> = batch[..5]
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    let expected_five: Vec<&str> = batch_ids[100..].iter().map(String::as_str).collect();
+    assert_eq!(first_five, expected_five);
+}

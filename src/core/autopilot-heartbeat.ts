@@ -12,8 +12,11 @@
  * - no sidecar, one written by another pid than the lock holder, or one older than the lock (a daemon binary that
  *   does not write it): the caller's flag, as before.
  */
+import { createHash } from 'node:crypto';
 import { readFileSync, renameSync, statSync, writeFileSync } from 'fs';
 import { autopilotHeartbeatPath, autopilotLockPath } from './autopilot-paths.ts';
+
+export type AutopilotHeartbeatEngine = 'postgres' | 'pglite' | 'rust';
 
 export interface AutopilotHeartbeat {
   pid: number;
@@ -23,6 +26,109 @@ export interface AutopilotHeartbeat {
   interval_s: number | null;
   base_interval_s: number;
   next_tick_at: string | null;
+  /** Absolute path to the repo checkout this daemon syncs in its cycle (optional for older daemons). */
+  repo_path?: string | null;
+  /** Engine kind the daemon is connected to (optional for older daemons). */
+  engine?: AutopilotHeartbeatEngine | null;
+  /** Persistence brain UUID the daemon is connected to (optional for older daemons). */
+  brain_id?: string | null;
+  /** Credential-free SHA-256 fingerprint of the Postgres target URL (optional for older daemons). */
+  db_url_sha256?: string | null;
+}
+
+const SUPAVISOR_POOLER_HOST = /(^|\.)pooler\.supabase\.com$/i;
+const ROUTING_URL_PARAMS = new Set([
+  'search_path',
+  'options',
+  'currentSchema',
+  'target_session_attrs',
+  'role',
+  'host',
+  'hostaddr',
+  'port',
+]);
+const VALID_ENGINES = new Set<AutopilotHeartbeatEngine>(['postgres', 'pglite', 'rust']);
+const SHA256_HEX = /^[0-9a-f]{64}$/i;
+
+function normalizePostgresHostPort(host: string, port: string, defaultPort: string): { host: string; port: string } {
+  const lower = host.toLowerCase();
+  const effectivePort = port || defaultPort;
+  if (SUPAVISOR_POOLER_HOST.test(lower) && (effectivePort === '5432' || effectivePort === '6543')) {
+    return { host: lower, port: 'pooler' };
+  }
+  return { host: lower, port: effectivePort };
+}
+
+/**
+ * Credential-free SHA-256 fingerprint of a Postgres URL's effective target
+ * (normalized scheme, single or multi-host entries with Supavisor pooler port
+ * equivalence, effective database and user including PGPORT/PGDATABASE/PGUSER
+ * defaults, and routing/session query params; passwords and driver-only
+ * parameters are stripped). Returns null on any unparseable or non-Postgres
+ * DSN so raw credentials are never hashed.
+ */
+export function databaseUrlFingerprint(
+  databaseUrl: string | null | undefined,
+  env: Record<string, string | undefined> = {},
+): string | null {
+  const trimmed = typeof databaseUrl === 'string' ? databaseUrl.trim() : '';
+  if (!trimmed) return null;
+  const schemeIdx = trimmed.indexOf('://');
+  if (schemeIdx <= 0) return null;
+  const scheme = trimmed.slice(0, schemeIdx).toLowerCase();
+  if (scheme !== 'postgres' && scheme !== 'postgresql') return null;
+
+  try {
+    const afterScheme = trimmed.slice(schemeIdx + 3);
+    const pathOrQueryIdx = afterScheme.search(/[/?#]/);
+    const authority = pathOrQueryIdx === -1 ? afterScheme : afterScheme.slice(0, pathOrQueryIdx);
+    const rest = pathOrQueryIdx === -1 ? '' : afterScheme.slice(pathOrQueryIdx);
+
+    const atIdx = authority.lastIndexOf('@');
+    const userInfo = atIdx === -1 ? '' : authority.slice(0, atIdx);
+    const rawHostList = atIdx === -1 ? authority : authority.slice(atIdx + 1);
+
+    const colonIdx = userInfo.indexOf(':');
+    const rawUser = colonIdx === -1 ? userInfo : userInfo.slice(0, colonIdx);
+    const decodedUser = decodeURIComponent(rawUser);
+
+    const defaultPort = env.PGPORT?.trim() || '5432';
+    const hostEntries = rawHostList.length > 0 ? rawHostList.split(',') : [''];
+    const hosts: Array<{ host: string; port: string }> = [];
+    for (const rawEntry of hostEntries) {
+      const entry = decodeURIComponent(rawEntry);
+      if (entry === '') {
+        hosts.push({ host: '', port: defaultPort });
+        continue;
+      }
+      const probe = new URL(`postgresql://${entry}/`);
+      hosts.push(normalizePostgresHostPort(probe.hostname, probe.port, defaultPort));
+    }
+
+    const tailUrl = new URL(`postgresql://placeholder.invalid${rest.startsWith('/') ? rest : '/' + rest}`);
+    const queryDb = tailUrl.searchParams.get('database')
+      ?? tailUrl.searchParams.get('dbname')
+      ?? tailUrl.searchParams.get('db');
+    const pathDb = decodeURIComponent(tailUrl.pathname).replace(/^\/+/, '');
+    const effectiveDb = (queryDb !== null ? queryDb : pathDb) || env.PGDATABASE?.trim() || '';
+    const queryUser = tailUrl.searchParams.get('user');
+    const effectiveUser = (queryUser !== null ? queryUser : decodedUser) || env.PGUSER?.trim() || '';
+
+    const params = [...tailUrl.searchParams.entries()]
+      .filter(([key]) => ROUTING_URL_PARAMS.has(key))
+      .sort(([a, av], [b, bv]) => (a === b ? av.localeCompare(bv) : a.localeCompare(b)));
+
+    const canonical = JSON.stringify({
+      protocol: 'postgresql:',
+      hosts,
+      database: effectiveDb,
+      user: effectiveUser,
+      params: new URLSearchParams(params).toString(),
+    });
+    return createHash('sha256').update(canonical).digest('hex');
+  } catch { // silent-read-ok: unparseable DSN returns null instead of hashing raw credentials
+    return null;
+  }
 }
 
 /** Best-effort: a heartbeat that cannot be written leaves --status on the flag fallback. */
@@ -30,7 +136,7 @@ export function writeAutopilotHeartbeat(fields: Omit<AutopilotHeartbeat, 'pid' |
   try {
     const body: AutopilotHeartbeat = { pid: process.pid, written_at: now.toISOString(), ...fields };
     const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(body) + '\n');
+    writeFileSync(tmp, JSON.stringify(body) + '\n', { mode: 0o600 });
     renameSync(tmp, path);
   } catch { /* status falls back to the flag */ }
 }
@@ -40,8 +146,20 @@ export function readAutopilotHeartbeat(path = autopilotHeartbeatPath()): Autopil
     const raw = JSON.parse(readFileSync(path, 'utf-8')) as Partial<AutopilotHeartbeat>;
     if (typeof raw.pid !== 'number' || typeof raw.written_at !== 'string' || (raw.phase !== 'cycle' && raw.phase !== 'sleep')
       || typeof raw.base_interval_s !== 'number') return null;
+    const repoPath = typeof raw.repo_path === 'string' && raw.repo_path.trim().length > 0 ? raw.repo_path.trim() : null;
+    const engine = typeof raw.engine === 'string' && VALID_ENGINES.has(raw.engine as AutopilotHeartbeatEngine)
+      ? (raw.engine as AutopilotHeartbeatEngine)
+      : null;
+    const brainId = typeof raw.brain_id === 'string' && raw.brain_id.trim().length > 0 ? raw.brain_id.trim() : null;
+    const dbUrlSha256 = typeof raw.db_url_sha256 === 'string' && SHA256_HEX.test(raw.db_url_sha256.trim())
+      ? raw.db_url_sha256.trim().toLowerCase()
+      : null;
     return { pid: raw.pid, written_at: raw.written_at, phase: raw.phase, interval_s: typeof raw.interval_s === 'number' ? raw.interval_s : null,
-      base_interval_s: raw.base_interval_s, next_tick_at: typeof raw.next_tick_at === 'string' ? raw.next_tick_at : null };
+      base_interval_s: raw.base_interval_s, next_tick_at: typeof raw.next_tick_at === 'string' ? raw.next_tick_at : null,
+      ...(repoPath ? { repo_path: repoPath } : {}),
+      ...(engine ? { engine } : {}),
+      ...(brainId ? { brain_id: brainId } : {}),
+      ...(dbUrlSha256 ? { db_url_sha256: dbUrlSha256 } : {}) };
   } catch { return null; }
 }
 

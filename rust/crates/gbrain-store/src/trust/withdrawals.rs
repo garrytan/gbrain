@@ -9,7 +9,7 @@
 //! Deleting a source removes its withdrawals (`ON DELETE CASCADE`, [`remove_source_rows`]). A slug
 //! rename does not move them; the rename callers move them with `moveFactWithdrawalSubject`.
 
-use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1, fact_fingerprint_v2};
+use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1, withdrawal_fingerprints};
 use crate::access_rules::{AccessRuleRecord, COVERAGE, PendingCoverageRecord, RULE, each};
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
@@ -177,43 +177,17 @@ pub(crate) fn source_withdrawals(read: &dyn KvRead, source_id: &str) -> Result<V
     }
 }
 
-/// Every withdrawal of `source_id` at `visibility` whose fingerprint is `claim`'s fingerprint or
-/// its v1 fingerprint, as its subject and the time it was made: the rows
-/// `gbrain_preserve_fact_withdrawal` reads.
+/// Every withdrawal of `source_id` at `visibility` whose hash is one of `claim`'s
+/// [`withdrawal_fingerprints`], as its subject and the time it was made: the rows
+/// `gbrain_preserve_fact_withdrawal` reads. A Postgres primary on `en_US.utf8` matches its own
+/// locale's fingerprints, and a shadow seed copies those hashes as they are, so they match here too.
 pub(crate) fn withdrawals_of(
     read: &dyn KvRead,
     source_id: &str,
     visibility: &str,
     claim: &str,
 ) -> Result<Vec<(String, i64)>> {
-    withdrawals_under(
-        read,
-        source_id,
-        visibility,
-        &[fact_fingerprint(claim), fact_fingerprint_v1(claim)],
-    )
-}
-
-/// [`withdrawals_of`] that also matches the claim's v2 fingerprint ([`fact_fingerprint_v2`]), as `eligibleFactEmbedding`
-/// (src/core/facts/embedding-identity.ts) does: a fact withdrawn only under a v2 hash a shadow seed copied stays out of
-/// the embedding scans, so its text never reaches the provider.
-pub(crate) fn withdrawals_of_with_v2(
-    read: &dyn KvRead,
-    source_id: &str,
-    visibility: &str,
-    claim: &str,
-) -> Result<Vec<(String, i64)>> {
-    let mut hashes = vec![fact_fingerprint(claim), fact_fingerprint_v1(claim)];
-    hashes.extend(fact_fingerprint_v2(claim));
-    withdrawals_under(read, source_id, visibility, &hashes)
-}
-
-fn withdrawals_under(
-    read: &dyn KvRead,
-    source_id: &str,
-    visibility: &str,
-    hashes: &[String],
-) -> Result<Vec<(String, i64)>> {
+    let hashes = withdrawal_fingerprints(claim);
     let mut prefix = key(&[source_id, visibility]);
     prefix.push(0);
     let mut found = Vec::new();
@@ -237,9 +211,21 @@ fn withdrawals_under(
     Ok(out)
 }
 
+/// Compatibility entry point for the part 7 doctor and dated-fact reads.
+/// The shared matcher includes current, v1 and legacy locale fingerprints.
+pub(crate) fn withdrawals_of_with_v2(
+    read: &dyn KvRead,
+    source_id: &str,
+    visibility: &str,
+    claim: &str,
+) -> Result<Vec<(String, i64)>> {
+    withdrawals_of(read, source_id, visibility, claim)
+}
+
 /// `EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $source AND w.visibility =
 /// $visibility AND w.fact_hash IN (gbrain_fact_fingerprint(claim), gbrain_fact_fingerprint_v1(claim))
-/// AND (w.subject = '*' OR w.subject = entity))`: a NULL entity matches only `*`.
+/// AND (w.subject = '*' OR w.subject = entity))`, over every [`withdrawal_fingerprints`] hash: a NULL
+/// entity matches only `*`.
 pub(crate) fn withdrawn_claim(
     read: &dyn KvRead,
     source_id: &str,
@@ -247,7 +233,7 @@ pub(crate) fn withdrawn_claim(
     claim: &str,
     entity: Option<&str>,
 ) -> Result<bool> {
-    for hash in [fact_fingerprint(claim), fact_fingerprint_v1(claim)] {
+    for hash in withdrawal_fingerprints(claim) {
         for who in std::iter::once("*").chain(entity) {
             if at(read, &[source_id, visibility, who, &hash])?.is_some() {
                 return Ok(true);
@@ -871,13 +857,13 @@ mod tests {
     fn legacy_v2_read_matches_source_visibility_and_subject() {
         let s = store();
         let claim = "alpha\u{85}beta";
-        let hash = fact_fingerprint_v2(claim).unwrap();
+        let hash = withdrawal_fingerprints(claim).into_iter().find(|h| h != &fact_fingerprint(claim) && h != &fact_fingerprint_v1(claim)).unwrap();
         let k = key(&["default", "world", "people/example", &hash]);
         s.write(|tx| put_json(tx, &k, &WithdrawalRecord { withdrawn_at_us: 1 })).unwrap();
         let read = s.read().unwrap();
         assert_eq!(withdrawals_of_with_v2(&*read, "default", "world", claim).unwrap(),
             vec![("people/example".to_string(), 1)]);
-        assert!(withdrawals_of(&*read, "default", "world", claim).unwrap().is_empty());
+        assert_eq!(withdrawals_of(&*read, "default", "world", claim).unwrap(), vec![("people/example".to_string(), 1)]);
         assert!(withdrawals_of_with_v2(&*read, "other", "world", claim).unwrap().is_empty());
         assert!(withdrawals_of_with_v2(&*read, "default", "private", claim).unwrap().is_empty());
         assert!(withdrawals_of_with_v2(&*read, "default", "world", "another claim").unwrap().is_empty());

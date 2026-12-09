@@ -27,7 +27,7 @@ import { heldProposalRef } from './helpers/held-proposal.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { readsUnscopedOnPurpose } from './helpers/reads-unscoped.ts';
 import { importSegmented, pageContent } from './helpers/segmented-privacy-fixture.ts';
-import { checkEnforcedWrite, enforcedRead, ENFORCED_MEMBER_ENV } from '../src/cli/enforced-member.ts';
+import { checkEnforcedWrite, enforcedEditTouchesLabel, enforcedRead, ENFORCED_MEMBER_ENV } from '../src/cli/enforced-member.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { withEnv } from './helpers/with-env.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -187,6 +187,24 @@ for (const kind of testBackends()) {
         const edited = await cli('edit_page', editParams);
         expect(edited).toContain('## More notes');
         expect(edited).not.toContain(h.canary);
+        // Clean section edit passes checkEnforcedWrite without exiting; label syntax in section.heading/content is flagged for refusal.
+        const sectionParams: Record<string, unknown> = {
+          slug: h.slug,
+          expected_revision: (await page('local', h.slug)).revision,
+          section: { heading: 'More notes', mode: 'append', content: 'Plain enforced section note.' },
+          request_id: randomUUID(),
+        };
+        await checkEnforcedWrite(engine, 'edit', 'edit_page', sectionParams, 'default');
+        expect(sectionParams.keep_hidden_rows).toBe(true);
+        expect(enforcedEditTouchesLabel('edit_page', {
+          slug: h.slug,
+          section: { heading: 'More notes', mode: 'append', content: 'visibility: public' },
+        })).toBe(true);
+        expect(enforcedEditTouchesLabel('edit_page', {
+          slug: h.slug,
+          section: { heading: 'readable_by: team-example', mode: 'replace', content: 'Plain note.' },
+        })).toBe(true);
+        expect(enforcedEditTouchesLabel('edit_page', sectionParams)).toBe(false);
       });
       expect(await stored(h.slug)).toContain('| 2 | ' + h.claim + ' | fact | 1.0 | world |');
       expect(await live()).toEqual(liveBefore);

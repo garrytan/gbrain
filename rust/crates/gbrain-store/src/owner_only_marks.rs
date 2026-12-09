@@ -375,6 +375,17 @@ pub(crate) fn mark_native_at_open(kv: &dyn crate::kv::Kv) -> Result<bool> {
     Ok(false)
 }
 
+/// What [`mark_native_at_open`] and [`check_mirror_at_open`] read of `read` before they write, read without a write: an
+/// open that keeps the format number makes every refusal before its first write (`Store::open_kv_with`), so a record
+/// either of them cannot read refuses the open before the other writes.
+pub(crate) fn judge_at_open(read: &dyn KvRead) -> Result<()> {
+    if !native_current(read.get(&native_key())?) {
+        native_hold_needed(read)?;
+    }
+    mirror_dropped(read)?;
+    Ok(())
+}
+
 /// What an older native build's store holds that this build holds the brain for: an owner-only source, or pages and facts
 /// that no seed wrote ([`older_native_data`]).
 fn native_hold_needed(read: &dyn KvRead) -> Result<bool> {

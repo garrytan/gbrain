@@ -58,6 +58,14 @@ describe('cross-modal DEFAULT_SLOTS ↔ recipe consistency', () => {
     }
   });
 
+  test('slots pin the 3-provider frontier default panel (Gemini 4 Neon, Opus 5.5, DeepSeek V4 Pro)', () => {
+    expect(DEFAULT_SLOTS).toEqual([
+      { id: 'A', model: 'google:gemini-4-neon' },
+      { id: 'B', model: 'anthropic:claude-opus-5-5' },
+      { id: 'C', model: 'deepseek:deepseek-v4-pro' },
+    ]);
+  });
+
   test('slots span three distinct providers (uncorrelated blind spots)', () => {
     const providers = new Set(DEFAULT_SLOTS.map(s => splitProviderModelId(s.model).provider));
     expect(providers.size).toBe(3);
@@ -76,11 +84,21 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
 
   test('single-provider install: unusable frontier defaults fall back to the configured chat model', () => {
     configureGateway({
+      chat_model: 'google:gemini-3.5-flash-lite',
+      env: { GOOGLE_GENERATIVE_AI_API_KEY: 'sk-test-google-only' },
+    });
+    const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
+    expect(out.map(s => s.model)).toEqual([DEFAULT_SLOTS[0]!.model, 'google:gemini-3.5-flash-lite', 'google:gemini-3.5-flash-lite']);
+    expect(out.map(s => s.id)).toEqual(['A', 'B', 'C']);
+  });
+
+  test('single-provider install with none of the default panel keys: all three slots fall back to the configured chat model', () => {
+    configureGateway({
       chat_model: 'openai:gpt-5.2',
       env: { OPENAI_API_KEY: 'sk-test-openai-only' },
     });
     const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
-    expect(out.map(s => s.model)).toEqual([DEFAULT_SLOTS[0]!.model, 'openai:gpt-5.2', 'openai:gpt-5.2']);
+    expect(out.map(s => s.model)).toEqual(['openai:gpt-5.2', 'openai:gpt-5.2', 'openai:gpt-5.2']);
     expect(out.map(s => s.id)).toEqual(['A', 'B', 'C']);
   });
 
@@ -104,11 +122,71 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
     ]);
   });
 
-  test('all three default providers keyed: slots are untouched', () => {
+  test('OpenAI + Anthropic install with Sonnet chat model substitutes distinct models across slots A and C (no duplicate Sonnet)', () => {
     configureGateway({
-      chat_model: 'openai:gpt-5.2',
+      chat_model: 'anthropic:claude-sonnet-5-5',
       env: {
         OPENAI_API_KEY: 'sk-test',
+        ANTHROPIC_API_KEY: 'sk-ant-test',
+      },
+    });
+    const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
+    expect(out.map(s => s.id)).toEqual(['A', 'B', 'C']);
+    expect(out[1]!.model).toBe('anthropic:claude-opus-5-5');
+    expect(splitProviderModelId(out[0]!.model).provider).toBe('openai');
+    expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-5');
+    expect(new Set(out.map(s => s.model)).size).toBe(3);
+  });
+
+  test('Google + Anthropic install with Opus chat model uses Sonnet for slot C instead of duplicating Opus', () => {
+    configureGateway({
+      chat_model: 'anthropic:claude-opus-5-5',
+      env: {
+        GOOGLE_GENERATIVE_AI_API_KEY: 'sk-google-test',
+        ANTHROPIC_API_KEY: 'sk-ant-test',
+      },
+    });
+    const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
+    expect(out.map(s => s.model)).toEqual([
+      'google:gemini-4-neon',
+      'anthropic:claude-opus-5-5',
+      'anthropic:claude-sonnet-5-5',
+    ]);
+  });
+
+  test('OpenAI + Anthropic install with claude-cli Opus chat model does not double-vote Opus across native and CLI transports', () => {
+    configureGateway({
+      chat_model: 'claude-cli:claude-opus-5-5',
+      env: {
+        OPENAI_API_KEY: 'sk-test',
+        ANTHROPIC_API_KEY: 'sk-ant-test',
+      },
+    });
+    const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
+    expect(out[1]!.model).toBe('anthropic:claude-opus-5-5');
+    expect(splitProviderModelId(out[0]!.model).provider).toBe('openai');
+    expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-5');
+  });
+
+  test('OpenAI + Anthropic install with claude-cli:opus alias resolves alias before deduplicating Opus', () => {
+    configureGateway({
+      chat_model: 'claude-cli:opus',
+      env: {
+        OPENAI_API_KEY: 'sk-test',
+        ANTHROPIC_API_KEY: 'sk-ant-test',
+      },
+    });
+    const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
+    expect(out[1]!.model).toBe('anthropic:claude-opus-5-5');
+    expect(splitProviderModelId(out[0]!.model).provider).toBe('openai');
+    expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-5');
+  });
+
+  test('all three default providers keyed: slots are untouched', () => {
+    configureGateway({
+      chat_model: 'anthropic:claude-sonnet-5-5',
+      env: {
+        GOOGLE_GENERATIVE_AI_API_KEY: 'sk-google-test',
         ANTHROPIC_API_KEY: 'sk-ant-test',
         DEEPSEEK_API_KEY: 'sk-ds-test',
       },
@@ -134,16 +212,16 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
 
   test('a log sink receives one line per substituted slot', () => {
     configureGateway({
-      chat_model: 'openai:gpt-5.2',
-      env: { OPENAI_API_KEY: 'sk-test-openai-only' },
+      chat_model: 'google:gemini-3.5-flash-lite',
+      env: { GOOGLE_GENERATIVE_AI_API_KEY: 'sk-test-google-only' },
     });
     const lines: string[] = [];
     substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT, line => lines.push(line));
     expect(lines).toEqual([
       `[eval cross-modal] slot B default ${DEFAULT_SLOTS[1]!.model} has no usable provider here; ` +
-        'using the configured chat model openai:gpt-5.2 instead (#4636).\n',
+        'using the configured chat model google:gemini-3.5-flash-lite instead (#4636).\n',
       `[eval cross-modal] slot C default ${DEFAULT_SLOTS[2]!.model} has no usable provider here; ` +
-        'using the configured chat model openai:gpt-5.2 instead (#4636).\n',
+        'using the configured chat model google:gemini-3.5-flash-lite instead (#4636).\n',
     ]);
   });
 });
@@ -241,10 +319,12 @@ describe('cross-modal judge-key pinning', () => {
     );
   });
 
-  test('buildPrompt enumerates every dimension key verbatim (no placeholder)', () => {
+  test('buildPrompt enumerates every dimension key verbatim (no placeholder) as strict JSON without a trailing comma', () => {
     const prompt = buildPrompt('task', DEFAULT_DIMENSIONS, 'output');
-    for (const dim of DEFAULT_DIMENSIONS) {
-      expect(prompt).toContain(`"${dimensionScoreKey(dim)}": { "score": N, "feedback": "..." },`);
+    for (let i = 0; i < DEFAULT_DIMENSIONS.length; i++) {
+      const key = dimensionScoreKey(DEFAULT_DIMENSIONS[i]!);
+      const suffix = i < DEFAULT_DIMENSIONS.length - 1 ? ',' : '\n  },';
+      expect(prompt).toContain(`"${key}": { "score": N, "feedback": "..." }${suffix}`);
     }
     expect(prompt).not.toContain('dim_1_name');
     expect(prompt).toContain('using EXACTLY these keys under "scores"');
