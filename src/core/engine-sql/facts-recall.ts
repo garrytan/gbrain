@@ -165,7 +165,9 @@ export async function listSlotRows(raw: EngineRawRead, scope: FactPoolScope,
            AND (f.dimension = s.dimension OR (s.dimension = ANY(${[...SCOPED_SLOT_BASES]}::text[]) AND f.dimension LIKE s.dimension || ':%'))
        )`
     : sqlFragment`(f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest(${slotSources}::text[], ${slotEntities}::text[], ${slotDimensions}::text[]))`;
-  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM facts f
+  // Slot windows compare their normalized value as well as their hash (facts/slots.ts).
+  // Keep this local to slot reads: other pool consumers do not expose `value`.
+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, f.value FROM facts f
      WHERE ${poolWhere(scope, { includeExpired: true })} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL AND COALESCE(f.dim_status, 'active') = 'active' AND ${trustedSql(conversationSlotSql())}
        AND ${match}
      ORDER BY f.valid_from, f.id`);

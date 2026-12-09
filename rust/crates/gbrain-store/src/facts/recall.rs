@@ -190,6 +190,16 @@ pub(super) fn plain_row(row: &FactRecord) -> Value {
     value
 }
 
+/// A slot row is a pool row plus the normalized slot value that `SlotRow` uses
+/// to identify restatements within a stint.
+fn slot_row(row: &FactRecord) -> Value {
+    let mut value = plain_row(row);
+    if let Value::Object(map) = &mut value {
+        map.insert("value".into(), json!(row.value));
+    }
+    value
+}
+
 /// The pool's admitted rows over every source of the pool, in source then id order.
 fn admitted(store: &Store, op: &str, args: &PoolArgs) -> Result<Vec<FactRecord>> {
     let read = store.read()?;
@@ -307,7 +317,7 @@ impl Store {
             .collect();
         // `ORDER BY f.valid_from, f.id`: an unknown date sorts last.
         rows.sort_by_key(|f| (f.valid_from().is_none(), f.valid_from_us, f.id));
-        Ok(rows.iter().map(plain_row).collect())
+        Ok(rows.iter().map(slot_row).collect())
     }
 
     /// `listPoolUnbackedKeys`: the distinct `(source, entity)` pairs of `keys` that hold a pool row and no live page.
