@@ -32,6 +32,14 @@ const RECONCILE_BACKOFF_MAX_MS = Math.max(RECONCILE_BACKOFF_BASE_MS, Number(proc
 function eventKey(source, eventId) {
   return crypto.createHash("sha256").update(`${source}:${eventId}`).digest("hex");
 }
+// Deterministic RFC 4122 UUID matching GBrain's write-request validator (src/core/persistence/types.ts)
+function deterministicUuid(seed) {
+  const h = crypto.createHash("sha256").update(seed).digest();
+  h[6] = (h[6] & 0x0f) | 0x50;
+  h[8] = (h[8] & 0x3f) | 0x80;
+  const hex = h.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
 function resolveSyncSource() {
   const src = (process.env.GBRAIN_SYNC_SOURCE || "").trim();
   if (process.env.GBRAIN_AUTOPILOT_LIVE === "1" && !src) {
@@ -63,7 +71,7 @@ function writeFileAtomic(filePath, content) {
 }
 
 function ensureDirs() {
-  for (const sub of ["", "locks", "ledger", "dead-letter", "pending"]) {
+  for (const sub of ["", "locks", "ledger", "dead-letter", "pending", "replay"]) {
     fs.mkdirSync(path.join(BASE, sub), { recursive: true, mode: 0o700 });
   }
 }
@@ -91,7 +99,7 @@ function writePendingRecord(pendingPath, meta) {
 
 function archiveReplay(pendingPath, source, eventId) {
   if (!pendingPath || !fs.existsSync(pendingPath)) return null;
-  const dst = path.join(BASE, "dead-letter", `replay-${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${eventKey(source, eventId).slice(0, 16)}.json`);
+  const dst = path.join(BASE, "replay", `replay-${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${eventKey(source, eventId).slice(0, 16)}.json`);
   fs.renameSync(pendingPath, dst);
   return dst;
 }
@@ -398,7 +406,7 @@ function finishPageAndSync(doc, prev, pendingPath) {
     if (tlPending.contact && !prev.timeline_done.includes(tlPending.contact)) prev.timeline_done.push(tlPending.contact);
     prev.timeline_slugs = [...doneSlugs];
     prev.timeline_pending = null;
-    writePendingRecord(pendingPath, { ...doc, status: "page_written", sync_source: syncSource, timeline_date: entryDate, timeline_pending: null, retry_count: 0, next_retry_at: 0 });
+    writePendingRecord(pendingPath, { source: doc.source, eventId: doc.eventId, slug: doc.slug, contacts: doc.contacts || [], request_id: null, status: "page_written", sync_source: syncSource, timeline_date: entryDate, timeline_pending: null, retry_count: 0, next_retry_at: 0 });
     appendLedger(doc.source, prev);
   }
 
@@ -411,8 +419,8 @@ function finishPageAndSync(doc, prev, pendingPath) {
     const slug = (match?.slug && sameSource) ? match.slug : null;
     if (slug && !doneSlugs.has(slug)) {
       const tlAttempt = Number(prev.timeline_attempt) || 0;
-      const tlSeed = tlAttempt > 0 ? `${doc.source}:${doc.eventId}:${slug}:r${tlAttempt}` : `${doc.source}:${doc.eventId}:${slug}`;
-      const tlReqId = `wt-tl-${crypto.createHash("sha256").update(tlSeed).digest("hex").slice(0, 32)}`;
+      const tlSeed = tlAttempt > 0 ? `wt-tl:${doc.source}:${doc.eventId}:${slug}:r${tlAttempt}` : `wt-tl:${doc.source}:${doc.eventId}:${slug}`;
+      const tlReqId = deterministicUuid(tlSeed);
       let pendingTlId = null;
       try {
         const tlOut = execFileSync(
@@ -435,9 +443,9 @@ function finishPageAndSync(doc, prev, pendingPath) {
         }
       }
       if (pendingTlId) {
-        // Persist pending timeline receipt without consuming retry budget; mark contact done only once committed.
+        // Persist minimal continuation (no markdown body) without consuming retry budget.
         prev.timeline_pending = { contact, slug, request_id: pendingTlId };
-        writePendingRecord(pendingPath, { ...doc, status: "page_written", sync_source: syncSource, timeline_date: entryDate, timeline_pending: prev.timeline_pending, retry_count: 0, next_retry_at: 0 });
+        writePendingRecord(pendingPath, { source: doc.source, eventId: doc.eventId, slug: doc.slug, contacts: doc.contacts || [], request_id: null, status: "page_written", sync_source: syncSource, timeline_date: entryDate, timeline_pending: prev.timeline_pending, retry_count: 0, next_retry_at: 0 });
         appendLedger(doc.source, prev);
         return { http: 202, status: "write_pending", request_id: pendingTlId };
       }
@@ -448,11 +456,19 @@ function finishPageAndSync(doc, prev, pendingPath) {
     appendLedger(doc.source, prev);
   }
 
-  // 3. Sync synchronously BEFORE marking complete (never treat fire-and-forget sync trigger as synced;
-  //    treat repo-less default brain's sync_not_applicable as already indexed)
-  const syncArgs = syncSource ? ["sync", "--source", syncSource, "--no-pull"] : ["sync", "--no-pull"];
+  // 3. Sync synchronously BEFORE marking complete (never treat fire-and-forget sync trigger or
+  //    exit-0 resumable/partial outcomes as synced; treat sync_not_applicable as already indexed)
+  const syncArgs = syncSource ? ["sync", "--source", syncSource, "--no-pull", "--json"] : ["sync", "--no-pull", "--json"];
   try {
-    execFileSync("gbrain", syncArgs, { env, encoding: "utf8", timeout: SYNC_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+    const syncOut = execFileSync("gbrain", syncArgs, { env, encoding: "utf8", timeout: SYNC_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+    let syncRes = null;
+    try { syncRes = JSON.parse(String(syncOut || "{}")); } catch {}
+    if (syncRes && typeof syncRes === "object") {
+      const incomplete = syncRes.outcome === "resumable" || syncRes.outcome === "blocked"
+        || syncRes.status === "partial" || syncRes.status === "blocked_by_failures"
+        || syncRes.reason === "drain_lease_held";
+      if (incomplete) throw Object.assign(new Error("sync_incomplete"), { code: "sync_incomplete" });
+    }
   } catch (err) {
     const raw = `${err?.stdout || ""}\n${err?.stderr || ""}`;
     if (!/sync_not_applicable/i.test(raw)) throw err;
@@ -485,7 +501,7 @@ function loadValidatedReplay(replayPath, source, eventId, requireMarkdown) {
   return { state: "ok", meta };
 }
 
-// Explicit operator replay transition after inspecting dead-letter/<source>/ and dead-letter/replay-*.json
+// Explicit operator replay transition after inspecting dead-letter/ and replay/
 export function requeueDeadLetter(source, eventId) {
   ensureDirs();
   const key = eventKey(source, eventId);
@@ -606,8 +622,28 @@ export function reconcilePending() {
         meta = parsePendingMeta(rawText);
       } catch {
         try {
-          const replay = archiveReplay(p, "reconcile", fileStem);
-          writeDeadLetter("reconcile", fileStem, "corrupt_pending_record", replay ? { replay_path: replay } : {});
+          let matchedSource = null;
+          let matchedRec = null;
+          if (/^[0-9a-f]{64}$/.test(fileStem)) {
+            for (const src of ALLOWED_SOURCES) {
+              for (const [evId, rec] of readLedger(src)) {
+                if (rec.status !== "complete" && rec.status !== "dead_lettered" && eventKey(src, evId) === fileStem) {
+                  matchedSource = src;
+                  matchedRec = rec;
+                  break;
+                }
+              }
+              if (matchedRec) break;
+            }
+          }
+          const dlSource = matchedSource || "reconcile";
+          const dlEventId = matchedRec?.eventId || fileStem;
+          const replay = archiveReplay(p, dlSource, dlEventId);
+          writeDeadLetter(dlSource, dlEventId, "corrupt_pending_record", replay ? { replay_path: replay } : {});
+          if (matchedSource && matchedRec) {
+            const stage = matchedRec.status === "reput_pending" ? "write_pending" : matchedRec.status;
+            appendLedger(matchedSource, { ...matchedRec, status: "dead_lettered", dead_letter_stage: stage, replay_path: replay ?? null, request_id: null });
+          }
           results.push({ file, status: "dead_lettered", error_code: "corrupt_pending_record", ...(replay ? { replay_path: replay } : {}) });
         } catch {
           results.push({ file, status: "retry_pending", error_code: "quarantine_failed" });
@@ -685,7 +721,7 @@ export function reconcilePending() {
         prev.status = "page_written";
         prev.sync_source = syncSource;
         prev.timeline_date = prev.timeline_date || new Date().toISOString().slice(0, 10);
-        writePendingRecord(p, { ...meta, status: "page_written", request_id: null, sync_source: syncSource, timeline_date: prev.timeline_date, retry_count: 0, next_retry_at: 0 });
+        writePendingRecord(p, { source: meta.source, eventId: meta.eventId, slug: meta.slug, contacts: meta.contacts || [], request_id: null, status: "page_written", sync_source: syncSource, timeline_date: prev.timeline_date, retry_count: 0, next_retry_at: 0 });
         appendLedger(meta.source, prev);
       }
       if (prev.status === "write_pending") {
@@ -725,7 +761,7 @@ export function reconcilePending() {
         }
         prev.status = "page_written";
         prev.timeline_date = prev.timeline_date || new Date().toISOString().slice(0, 10);
-        writePendingRecord(p, { ...meta, status: "page_written", timeline_date: prev.timeline_date, retry_count: 0, next_retry_at: 0 });
+        writePendingRecord(p, { source: meta.source, eventId: meta.eventId, slug: meta.slug, contacts: meta.contacts || [], request_id: null, status: "page_written", sync_source: syncSource, timeline_date: prev.timeline_date, retry_count: 0, next_retry_at: 0 });
         appendLedger(meta.source, prev);
       }
       // Only confirmed page_written reaches finishPageAndSync; downstream errors schedule bounded retries

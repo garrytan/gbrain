@@ -24,6 +24,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isWriteRequestId } from '../src/core/persistence/types.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const scratch: string[] = [];
@@ -581,6 +582,9 @@ exit 0
     expect(tlCalls.length).toBe(2);
     expect(tlCalls[0]).toContain('--request-id ');
     expect(tlCalls[1]).toBe(tlCalls[0]); // exact same slug, date, summary, and deterministic --request-id!
+    const extractedReqId = tlCalls[0]!.match(/--request-id\s+(\S+)/);
+    expect(extractedReqId).not.toBeNull();
+    expect(isWriteRequestId(extractedReqId![1])).toBe(true);
 
     // Also prove real gbrain PGLite CLI honors that exact --request-id format idempotently
     const reqIdMatch = tlCalls[0]!.match(/--request-id (\S+)/);
@@ -631,12 +635,13 @@ exit 0
     expect(res.status).toBe(0);
     const out = JSON.parse(res.stdout.trim()) as Array<Record<string, any>>;
 
-    // Corrupt record archived with exact raw bytes preserved
+    // Corrupt record archived to private replay/ (keeping dead-letter/ metadata-only) with exact raw bytes preserved
     expect(existsSync(corruptPath)).toBe(false);
     const deadFiles = readdirSync(join(h.state, 'dead-letter'));
-    const replayFiles = deadFiles.filter((f) => f.startsWith('replay-'));
+    expect(deadFiles.some((f) => f.startsWith('replay-'))).toBe(false);
+    const replayFiles = readdirSync(join(h.state, 'replay')).filter((f) => f.startsWith('replay-'));
     expect(replayFiles.length).toBe(1);
-    expect(readFileSync(join(h.state, 'dead-letter', replayFiles[0]!), 'utf8')).toBe(corruptRaw);
+    expect(readFileSync(join(h.state, 'replay', replayFiles[0]!), 'utf8')).toBe(corruptRaw);
     const corruptRes = out.find((r) => r.file === 'corrupt-ev.json');
     expect(corruptRes?.status).toBe('dead_lettered');
     expect(corruptRes?.replay_path).toBeTruthy();
@@ -1260,9 +1265,9 @@ exit 0
         const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
         // Before operator requeue, redelivery is still refused
         const rBefore = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
-        // Delete archived replay files from dead-letter/
-        const dlDir = path.join(process.env.WEBHOOK_STATE_DIR, "dead-letter");
-        for (const f of fs.readdirSync(dlDir).filter(x => x.startsWith("replay-"))) fs.rmSync(path.join(dlDir, f));
+        // Delete archived replay files from replay/
+        const replayDir = path.join(process.env.WEBHOOK_STATE_DIR, "replay");
+        for (const f of fs.readdirSync(replayDir).filter(x => x.startsWith("replay-"))) fs.rmSync(path.join(replayDir, f));
         const req = requeueDeadLetter("social", "missing_replay_1");
         const rec = reconcilePending();
         // Now operator fixes timeline permission and provider sends verified signed redelivery -> completes WITHOUT second put!
@@ -1404,7 +1409,7 @@ exit 0
     expect(resA.status).toBe(0);
     expect(JSON.parse(resA.stdout.trim()).status).toBe('complete');
     const syncCalls = readFileSync(syncLog, 'utf8').trim().split('\n');
-    expect(syncCalls).toEqual(['sync --source src-a --no-pull']);
+    expect(syncCalls).toEqual(['sync --source src-a --no-pull --json']);
 
     // B. Transient FS read error (EISDIR) on archived replay leaves ledger dead_lettered with replay_path intact
     const hB = setupRunnerHarness(
@@ -1428,8 +1433,8 @@ exit 0
         const ts = Math.floor(Date.now() / 1000);
         const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
         ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
-        const dlDir = path.join(process.env.WEBHOOK_STATE_DIR, "dead-letter");
-        const rp = path.join(dlDir, fs.readdirSync(dlDir).find(f => f.startsWith("replay-")));
+        const replayDir = path.join(process.env.WEBHOOK_STATE_DIR, "replay");
+        const rp = path.join(replayDir, fs.readdirSync(replayDir).find(f => f.startsWith("replay-")));
         const orig = fs.readFileSync(rp, "utf8");
         // Replace replay file with a directory to trigger deterministic EISDIR even as uid 0
         fs.rmSync(rp);
@@ -1447,6 +1452,127 @@ exit 0
     const outB = JSON.parse(resB.stdout.trim());
     expect(outB.rTransient).toEqual({ status: 'retry_pending', error_code: 'replay_read_error', stage: 'page_written', eventId: 'replay_eisdir_1' });
     expect(outB.rRecovered).toEqual({ status: 'requeued', stage: 'page_written', eventId: 'replay_eisdir_1' });
+  });
+
+  test('11j. sync exit-0 resumable stays pending, dead-letter stays metadata-only in BASE/replay without page_written markdown, and corrupt pending quarantine updates source ledger', () => {
+    // A. Exit-0 resumable/partial sync (e.g., drain_lease_held) MUST NOT mark complete
+    const dirA = makeTmp('gbrain-sec-sync-resumable-');
+    const convergedFlag = join(dirA, 'converged');
+    const hA = setupRunnerHarness(
+      `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  put) echo '{"ok":true}'; exit 0 ;;
+  sync)
+    if [ ! -f ${JSON.stringify(convergedFlag)} ]; then
+      echo '{"status":"partial","outcome":"resumable","reason":"drain_lease_held"}'
+      exit 0
+    fi
+    echo '{"status":"synced","outcome":"synced"}'
+    exit 0 ;;
+esac
+exit 0
+`,
+    );
+    const resA = runNode(
+      hA.runnerPath,
+      `
+        import crypto from "node:crypto";
+        import fs from "node:fs";
+        import path from "node:path";
+        const { ingest, reconcilePending } = await import(process.env.RUNNER_URL);
+        const raw = Buffer.from(JSON.stringify({ event_id: "sync_resumable_1", source: "social", author: "@a", text: "hi" }));
+        const ts = Math.floor(Date.now() / 1000);
+        const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
+        const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        const pendingCount = fs.readdirSync(path.join(process.env.WEBHOOK_STATE_DIR, "pending")).filter(f => f.endsWith(".json")).length;
+        fs.writeFileSync(${JSON.stringify(convergedFlag)}, "1");
+        const r2 = reconcilePending();
+        console.log(JSON.stringify({ r1, pendingCount, r2 }));
+      `,
+      hA.env,
+    );
+    expect(resA.status).toBe(0);
+    const outA = JSON.parse(resA.stdout.trim());
+    expect(outA.r1.status).toBe('retry_pending');
+    expect(outA.pendingCount).toBe(1);
+    expect(outA.r2[0]?.status).toBe('complete');
+
+    // B. Timeline pending + archiveReplay keeps dead-letter/ metadata-only (replays in BASE/replay/, zero markdown once page_written)
+    const hB = setupRunnerHarness(
+      `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  put) echo '{"ok":true}'; exit 0 ;;
+  whois) echo '{"matches":[{"slug":"people/alice-example"}]}'; exit 0 ;;
+  timeline-add) echo '{"state":"queued","request_id":"req-tl-body"}'; exit 10 ;;
+  write-request) echo '{"state":"failed","request_id":"req-tl-body"}'; exit 0 ;;
+esac
+exit 0
+`,
+    );
+    const resB = runNode(
+      hB.runnerPath,
+      `
+        import crypto from "node:crypto";
+        import fs from "node:fs";
+        import path from "node:path";
+        const { ingest, reconcilePending } = await import(process.env.RUNNER_URL);
+        const raw = Buffer.from(JSON.stringify({ event_id: "tl_body_1", source: "social", author: "@a", text: "PRIVATE_SMS_BODY_999", mentions: ["alice@example.com"] }));
+        const ts = Math.floor(Date.now() / 1000);
+        const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
+        ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        reconcilePending();
+        const dlDir = path.join(process.env.WEBHOOK_STATE_DIR, "dead-letter");
+        const dlFiles = fs.readdirSync(dlDir);
+        const dlContents = dlFiles.map(f => fs.readFileSync(path.join(dlDir, f), "utf8")).join(String.fromCharCode(10));
+        const replayDir = path.join(process.env.WEBHOOK_STATE_DIR, "replay");
+        const replayFiles = fs.existsSync(replayDir) ? fs.readdirSync(replayDir) : [];
+        const replayContents = replayFiles.map(f => fs.readFileSync(path.join(replayDir, f), "utf8")).join(String.fromCharCode(10));
+        console.log(JSON.stringify({ dlFiles, dlHasBody: dlContents.includes("PRIVATE_SMS_BODY_999"), replayCount: replayFiles.length, replayHasBody: replayContents.includes("PRIVATE_SMS_BODY_999") }));
+      `,
+      hB.env,
+    );
+    expect(resB.status).toBe(0);
+    const outB = JSON.parse(resB.stdout.trim());
+    expect(outB.dlFiles.some((f: string) => f.startsWith('replay-'))).toBe(false);
+    expect(outB.dlHasBody).toBe(false);
+    expect(outB.replayCount).toBe(1);
+    expect(outB.replayHasBody).toBe(false);
+
+    // C. Corrupt pending/<eventKey>.json quarantine updates source ledger to dead_lettered so requeueDeadLetter works
+    const hC = setupRunnerHarness(
+      `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  put) echo '{"request_id":"req-corrupt-1","state":"queued"}'; exit 10 ;;
+esac
+exit 0
+`,
+    );
+    const resC = runNode(
+      hC.runnerPath,
+      `
+        import crypto from "node:crypto";
+        import fs from "node:fs";
+        import path from "node:path";
+        const { ingest, reconcilePending, requeueDeadLetter } = await import(process.env.RUNNER_URL);
+        const raw = Buffer.from(JSON.stringify({ event_id: "corrupt_wp_1", source: "social", author: "@a", text: "hi" }));
+        const ts = Math.floor(Date.now() / 1000);
+        const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
+        ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        const key = crypto.createHash("sha256").update("social:corrupt_wp_1").digest("hex");
+        fs.writeFileSync(path.join(process.env.WEBHOOK_STATE_DIR, "pending", key + ".json"), "{corrupt-disk-write", { mode: 0o600 });
+        const rec = reconcilePending();
+        const req = requeueDeadLetter("social", "corrupt_wp_1");
+        console.log(JSON.stringify({ rec, req }));
+      `,
+      hC.env,
+    );
+    expect(resC.status).toBe(0);
+    const outC = JSON.parse(resC.stdout.trim());
+    expect(outC.rec[0]?.status).toBe('dead_lettered');
+    expect(outC.req).toEqual({ status: 'replay_missing_needs_redelivery', stage: 'write_pending', eventId: 'corrupt_wp_1' });
   });
 });
 
