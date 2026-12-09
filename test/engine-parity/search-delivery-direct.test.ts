@@ -22,6 +22,7 @@ describe('engine parity: typed search delivery reads', () => {
   parityTest('probeTargetRows preserves readable source byte order through explain-target',
     { methods: ['putPage', 'sealChunks', 'probeTargetRows'] }, async (engine, backend) => {
       await seed(engine, backend);
+      expect((await engine.probeTargetRows('notes/target', {})).length).toBe(2);
       const all = await probeTarget(engine, 'notes/target', {});
       const other = await probeTarget(engine, 'notes/target', { sourceId: 'other' });
       expect(all.map(row => [row.source_id, row.chunks, row.embedded])).toEqual([['default', 2, 0], ['other', 1, 0]]);
@@ -34,6 +35,8 @@ describe('engine parity: typed search delivery reads', () => {
       await seed(engine, backend);
       const [defaultChunk] = await engine.getChunks('notes/target');
       const [otherChunk] = await engine.getChunks('notes/target', { sourceId: 'other' });
+      const direct = await engine.resolveFrozenHits([{ source_id: 'other', slug: 'notes/target', chunk_id: otherChunk!.id, ord: 0 }], {});
+      expect(direct.map(row => [row.source_id, row.chunk_text])).toEqual([['other', 'other first']]);
       const output = await resolveFrozenHits(engine, [
         { source_id: 'other', slug: 'notes/target', chunk_id: otherChunk!.id, score: 4 },
         { source_id: 'default', slug: 'notes/target', chunk_id: defaultChunk!.id, score: 3 },
