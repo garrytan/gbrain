@@ -372,12 +372,17 @@ async function reembedding(engine: BrainEngine, items: LabelsItem[]): Promise<La
   const ids = items.map(item => item.entry.page_id);
   const rows = await engine.executeRaw<{ id: number; mode: string }>(`SELECT id, contextual_retrieval_mode AS mode FROM pages
     WHERE id = ANY($1::integer[]) AND contextual_retrieval_mode IS NOT NULL`, [ids], bounded);
-  requireLegacyPart5Sql(engine, 'listUnembeddedChunkPages');
-  const unembedded = await engine.executeRaw<{ id: number }>(`SELECT DISTINCT cc.page_id AS id FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-    WHERE cc.page_id = ANY($1::integer[]) AND cc.embedding IS NULL AND ${chunkGenerationFilter('p', 'cc')}`, [ids], bounded);
+  const unembedded = await listUnembeddedChunkPages(engine, ids);
   const embeds = new Set([...rows.filter(row => modeRequiresSynopsis(row.mode as Parameters<typeof modeRequiresSynopsis>[0])).map(row => Number(row.id)),
     ...unembedded.map(row => Number(row.id))]);
   return items.filter(item => embeds.has(item.entry.page_id));
+}
+
+/** Pages in the pending label window with an eligible chunk that still lacks an embedding. */
+export async function listUnembeddedChunkPages(engine: BrainEngine, ids: number[]): Promise<Array<{ id: number }>> {
+  requireLegacyPart5Sql(engine, 'listUnembeddedChunkPages');
+  return engine.executeRaw<{ id: number }>(`SELECT DISTINCT cc.page_id AS id FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+    WHERE cc.page_id = ANY($1::integer[]) AND cc.embedding IS NULL AND ${chunkGenerationFilter('p', 'cc')}`, [ids], bounded);
 }
 
 const CHANGED: RepairItemOutcome = { applied: false, outcome: 'changed_since_preview' };

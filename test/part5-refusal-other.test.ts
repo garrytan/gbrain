@@ -8,6 +8,12 @@ import { readSynopsisTierConfig } from '../src/core/synopsis-sweep.ts';
 import { closedLoopWithActiveFact } from '../src/core/persistence/loop-fact-retirement.ts';
 import { expandAnchors, hydrateChunks } from '../src/core/search/two-pass.ts';
 import { openTwins } from '../src/core/access/open-twins.ts';
+import { listLivePagesByFileName, listLivePagesSharingFrontmatterId } from '../src/core/persistence/moved-pages.ts';
+import { readConceptInputRows, readAtomLineageRows } from '../src/core/repair/visibility.ts';
+import { listUnembeddedChunkPages } from '../src/core/repair/private-labels.ts';
+import { listLivePagesByFileName, listLivePagesSharingFrontmatterId } from '../src/core/persistence/moved-pages.ts';
+import { readConceptInputRows, readAtomLineageRows } from '../src/core/repair/visibility.ts';
+import { listUnembeddedChunkPages } from '../src/core/repair/private-labels.ts';
 import { openRustBrain, removeBrainDir, type RustBrainDir } from './engine-parity/rust-arm.ts';
 
 let sql: PGLiteEngine;
@@ -85,5 +91,25 @@ describe('Part 5 legacy refusal product paths', () => {
     expect(await openTwins(sql, [{ source_id: 'default', slug: 'missing' }], [], () => '')).toEqual({ count: 0, twins: [], commands: [] });
     expect(await openTwins(postgres, [{ source_id: 'default', slug: 'missing' }], [], () => '')).toEqual({ count: 0, twins: [], commands: [] });
     expectRawSqlMember(await refusalOf(() => openTwins(rust.engine, [{ source_id: 'default', slug: 'missing' }], [], () => '')), 'listOpenTwinRows');
+  });
+
+  test('moved-page fallback queries retain SQL values and name separate Rust losses', async () => {
+    for (const engine of [sql, postgres]) {
+      expect(await listLivePagesByFileName(engine, 'default', 1, 'missing.md')).toEqual([]);
+      expect(await listLivePagesSharingFrontmatterId(engine, 'default', 1)).toEqual([]);
+    }
+    expectRawSqlMember(await refusalOf(() => listLivePagesByFileName(rust.engine, 'default', 1, 'missing.md')), 'listLivePagesByFileName');
+    expectRawSqlMember(await refusalOf(() => listLivePagesSharingFrontmatterId(rust.engine, 'default', 1)), 'listLivePagesSharingFrontmatterId');
+  });
+
+  test('lineage and embedding helpers retain SQL values and name separate Rust losses', async () => {
+    for (const engine of [sql, postgres]) {
+      expect(await readConceptInputRows(engine, [])).toEqual([]);
+      expect(await readAtomLineageRows(engine, ['default'], [])).toEqual([]);
+      expect(await listUnembeddedChunkPages(engine, [])).toEqual([]);
+    }
+    expectRawSqlMember(await refusalOf(() => readConceptInputRows(rust.engine, [])), 'listConceptInputRows');
+    expectRawSqlMember(await refusalOf(() => readAtomLineageRows(rust.engine, ['default'], [])), 'listAtomLineageRows');
+    expectRawSqlMember(await refusalOf(() => listUnembeddedChunkPages(rust.engine, [])), 'listUnembeddedChunkPages');
   });
 });

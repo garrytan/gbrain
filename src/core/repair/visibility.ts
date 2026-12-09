@@ -96,34 +96,14 @@ async function planLineage(engine: BrainEngine, sourceIds: string[], only?: { id
   // A member recovered only from an atom's `concepts:` list has no provenance
   // edge, so a later private flip could not reach the concept: it stays private.
   // Set-based: provenance edges by page id, `concepts:` references by a hash join on the concept name.
-  if (concepts.length) requireLegacyPart5Sql(engine, 'listConceptInputRows');
-  const inputs = concepts.length ? await engine.executeRaw<InputRow>(`WITH c AS MATERIALIZED (
-      SELECT id,source_id,regexp_replace(slug,'^concepts/','') AS name FROM pages WHERE id=ANY($1::integer[])),
-    refs AS MATERIALIZED (
-      SELECT a.id AS atom_id,a.source_id,regexp_replace(ref,'^.*/','') AS name FROM pages a
-        CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(a.frontmatter->'concepts')='array' THEN a.frontmatter->'concepts' ELSE '[]'::jsonb END) ref
-        WHERE a.type='atom' AND a.deleted_at IS NULL AND a.source_id IN (SELECT source_id FROM c)),
-    members AS (
-      SELECT l.from_page_id AS concept_id,l.to_page_id AS atom_id,true AS linked FROM links l
-        JOIN c ON c.id=l.from_page_id JOIN pages a ON a.id=l.to_page_id AND a.source_id=c.source_id AND a.type='atom' AND a.deleted_at IS NULL
-        WHERE l.link_source='concept-provenance' AND l.link_type='synthesized_from'
-      UNION ALL
-      SELECT c.id,r.atom_id,false FROM refs r JOIN c ON c.source_id=r.source_id AND c.name=r.name)
-    SELECT concept_id,atom_id,bool_or(linked) AS linked FROM members GROUP BY concept_id,atom_id`, [concepts.map(c => Number(c.id))], bounded) : [];
+  const inputs = concepts.length ? await readConceptInputRows(engine, concepts.map(c => Number(c.id))) : [];
   const inputsByConcept = new Map<number, InputRow[]>();
   for (const row of inputs) {
     const list = inputsByConcept.get(Number(row.concept_id));
     if (list) list.push(row); else inputsByConcept.set(Number(row.concept_id), [row]);
   }
   const atomIds = only === undefined ? null : only.type === 'atom' ? [only.id] : inputs.map(row => Number(row.atom_id));
-  if (atomIds?.length !== 0) requireLegacyPart5Sql(engine, 'listAtomLineageRows');
-  const atoms = atomIds?.length === 0 ? [] : await engine.executeRaw<AtomRow>(`SELECT a.id,a.source_id,a.slug,a.type,a.frontmatter->>'visibility' AS visibility,
-      length(a.compiled_truth) AS chars, a.frontmatter->>'source_slug' AS source_slug,
-      o.id AS origin_id,o.type AS origin_type,o.frontmatter AS origin_frontmatter,
-      (o.id IS NOT NULL AND ${folderRestrictedSql('o')}) AS origin_folder_restricted, ${atomMovedOriginPrivateSql('a')} AS origin_moved_private
-    FROM pages a LEFT JOIN pages o ON o.source_id=a.source_id AND o.slug=${atomOriginSlugSql('a')} AND o.deleted_at IS NULL
-    WHERE a.type='atom' AND a.deleted_at IS NULL AND a.source_id=ANY($1::text[])
-      AND ($2::integer[] IS NULL OR a.id=ANY($2::integer[])) ORDER BY a.id`, [sourceIds, atomIds], bounded);
+  const atoms = atomIds?.length === 0 ? [] : await readAtomLineageRows(engine, sourceIds, atomIds);
 
   const changes: VisibilityChange[] = [];
   const atomVisibility = new Map<number, Visibility>();
@@ -148,6 +128,35 @@ async function planLineage(engine: BrainEngine, sourceIds: string[], only?: { id
     if (next) changes.push({ id: Number(concept.id), source_id: concept.source_id, slug: concept.slug, phase: 1, from: concept.visibility, to: next });
   }
   return { changes, rows: [...atoms, ...concepts], residuals: { atoms_origin_gone_to_private: originGone, concepts_without_lineage: noLineage } };
+}
+
+/** The set-based concept inputs the visibility repair uses for its lineage phase. */
+export async function readConceptInputRows(engine: BrainEngine, conceptIds: number[]): Promise<InputRow[]> {
+  requireLegacyPart5Sql(engine, 'listConceptInputRows');
+  return engine.executeRaw<InputRow>(`WITH c AS MATERIALIZED (
+      SELECT id,source_id,regexp_replace(slug,'^concepts/','') AS name FROM pages WHERE id=ANY($1::integer[])),
+    refs AS MATERIALIZED (
+      SELECT a.id AS atom_id,a.source_id,regexp_replace(ref,'^.*/','') AS name FROM pages a
+        CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(a.frontmatter->'concepts')='array' THEN a.frontmatter->'concepts' ELSE '[]'::jsonb END) ref
+        WHERE a.type='atom' AND a.deleted_at IS NULL AND a.source_id IN (SELECT source_id FROM c)),
+    members AS (
+      SELECT l.from_page_id AS concept_id,l.to_page_id AS atom_id,true AS linked FROM links l
+        JOIN c ON c.id=l.from_page_id JOIN pages a ON a.id=l.to_page_id AND a.source_id=c.source_id AND a.type='atom' AND a.deleted_at IS NULL
+        WHERE l.link_source='concept-provenance' AND l.link_type='synthesized_from'
+      UNION ALL SELECT c.id,r.atom_id,false FROM refs r JOIN c ON c.source_id=r.source_id AND c.name=r.name)
+    SELECT concept_id,atom_id,bool_or(linked) AS linked FROM members GROUP BY concept_id,atom_id`, [conceptIds], bounded);
+}
+
+/** The extracted atoms the visibility repair evaluates against their current origin. */
+export async function readAtomLineageRows(engine: BrainEngine, sourceIds: string[], atomIds: number[] | null): Promise<AtomRow[]> {
+  requireLegacyPart5Sql(engine, 'listAtomLineageRows');
+  return engine.executeRaw<AtomRow>(`SELECT a.id,a.source_id,a.slug,a.type,a.frontmatter->>'visibility' AS visibility,
+      length(a.compiled_truth) AS chars, a.frontmatter->>'source_slug' AS source_slug,
+      o.id AS origin_id,o.type AS origin_type,o.frontmatter AS origin_frontmatter,
+      (o.id IS NOT NULL AND ${folderRestrictedSql('o')}) AS origin_folder_restricted, ${atomMovedOriginPrivateSql('a')} AS origin_moved_private
+    FROM pages a LEFT JOIN pages o ON o.source_id=a.source_id AND o.slug=${atomOriginSlugSql('a')} AND o.deleted_at IS NULL
+    WHERE a.type='atom' AND a.deleted_at IS NULL AND a.source_id=ANY($1::text[])
+      AND ($2::integer[] IS NULL OR a.id=ANY($2::integer[])) ORDER BY a.id`, [sourceIds, atomIds], bounded);
 }
 
 /** Life Chronicle events whose origin is private now. */

@@ -328,6 +328,20 @@ async function containedMove(engine: BrainEngine, input: { sourceId: string; roo
     detail: `moved to ${row.slug}: ${evidence === 'renamed_contained' ? `commit ${short(deletion.commit)} renamed ${old.path} to ${row.source_path}` : `${row.source_path} is the one live file named ${basename(old.path)}`}, and page ${row.slug} holds every line of page ${old.slug}` };
 }
 
+/** Live pages with the old path's basename, considered only after content evidence found no candidate. */
+export async function listLivePagesByFileName(engine: BrainEngine, sourceId: string, pageId: number, name: string): Promise<Array<{ slug: string; source_path: string }>> {
+  requireLegacyPart5Sql(engine, 'listLivePagesByFileName');
+  return engine.executeRaw<{ slug: string; source_path: string }>(`SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2
+    AND source_path IS NOT NULL AND (source_path=$3 OR right(source_path, length($3) + 1)='/' || $3) ORDER BY slug LIMIT 5`, [sourceId, pageId, name]);
+}
+
+/** Live sibling pages with the old page's frontmatter id, when it has one. */
+export async function listLivePagesSharingFrontmatterId(engine: BrainEngine, sourceId: string, pageId: number): Promise<Array<{ slug: string }>> {
+  requireLegacyPart5Sql(engine, 'listLivePagesSharingFrontmatterId');
+  const [own] = await engine.executeRaw<{ id: string | null }>('SELECT frontmatter->>\'id\' AS id FROM pages WHERE id=$1', [pageId]);
+  return own?.id ? engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2 AND frontmatter->>'id'=$3 ORDER BY slug LIMIT 5`, [sourceId, pageId, own.id]) : [];
+}
+
 /**
  * The verdict for one ghost page (`old`: its id, slug, revision and recorded path, relative to the source's canonical
  * root). `provenance` is the path's deletion provenance when the caller already read it (one history walk per window), and
@@ -367,16 +381,10 @@ export async function readMovedPage(engine: BrainEngine, input: { sourceId: stri
   if (present.size > 1) return held('several_candidates', `${present.size} paths in HEAD (${[...present].sort().join(', ')}) started from ${old.path}'s last committed content (blob ${short(blob)}), so which one it moved to is a person's decision`,
     rows.map(row => row.slug));
   if (!rows.length) {
-    const name = basename(old.path);
-    requireLegacyPart5Sql(engine, 'listLivePagesByFileName');
-    const named = await engine.executeRaw<{ slug: string; source_path: string }>(`SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2
-      AND source_path IS NOT NULL AND (source_path=$3 OR right(source_path, length($3) + 1)='/' || $3) ORDER BY slug LIMIT 5`, [sourceId, old.page_id, name]);
+    const named = await listLivePagesByFileName(engine, sourceId, old.page_id, basename(old.path));
     if (named.length) return contained(held('first_blob_differs', `${named.map(row => row.source_path).join(', ')} has the same file name, but neither its first committed content nor its content in commit ${short(commit)} is ${old.path}'s last committed content (blob ${short(blob)}), so it is not proven to be the moved file`,
       named.map(row => row.slug)));
-    requireLegacyPart5Sql(engine, 'listLivePagesSharingFrontmatterId');
-    const [own] = await engine.executeRaw<{ id: string | null }>('SELECT frontmatter->>\'id\' AS id FROM pages WHERE id=$1', [old.page_id]);
-    const twins = own?.id ? await engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND id<>$2 AND frontmatter->>'id'=$3 ORDER BY slug LIMIT 5`,
-      [sourceId, old.page_id, own.id]) : [];
+    const twins = await listLivePagesSharingFrontmatterId(engine, sourceId, old.page_id);
     if (twins.length) return contained(held('same_id_body_differs', `${twins.map(row => row.slug).join(', ')} has the same frontmatter id, but no page started from ${old.path}'s last committed content (blob ${short(blob)}), so the bodies differ and a fold would drop one side's edits`,
       twins.map(row => row.slug)));
     return contained(held('not_moved', `no live page of the source started from ${old.path}'s last committed content (blob ${short(blob)}), so commit ${short(commit)} deleted it rather than moving it`));
