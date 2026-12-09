@@ -67,6 +67,8 @@ export interface GrantValidationContext {
   operationNames: ReadonlySet<string>;
   delegateToolNames: ReadonlySet<string>;
   servingBrainId?: string;
+  /** Historical operation names already stored on an existing grant snapshot (e.g. retired to localOnly). */
+  retainedOperationNames?: ReadonlySet<string>;
 }
 
 export class GrantError extends Error {
@@ -172,7 +174,7 @@ export function validateClientGrant(grant: ClientGrant, ctx: GrantValidationCont
   }
   if (grant.takesHolders != null && grant.takesHolders.some(h => typeof h !== 'string' || !h || /[\s,{}"]/.test(h))) reasons.push('takes_holders_invalid');
   if (grant.boundSlugPrefixes !== null && !validGrantPrefixes(grant.boundSlugPrefixes)) reasons.push('direct_prefixes_invalid');
-  if (grant.allowedOperations?.some(name => !ctx.operationNames.has(name))) reasons.push('operations_unavailable');
+  if (grant.allowedOperations?.some(name => !ctx.operationNames.has(name) && !ctx.retainedOperationNames?.has(name))) reasons.push('operations_unavailable');
   if (grant.profile !== null && grant.allowedOperations === null) reasons.push('operations_snapshot_missing');
   if (grant.budgetUsdPerDay !== null && (!/^\d+(?:\.\d{1,2})?$/.test(grant.budgetUsdPerDay) || Number(grant.budgetUsdPerDay) > 99999999.99)) reasons.push('budget_invalid');
   if (grant.tokenTtlSeconds !== null && (!Number.isSafeInteger(grant.tokenTtlSeconds) || grant.tokenTtlSeconds < TOKEN_TTL_MIN_SECONDS || grant.tokenTtlSeconds > TOKEN_TTL_MAX_SECONDS)) reasons.push('token_ttl_invalid');
@@ -389,7 +391,7 @@ export function privatePagesAuth(g: Pick<PrincipalGrant, 'sources' | 'privatePag
  * active is the caller's database check. Tokens and OAuth clients may both
  * hold the explicit deny-all `none`.
  */
-export function validatePrincipalGrant(g: PrincipalGrant, ctx: { operationNames: ReadonlySet<string> }): void {
+export function validatePrincipalGrant(g: PrincipalGrant, ctx: { operationNames: ReadonlySet<string>; retainedOperationNames?: ReadonlySet<string> }): void {
   const reasons: string[] = [];
   const client = g.principal.kind === 'oauth_client';
   if (g.sources.kind === 'scalar' || g.sources.kind === 'federated') {
@@ -397,7 +399,7 @@ export function validatePrincipalGrant(g: PrincipalGrant, ctx: { operationNames:
     if (ids.some(id => !isValidSourceId(id))) reasons.push('source_invalid');
     if (g.sources.kind === 'federated' && (g.sources.readSources.length === 0 || (!client && g.sources.readSources[0] !== g.sources.writeSource))) reasons.push('read_sources_invalid');
   }
-  if (g.allowedOperations?.some(name => !ctx.operationNames.has(name))) reasons.push('operations_unavailable');
+  if (g.allowedOperations?.some(name => !ctx.operationNames.has(name) && !ctx.retainedOperationNames?.has(name))) reasons.push('operations_unavailable');
   if (!reasons.length) return;
   throw new GrantError('invalid_grant', `Invalid ${client ? 'client' : 'token'} grant: ${reasons.join(', ')}.`, reasons);
 }

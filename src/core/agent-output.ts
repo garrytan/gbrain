@@ -58,6 +58,7 @@ export interface Action {
   inputs?: ActionInput[];
   plan_hash?: string;
   preview_argv?: string[];
+  chain_then?: true;
   then?: Action;
 }
 
@@ -109,6 +110,8 @@ export interface AgentEnvelope {
   docs_cmd: string[];
   class: ErrorClass;
   retryable: boolean;
+  /** GST-5715: additive Agent Contract v1 flag set ONLY when a mutating write refusal proves nothing was admitted. */
+  not_admitted?: true;
   notices?: RenderedNotice[];
   contract_version: 1;
   detail?: string; protocol_version?: 1; write_request?: unknown; write_error?: string;
@@ -295,6 +298,7 @@ export function renderAction(a: Action, ctx: RenderContext): RenderedAction {
     ...(a.inputs?.length ? { inputs: a.inputs } : {}),
     ...(a.plan_hash ? { plan_hash: a.plan_hash } : {}),
     ...(a.preview_argv ? { preview_argv: pinRouting(a.preview_argv, ctx.routing, remote) } : {}),
+    ...(a.chain_then ? { chain_then: true as const } : {}),
     ...(a.then ? { then: renderAction(a.then, ctx) } : {}),
   };
   return out;
@@ -325,12 +329,31 @@ function renderedStep(fix: RenderedAction): string | undefined {
   return fix.command;
 }
 
+export function actionSteps(fix: RenderedAction, maxDepth = 16): string[] {
+  const steps: string[] = [];
+  const first = renderedStep(fix);
+  if (first) steps.push(first);
+  if (fix.chain_then !== true || (fix.next !== 'run' && fix.next !== 'tell_user_to_run') || fix.consent.length > 0 || (fix.inputs?.length ?? 0) > 0) {
+    return steps;
+  }
+  let cur: RenderedAction | undefined = fix.then;
+  for (let depth = 1; cur && depth < maxDepth; depth++, cur = cur.then) {
+    if (cur.chain_then !== true || cur.next !== fix.next || cur.actor !== fix.actor || cur.consent.length > 0 || (cur.inputs?.length ?? 0) > 0) {
+      break;
+    }
+    const step = renderedStep(cur);
+    if (step) steps.push(step);
+  }
+  return steps;
+}
+
 /** The MCP extra text block for one notice. First line is the fixed prefix clients key on. */
 export function noticeBlock(n: RenderedNotice): string {
   const lines = [`${NOTICE_PREFIX}${n.code} kind=${n.kind}]`, `why: ${n.why}`];
   if (n.fix) {
-    const step = renderedStep(n.fix);
-    if (step) lines.push(`fix: ${step}`);
+    const steps = actionSteps(n.fix);
+    if (steps.length > 0) lines.push(`fix: ${steps[0]}`);
+    for (let i = 1; i < steps.length; i++) lines.push(`then: ${steps[i]}`);
     lines.push(`next: ${n.fix.next}`);
   }
   if (n.user_message) lines.push(`user_message: ${n.user_message}`);
@@ -389,6 +412,7 @@ export interface EnvelopeParts {
   write_request?: unknown;
   write_error?: string;
   retryable?: boolean;
+  not_admitted?: boolean;
   fence?: Record<string, unknown>;
   fence_issues?: Array<Record<string, unknown>>;
   withdrawn?: WithdrawnDetail;
@@ -449,6 +473,7 @@ export function buildEnvelope(p: EnvelopeParts, ctx: RenderContext): AgentEnvelo
     docs_cmd: ['gbrain', 'errors', p.code],
     class: codeClass(p.code, p.reason),
     retryable: p.retryable ?? codeRetryable(p.code, p.reason),
+    ...(p.not_admitted === true ? { not_admitted: true as const } : {}),
     ...(notices ? { notices } : {}),
     contract_version: CONTRACT_VERSION,
   };
@@ -568,6 +593,19 @@ const REMOTE_REASON_CODE: Record<string, string> = {
 const named = (name: string) => (e: unknown) => e instanceof Error && e.name === name;
 
 /** The normaliser table: first matching row wins; the last row is the unknown-throw fallback. */
+/** Leaf check for raw Postgres/PGLite trust_raise_refused trigger errors without pulling persistence modules into CLI leaf graphs. */
+function trustRaiseRefusalMessage(error: unknown): string | null {
+  if (error instanceof OperationError || !error || typeof error !== 'object') return null;
+  const e = error as Record<string, unknown>;
+  if (e.code !== 'P0001') return null;
+  const message = typeof e.message === 'string' ? e.message : '';
+  const constraint = typeof (e.constraint_name ?? e.constraint) === 'string' ? String(e.constraint_name ?? e.constraint) : '';
+  if (!message.startsWith('trust_raise_refused:') && constraint !== 'trust_tier_guard') return null;
+  const rawTable = e.table_name ?? e.table;
+  const table = typeof rawTable === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(rawTable) ? rawTable : undefined;
+  return `The trust-tier guard refused a write${table ? ` on ${table}` : ''}: raising a tier needs the owner's confirmation. Nothing was committed.`;
+}
+
 const ROWS: Row[] = [
   {
     match: e => e instanceof OperationError,
@@ -588,6 +626,7 @@ const ROWS: Row[] = [
         ...(e.withdrawn ? { withdrawn: e.withdrawn } : {}),
         ...(e.writableSourceIds ? { writable_source_ids: e.writableSourceIds } : {}),
         ...(e.retryable !== undefined ? { retryable: e.retryable } : {}),
+        ...(provesNotAdmitted(e) ? { not_admitted: true } : {}),
       };
     },
   },
@@ -602,6 +641,15 @@ const ROWS: Row[] = [
     match: isReadOnlyTransactionError,
     map: (e: Error) => ({ error: 'connection_inherited_read_only', code: 'connection_inherited_read_only', message: e.message,
       fix: registryTemplateFix('connection_inherited_read_only', {}) }),
+  },
+  {
+    match: e => trustRaiseRefusalMessage(e) !== null,
+    map: (e: unknown) => ({
+      error: 'trust_raise_refused',
+      code: 'trust_raise_refused',
+      message: trustRaiseRefusalMessage(e)!,
+      suggestion: codeEntry('trust_raise_refused')?.suggestion,
+    }),
   },
   {
     match: e => e instanceof Error && (e as { tag?: unknown }).tag === 'BUDGET_EXHAUSTED',
@@ -637,6 +685,8 @@ const ROWS: Row[] = [
         detail: typeof d.server_detail === 'string' ? d.server_detail : undefined,
         protocol_version: d.protocol_version === 1 ? 1 : undefined,
         write_request: d.write_request, write_error: typeof d.write_error === 'string' ? d.write_error : undefined,
+        ...(typeof d.retryable === 'boolean' ? { retryable: d.retryable } : {}),
+        ...(d.not_admitted === true ? { not_admitted: true } : {}),
         notices: Array.isArray(d.notices) ? d.notices as Notice[] : undefined,
         fix: d.fix && typeof d.fix === 'object' ? d.fix as Action
           : e.reason !== 'tool_error' ? { argv: ['gbrain', 'remote', 'doctor'], consent: [], actor: 'agent', requires_exclusive: false,
@@ -854,7 +904,8 @@ export function toAgentError(e: unknown, ctx: AgentErrorContext): AgentEnvelope 
     if (!parts.fix && (codeClass(parts.code) === 'server' || codeClass(parts.code) === 'unavailable')) {
       parts = { ...parts, fix: diagnosticFix(ctx, 'Doctor reports what is missing or failing on the brain host.') };
     }
-    if (ctx.mutating === true && ctx.idempotent !== true && !provesNotAdmitted(e)) parts = { ...parts, retryable: false };
+    const notAdmitted = provesNotAdmitted(e) || parts.not_admitted === true;
+    if (ctx.mutating === true && ctx.idempotent !== true && !notAdmitted) parts = { ...parts, retryable: false };
     const env = buildEnvelope(parts, ctx.render);
     if (env.code === 'internal_error' || env.code === 'internal' || !env.suggestion) {
       recordAgentContractEvent({ transport: ctx.transport, op: ctx.op, command: ctx.command, code: env.code, has_suggestion: !!env.suggestion, outcome: ctx.outcome });

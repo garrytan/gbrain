@@ -1,0 +1,171 @@
+# The planned domain of every top-level module of rust/crates/gbrain-store.
+# Format: module<TAB>domain. `(root)` is lib.rs itself. Plan: docs/designs/RUST_STORE_CRATE_BOUNDARIES.md.
+# A new top-level module needs a row here (the check fails until it has one).
+
+# core: storage substrate, keys, errors, transactions, journal, format, and the hook points (crate gbrain-store-core)
+(root)	core
+commit_profile	core
+config	core
+env	core
+error	core
+fingerprint_fixture	core
+fjall_kv	core
+format	core
+journal	core
+jsonb	core
+jsonb_exact	core
+keyed_index	core
+keys	core
+keyspaces	core
+kv	core
+occ_kv	core
+page_columns	core
+page_index	core
+page_projection	core
+redb_kv	core
+relations	core
+snapshot	core
+swap_fence	core
+test_support	core
+transactions	core
+verify	core
+write_watch	core
+
+# pages: pages, sources, bodies, aliases, versions, raw files, derived generations and the delete cascade (gbrain-store-pages)
+alias_fanout_reads	pages
+aliases	pages
+cascade	pages
+cycle_window	pages
+derivation_walks	pages
+extract_bookkeeping	pages
+extraction	pages
+field_usage	pages
+generations	pages
+label_door	pages
+large_page	pages
+list_reads	pages
+meeting_pages	pages
+moved_page_reads	pages
+page_body	pages
+page_extraction_state	pages
+page_mutation_reads	pages
+page_ops	pages
+page_withdrawals	pages
+pages	pages
+purge_version_bodies	pages
+raw_files	pages
+reason_tombstones	pages
+salience	pages
+schema_detect	pages
+slug_spelling_repair	pages
+slug_spellings	pages
+source_cr_mode	pages
+sources	pages
+version_prune	pages
+write_guards	pages
+write_misc	pages
+
+# access: trust tiers, write provenance, access rules and members, owner-only and guest data, secrets, shared skills (gbrain-store-access)
+access_flag	access
+access_key_split	access
+access_member_links	access
+access_members	access
+access_migrations	access
+access_policy	access
+access_read_log	access
+access_rules	access
+federation_exposure	access
+guest_marks	access
+guest_promotions	access
+guest_sources	access
+owner_only	access
+owner_only_marks	access
+page_visibility	access
+read_shared	access
+secret_store	access
+shared_skill_catalog	access
+shared_skill_members	access
+shared_skill_publication	access
+trust	access
+write_attribution	access
+write_receipt	access
+write_scope	access
+write_trust	access
+
+# links: links, graph reads, mentions, code edges, entity identities (gbrain-store-links)
+code_edges	links
+edge_proposals	links
+entity_identities	links
+file_claims	links
+identity_auto	links
+identity_reviews	links
+link_queries	links
+link_slug_reads	links
+links	links
+mention_state	links
+remote_links	links
+wanted_links	links
+
+# search: chunks, keyword index, embeddings, vectors, retrieval feedback (gbrain-store-search)
+chunk_queries	search
+chunks	search
+embedding_catalog	search
+embedding_install	search
+embeddings	search
+keyword	search
+legacy_postings	search
+page_embedding_budget	search
+retrieval_feedback	search
+search	search
+vectors	search
+
+# facts: facts, takes, timeline, chronicle, dream, ontology (gbrain-store-facts)
+chronicle_ledger	facts
+chronicle_reads	facts
+chronicle_state	facts
+concept_rebuild	facts
+contradictions	facts
+dream	facts
+dream_config	facts
+dream_reads	facts
+drift_conflicts	facts
+facts	facts
+handover_reads	facts
+memory_mutation_reads	facts
+ontology	facts
+question_reads	facts
+session_state	facts
+tail_reads	facts
+takes	facts
+timeline	facts
+timeline_queries	facts
+
+# sync: shadow seed, page import, restore, engine migration (gbrain-store-sync)
+content_setup	sync
+engine_migration	sync
+git_gap_census	sync
+import_members	sync
+restore	sync
+seed	sync
+synopsis_tier	sync
+
+# ops: persistence coordinator tables, jobs, repairs, telemetry, stats, evals, CLI reads (gbrain-store-ops)
+budget_ledger	ops
+chat_usage	ops
+cli_reads	ops
+eval_capture	ops
+eval_harness_catalog	ops
+eval_harness_reads	ops
+jobs	ops
+persistence	ops
+repair_attribution	ops
+repair_failed_writes	ops
+repair_fence_scans	ops
+repair_plan_scans	ops
+repair_scans	ops
+repair_secret_spans	ops
+repair_twin_merge	ops
+repair_versions	ops
+stats	ops
+telemetry	ops
+volunteer_events	ops

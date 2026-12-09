@@ -14,9 +14,9 @@ import { requirePostgresTestDatabase, testBackends } from './helpers/test-backen
 import { newSource, page, putPage } from './helpers/pinned-questions-fixture.ts';
 
 const SLUG = 'people/alice-example';
-const OSLO = 'Alice Example lives in Oslo.';
-const BERGEN = 'Alice Example lives in Bergen.';
-const PARIS = 'Alice Example lives in Paris.';
+const REMOTE = 'Alice Example prefers remote work.';
+const OFFICE = 'Alice Example prefers office work.';
+const HYBRID = 'Alice Example prefers hybrid work.';
 const at = (day: string) => new Date(`${day}T00:00:00Z`);
 
 async function add(engine: BrainEngine, sourceId: string, fact: string, day: string, supersedeId?: number): Promise<number> {
@@ -43,26 +43,26 @@ for (const backend of testBackends()) describe(`[${backend}] supersession and co
   };
 
   test('a superseded fact keeps its end through consolidate', () => brain(async (engine, sourceId) => {
-    const oslo = await add(engine, sourceId, OSLO, '2025-03-01');
-    const bergen = await add(engine, sourceId, BERGEN, '2025-09-01', oslo);
-    const again = await add(engine, sourceId, BERGEN, '2025-12-01');
+    const remote = await add(engine, sourceId, REMOTE, '2025-03-01');
+    const office = await add(engine, sourceId, OFFICE, '2025-09-01', remote);
+    const again = await add(engine, sourceId, OFFICE, '2025-12-01');
     const before = await ends(engine, sourceId);
-    expect(before[oslo]).toEqual({ vu: '2025-09-01', expired: true });
+    expect(before[remote]).toEqual({ vu: '2025-09-01', expired: true });
     await runPhaseConsolidate(engine, { sourceId });
-    expect(await ends(engine, sourceId)).toEqual({ ...before, [bergen]: { vu: null, expired: false }, [again]: { vu: null, expired: false } });
+    expect(await ends(engine, sourceId)).toEqual({ ...before, [office]: { vu: null, expired: false }, [again]: { vu: null, expired: false } });
   }), 300_000);
 
   test('a fact consolidate ended keeps its end when a later replacement supersedes it, and a second consolidate changes nothing', () => brain(async (engine, sourceId) => {
-    const oslo = await add(engine, sourceId, OSLO, '2025-03-01');
-    const restated = await add(engine, sourceId, OSLO, '2025-06-01');
-    const bergen = await add(engine, sourceId, BERGEN, '2025-09-01');
+    const remote = await add(engine, sourceId, REMOTE, '2025-03-01');
+    const restated = await add(engine, sourceId, REMOTE, '2025-06-01');
+    const office = await add(engine, sourceId, OFFICE, '2025-09-01');
     await runPhaseConsolidate(engine, { sourceId });
-    expect(await ends(engine, sourceId)).toEqual({ [oslo]: { vu: '2025-09-01', expired: false }, [restated]: { vu: '2025-09-01', expired: false }, [bergen]: { vu: null, expired: false } });
-    const paris = await add(engine, sourceId, PARIS, '2026-01-01', oslo);
+    expect(await ends(engine, sourceId)).toEqual({ [remote]: { vu: '2025-09-01', expired: false }, [restated]: { vu: '2025-09-01', expired: false }, [office]: { vu: null, expired: false } });
+    const hybrid = await add(engine, sourceId, HYBRID, '2026-01-01', remote);
     const after = await ends(engine, sourceId);
-    expect(after[oslo]).toEqual({ vu: '2025-09-01', expired: true });
+    expect(after[remote]).toEqual({ vu: '2025-09-01', expired: true });
     expect(after[restated]).toEqual({ vu: '2025-09-01', expired: false });
     await runPhaseConsolidate(engine, { sourceId });
-    expect(await ends(engine, sourceId)).toEqual({ ...after, [paris]: { vu: null, expired: false } });
+    expect(await ends(engine, sourceId)).toEqual({ ...after, [hybrid]: { vu: null, expired: false } });
   }), 300_000);
 });

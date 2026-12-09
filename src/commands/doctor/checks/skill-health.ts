@@ -39,5 +39,6 @@ async function runSkillHealth(ctx: DoctorContext): Promise<Check[]> {
 export const skillHealthEntry: DoctorEntry = {
   name: 'skill_health',
   emits: ['skill_health'],
+  scopeAllOnly: true,
   run: runSkillHealth,
 };

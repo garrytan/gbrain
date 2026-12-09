@@ -27,6 +27,7 @@ import { OperationError } from '../core/ops/contract.ts';
 import { managedBrain, readAllSourceHolds, readHoldRetryKeys, requestHoldRetry, writeHeldRetryPointer } from '../core/connectors/item-holds-store.ts';
 import { isConnectorSourceKind } from '../core/persistence/connector-identity.ts';
 import { GIT_HOLD_OP, gitHoldFingerprint, outOfAttemptsHold, fenceAutoRepairFor, holdRepairSteps, readGitHoldRetryPaths, readGitSourceHolds, requestGitHoldRetry, type GitHoldRecord } from '../core/persistence/sync-holds.ts';
+import { reconcileEmptyHoldSummary } from '../core/persistence/sync-hold-reconcile.ts';
 import { readManagedSyncBacklog } from '../core/persistence/sync-drain.ts';
 import type { FenceAutoRepair } from '../core/fence-repair/hold-fix.ts';
 import { companyBrainProfile } from '../core/company-brain/policy.ts';
@@ -81,7 +82,10 @@ async function scheduleGitFiles(engine: BrainEngine, sourceId: string, incarnati
   const held = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
   // Managed sync refuses to pull; the plain command is the classic one.
   const sync = await gitFollowUpSync(engine, sourceId, held);
-  if (!held.length) return { items: [], sync };
+  if (!held.length) {
+    if (!dryRun) await reconcileEmptyHoldSummary(engine, sourceId, incarnation);
+    return { items: [], sync };
+  }
   if (!dryRun) await requestGitHoldRetry(engine, sourceId, incarnation, held.map(record => record.path));
   const already = new Set(dryRun ? await readGitHoldRetryPaths(engine, sourceId, incarnation) : []);
   const fenceAuto = await fenceAutoRepairFor(engine, held);

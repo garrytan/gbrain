@@ -4,7 +4,7 @@ Harness that runs gbrain the way a large personal brain runs in
 production, for hours, and writes a pass/fail scoreboard. It exists because
 50k-300k clean synthetic pages never show the bugs a brain with years of
 history, connectors, private pages, held items and concurrent writers shows.
-Dispatched daily at 22:17 UTC on the newest unsoaked release tag by `.github/workflows/production-soak-schedule.yml` (which verifies full 2-cell soak shape and promotion gates from scoreboards, ignores non-production/1-cell smoke runs, fails closed on unreadable evidence, and surfaces the latest release soak failure to `nightly-watch.yml`), immediately on releases carrying an `important:` fragment or unpromoted merged `stable:important` PR by `release.yml`, and on manual dispatch in `.github/workflows/production-soak.yml` (`ubicloud-standard-8-ubuntu-2404` per soak cell); never in the PR tier.
+Dispatched daily at 22:17 UTC on the newest unsoaked release tag by `.github/workflows/production-soak-schedule.yml` (which verifies full 2-cell soak shape and promotion gates from scoreboards, ignores non-production/1-cell smoke runs, fails closed on unreadable evidence, and surfaces the latest release soak failure to `nightly-watch.yml`), immediately on releases carrying an `important:` fragment or unpromoted merged `stable:important` PR by `release.yml`, and on manual dispatch in `.github/workflows/production-soak.yml` (`ubicloud-standard-16-ubuntu-2404` per soak cell); never in the PR tier.
 
 ## Pieces
 

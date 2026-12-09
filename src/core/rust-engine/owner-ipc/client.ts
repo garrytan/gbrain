@@ -41,6 +41,7 @@ import { peerCredSupport, peerUid, type PeerCredSupport } from '../../cli-socket
 import type { Capability } from '../../engine-capabilities.ts';
 import { capabilityMissing } from '../errors.ts';
 import { RUST_ENGINE_MEMBERS } from '../members.ts';
+import { snapshotArrayArgs } from '../call-snapshot.ts';
 import { STORE_MEMBERS } from '../store-members/index.ts';
 import { decodeError, decodeValue, encodeValue, OwnerIpcEncodeError, type Wire } from './codec.ts';
 import {
@@ -480,7 +481,10 @@ export function installOwnerClient(engine: object, connection: OwnerConnection, 
       : member === 'countPagesBy'
         ? (...args: unknown[]) => countPagesByThroughOwner(connection, args)
         : (...args: unknown[]) => connection.request('call', member, args);
-    const value = !rejoin ? direct : async function viaOwner(...args: unknown[]): Promise<unknown> {
+    const value = !rejoin ? direct : async function viaOwner(...callArgs: unknown[]): Promise<unknown> {
+      // Copied here, before the election can make this call wait: the caller may reuse its arrays meanwhile. This is an
+      // async function, so a copy that fails (an array the caller revoked) ends the call as a rejection, not a throw.
+      const args = snapshotArrayArgs(member, callArgs);
       if (connection.closed) {
         // Once this process is the owner the call runs in process, where nothing else checks it, so a call cancelled or
         // past its deadline during the election must end here.

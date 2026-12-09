@@ -25,6 +25,7 @@ import type postgres from '#postgres';
 import type { CheckoutGauge } from '../pool-gauge.ts';
 import { renderFragment, type SqlFragment } from './fragment.ts';
 import { readWriteTransactions } from '../postgres-engine/read-write-transactions.ts';
+import { requestSignal } from '../request-signal.ts';
 import {
   isJsonbParam,
   type DialectCapabilities,
@@ -85,7 +86,8 @@ export function postgresExecutor(conn: PgConn, deps: PostgresExecutorDeps): SqlE
       }
     },
     async unsafe<R = Row>(sql: string, params: readonly unknown[]) {
-      return envelope<R>(await conn.unsafe(sql, bind(conn, params) as never[]));
+      const bound = bind(conn, params) as never[];
+      return envelope<R>(await (requestSignal() ? conn.unsafe(sql, bound, { cancelFence: true }) : conn.unsafe(sql, bound)));
     },
     transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> {
       return readWriteTransactions(conn).begin((tx) => fn(postgresExecutor(tx as unknown as PgConn, deps))) as Promise<T>;

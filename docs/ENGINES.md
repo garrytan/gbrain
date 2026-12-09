@@ -176,7 +176,7 @@ Connect-time failures emit `GBRAIN_DB_ACCESS <reason>` on non-TTY stderr (`GBRAI
 | `permission_denied` | Missing GRANT or RLS / writer protocol guard ([write refusals](guides/write-refusals.md#protocol-guard)) |
 | `tenant_not_found` | Supavisor rejected tenant (`postgres.<ref>` or paused project) |
 | `ssl_required` | Server requires SSL — `?sslmode=verify-full` on cloud hosts or `?sslmode=require` (rewrite tier) |
-| `pool_exhausted` | `53300` / session-slot exhaustion — see [Pool sizing](#pool-sizing) |
+| `pool_exhausted` | `53300` / `EMAXCONN` / `EMAXCONNSESSION` / pooler slot exhaustion — see [Pool sizing](#pool-sizing) |
 | `conn_refused` | `ECONNREFUSED` — start local container or switch to pooler URL |
 | `dns_failed` | `ENOTFOUND` / `EAI_AGAIN` — paused direct host or local DNS |
 | `network_unreachable` | `ENETUNREACH` / `ETIMEDOUT` — often IPv6-only direct host; use session pooler |

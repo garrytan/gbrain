@@ -348,6 +348,7 @@ describe('#7619 split rules', () => {
       'src/cli/commands/append.ts': 'own parser: append (and the put op, not CLI_ONLY)',
       'src/commands/company-brain-connect.ts': 'own parser: sources connect',
       'src/commands/company-brain-inspect.ts': 'own parser: sources inspect',
+      'src/commands/creds.ts': 'own parser: creds set, creds status',
       'src/commands/eval-longmemeval.ts': 'own parser: eval longmemeval',
       'src/eval/longmemeval/call-plan.ts': 'own parser: eval longmemeval (argv rebuild skips --call-plan=)',
       'src/commands/git.ts': 'own parser: git',
@@ -359,6 +360,7 @@ describe('#7619 split rules', () => {
       'src/commands/sources-reset-upstream.ts': 'own parser: sources reset-upstream (:90,:135 are git args)',
       'src/commands/sources-writer-movement-cli.ts': 'own parser: sources writer',
       'src/commands/takes-mutation.ts': 'own parser: takes add|update|supersede|resolve|remove (:116 filters a fix argv); takes rebuild reads --source-id exact (:172)',
+      'src/commands/usage.ts': 'own parser: usage (per-subcommand fail-closed allowlists)',
       'src/core/embedding-migration-cli.ts': 'own parser: migrate embeddings, retrieval-upgrade',
 
       // reads both forms but not a handler decision, or not CLI_ONLY argv
@@ -381,7 +383,7 @@ describe('#7619 split rules', () => {
       'src/core/minions/spend-authorization.ts': 'resume argv rebuild strips --max-*=', // *
       'src/commands/connect.ts': 'consent argv strips --token= so a token is never echoed; parser reads exact tokens',
       'src/commands/dream.ts': 'message text only; collectFlagValues reads exact tokens',
-      'src/commands/extract-stale-options.ts': 'validation only; the extract --stale run reads --source-id exact (extract.ts:969), so keeping --source-id= would sweep every source',
+      'src/commands/extract-stale-options.ts': ['extract --stale'],
       'src/commands/extract-stale-delegate.ts': 'literal --source=db mode token; refuses other = forms',
       'src/commands/thin-client-routing.ts': 'thin-client beliefs changes refuses --source and --source= alike; flagValue reads exact tokens',
       'src/core/persistence/soak-counters.ts': 'telemetry presence check of sync flags',
@@ -712,24 +714,26 @@ describe('#7619 refusals that keep consent, scope and targets right', () => {
 
   test('OWN_EQUALS_PARSERS and the = option parsers match in both directions', () => {
     const OWNERS: Record<string, string | null> = {
-      'src/commands/company-brain-connect.ts': 'sources connect', 'src/commands/company-brain-inspect.ts': 'sources inspect',
+      'src/commands/company-brain-connect.ts': 'sources connect', 'src/commands/company-brain-inspect.ts': 'sources inspect', 'src/commands/creds.ts': 'creds set',
       'src/commands/eval-longmemeval.ts': 'eval longmemeval', 'src/commands/git.ts': 'git', 'src/commands/persistence-admin.ts': 'auth local-writer',
       'src/commands/repair.ts': 'repair', 'src/commands/schema-add-type.ts': 'schema add-type', 'src/commands/skillpack/harness.ts': 'skillpack remove',
       'src/commands/source-reconcile.ts': 'sources reconcile', 'src/commands/sources-reset-upstream.ts': 'sources reset-upstream',
       'src/commands/sources-writer-movement-cli.ts': 'sources writer', 'src/commands/takes-mutation.ts': 'takes add', 'src/commands/google-attachments.ts': 'google attachments',
+      'src/commands/usage.ts': 'usage',
       // normalizeReindexArgs splits its own value flags; the entry refuses other = forms before it runs.
       'src/commands/reindex.ts': null,
       // Governs managed brains only: an unmanaged brain falls back to runSources, which reads exact tokens, so the entry rule applies.
       'src/commands/sources-lifecycle-args.ts': null,
     };
     const PARSER_OF: Record<string, string> = {
-      append: 'src/cli/commands/append.ts', 'auth local-writer': 'src/commands/persistence-admin.ts', 'eval longmemeval': 'src/commands/eval-longmemeval.ts',
+      append: 'src/cli/commands/append.ts', 'auth local-writer': 'src/commands/persistence-admin.ts', 'creds set': 'src/commands/creds.ts', 'creds status': 'src/commands/creds.ts', 'eval longmemeval': 'src/commands/eval-longmemeval.ts',
       git: 'src/commands/git.ts', 'google attachments': 'src/commands/google-attachments.ts', 'migrate embeddings': 'src/core/embedding-migration-cli.ts', 'retrieval-upgrade': 'src/core/embedding-migration-cli.ts',
       repair: 'src/commands/repair.ts', 'schema add-type': 'src/commands/schema-add-type.ts', 'skillpack remove': 'src/commands/skillpack/harness.ts',
       'sources connect': 'src/commands/company-brain-connect.ts', 'sources inspect': 'src/commands/company-brain-inspect.ts',
       'sources reconcile': 'src/commands/source-reconcile.ts', 'sources reset-upstream': 'src/commands/sources-reset-upstream.ts',
       'sources writer': 'src/commands/sources-writer-movement-cli.ts', 'takes add': 'src/commands/takes-mutation.ts', 'takes remove': 'src/commands/takes-mutation.ts',
       'takes resolve': 'src/commands/takes-mutation.ts', 'takes supersede': 'src/commands/takes-mutation.ts', 'takes update': 'src/commands/takes-mutation.ts',
+      usage: 'src/commands/usage.ts',
     };
     const found = [...new Glob('src/commands/**/*.ts').scanSync('.')].filter(p => /\b(?:eq|equal|equals) = \w+\.indexOf\('='\)|\.split\(\/=\(\.\*\)\/s\)/.test(readFileSync(p, 'utf8'))).sort();
     expect(found).toEqual(Object.keys(OWNERS).sort());

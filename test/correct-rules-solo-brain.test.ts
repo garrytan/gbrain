@@ -7,9 +7,14 @@
  *
  * Keyless repo-less PGLite brain, no model calls (tripwire). Synthetic names only.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { __resetBackupNoticeForTests, dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { __resetBackupRefreshForTests } from '../src/core/backup/coverage.ts';
+import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
@@ -19,24 +24,30 @@ import { rulesSectionFor } from '../src/core/rules/section.ts';
 import { CONFIRM_CODE_LENGTH, type TerminalProbe } from '../src/core/policy/authority.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { installTripwire, type Tripwire } from './helpers/ai-tripwire.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 let engine: PGLiteEngine;
 let tripwire: Tripwire;
+let home = '';
 let token = '';
 
 const ownerTty = (): TerminalProbe => ({ env: {}, stdinIsTTY: true, stderrIsTTY: true,
   readAnswer: async prompt => /Type ([0-9a-f]+) /.exec(prompt)![1]!.slice(0, CONFIRM_CODE_LENGTH) });
 const parse = (out: { content: Array<{ text: string }>; isError?: boolean }) => {
-  const text = out.content.map(c => c.text).join('\n');
-  let json: any = {};
-  try { json = JSON.parse(text); } catch { /* prose */ }
+  expect(out.content[0]?.text).toBeDefined();
+  const json: any = JSON.parse(out.content[0]!.text);
   return { isError: out.isError === true, json };
 };
-const stdio = (params: Record<string, unknown>) => dispatchToolCall(engine, 'correct', params, { remote: true, transport: 'stdio', sourceId: 'default' } as never).then(parse);
+const stdio = (params: Record<string, unknown>) =>
+  withEnv({ GBRAIN_HOME: home, GBRAIN_BACKUP_CHECK: '0' }, () =>
+    dispatchToolCall(engine, 'correct', params, { remote: true, transport: 'stdio', sourceId: 'default' } as never),
+  ).then(parse);
 async function viaToken(params: Record<string, unknown>) {
   const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
   const auth = await provider.verifyAccessToken(token) as unknown as AuthInfo;
-  return parse(await dispatchToolCall(engine, 'correct', params, { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'], inboundFrameBytes: 4 * 1024 * 1024 } as never));
+  return parse(await withEnv({ GBRAIN_HOME: home, GBRAIN_BACKUP_CHECK: '0' }, () =>
+    dispatchToolCall(engine, 'correct', params, { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'], inboundFrameBytes: 4 * 1024 * 1024 } as never),
+  ));
 }
 const frontmatter = async (slug: string) => (await engine.getPage(slug, { sourceId: 'default' }))?.frontmatter as Record<string, unknown> | undefined;
 const quiet = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -45,7 +56,14 @@ const quiet = async <T>(fn: () => Promise<T>): Promise<T> => {
   try { return await fn(); } finally { (process.stderr as any).write = orig; }
 };
 
+const resetNoticeState = () => {
+  __resetBackupNoticeForTests();
+  __resetBackupRefreshForTests();
+  __resetFactsDrainNoticesForTests();
+};
+
 beforeAll(async () => {
+  home = mkdtempSync(join(tmpdir(), 'gbrain-correct-solo-'));
   tripwire = installTripwire();
   engine = new PGLiteEngine();
   await engine.connect({});
@@ -53,9 +71,13 @@ beforeAll(async () => {
   token = (await mintLegacyToken(engine, { name: 'solo-agent', scopes: ['read', 'write'], takesHolders: ['world'] })).token;
 }, 120_000);
 
+beforeEach(resetNoticeState);
+afterEach(resetNoticeState);
+
 afterAll(async () => {
   tripwire.dispose();
   await engine.disconnect();
+  if (home) rmSync(home, { recursive: true, force: true });
 });
 
 describe('correct on a keyless solo brain with no owner (GST-4031)', () => {

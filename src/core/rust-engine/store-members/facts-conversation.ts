@@ -30,8 +30,9 @@ export const deleteConversationOutcomeRows: Member<'deleteConversationOutcomeRow
 export const readReextractOutcomeRow: Member<'readReextractOutcomeRow'> = (brain, sourceId, slug) =>
   storeCall({ member: 'readReextractOutcomeRow' }, () => brain.readReextractOutcomeRow({ sourceId, slug }));
 
-export const listClearedRelinkedFacts: Member<'listClearedRelinkedFacts'> = (brain, sourceId, slug) =>
-  storeCall({ member: 'listClearedRelinkedFacts' }, () => brain.listClearedRelinkedFacts({ sourceId, slug }));
+export const listClearedRelinkedFacts: Member<'listClearedRelinkedFacts'> = (brain, sourceId, slug, query) =>
+  storeCall({ member: 'listClearedRelinkedFacts' }, () => brain.listClearedRelinkedFacts({ sourceId, slug,
+    facts: query ? [...query.facts] : [], activeScope: query?.activeScope ?? null }));
 
 /** PGLite reads `valid_from` as a `Date`; the store answers its ISO text. */
 export const listHeldFactSlots: Member<'listHeldFactSlots'> = (brain, sourceId, slug) =>

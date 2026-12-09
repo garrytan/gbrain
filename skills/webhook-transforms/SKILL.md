@@ -14,6 +14,15 @@ tools:
   - add_timeline_entry
   - search
 mutating: true
+audience: owner
+writes_pages: true
+writes_to:
+  - people/
+  - media/
+  - inbox/
+hardening_docs:
+  - hardening.md
+  - RUNNER.md
 ---
 
 # Webhook Transforms

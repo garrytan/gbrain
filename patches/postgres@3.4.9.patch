@@ -1135,7 +1135,7 @@ index 07f6716..820e544 100644
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c..142b8bc 100644
+index f09c61c..d6837ad 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
 @@ -27,6 +27,7 @@ const largeObject = require('./large.js')
@@ -1334,7 +1334,7 @@ index f09c61c..142b8bc 100644
 +    if (ending)
 +      throw Errors.connection('CONNECTION_ENDED', options, options)
 +    const sql = open.length
-+      ? claim(open.shift())
++      ? claim(open.pop())
        : await new Promise((resolve, reject) => {
 -        const query = { reserve: resolve, reject }
 +        let settled = false
@@ -1517,7 +1517,19 @@ index f09c61c..142b8bc 100644
      }
    }
  
-@@ -351,7 +596,7 @@ function Postgres(a, b) {
+@@ -330,8 +575,10 @@ function Postgres(a, b) {
+     if (ending)
+       return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
+ 
++    // GBrain: the most recently idle connection takes the next statement, so a lightly used pool keeps one warm
++    // connection and the rest close through idle_timeout instead of each being touched in turn.
+     if (open.length)
+-      return go(open.shift(), query)
++      return go(open.pop(), query)
+ 
+     if (closed.length)
+       return connect(closed.shift(), query)
+@@ -351,7 +598,7 @@ function Postgres(a, b) {
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -1526,7 +1538,7 @@ index f09c61c..142b8bc 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,6 +607,25 @@ function Postgres(a, b) {
+@@ -362,6 +609,25 @@ function Postgres(a, b) {
      })
    }
  
@@ -1552,7 +1564,7 @@ index f09c61c..142b8bc 100644
    async function end({ timeout = null } = {}) {
      if (ending)
        return ending
-@@ -398,7 +662,14 @@ function Postgres(a, b) {
+@@ -398,7 +664,14 @@ function Postgres(a, b) {
      move(c, ended)
    }
  
@@ -1568,7 +1580,7 @@ index f09c61c..142b8bc 100644
      if (queries.length === 0)
        return move(c, open)
  
-@@ -418,15 +689,105 @@ function Postgres(a, b) {
+@@ -418,15 +691,105 @@ function Postgres(a, b) {
        : move(c, full)
    }
  
@@ -1675,7 +1687,7 @@ index f09c61c..142b8bc 100644
  function parseOptions(a, b) {
    if (a && a.shared)
      return a
-@@ -440,19 +801,29 @@ function parseOptions(a, b) {
+@@ -440,19 +803,29 @@ function parseOptions(a, b) {
        , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
  
    o.no_prepare && (o.prepare = false)
@@ -1709,7 +1721,7 @@ index f09c61c..142b8bc 100644
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -468,6 +839,9 @@ function parseOptions(a, b) {
+@@ -468,6 +841,9 @@ function parseOptions(a, b) {
      path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
      database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
      user            : user,
@@ -1719,7 +1731,7 @@ index f09c61c..142b8bc 100644
      pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
      ...Object.entries(defaults).reduce(
        (acc, [k, d]) => {
-@@ -484,18 +858,26 @@ function parseOptions(a, b) {
+@@ -484,18 +860,26 @@ function parseOptions(a, b) {
      connection      : {
        application_name: env.PGAPPNAME || 'postgres.js',
        ...o.connection,
@@ -1793,14 +1805,27 @@ index 45327f2..1d09250 100644
            this.execute()
            return promise
 diff --git a/cjs/src/queue.js b/cjs/src/queue.js
-index 8438f5d..c444310 100644
+index 8438f5d..4f20aed 100644
 --- a/cjs/src/queue.js
 +++ b/cjs/src/queue.js
-@@ -15,6 +15,7 @@ function Queue(initial = []) {
+@@ -15,6 +15,20 @@ function Queue(initial = []) {
          : (xs.splice(index, 1), x)
      },
      push: (x) => (xs.push(x), x),
 +    peek: () => xs[index],
++    pop: () => {
++      if (xs.length === index)
++        return undefined
++
++      const out = xs.pop()
++
++      if (index === xs.length) {
++        index = 0
++        xs = []
++      }
++
++      return out
++    },
      shift: () => {
        const out = xs[index++]
  
@@ -2954,7 +2979,7 @@ index 1b1cccd..7322e4e 100644
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
 diff --git a/src/index.js b/src/index.js
-index c7fba3d..53b2ce0 100644
+index c7fba3d..4c878d2 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -27,6 +27,7 @@ import largeObject from './large.js'
@@ -3153,7 +3178,7 @@ index c7fba3d..53b2ce0 100644
 +    if (ending)
 +      throw Errors.connection('CONNECTION_ENDED', options, options)
 +    const sql = open.length
-+      ? claim(open.shift())
++      ? claim(open.pop())
        : await new Promise((resolve, reject) => {
 -        const query = { reserve: resolve, reject }
 +        let settled = false
@@ -3336,7 +3361,19 @@ index c7fba3d..53b2ce0 100644
      }
    }
  
-@@ -351,7 +596,7 @@ function Postgres(a, b) {
+@@ -330,8 +575,10 @@ function Postgres(a, b) {
+     if (ending)
+       return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
+ 
++    // GBrain: the most recently idle connection takes the next statement, so a lightly used pool keeps one warm
++    // connection and the rest close through idle_timeout instead of each being touched in turn.
+     if (open.length)
+-      return go(open.shift(), query)
++      return go(open.pop(), query)
+ 
+     if (closed.length)
+       return connect(closed.shift(), query)
+@@ -351,7 +598,7 @@ function Postgres(a, b) {
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -3345,7 +3382,7 @@ index c7fba3d..53b2ce0 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,6 +607,25 @@ function Postgres(a, b) {
+@@ -362,6 +609,25 @@ function Postgres(a, b) {
      })
    }
  
@@ -3371,7 +3408,7 @@ index c7fba3d..53b2ce0 100644
    async function end({ timeout = null } = {}) {
      if (ending)
        return ending
-@@ -398,7 +662,14 @@ function Postgres(a, b) {
+@@ -398,7 +664,14 @@ function Postgres(a, b) {
      move(c, ended)
    }
  
@@ -3387,7 +3424,7 @@ index c7fba3d..53b2ce0 100644
      if (queries.length === 0)
        return move(c, open)
  
-@@ -418,15 +689,105 @@ function Postgres(a, b) {
+@@ -418,15 +691,105 @@ function Postgres(a, b) {
        : move(c, full)
    }
  
@@ -3494,7 +3531,7 @@ index c7fba3d..53b2ce0 100644
  function parseOptions(a, b) {
    if (a && a.shared)
      return a
-@@ -440,19 +801,29 @@ function parseOptions(a, b) {
+@@ -440,19 +803,29 @@ function parseOptions(a, b) {
        , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
  
    o.no_prepare && (o.prepare = false)
@@ -3528,7 +3565,7 @@ index c7fba3d..53b2ce0 100644
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -468,6 +839,9 @@ function parseOptions(a, b) {
+@@ -468,6 +841,9 @@ function parseOptions(a, b) {
      path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
      database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
      user            : user,
@@ -3538,7 +3575,7 @@ index c7fba3d..53b2ce0 100644
      pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
      ...Object.entries(defaults).reduce(
        (acc, [k, d]) => {
-@@ -484,18 +858,26 @@ function parseOptions(a, b) {
+@@ -484,18 +860,26 @@ function parseOptions(a, b) {
      connection      : {
        application_name: env.PGAPPNAME || 'postgres.js',
        ...o.connection,
@@ -3612,14 +3649,27 @@ index 0d44a15..9696778 100644
            this.execute()
            return promise
 diff --git a/src/queue.js b/src/queue.js
-index c4ef971..8fba891 100644
+index c4ef971..d22ec06 100644
 --- a/src/queue.js
 +++ b/src/queue.js
-@@ -15,6 +15,7 @@ function Queue(initial = []) {
+@@ -15,6 +15,20 @@ function Queue(initial = []) {
          : (xs.splice(index, 1), x)
      },
      push: (x) => (xs.push(x), x),
 +    peek: () => xs[index],
++    pop: () => {
++      if (xs.length === index)
++        return undefined
++
++      const out = xs.pop()
++
++      if (index === xs.length) {
++        index = 0
++        xs = []
++      }
++
++      return out
++    },
      shift: () => {
        const out = xs[index++]
  

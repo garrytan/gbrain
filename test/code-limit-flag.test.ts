@@ -115,3 +115,20 @@ describe('code-* --limit validation', () => {
     });
   }
 });
+
+describe('#5001 cross-file call label', () => {
+  beforeAll(async () => {
+    await importCodeFile(engine, 'src/helper-example.ts', 'export function helperExample(n: number) {\n  return n + 1;\n}\n', { noEmbed: true });
+    await importCodeFile(engine, 'src/use-example.ts', "import { helperExample } from './helper-example.ts';\nexport function useExample() {\n  return helperExample(1);\n}\n", { noEmbed: true });
+  }, 60_000);
+
+  test('code-callers labels a cross-file caller as matched by name', async () => {
+    const { out } = await run(() => runCodeCallers(engine, ['helperExample', '--all-sources', '--no-json']));
+    expect(out).toContain('useExample  → helperExample  [unresolved (cross-file, matched by name)]');
+  });
+
+  test('code-callees labels the same edge the same way', async () => {
+    const { out } = await run(() => runCodeCallees(engine, ['useExample', '--all-sources', '--no-json']));
+    expect(out).toContain('useExample  → helperExample  [unresolved (cross-file, matched by name)]');
+  });
+});

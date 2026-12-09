@@ -24,6 +24,7 @@ import { proactiveEligibility } from './eligibility/registry.ts';
 import { compactTrustLabel, needsDataEnvelope, renderTrustedText, trustFields } from './eligibility/labels.ts';
 import { PAGE_MAX_BYTES } from './page-size-policy.ts';
 import { heldRowsForCaller } from './eligibility/fence-overlay.ts';
+import { CORE_BLOCK_FOOTER, CORE_BLOCK_HEADER_PREFIX } from './context/pack-headings.ts';
 
 export const CORE_DEFAULT_MAX_CHARS = 4000;
 export const CORE_MIN_MAX_CHARS = 500;
@@ -154,13 +155,13 @@ export interface CoreBlock {
   text: string;
   chars_used: number;
   chars_limit: number;
-  pages: Array<{ source_id: string; slug: string; title: string; chars: number }>;
+  pages: Array<{ source_id: string; slug: string; title: string; chars: number; revision?: string | null }>;
   truncated: boolean;
   omitted: Array<{ source_id: string; slug: string; reason: 'budget' | 'page_limit' | 'withheld' }>;
   revision: string;
 }
 
-export const CORE_BLOCK_FOOTER = 'Owner-designated pages, loaded in every session. Edit with edit_page (exact text, expected_revision) and keep them lean: detail belongs in linked pages. Only the owner adds or removes core pages (gbrain core add|remove).';
+export { CORE_BLOCK_FOOTER, CORE_BLOCK_HEADER_PREFIX };
 
 /** sha256 over the rendered pages and the limit, so any visible change moves it. */
 export function coreRevision(pages: readonly Pick<CorePage, 'source_id' | 'slug' | 'rendered' | 'priority'>[], maxChars: number): string {
@@ -202,7 +203,7 @@ export function renderCoreBlock(input: readonly CorePage[], opts: RenderCoreBloc
   if (kept.length === 0 && omitted.length === 0) {
     return { text: '', chars_used: 0, chars_limit: opts.maxChars, pages: [], truncated: false, omitted, revision };
   }
-  const lines: string[] = [`## Core memory (always loaded) — ${used.toLocaleString('en-US')}/${opts.maxChars.toLocaleString('en-US')} chars`];
+  const lines: string[] = [`${CORE_BLOCK_HEADER_PREFIX} — ${used.toLocaleString('en-US')}/${opts.maxChars.toLocaleString('en-US')} chars`];
   const notices = opts.notices ?? [];
   for (const n of notices.slice(0, MAX_NOTICE_LINES)) lines.push(`> ${n}`);
   if (notices.length > MAX_NOTICE_LINES) lines.push(`> +${notices.length - MAX_NOTICE_LINES} more remote edits; review with gbrain core diff`);
@@ -215,7 +216,10 @@ export function renderCoreBlock(input: readonly CorePage[], opts: RenderCoreBloc
   const text = `${lines.join('\n')}\n\n${body}${body ? '\n\n' : ''}${CORE_BLOCK_FOOTER}`;
   return {
     text, chars_used: used, chars_limit: opts.maxChars,
-    pages: kept.map(p => ({ source_id: p.source_id, slug: p.slug, title: p.title, chars: p.chars })),
+    pages: kept.map(p => ({
+      source_id: p.source_id, slug: p.slug, title: p.title, chars: p.chars,
+      ...(p.revision !== undefined ? { revision: p.revision } : {}),
+    })),
     truncated: overBudget.length > 0, omitted, revision,
   };
 }
@@ -240,6 +244,7 @@ export interface ListCorePagesOpts {
   /** GST-2957: the reader's OperationContext.remote; a reader whose fact reads are world-only (worldOnlyFacts) gets no held rows. */
   remote?: boolean;
 }
+
 
 /**
  * Live core pages. Bounded: the cap leaves headroom over CORE_MAX_PAGES so
@@ -274,7 +279,7 @@ export async function listCorePages(exec: RawExec, opts: ListCorePagesOpts = {})
     const omitRows = opts.remote === undefined ? undefined : await heldRowsForCaller(exec, opts.remote, { sourceId: r.source_id, slug: r.slug, compiled_truth: compiled });
     pages.push(toCorePage({
       source_id: r.source_id, slug: r.slug, title: r.title ?? r.slug, compiled_truth: compiled, ...(omitRows?.size ? { omitRows } : {}),
-      frontmatter: r.frontmatter,
+      frontmatter: r.frontmatter, revision: r.revision ?? null,
       ...(policy ? trustFields(r.trust_tier, r.write_origin) : {}),
     }));
   }

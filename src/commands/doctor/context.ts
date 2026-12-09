@@ -48,6 +48,8 @@ export interface DoctorEntry {
   engineChecks?: readonly string[];
   /** The lowest tier that runs this entry (default `standard`). */
   tier?: DoctorTier;
+  /** Entry only runs under `--scope=all` (skipped under `--scope=brain`). */
+  scopeAllOnly?: boolean;
   /**
    * #6696 B1: an `ops` entry whose reads go past counters, config and catalog on
    * PGLite. Under `--tier ops` on PGLite it reports `not_applicable` instead of

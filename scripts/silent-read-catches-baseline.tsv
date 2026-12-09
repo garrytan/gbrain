@@ -177,6 +177,8 @@ src/commands/doctor/checks/stale-embedding-effects.ts#staleEmbeddingEffectsCheck
 src/commands/doctor/checks/supersession-calibration.ts#runSupersessionCalibration	catch_empty	2
 src/commands/doctor/checks/supervisor-health.ts#runSupervisor	catch_empty	2
 src/commands/doctor/checks/sync-config-keys.ts#runSyncConfigKeys>stored	promise_catch_empty	1
+src/commands/doctor/checks/supervisor-health.ts#runSupervisor	capability_refusal_swallowed	1
+src/commands/doctor/checks/supervisor-health.ts#runSupervisor	catch_empty	3
 src/commands/doctor/checks/sync-failures.ts#checkRecordedSyncFailures	catch_empty	1
 src/commands/doctor/checks/timeline-history.ts#loadState	catch_empty	1
 src/commands/doctor/checks/transcript-archive.ts#checkTranscriptArchiveFreshness<anon@1>	catch_empty	1
@@ -192,6 +194,8 @@ src/commands/doctor/registry.ts#readEntryBudget	promise_catch_empty	1
 src/commands/doctor/remediate.ts#pendingMigrationsNotice	catch_empty	1
 src/commands/doctor/remediate.ts#pendingMigrationsNotice	promise_catch_empty	1
 src/commands/doctor/report-remote.ts#doctorReportRemote	catch_empty	2
+src/commands/doctor/report-remote.ts#doctorReportRemote	capability_refusal_swallowed	1
+src/commands/doctor/report-remote.ts#doctorReportRemote	catch_empty	3
 src/commands/doctor/schema-pack-checks.ts#checkSchemaPackActive	catch_empty	1
 src/commands/doctor/skill-checks.ts#skillPreconditionsCheck	catch_empty	1
 src/commands/doctor/skill-checks.ts#skillPreconditionsCheck>countPages	catch_empty	1
@@ -588,7 +592,6 @@ src/core/content-drift-sweep.ts#runContentDriftSweep	promise_catch_empty	1
 src/core/content-repair/llm.ts#fileConfig	catch_empty	1
 src/core/content-repair/llm.ts#resolveContentRepairModelWithSource>read	promise_catch_empty	1
 src/core/content-sanity-literals.ts#loadOperatorLiterals	catch_empty	1
-src/core/context-engine.ts#createGBrainContextEngine>assemble	catch_empty	2
 src/core/context-engine.ts#createGBrainContextEngine>pollManifest<anon@1>	catch_empty	1
 src/core/context-engine.ts#createGBrainContextEngine>runCompactCheckpoint	catch_empty	1
 src/core/context-engine.ts#loadJsonFile	catch_empty	1
@@ -597,9 +600,6 @@ src/core/context-engine.ts#resolveTodayTasks	catch_empty	1
 src/core/context/capture-consent.ts#withoutOffPeriodTurns	catch_empty	1
 src/core/context/checkpoint-harvest.ts#readReceipt	catch_empty	1
 src/core/context/checkpoint-harvest.ts#runOne	catch_empty	1
-src/core/context/compile-view.ts#compileView	promise_catch_empty	1
-src/core/context/compiled-core.ts#readCompiledCoreRecords	catch_empty	1
-src/core/context/compiled-core.ts#updateCompiledCoreRecord	catch_empty	1
 src/core/context/corpus-segments.ts#gcCorpusArtifacts	catch_empty	2
 src/core/context/corpus-segments.ts#gcCorpusArtifacts<anon@1>	catch_empty	1
 src/core/context/corpus-segments.ts#gcCorpusTurnFiles	catch_empty	2
@@ -622,7 +622,6 @@ src/core/context/hook-heartbeat.ts#readMemorableConsent	catch_empty	1
 src/core/context/hook-heartbeat.ts#recordAndRelayReceipt	catch_empty	1
 src/core/context/hook-heartbeat.ts#writeHeartbeat	catch_empty	1
 src/core/context/openclaw-core.ts#coreTrustIdentity	catch_empty	1
-src/core/context/openclaw-core.ts#createOpenClawCoreLane>additions	catch_empty	1
 src/core/context/openclaw-core.ts#createOpenClawCoreLane>fetchCore<anon@2>	catch_empty	1
 src/core/context/openclaw-core.ts#refreshCoreFromEngine	promise_catch_empty	1
 src/core/context/pressure.ts#readPressureGate	promise_catch_empty	3
@@ -633,7 +632,6 @@ src/core/context/proactive-brief.ts#briefEnabled	catch_empty	1
 src/core/context/proactive-brief.ts#counterpartyEmails	promise_catch_empty	1
 src/core/context/proactive-brief.ts#googleSources	catch_empty	1
 src/core/context/recall-needed.ts#fireRetrieval	promise_catch_empty	1
-src/core/context/reflex.ts#buildReflexAddition	catch_empty	1
 src/core/context/reflex.ts#warmReflex	catch_empty	1
 src/core/context/resolve-ipc.ts#ensureIpcSecretAtPath	catch_empty	1
 src/core/context/resolve-ipc.ts#readIpcSecret	catch_empty	1
@@ -812,7 +810,6 @@ src/core/filing-audit.ts#parseFrontmatter	catch_empty	1
 src/core/friction.ts#readTranscriptAt	catch_empty	1
 src/core/function-search-path.ts#pinTempLast	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/funnel.ts#recordFunnelEvent	catch_empty	1
-src/core/gbrain-env-file.ts#loadGbrainEnvFile	catch_empty	1
 src/core/generations/config.ts#readGenerationsConfig>read	promise_catch_empty	1
 src/core/git-first-commit.ts#gitFirstCommitDates	catch_empty	1
 src/core/git-remote.ts#gitStateExists	catch_empty	1
@@ -1360,6 +1357,8 @@ src/core/search/query-intent.ts#loadEngineIntentPatterns	catch_empty	1
 src/core/search/remote-page-cap.ts#remotePageCap	promise_catch_empty	1
 src/core/search/saved-facts-match.ts#headStems	promise_catch_empty	1
 src/core/search/slot-ends.ts#applySlotEnds	promise_catch_empty	1
+src/core/search/saved-facts-match.ts#matchingSavedFacts	capability_refusal_swallowed	1
+src/core/search/telemetry.ts#TelemetryWriter.flush<anon@1>	capability_refusal_swallowed	1
 src/core/search/telemetry.ts#TelemetryWriter.flush<anon@1>	catch_empty	1
 src/core/search/telemetry.ts#readGraphSignalsStats	catch_empty	1
 src/core/search/telemetry.ts#readGraphSignalsStats	promise_catch_empty	2
@@ -1482,6 +1481,7 @@ src/core/skills/resolver/session.ts#gcSessionsAsync	catch_empty	1
 src/core/skills/resolver/session.ts#historyShrank	catch_empty	1
 src/core/skills/resolver/sources.ts#pluginNamespace	catch_empty	1
 src/core/skills/resolver/sources.ts#readSmallJson	catch_empty	1
+src/core/slack/slack-source.ts#runSlackSyncInner	capability_refusal_swallowed	2
 src/core/slack/slack-source.ts#runSlackSyncInner	promise_catch_empty	1
 src/core/source-health.ts#computeAllSourceMetrics	promise_catch_empty	1
 src/core/source-health.ts#computeAllSourceMetrics<anon@3>	promise_catch_empty	1

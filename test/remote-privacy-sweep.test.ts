@@ -379,12 +379,6 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   run_doctor: 'ok',
   get_brain_health: 'ok', // bands only: counts as ranges, no slugs or stored text
   get_ingest_log: 'ok',
-  code_callers: 'error',
-  code_callees: 'error',
-  code_def: 'error',
-  code_refs: 'error',
-  code_blast: 'error',
-  code_flow: 'error',
   schema_lint: 'ok',
   schema_explain_type: 'error',
   schema_review_orphans: 'ok',

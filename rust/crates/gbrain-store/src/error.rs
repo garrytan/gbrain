@@ -86,6 +86,11 @@ pub const MANAGED_WRITER_GUARD: &str = "managed_writer_guard";
 /// A write whose transaction passed a drain lease fence while the lock expired, was released or
 /// was taken by another holder (`write_scope.rs`). The message is the lock id; nothing was written.
 pub const LEASE_LOST: &str = "lease_lost";
+/// An open that keeps the format number (`OpenOptions::keep_seed_format`) found a store this build would upgrade: one an
+/// older build wrote, a partial seed or not. No record was written, so the build that wrote it still opens it (a
+/// record file a crash left open gets redb's own recovery first, which rewrites pages but no record). The message names
+/// the store's format number and this build's.
+pub const FORMAT_UPGRADE_REFUSED: &str = "format_upgrade_refused";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreError {

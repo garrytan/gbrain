@@ -68,6 +68,11 @@ impl Store {
             if out.len() >= q.page_batch {
                 break;
             }
+            if page.frontmatter.contains_key("quarantine")
+                || crate::generations::needs_rederive::is_marked(&*read, "pages", page.id)?
+                || crate::sources::read_source(&*read, &page.source_id)?.is_some_and(|s| s.archived) {
+                continue;
+            }
             let mut shaped = q.types.contains(&page.page_type);
             if !shaped {
                 for pattern in &q.slug_patterns {
@@ -81,7 +86,7 @@ impl Store {
                 continue;
             }
             let in_scope = match (&q.source_ids, &q.source_id) {
-                (Some(ids), _) if !ids.is_empty() => ids.contains(&page.source_id),
+                (Some(ids), _) => ids.contains(&page.source_id),
                 (_, Some(id)) => *id == page.source_id,
                 _ => true,
             };

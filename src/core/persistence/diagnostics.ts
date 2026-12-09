@@ -160,7 +160,7 @@ export async function readWriterDiagnostics(engine: BrainEngine) {
   // The six row sets in one typed read (engine-sql/writer-status.ts). #6278: the operation and intent kind say which
   // budget applies; the owner process comes from the live claim's stamp. #5974: the failures are the trusted-admin
   // view of database refusals, including owner-only source ids and the executing build.
-  const { worktrees, counters, blockers: blockerRows, queue, effects, failures } = await engine.readWriterDiagnosticRows(
+  const { worktrees, counters, blockers: blockerRows, queue, effects, failures, fast_import_active_count, pinned_git_effects_active_count } = await engine.readWriterDiagnosticRows(
     abandonedClaimCutoff(engine)?.toISOString() ?? null, ['fence', ...SOURCE_CHANGED_ORIGINS]);
   const blockers = blockerRows as Array<typeof blockerRows[number] & { state: WriteRequestState } & Omit<ClaimRow, 'state'>>;
   // GST-3519: heartbeat_at changes only on a claim and a consumer's clean stop, so it reads as a frozen heartbeat while the owner works;
@@ -195,7 +195,7 @@ export async function readWriterDiagnostics(engine: BrainEngine) {
     ? 'The process that answered has no resident consumer (a one-shot CLI, for example); another process may own writes. See worktrees and bindings for ownership.'
     : 'The resident consumer of the process that answered this status.' };
   return { ...brain, sampled_at: new Date().toISOString(), publication_concurrency: publicationConcurrency(engine),
-    local_process_ingress, worktrees: worktreeRows, counters, queue, effects,
+    local_process_ingress, worktrees: worktreeRows, counters, queue, effects, fast_import_active_count, pinned_git_effects_active_count,
     limits: Object.fromEntries(Object.entries(limits).filter(([, value]) => Number.isFinite(value))), capacity: capacityDiagnostics(counters, limits), preparation_policy,
     recent_failures: failures.map(row => ({ ...row, next_action: recentFailureNextAction(row) })),
     backend_visibility: backends.visibility,

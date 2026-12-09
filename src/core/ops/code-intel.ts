@@ -337,10 +337,13 @@ const codeReadOperations: Operation[] = [
 ];
 
 // Raw code fragments and cached traversals do not yet support the complete
-// remote read policy. Suspend this optional surface before touching storage.
+// remote read policy. Mark localOnly so remote MCP catalogs and discovery never
+// advertise suspended tools, and keep the fail-closed in-handler ctx.remote
+// guard as defense in depth before touching storage.
 export const codeIntelOperations: Operation[] = [
   ...codeReadOperations.map((op): Operation => ({
     ...op,
+    localOnly: true,
     description: `${op.description} Temporarily available only to trusted local CLI callers; agent-facing code reads are suspended.`,
     handler: async (ctx, params) => {
       if (ctx.remote !== false) throw codeReadRefusal(ctx, op, params);

@@ -79,7 +79,9 @@ names to the transaction's handle (the six trust settings and the three attribut
 `src/core/rust-engine/store-members/transactions.ts`). The scope and protocol settings stay on the transaction in
 TypeScript, and `gbrain.guest_note` and `gbrain.topology_change` refuse there, though the store itself accepts all
 thirteen. The transaction clears the context when it ends, at commit and at rollback, and a savepoint rollback sets
-the names it holds back to what they were when the savepoint opened.
+the names it holds back to what they were when the savepoint opened. Both members check the transaction first, in the same store call:
+a rollback-only transaction refuses `invalid_state` (as the SQL engines refuse with 25P02) and an ended one
+`store_closed`, before any name is read or set.
 
 ## Rust guesses and gaps (1x parity)
 

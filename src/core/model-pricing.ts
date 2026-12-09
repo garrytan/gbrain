@@ -162,6 +162,12 @@ export const ANTHROPIC_CACHE_READ_MULT_OVERRIDES: Record<string, number> = {
 };
 
 /**
+ * Version stamp for CANONICAL_PRICING (shared across local usage ledgers and
+ * pricing responses; bump whenever a rate or tier in CANONICAL_PRICING changes).
+ */
+export const CANONICAL_PRICING_VERSION = '2026-12-07.v1' as const;
+
+/**
  * Canonical price table. Keys are provider-prefixed (`provider:model`),
  * matching the exact id strings consumers pass. One physical model may carry
  * more than one key when a provider ships multiple id spellings (e.g.

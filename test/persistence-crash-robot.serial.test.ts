@@ -344,7 +344,7 @@ describe('lock order', () => {
   }, 120_000);
 });
 
-// TODOS.md "A held sync lock reaches agents as internal_error": fails until the agent rows map the lock errors.
+// TODOS.md "A held sync lock reaches agents as internal_error" (open bugs pinned by a skipped test): fails until the agent rows map the lock errors.
 test.skip('a held sync lock reaches agents as the retryable sync_in_progress code', () => {
   const envelope = toAgentError(new LockUnavailableError('gbrain-sync:robot-gh'), { transport: 'http', op: 'sync_brain', mutating: true,
     idempotent: true, outcome: 'unknown', render: dispatchRenderContext({ transport: 'http', remote: true } as DispatchOpts) });

@@ -130,18 +130,43 @@ describe('#6333 shadow: same-page rewording counter, never a drop', () => {
     expect(r.would_dedup_same_page ?? 0).toBe(0);
   });
 
-  // Measured false positives: `claimsDiverge` guards negation, numbers,
-  // dates and amounts only, so each correction below is counted as a
-  // would-be duplicate. The rows are still inserted (no drop path); the
-  // pinned counts are the published false-drop rate (3/3) that keeps the
-  // automatic drop out of this wave.
-  const negatives: Array<[string, string, string]> = [
-    ['lisbon-porto', 'Alice Example lives in Lisbon', 'Alice Example lives in Porto'],
+  // sb2-02 (GST-5459): mid-sentence proper-noun discriminator vetoes
+  // Lisbon→Porto under default `facts.dedup_veto = on`, clearing that false
+  // positive while shadow/off modes preserve pre-veto comparability.
+  test('negative lisbon-porto: mid-sentence proper-noun veto blocks the false rewording count while shadow mode preserves it', async () => {
+    const slug = 'meetings/negative-lisbon-porto-example';
+    const before = 'Alice Example lives in Lisbon';
+    const after = 'Alice Example lives in Porto';
+    await extractOnce(slug, before);
+    const r = await extractOnce(slug, after);
+    expect(r.inserted).toBe(1);
+    expect(r.duplicate).toBe(0);
+    expect(r.fact_ids).toHaveLength(1);
+    const rows = await activeRows(slug);
+    expect(rows.map((x) => x.fact)).toEqual([before, after]);
+    expect(r.would_dedup_same_page ?? 0).toBe(0);
+
+    await engine.setConfig('facts.dedup_veto', 'shadow');
+    try {
+      const shadowSlug = 'meetings/negative-stripe-adyen-shadow-example';
+      await extractOnce(shadowSlug, 'Alice Example prefers Stripe');
+      const shadowed = await extractOnce(shadowSlug, 'Alice Example prefers Adyen');
+      expect(shadowed.inserted).toBe(1);
+      expect(shadowed.would_dedup_same_page ?? 0).toBe(1);
+    } finally {
+      await engine.unsetConfig('facts.dedup_veto');
+    }
+  });
+
+  // Honest residual misses: common everyday words (approved→rejected,
+  // email→phone) are not rare discriminators, so they remain documented
+  // false positives on the shadow counter (both rows kept, never dropped).
+  const residualNegatives: Array<[string, string, string]> = [
     ['approved-rejected', 'Alice Example approved the example vendor contract', 'Alice Example rejected the example vendor contract'],
     ['email-phone', 'Alice Example prefers to be reached by email', 'Alice Example prefers to be reached by phone'],
   ];
-  for (const [name, before, after] of negatives) {
-    test(`negative ${name}: the correction is inserted, never dropped; the counter pins the measured false positive`, async () => {
+  for (const [name, before, after] of residualNegatives) {
+    test(`negative ${name}: common-word flip remains an honest residual false positive (both rows kept)`, async () => {
       const slug = `meetings/negative-${name}-example`;
       await extractOnce(slug, before);
       const r = await extractOnce(slug, after);

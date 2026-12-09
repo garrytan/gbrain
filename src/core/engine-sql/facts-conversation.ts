@@ -358,17 +358,56 @@ export async function lockPageById(raw: EngineRawRead, pageId: number): Promise<
 
 export interface ClearedRelinkedFactRow { fact: string; entity_slug: string; context: string; carried: boolean }
 
+/** The active extractor rows a publication is retiring and may therefore carry forward. */
+export type ClearedRelinkedFactsScope =
+  | { kind: 'none' }
+  | { kind: 'all' }
+  | { kind: 'windows'; replace: readonly string[]; live: readonly string[] | null };
+
+export interface ClearedRelinkedFactsQuery {
+  facts: readonly string[];
+  activeScope?: ClearedRelinkedFactsScope;
+}
+
 /**
  * The page's expired conversation facts, newest first (#10443: expired rows are kept as history, so the caller takes each claim's
  * newest prior row). `carried` marks a row a relink had linked to a still-live entity page, whose entity a replacement inherits.
  */
-export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string): Promise<ClearedRelinkedFactRow[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT f.fact, f.entity_slug, f.context, (${trustedSql(RELINKED_DERIVED_ROW)}
+export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string,
+  query?: ClearedRelinkedFactsQuery): Promise<ClearedRelinkedFactRow[]> {
+  const params: unknown[] = [sourceId, slug];
+  const factsFilter = query?.facts.length ? (params.push([...query.facts]), ` AND f.fact = ANY($${params.length}::text[])`) : '';
+  let expiryFilter = ' AND f.expired_at IS NOT NULL';
+  let retiringActiveSql = 'FALSE';
+  let carryEligibleSql = 'TRUE';
+  const scope = query?.activeScope;
+  if (scope) {
+    expiryFilter = '';
+    if (scope.kind === 'all') {
+      retiringActiveSql = 'f.expired_at IS NULL';
+    } else if (scope.kind === 'none') {
+      carryEligibleSql = 'f.expired_at IS NOT NULL';
+    } else {
+      const activeParts: string[] = [];
+      if (scope.replace.length > 0) {
+        params.push([...scope.replace]);
+        activeParts.push(`(f.source_window IS NOT NULL AND ${WINDOW_KEY_SQL} = ANY($${params.length}::text[]))`);
+      }
+      if (scope.live !== null) {
+        params.push([...scope.live]);
+        activeParts.push(`(f.source_window IS NULL OR NOT (${WINDOW_KEY_SQL} = ANY($${params.length}::text[])))`);
+      }
+      retiringActiveSql = activeParts.length > 0 ? `(f.expired_at IS NULL AND (${activeParts.join(' OR ')}))` : 'FALSE';
+      carryEligibleSql = `(f.expired_at IS NOT NULL OR ${retiringActiveSql})`;
+    }
+  }
+  return raw<ClearedRelinkedFactRow>(
+    `SELECT f.fact, f.entity_slug, f.context, (${carryEligibleSql} AND ${RELINKED_DERIVED_ROW}
         AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried
       FROM facts f
-      WHERE f.source_id = ${sourceId} AND f.source_markdown_slug = ${slug} AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NOT NULL
-      ORDER BY f.id DESC`);
-  return raw<ClearedRelinkedFactRow>(text, params);
+      WHERE f.source_id = $1 AND f.source_markdown_slug = $2${factsFilter}
+        AND f.source LIKE 'cli:extract-conversation-facts%'${expiryFilter}
+      ORDER BY (CASE WHEN ${retiringActiveSql} THEN 0 ELSE 1 END), f.id DESC`, params);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

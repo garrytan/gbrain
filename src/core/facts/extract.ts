@@ -33,6 +33,9 @@ import { resolveModelDetailed, type ResolveSource } from '../model-config.ts';
 import { normalizeModelId, splitProviderModelId } from '../model-id.ts';
 import type { BrainEngine, NewFact, FactKind, FactAttribution } from '../engine.ts';
 import { normalizeExtractedMetricLabel } from './extract-from-fence.ts';
+import { classifyNoiseTurn, isAgentMetaTalk } from '../transcripts/agent-noise-scrubber.ts';
+import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
+import { CHANGE_CUE } from './slots.ts';
 import { isNullLikeEntity } from './write-single.ts';
 import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 
@@ -219,12 +222,13 @@ export const JUNK_FACT_PATTERNS: readonly RegExp[] = [
  * is exempt from the plan-narration arm only — meta-narration and provider
  * error strings are junk whatever the model labelled them.
  */
-export function isJunkFact(text: string, kind?: string): boolean {
+export function isJunkFact(text: string, kind?: string, opts?: { metaTalk?: boolean }): boolean {
   const t = text.trim();
   if (!t) return true;
-  return JUNK_FACT_PATTERNS.some(
+  if (JUNK_FACT_PATTERNS.some(
     (rx) => !(kind === 'commitment' && rx === PLAN_NARRATION_PATTERN) && rx.test(t),
-  );
+  )) return true;
+  return (opts?.metaTalk ?? true) && kind !== 'commitment' && isAgentMetaTalk(t);
 }
 
 export async function isJunkFilterEnabled(engine?: BrainEngine): Promise<boolean> {
@@ -387,6 +391,11 @@ function renderExtractorSystem(admitsLow: boolean): string {
     '- "fact": objective claim that doesn\'t fit the above.',
     '- Skip greetings, operational chatter, and questions ("how does X work?" is not a fact).',
     '- One fact per atomic claim. Cap at 10 facts per turn.',
+    '- When a turn has many claims, prioritize durable state changes, updates, and corrections about named',
+    '  people, companies, organizations, projects, teams, or products (moves, relocations, headquarters,',
+    '  employers, jobs, roles, promotions, leadership, owners, vendors, prices, plans, budgets, status)',
+    '  ahead of routine troubleshooting, hobby details, or assistant advice. Never drop a brief or off-topic',
+    '  update about a named entity embedded in an unrelated conversation.',
     '- entity = a canonical slug (e.g. "people/alice-example", "companies/acme", "travel") when known,',
     '  else a display name the caller can canonicalize, else null when no entity is implied.',
     '- Unknown speakers: turns are prefixed "<speaker> (<ts>): <text>". If the speaker is an',
@@ -399,7 +408,8 @@ function renderExtractorSystem(admitsLow: boolean): string {
     '  * "high": Life events (separation, death, birth, hospitalization), major commitments',
     '    ("I\'m leaving YC", "I gave up alcohol"), relationship status changes, health changes,',
     '    emotional breakthroughs, financial decisions. Extract immediately.',
-    '  * "medium": Durable preferences, beliefs, strong opinions that reveal character.',
+    '  * "medium": Durable preferences, beliefs, strong opinions that reveal character, and durable',
+    '    facts or state updates about named entities (moves, jobs, roles, leadership, vendors, pricing, status).',
     '    Can wait for batch processing.',
     '  * "low": Logistical noise, restaurant orders, routine scheduling, "we\'re at X place".',
     admitsLow
@@ -612,6 +622,38 @@ export class FactsExtractionError extends Error {
   }
 }
 
+type ScrubberCache = { value: Awaited<ReturnType<typeof resolveNoiseScrubberConfig>> | null };
+
+async function scrubTurnBeforeCap(
+  turnText: string,
+  engine: BrainEngine | undefined,
+  cache: ScrubberCache,
+): Promise<{ ok: true; text: string; skip: boolean } | { ok: false; error: Error }> {
+  const cls = classifyNoiseTurn(turnText, { trustedAssistant: false });
+  if (!cls.noise && cls.spans.length === 0) return { ok: true, text: turnText, skip: false };
+  cache.value = await resolveNoiseScrubberConfig(engine);
+  if (cache.value.modeReadError) {
+    return { ok: false, error: new Error('Failed to read facts.agent_noise_scrubber from database config') };
+  }
+  if (cache.value.mode !== 'on') return { ok: true, text: turnText, skip: false };
+  return { ok: true, text: cls.scrubbed, skip: cls.noise };
+}
+
+async function isJunkCandidateWithScrubber(
+  factText: string,
+  kind: FactKind,
+  engine: BrainEngine | undefined,
+  cache: ScrubberCache,
+): Promise<{ junk: boolean; error?: Error }> {
+  if (isJunkFact(factText, kind, { metaTalk: false })) return { junk: true };
+  if (kind === 'commitment' || !isAgentMetaTalk(factText)) return { junk: false };
+  cache.value ??= await resolveNoiseScrubberConfig(engine);
+  if (cache.value.modeReadError) {
+    return { junk: false, error: new Error('Failed to read facts.agent_noise_scrubber from database config') };
+  }
+  return { junk: cache.value.mode === 'on' };
+}
+
 /** Strict extraction contract for callers that persist completion authority. */
 export async function extractFactsFromTurnWithOutcome(
   input: ExtractInput,
@@ -619,8 +661,13 @@ export async function extractFactsFromTurnWithOutcome(
   if (input.isDreamGenerated) return { ok: true, facts: [] };
   if (!input.turnText) return { ok: true, facts: [] };
 
+  const scrubberCache: ScrubberCache = { value: null };
+  const preScrub = await scrubTurnBeforeCap(input.turnText, input.engine, scrubberCache);
+  if (!preScrub.ok) return { ok: false, reason: 'provider_error', error: preScrub.error };
+  if (preScrub.skip) return { ok: true, facts: [] };
+  const turnSource = preScrub.text;
   // Anti-loop + sanitization of the prompt copy only (#7125).
-  const rawTurn = input.turnText.slice(0, MAX_TURN_TEXT_CHARS);
+  const rawTurn = turnSource.slice(0, MAX_TURN_TEXT_CHARS);
   let cleaned = rawTurn;
   for (const p of INJECTION_PATTERNS) cleaned = cleaned.replace(p.rx, p.replacement);
   cleaned = cleaned.trim();
@@ -795,7 +842,13 @@ export async function extractFactsFromTurnWithOutcome(
   // never has its fact text sent to the provider.
   const { factEmbeddingDisabled } = await import('../embedding-disabled.ts');
   const embedFacts = input.embedding !== null && (input.embedding !== undefined || !await factEmbeddingDisabled(input.engine));
-  for (const candidate of parsedRaw.slice(0, cap)) {
+  const admittedRaw = input.notabilityAdmission
+    ? parsedRaw.filter(c => {
+        const tier = ['high', 'medium', 'low'].includes(c.notability ?? '') ? c.notability as FactNotability : null;
+        return tier != null && input.notabilityAdmission!.allowed.includes(tier);
+      })
+    : parsedRaw;
+  for (const candidate of selectCandidatesWithinCap(admittedRaw, cap)) {
     if (input.abortSignal?.aborted) {
       const e = new Error('aborted');
       e.name = 'AbortError';
@@ -813,9 +866,10 @@ export async function extractFactsFromTurnWithOutcome(
     // #3852: deterministic junk gate (plan narration / error strings /
     // meta-chatter). Deliberately narrow; kill-switch via config. Kind-aware
     // so a first-person commitment is not mistaken for assistant narration.
-    if (junkFilterOn && isJunkFact(factText, kind)) {
-      junkSkipped++;
-      continue;
+    if (junkFilterOn) {
+      const junkCheck = await isJunkCandidateWithScrubber(factText, kind, input.engine, scrubberCache);
+      if (junkCheck.error) return { ok: false, reason: 'provider_error', model, error: junkCheck.error };
+      if (junkCheck.junk) { junkSkipped++; continue; }
     }
 
     const confidence = clampConfidence(candidate.confidence, missingConfidence);
@@ -921,6 +975,38 @@ export async function extractFactsFromTurn(input: ExtractInput): Promise<Extract
     return [];
   }
   return outcome.facts;
+}
+
+const GENERIC_SELF_ENTITY_RE = /^(?:user|assistant|owner|self|me)$/i;
+
+/**
+ * Deterministic salience-preserving cap selection: when the model returns more candidates than `cap`,
+ * keep durable named-entity facts/updates and higher-notability claims ahead of low-notability routine
+ * chatter or assistant advice, while preserving original relative order among kept candidates.
+ * No-op when `candidates.length <= cap`.
+ */
+export function selectCandidatesWithinCap<T extends Pick<RawExtracted, 'fact' | 'entity' | 'notability' | 'attributed_to'>>(
+  candidates: readonly T[],
+  cap: number,
+): T[] {
+  if (candidates.length <= cap) return [...candidates];
+  const score = (c: T): number => {
+    const rawEntity = c.entity?.trim() ?? '';
+    const hasNamedEntity = !!rawEntity
+      && !isUnknownSpeakerLabel(rawEntity)
+      && !isNullLikeEntity(rawEntity)
+      && !GENERIC_SELF_ENTITY_RE.test(rawEntity);
+    const tierBase = c.notability === 'high' ? 16 : c.notability === 'low' ? 0 : 8;
+    const hasChangeCue = CHANGE_CUE.test(c.fact);
+    const assistantPenalty = c.attributed_to === 'assistant' ? 1 : 0;
+    return tierBase
+      + (hasNamedEntity ? 4 : 0)
+      + (hasChangeCue ? 2 : 0)
+      - assistantPenalty;
+  };
+  const ranked = candidates.map((item, idx) => ({ item, idx, s: score(item) }));
+  ranked.sort((a, b) => b.s - a.s || a.idx - b.idx);
+  return ranked.slice(0, cap).sort((a, b) => a.idx - b.idx).map(r => r.item);
 }
 
 interface RawExtracted {

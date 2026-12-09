@@ -366,6 +366,76 @@ describe('extract_facts cycle phase tail', () => {
   });
 });
 
+describe('S9 calibrated cosine band defaults in runConflictSweep (GST-5434)', () => {
+  function unitVec(cosWithE0: number, dims: number): string {
+    const v = new Array<number>(dims).fill(0);
+    v[0] = cosWithE0;
+    v[1] = Math.sqrt(Math.max(0, 1 - cosWithE0 * cosWithE0));
+    return '[' + v.join(',') + ']';
+  }
+
+  async function insertEmbeddedFact(target: PGLiteEngine, model: string, dims: number, fact: string, cos: number): Promise<number> {
+    const [r] = await target.executeRaw<{ id: number }>(
+      `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, embedding, embedding_model, embedded_text_hash, created_at)
+       VALUES ('default', $1, $2, 'fact', 'world', 'explicit', $3::vector, $4, md5($2), now() - interval '10 minutes')
+       RETURNING id`,
+      [SLUG, fact, unitVec(cos, dims), model],
+    );
+    return Number(r!.id);
+  }
+
+  test('sweeps subtle contradiction at 0.67 for openai:text-embedding-3-large@1536 and 0.72 for voyage:voyage-4@1024, and honors cosine_bands override', async () => {
+    // 1) 1536d openai:text-embedding-3-large on the shared 1536d engine
+    await insertEmbeddedFact(engine, 'openai:text-embedding-3-large', 1536, 'Alice lives in Boston', 1.0);
+    await insertEmbeddedFact(engine, 'openai:text-embedding-3-large', 1536, 'Alice relocated to Denver', 0.67);
+    await setConfig(ON);
+    transport(() => P(0.1, 0.85, 0.05));
+
+    const oaiCalibrated = await runConflictSweep(engine, { since: 0, now: LATER });
+    expect(oaiCalibrated.pairs).toBe(1);
+    expect(oaiCalibrated.proposals).toBe(1);
+
+    // Override back to 0.80 -> subtle 0.67 pair no longer enters the sweep
+    for (const table of ['decide_proposals', 'decision_receipts', 'facts']) await engine.executeRaw(`DELETE FROM ${table}`);
+    await insertEmbeddedFact(engine, 'openai:text-embedding-3-large', 1536, 'Alice lives in Boston', 1.0);
+    await insertEmbeddedFact(engine, 'openai:text-embedding-3-large', 1536, 'Alice relocated to Denver', 0.67);
+    await setConfig({
+      'decide.slots.conflict.cosine_bands': JSON.stringify({
+        'openai:text-embedding-3-large@1536': { min: 0.8, max: null },
+      }),
+    });
+    const oaiOverridden = await runConflictSweep(engine, { since: 0, now: LATER });
+    expect(oaiOverridden.pairs).toBe(0);
+    expect(oaiOverridden.proposals).toBe(0);
+
+    // 2) 1024d voyage:voyage-4 on a dedicated 1024d brain (temp database_path skips any 1536d snapshot restore)
+    const vDir = mkdtempSync(join(tmpdir(), 'gbrain-conflict-sweep-1024-'));
+    const vEngine = new PGLiteEngine();
+    await vEngine.connect({ database_path: vDir });
+    try {
+      await vEngine.initSchema({ embedding: { dimensions: 1024, model: 'voyage:voyage-4' } });
+      for (const [k, v] of Object.entries(ON)) await vEngine.setConfig(k, v);
+      await insertEmbeddedFact(vEngine, 'voyage:voyage-4', 1024, 'Alice works at Acme', 1.0);
+      await insertEmbeddedFact(vEngine, 'voyage:voyage-4', 1024, 'Alice joined Globex', 0.72);
+
+      const vCalibrated = await runConflictSweep(vEngine, { since: 0, now: LATER });
+      expect(vCalibrated.pairs).toBe(1);
+      expect(vCalibrated.proposals).toBe(1);
+
+      for (const table of ['decide_proposals', 'decision_receipts', 'facts']) await vEngine.executeRaw(`DELETE FROM ${table}`);
+      await insertEmbeddedFact(vEngine, 'voyage:voyage-4', 1024, 'Alice works at Acme', 1.0);
+      await insertEmbeddedFact(vEngine, 'voyage:voyage-4', 1024, 'Alice joined Globex', 0.72);
+      await vEngine.setConfig('decide.slots.conflict.cosine_bands', JSON.stringify({ 'voyage:voyage-4@1024': { min: 0.8, max: null } }));
+      const vOverridden = await runConflictSweep(vEngine, { since: 0, now: LATER });
+      expect(vOverridden.pairs).toBe(0);
+      expect(vOverridden.proposals).toBe(0);
+    } finally {
+      await vEngine.disconnect();
+      rmSync(vDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('gbrain decide sweep --json (golden)', () => {
   test('prints the counts', async () => {
     await remember('[g1][v1] Alice leads research');

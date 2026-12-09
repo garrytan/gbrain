@@ -1,6 +1,7 @@
 //! The store format registry (`rust/docs/store/format.md`) and the code agree, so two branches
 //! cannot ship one format number: the second claim fails here or collides in the table.
 
+use gbrain_store::format::OLDER_SEEDED_FORMATS;
 use gbrain_store::{FORMAT_VERSION, FORMAT_VERSIONS, SEEDED_FORMAT_VERSION};
 
 const REGISTRY: &str = include_str!(concat!(
@@ -76,8 +77,9 @@ fn the_registry_numbers_every_format_once_in_order() {
             row.status == "shipped"
                 || row.status == "reserved"
                 || row.status == "allotted"
-                || row.status == "seeded",
-            "format {} has status {:?}; use shipped, reserved, allotted (a number the trunk holds for another branch) or seeded",
+                || row.status == "seeded"
+                || row.status == "seeded-older",
+            "format {} has status {:?}; use shipped, reserved, allotted (a number the trunk holds for another branch), seeded or seeded-older (an earlier seeded number this build only upgrades)",
             row.format,
             row.status
         );
@@ -89,31 +91,39 @@ fn the_registry_numbers_every_format_once_in_order() {
     }
 }
 
-/// 19 is the seeded-store number: one `seeded` row, and the native line never takes it. A build of the native line
-/// that listed 19 would open a seeded store and read it without its row marks.
+/// 26 is the seeded-store number: one `seeded` row, and the native line never takes it. A build of the native line
+/// that listed it would open a seeded store and read it without its row marks. 19, the seeded number of the format-20
+/// line, is the one `seeded-older` row: this build opens it only to upgrade it to 26.
 #[test]
 fn the_seeded_number_has_exactly_one_row_of_its_own() {
     let rows = rows();
-    let seeded: Vec<u32> = rows
-        .iter()
-        .filter(|row| row.status == "seeded")
-        .map(|row| row.format)
-        .collect();
+    let with = |status: &str| -> Vec<u32> {
+        rows.iter()
+            .filter(|row| row.status == status)
+            .map(|row| row.format)
+            .collect()
+    };
     assert_eq!(
-        seeded,
+        with("seeded"),
         [SEEDED_FORMAT_VERSION],
         "the registry needs exactly one seeded row, and it must be SEEDED_FORMAT_VERSION ({SEEDED_FORMAT_VERSION})"
     );
-    assert_eq!(SEEDED_FORMAT_VERSION, 19, "the seeded-store number is 19");
+    assert_eq!(SEEDED_FORMAT_VERSION, 26, "the seeded-store number is 26");
     assert_ne!(
         FORMAT_VERSION, SEEDED_FORMAT_VERSION,
         "the native line must never take the seeded-store number"
     );
+    let older: Vec<u32> = OLDER_SEEDED_FORMATS.iter().map(|(s, _)| *s).collect();
+    assert_eq!(
+        with("seeded-older"),
+        older,
+        "every older seeded number this build upgrades has a seeded-older row"
+    );
     assert!(
         REGISTRY.contains(
-            "Seeded shadow stores only; never add 19 to a native `FORMAT_VERSIONS` list."
+            "Seeded shadow stores only; never add 26 to a native `FORMAT_VERSIONS` list."
         ),
-        "the seeded row must say that 19 never joins a native FORMAT_VERSIONS list"
+        "the seeded row must say that 26 never joins a native FORMAT_VERSIONS list"
     );
 }
 
@@ -133,12 +143,14 @@ fn format_version_is_the_last_shipped_row() {
     // The formats a build opens are the shipped rows and the seeded row, in order.
     let opened: Vec<u32> = rows
         .iter()
-        .filter(|row| row.status == "shipped" || row.status == "seeded")
+        .filter(|row| {
+            row.status == "shipped" || row.status == "seeded" || row.status == "seeded-older"
+        })
         .map(|row| row.format)
         .collect();
     assert_eq!(
         opened, FORMAT_VERSIONS,
-        "the shipped rows and the seeded row must be exactly FORMAT_VERSIONS"
+        "the shipped rows and the seeded rows must be exactly FORMAT_VERSIONS"
     );
     for row in rows.iter().filter(|row| row.status == "reserved") {
         assert!(

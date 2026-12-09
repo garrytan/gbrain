@@ -56,7 +56,9 @@
 //! - `countEmbeddedFactsAmong(sourceId, ids)`: how many of the distinct `ids` are rows of the
 //!   source with an embedding.
 
-use super::conversation::{ConversationPageArgs, derived_row, relinked, speaker_unknown};
+use super::conversation::{
+    ConversationPageArgs, RelinkActiveScope, derived_row, relinked, speaker_unknown, window_key,
+};
 use super::purge::unbacked;
 use super::purge_ledger::purge_hash_under;
 use super::{
@@ -670,24 +672,52 @@ impl Store {
             .collect())
     }
 
-    /// `listClearedRelinkedFacts(sourceId, slug)`.
+    /// `listClearedRelinkedFacts({ sourceId, slug, facts, activeScope })`.
     pub fn list_cleared_relinked_facts(&self, a: &ConversationPageArgs) -> Result<Vec<Value>> {
         a.check("listClearedRelinkedFacts")?;
         let read = self.read()?;
         let mut out = Vec::new();
-        for f in page_rows(&*read, &a.source_id, &a.slug)?.into_iter().rev() {
-            if !(f.conversation_slot() && f.expired_at_us.is_some()) {
+        let wanted: BTreeSet<&str> = a.facts.iter().map(String::as_str).collect();
+        let mut rows = page_rows(&*read, &a.source_id, &a.slug)?;
+        rows.sort_by(|a, b| b.id.cmp(&a.id));
+        for f in rows {
+            if !f.conversation_slot() || (!wanted.is_empty() && !wanted.contains(f.fact.as_str())) {
+                continue;
+            }
+            let retiring_active = f.expired_at_us.is_none()
+                && match a.active_scope.as_ref() {
+                    Some(RelinkActiveScope::All) => true,
+                    Some(RelinkActiveScope::Windows { replace, live }) => {
+                        let replace_hit = f.source_window.is_some()
+                            && window_key(&f).is_some_and(|key| replace.iter().any(|v| v == &key));
+                        let live_miss = live.as_ref().is_some_and(|keys| {
+                            f.source_window.is_none()
+                                || window_key(&f).is_some_and(|key| !keys.iter().any(|v| v == &key))
+                        });
+                        replace_hit || live_miss
+                    }
+                    _ => false,
+                };
+            let eligible = f.expired_at_us.is_some()
+                || matches!(a.active_scope.as_ref(), Some(RelinkActiveScope::All))
+                || retiring_active;
+            if !eligible {
                 continue;
             }
             // `carried`: a relink had linked the row to an entity page that is still live.
             let entity = f.entity_slug.as_deref().unwrap_or_default();
             let carried = relinked(&f) && live_page(&*read, &a.source_id, entity)?;
-            out.push(json!({
-                "fact": f.fact, "entity_slug": f.entity_slug, "context": f.context,
-                "carried": carried,
-            }));
+            out.push((
+                retiring_active,
+                f.id,
+                json!({
+                    "fact": f.fact, "entity_slug": f.entity_slug, "context": f.context,
+                    "carried": carried,
+                }),
+            ));
         }
-        Ok(out)
+        out.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        Ok(out.into_iter().map(|(_, _, row)| row).collect())
     }
 
     /// `countEmbeddedFactsAmong(sourceId, ids)`.

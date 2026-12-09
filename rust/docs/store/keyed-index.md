@@ -2,8 +2,8 @@
 
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 
-Store format 9 (and 12, for the `0x09` entry) keeps a few small indexes beside the records, so these members look their rows up by key instead of
-reading every page, chunk, link or link transition record (`crates/gbrain-store/src/keyed_index.rs`, two-byte tag `~k`). The answers do not
+Store format 9 (12 for the `0x09` entry, 25 for `0x0A` and `0x0B`) keeps a few small indexes beside the records, so these members look their rows up by key instead of
+reading every page, chunk, link, link transition, manifest row or recorded-text record (`crates/gbrain-store/src/keyed_index.rs`, two-byte tag `~k`). The answers do not
 change: each member reads the records an index names and applies its own test to them, then sorts as before.
 
 | Kind | Entry | Derived from | Read by |
@@ -16,6 +16,8 @@ change: each member reads the records an index names and applies its own test to
 | `0x06` | h(source, frontmatter `id`), page id | each page record whose frontmatter `id` is not null | `findDuplicatePage`, `findDuplicatePages` |
 | `0x07` | h(lower-cased title), page id | the `0x02` titles longer than 512 bytes | `findPagesByTitles`, `listPagesTitledIn` |
 | `0x09` | updated_at (sign bit flipped, big-endian), slug, NUL, source, NUL, page id | each page record (store format 12) | `listPages` sorted by `updated_at` (the default and `updated_asc`) with no type, tag or slug filter |
+| `0x0A` | source, NUL, text sha256 (32 bytes), the manifest row's key after its two-byte tag | each segmented-body manifest row (`b 0x02 page occurrence gen_from staging`, store format 25) | the page purge's named-text check (`page_body/purge_sweep.rs` `TextRefs::named`): `sweepPageTextsForClaims`, `deletePageSegmentTexts`, the receipt's `page_segment_texts` and `segment_texts` probes, and the retention purge's text delete |
+| `0x0B` | source, NUL, text sha256 (32 bytes), staging id | each text a body staging recorded (`b 0x07 staging sha`, its value the text's source; store format 25) | the same members' live-staging check (`TextRefs::recorded_by_live`) |
 | `0x08` | origin page id, the transition's record key | each link transition record (`q source NUL T ...`, as `link_temporal.rs` `scan_tag` picks them) with an origin page | `applyLinkTemporalRows` (the page's own transitions it replaces), `linkRelationshipKeysForOrigin` |
 
 `h` is the first 16 bytes of the SHA-256 of the parts joined by NUL. Every value is empty. Soft-deleted pages keep
@@ -26,7 +28,7 @@ their entries; the members filter them as before.
 - Every entry is a pure function of one record, and its key holds that record's identity (page id, chunk key, link
   key or transition key), so no two records derive the same entry.
 - `KeyedWriter` wraps every `Store::write` handle (the write chain in `lib.rs`, inside the keyword and flagging
-  writers). For each page, chunk, link or transition key a statement puts or deletes, it remembers the entries the record derived
+  writers). For each page, chunk, link, transition, manifest-row or recorded-text key a statement puts or deletes, it remembers the entries the record derived
   before the statement's first write of that key and the entries its last value derives. At the end of the statement
   it deletes and puts only the difference, in the same statement, so the entries commit or roll back with the records.
   A savepoint rollback drops both; an OCC rerun starts a fresh writer.
@@ -39,6 +41,32 @@ their entries; the members filter them as before.
   through its id, and each member applies its full test. A stale entry could add no row; a missing one would drop a
   row, which `keyed_index/tests.rs` guards against by checking the entries against what the records derive after every
   write of a random workload (and under concurrent writers and rollbacks).
+
+## The segment-text lookups
+
+A page purge tests segment texts one at a time: is the text named by a manifest row of any page, and did a live
+staging record it (`stagingNeedsTextSql`). Before store format 25 each claim-sweep statement, each segment-text
+delete, each receipt probe and the retention purge built a set of every manifest row and every live staging's
+recorded texts of the store, so a purge over a large segmented source read and held all of them once per 4096-row
+chunk. `TextRefs` (`page_body/purge_sweep.rs`) looks up only the `0x0A` and `0x0B` entries of the text it tests and
+reads back each record they name: a manifest row deleted earlier in the same statement (its entry is still stored
+until the statement ends) is read as gone. A staging that recorded the text is live when its state is `open`,
+`sealed` or `prepared`; otherwise the request journal is read, once per statement and only then, for the stagings an
+unfinished request holds. The retention purge uses the same check, so it keeps a text that a closed staging recorded
+while an unfinished request names that staging (it used to count the staging's state alone and could delete it). Both
+lookups walk their entries a page at a time and stop at the first row or live staging that answers, so a text many rows
+or stagings name costs one page. The walks over a source's texts list keys a page at a time (`for_each_key_paged`),
+so the lookups run between scans of the write transaction. A scan inside a transaction copies its entries in batches
+of at most 256 entries or 4 MiB, so a walk over large texts holds a few MiB, not 256 texts.
+
+The upgrade to format 25 builds only these two kinds (`keyed_index::build_segment_refs`) for a brain at 12 or later; an
+older brain gets them from the full rebuild, which writes them the same way after the other entries. The upgrade reads
+the manifest rows and recorded texts a page at a time (4,096 records or 8 MiB, whichever comes first) and writes that
+page's entries before it reads the next.
+
+Known whole-family scans that stay (not part of MF-2): the fact purge's segment-text scan
+(`deleteUnreferencedPurgedTexts`), the segment sweep's `sweep_texts`, and `stagings_holding_claim` (the fact purge
+plan) still read every manifest row or staging of the store.
 
 ## The updated-order walk
 

@@ -17,6 +17,8 @@
  * gets cached.
  */
 
+import { atomicRedactionSplit } from './output-redaction.ts';
+
 /** Default snippet budget (chars) for subagent callers when config is unset. */
 export const DEFAULT_AGENT_SNIPPET_CHARS = 300;
 
@@ -59,11 +61,13 @@ export function applySnippetCap<T extends { chunk_text?: unknown; slug?: unknown
   const out = results.map((r) => {
     const text = r.chunk_text;
     if (typeof text !== 'string' || text.length <= chars) return r;
+    const keep = atomicRedactionSplit(text, chars, { keepLeading: true });
+    if (keep >= text.length) return r;
     anyTruncated = true;
     const slug = typeof r.slug === 'string' ? r.slug : undefined;
     return {
       ...r,
-      chunk_text: text.slice(0, chars) + buildSnippetMarker(slug, text.length - chars, r.follow_up,
+      chunk_text: text.slice(0, keep) + buildSnippetMarker(slug, text.length - keep, r.follow_up,
         typeof r.chunk_index === 'number' && r.chunk_index > 0 && typeof r.chunk_id === 'number' ? r.chunk_id : undefined),
     };
   });

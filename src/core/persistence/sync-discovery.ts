@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync, type Stats } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { BrainEngine } from '../engine.ts';
@@ -193,6 +193,10 @@ export function syncFilePath(root: string, path: string, maxBytes = SYNC_READ_BO
 /** GBRA-130 A-7: the per-file refusals of a path that is not a readable regular file inside its root (the freeze holds that file `file_unreadable`). */
 export const UNREADABLE_SYNC_FILE = 'unreadable_sync_file';
 const unreadableSyncFile = (error: OperationError): OperationError => Object.assign(error, { detail: UNREADABLE_SYNC_FILE });
+/** True when `root` exists on disk and is a directory; fail-closed on missing or unmounted checkouts. */
+export function isExistingSyncRoot(root: string): boolean {
+  try { return statSync(root).isDirectory(); } catch { return false; } // silent-read-ok: fail closed — missing or unreadable checkout root keeps holds
+}
 export function readSyncFile(root: string, path: string): Buffer | null {
   const absolute = syncFilePath(root, path);
   try { return absolute === null ? null : readFileSync(absolute); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }

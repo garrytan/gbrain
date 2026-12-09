@@ -1,4 +1,5 @@
-import { applyRedaction, planRedaction, type RedactionPlan } from '../secret-scan.ts';
+import { applyRedaction, planRedaction, TRANSCRIPT_LANE_SCAN_OPTS, type RedactionPlan } from '../secret-scan.ts';
+import { copyDeliveredLineMeta } from '../line-anchors.ts';
 import { DEGRADED_REASONS, DEGRADED_STAGES } from '../types.ts';
 import type { Operation } from '../ops/contract.ts';
 
@@ -16,6 +17,9 @@ const MAX_TEXT_FIELDS = 8192;
 const DEGRADED_STAGE_CODES = new Set<string>(DEGRADED_STAGES);
 const DEGRADED_REASON_CODES = new Set<string>(DEGRADED_REASONS);
 const GUEST_STAMP = Symbol('gbrain.guest_stamp');
+const MAX_REDACTION_MARKER_CHARS = 96;
+const REDACTED_MARKER_TEST_RE = /<REDACTED:[A-Za-z0-9_-]{1,64}(?::ss_[0-9a-f]{12})?>/;
+const REDACTED_MARKER_AT_START_RE = /^<REDACTED:[A-Za-z0-9_-]{1,64}(?::ss_[0-9a-f]{12})?>/;
 
 /**
  * Registers a guest mark built by the guest stamp (guests/stamp.ts), so its `writer`, a principal id read from
@@ -89,12 +93,62 @@ export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: Retriev
       }
       Object.defineProperty(out, key, { value: next, enumerable: true, writable: true, configurable: true });
     }
+    copyDeliveredLineMeta(value, out);
     return out;
   }
 
   const output = copy({ results, meta }, 0, []) as { results: T[]; meta: M };
   for (const write of writes) write();
   return output;
+}
+
+/**
+ * Keep valid bounded `<REDACTED:...>` markers atomic when slicing text for snippet
+ * or token-budget caps. Scans only a bounded window around `cut` (O(1) time).
+ */
+export function atomicRedactionSplit(text: string, cut: number, opts: { keepLeading?: boolean } = {}): number {
+  if (cut <= 0 || cut >= text.length) return cut;
+  const searchStart = Math.max(0, cut - MAX_REDACTION_MARKER_CHARS);
+  const window = text.slice(searchStart, Math.min(text.length, cut + MAX_REDACTION_MARKER_CHARS));
+  const relCut = cut - searchStart;
+  let rel = window.indexOf('<REDACTED:');
+  while (rel >= 0 && rel < relCut) {
+    const m = REDACTED_MARKER_AT_START_RE.exec(window.slice(rel));
+    if (m) {
+      const relEnd = rel + m[0].length;
+      if (relEnd > relCut) return searchStart + rel === 0 && opts.keepLeading ? searchStart + relEnd : searchStart + rel;
+      rel = window.indexOf('<REDACTED:', relEnd);
+    } else {
+      rel = window.indexOf('<REDACTED:', rel + 10);
+    }
+  }
+  return cut;
+}
+
+/** True when any string leaf in a finalized caller-visible response carries a valid `<REDACTED:...>` marker. */
+export function hasRedactionMarker(value: unknown, depth = 0): boolean {
+  if (typeof value === 'string') return REDACTED_MARKER_TEST_RE.test(value);
+  if (typeof value !== 'object' || value === null) return false;
+  if (depth > MAX_DEPTH) return true;
+  if (Array.isArray(value)) return value.some(item => hasRedactionMarker(item, depth + 1));
+  for (const item of Object.values(value)) {
+    if (hasRedactionMarker(item, depth + 1)) return true;
+  }
+  return false;
+}
+
+/**
+ * Validate a caller's query independently of row redaction (zero shared echo
+ * state with result rows). Fails closed (returns empty string, suppressing
+ * `term_evidence`) whenever the query exceeds the scan cap or contains any
+ * recognized credential, API key, secret URL, or labeled password/passphrase.
+ */
+export function redactQueryForDiagnostics(query: string): string {
+  if (!query || query.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return '';
+  const nfc = query.normalize('NFC');
+  if (nfc.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return '';
+  const plan = planRedaction(nfc, TRANSCRIPT_LANE_SCAN_OPTS);
+  return plan.claimed.length > 0 ? '' : nfc;
 }
 
 /**
