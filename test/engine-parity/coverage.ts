@@ -169,6 +169,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   fence_retire_direct: ['listFenceRetireCandidates'],
   derivation_claim_forms_direct: ['listDerivationClaimForms'],
   live_slug_sources_direct: ['listLiveSlugSourceIds'],
+  setup_identity: ['readChunkVectorColumn', 'readEmbeddingIdentity', 'listEmbeddingStores', 'hasStoredVectors', 'readFreshContentDatabase', 'readContentSetupSource'],
   current_write_trust_direct: ['readCurrentWriteTrust'],
   fact_activity_direct: ['readFactActivity'],
   next_live_page_direct: ['nextLivePageAfter'],

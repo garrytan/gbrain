@@ -177,6 +177,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'nextLivePageAfter',
   'readDerivationPurgeState',
   'readDatabaseClock',
+  'hasStoredVectors', 'listEmbeddingStores', 'readChunkVectorColumn', 'readEmbeddingIdentity', 'readFreshContentDatabase', 'readContentSetupSource',
   'hasSegmentStorage', 'listRevivalPages',
   'readSyncAdmissionSettingRow',
   'listActiveFactsForEntity', 'readFactSubject',

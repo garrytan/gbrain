@@ -42,7 +42,7 @@ import * as pageVisibility from './page-visibility.ts';
  */
 import * as opCheckpoint from './op-checkpoint.ts';
 import type { BrainEngine } from '../../engine.ts';
-import type { StoreMember } from './common.ts';
+import { markSchemaInitialised, type StoreMember } from './common.ts';
 import * as chunks from './chunks.ts';
 import * as config from './config.ts';
 import * as graph from './graph.ts';
@@ -132,9 +132,11 @@ import * as factsPurge from './facts-purge.ts';
 import * as fenceCensus from './fence-census.ts';
 import * as fenceRepairRecords from './fence-repair-records.ts';
 import * as doctorCheckpoints from './doctor-checkpoints.ts';
+import * as embeddingCatalog from './embedding-catalog.ts';
+import * as contentSetup from './content-setup.ts';
 
-/** Schema is created when the store opens (rust/README.md, `brain.open`), so there is nothing left for initSchema to run. */
-const initSchema: StoreMember<[], void> = async () => undefined;
+/** Schema is created when the store opens (rust/README.md, `brain.open`), so initSchema only records that setup has run on this handle (readFreshContentDatabase). */
+const initSchema: StoreMember<[], void> = async (brain) => markSchemaInitialised(brain);
 
 export const STORE_MEMBERS = {
   ...segmentedReads,
@@ -146,7 +148,7 @@ export const STORE_MEMBERS = {
   // Planned families: a member is served once its family file exports it.
   ...pageOps, ...extraction, ...aliases, ...pageBody, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
   ...evalCapture, ...codeEdges, ...salience, ...stats, ...c1Count, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
-  ...chunkQueries, ...vectors, ...embeddings, ...transactions, ...relations,
+  ...chunkQueries, ...vectors, ...embeddings, ...embeddingCatalog, ...contentSetup, ...transactions, ...relations,
   // The field usage sample read of schema detect --fields (rust/docs/store/field-usage.md).
   ...fieldUsage,
   // The decide proposal lanes and decide store (rust/docs/store/decide-proposals.md), and the open loops (rust/docs/store/facts.md).
