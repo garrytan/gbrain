@@ -1,0 +1,6 @@
+// Historical scratch tool; read before use. Hard-coded old paths require replacement. Never rerun blindly.
+const fs=require('fs'),ts=require('/code/garrytan/part6a-on-part5-trial/node_modules/typescript');
+function families(file){let s=fs.readFileSync(file,'utf8'),ast=ts.createSourceFile(file,s,99,true);let found;function visit(n){if(ts.isVariableDeclaration(n)&&n.name.getText(ast)==='FAMILIES')found=n.initializer;ts.forEachChild(n,visit)}visit(ast);return {s,ast,obj:found,entries:found.properties.map(p=>({name:p.name.getText(ast),p,names:[...p.initializer.elements].map(x=>x.text)}))}}
+let target='test/engine-parity/coverage.ts',from=families('/code/garrytan/part6a-cut/'+target),to=families(target),known=new Set(to.entries.flatMap(x=>x.names));let edits=[];
+for(let f of from.entries){let missing=f.names.filter(x=>!known.has(x));if(!missing.length)continue;let dst=to.entries.find(x=>x.name===f.name);let add=missing.map(JSON.stringify).join(', ');if(dst)edits.push([dst.p.initializer.getStart(to.ast)+1,add+', ']);else edits.push([to.obj.getStart(to.ast)+1,'\n  '+f.name+': ['+add+'],']);}
+for(let [pos,text]of edits.sort((a,b)=>b[0]-a[0]))to.s=to.s.slice(0,pos)+text+to.s.slice(pos);fs.writeFileSync(target,to.s);
