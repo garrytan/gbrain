@@ -16,7 +16,7 @@
  */
 
 import type { GBrainConfig } from '../core/config.ts';
-import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
+import { callRemoteTool, extractNotices, unpackToolResult } from '../core/mcp-client.ts';
 
 function flagValue(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -253,19 +253,31 @@ async function emitJobsUsageError(message: string, json: boolean): Promise<void>
   setCliExitVerdict(code);
 }
 
-async function emitJobsHostOnlyRefusal(sub: 'submit' | 'cancel' | 'retry', message: string, why: string, json: boolean): Promise<true> {
+async function emitJobsHostOnlyRefusal(
+  sub: 'submit' | 'cancel' | 'retry',
+  message: string,
+  why: string,
+  json: boolean,
+  targetArg?: string,
+): Promise<true> {
   const { writeCliError } = await import('../cli/cli-error.ts');
   const { opError } = await import('../core/ops/contract.ts');
   const { setCliExitVerdict } = await import('../core/cli-force-exit.ts');
+  const safeTarget = targetArg && /^[A-Za-z0-9_.:-]+$/.test(targetArg) ? targetArg : undefined;
+  const argv = safeTarget ? ['gbrain', 'jobs', sub, safeTarget] : ['gbrain', 'jobs', sub];
+  const inputs = safeTarget
+    ? undefined
+    : [{ name: sub === 'submit' ? 'job_name' : 'job_id', how: sub === 'submit' ? 'Name of the job to submit on the brain host.' : 'Job ID or selector to pass on the brain host.' }];
   const code = writeCliError(opError('requires_local_engine', message,
-    `Ask the brain host operator to run \`gbrain jobs ${sub}\` on the brain host.`, {
+    `Ask the brain host operator to run \`${argv.join(' ')}\` on the brain host.`, {
       why,
       fix: {
-        argv: ['gbrain', 'jobs', sub],
+        argv,
         consent: [],
         actor: 'host_admin',
         requires_exclusive: false,
         why,
+        ...(inputs ? { inputs } : {}),
       },
     }), 'jobs', { json });
   setCliExitVerdict(code);
@@ -285,6 +297,7 @@ async function routeThinClientJobsControl(
     let dryRun = false;
     let follow = false;
 
+    const candidateJobName = rest.find(a => !a.startsWith('-'))?.trim();
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i]!;
       if (arg.startsWith('-')) {
@@ -294,6 +307,7 @@ async function routeThinClientJobsControl(
             `\`gbrain jobs submit ${arg}\` is host-only and not supported on a thin client.`,
             'Remote submit_job supports only name, --params, --delay, --timeout-ms, --lock-duration-ms, --dry-run, and --follow; queue/priority/backoff/idempotency controls are host-only.',
             json,
+            candidateJobName,
           );
         }
         if (JOBS_SUBMIT_BOOL_FLAGS.has(arg)) {
@@ -357,9 +371,18 @@ async function routeThinClientJobsControl(
     if (lockRes.value !== undefined) payload.lock_duration_ms = lockRes.value;
     if (dryRun) payload.dry_run = true;
 
-    const submitted = (await call(cfg, 'submit_job', payload)) as Record<string, unknown>;
+    const rawSubmitted = await callRemoteTool(cfg, 'submit_job', payload);
+    const submitted = unpackToolResult<Record<string, unknown>>(rawSubmitted);
+    const notices = extractNotices(rawSubmitted);
+    for (const notice of notices) {
+      const code = typeof notice.code === 'string' ? notice.code : 'notice';
+      const detail = typeof notice.why === 'string' ? notice.why : typeof notice.message === 'string' ? notice.message : '';
+      const fix = typeof notice.fix === 'string' ? ` Fix: ${notice.fix}` : '';
+      console.error(`[gbrain notice ${code}] ${detail}${fix}`.trim());
+    }
+    const submittedOut = notices.length ? { ...submitted, notices } : submitted;
     if (dryRun) {
-      if (json) printJson(submitted);
+      if (json) printJson(submittedOut);
       else console.log(`[DRY RUN] Would submit remote job: ${jobName}`);
       return true;
     }
@@ -407,12 +430,13 @@ async function routeThinClientJobsControl(
       return true;
     }
 
-    if (json) printJson(submitted);
+    if (json) printJson(submittedOut);
     else console.log(`Submitted job #${String(submitted.id)} (${String(submitted.name ?? jobName)}, status: ${String(submitted.status ?? 'waiting')})`);
     return true;
   }
 
   // sub === 'cancel' | 'retry'
+  const candidateId = rest.find(a => /^[1-9]\d*$/.test(a.trim()))?.trim();
   const positionals: string[] = [];
   for (const arg of rest) {
     if (arg.startsWith('-')) {
@@ -422,6 +446,7 @@ async function routeThinClientJobsControl(
           `\`gbrain jobs ${sub} ${arg}\` is host-only and not supported on a thin client.`,
           `Remote jobs ${sub} accepts a single positive integer job ID; bulk selectors, spend groups, and local dry-run previews run on the brain host.`,
           json,
+          candidateId,
         );
       }
       if (arg === '--json') continue;
@@ -447,13 +472,20 @@ async function routeThinClientJobsControl(
   return true;
 }
 
-export async function readActiveLauncherReceipt(receiptPath: string): Promise<{ active: boolean; mcpUrl?: string }> {
+export async function readActiveLauncherReceipt(
+  receiptPath: string,
+): Promise<{ active: boolean; mcpUrl?: string; harness?: string; root?: string }> {
   const { existsSync, readFileSync } = await import('node:fs');
   if (!existsSync(receiptPath)) return { active: false };
   try {
     const parsed = JSON.parse(readFileSync(receiptPath, 'utf8')) as Record<string, unknown>;
     if (parsed && parsed.status === 'removed') return { active: false };
-    return { active: true, mcpUrl: typeof parsed?.mcp_url === 'string' ? parsed.mcp_url : undefined };
+    return {
+      active: true,
+      mcpUrl: typeof parsed?.mcp_url === 'string' ? parsed.mcp_url : undefined,
+      harness: typeof parsed?.harness === 'string' ? parsed.harness : undefined,
+      root: typeof parsed?.root === 'string' ? parsed.root : undefined,
+    };
   } catch {
     return { active: true };
   }
@@ -461,7 +493,7 @@ export async function readActiveLauncherReceipt(receiptPath: string): Promise<{ 
 
 export async function refuseThinClientInit(
   mcpUrl: string,
-  opts: { configFile: string; isLauncherRoot: boolean; isMigrateOnly: boolean; jsonOutput: boolean },
+  opts: { configFile: string; isLauncherRoot: boolean; isMigrateOnly: boolean; jsonOutput: boolean; launcherHarness?: string; launcherRoot?: string },
 ): Promise<never> {
   const { exitCliError } = await import('../cli/cli-error.ts');
   const { opError } = await import('../core/ops/contract.ts');
@@ -485,11 +517,13 @@ export async function refuseThinClientInit(
       }
     : opts.isLauncherRoot
       ? {
-          argv: ['gbrain', 'connect', '--status'],
+          argv: opts.launcherHarness
+            ? ['gbrain', 'connect', '--harness', opts.launcherHarness, ...(opts.launcherRoot ? ['--root', opts.launcherRoot] : []), '--status']
+            : ['gbrain', 'remote', 'ping'],
           consent: [],
           actor: 'user' as const,
           requires_exclusive: false,
-          why: 'Inspect or reinstall this harness connection from the client without modifying the brain host.',
+          why: 'Inspect this harness connection from the client without modifying the brain host.',
         }
       : {
           argv: ['gbrain', 'init', '--mcp-only', '--force'],

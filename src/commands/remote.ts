@@ -21,6 +21,7 @@
  */
 
 import { loadConfig, isThinClient } from '../core/config.ts';
+import { getCliOptions } from '../core/cli-options.ts';
 import { callRemoteTool, listRemoteTools, unpackToolResult, RemoteMcpError } from '../core/mcp-client.ts';
 import type { DoctorReport, Check } from './doctor.ts';
 import { fixLine } from './doctor/check-fix.ts';
@@ -31,13 +32,37 @@ interface RemoteFlags {
   timeoutMs: number;
 }
 
-function parseFlags(args: string[]): RemoteFlags {
+function parseFlags(args: string[], opts: { allowSync?: boolean } = {}): RemoteFlags {
   const json = args.includes('--json');
   const sync = args.includes('--sync');
-  const tIdx = args.indexOf('--timeout');
   let timeoutMs = 15 * 60 * 1000;
-  if (tIdx !== -1 && args[tIdx + 1]) {
-    timeoutMs = parseDuration(args[tIdx + 1]) ?? timeoutMs;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--json') continue;
+    if (a === '--sync' && opts.allowSync) continue;
+    if (a === '--timeout' && opts.allowSync) {
+      const next = args[i + 1];
+      if (!next || next.startsWith('--')) {
+        if (json) console.log(JSON.stringify({ status: 'error', reason: 'invalid_params', message: '--timeout requires a duration (e.g. 5m, 90s).' }));
+        else console.error('Error: --timeout requires a duration (e.g. 5m, 90s).');
+        process.exit(2);
+      }
+      timeoutMs = parseDuration(next) ?? timeoutMs;
+      i++;
+      continue;
+    }
+    if (a === '--source' || a === '--brain') {
+      const msg = `${a} is not supported on \`gbrain remote\`: the remote server resolves its single configured brain and grant source.`;
+      if (json) console.log(JSON.stringify({ status: 'error', reason: 'invalid_params', message: msg }));
+      else console.error(`Error: ${msg}`);
+      process.exit(2);
+    }
+    if (a.startsWith('-')) {
+      const msg = `Unknown or unsupported flag for \`gbrain remote\`: ${a}`;
+      if (json) console.log(JSON.stringify({ status: 'error', reason: 'invalid_params', message: msg }));
+      else console.error(`Error: ${msg}`);
+      process.exit(2);
+    }
   }
   return { json, sync, timeoutMs };
 }
@@ -58,7 +83,7 @@ function parseDuration(s: string): number | null {
 
 export async function runRemote(args: string[]): Promise<void> {
   const sub = args[0];
-  if (!sub || sub === '--help' || sub === '-h') {
+  if (!sub || args.includes('--help') || args.includes('-h')) {
     printHelp();
     process.exit(0);
   }
@@ -98,7 +123,13 @@ function printHelp(): void {
 }
 
 async function runRemotePing(config: NonNullable<ReturnType<typeof loadConfig>>, args: string[]): Promise<void> {
-  const { json, sync, timeoutMs } = parseFlags(args);
+  const { json, sync, timeoutMs } = parseFlags(args, { allowSync: true });
+  if (getCliOptions().brain) {
+    const msg = '--brain is not supported on a thin-client install: the remote server is a single brain.';
+    if (json) console.log(JSON.stringify({ status: 'error', reason: 'invalid_params', message: msg }));
+    else console.error(`Error: ${msg}`);
+    process.exit(2);
+  }
   if (sync) {
     return runRemoteSyncPing(config, { json, timeoutMs });
   }
@@ -218,10 +249,10 @@ async function runRemoteSyncPing(
     await sleep(intervalMs);
     attempt++;
 
-    let job: { id: number; status: string; failed_reason?: string };
+    let job: { id: number; status: string; error_text?: string; failed_reason?: string };
     try {
       const res = await callRemoteTool(config, 'get_job', { id: submitted.id });
-      job = unpackToolResult<{ id: number; status: string; failed_reason?: string }>(res);
+      job = unpackToolResult<{ id: number; status: string; error_text?: string; failed_reason?: string }>(res);
     } catch (e) {
       // Network blip mid-poll: log and keep going. Surface only if persistent.
       if (!json) console.error(`  poll #${attempt} failed (${e instanceof Error ? e.message : String(e)}); continuing...`);
@@ -236,19 +267,20 @@ async function runRemoteSyncPing(
     const terminal = ['completed', 'failed', 'dead', 'cancelled'];
     if (terminal.includes(job.status)) {
       const ok = job.status === 'completed';
+      const failReason = job.error_text ?? job.failed_reason;
       if (json) {
         console.log(JSON.stringify({
           status: ok ? 'success' : 'error',
           mode: 'sync',
           job_id: submitted.id,
           state: job.status,
-          ...(job.failed_reason ? { failed_reason: job.failed_reason } : {}),
+          ...(failReason ? { failed_reason: failReason } : {}),
           elapsed_ms: Date.now() - startMs,
         }));
       } else {
         console.log(ok
           ? `\nsync complete (${Math.round((Date.now() - startMs) / 1000)}s).`
-          : `\nsync ended ${job.status}${job.failed_reason ? `: ${job.failed_reason}` : ''}.`);
+          : `\nsync ended ${job.status}${failReason ? `: ${failReason}` : ''}.`);
       }
       process.exit(ok ? 0 : 1);
     }
@@ -283,7 +315,16 @@ function failWhoamiPing(e: unknown, json: boolean): never {
 }
 
 function isWhoamiSurfaceUnavailable(message: string): boolean {
-  return /unknown tool|tool .*not found|method not found|-32601|operation_not_allowed|outside this client'?s approved operation snapshot|not available on|not exposed|surface/i.test(message);
+  const jsonStart = message.indexOf('{');
+  if (jsonStart !== -1) {
+    try {
+      const parsed = JSON.parse(message.slice(jsonStart)) as Record<string, unknown>;
+      const code = typeof parsed?.code === 'string' ? parsed.code : '';
+      const err = typeof parsed?.error === 'string' ? parsed.error : '';
+      if (code === 'unknown_tool' || code === 'operation_not_allowed' || err === 'unknown_operation') return true;
+    } catch { /* fall through to pattern match */ }
+  }
+  return /\bunknown_tool\b|\bunknown_operation\b|\boperation_not_allowed\b|\bunknown:\s*whoami\b|unknown tool|tool .*not found|method not found|-32601|outside this client'?s approved operation snapshot/i.test(message);
 }
 
 function failSyncPing(e: unknown, json: boolean): never {

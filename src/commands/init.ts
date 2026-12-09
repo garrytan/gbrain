@@ -98,7 +98,7 @@ async function runInitBranches(args: string[]) {
   const { readActiveLauncherReceipt, refuseThinClientInit } = await import('./thin-client-routing.ts');
   const receipt = await readActiveLauncherReceipt(gbrainPath('harness-connection.json'));
   if (receipt.active || (isThinClient(existing) && (isMigrateOnly || !isForce))) {
-    await refuseThinClientInit(existing?.remote_mcp?.mcp_url ?? receipt.mcpUrl ?? '(harness-connection.json)', { configFile: configPath(), isLauncherRoot: receipt.active, isMigrateOnly, jsonOutput });
+    await refuseThinClientInit(existing?.remote_mcp?.mcp_url ?? receipt.mcpUrl ?? '(harness-connection.json)', { configFile: configPath(), isLauncherRoot: receipt.active, isMigrateOnly, jsonOutput, launcherHarness: receipt.harness, launcherRoot: receipt.root });
   }
 
   // Schema-only path: apply initSchema against the already-configured engine

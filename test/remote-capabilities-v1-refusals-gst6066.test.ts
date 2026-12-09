@@ -177,9 +177,16 @@ describe('PR 1B.1 & 1B.2: unified callable-ops filter & legacy whoami', () => {
     expect((oauthCaps as Record<string, unknown>).write_source).toBeUndefined();
     expect((oauthCaps as Record<string, unknown>).read_sources).toBeUndefined();
 
-    // Unconditional grant checks: reveal_secret requires explicit snapshot membership, and NO_SOURCES returns []
+    // Unconditional grant checks: requiresExplicitApproval ops (reveal_secret, join_brain, leave_brain, sync_brain_skills) require snapshot membership, and NO_SOURCES returns []
     expect(directCallable).not.toContain('reveal_secret');
     expect(oauthCaps.available_operations).not.toContain('reveal_secret');
+    const legacyMemberNoSnap: AuthInfo = {
+      ...adminLegacy,
+      scopes: ['read', 'skills_member_self'],
+    };
+    const memberWhoami = (await operationsByName['whoami']!.handler(makeCtx(legacyMemberNoSnap, { surfaceCeiling: 'full' }), {})) as Record<string, any>;
+    expect(memberWhoami.available_operations).not.toContain('join_brain');
+    expect(memberWhoami.shared_skills.can_join).toBe(false);
     const withReveal = filterCallableOperations(operations, {
       transport: 'http',
       surface: 'full',
@@ -385,7 +392,7 @@ describe('PR 1B.3: host-only structured Agent Operator v1 refusals', () => {
     const doc = JSON.parse(r.stdout.trim());
     expect(doc.code).toBe('requires_local_engine');
     expect(doc.fix?.actor).toBe('user');
-    expect(doc.fix?.argv).toEqual(['gbrain', 'connect', '--status']);
+    expect(doc.fix?.argv).toEqual(['gbrain', 'remote', 'ping']);
     expect(doc.suggestion).not.toContain('--replace');
     expect(readFileSync(join(launcherRoot, '.gbrain', 'config.json'), 'utf8')).toBe(before);
 
@@ -596,7 +603,24 @@ describe('PR 1B.4: thin-client jobs submit|cancel|retry & submit_job security cl
       const doc = JSON.parse(stdoutDocs.join(''));
       expect(doc.code, argv.join(' ')).toBe('requires_local_engine');
       expect(doc.fix?.next, argv.join(' ')).toBe('tell_user_to_run');
+      expect(doc.fix?.argv, argv.join(' ')).toEqual(['gbrain', 'jobs', 'submit', 'sync']);
     }
+  });
+
+  test('jobs submit surfaces host no_worker notice on stderr and JSON output', async () => {
+    const errLines: string[] = [];
+    errSpy.mockImplementation((...a: unknown[]) => { errLines.push(a.map(String).join(' ')); });
+    callSpy.mockImplementationOnce(async () => ({
+      content: [
+        { type: 'text', text: JSON.stringify({ id: 91, name: 'sync', status: 'waiting' }) },
+        { type: 'text', text: '[gbrain notice no_worker kind=warning]\nwhy: No worker is running for queue default.\nfix: gbrain jobs work --once' },
+      ],
+    }) as never);
+    expect(await routeThinClientCommand(cfg, 'jobs', ['submit', 'sync', '--json'])).toBe(true);
+    expect(errLines.join('\n')).toContain('no_worker');
+    const outDoc = JSON.parse(logs.join('\n'));
+    expect(outDoc.id).toBe(91);
+    expect(outDoc.notices?.[0]?.code).toBe('no_worker');
   });
 
   test('jobs cancel & retry route single positive integer ID and refuse bulk/--dry-run forms before RPC', async () => {
@@ -828,10 +852,10 @@ describe('PR 1B.5: remote ping defaults to read-only whoami (--sync opt-in)', ()
     });
   });
 
-  test('default remote ping falls back to authenticated tools/list when whoami is unavailable on a verbs surface', async () => {
+  test('default remote ping falls back to authenticated tools/list on real hidden-tool envelope (code: unknown_tool / Unknown: whoami)', async () => {
     toolHandler = (name) => {
       if (name === 'whoami') {
-        return { isError: true, content: [{ type: 'text', text: JSON.stringify({ code: 'operation_not_allowed', message: 'Unknown tool whoami on verbs surface' }) }] };
+        return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: 'unknown_operation', code: 'unknown_tool', message: 'Unknown: whoami' }) }] };
       }
       throw new Error(`unexpected tool ${name}`);
     };
@@ -840,6 +864,30 @@ describe('PR 1B.5: remote ping defaults to read-only whoami (--sync opt-in)', ()
     const doc = JSON.parse(r.stdout.trim());
     expect(doc).toMatchObject({ status: 'ok', mode: 'tools_list' });
     expect(typeof doc.available_operations_count).toBe('number');
+  });
+
+  test('remote ping --sync --help prints help without queueing a job, and --source/--brain are refused before RPC', async () => {
+    toolHandler = (name) => { throw new Error(`unexpected tool ${name}`); };
+    const helpRes = await invokeRemote(['ping', '--sync', '--help']);
+    expect(helpRes.exitCode).toBe(0);
+    expect(helpRes.stdout).toContain('Usage: gbrain remote');
+    expect(toolCalls).toEqual([]);
+
+    const sourceRes = await invokeRemote(['ping', '--sync', '--source', 'other', '--json']);
+    expect(sourceRes.exitCode).toBe(2);
+    expect(JSON.parse(sourceRes.stdout.trim())).toMatchObject({ status: 'error', reason: 'invalid_params' });
+    expect(toolCalls).toEqual([]);
+
+    const { setCliOptions, resetCliOptions } = await import('../src/core/cli-options.ts');
+    setCliOptions({ brain: 'other' });
+    try {
+      const brainRes = await invokeRemote(['ping', '--sync', '--json']);
+      expect(brainRes.exitCode).toBe(2);
+      expect(JSON.parse(brainRes.stdout.trim())).toMatchObject({ status: 'error', reason: 'invalid_params' });
+      expect(toolCalls).toEqual([]);
+    } finally {
+      resetCliOptions();
+    }
   });
 
   test('remote ping --sync submits sync (never autopilot-cycle) and reports clear error when denied', async () => {

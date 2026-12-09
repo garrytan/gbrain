@@ -397,7 +397,7 @@ export function filterCallableOperations<T extends OperationMeta & Pick<Operatio
       extraOps,
     })
     && (!opts.auth || opAllowedForBoundClient(opts.auth, op))
-    && (!addedOnlyByName(op.name) || (opts.auth ? Boolean(opts.auth.allowedOperations?.includes(op.name)) : Boolean(opts.allowedOps?.has(op.name))))
+    && (!requiresExplicitApproval(op.name) || (opts.auth ? Boolean(opts.auth.allowedOperations?.includes(op.name)) : Boolean(opts.allowedOps?.has(op.name))))
     && (!attest || (attest.ops.includes(op.name) && attestableOp(op.name, op))),
   );
 }
