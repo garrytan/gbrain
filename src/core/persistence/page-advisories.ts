@@ -445,6 +445,7 @@ async function resolveAvailableTargets(
           folderCoverage: access.folderCoverage,
           owner: access.owner,
           labelledOnly: access.labelledOnly,
+          privateReadableSources: access.privateReadableSources,
         }
       : null;
 
@@ -683,6 +684,7 @@ async function resolveCrossSourceThirdSources(
           folderCoverage: access.folderCoverage,
           owner: access.owner,
           labelledOnly: access.labelledOnly,
+          privateReadableSources: access.privateReadableSources,
         }
       : null;
     const remaining = new Set(items);

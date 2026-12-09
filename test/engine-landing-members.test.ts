@@ -514,11 +514,11 @@ describe('owned links', () => {
     expect(await engine.readLinkTargetPages('default', slugs, null)).toEqual([{ slug: 'targets/open', readable: true, visible: true }]);
     expect(await engine.readLinkTargetPages('default', [], null)).toEqual([]);
     expect(await engine.readLinkTargetPages('other', slugs, null)).toEqual([]);
-    const owner = { identities: [['member:owner']], satisfiedRuleIds: [], folderCoverage: [], owner: true, labelledOnly: false };
+    const owner = { identities: [['member:owner']], satisfiedRuleIds: [], folderCoverage: [], owner: true, labelledOnly: false, privateReadableSources: [] };
     expect(await engine.readLinkTargetPages('default', ['targets/open'], owner)).toEqual([{ slug: 'targets/open', readable: true, visible: true }]);
 
     await engine.putPage('targets/closed', { type: 'note', title: 'closed', compiled_truth: 'Closed.', frontmatter: { readable_by: ['member:m1'] } });
-    const held = (identity: string) => ({ identities: [[identity]], satisfiedRuleIds: [], folderCoverage: [], owner: false, labelledOnly: false });
+    const held = (identity: string) => ({ identities: [[identity]], satisfiedRuleIds: [], folderCoverage: [], owner: false, labelledOnly: false, privateReadableSources: [] });
     const reader = await engine.readLinkTargetPages('default', ['targets/open', 'targets/closed'], held('member:m1'));
     expect(Object.fromEntries(reader.map((p) => [p.slug, p.readable]))).toEqual({ 'targets/open': true, 'targets/closed': true });
     const stranger = await engine.readLinkTargetPages('default', ['targets/open', 'targets/closed'], held('member:m2'));

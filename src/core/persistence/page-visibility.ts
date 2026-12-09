@@ -1,4 +1,5 @@
 import { OperationError, opError } from '../ops/contract.ts';
+import { admitsTrust, isTrustTier, type TrustTier } from '../trust/tier.ts';
 import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { hostFix } from '../ops/op-fix.ts';
@@ -6,8 +7,11 @@ import { parseMarkdown } from '../markdown.ts';
 import { folderAccessForAll, memberIdentityFor, resolveAudienceIdentities } from '../access/caller.ts';
 import { appliedRules } from '../access/policy.ts';
 import { folderRulesAllow, ruleCovers } from '../access/folder-rules.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { resolveReadEligibility } from '../eligibility/policy.ts';
 import type { AudiencePrincipal } from '../access/audience.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
+import { grantFromClient, grantFromRow, grantFromTokenRow, privatePagesSources } from '../grants/model.ts';
 import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts';
@@ -118,7 +122,23 @@ export async function writerReadPolicy(engine: FenceEngine, authority: WriteAuth
   const folder = restricted ? await folderAccessForAll(engine, identities) : { satisfiedRuleIds: [], folderCoverage: [] };
   const owner = (ownerOnlyPresent ?? await ownerOnlySourcesPresent(engine)) && await storedOwnerSpeaksForItself(engine, authority);
   const labelledOnly = restricted && await anyLabelledOnlyMember(engine) && await writerLabelledOnly(engine, authority, identities);
-  return { identities, satisfiedRuleIds: folder.satisfiedRuleIds, folderCoverage: folder.folderCoverage, owner, labelledOnly };
+  const privateReadableSources = await credentialPrivateSources(engine, authority.principal);
+  return { identities, satisfiedRuleIds: folder.satisfiedRuleIds, folderCoverage: folder.folderCoverage, owner, labelledOnly, privateReadableSources };
+}
+
+/** The private-pages sources the stored credential's own grant opens (GBRA-156), re-resolved live from its row, so a
+ * stored writer's read policy widens exactly as its own token-verified reads do. A credential row that cannot be
+ * read grants nothing. */
+async function credentialPrivateSources(engine: Pick<BrainEngine, 'executeRaw'>, principal: WriteAuthority['principal']): Promise<string[]> {
+  const { grantFromClient, grantFromRow, grantFromTokenRow, privatePagesSources } = await import('../grants/model.ts');  if (principal.kind === 'legacy_token') {
+    const [row] = await engine.executeRaw('SELECT * FROM access_tokens WHERE id = $1::uuid AND revoked_at IS NULL', [principal.id]);
+    return row ? privatePagesSources(grantFromTokenRow(row)) : [];
+  }
+  if (principal.kind === 'oauth_client') {
+    const [row] = await engine.executeRaw('SELECT * FROM oauth_clients WHERE client_id = $1', [principal.id]);
+    return row ? privatePagesSources(grantFromClient(grantFromRow(row))) : [];
+  }
+  return [];
 }
 
 /**
@@ -221,6 +241,28 @@ export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | 
   const policy = memberAccessOnly ? callerAccessAllowedSql('pages') : await remoteReadPolicySql(engine, 'pages');
   const rows = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND NOT ${policy} LIMIT 1`, [sourceId, slug]);
   return rows.length > 0;
+}
+
+/**
+ * Whether an existing page is hidden from the current remote caller by the full read policy its own get_page applies:
+ * the member-access and privacy part (remoteReadPolicySql), the re-derivation hold (a marked page never surfaces),
+ * and the caller's effective trust floor (its credential's floor, the admission floor and trust.read_policy's
+ * filter floor, as resolveReadEligibility stricts them). A page the caller's get_page would refuse must read as
+ * hidden wherever a digest or a citation is graded against it, or that grade is a guessing oracle. A page no live
+ * row names is not hidden by this predicate (the caller's missing-page rule owns that answer). Call inside the
+ * caller's access record.
+ */
+export async function remoteTargetHiddenForRead(engine: BrainEngine, remote: boolean | undefined, auth: { minTrust?: TrustTier } | undefined, sourceId: string, slug: string): Promise<boolean> {
+  if (remote === false) return false;
+  const policy = await remoteReadPolicySql(engine, 'pages');
+  const [row] = await engine.executeRaw<{ trust_tier: string | null }>(
+    `SELECT trust_tier FROM pages WHERE source_id=$1 AND slug=$2 AND (NOT (${policy}) OR NOT ${rederiveHiddenSql('pages', 'pages')}) LIMIT 1`, [sourceId, slug]);
+  if (row) return true;
+  const floor = (await resolveReadEligibility({ engine, auth })).floor;
+  if (floor === undefined) return false;
+  const [live] = await engine.executeRaw<{ trust_tier: string | null }>(`SELECT trust_tier FROM pages WHERE source_id=$1 AND slug=$2`, [sourceId, slug]);
+  if (!live) return false;
+  return !admitsTrust(isTrustTier(live.trust_tier) ? live.trust_tier : 'unknown', floor);
 }
 
 /**

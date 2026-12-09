@@ -302,7 +302,10 @@ for (const kind of testBackends()) {
         results.push(sample); console.log('CITATION_CAP_SAMPLE', JSON.stringify(sample));
         if (count <= 512) {
           expect(refusal).toBeNull();
-          expect([aliases, visibility, maxActive]).toEqual([count, count, 1]);
+          // The carbon fix batch moved writerCannotRead from the write-visibility probe to the writer's own read
+          // policy (page-edit.ts), so a citation resolves through resolveSlugWithAlias alone: aliases still run
+          // once per distinct source and never concurrently, and the probe no longer runs at all.
+          expect([aliases, visibility, maxActive]).toEqual([count, 0, 1]);
         } else {
           expect(refusal).toBe('edit_citation_limit');
           expect(aliases).toBe(0);
@@ -380,16 +383,18 @@ for (const kind of testBackends()) {
   test(`a segmented scan still classifies a citation bullet cut exactly after its pipe (${kind})`, async () => {
     await fixture(kind, async () => {
       // The 4096-char carry head ends right after the bullet's pipe: the full line regex needs a character past
-      // the separator and the mid-header marker needs a pipe-free line, so only a separator-cut branch keeps the
+      // the separator and the mid-header opener needs a pipe-free line, so only a separator-cut branch keeps the
       // remainder (the source's bytes) attached. Without it the whole-page citation guard never fires and a
-      // writer who cannot read the cited page edits (and probes) the hidden bytes.
+      // writer who cannot read the cited page edits (and probes) the hidden bytes. The bullet sits at a line
+      // start (leading spaces, as the full-line regex anchors it): a bullet mid-line is not a citation there,
+      // so it opens no cut here either.
       await addMember(engine, 'capped-reader');
       const readerToken = await mintLegacyToken(engine, { name: 'pipe-cut-reader', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
       await bindCredential(engine, { kind: 'token', id: readerToken.id }, { member: 'capped-reader' });
       const revision = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
       await engine.putPage(CITED, { type: 'note', title: 'Hidden', compiled_truth: 'Private synthetic content.', timeline: '', frontmatter: { readable_by: ['capped-owner', 'capped-reader'] } }, { sourceId: 'default', expectedRevision: revision });
       const slug = 'notes/pipe-cut-boundary';
-      const line = 'a'.repeat(4078) + '- **2024-01-01** |' + ` ${CITED} — hidden-summary ` + 'x'.repeat(MiB);
+      const line = ' '.repeat(4078) + '- **2024-01-01** |' + ` ${CITED} — hidden-summary ` + 'x'.repeat(MiB);
       const truth = `Intro line\n${line}`;
       const meta = { type: 'note', title: slug, frontmatter: {} };
       const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],

@@ -138,21 +138,19 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   const sourceId = row.source_id;
   const slug = String(row.slug ?? '');
   const content = (line: string) => (line.startsWith('+') || line.startsWith('-') || line.startsWith(' ') ? line.slice(1) : null);
-  const { citationBlocks, writerCannotRead } = await import('../persistence/page-edit.ts');
-  const { remoteTargetHidden } = await import('../persistence/page-visibility.ts');
-  const { resolveMarkdownLinkSlug } = await import('../link-extraction.ts');
+  const { citationBlocks, resolveCitationTarget, writerCannotRead } = await import('../persistence/page-edit.ts');
+  const { remoteTargetHiddenForRead } = await import('../persistence/page-visibility.ts');
   // The reader's own read rules decide: the stored writer's full cannot-read predicate (its read policy, the
   // stricter of its admission and live credential floor, the filter policy, the re-derivation hold) for the request's
-  // own credential, and the read-policy check for any other remote reader.
+  // own credential, and the full read policy for any other remote reader.
   const writer = row.authority?.remote ? writerCannotRead(ctx.engine, row.authority) : null;
   const hidden = new Map<string, Promise<boolean>>();
   const isHidden = (source: string) => {
     let check = hidden.get(source);
     if (!check) {
-      const target = source.includes('](') ? resolveMarkdownLinkSlug(slug, /\]\(([^)]+)\)/.exec(source)?.[1] ?? '') ?? source : source;
-      check = ctx.engine.resolveSlugWithAlias(target, sourceId).then(resolved => writer
+      check = resolveCitationTarget(ctx.engine, sourceId, slug, source).then(resolved => ctx.engine.resolveSlugWithAlias(resolved, sourceId)).then(resolved => writer
         ? writer(resolved)
-        : remoteTargetHidden(ctx.engine, ctx.remote !== false, sourceId, resolved));
+        : remoteTargetHiddenForRead(ctx.engine, ctx.remote !== false, ctx.auth, sourceId, resolved));
       hidden.set(source, check);
     }
     return check;
@@ -164,22 +162,32 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   // numbers no header maps, so any hidden range withholds the whole diff's content (the receipt itself stays
   // readable).
   const blankContent = (text: string) => text.split('\n').map(line => (content(line) !== null ? `${line.slice(0, 1)}[hidden]` : line)).join('\n');
-  // The ranges are the diff's new side only while the page still sits at the revision this request produced: any
-  // later write (another edit, a tag change, a deletion) shifts the lines below it, so a stored hunk that opens
-  // inside a hidden block would then check positions the block no longer occupies and quote its continuation text.
-  // The page row records the request that wrote its current revision; when that is not this request — a later edit,
-  // a write the journal did not stamp, or a body this read cannot attribute at all — the mapping is untrustworthy,
-  // so the whole diff's content is withheld (fail closed; the receipt itself stays readable).
-  const sameRevision = await (async (): Promise<'same' | 'changed'> => {
-    try {
-      const [page] = await ctx.engine.executeRaw<{ writer: string | null }>(
-        'SELECT revision_write_request_id::text AS writer FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, slug]);
-      return page?.writer === String(row.id) ? 'same' : 'changed';
-    } catch { // capability-refusal-ok: on every engine the fallback is the same fail-closed blank — a body whose writer cannot be read back is all unknown
-      return 'changed';
+  // A diff is blanked only for a caller a cited page is hidden from: the diff's own quoted bullets name every
+  // citation it carries, so a caller who can read them all — the owner, an allowed reader, a citation-free page's
+  // author — gets the diff unchanged, exactly as master serves it, whether or not the page changed since. A caller
+  // one quoted citation is hidden from keeps the fail-closed paths below.
+  const diffCited = new Set(citationBlocks(diff).map(block => block.source).filter(Boolean));
+  for (const source of diffCited) {
+    if (await isHidden(source)) {
+      // The ranges are the diff's new side only while the page still sits at the revision this request produced: any
+      // later write (another edit, a tag change, a deletion) shifts the lines below it, so a stored hunk that opens
+      // inside a hidden block would then check positions the block no longer occupies and quote its continuation
+      // text. The page row records the request that wrote its current revision; when that is not this request — a
+      // later edit, a write the journal did not stamp, or a body this read cannot attribute at all — the mapping is
+      // untrustworthy, so the whole diff's content is withheld (fail closed; the receipt itself stays readable).
+      const sameRevision = await (async (): Promise<'same' | 'changed'> => {
+        try {
+          const [page] = await ctx.engine.executeRaw<{ writer: string | null }>(
+            'SELECT revision_write_request_id::text AS writer FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, slug]);
+          return page?.writer === String(row.id) ? 'same' : 'changed';
+        } catch { // capability-refusal-ok: on every engine the fallback is the same fail-closed blank — a body whose writer cannot be read back is all unknown
+          return 'changed';
+        }
+      })();
+      if (sameRevision !== 'same') return blankContent(diff);
+      break;
     }
-  })();
-  if (sameRevision !== 'same') return blankContent(diff);
+  }
   let segmented = false;
   const hiddenLines = await (async (): Promise<ReadonlySet<string>> => {
     const { hiddenCitationLineTexts, segmentedHiddenCitationLineTexts } = await import('../persistence/page-edit.ts');
@@ -201,6 +209,7 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
       return new Set(['\u0000every-line-hidden']);
     }
   })();
+  if (diffCited.size === 0 && !segmented && hiddenLines.size === 0) return diff;
   if (segmented && hiddenLines.size > 0) {
     return blankContent(diff);
   }

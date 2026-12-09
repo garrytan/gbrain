@@ -11,7 +11,7 @@
  * The writer's read policy is gathered by persistence/page-visibility.ts (writerReadPolicy) and rendered here
  * (renderWriterReadPolicy), so an engine that cannot run the rendered text can judge the gathered inputs instead.
  */
-import { labelledOnlyForSql, privacyPartSql, readPolicyFragment, withCallerAccess, type FolderCoverage } from '../search/private-visibility.ts';
+import { accessAllowedForAllSql, labelledOnlyForSql, privacyForCaller, privacyPartSql, withCallerAccess, type FolderCoverage } from '../search/private-visibility.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { EffectExec } from './persistence-effect-worker.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
@@ -56,12 +56,16 @@ export interface WriterReadPolicy {
   folderCoverage: readonly FolderCoverage[];
   owner: boolean;
   labelledOnly: boolean;
+  /** GBRA-156: the sources whose private pages the credential's grant opens, re-resolved live, so a stored writer's read policy widens exactly as its own reads do. */
+  privateReadableSources: readonly string[];
 }
 
-/** The SQL text of `policy` over page alias `pageAlias`: member access, then privacy when `hidePrivate`. */
+/** The SQL text of `policy` over page alias `pageAlias`: member access, then privacy when `hidePrivate` — the
+ * grant-aware privacy part a remote read applies (privacyForCaller), so a granted_sources credential's stored
+ * writer reads the private pages its own token-verified reads do. */
 export function renderWriterReadPolicy(policy: WriterReadPolicy, pageAlias: string, hidePrivate: boolean): string {
-  const fragment = withCallerAccess({ folderCoverage: policy.folderCoverage, ...(policy.owner ? { owner: true } : {}) },
-    () => readPolicyFragment(pageAlias, { all: policy.identities }, hidePrivate, policy.satisfiedRuleIds));
+  const fragment = withCallerAccess({ folderCoverage: policy.folderCoverage, ...(policy.owner ? { owner: true } : {}), privateReadableSources: policy.privateReadableSources },
+    () => `(${accessAllowedForAllSql(pageAlias, policy.identities, policy.satisfiedRuleIds)} AND ${hidePrivate ? privacyForCaller(pageAlias, privacyPartSql(pageAlias)) : 'TRUE'})`);
   return policy.labelledOnly ? `(${fragment} AND ${labelledOnlyForSql(pageAlias, policy.identities, policy.satisfiedRuleIds)})` : fragment;
 }
 

@@ -20,6 +20,18 @@ export const TIMELINE_LINE_RE_CN = /^\s*(?:-\s*)?(?:\*\*)?(\d{4})年(\d{1,2})月
 export const isDatedTimelineLine = (line: string): boolean => TIMELINE_LINE_RE.test(line) || TIMELINE_LINE_RE_CN.test(line);
 
 /**
+ * A cut line's head: a prefix of a line the matching TIMELINE_LINE_RE admits, cut inside or at its separator —
+ * the same optional dash and the same date, bold and separator shape, with the date possibly cut mid-way and the
+ * source still wholly in the unread remainder. Two forms: a line-start prefix (anchored, as the full-line regex
+ * admits the finished line; only a line that still holds the opening `**` matches, so plain text never opens one)
+ * and a dated bullet's tail at a line's end (unanchored, dash required, pipe-free — text before the bullet, as
+ * the whole-line grammar never admits but the conservative cut scan always has). Kept in sync with the full-line
+ * regexes by test/timeline-line-shape.test.ts.
+ */
+export const TIMELINE_LINE_CUT_RE = /^(?:\s*(?:-\s*)?\*\*\d{1,4}(?:-\d{0,2}){0,2}\*{0,2}\s*[|\-–—]*\s*)$|[ \t]*-[ \t]*\*\*\d{1,4}(?:-\d{2}){0,2}(?:\*{0,2}[ \t]*[|\-–—]*[ \t]*$|[^|]*)$/;
+export const TIMELINE_LINE_CUT_RE_CN = /^(?:\s*(?:-\s*)?(?:\*\*)?\d{1,4}(?:年\d{0,2})?(?:月\d{0,2})?日?(?:\*\*)?\s*[|\-–—]*\s*)$|\d{1,4}年(?:\d{1,2}月)?(?:\d{1,2}日?)?[^|]*$/;
+
+/**
  * #6226: paired Markdown emphasis (`**x**`, `__x__`, `*x*`, `_x_`) unwraps to
  * its text. A marker needs a non-space next to it on the inside and no letter
  * or digit on the outside, so `snake_case`, `a*b*c` and `2 * 3` stay as they
