@@ -230,7 +230,7 @@ describe('engine parity: fresh setup and embedding identity', () => {
 
   parityTest(
     'setupSharedBrainContent reads the source and the existing pages through the engine and prints the same receipt (the Rust engine stops at the source policy read, which is not one of these members)',
-    { methods: ['readContentSetupSource', 'putPage', 'countSourcePages'], timeout: 60_000 },
+    { methods: ['readContentSetupSource', 'putPage'], timeout: 60_000 },
     async (engine) => {
       const home = mkdtempSync(join(tmpdir(), 'gbrain-setup-identity-'));
       const ctx: OperationContext = { engine, sourceId: 'default', config: { engine: 'pglite' }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } };

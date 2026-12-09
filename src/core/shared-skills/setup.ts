@@ -129,7 +129,8 @@ export async function setupSharedBrainContent(ctx: OperationContext, options: Sh
     if (!options.dryRun) await saveContentReceipt(ctx, receipt);
     return receipt;
   }
-  if (!existingRoot && await ctx.engine.countSourcePages(sourceId, { includeDeleted: true }) > 0) {
+  const [pages] = await ctx.engine.executeRaw<{ present: boolean }>('SELECT EXISTS(SELECT 1 FROM pages WHERE source_id=$1) AS present', [sourceId]);
+  if (!existingRoot && pages.present) {
     receipt.repository_kind = 'db_only';
     receipt.pending_actions = ['Existing database pages have no canonical root. Export and verify a round trip on the host before adopting a root; no empty replacement was created.'];
     if (!options.dryRun) await saveContentReceipt(ctx, receipt);
