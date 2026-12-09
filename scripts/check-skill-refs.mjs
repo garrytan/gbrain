@@ -229,7 +229,7 @@ for (const file of files) {
           if (line.trim() && !line.startsWith(' ')) break;
           const objMatch = line.match(/^\s+(?:-\s+)?skill:\s*["']?([^"'\s#]+)["']?/);
           if (objMatch) { slugs.push(objMatch[1]); continue; }
-          const lm = line.match(/^\s+-\s+["']?([^"'\s#:]+)["']?(?:\s*(?:#.*)?)?$/);
+          const lm = line.match(/^\s+-\s+["']?([^"'\s#:]+)["']?(?:\s|$)/);
           if (lm) slugs.push(lm[1]);
         }
       }

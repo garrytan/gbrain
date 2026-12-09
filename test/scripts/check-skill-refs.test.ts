@@ -181,6 +181,18 @@ describe('check-skill-refs', () => {
     expect(bad.code).toBe(1);
     expect(bad.out).toContain('dangling-composes');
     expect(bad.out).toContain('missing-leaf');
+    expect(bad.out).not.toContain('"mode"');
+
+    const annotated = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        '---\nname: alpha\ncomposes:\n  - ghost-skill (required)\n---\nbody\n',
+      );
+    });
+    expect(annotated.code).toBe(1);
+    expect(annotated.out).toContain('dangling-composes');
+    expect(annotated.out).toContain('ghost-skill');
   });
 
   test('exits 2 when --skills-dir does not exist', () => {
