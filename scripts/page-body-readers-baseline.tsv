@@ -437,6 +437,7 @@ src/core/ops/household.ts	serializeRecord	call:serializeMarkdown	SEGW	household 
 src/core/ops/known-as-of.ts	getVersionsKnownAsOf	field	STREAM	known_as_of read: a segmented version or page returns body segmented with body_ref (window read via get_page version_id), never a body string; inline bodies only
 src/core/ops/known-as-of.ts	intervalView	field	STREAM	known_as_of read: a segmented version or page returns body segmented with body_ref (window read via get_page version_id), never a body string; inline bodies only
 src/core/ops/pages.ts	stripPrivacyFencesForRemoteReader	field	STREAM	segmented page: getter throws page_body_segmented
+src/core/ops/search-exact.ts	withoutHiddenExactSnippets	field	INLINE	exact-snippet visibility reads the inline body once per page for a remote caller; a segmented match is dropped by its segment-stream scan (segmentedDocHidden) before any body string is read
 src/core/ops/valid-time-read.ts	bodyKey	sql	META	body identity in SQL only: md5 over an inline row's body columns, content_hash for a segmented row (its body columns are NULL); no text leaves the database
 src/core/ops/valid-time-read.ts	editionView	call:pageDocument	INLINE	inline editions only; a segmented edition is windowed through openSegmentedBody / segmentedReadDocument
 src/core/ops/valid-time-read.ts	editionView	field	INLINE	inline editions only; a segmented edition is windowed through openSegmentedBody / segmentedReadDocument

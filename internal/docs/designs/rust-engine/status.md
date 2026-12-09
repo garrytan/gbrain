@@ -52,7 +52,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 
 Capabilities the engine reports (18): `config`, `contradictions`, `dream_verdicts`, `embeddings`, `eval_capture`, `facts`, `files`, `graph`, `ingest_log`, `keyword_search`, `ontology`, `page_versions`, `raw_data`, `salience`, `schema`, `sources`, `tags`, `vector_search`.
 
-Capabilities with no member in the table, so never reported: `entity_identities`, `postgres_admin`, `session_state`, `single_owner`, `telemetry`.
+Capabilities with no member in the table, so never reported: `entity_identities`, `postgres_admin`, `session_state`, `single_owner`, `telemetry`, `timeline_source_mentions`.
 
 ## Watched members
 

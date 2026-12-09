@@ -15,10 +15,9 @@ import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transc
  */
 export async function sourceMentionPolicy(ctx: Pick<OperationContext, 'engine' | 'remote' | 'applyRemoteReadPolicy'>): Promise<{ hideSourceMentions?: 'read' | 'access' }> {
   if (ctx.remote === false && ctx.applyRemoteReadPolicy !== true) return {};
-  // Only the SQL engines carry the WHERE-clause conjunct. Another engine keeps the exact refusal
-  // order its replays pin (the Rust store refuses by capability, not by this option), and
-  // quoteTimelineRows' fallback filter still answers for it row by row.
-  if (ctx.engine.kind !== 'pglite' && ctx.engine.kind !== 'postgres') return {};
+  // Only engines that apply the WHERE-clause conjunct get the option; any other engine (a third kind
+  // included) answers through quoteTimelineRows' row-by-row fallback instead.
+  if (!ctx.engine.capabilities.has('timeline_source_mentions')) return {};
   return { hideSourceMentions: await remoteReadPolicyPart(ctx.engine) };
 }
 
