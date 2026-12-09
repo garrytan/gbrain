@@ -49,13 +49,12 @@ async function runInitBranches(args: string[]) {
     printInitHelp();
     return;
   }
-
   validateInitFlags(args);
   registrationSurface = (await import('../mcp/surface.ts')).parseSurfaceFlag(args) ?? undefined;
   searchModeChoice = (await import('./init-mode-picker.ts')).searchModeChoiceFromArgs(args, failInitFlag);
-
   const isSupabase = args.includes('--supabase');
   const isPGLite = args.includes('--pglite');
+  const isRust = args.includes('--rust');
   const isMcpOnly = args.includes('--mcp-only');
   const isForce = args.includes('--force');
   const isNonInteractive = args.includes('--non-interactive');
@@ -86,7 +85,12 @@ async function runInitBranches(args: string[]) {
   const schemaPack = schemaPackIdx !== -1 && args[schemaPackIdx + 1]
     ? args[schemaPackIdx + 1]
     : (fileState.kind === 'present' ? fileState.config.schema_pack : undefined) ?? 'gbrain-base-v2';
-
+  if (isRust && (isPGLite || isSupabase || isMcpOnly || isMigrateOnly || manualUrl || args.includes('--prefer-postgres'))) failInitFlag('--rust cannot be combined with another engine or init mode.', jsonOutput);
+  if (isRust && (contentRootIndex !== -1 || args.includes('--git') || args.includes('--no-git'))) failInitFlag('--rust does not support managed content options.', jsonOutput);
+  if (isRust && fileState.kind === 'present' && !isForce) {
+    if (fileState.config.engine === 'rust') return reportKeptRustBrain(fileState.config, jsonOutput);
+    failInitFlag('--rust requires a fresh brain or --force.', jsonOutput);
+  }
   // Multi-topology v1: thin-client init. Skips local engine entirely; writes
   // remote_mcp config that the CLI dispatch guard reads to refuse DB-bound ops.
   if (isMcpOnly) {
@@ -100,7 +104,6 @@ async function runInitBranches(args: string[]) {
   if (receipt.active || (isThinClient(existing) && (isMigrateOnly || !isForce))) {
     await refuseThinClientInit(existing?.remote_mcp?.mcp_url ?? receipt.mcpUrl ?? '(harness-connection.json)', { configFile: configPath(), isLauncherRoot: receipt.active, isMigrateOnly, jsonOutput, launcherHarness: receipt.harness, launcherRoot: receipt.root });
   }
-
   // Schema-only path: apply initSchema against the already-configured engine
   // without ever calling saveConfig. Used by apply-migrations, the stopgap
   // script, and older releases' postinstall hook. Bare `gbrain init` defaults to PGLite
@@ -114,12 +117,10 @@ async function runInitBranches(args: string[]) {
   if (isMigrateOnly) {
     return initMigrateOnly({ jsonOutput });
   }
-
   // An existing rust/pglite config is the engine when no engine flag says otherwise: a Rust brain is reported
   // and left unchanged (the store is never opened here); --non-interactive routing for a kept local config is split out.
-  const kept = keptEngineConfig(fileState, isPGLite || isSupabase || !!manualUrl || args.includes('--prefer-postgres'));
+  const kept = keptEngineConfig(fileState, isPGLite || isRust || isSupabase || !!manualUrl || args.includes('--prefer-postgres'));
   if (kept?.engine === 'rust') return reportKeptRustBrain(kept, jsonOutput);
-
   // v0.14: AI provider selection.
   // --embedding-model PROVIDER:MODEL (verbose) or --model PROVIDER (shorthand, picks recipe default)
   const embModelIdx = args.indexOf('--embedding-model');
@@ -142,7 +143,7 @@ async function runInitBranches(args: string[]) {
     noEmbedding,
     nonInteractive: isNonInteractive,
   });
-
+  if (isRust) return (await import('./init-rust.ts')).initRust({ jsonOutput, customPath, aiOpts, apiKey, schemaPack, skipEmbedCheck });
   // db-availability loop (5a): Postgres-first ladder for agent-harness
   // installs. Explicit opt-in flag — the zero-config `gbrain init` default
   // stays PGLite (owner decision; the preference lives in the plugin lane).
@@ -161,7 +162,6 @@ async function runInitBranches(args: string[]) {
       localPostgres: args.includes('--local-postgres'),
     });
   }
-
   // #3753: a --force re-init with NO explicit engine choice preserves the
   // configured engine — the D5 persisted-config-wins rule extended to the
   // engine field. Pre-fix, the PGLite default branch below swallowed a
@@ -181,7 +181,6 @@ async function runInitBranches(args: string[]) {
       console.error('[init] Existing postgres engine preserved (pass --pglite to switch engines).');
     }
   }
-
   // --non-interactive with no engine flag keeps the brain the config file already names (PGLite or Postgres) instead
   // of demanding --url; an env DATABASE_URL keeps its precedence in the non-interactive branch below.
   const keptCfg = isNonInteractive && !isPGLite && !isSupabase && !manualUrl && !args.includes('--prefer-postgres') && !isThinClient(existing) ? existing : null;
@@ -248,6 +247,7 @@ async function runInitBranches(args: string[]) {
 
 const INIT_BOOLEAN_FLAGS = new Set([
   '--pglite',
+  '--rust',
   '--supabase',
   '--mcp-only',
   '--force',
