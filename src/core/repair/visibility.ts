@@ -160,7 +160,7 @@ export async function readAtomLineageRows(engine: BrainEngine, sourceIds: string
 }
 
 /** Life Chronicle events whose origin is private now. */
-async function planEvents(engine: BrainEngine, sourceIds: string[], only?: number) {
+export async function planEvents(engine: BrainEngine, sourceIds: string[], only?: number) {
   requireLegacyPart5Sql(engine, 'listChronicleEventVisibilityRows');
   const events = await engine.executeRaw<EventRow>(`SELECT e.id,e.source_id,e.slug,e.type,e.frontmatter->>'visibility' AS visibility,
       length(e.compiled_truth) AS chars,o.id AS origin_id,o.type AS origin_type,o.frontmatter AS origin_frontmatter,
@@ -180,7 +180,7 @@ async function planEvents(engine: BrainEngine, sourceIds: string[], only?: numbe
 }
 
 /** Pages marked private by a privacy alias alone. */
-async function planAliases(engine: BrainEngine, sourceIds: string[], only?: number) {
+export async function planAliases(engine: BrainEngine, sourceIds: string[], only?: number) {
   requireLegacyPart5Sql(engine, 'listAliasOnlyPrivatePages');
   const rows = await engine.executeRaw<DerivedRow>(`SELECT p.id,p.source_id,p.slug,p.type,NULL::text AS visibility,length(p.compiled_truth) AS chars
     FROM pages p WHERE ${aliasOnlyPagesSql('p')} AND p.source_id=ANY($1::text[]) AND ($2::integer[] IS NULL OR p.id=ANY($2::integer[])) ORDER BY p.id`,
@@ -194,7 +194,7 @@ async function planAliases(engine: BrainEngine, sourceIds: string[], only?: numb
  * already-private page with no label guard (an upgrade, a rebuild from a clone) is listed private -> private, to raise
  * the guard without a write.
  */
-async function planNamed(engine: BrainEngine, sourceIds: string[], slugs: string[]) {
+export async function planNamed(engine: BrainEngine, sourceIds: string[], slugs: string[]) {
   requireLegacyPart5Sql(engine, 'listNamedVisibilityRows');
   const rows = await engine.executeRaw<DerivedRow & { guarded: boolean }>(`SELECT p.id,p.source_id,p.slug,p.type,p.frontmatter->>'visibility' AS visibility,COALESCE(p.body_bytes, 0) AS chars,
       EXISTS (SELECT 1 FROM page_label_guards g WHERE g.page_id = p.id) AS guarded

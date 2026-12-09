@@ -132,7 +132,7 @@ async function disambiguateSymbol(
  * and a Python `shared_helper` share the qualified name), so the gate must
  * see all of them, not one arbitrary row.
  */
-async function symbolLanguages(
+export async function symbolLanguages(
   engine: BrainEngine,
   qualified: string,
   sourceId: string,
@@ -159,7 +159,7 @@ const isSupportedLang = (lang: string): boolean =>
   SUPPORTED_LANGS.includes(lang as (typeof SUPPORTED_LANGS)[number]);
 
 /** Edge origin chunks written in a supported language (one batched read). */
-async function supportedChunkIds(engine: BrainEngine, ids: number[]): Promise<Set<number>> {
+export async function supportedChunkIds(engine: BrainEngine, ids: number[]): Promise<Set<number>> {
   if (ids.length === 0) return new Set();
   requireLegacyPart5Sql(engine, 'listSupportedChunkIds');
   const rows = await engine.executeRaw<{ id: number }>(

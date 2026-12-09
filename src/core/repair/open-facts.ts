@@ -123,7 +123,7 @@ async function planWindow(engine: BrainEngine, sel: Selection, limit: number, up
 }
 
 /** Every private fact of the selection (any class, any id) counted by class and by the reason it stays private; null when it overran its bound. */
-async function countReasons(engine: BrainEngine, sel: Selection): Promise<{ eligible: Record<string, number>; excluded: Record<string, number> } | null> {
+export async function countReasons(engine: BrainEngine, sel: Selection): Promise<{ eligible: Record<string, number>; excluded: Record<string, number> } | null> {
   let rows: Array<{ cls: string; reason: string; n: number }>;
   try {
     requireLegacyPart5Sql(engine, 'countOpenFactReasons');

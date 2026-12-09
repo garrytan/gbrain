@@ -11,6 +11,11 @@ import { openTwins } from '../src/core/access/open-twins.ts';
 import { listLivePagesByFileName, listLivePagesSharingFrontmatterId } from '../src/core/persistence/moved-pages.ts';
 import { readConceptInputRows, readAtomLineageRows } from '../src/core/repair/visibility.ts';
 import { listUnembeddedChunkPages } from '../src/core/repair/private-labels.ts';
+import { restorableAtoms, keptCounts } from '../src/core/repair/atoms-restore.ts';
+import { symbolLanguages, supportedChunkIds } from '../src/core/code-intel/recursive-walk.ts';
+import { staleAtoms } from '../src/core/repair/stale-atoms.ts';
+import { planEvents, planAliases, planNamed } from '../src/core/repair/visibility.ts';
+import { countReasons } from '../src/core/repair/open-facts.ts';
 import { countConversationPipelinePages, countLegacyUnknownBySource } from '../src/core/engine-sql/doctor-facts-trust.ts';
 import { readPurgeSourceLocalPath, listGitEffectsCarryingReason } from '../src/core/engine-sql/facts-purge.ts';
 import { openRustBrain, removeBrainDir, type RustBrainDir } from './engine-parity/rust-arm.ts';
@@ -110,6 +115,33 @@ describe('Part 5 legacy refusal product paths', () => {
     expectRawSqlMember(await refusalOf(() => readConceptInputRows(rust.engine, [])), 'listConceptInputRows');
     expectRawSqlMember(await refusalOf(() => readAtomLineageRows(rust.engine, ['default'], [])), 'listAtomLineageRows');
     expectRawSqlMember(await refusalOf(() => listUnembeddedChunkPages(rust.engine, [])), 'listUnembeddedChunkPages');
+  });
+
+  test('existing guarded helper entries retain empty SQL results and named Rust losses', async () => {
+    const selection = { source_id: 'default', created_before: new Date(0).toISOString(), classes: [], ids: null, ids_file: null, after: 0, undo: null };
+    for (const engine of [sql, postgres]) {
+      expect(await restorableAtoms(engine, ['default'])).toEqual([]);
+      expect(await keptCounts(engine, ['default'])).toEqual({ origin_gone: 0, replaced: 0, older_generation: 0 });
+      expect(await symbolLanguages(engine, 'missing.symbol', 'default')).toEqual([]);
+      expect(await supportedChunkIds(engine, [1])).toEqual(new Set());
+      expect(await staleAtoms(engine, ['default'])).toEqual([]);
+      expect((await planEvents(engine, ['default'])).changes).toEqual([]);
+      expect((await planAliases(engine, ['default'])).changes).toEqual([]);
+      expect((await planNamed(engine, ['default'], [])).changes).toEqual([]);
+      expect(await countReasons(engine, selection)).toEqual({ eligible: {}, excluded: {} });
+    }
+    const cases: Array<[string, () => Promise<unknown>]> = [
+      ['listRestorableAtoms', () => restorableAtoms(rust.engine, ['default'])],
+      ['countKeptAtomRetirements', () => keptCounts(rust.engine, ['default'])],
+      ['listSymbolLanguages', () => symbolLanguages(rust.engine, 'missing.symbol', 'default')],
+      ['listSupportedChunkIds', () => supportedChunkIds(rust.engine, [1])],
+      ['listStaleAtoms', () => staleAtoms(rust.engine, ['default'])],
+      ['listChronicleEventVisibilityRows', () => planEvents(rust.engine, ['default'])],
+      ['listAliasOnlyPrivatePages', () => planAliases(rust.engine, ['default'])],
+      ['listNamedVisibilityRows', () => planNamed(rust.engine, ['default'], [])],
+      ['countOpenFactReasons', () => countReasons(rust.engine, selection)],
+    ];
+    for (const [member, run] of cases) expectRawSqlMember(await refusalOf(run), member);
   });
 
   test('legacy raw-read helpers preserve callback mode and accept real engines', async () => {

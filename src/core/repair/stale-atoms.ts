@@ -77,7 +77,7 @@ interface StaleAtomItem extends RepairItem { atom: StaleAtom; hash: string; last
 interface ApprovedStaleAtom extends StaleAtom { selection: string[] }
 
 /** Live stale atoms of these sources, in (class, id) order; `atomId` narrows to one atom for the apply recheck. */
-async function staleAtoms(db: BrainEngine, sourceIds: string[], atomId?: number): Promise<Array<StaleAtom & { chars: number }>> {
+export async function staleAtoms(db: BrainEngine, sourceIds: string[], atomId?: number): Promise<Array<StaleAtom & { chars: number }>> {
   requireLegacyPart5Sql(db, 'listStaleAtoms');
   const rows = await db.executeRaw<StaleAtom & { chars: number }>(`
     WITH atom AS (
