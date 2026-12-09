@@ -31,6 +31,7 @@ import { runClaimConflicts } from '../src/core/facts/claim-conflicts.ts';
 import { claimChronicleRow } from '../src/core/chronicle/execute.ts';
 import type { ChronicleLedgerRow } from '../src/core/chronicle/contract.ts';
 import { countConversationPipelinePages, countLegacyUnknownBySource } from '../src/core/engine-sql/doctor-facts-trust.ts';
+import type { EngineRawRead } from '../src/core/engine-sql/cli-reads-ops.ts';
 import { readPurgeSourceLocalPath, listGitEffectsCarryingReason } from '../src/core/engine-sql/facts-purge.ts';
 import { openRustBrain, removeBrainDir, rustArmRequested, type RustBrainDir } from './engine-parity/rust-arm.ts';
 
@@ -275,8 +276,10 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
   });
 
   test('legacy raw-read helpers preserve callback mode and accept real engines', async () => {
-    const legacyCallback = async () => [{ n: 7 }];
-    expect(await countConversationPipelinePages(legacyCallback, [], [])).toBe(7);
+    await sql.executeRaw(`INSERT INTO pages(source_id,slug,type,title,compiled_truth)
+      VALUES('default','part5/callback','part5-callback','callback','fixture')`);
+    const legacyCallback: EngineRawRead = async <R = Record<string, unknown>>(statement: string, params?: unknown[]) => sql.executeRaw<R>(statement, params);
+    expect(await countConversationPipelinePages(legacyCallback, ['part5-callback'], [])).toBe(1);
     for (const engine of [sql, postgres]) {
       expect(await countConversationPipelinePages(engine, [], [])).toBe(0);
       expect(await countLegacyUnknownBySource(engine, null)).toEqual([
