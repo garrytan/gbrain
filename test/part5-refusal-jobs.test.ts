@@ -170,10 +170,10 @@ describe.skipIf(!productRequested)('Part 5 historical jobs product boundaries', 
   }, 120_000);
 
   afterAll(async () => {
-    await pglite.disconnect();
-    await postgres.disconnect();
-    await rust.engine.disconnect();
-    removeBrainDir(rust.dir);
+    await pglite?.disconnect();
+    await postgres?.disconnect();
+    await rust?.engine.disconnect();
+    if (rust) removeBrainDir(rust.dir);
   });
 
   for (const call of calls) {
@@ -194,12 +194,13 @@ describe.skipIf(!productRequested)('Part 5 historical jobs product boundaries', 
     }, 60_000);
   }
 
-  test('representative attachment, queue, parent, and timeout mutations retain SQL behavior', async () => {
-    await resetQueueTables(pglite);
-    await resetQueueTables(postgres);
-    await assertRepresentativeSqlWrites(pglite);
-    await assertRepresentativeSqlWrites(postgres);
-  }, 60_000);
+  for (const backend of ['pglite', 'postgres'] as const) {
+    test(`populated ${backend} attachment, queue, parent, and timeout mutations retain SQL behavior`, async () => {
+      const engine = backend === 'pglite' ? pglite : postgres;
+      await resetQueueTables(engine);
+      await assertRepresentativeSqlWrites(engine);
+    }, 60_000);
+  }
 
   test('populated Rust jobs refuse representative mutations before any write', async () => {
     await assertRustWritesRefuseBeforeWork(rust);
