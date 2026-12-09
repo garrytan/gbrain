@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { readProjectionReadiness, readProjectionReadinessGeneration, type EngineRawRead } from '../src/core/engine-sql/retrieval-coverage.ts';
+import { readProjectionReadiness, readProjectionReadinessGeneration } from '../src/core/engine-sql/retrieval-coverage.ts';
+import type { EngineRawRead } from '../src/core/engine-sql/cli-reads-ops.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { __resetProjectionReadinessCacheForTests, probeProjectionReadiness } from '../src/core/search/projection-readiness.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -126,7 +127,10 @@ describe('canonical projection readiness', () => {
     expect(probes[0].sql).toContain('IS DISTINCT FROM');
     for (const call of calls) expect(call.sql).not.toMatch(/COUNT\(|UPDATE |INSERT |DELETE /);
     expect(probes[0].sql).not.toContain("source-'quote");
-    expect(probes[0].params).toContain("source-'quote");
+    expect(probes[0].params).toEqual([
+      '00000000-0000-0000-0000-000000000153', "source-'quote",
+      '00000000-0000-0000-0000-000000000153', "source-'quote",
+    ]);
   });
 
   test('doctor distinguishes ready, pending and unknown without returning identifiers', async () => {
