@@ -76,16 +76,6 @@ export async function listActivePositionedFactIds(raw: EngineRawRead, factIds: r
     'SELECT id FROM facts WHERE id=ANY($1::bigint[]) AND expired_at IS NULL AND row_num IS NOT NULL', [[...factIds]]));
 }
 
-/** The live page at the slug, its body (null for a segmented page) and the largest fact row number it holds. */
-export interface FactRestorePage { id: number; compiled_truth: string | null; max_row: number | null }
-
-export async function readFactRestorePage(raw: EngineRawRead, sourceId: string, slug: string): Promise<FactRestorePage | null> {
-  const [row] = await raw<{ id: number | string; compiled_truth: string | null; max_row: number | string | null }>(
-    `SELECT p.id, p.compiled_truth, (SELECT MAX(row_num) FROM facts WHERE source_id=$1 AND source_markdown_slug=$2) AS max_row
-       FROM pages p WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL`, [sourceId, slug]);
-  return row ? { id: Number(row.id), compiled_truth: row.compiled_truth, max_row: row.max_row === null ? null : Number(row.max_row) } : null;
-}
-
 /**
  * Restores one expired, unpositioned, unsuperseded fact at row `rowNum` when its expiry (UTC text with microseconds) is
  * still `expiredAt`; true when it did.

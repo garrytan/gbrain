@@ -750,7 +750,7 @@ src/core/search-vector-backfill.ts	backfillPageVectors	sql	LEAD
 src/core/search/chunk-windows.ts	mapChunkWindowRows	field	STREAM	
 src/core/search/entity-anchor.ts	entityAnchoredPages	sql	STREAM	
 src/core/search/evidence-delivery.ts	deliverEvidence	field	STREAM	inline pages: the fence overlay over the whole body; a segmented page (no body) skips it and is planned from windows (search/segmented-evidence.ts)
-src/core/search/evidence-delivery.ts	selectLongPages	sql	META	sizes a segmented page from its NULL body (0), so it is never selected as a long page; moves to body_bytes
+src/core/search/long-page-sizes-types6a.ts	longPageSizeStatement	sql	META	sizes a segmented page from its NULL body (0), so it is never selected as a long page; moves to body_bytes
 src/core/search/exact-scan.ts	buildExactBatchStatement	sql	META	#7191: octet_length of the body columns (stored size, never the body) decides an unreadable page
 src/core/search/operator-meetings.ts	meetingBody	field	INLINE	GST-4961: the operator-authored meeting check reads an inline body only; a segmented or unread body (body_storage, bodyUnread) answers null before any field is read, so that page stays quoted
 src/core/search/provenance-demotion.ts	applyGeneratedDemotion	field	LEAD	
