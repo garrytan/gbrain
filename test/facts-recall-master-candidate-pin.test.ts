@@ -34,25 +34,31 @@ function candidateSql(sql: string): string {
 }
 
 describe('facts recall master candidate SQL pin', () => {
-  test('slot and cue readers keep master-bounded candidates, scoped binds, and value projection', async () => {
+  test('slot reader keeps master-bounded candidates, scoped binds, and value projection', async () => {
     const { engine, statements } = recordingEngine();
     await engine.listSlotRows(scope, slots);
-    await engine.listCallOffCueFacts(scope, pairs);
-    const [slot, cue] = statements();
+    const [slot] = statements();
     expect(slot).toBeDefined();
-    expect(cue).toBeDefined();
 
     expect(candidateSql(slot!.text)).toBe(`WITH cand AS MATERIALIZED (
        SELECT f.* FROM facts f
        WHERE f.source_id = ANY($6::text[]) AND f.entity_slug = ANY($7::text[])
          AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL
-         AND COALESCE(f.dim_status, 'active') = 'active' AND COALESCE(source, '') LIKE 'cli:extract-conversation-facts%'
+         AND COALESCE(f.dim_status, 'active') = 'active' AND COALESCE(source, '') LIKE 'cli:extract-conversation-facts%' AND f.source != ALL($2::text[])
+         AND f.dimension = ANY($8::text[])
          AND (f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($3::text[], $4::text[], $5::text[]))
      )`);
     expect(slot!.text).toContain('SELECT f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value, f.value_hash FROM cand f');
     expect(slot!.params.slice(2)).toEqual([
-      ['s1'], ['people/alice'], ['location'], ['s1'], ['people/alice'],
+      ['s1'], ['people/alice'], ['location'], ['s1'], ['people/alice'], ['location'],
     ]);
+  });
+
+  test('cue reader keeps master-bounded candidates, scoped binds, and value projection', async () => {
+    const { engine, statements } = recordingEngine();
+    await engine.listCallOffCueFacts(scope, pairs);
+    const [cue] = statements();
+    expect(cue).toBeDefined();
 
     expect(candidateSql(cue!.text)).toBe(`WITH cand AS MATERIALIZED (
        SELECT f.* FROM facts f
