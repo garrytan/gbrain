@@ -10,6 +10,26 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.825.0] - 2026-12-09
+
+**Added the standalone box-local cross-harness usage, spend, and prompt-cache ledger sidecar (`gbrain usage --contract v1`), Claude Code local ingestor, and loopback-only admin HTTP usage routes.**
+<!-- public-surface: no-behavior-change: additive local gbrain usage CLI, loopback admin usage routes, and canonical pricing version constant -->
+
+**Fixed four community-reported bugs across remote MCP transition-row Postgres timeouts, degraded `gbrain serve` startup crashes, `sources git-gap` and `doctor db_ahead_of_git` aborts on `needs_rederive` pages, and missing `--source` flags in advisor `chronicle_coverage_gap` fixes.**
+
+### Added
+- Added the TypeScript-only `src/core/usage-ledger/` sidecar backed by `$GBRAIN_HOME/.gbrain/usage.sqlite` (mode `0600`, WAL, `busy_timeout = 5000`, `secure_delete = ON`, `user_version = 1`) with `usage_events`, `tool_events`, `agent_runs`, `spool_stats`, and `import_watermarks` tables outside `BrainEngine`, `schema.sql`, brain migrations, and the Rust store.
+- Added `CANONICAL_PRICING_VERSION` (`2026-12-07.v1`) to `src/core/model-pricing.ts` and bound usage pricing directly to `CANONICAL_PRICING` and `priceAtPromptSize`, returning `cost_usd: null` and `pricing_status: "unknown"` for unpriced or router-prefixed models and preserving `unknown-legacy` cache markers outside measured cache hit-rate denominators.
+- Added the `gbrain usage` pre-connect CLI (`ingest`, `record`, `import-alphaclaw`, `import-claude-code`, `summary`, `sessions`, `session`, `timeseries`, `cache-health`, `runs`, `status`) with fail-closed per-subcommand flag allowlists, bounded 50 MiB / 7-day crash-safe JSONL spools, WAL-snapshot high-water mark AlphaClaw imports, and local Claude Code JSONL and OTel ingestion with `run_key` deduplication and closed-window reconciliation.
+- Added loopback-only admin HTTP routes under `/admin/api/usage/` gated by `requireAdmin` (`GBRAIN_ADMIN_BOOTSTRAP_TOKEN`) and loopback socket enforcement, plus CI-enforced static and runtime isolation guards guaranteeing zero cross-imports or data leakage between `src/core/usage-ledger/` and `src/core/telemetry/`.
+- Documented the local usage ledger CLI, pricing policy, and loopback HTTP routes in `docs/guides/usage-ledger.md`.
+
+### Fixed
+- Narrowed and materialized index-backed entity and slot candidate rows ahead of privacy anti-joins in `readUnslottedTransitionRows`, `readSlotRows`, and `laterRetractions` (`src/core/search/fact-relevance.ts`) while keeping the full read policy and multi-source confinement intact so remote MCP `search` and `recall` no longer time out on large Postgres brains (#11283, supersedes #11287; reported by @PropFunderBrett, contributed by @Masashi-Ono0611).
+- Attached a rejection handler to the promise returned by dead-engine proxy methods in `src/core/degraded-engine.ts` so fire-and-forget synchronous callers such as `poolHealthSnapshot` / `getPoolDiagnostics` no longer trigger a process-killing `unhandledRejection` during degraded `gbrain serve` startup while awaiting callers keep the exact error and recovery-retry semantics (supersedes #11285; contributed by @sliday).
+- Applied `rederiveHiddenSql` consistently and pinned `REPEATABLE READ READ ONLY` snapshots across `src/commands/sources-git-gap.ts`, `src/core/persistence/git-gap.ts`, and `src/core/persistence/rows-behind.ts` so live pages marked in `needs_rederive` are skipped cleanly during `gbrain sources git-gap`, `doctor db_ahead_of_git`, and `scanRowsBehind` while `planGitConversion` and `recordConversion` refuse `--to git` when `rederive_hidden > 0` (#11284, supersedes #11288; reported by @thebergerking91, contributed by @Masashi-Ono0611).
+- Grouped `chronicle_coverage_gap` findings by active source in `src/core/advisor/collect-chronicle.ts`, scoped remote MCP `advisor` coverage and ontology conflict reads to the caller's granted sources and live/privacy/quarantine/diary policy, emitted explicit `--source <id>` flags for named sources (and for `default` on multi-source brains or remote callers), skipped archived, quarantined, and `needs_rederive` pages, and preserved `--source` in `runChronicleBackfill`'s `next_command` handoff (#11294, supersedes #11297; reported by @helsinglight, contributed by @Masashi-Ono0611).
+
 ## [0.60.824.0] - 2026-12-09
 
 **Fixed inline `-word` and `-"phrase"` exclusions across hybrid `search`, `query`, and `recall` via a single-AST query operator parser.**

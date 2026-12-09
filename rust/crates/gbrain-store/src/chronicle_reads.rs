@@ -88,6 +88,12 @@ impl Store {
             if !in_scope || since_us.is_some_and(|s| page.updated_at_us < s) {
                 continue;
             }
+            if page.frontmatter.contains_key("quarantine")
+                || crate::generations::page_marked(&*read, page.id)?
+                || crate::sources::read_source(&*read, &page.source_id)?.is_some_and(|s| s.archived)
+            {
+                continue;
+            }
             let done = match page.content_hash.as_deref() {
                 Some(hash) => crate::chronicle_ledger::backfill_done(
                     &*read,

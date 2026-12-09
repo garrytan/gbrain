@@ -73,6 +73,8 @@ export interface GitGapCensus {
   declared: Record<DeclaredClass, number>;
   /** Declared pages whose file is still committed at HEAD (for example a page that turned private). */
   declared_with_head_blob: number;
+  /** Live pages skipped because they carry an open needs_rederive mark. */
+  rederive_hidden: number;
   /**
    * Pages that differ from their committed file with no import record. Without `evidence` they are all database_ahead and
    * the side that moved is unknown; with it, `direction_evidence` splits them.
@@ -131,7 +133,7 @@ type Key = { id: string; slug: string; source_id: string; source_path: string | 
 const zeros = <K extends string>(keys: readonly K[]) => Object.fromEntries(keys.map(key => [key, 0])) as Record<K, number>;
 
 function emptyCensus(sourceId: string, root: string | null, head: HeadTree | null): GitGapCensus {
-  return { status: 'census', source_id: sourceId, checkout: root, head: head?.commit ?? null, complete: true, pages: 0, live_pages: 0, states: zeros(PAGE_STATES),
+  return { status: 'census', source_id: sourceId, checkout: root, head: head?.commit ?? null, complete: true, pages: 0, live_pages: 0, rederive_hidden: 0, states: zeros(PAGE_STATES),
     declared: zeros(DECLARED_CLASSES), declared_with_head_blob: 0, database_ahead_without_import_record: 0, direction_evidence: null, git_ahead_database_also_moved: 0, not_compared: 0,
     worktree: root ? zeros(WORKTREE_STATES) : null,
     rows_without_git_home: { facts_unfenced: 0, facts_fence_page_missing: 0, facts_on_pages_without_file: { undeclared: 0, declared: 0 },
@@ -166,7 +168,9 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
     checkout = { root, head, mode: await scannerSlugRootMode(engine, sourceId, root), scope };
   }
   const census = emptyCensus(sourceId, root, checkout?.head ?? null);
-  census.live_pages = await engine.countGitGapLivePages(sourceId);
+  const live = await engine.countGitGapLivePages(sourceId, { includeRederiveHidden: true });
+  census.live_pages = Number(live.n);
+  census.rederive_hidden = Number(live.hidden);
   const pending: Unrecorded[] = [];
   // G7a: a source with no checkout is a database-only source, one declared class for all its pages (outside strict mode).
   const policy = { mirror, databaseOnlySource: root === null, dbOnly: (slug: string) => root !== null && isSourceDbOnlySlug(root, slug, 'refuse'), ignored: new Set<string>() };

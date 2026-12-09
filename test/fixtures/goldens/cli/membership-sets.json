@@ -258,6 +258,7 @@
         "transcripts",
         "trust",
         "upgrade",
+        "usage",
         "value",
         "waiting",
         "wakeshift",
@@ -385,6 +386,7 @@
         "transcripts",
         "trust",
         "upgrade",
+        "usage",
         "value",
         "waiting",
         "wakeshift",
@@ -462,7 +464,8 @@
         "skills-loop",
         "telemetry",
         "trust",
-        "upgrade"
+        "upgrade",
+        "usage"
       ],
       "THIN_CLIENT_REFUSED_COMMANDS": [
         "access",
