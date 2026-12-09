@@ -21,7 +21,8 @@ mirror-clone backup is verified locally before Step 2.
 
 ```bash
 set -euo pipefail
-source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
+: "${BRAINIFY_RUN_ENV:?set BRAINIFY_RUN_ENV from Run Setup}"
+source "$BRAINIFY_RUN_ENV"
 for bin in gbrain git python3 rsync realpath git-filter-repo; do
   command -v "$bin" >/dev/null || { echo "missing required tool: $bin — ABORT"; exit 1; }
 done
