@@ -12,6 +12,9 @@
 //!   of the query's length), nearest by cosine first, at most `limit`; `similarity` is set on a comparable row only.
 //! - `listSlotRows`: pool rows (expired ones included) that are still active conversation slot rows of the given
 //!   `(source, entity, dimension)` slots, by `valid_from` then `id`.
+//! - `readUnslottedTransitionRows`: pool rows (expired ones included) that are active, readable, unslotted conversation
+//!   facts of the given `(source, entity)` pairs and hold a transition cue stem (`\m<stem>`, case-insensitive), dated after
+//!   the floor when one is given: the newest `limit` of each pair, by `valid_from` then `id`.
 //! - `listPoolUnbackedKeys`: the distinct `(source, entity)` pairs of pool rows whose entity is one of `keys` and has no
 //!   live page, by source then slug, at most `limit`.
 //! - `listCallOffCueFacts`: for each `(source, entity)` pair, the newest 50 pool rows whose text holds a retraction or
@@ -30,11 +33,11 @@ use super::trust::{Pool, PoolArgs, VectorArg, pool_row, similarity};
 use super::widen::VisibilityWidening;
 use super::{
     AUDIT_ROW_SOURCES, FactRecord, OwnerOnlyCache, count_arg, entity_rows, invalid, read_fact,
-    source_rows,
+    source_rows, time_arg,
 };
 use crate::Store;
 use crate::chunks::embedding_dimensions;
-use crate::env::civil_from_days;
+use crate::env::{civil_from_days, iso};
 use crate::error::Result;
 use crate::keyword::pg_lower;
 use crate::links::no_nul;
@@ -135,6 +138,19 @@ pub struct SlotArgs {
     pub scoped_bases: Vec<String>,
 }
 
+/// `readUnslottedTransitionRows`: the pairs to read, the date floor, the per-pair limit and the cue stems (the SQL's own list).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct TransitionArgs {
+    pub pool: PoolArgs,
+    pub entities: Vec<PairKey>,
+    /// An ISO instant: only rows dated after it are read. Absent reads every date.
+    pub min_valid_from: Option<String>,
+    pub limit: f64,
+    /// The cue stems: a row's text must hold one at a word start, with any ending.
+    pub cues: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct UnbackedArgs {
@@ -178,6 +194,18 @@ fn has_call_off_cue(text: &str) -> bool {
                 end <= chars.len()
                     && chars[at..end] == p[..]
                     && (end == chars.len() || !word_char(chars[end]))
+            })
+    })
+}
+
+/// `text ~* '\m(<stems>)'`: some stem starts at a word start (the text's case folded as Postgres folds it); what follows is free.
+fn has_transition_cue(text: &str, stems: &[Vec<char>]) -> bool {
+    let chars: Vec<char> = pg_lower(text).chars().collect();
+    (0..chars.len()).any(|at| {
+        (at == 0 || !word_char(chars[at - 1]))
+            && stems.iter().any(|stem| {
+                let end = at + stem.len();
+                end <= chars.len() && chars[at..end] == stem[..]
             })
     })
 }
@@ -329,6 +357,104 @@ impl Store {
                 let mut value = plain_row(row);
                 value["value"] = json!(row.value);
                 value
+            })
+            .collect())
+    }
+
+    /// `readUnslottedTransitionRows`: per `(source, entity)` pair, the newest `limit` unslotted conversation facts that hold a
+    /// transition cue, by `valid_from` then `id`.
+    pub fn read_unslotted_transition_rows(&self, args: &TransitionArgs) -> Result<Vec<Value>> {
+        const OP: &str = "readUnslottedTransitionRows";
+        let mut texts = Vec::new();
+        for pair in &args.entities {
+            texts.push(("entities", pair.source_id.as_str()));
+            texts.push(("entities", pair.entity_slug.as_str()));
+        }
+        for cue in &args.cues {
+            texts.push(("cues", cue.as_str()));
+        }
+        no_nul(OP, &texts)?;
+        let limit = count_arg(OP, "limit", args.limit)?;
+        let floor = args
+            .min_valid_from
+            .as_deref()
+            .map(|t| time_arg(OP, "minValidFrom", t))
+            .transpose()?;
+        let wanted: BTreeSet<(&str, &str)> = args
+            .entities
+            .iter()
+            .map(|p| (p.source_id.as_str(), p.entity_slug.as_str()))
+            .collect();
+        let stems: Vec<Vec<char>> = args
+            .cues
+            .iter()
+            .map(|c| pg_lower(c).chars().collect())
+            .collect();
+        let mut pool = args.pool.clone();
+        pool.include_expired = true;
+        let read = self.read()?;
+        let policy = Pool::new(OP, &pool, self.env.now_micros())?;
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut rows = Vec::new();
+        for (source, entity) in &wanted {
+            if !policy.sources.contains(source) {
+                continue;
+            }
+            for f in entity_rows(&*read, source, entity)? {
+                if f.expired_at_us.is_none()
+                    && f.superseded_by.is_none()
+                    && f.valid_until_us.is_none()
+                    && f.dimension.is_none()
+                    && f.valid_from()
+                        .is_some_and(|from| floor.is_none_or(|at| from > at))
+                    && f.dim_status.as_deref().unwrap_or("active") == "active"
+                    && f.conversation_slot()
+                    && f.attributed_to.as_deref() != Some("assistant")
+                    && matches!(f.kind.as_str(), "fact" | "event")
+                    && f.entity_slug
+                        .as_deref()
+                        .is_some_and(|e| wanted.contains(&(f.source_id.as_str(), e)))
+                    && has_transition_cue(&f.fact, &stems)
+                    && !AUDIT_ROW_SOURCES.contains(&f.source.as_str())
+                    && policy.admits(&*read, &f, &mut owner_only)?
+                {
+                    rows.push(f);
+                }
+            }
+        }
+        // `ROW_NUMBER() OVER (PARTITION BY source, entity ORDER BY valid_from DESC, id DESC) <= limit`.
+        rows.sort_by(|a, b| {
+            (&a.source_id, &a.entity_slug)
+                .cmp(&(&b.source_id, &b.entity_slug))
+                .then(b.valid_from_us.cmp(&a.valid_from_us))
+                .then(b.id.cmp(&a.id))
+        });
+        let mut kept: Vec<FactRecord> = Vec::new();
+        let mut run = 0usize;
+        for row in rows {
+            let same = kept
+                .last()
+                .is_some_and(|k| k.source_id == row.source_id && k.entity_slug == row.entity_slug);
+            run = if same { run + 1 } else { 1 };
+            if run <= limit {
+                kept.push(row);
+            }
+        }
+        // `ORDER BY valid_from, id`.
+        kept.sort_by_key(|f| (f.valid_from_us, f.id));
+        Ok(kept
+            .iter()
+            .map(|f| {
+                json!({
+                    "id": f.id,
+                    "source_id": f.source_id,
+                    "entity_slug": f.entity_slug,
+                    "valid_from": f.valid_from().map(iso),
+                    "source_markdown_slug": f.source_markdown_slug,
+                    "fact": f.fact,
+                    "attributed_to": f.attributed_to,
+                    "kind": f.kind,
+                })
             })
             .collect())
     }
@@ -645,5 +771,104 @@ mod written_day_tests {
     fn a_time_before_the_epoch_rounds_down_to_its_own_day() {
         assert_eq!(written_day(-1), "1969-12-31");
         assert_eq!(written_day(0), "1970-01-01");
+    }
+}
+
+#[cfg(test)]
+mod entity_first_tests {
+    use super::{CueArgs, SlotArgs, TransitionArgs};
+    use crate::error::Result;
+    use crate::kv::{Kv, KvRead, KvWrite};
+    use crate::{OpenOptions, Store, SystemEnv, keys};
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    struct Scans(Box<dyn KvRead>, Arc<AtomicUsize>);
+    impl KvRead for Scans {
+        fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            self.0.get(key)
+        }
+        fn scan(
+            &self,
+            start: &[u8],
+            end: &[u8],
+            reverse: bool,
+            f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+        ) -> Result<()> {
+            if start.starts_with(&[keys::FACT, super::super::BY_SOURCE]) {
+                self.1.fetch_add(1, SeqCst);
+            }
+            self.0.scan(start, end, reverse, f)
+        }
+    }
+    struct CountingKv(Arc<dyn Kv>, Arc<AtomicUsize>);
+    impl Kv for CountingKv {
+        fn snapshot(&self) -> Result<Box<dyn KvRead>> {
+            Ok(Box::new(Scans(self.0.snapshot()?, self.1.clone())))
+        }
+        fn versioned_snapshot(&self) -> Result<(Box<dyn KvRead + Send>, u64)> {
+            self.0.versioned_snapshot()
+        }
+        fn begin_write(&self) -> Result<Box<dyn KvWrite>> {
+            self.0.begin_write()
+        }
+        fn version(&self) -> Result<u64> {
+            self.0.version()
+        }
+    }
+
+    /// Populated native store, with unrelated entities and denied-source keys. The old admitted()-then-filter implementation
+    /// reads every fact of the source; each existing reader must now use the entity index BEFORE its unchanged pool policy.
+    #[test]
+    fn fact_entity_first_readers_never_scan_the_whole_source() {
+        let scans = Arc::new(AtomicUsize::new(0));
+        let kv = CountingKv(crate::test_support::mem_kv(), scans.clone());
+        let store =
+            Store::open_kv(Arc::new(kv), Arc::new(SystemEnv), OpenOptions::default()).unwrap();
+        let mut rows = Vec::new();
+        for i in 0..40 {
+            rows.push(json!({ "fact": format!("Decoy {i} moved to City"), "entity_slug": format!("people/decoy-{i}"),
+                "visibility": "world", "source": "cli:extract-conversation-facts", "valid_from": "2026-01-01T00:00:00Z" }));
+        }
+        rows.push(json!({ "fact": "Alice lives in Portland", "entity_slug": "people/alice", "dimension": "location",
+            "value": "Portland", "value_hash": "h", "visibility": "world", "source": "cli:extract-conversation-facts", "valid_from": "2026-01-01T00:00:00Z" }));
+        rows.push(json!({ "fact": "Alice moved to Seattle", "entity_slug": "people/alice", "visibility": "world",
+            "source": "cli:extract-conversation-facts", "valid_from": "2026-02-01T00:00:00Z" }));
+        rows.push(json!({ "fact": "Alice launch cancelled", "entity_slug": "people/alice", "visibility": "world",
+            "source": "mcp:remember", "valid_from": "2026-03-01T00:00:00Z" }));
+        let args = serde_json::from_value(json!({ "rows": rows, "sourceId": "default" })).unwrap();
+        store.insert_facts(&args).unwrap();
+        let pool = json!({ "sourceIds": ["default"], "worldOnly": true });
+        let pairs = json!([{ "sourceId": "default", "entitySlug": "people/alice" },
+            { "sourceId": "other", "entitySlug": "people/alice" }]);
+        scans.store(0, SeqCst);
+        let slots: SlotArgs = serde_json::from_value(json!({ "pool": pool, "slots": [
+            { "sourceId": "default", "entitySlug": "people/alice", "dimension": "location" },
+            { "sourceId": "other", "entitySlug": "people/alice", "dimension": "location" }] }))
+        .unwrap();
+        let got = store.list_slot_rows(&slots).unwrap();
+        assert_eq!(got.len(), 1);
+        let slot_value = got[0]["value"].clone();
+        let slot_scans = scans.swap(0, SeqCst);
+        let transitions: TransitionArgs =
+            serde_json::from_value(json!({ "pool": pool, "entities": pairs,
+            "limit": 1, "cues": ["moved"] }))
+            .unwrap();
+        let got = store.read_unslotted_transition_rows(&transitions).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["fact"], "Alice moved to Seattle");
+        let transition_scans = scans.swap(0, SeqCst);
+        let cues: CueArgs =
+            serde_json::from_value(json!({ "pool": pool, "pairs": pairs })).unwrap();
+        let got = store.list_call_off_cue_facts(&cues).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["fact"], "Alice launch cancelled");
+        assert_eq!(
+            (slot_scans, transition_scans, scans.load(SeqCst)),
+            (0, 0, 0),
+            "slot, transition and cue readers must not scan all source facts before policy"
+        );
+        assert_eq!(slot_value, "Portland");
     }
 }
