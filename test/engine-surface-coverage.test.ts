@@ -101,7 +101,7 @@ function methodNames(): string[] {
 
 describe('BrainEngine surface — mechanical enumeration (D9)', () => {
   test('every interface method exists as a function on the PGLite prototype', () => {
-    const missing = INTERFACE_METHODS.filter((n) => {
+    const missing = interfaceMethods({ includeOptional: false }).filter((n) => {
       const d = Object.getOwnPropertyDescriptor(PGLiteEngine.prototype, n);
       return !d || typeof d.value !== 'function';
     });

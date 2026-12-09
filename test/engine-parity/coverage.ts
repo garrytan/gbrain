@@ -477,7 +477,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
  * Callable members of `interface BrainEngine`, in declaration order (`kind` excluded): its own members, then those of
  * the interfaces it extends (src/core/engine-members/*.ts, in `extends` order).
  */
-export function interfaceMethods(): string[] {
+export function interfaceMethods(options: { includeOptional?: boolean } = {}): string[] {
   const names: string[] = [];
   const declared = new Map<string, ts.InterfaceDeclaration>();
   const load = (file: string) => {
@@ -492,7 +492,7 @@ export function interfaceMethods(): string[] {
       if (!member.name || !ts.isIdentifier(member.name)) continue;
       const callable = ts.isMethodSignature(member)
         || (ts.isPropertySignature(member) && member.type !== undefined && ts.isFunctionTypeNode(member.type));
-      if (callable && !names.includes(member.name.text)) names.push(member.name.text);
+      if (callable && (options.includeOptional !== false || !member.questionToken) && !names.includes(member.name.text)) names.push(member.name.text);
     }
     for (const clause of node.heritageClauses ?? []) {
       for (const type of clause.types) {
