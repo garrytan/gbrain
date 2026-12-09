@@ -59,6 +59,53 @@ parityTest('keyword backfill resumes above a nonzero cursor and advances across 
   return { count, ticks };
 });
 
+parityTest('a resumed chunks backfill crosses two full windows before its final checkpoint', {
+  methods: ['backfillSearchVectors', 'getConfig', 'setConfig'],
+}, async (engine) => {
+  const checkpoint = 'part6-chunks-resume-windows';
+  await seedPage(engine, {
+    slug: 'notes/chunks-resume-windows',
+    input: { type: 'note', title: 'Chunks resume windows', compiled_truth: 'Chunks resume windows.', timeline: '' },
+    chunks: Array.from({ length: 10_002 }, (_, index) => chunk(index, `resumed chunks window ${index}`)),
+  });
+  await engine.setConfig(`backfill.${checkpoint}.last_id`, '1');
+  const ticks: number[] = [];
+  const count = await engine.backfillSearchVectors('chunks', { lang: 'english', checkpoint, tick: n => ticks.push(n) });
+  const cursor = await engine.getConfig(`backfill.${checkpoint}.last_id`);
+  expect(count).toBe(ticks.reduce((total, n) => total + n, 0));
+  expect(ticks).toEqual([5_000, 5_000, ticks[2]!]);
+  expect(ticks[2]).toBeGreaterThan(0);
+  expect(Number(cursor)).toBeGreaterThan(50_000);
+  const hits = (await engine.searchKeyword('resumed', { limit: 10 })).map(row => row.slug);
+  expect(hits).toEqual(['notes/chunks-resume-windows']);
+  return { resumed: Number(cursor) > 1, windows: ticks.length, fullWindows: ticks.slice(0, 2).every(n => n === 5_000), hits };
+});
+
+parityTest('a resumed pages backfill advances past a full first window', {
+  methods: ['backfillSearchVectors', 'getConfig', 'setConfig'],
+  timeout: 120_000,
+}, async (engine) => {
+  const checkpoint = 'part6-pages-resume-windows';
+  for (let index = 0; index < 5_002; index++) {
+    await seedPage(engine, {
+      slug: `notes/pages-resume-${index}`,
+      input: { type: 'note', title: `Resumed pages ${index}`, compiled_truth: `resumed pages window ${index}`, timeline: '' },
+      ...(index === 5_001 ? { chunks: [chunk(0, 'resumed pages window final')] } : {}),
+    });
+  }
+  await engine.setConfig(`backfill.${checkpoint}.last_id`, '1');
+  const ticks: number[] = [];
+  const count = await engine.backfillSearchVectors('pages', { lang: 'english', checkpoint, tick: n => ticks.push(n) });
+  const cursor = await engine.getConfig(`backfill.${checkpoint}.last_id`);
+  expect(count).toBe(ticks.reduce((total, n) => total + n, 0));
+  expect(ticks).toEqual([5_000, ticks[1]!]);
+  expect(ticks[1]).toBeGreaterThan(0);
+  expect(Number(cursor)).toBeGreaterThan(5_000);
+  const hits = (await engine.searchKeywordPages('resumed', undefined, { limit: 10 })).map(row => row.slug);
+  expect(hits).toContain('notes/pages-resume-5001');
+  return { resumed: Number(cursor) > 1, windows: ticks.length, fullFirstWindow: ticks[0] === 5_000, latestHit: hits.includes('notes/pages-resume-5001') };
+});
+
 parityTest('an existing English facts index stays present with populated facts', {
   methods: ['ensureFactsKeywordIndex'],
 }, async (engine) => {
@@ -71,18 +118,64 @@ parityTest('an existing English facts index stays present with populated facts',
   return { state, facts: facts.map(row => row.fact) };
 });
 
-parityTest('a Spanish trigger replacement is applied by SQL engines while the native English-only store refuses it', {
+type KeywordRefusal = { code?: unknown; reason?: unknown; message?: unknown };
+type ExpectedKeywordRefusal = { code: unknown; reason: unknown; message: unknown };
+
+const SpanishRefusals = {
+  replaceSearchVectorTriggerFunction: {
+    code: 'engine_capability_missing',
+    reason: 'keyword_search',
+    message: 'This brain\'s engine does not support replaceSearchVectorTriggerFunction (keyword language spanish (the store indexes english only)) yet (it needs the keyword_search capability), so nothing ran.',
+  },
+  ensureFactsKeywordIndex: {
+    code: 'engine_capability_missing',
+    reason: 'keyword_search',
+    message: 'This brain\'s engine does not support ensureFactsKeywordIndex (keyword language spanish (the store indexes english only)) yet (it needs the keyword_search capability), so nothing ran.',
+  },
+} as const;
+
+async function assertSpanishRefusal(run: () => Promise<unknown>, expected: ExpectedKeywordRefusal): Promise<never> {
+  try {
+    await run();
+  } catch (error) {
+    const refusal = error as KeywordRefusal;
+    expect({ code: refusal.code, reason: refusal.reason, message: refusal.message }).toEqual(expected);
+    throw error;
+  }
+  throw new Error('expected an exact Spanish keyword refusal');
+}
+
+parityTest('a Spanish trigger replacement changes SQL pg_proc bodies while the native English-only store refuses it', {
   methods: ['replaceSearchVectorTriggerFunction'],
-}, async (engine) => {
+}, async (engine, backend) => {
+  if (backend === 'rust') return assertSpanishRefusal(
+    () => engine.replaceSearchVectorTriggerFunction('pages', 'spanish'),
+    SpanishRefusals.replaceSearchVectorTriggerFunction,
+  );
   await engine.replaceSearchVectorTriggerFunction('pages', 'spanish');
   await engine.replaceSearchVectorTriggerFunction('chunks', 'spanish');
-  return { replaced: 2 };
+  const triggers = await engine.executeRaw<{ proname: string; prosrc: string }>(
+    "SELECT proname, prosrc FROM pg_proc WHERE proname = ANY($1::text[]) ORDER BY proname",
+    [['update_chunk_search_vector', 'update_page_search_vector']],
+  );
+  expect(triggers.map(({ proname, prosrc }) => ({ proname, spanish: prosrc.includes("to_tsvector('spanish'") }))).toEqual([
+    { proname: 'update_chunk_search_vector', spanish: true },
+    { proname: 'update_page_search_vector', spanish: true },
+  ]);
+  return { triggers: triggers.map(({ proname, prosrc }) => ({ proname, spanish: prosrc.includes("to_tsvector('spanish'") })) };
 });
 
-parityTest('a Spanish facts keyword index swaps on SQL engines while the native English-only store refuses it', {
+parityTest('a Spanish facts keyword index is real on SQL engines while the native English-only store refuses it', {
   methods: ['ensureFactsKeywordIndex'],
-}, async (engine) => {
-  const state = await engine.ensureFactsKeywordIndex('spanish');
-  expect(state).toBe('swapped');
-  return { state };
+}, async (engine, backend) => {
+  if (backend === 'rust') return assertSpanishRefusal(
+    () => engine.ensureFactsKeywordIndex('spanish'),
+    SpanishRefusals.ensureFactsKeywordIndex,
+  );
+  expect(await engine.ensureFactsKeywordIndex('spanish')).toBe('swapped');
+  const [factsIndex] = await engine.executeRaw<{ definition: string }>(
+    "SELECT pg_get_indexdef(to_regclass('idx_facts_fts')) AS definition",
+  );
+  expect(factsIndex?.definition).toContain("to_tsvector('spanish'::regconfig");
+  return { spanish: factsIndex?.definition.includes("to_tsvector('spanish'::regconfig") === true };
 });
