@@ -184,9 +184,10 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   applyIdentityDecisions: { tables: ['entity_identities', 'entity_identity_reviews'] },
   clearCodeEdgesLeavingChunks: { tables: ['code_edges_chunk', 'code_edges_symbol', 'content_chunks'] },
   retireStaleSegmentChunks: { tables: ['content_chunks', 'code_edges_chunk', 'code_edges_symbol'] },
-  claimSegmentedProjection: { tables: ['page_projection_jobs'] },
-  renewSegmentedProjectionClaim: { tables: ['page_projection_jobs'] },
-  releaseSegmentedProjectionClaim: { tables: ['page_projection_jobs'] },
+  // The seed joins a projection job into its page relation; refresh that page after a lease change.
+  claimSegmentedProjection: { tables: ['pages'], plan: (a) => [pages(a[0].slug, a[0].sourceId)] },
+  renewSegmentedProjectionClaim: { tables: ['pages'], plan: (a) => [pages(a[0].slug, a[0].sourceId)] },
+  releaseSegmentedProjectionClaim: { tables: ['pages'], plan: (a) => [pages(a[0].slug, a[0].sourceId)] },
   addCodeEdges: { tables: ['code_edges_chunk', 'code_edges_symbol'] },
   deleteCodeEdgesForChunks: { tables: ['code_edges_chunk', 'code_edges_symbol'] },
   ownerOnlyMarkTriggers: { tables: ['owner_only_marks'], plan: (a) => (a[0]?.ensure ? null : []) },

@@ -2097,6 +2097,18 @@ and write provenance on content rows, and the trust records.
     their refusal.
   - Pinned by `test/engine-parity/trust-reads.test.ts` and `test/engine-parity/trust-tier-reads.test.ts` on all three engines.
 
+### Segmented projection and code import members (part 5b-06)
+
+The engine serves projection claim, renew and release, segmented projection page reads, bounded stale-chunk retirement,
+staging-state locks, chunk input hashes, manifest offsets, origin claims, global purge withdrawals and outbound code-edge
+cleanup through typed members. Shared SQL preserves the former caller statements. Native store members serve the Rust
+arm; no new key layout is needed. The populated parity cases live in
+`test/engine-parity/segmented-projection-claims.test.ts` and `segmented-import-guards.test.ts`.
+
+The full segmented projection caller still refuses at its raw generation guard and other raw projection reads. The
+withdrawal overlay still refuses fence-line normalization on Rust. Origin slug ordering follows the SQL database's
+collation on SQL engines and byte order on Rust. These limits are named in `c1b-gaps.tsv`.
+
 ### catalog probes (core)
 
 Doctor checks, migration probes and session settings that ask Postgres about itself. They keep no records, so this
