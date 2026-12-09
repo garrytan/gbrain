@@ -22,6 +22,7 @@ test/engine-parity/bench-save-repro.test.ts	3	0
 test/engine-parity/bound-write.test.ts	3	0
 test/engine-parity/brief-reads.test.ts	6	0
 test/engine-parity/budget-ledger-writes.test.ts	2	0
+test/engine-parity/calibration-profiles.test.ts	5	0
 test/engine-parity/caller-typed-reads.test.ts	8	0
 test/engine-parity/chronicle-backfill.test.ts	2	0
 test/engine-parity/chronicle-coverage-gap.test.ts	1	0
@@ -40,6 +41,7 @@ test/engine-parity/code-eval-salience.test.ts	13	0
 test/engine-parity/collate-aggregated-lists.test.ts	4	0
 test/engine-parity/collate-belief-cycle-walks.test.ts	6	0
 test/engine-parity/collate-doctor-access.test.ts	0	0
+test/engine-parity/collate-doctor.test.ts	10	1
 test/engine-parity/collate-engine-sql.test.ts	28	1
 test/engine-parity/collate-ontology-config.test.ts	4	1
 test/engine-parity/collate-persistence-b.test.ts	2	1
@@ -51,6 +53,9 @@ test/engine-parity/collate-ties.test.ts	2	0
 test/engine-parity/concept-rebuild.test.ts	4	0
 test/engine-parity/config-ingest.test.ts	10	0
 test/engine-parity/connect-gate.test.ts	7	0
+test/engine-parity/connector-attempts.test.ts	2	0
+test/engine-parity/connector-retry-rerun.test.ts	1	0
+test/engine-parity/connector-statements-on-rust.test.ts	14	0
 test/engine-parity/connector-sync-stamp.test.ts	2	0
 test/engine-parity/content-setup.test.ts	1	0
 test/engine-parity/core-page-member-reads.test.ts	3	1
@@ -77,7 +82,9 @@ test/engine-parity/doctor-fence-census.test.ts	5	0
 test/engine-parity/doctor-join-checks.test.ts	8	0
 test/engine-parity/doctor-pages.test.ts	17	0
 test/engine-parity/doctor-persistence.test.ts	6	0
+test/engine-parity/doctor-reads.test.ts	5	0
 test/engine-parity/doctor-search.test.ts	10	0
+test/engine-parity/doctor-sources.test.ts	2	0
 test/engine-parity/doctor-sync.test.ts	2	0
 test/engine-parity/dream-config-members.test.ts	5	0
 test/engine-parity/dream-cycle-sites.test.ts	10	0
@@ -89,6 +96,7 @@ test/engine-parity/embed-stale-facts.test.ts	6	0
 test/engine-parity/embed-stale-work.test.ts	10	0
 test/engine-parity/embedding-catalog.test.ts	8	1
 test/engine-parity/embedding-install.test.ts	3	0
+test/engine-parity/enclosed-plain-root.test.ts	6	0
 test/engine-parity/enforced-member-reads.test.ts	8	0
 test/engine-parity/entity-anchor-reads.test.ts	2	0
 test/engine-parity/entity-basename.test.ts	3	0
@@ -102,6 +110,7 @@ test/engine-parity/entity-reads.test.ts	15	0
 test/engine-parity/entity-variants.test.ts	4	0
 test/engine-parity/eval-harness-reads.test.ts	35	0
 test/engine-parity/export-bytes.test.ts	2	0
+test/engine-parity/extract-all-segmented.test.ts	1	0
 test/engine-parity/extract-bookkeeping.test.ts	2	0
 test/engine-parity/extract-takes-reads.test.ts	9	0
 test/engine-parity/extract-takes.test.ts	2	0
@@ -116,6 +125,8 @@ test/engine-parity/fact-pool-widening.test.ts	2	0
 test/engine-parity/fact-provenance.test.ts	2	0
 test/engine-parity/fact-purge-ledger.test.ts	3	0
 test/engine-parity/fact-purge-members.test.ts	14	1
+test/engine-parity/fact-purge-probes.test.ts	4	0
+test/engine-parity/fact-purge-sites.test.ts	13	2
 test/engine-parity/fact-recall-pool-widening.test.ts	2	0
 test/engine-parity/fact-relink-attempts.test.ts	3	0
 test/engine-parity/fact-relink-writes.test.ts	4	0
@@ -137,7 +148,10 @@ test/engine-parity/facts-unique-violation.test.ts	3	0
 test/engine-parity/facts.test.ts	34	0
 test/engine-parity/family-tail-sites.test.ts	4	0
 test/engine-parity/fence-overlay.test.ts	2	0
+test/engine-parity/fence-row-trust.test.ts	4	0
+test/engine-parity/fenced-import-purge.test.ts	1	0
 test/engine-parity/field-usage.test.ts	3	0
+test/engine-parity/files-ops-sites.test.ts	10	0
 test/engine-parity/first-due.test.ts	1	0
 test/engine-parity/floor-folder-rule.test.ts	1	0
 test/engine-parity/forget-commit.test.ts	3	0
@@ -150,22 +164,27 @@ test/engine-parity/generation-page-rows-order.test.ts	1	0
 test/engine-parity/generation-write-parity.test.ts	4	0
 test/engine-parity/git-durability-credential.test.ts	1	0
 test/engine-parity/git-holds.test.ts	7	0
+test/engine-parity/github-connector-sync-end-to-end.test.ts	1	0
 test/engine-parity/graduation-catalog.test.ts	1	2
 test/engine-parity/guest-note-save.test.ts	2	0
 test/engine-parity/guest-promote.test.ts	3	0
 test/engine-parity/guest-sources.test.ts	6	0
 test/engine-parity/guests-grant-owner-clients.test.ts	2	0
 test/engine-parity/hard-delete-holds.test.ts	3	0
+test/engine-parity/held-fact-folder-rule.test.ts	1	0
 test/engine-parity/held-fence-cells.test.ts	5	0
 test/engine-parity/hidden-exact-identity.test.ts	10	0
 test/engine-parity/hidden-refusals-2.test.ts	12	0
 test/engine-parity/hidden-refusals.test.ts	5	0
 test/engine-parity/holding-page-purges.test.ts	3	0
+test/engine-parity/hot-memory-meta.test.ts	1	0
 test/engine-parity/hot-memory-watermark.test.ts	2	0
 test/engine-parity/identity-auto-sweeps.test.ts	3	0
 test/engine-parity/identity-finder.test.ts	5	0
 test/engine-parity/ignored-privacy-label-reads.test.ts	4	0
 test/engine-parity/import-command.test.ts	3	0
+test/engine-parity/import-folder-stamp.test.ts	5	0
+test/engine-parity/import-members.test.ts	10	0
 test/engine-parity/import-path.test.ts	9	0
 test/engine-parity/import-writes.test.ts	11	0
 test/engine-parity/jobs-checks.test.ts	11	0
@@ -208,9 +227,12 @@ test/engine-parity/managed-refresh-on-rust.test.ts	5	0
 test/engine-parity/managed-restore-federation.test.ts	0	1
 test/engine-parity/managed-sync-pass-on-rust.test.ts	0	9
 test/engine-parity/managed-write-scope.test.ts	4	0
+test/engine-parity/meeting-pages.test.ts	1	0
+test/engine-parity/meetings-sync.test.ts	1	0
 test/engine-parity/memory-mutation-reads.test.ts	6	0
 test/engine-parity/memory-proposal-reads.test.ts	3	0
 test/engine-parity/mention-coverage.test.ts	9	0
+test/engine-parity/mention-pass.test.ts	4	0
 test/engine-parity/migrate-engine-source.test.ts	0	2
 test/engine-parity/mirror-read-only-flag.test.ts	1	0
 test/engine-parity/mixed-set-forwarding.test.ts	4	0
@@ -234,6 +256,7 @@ test/engine-parity/owner-only-marks.test.ts	1	1
 test/engine-parity/owner-only-reads.test.ts	4	0
 test/engine-parity/owner-only-row-delete-marks.test.ts	2	0
 test/engine-parity/owner-recovery-scans.test.ts	5	0
+test/engine-parity/page-delete-slug-stores.test.ts	2	0
 test/engine-parity/page-embedding-budget.test.ts	9	0
 test/engine-parity/page-extraction-state.test.ts	4	0
 test/engine-parity/page-fence-writes.test.ts	7	0
@@ -242,8 +265,10 @@ test/engine-parity/page-lock-anchors.test.ts	1	0
 test/engine-parity/page-mutation-reads.test.ts	6	0
 test/engine-parity/page-purge-holds.test.ts	4	0
 test/engine-parity/page-purge-journal.test.ts	7	0
+test/engine-parity/page-purge-probes.test.ts	7	0
 test/engine-parity/page-purge-reads.test.ts	12	0
 test/engine-parity/page-purge-scrubs.test.ts	4	0
+test/engine-parity/page-purge-stores.test.ts	3	0
 test/engine-parity/page-purge-sweep.test.ts	6	2
 test/engine-parity/page-purge.test.ts	1	0
 test/engine-parity/page-purges.test.ts	0	1	insertFactPurge is not yet served by the Rust facts family.
@@ -270,6 +295,7 @@ test/engine-parity/purge-dry-run.test.ts	1	1
 test/engine-parity/purge-gazetteer.test.ts	2	0
 test/engine-parity/purge-plan.test.ts	13	0
 test/engine-parity/purge-receipt-members.test.ts	3	0
+test/engine-parity/purge-slug-stores.test.ts	3	1
 test/engine-parity/purge-verify.test.ts	3	0
 test/engine-parity/purge-writes.test.ts	5	0
 test/engine-parity/put-page-missing-link.test.ts	2	0
@@ -286,12 +312,14 @@ test/engine-parity/referrer-reads.test.ts	5	0
 test/engine-parity/refusal-swallow-extract.test.ts	3	7
 test/engine-parity/refusal-swallow-health.test.ts	5	1
 test/engine-parity/refusal-swallow-paths.test.ts	6	0
+test/engine-parity/refusal-swallow-sites.test.ts	5	0
 test/engine-parity/refusal-swallow-sources.test.ts	4	0
 test/engine-parity/relational-reads.test.ts	5	0
 test/engine-parity/remember-members.test.ts	8	1
 test/engine-parity/remember-supersede.test.ts	2	1
 test/engine-parity/remote-links.test.ts	10	0
 test/engine-parity/remote-policy.test.ts	2	0
+test/engine-parity/repair-aliases.test.ts	1	0
 test/engine-parity/repair-busy.test.ts	1	0
 test/engine-parity/repair-facts-previews-2.test.ts	7	1
 test/engine-parity/repair-facts-previews.test.ts	5	0
@@ -301,6 +329,7 @@ test/engine-parity/repair-fence-scans.test.ts	1	2
 test/engine-parity/repair-frontmatter-holds.test.ts	0	1
 test/engine-parity/repair-history-kinds.test.ts	11	3
 test/engine-parity/repair-hold-reads.test.ts	3	0
+test/engine-parity/repair-page-reads.test.ts	3	0
 test/engine-parity/repair-page-scans.test.ts	4	1
 test/engine-parity/repair-plan-scans.test.ts	2	0
 test/engine-parity/repair-runner.test.ts	17	0
@@ -314,6 +343,7 @@ test/engine-parity/retrieval-coverage.test.ts	17	0
 test/engine-parity/retrieval-reflex.test.ts	5	0
 test/engine-parity/schema-detect.test.ts	4	0
 test/engine-parity/search-caller-refusals.test.ts	4	1
+test/engine-parity/search-cjk.test.ts	0	11
 test/engine-parity/search-deep-query.test.ts	1	0
 test/engine-parity/search-feedback-and-date-headers.test.ts	1	1
 test/engine-parity/search-privacy-retention.test.ts	5	0
@@ -341,9 +371,12 @@ test/engine-parity/slug-spelling-repair-reads.test.ts	1	1
 test/engine-parity/snapshot-body-generation.test.ts	3	0
 test/engine-parity/source-admin-writes.test.ts	3	0
 test/engine-parity/source-federate-writes.test.ts	1	2
+test/engine-parity/source-order-callers.test.ts	5	0
 test/engine-parity/source-resolver-reads.test.ts	25	2
 test/engine-parity/source-scope-reads.test.ts	4	0
 test/engine-parity/source-suggestion.test.ts	1	0
+test/engine-parity/source-verify-reads.test.ts	2	0
+test/engine-parity/sources-add-json.test.ts	1	0
 test/engine-parity/sources-not-readable.test.ts	1	0
 test/engine-parity/spend-log.test.ts	11	0
 test/engine-parity/stats-pages-by-type-ties.test.ts	2	0
@@ -381,6 +414,7 @@ test/engine-parity/takes.test.ts	24	2
 test/engine-parity/telemetry.test.ts	10	0
 test/engine-parity/think-gather-takes.test.ts	1	0
 test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts	4	0
+test/engine-parity/tie-purge-files-links-facts.test.ts	4	1
 test/engine-parity/timeline-held-rows.test.ts	2	0
 test/engine-parity/timeline-reads.test.ts	4	0
 test/engine-parity/timeline.test.ts	16	0
@@ -412,6 +446,7 @@ test/engine-parity/whoami-embedding-fix.test.ts	1	0
 test/engine-parity/withdrawal-discovery-reads.test.ts	5	0
 test/engine-parity/withdrawal-forget.test.ts	2	0
 test/engine-parity/worktree-terms.test.ts	4	0
+test/engine-parity/world-only-spelling-read.test.ts	5	0
 test/engine-parity/write-attribution.test.ts	11	0
 test/engine-parity/write-guards.test.ts	10	0
 test/engine-parity/write-outcome-order.test.ts	1	0
