@@ -50,9 +50,19 @@ parityTest('host consumer reads preserve empty state', {
 });
 parityTest('heartbeat writes abort before writes independently of consumer reads', {
   methods: ['stampWorktreeHeartbeats'],
-}, async engine => {
+}, async (engine, backend) => {
+  if (backend === 'rust') {
+    const { brain } = (engine as RustEngine).openStore('stampWorktreeHeartbeats');
+    await brain.insertWorktree({ id: host, ownerHostId: host });
+  } else {
+    await engine.executeRaw('INSERT INTO persistence_worktrees(id,owner_host_id) VALUES ($1::uuid,$1::uuid)', [host]);
+  }
   await engine.stampWorktreeHeartbeats(host);
+  const stamped = backend === 'rust'
+    ? await (engine as RustEngine).openStore('stampWorktreeHeartbeats').brain.readWorktreeHeartbeat(host)
+    : (await engine.executeRaw<{ heartbeat_at: string | null }>('SELECT heartbeat_at::text AS heartbeat_at FROM persistence_worktrees WHERE id=$1::uuid', [host]))[0]?.heartbeat_at;
+  expect(stamped).not.toBeNull();
   const controller = new AbortController(); controller.abort(new Error('fixture aborted'));
   await expect(engine.stampWorktreeHeartbeats(host, { signal: controller.signal })).rejects.toThrow('aborted');
-  return true;
+  return { stamped: stamped !== null };
 });

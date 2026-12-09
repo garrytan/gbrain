@@ -22,10 +22,15 @@ parityTest('fact before-state reads fence source and restore only a matching fac
   expect(restored.expired_at).toBeNull();
   return { fact: restored.fact, expired: restored.expired_at, visibility: restored.visibility };
 });
-parityTest('fact prefix and id validators reject ambiguous filters before reads or writes', {
-  methods: ['listFactIdsBySourcePrefix', 'readFactPreimages', 'expireFactRows'],
+parityTest('fact prefix reads populated fence rows and validators reject ambiguous filters', {
+  methods: ['insertFacts', 'listFactIdsBySourcePrefix', 'readFactPreimages', 'expireFactRows'],
 }, async engine => {
-  expect(await engine.listFactIdsBySourcePrefix('default', 'notes/missing', 'fixture')).toEqual([]);
+  const inserted = await engine.insertFacts([
+    { fact: 'Prefix fixture one', source: 'fixture:one', entity_slug: 'notes/prefix', visibility: 'world', row_num: 1, source_markdown_slug: 'notes/prefix' },
+    { fact: 'Prefix fixture two', source: 'fixture:two', entity_slug: 'notes/prefix', visibility: 'world', row_num: 2, source_markdown_slug: 'notes/prefix' },
+  ], { source_id: 'default' });
+  expect(await engine.listFactIdsBySourcePrefix('default', 'notes/prefix', 'fixture:')).toEqual(inserted.ids);
+  expect(await engine.listFactIdsBySourcePrefix('default', 'notes/prefix', 'other:')).toEqual([]);
   await expect(engine.listFactIdsBySourcePrefix('default', 'notes/missing', 'bad%')).rejects.toThrow('source prefix');
   await expect(engine.readFactPreimages('default', [1.5])).rejects.toThrow('whole numbers');
   await expect(engine.expireFactRows('default', [NaN])).rejects.toThrow('whole numbers');

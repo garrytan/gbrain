@@ -28,12 +28,19 @@ parityTest('staging part-edge reads refuse when Rust has no staging store', {
   expect(await engine.listStagingPartEdges('default', 12, { id: '00000000-0000-4000-8000-000000000000', part: 0 })).toEqual([]);
   return [];
 });
+parityTest('purge planning fact scans return populated matching candidates', {
+  methods: ['insertFact', 'listPurgeMatchCandidates'],
+}, async engine => {
+  const inserted = await engine.insertFact({ fact: 'Purge positive fixture claim', source: 'fixture:purge', entity_slug: 'notes/purge-positive', visibility: 'world' }, { source_id: 'default' });
+  const candidates = await engine.listPurgeMatchCandidates('default', 'positive fixture');
+  expect(candidates.map(row => ({ id: Number(row.id), fact: row.fact, expired: row.expired }))).toEqual([{ id: inserted.id, fact: 'Purge positive fixture claim', expired: false }]);
+  return { candidates: candidates.map(row => ({ fact: row.fact, expired: row.expired })) };
+});
 parityTest('purge planning staged-body and request scans return no false matches', {
-  methods: ['listStagingsHoldingClaim', 'listPurgeMatchCandidates', 'listRequestsCarryingClaim'],
+  methods: ['listStagingsHoldingClaim', 'listRequestsCarryingClaim'],
 }, async engine => {
   const rows = { stagings: await engine.listStagingsHoldingClaim('default', 'Fixture claim'),
-    candidates: await engine.listPurgeMatchCandidates('default', 'fixture'),
     requests: await engine.listRequestsCarryingClaim({ sourceId: 'default', claimLower: 'fixture', claimJson: 'fixture', reason: 'fixture', limit: 10 }) };
-  expect(rows).toEqual({ stagings: [], candidates: [], requests: [] });
+  expect(rows).toEqual({ stagings: [], requests: [] });
   return rows;
 });

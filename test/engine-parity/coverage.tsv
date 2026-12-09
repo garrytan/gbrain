@@ -473,7 +473,7 @@ insertAccessMember	access_member_insert_direct	yes	2	no	yes	yes	serves
 recordRenameAlias	rename_alias_direct	yes	2	no	yes	yes	serves
 readGraduationGateRow	graduation_gate_direct	yes	2	no	yes	yes	serves
 readAccessStoreConfig	access_store_config_direct	yes	2	no	yes	yes	serves
-listRekeyLosers	rekey_losers_direct	yes	2	no	yes	yes	serves
+listRekeyLosers	rekey_losers_direct	yes	3	no	yes	yes	serves
 deleteRekeyLosers	ontology_writes_direct	yes	2	no	yes	yes	serves
 repointSupersededToKept	ontology_writes_direct	yes	2	no	yes	yes	serves
 clearOntologySlots	ontology_writes_direct	yes	2	no	yes	yes	serves
@@ -526,8 +526,8 @@ readSyncAdmissionSettingRow	admission_setting_direct	yes	2	no	yes	yes	serves
 advanceSyncCheckpoint	source_checkpoint_direct	yes	2	no	yes	yes	serves
 listActiveFactsForEntity	fact_subject_reads_direct	yes	1	no	yes	yes	serves
 readFactSubject	fact_subject_reads_direct	yes	1	no	yes	yes	serves
-listFenceHoldRows	fence_holds_direct	yes	2	no	yes	yes	serves
-lockGenerationKey	fence_holds_direct	yes	1	no	yes	yes	serves
+listFenceHoldRows	fence_holds_direct	yes	3	no	yes	yes	serves
+lockGenerationKey	fence_holds_direct	yes	2	no	yes	yes	serves
 readFactPreimages	fact_preimages_direct	yes	2	no	yes	yes	serves
 restoreFactPreimage	fact_preimages_direct	yes	1	no	yes	yes	serves
 listFactIdsBySourcePrefix	fact_preimages_direct	yes	1	no	yes	yes	serves
@@ -538,7 +538,7 @@ insertWithdrawalEffects	remirror_effects_direct	yes	2	no	yes	yes	serves
 insertRemirrorEffects	remirror_effects_direct	yes	4	no	yes	yes	serves
 readRemirrorEffects	remirror_effects_direct	yes	2	no	yes	yes	serves
 readTopologyChangeDigest	topology_receipts_direct	yes	2	no	yes	yes	serves
-insertTopologyChange	topology_receipts_direct	yes	2	no	yes	yes	serves
+insertTopologyChange	topology_receipts_direct	yes	3	no	yes	yes	serves
 readBeliefTombstones	belief_tombstones_direct	yes	1	no	yes	yes	serves
 readLegacyClaimFingerprints	belief_tombstones_direct	yes	1	no	yes	yes	serves
 readLatestVersionId	version_purge_reads_direct	yes	1	no	yes	yes	serves
@@ -552,7 +552,7 @@ readWriteWatermarkRow	source_watermarks_direct	yes	2	no	yes	yes	serves
 readSourceCheckoutRoot	source_watermarks_direct	yes	4	no	yes	yes	serves
 readUnembeddedPageSummary	source_watermarks_direct	yes	3	no	yes	yes	serves
 listHostConsumerRows	source_watermarks_direct	yes	2	no	yes	yes	serves
-insertWriteRequestGroup	source_watermarks_direct	yes	11	no	yes	yes	serves
+insertWriteRequestGroup	source_watermarks_direct	yes	12	no	yes	yes	serves
 expireStaleWriteClaims	claim_lifecycle_direct	yes	1	no	yes	yes	serves
 hasClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes	serves
 selectClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes	serves
@@ -571,10 +571,10 @@ listCapacityCounters	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 readIncompleteSyncReceipt	checkpoint_validation_direct	yes	2	no	yes	yes	serves
 readOpenPassWork	checkpoint_validation_direct	yes	2	no	yes	yes	serves
 readIncompleteSyncReceiptRows	checkpoint_validation_direct	yes	2	no	yes	yes	serves
-readLiveGenerationRow	generation_reads_direct	yes	1	no	yes	yes	serves
-readGenerationRestored	generation_reads_direct	yes	1	no	yes	yes	serves
-clearTieHeldGenerationRows	generation_reads_direct	yes	1	no	yes	yes	serves
-listHeldGenerationRows	generation_reads_direct	yes	2	no	yes	yes	serves
+readLiveGenerationRow	generation_reads_direct	yes	2	no	yes	yes	serves
+readGenerationRestored	generation_reads_direct	yes	2	no	yes	yes	serves
+clearTieHeldGenerationRows	generation_reads_direct	yes	2	no	yes	yes	serves
+listHeldGenerationRows	generation_reads_direct	yes	3	no	yes	yes	serves
 lockSourceForUpdate	source_creation_holds_direct	yes	1	no	yes	yes	serves
 insertSource	source_creation_holds_direct	yes	1	no	yes	yes	serves
 readPageSizeRows	source_creation_holds_direct	yes	1	no	yes	yes	serves
@@ -629,9 +629,9 @@ deletePurgeWriteGateReceipts	fact_purge_writes	yes	1	no	yes	yes	serves
 blankPurgeCoreEditNotices	fact_purge_writes	yes	1	no	yes	yes	serves
 deletePurgedFacts	fact_purge_writes	yes	1	no	yes	yes	serves
 deletePurgedChunks	fact_purge_writes	yes	1	no	yes	yes	serves
-readWriteRequestProgress	journal_receipt_reads	yes	1	no	yes	yes	serves
-countOutstandingBySource	journal_receipt_reads	yes	1	no	yes	yes	serves
-listTopologyRecoveries	journal_receipt_reads	yes	1	no	yes	yes	serves
+readWriteRequestProgress	journal_receipt_reads	yes	2	no	yes	yes	serves
+countOutstandingBySource	journal_receipt_reads	yes	2	no	yes	yes	serves
+listTopologyRecoveries	journal_receipt_reads	yes	2	no	yes	yes	serves
 readTopologyChange	journal_receipt_reads	yes	2	no	yes	yes	serves
 listLocalWriters	journal_receipt_reads	yes	1	no	yes	yes	serves
 revokeLocalWriterRow	journal_receipt_reads	yes	1	no	yes	yes	serves
@@ -1037,8 +1037,8 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	40	yes	yes	yes	serves
-insertFacts	facts	yes	20	no	yes	yes	serves
+insertFact	facts	yes	41	yes	yes	yes	serves
+insertFacts	facts	yes	22	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	9	no	yes	yes	serves
 listFactsByEntity	facts	yes	16	yes	yes	yes	serves
