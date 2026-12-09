@@ -31,6 +31,7 @@ import { listLiveLocks } from '../core/db-lock.ts';
 import { drainProjections, queuePageProjection } from '../core/page-state/projections.ts';
 import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
+import { validateSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
 export { copyMigrationEventTimeline };
@@ -424,6 +425,7 @@ export async function copyPageLinksToTarget(
   page: MigratePageRef,
   failedKeys: ReadonlySet<string> = new Set(),
 ): Promise<number> {
+  const targetFromSlug = validateSlug(page.slug);
   let links: Array<{ from_slug: string; to_slug: string; to_source_id?: string; context?: string | null; link_type: string;
     link_source?: string | null; origin_slug?: string | null; origin_source_id?: string | null; origin_field?: string | null }>;
   if (typeof source.executeRaw === 'function') {
@@ -444,7 +446,7 @@ export async function copyPageLinksToTarget(
   if (typeof target.executeRaw === 'function') {
     await target.executeRaw(
       `DELETE FROM links WHERE from_page_id = (SELECT id FROM pages WHERE slug = $1 AND source_id = $2)`,
-      [page.slug, page.source_id],
+      [targetFromSlug, page.source_id],
     );
   }
   let copied = 0;
@@ -453,6 +455,9 @@ export async function copyPageLinksToTarget(
     if (failedKeys.has(makeManifestKey(toSourceId, link.to_slug))) continue;
     const originSourceId = link.origin_source_id ?? page.source_id;
     if (link.origin_slug && failedKeys.has(makeManifestKey(originSourceId, link.origin_slug))) continue;
+    const linkFromSlug = validateSlug(link.from_slug);
+    const linkToSlug = validateSlug(link.to_slug);
+    const linkOriginSlug = link.origin_slug ? validateSlug(link.origin_slug) : null;
     if (link.link_source === null && typeof target.executeRaw === 'function') {
       await target.executeRaw(
         `WITH ep AS (
@@ -465,13 +470,13 @@ export async function copyPageLinksToTarget(
           WHERE ep.from_id IS NOT NULL AND ep.to_id IS NOT NULL AND ($5::text IS NULL OR ep.origin_id IS NOT NULL)
          ON CONFLICT (from_page_id, to_page_id, link_type, link_source, origin_page_id) DO UPDATE SET
            context = EXCLUDED.context, origin_field = EXCLUDED.origin_field`,
-        [link.from_slug, page.source_id, link.to_slug, toSourceId, link.origin_slug ?? null, originSourceId, link.link_type || '', link.context ?? null, link.origin_field ?? null],
+        [linkFromSlug, page.source_id, linkToSlug, toSourceId, linkOriginSlug, originSourceId, link.link_type || '', link.context ?? null, link.origin_field ?? null],
       );
     } else {
       await target.addLink(
-        link.from_slug, link.to_slug,
+        linkFromSlug, linkToSlug,
         link.context ?? undefined, link.link_type,
-        link.link_source ?? undefined, link.origin_slug ?? undefined, link.origin_field ?? undefined,
+        link.link_source ?? undefined, linkOriginSlug ?? undefined, link.origin_field ?? undefined,
         { fromSourceId: page.source_id, toSourceId, originSourceId },
       );
     }
@@ -489,7 +494,7 @@ export async function copyPageLinksToTarget(
     const { writeManualTransitions } = await import('../core/link-temporal-apply.ts');
     for (const m of manual) {
       if (failedKeys.has(makeManifestKey(m.to_source_id, m.to_slug))) continue;
-      await writeManualTransitions(target, { from: page.slug, to: m.to_slug, linkType: m.link_type, sourceId: page.source_id },
+      await writeManualTransitions(target, { from: targetFromSlug, to: validateSlug(m.to_slug), linkType: m.link_type, sourceId: page.source_id },
         m.kind === 'start' ? { validFrom: m.occurred_on.slice(0, 10) } : { validUntil: m.occurred_on.slice(0, 10) });
     }
   }
@@ -542,6 +547,7 @@ export async function copyPageToTarget(
   page: Page,
 ): Promise<PageCopyCounts> {
   const sourceOpts = { sourceId: page.source_id };
+  const targetSlug = validateSlug(page.slug);
 
   // Copy page (preserve source_id). v0.32.8 F8: thread source_id end-to-end
   // so multi-source pages migrate intact.
@@ -559,7 +565,7 @@ export async function copyPageToTarget(
                         FROM timeline_entries te WHERE te.page_id = pages.id AND te.event_page_id IS NULL), '[]'::json) AS raw_timeline
        FROM pages WHERE slug=$1 AND source_id=$2`, [page.slug, page.source_id ?? 'default', page.content_hash ?? null]);
   const asDate = (value: Date | string | null | undefined) => value == null ? null : value instanceof Date ? value : new Date(value);
-  await target.putPage(page.slug, nullifyUndefinedColumns({
+  await target.putPage(targetSlug, nullifyUndefinedColumns({
     type: page.type,
     title: page.title,
     compiled_truth: page.compiled_truth,
@@ -570,7 +576,7 @@ export async function copyPageToTarget(
       import_filename: row.import_filename, source_kind: row.source_kind, source_uri: row.source_uri, ingested_via: row.ingested_via,
       content_author: row.content_author } : {}),
   }), { ...sourceOpts, allowEmptyOverwrite: true, ...(row ? { exactContentAuthor: true } : {}) });
-  await target.setPageAliases(page.slug, page.source_id ?? 'default', normalizeAliasList(page.frontmatter?.aliases));
+  await target.setPageAliases(targetSlug, page.source_id ?? 'default', normalizeAliasList(page.frontmatter?.aliases));
 
   // #4527: putPage stamps created_at/updated_at with now() (PageInput has no
   // timestamp fields), so without this every migrated page loses its
@@ -586,7 +592,7 @@ export async function copyPageToTarget(
               updated_at = COALESCE($2, updated_at),
               ingested_at = COALESCE($5::timestamptz, ingested_at)
         WHERE slug = $3 AND source_id = $4`,
-      [page.created_at ?? null, page.updated_at ?? null, page.slug, page.source_id ?? 'default', asDate(row?.ingested_at)],
+      [page.created_at ?? null, page.updated_at ?? null, targetSlug, page.source_id ?? 'default', asDate(row?.ingested_at)],
     );
   }
 
@@ -594,7 +600,7 @@ export async function copyPageToTarget(
   // projection. The target rebuilds sanitized text under its new revision.
   const chunks = await source.getChunksWithEmbeddings(page.slug, { ...sourceOpts, includeUnsealed: true });
   if (chunks.length > 0) {
-    await target.upsertChunks(page.slug, chunks.map(c => carryChunkMetadata(c, {
+    await target.upsertChunks(targetSlug, chunks.map(c => carryChunkMetadata(c, {
       chunk_index: c.chunk_index,
       chunk_text: c.chunk_text,
       chunk_source: c.chunk_source,
@@ -608,7 +614,7 @@ export async function copyPageToTarget(
   // Copy tags
   const tags = await source.getTags(page.slug, sourceOpts);
   for (const tag of tags) {
-    await target.addTag(page.slug, tag, sourceOpts);
+    await target.addTag(targetSlug, tag, sourceOpts);
   }
 
   // Copy timeline. #4485: getTimeline defaults to LIMIT 100 (newest-first)
@@ -624,11 +630,11 @@ export async function copyPageToTarget(
   if (typeof target.executeRaw === 'function') {
     await target.executeRaw(
       'DELETE FROM timeline_entries WHERE page_id = (SELECT id FROM pages WHERE slug = $1 AND source_id = $2) AND event_page_id IS NULL',
-      [page.slug, page.source_id ?? 'default'],
+      [targetSlug, page.source_id ?? 'default'],
     );
   }
   for (const entry of timeline) {
-    await target.addTimelineEntry(page.slug, {
+    await target.addTimelineEntry(targetSlug, {
       date: entry.date,
       source: entry.source,
       summary: entry.summary,
@@ -640,12 +646,12 @@ export async function copyPageToTarget(
   // carries — the page list already decided which rows travel).
   const rawData = await source.getRawData(page.slug, undefined, { ...sourceOpts, includeDeleted: true });
   for (const rd of rawData) {
-    await target.putRawData(page.slug, rd.source, rd.data, sourceOpts);
+    await target.putRawData(targetSlug, rd.source, rd.data, sourceOpts);
   }
 
   // #6286: a page sealed on the source is rebuilt on the target before the flip (MIGRATION_PROJECTION_REASONS); one
   // the source itself had not sealed stays queued as it was, so the copy keeps its verbatim chunks and vectors.
-  await queuePageProjection(target, page.source_id ?? 'default', page.slug, row?.sealed === false ? 'engine_migration_source_unsealed' : 'engine_migration');
+  await queuePageProjection(target, page.source_id ?? 'default', targetSlug, row?.sealed === false ? 'engine_migration_source_unsealed' : 'engine_migration');
 
   return {
     chunks: chunks.length,
@@ -676,6 +682,22 @@ export interface MigratePageFailure {
  * never swallowed into the success count; it stays OUT of completed_slugs (a
  * resume retries it; every write is an upsert) and is returned in `failures`.
  */
+function findTargetSlugCollisions(refs: readonly MigratePageRef[]): Map<string, { targetSlug: string; slugs: Set<string> }> {
+  const byTarget = new Map<string, { targetSlug: string; slugs: Set<string> }>();
+  for (const ref of refs) {
+    let targetSlug: string;
+    try { targetSlug = validateSlug(ref.slug); } catch { continue; }
+    const key = `${ref.source_id ?? 'default'}\0${targetSlug}`;
+    const entry = byTarget.get(key) ?? { targetSlug, slugs: new Set<string>() };
+    entry.slugs.add(ref.slug);
+    byTarget.set(key, entry);
+  }
+  for (const [key, entry] of byTarget) {
+    if (entry.slugs.size <= 1) byTarget.delete(key);
+  }
+  return byTarget;
+}
+
 export async function copyMigrationPages(
   sourceEngine: BrainEngine,
   targetEngine: BrainEngine,
@@ -683,12 +705,27 @@ export async function copyMigrationPages(
   manifest: MigrateManifest,
   rowCounts: PageCopyCounts,
   progress: ProgressReporter,
+  allRefs?: readonly MigratePageRef[],
 ): Promise<{ migrated: number; failures: MigratePageFailure[]; vanished: MigratePageRef[] }> {
+  const collisions = findTargetSlugCollisions(allRefs ?? refs);
   let migrated = 0;
   const failures: MigratePageFailure[] = [];
   const vanished: MigratePageRef[] = [];
   for (const ref of refs) {
     try {
+      const sourceId = ref.source_id ?? 'default';
+      let collision: { targetSlug: string; slugs: Set<string> } | undefined;
+      try { collision = collisions.get(`${sourceId}\0${validateSlug(ref.slug)}`); } catch { /* invalid slug fails in copyPageToTarget */ }
+      if (collision) {
+        const others = [...collision.slugs].filter(s => s !== ref.slug).sort();
+        failures.push({
+          source_id: ref.source_id,
+          slug: ref.slug,
+          reason: `Slug collision after normalization to "${collision.targetSlug}": conflicts with ${others.map(s => `"${s}"`).join(', ')} in source "${sourceId}". Run \`gbrain repair slug-spelling --source ${sourceId}\` or rename colliding pages before migrating.`,
+        });
+        progress.tick(1, ref.slug);
+        continue;
+      }
       const page = await sourceEngine.getPage(ref.slug, { sourceId: ref.source_id });
       if (!page) {
         vanished.push(ref);
@@ -1163,7 +1200,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
     progress.start('migrate.copy_pages', pagesToMigrate.length);
 
-    ({ migrated, failures, vanished } = await copyMigrationPages(sourceEngine, targetEngine, pagesToMigrate, manifest!, rowCounts, progress));
+    ({ migrated, failures, vanished } = await copyMigrationPages(sourceEngine, targetEngine, pagesToMigrate, manifest!, rowCounts, progress, allPages));
     progress.finish();
 
     if (vanished.length > 0) {
