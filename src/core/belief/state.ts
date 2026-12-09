@@ -96,7 +96,7 @@ export async function readBeliefState(tx: BrainEngine, sourceId: string, slugs: 
   const endpoint = (id: unknown): RawEndpoint | null => id == null ? null : byId.get(Number(id)) ?? null;
   const pages: RawPage[] = pageRows.map(r => ({ id: Number(r.id), slug: String(r.slug), deleted: r.deleted === true, revision: String(r.revision),
     content_hash: (r.content_hash as string | null) ?? null, tier: String(r.trust_tier), visible: r.visible === true, large: r.large === true,
-    incarnation: String(r.incarnation) }));
+    incarnation: String(r.incarnation), needs_rederive: r.needs_rederive === true }));
   const entityPageOf = new Map((entityPages ?? []).map(([slug, id]) => [slug, Number(id)]));
   const factRows = facts ? facts.map(toFact) : null;
   const takeRows = takes ? takes.map(toTake) : null;

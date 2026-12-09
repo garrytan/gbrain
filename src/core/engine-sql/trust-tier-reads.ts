@@ -24,6 +24,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { activationSuppressedSql, pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
+import { derivedHiddenCutoffSql } from '../belief/history.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import {
   callerReadersAllowedSql, privacyForCaller, privateLinkOriginFilterFragment, privatePagesFilterForCaller, privatePagesFilterFragment,
@@ -233,7 +234,7 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
   const events = (after: number, before: number | null) => sqlFragment`SELECT e.id, e.slug, e.page_lifetime::text AS page_lifetime,
       e.subject_kind, e.subject_key, e.event_type, e.origin, e.trust_tier, e.writer_tier, e.tier_basis, e.visibility, e.recorded_at, e.source_time,
       e.value, e.value_hash, e.prior_hash, e.state_hash, e.cause, e.purged, e.redacted_fields,
-      (SELECT ${trustedSql(remoteReadFloorSql('p'))} AND e.slug = l.slug
+      (SELECT ${trustedSql(remoteReadFloorSql('p'))} AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND e.slug = l.slug
         FROM belief_page_lifetimes l JOIN pages p ON p.source_id = l.source_id AND p.slug = l.slug
         AND p.deleted_at IS NULL AND (l.page_id IS NULL OR p.id = l.page_id)
         WHERE l.page_lifetime = e.page_lifetime AND l.ended_at IS NULL) AS stream_visible
@@ -244,8 +245,55 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
       AND (${q.recordedUntil}::timestamptz IS NULL OR e.recorded_at <= ${q.recordedUntil}::timestamptz)
       AND (${q.subjectKeys ? [...q.subjectKeys] : null}::text[] IS NULL OR e.subject_key = ANY(${q.subjectKeys ? [...q.subjectKeys] : null}::text[]))
       AND (${before}::bigint IS NULL OR e.id < ${before}::bigint)
-      AND NOT EXISTS (SELECT 1 FROM belief_events h WHERE h.source_id = e.source_id AND h.subject_kind = e.subject_kind AND h.subject_key = e.subject_key
-        AND h.event_type = 'derived.hidden' AND h.id <> e.id AND (h.id > e.id OR e.origin = 'backfill'))`;
+      AND ${trustedSql(derivedHiddenCutoffSql('e', { allowMarker: true }))}
+      AND (e.event_type = 'derived.hidden' OR e.page_lifetime IS NULL OR NOT EXISTS (
+        SELECT 1 FROM belief_page_lifetimes bpl JOIN pages p ON p.id = bpl.page_id
+        WHERE bpl.page_lifetime = e.page_lifetime AND NOT ${trustedSql(rederiveHiddenSql('pages', 'p'))}))
+      AND (e.event_type = 'derived.hidden' OR e.subject_kind <> 'fact' OR NOT EXISTS (
+        SELECT 1 FROM facts f
+        WHERE f.source_id = e.source_id AND f.expired_at IS NULL
+          AND (COALESCE(f.source_markdown_slug, f.entity_slug) = e.slug
+            OR (e.page_lifetime IS NOT NULL AND EXISTS (
+              SELECT 1 FROM belief_page_lifetimes bpl JOIN pages p ON p.id = bpl.page_id
+              WHERE bpl.page_lifetime = e.page_lifetime AND COALESCE(f.source_markdown_slug, f.entity_slug) = p.slug)))
+          AND (
+            (f.dimension IS NULL AND e.subject_key::jsonb->>0 = 'f'
+              AND f.visibility = e.visibility
+              AND gbrain_fact_fingerprint(f.fact) = COALESCE(e.claim_fp, e.subject_key::jsonb->>3))
+            OR (f.dimension IS NOT NULL AND e.subject_key::jsonb->>0 = 'o'
+              AND e.subject_key::jsonb->>2 = f.dimension
+              AND e.subject_key::jsonb->>3 = COALESCE(f.value_hash, '')
+              AND f.visibility = e.visibility)
+            OR (e.subject_key::jsonb->>0 = 'h'
+              AND gbrain_fact_fingerprint(f.fact) = e.subject_key::jsonb->>3)
+          )
+          AND NOT ${trustedSql(rederiveHiddenSql('facts', 'f'))}
+          AND NOT (e.origin IN ('live', 'unmanaged') AND e.event_type = 'fact.asserted'
+            AND COALESCE((e.cause->>'needs_rederive')::boolean, false) = false
+            AND EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = f.id::text AND e.recorded_at > nr.marked_at))))
+      AND (e.event_type = 'derived.hidden' OR e.subject_kind <> 'take' OR NOT EXISTS (
+        SELECT 1 FROM takes k JOIN pages p ON p.id = k.page_id
+        WHERE p.source_id = e.source_id AND k.active = true
+          AND (p.slug = e.slug OR (e.page_lifetime IS NOT NULL AND EXISTS (
+            SELECT 1 FROM belief_page_lifetimes bpl WHERE bpl.page_lifetime = e.page_lifetime AND bpl.page_id = p.id)))
+          AND (
+            (e.subject_key::jsonb->>0 = 't'
+              AND gbrain_fact_fingerprint(k.claim) = e.claim_fp
+              AND k.holder = COALESCE(e.value->>'holder', (SELECT t.value->>'holder' FROM belief_events t
+                WHERE t.source_id = e.source_id AND t.source_incarnation = e.source_incarnation
+                  AND t.subject_kind = 'take' AND t.subject_key = e.subject_key AND t.id < e.id AND t.value->>'holder' IS NOT NULL
+                ORDER BY t.id DESC LIMIT 1))
+              AND k.kind = COALESCE(e.value->>'kind', (SELECT t.value->>'kind' FROM belief_events t
+                WHERE t.source_id = e.source_id AND t.source_incarnation = e.source_incarnation
+                  AND t.subject_kind = 'take' AND t.subject_key = e.subject_key AND t.id < e.id AND t.value->>'kind' IS NOT NULL
+                ORDER BY t.id DESC LIMIT 1)))
+            OR (e.subject_key::jsonb->>0 = 'h'
+              AND gbrain_fact_fingerprint(k.claim) = e.subject_key::jsonb->>3)
+          )
+          AND NOT ${trustedSql(rederiveHiddenSql('takes', 'k'))}
+          AND NOT (e.origin IN ('live', 'unmanaged') AND e.event_type = 'take.asserted'
+            AND COALESCE((e.cause->>'needs_rederive')::boolean, false) = false
+            AND EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'takes' AND nr.derived_id = k.id::text AND e.recorded_at > nr.marked_at))))`;
   if (q.remote !== true) return rows(tx, sqlFragment`${events(q.afterId, q.beforeId)} ORDER BY e.id ${order} LIMIT ${q.limit}`);
   // The rule of belief/history.ts remoteVisibleBeliefRows, judged in the read (belief-history-remote.ts): the cheap rules in SQL, and
   // the pages an event names by the grammar of its writers, in chunks.

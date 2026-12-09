@@ -62,7 +62,7 @@ export interface FactPoolFilters {
 function pageExtractionSources(): readonly string[] { return PAGE_EXTRACTION_SOURCE_LIST; }
 function conversationSlotSql(): string { return CONVERSATION_SLOT_SQL; }
 function savedFactCollapseColumns(): string { return SAVED_FACT_COLLAPSE_COLUMNS; }
-function factsAuditSources(): string[] { return [...AUDIT_ROW_SOURCES]; }
+export function factsAuditSources(): string[] { return [...AUDIT_ROW_SOURCES]; }
 function oversizedEligibleSql(): string { return eligibleFactEmbedding; }
 function oversizedStaleSql(): string { return staleFactEmbedding; }
 function oversizedScanCapSql(): string { return String(OVERSIZED_SCAN_CAP); }
@@ -336,21 +336,30 @@ async function datedBranches(raw: EngineRawRead, q: FactRelevanceQuery, match: (
  * read policy (expired rows admitted by the policy, then dropped), dated after `minValidFrom` when set: the newest `limit`
  * per key, ordered by `valid_from`, `id`.
  */
-async function listUnslottedTransitionRows(raw: EngineRawRead, q: FactRelevanceQuery): Promise<FactRelevanceRow[]> {
+export async function listUnslottedTransitionRows(raw: EngineRawRead, q: FactRelevanceQuery): Promise<FactRelevanceRow[]> {
   const u = q.unslotted!;
   if (!u.entities.length) return [];
   const floor = u.minValidFrom ? sqlFragment` AND f.valid_from > ${u.minValidFrom}::text::timestamptz` : sqlFragment``;
-  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM (
-       SELECT f.*, ROW_NUMBER() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY f.valid_from DESC, f.id DESC) AS _rn
-       FROM facts f
-       WHERE ${poolWhere(q.scope, { includeExpired: true })} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
-         AND COALESCE(f.dim_status, 'active') = 'active' AND ${trustedSql(conversationSlotSql())}
+  const uniqSources = [...new Set(u.entities.map(e => e.sourceId))];
+  const uniqSlugs = [...new Set(u.entities.map(e => e.slug))];
+  const { text, params } = renderFragment(sqlFragment`WITH cand AS MATERIALIZED (
+       SELECT f.* FROM facts f
+       WHERE f.source_id = ANY(${uniqSources}::text[]) AND f.entity_slug = ANY(${uniqSlugs}::text[])
+         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
+         AND COALESCE(f.dim_status, 'active') = 'active' AND ${trustedSql(conversationSlotSql())} AND f.source != ALL(${factsAuditSources()}::text[])
          AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')
          AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))
-         AND f.fact ~* ${unslottedTransitionRe()}
          AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest(${u.entities.map(e => e.sourceId)}::text[], ${u.entities.map(e => e.slug)}::text[]))${floor}
-     ) f WHERE f._rn <= ${q.limit}
-     ORDER BY f.valid_from, f.id`);
+         AND f.fact ~* ${unslottedTransitionRe()}
+     ), ranked AS (
+       SELECT f.id, f.source_id, f.entity_slug, f.valid_from, f.source_markdown_slug, f.fact, f.attributed_to, f.kind,
+              ROW_NUMBER() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY f.valid_from DESC, f.id DESC) AS _rn
+       FROM cand f
+       WHERE ${poolWhere(q.scope, { includeExpired: true })}
+     )
+     SELECT id, source_id, entity_slug, valid_from, source_markdown_slug, fact, attributed_to, kind
+     FROM ranked WHERE _rn <= ${q.limit}
+     ORDER BY valid_from, id`);
   return raw<FactRelevanceRow>(text, params);
 }
 

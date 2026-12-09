@@ -233,6 +233,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   privateTimelineEventFilterFragment: 'src/core/search/private-visibility.ts: constant timeline-event visibility predicate over a caller alias',
   privateSnapshotFilterFragment: 'src/core/search/private-visibility.ts: constant snapshot visibility predicate over a caller alias',
   rederiveHiddenSql: 'src/core/eligibility/sql.ts: constant needs_rederive NOT EXISTS predicate over a literal table name and caller alias; no values',
+  derivedHiddenCutoffSql: 'src/core/belief/history.ts: constant derived.hidden cutoff predicate over belief_events columns (literals only); spliced by engine-sql/trust-tier-reads.ts',
   rederiveRowIdSql: 'src/core/facts/purge-schema.ts: constant needs_rederive.derived_id to bigint cast over a caller alias; no values',
   rederiveOwnerSql: 'src/core/facts/purge-schema.ts: constant correlated owner-source subselect over a caller needs_rederive alias; no values',
   rehomeNeedsRederiveSql: 'src/core/facts/purge-schema.ts: the constant mark-rehome UPDATE ... RETURNING statement (v348 and v354 build from it); the caller passes the hand-numbered source-id placeholder, bound by deleteSourceRecord as its first value; no values',

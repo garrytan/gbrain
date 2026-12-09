@@ -29,13 +29,15 @@
  * and each caller picks its policy.
  */
 import type { BrainEngine } from '../engine.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { getEmbeddingModel } from '../ai/gateway.ts';
 import { namedEntity } from './entity-anchor.ts';
 import type { FactPoolScope, FactPoolFilters, RelevanceVector } from '../engine-sql/facts-trust.ts';
 /** The ended-fact predicate (master #10865 exported it from here; entity-views.ts composes it into its timeline read). */
 export { ENDED_FACT_SQL } from '../engine-sql/facts-trust.ts';
-import { CALLED_OFF } from '../engine-sql/facts-recall.ts';
+import { CALLED_OFF, listCallOffCueFacts, listSlotRows as listSlotRowsSql } from '../engine-sql/facts-recall.ts';
+import { listUnslottedTransitionRows, type EngineRawRead, type FactRelevanceRow } from '../engine-sql/facts-trust.ts';
 import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
 import { RETRACTION } from './retraction-cues.ts';
 import { SCOPED_SLOT_BASES, type SlotRow, type UnslottedTransitionRow } from '../facts/slots.ts';
@@ -265,7 +267,13 @@ export async function readSlotRows(
   opts?: { includeScoped?: boolean },
 ): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {
   if (!slots.length) return [];
-  return engine.listSlotRows(scope, slots, opts);
+  // #11283: materialize the entity candidates before the privacy anti-joins, and keep the pool's
+  // source scope in the wrapper so a slot outside it never reaches the statement (master's shape).
+  const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
+  const scopedSlots = slots.filter(s => allowedSources.has(s.source_id));
+  if (!scopedSlots.length) return [];
+  if (lacksRawSql(engine)) return engine.listSlotRows(scope, scopedSlots, opts);
+  return listSlotRowsSql(engine.executeRaw.bind(engine) as EngineRawRead, scope, scopedSlots, opts) as unknown as Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>>;
 }
 
 /**
@@ -284,15 +292,20 @@ export async function readUnslottedTransitionRows(
   opts: { minValidFrom?: Date | string | null; limit?: number } = {},
 ): Promise<UnslottedTransitionRow[]> {
   if (!entities.length) return [];
-  const dedup = [...new Map(entities.map(e => [`${e.source_id}\u0000${e.entity_slug}`, e])).values()];
+  const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
+  const dedup = [...new Map(entities.filter(e => allowedSources.has(e.source_id)).map(e => [`${e.source_id}\u0000${e.entity_slug}`, e])).values()];
+  if (!dedup.length) return [];
   let minValidFrom: string | null = null;
   if (opts.minValidFrom != null) {
     const d = opts.minValidFrom instanceof Date ? opts.minValidFrom : new Date(opts.minValidFrom);
     if (!Number.isNaN(d.getTime())) minValidFrom = d.toISOString();
   }
   const limit = Math.max(1, Math.min(opts.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500));
-  const rows = await engine.listFactsForRelevance({ arm: 'unslotted_transition', scope, vector: null,
-    unslotted: { entities: dedup.map(e => ({ sourceId: e.source_id, slug: e.entity_slug })), minValidFrom }, limit });
+  const q = { arm: 'unslotted_transition' as const, scope, vector: null,
+    unslotted: { entities: dedup.map(e => ({ sourceId: e.source_id, slug: e.entity_slug })), minValidFrom }, limit };
+  let rows: FactRelevanceRow[];
+  if (lacksRawSql(engine)) rows = await engine.listFactsForRelevance(q);
+  else rows = await listUnslottedTransitionRows(engine.executeRaw.bind(engine) as EngineRawRead, q);
   return rows.map(r => ({
     id: Number(r.id), source_id: r.source_id, entity_slug: r.entity_slug!, valid_from: r.valid_from,
     source_markdown_slug: r.source_markdown_slug, fact: r.fact, attributed_to: (r.attributed_to as string | null) ?? null, kind: r.kind ?? null,
@@ -383,8 +396,12 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope
   const out = new Map<number, FactCandidate[]>();
   const keyed = facts.filter((f): f is FactCandidate & { valid_from: Date | string } => !!f.entity_slug && f.valid_from != null);
   if (!keyed.length) return out;
-  const pairs = [...new Map(keyed.map(f => [`${f.source_id}\u0000${f.entity_slug}`, f])).values()];
-  const cues = await engine.listCallOffCueFacts(scope, pairs.map(f => ({ source_id: f.source_id, entity_slug: f.entity_slug! })));
+  const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
+  const pairs = [...new Map(keyed.filter(f => allowedSources.has(f.source_id)).map(f => [`${f.source_id} ${f.entity_slug}`, f])).values()];
+  if (!pairs.length) return out;
+  let cues: FactCandidate[];
+  if (lacksRawSql(engine)) cues = await engine.listCallOffCueFacts(scope, pairs.map(f => ({ source_id: f.source_id, entity_slug: f.entity_slug! })));
+  else cues = await listCallOffCueFacts(engine.executeRaw.bind(engine) as EngineRawRead, scope, pairs.map(f => ({ source_id: f.source_id, entity_slug: f.entity_slug! })) as ReadonlyArray<{ source_id: string; entity_slug: string }>);
   const time = (v: Date | string | null) => (v == null ? Number.NaN : new Date(v).getTime());
   const calledOff = (text: string) => [...text.matchAll(CALL_OFF_WORDS)].some(m => !NEGATED.test(text.slice(0, m.index)));
   const terms = (slug: string, text: string) => {
