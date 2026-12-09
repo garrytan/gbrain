@@ -230,6 +230,7 @@ test/engine-parity/take-horizon-foundation.test.ts	1	0
 test/engine-parity/take-purge-ledger.test.ts	4	0
 test/engine-parity/take-purge-loop-mute-keys.test.ts	2	0
 test/engine-parity/take-purge-overlay.test.ts	2	0
+test/engine-parity/take-trust-checkpoints.test.ts	2	0
 test/engine-parity/takes-prepare.test.ts	5	0
 test/engine-parity/takes.test.ts	24	2
 test/engine-parity/timeline-reads.test.ts	4	0

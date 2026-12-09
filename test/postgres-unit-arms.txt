@@ -401,6 +401,7 @@ test/engine-parity/take-horizon-foundation.test.ts
 test/engine-parity/take-purge-ledger.test.ts
 test/engine-parity/take-purge-loop-mute-keys.test.ts
 test/engine-parity/take-purge-overlay.test.ts
+test/engine-parity/take-trust-checkpoints.test.ts
 test/engine-parity/takes-prepare.test.ts
 test/engine-parity/takes.test.ts
 test/engine-parity/timeline-reads.test.ts
