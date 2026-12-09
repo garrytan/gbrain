@@ -115,7 +115,7 @@ export function classifyPrivateLabel(row: Pick<LabelRow, 'type' | 'frontmatter' 
 }
 
 /** Live pages of the sources that a label makes private, in page id order (`ids` narrows to those pages). */
-async function scanLabelled(engine: BrainEngine, sourceIds: string[], visit: (row: LabelRow) => void, ids?: number[]): Promise<void> {
+export async function scanLabelled(engine: BrainEngine, sourceIds: string[], visit: (row: LabelRow) => void, ids?: number[]): Promise<void> {
   requireLegacyPart5Sql(engine, 'listLabelledPages');
   for (let after = 0; ;) {
     const rows = await engine.executeRaw<LabelRow>(`SELECT p.id, p.source_id, p.slug, p.type, p.frontmatter, p.knowledge_revision::text AS revision,
@@ -325,7 +325,7 @@ type Dependents = { derived_from: number; atom: number; concept: number; life_ch
  * The postimage is the pages table shadowed with the window's keys removed. Also returned, per cleared page id, the
  * exposed page ids tied to it: the preview hash binds them, and apply refuses a window that would expose a page outside them.
  */
-async function windowDependents(engine: BrainEngine, window: Approved[]): Promise<{ counts: Dependents; exposes: Map<number, number[]> }> {
+export async function windowDependents(engine: BrainEngine, window: Approved[]): Promise<{ counts: Dependents; exposes: Map<number, number[]> }> {
   requireLegacyPart5Sql(engine, 'listClearDependents');
   const counts: Dependents = { derived_from: 0, atom: 0, concept: 0, life_chronicle: 0 };
   const exposes = new Map<number, number[]>();
@@ -366,7 +366,7 @@ function triedBefore(ledger: PrivateLabelsLedger | undefined, brainId: string): 
 }
 
 /** GBRA-443: the listed items whose write embeds: a label-only edit keeps every stored vector except on a page stored under per-chunk synopsis; a page with a chunk that has no vector yet is counted too. */
-async function reembedding(engine: BrainEngine, items: LabelsItem[]): Promise<LabelsItem[]> {
+export async function reembedding(engine: BrainEngine, items: LabelsItem[]): Promise<LabelsItem[]> {
   if (!items.length) return [];
   requireLegacyPart5Sql(engine, 'listContextualRetrievalModes');
   const ids = items.map(item => item.entry.page_id);

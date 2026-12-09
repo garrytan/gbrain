@@ -66,7 +66,7 @@ export interface SyncResult {
  * Count + sample untyped pages matching a prefix. Used by both dry-run
  * (sample is the drilldown signal) and apply (count for would_apply).
  */
-async function probePrefix(
+export async function probePrefix(
   engine: BrainEngine,
   prefix: string,
   sourceId: string | undefined,

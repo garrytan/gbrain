@@ -87,7 +87,7 @@ export const PLAN_STATEMENT_MS = 120_000;
 const bounded = { timeoutMs: PLAN_STATEMENT_MS };
 
 /** Extracted atoms and synthesized concepts: the only class that reads concept-provenance links. */
-async function planLineage(engine: BrainEngine, sourceIds: string[], only?: { id: number; type: string }) {
+export async function planLineage(engine: BrainEngine, sourceIds: string[], only?: { id: number; type: string }) {
   const conceptIds = only === undefined ? null : only.type === 'concept' ? [only.id] : [];
   const concepts = conceptIds?.length === 0 ? [] : (requireLegacyPart5Sql(engine, 'listConceptLineageRows'), await engine.executeRaw<DerivedRow>(`SELECT c.id,c.source_id,c.slug,c.type,c.frontmatter->>'visibility' AS visibility,
       length(c.compiled_truth) AS chars

@@ -17,6 +17,9 @@ import { staleAtoms } from '../src/core/repair/stale-atoms.ts';
 import { planEvents, planAliases, planNamed } from '../src/core/repair/visibility.ts';
 import { countReasons } from '../src/core/repair/open-facts.ts';
 import { planWindow } from '../src/core/repair/open-facts.ts';
+import { probePrefix } from '../src/core/schema-pack/sync.ts';
+import { planLineage } from '../src/core/repair/visibility.ts';
+import { scanLabelled, windowDependents, reembedding } from '../src/core/repair/private-labels.ts';
 import { tightenDatabaseFacts } from '../src/core/repair/visibility.ts';
 import { runClaimConflicts } from '../src/core/facts/claim-conflicts.ts';
 import { claimChronicleRow } from '../src/core/chronicle/execute.ts';
@@ -147,6 +150,22 @@ describe('Part 5 legacy refusal product paths', () => {
       ['countOpenFactReasons', () => countReasons(rust.engine, selection)],
     ];
     for (const [member, run] of cases) expectRawSqlMember(await refusalOf(run), member);
+  });
+
+  test('additional real helper entries retain empty SQL results and named Rust losses', async () => {
+    const scope = { brain_id: 'host', source_ids: ['default'] };
+    for (const engine of [sql, postgres]) {
+      expect(await probePrefix(engine, 'missing/', undefined)).toEqual({ count: 0, sample: [] });
+      expect((await planLineage(engine, ['default'])).changes).toEqual([]);
+      await scanLabelled(engine, ['default'], () => { throw new Error('empty fixture should not visit'); });
+      expect((await windowDependents(engine, [])).counts).toEqual({ derived_from: 0, atom: 0, concept: 0, life_chronicle: 0 });
+      expect(await reembedding(engine, [])).toEqual([]);
+    }
+    expectRawSqlMember(await refusalOf(() => probePrefix(rust.engine, 'missing/', undefined)), 'probeUntypedPathPrefix');
+    expectRawSqlMember(await refusalOf(() => planLineage(rust.engine, ['default'])), 'listConceptLineageRows');
+    expectRawSqlMember(await refusalOf(() => scanLabelled(rust.engine, ['default'], () => {})), 'listLabelledPages');
+    expectRawSqlMember(await refusalOf(() => windowDependents(rust.engine, [])), 'listClearDependents');
+    expectRawSqlMember(await refusalOf(() => reembedding(rust.engine, [{ entry: { page_id: 1 } }] as never)), 'listContextualRetrievalModes');
   });
 
   test('operation-level guards retain SQL results and named Rust losses', async () => {
