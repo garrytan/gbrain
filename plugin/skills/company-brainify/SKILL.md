@@ -1,53 +1,128 @@
 ---
 name: company-brainify
-version: 2.1.0
+version: 1.0.0
 audience: owner
-description: |
-  Audit or sanitize a GBrain into a safe shared company/team brain by stripping
-  compensation, equity, performance assessments, retention risks, candid
-  opinions, private PII, and git history before onboarding teammates. Supports
-  three explicit modes: report-only audit, fresh sanitized export to a new team
-  repo, or in-place remediation + history purge of an existing shared repo.
-  Use when preparing or auditing a shared team brain. Not for connecting an
-  already-clean company repo (use migrate), sharing a single page (use publish),
-  or standalone file deletion (use data-loss-gate).
+description: >
+  Extract a sanitized shared team/company brain from a personal brain.
+  Strips internal ratings, compensation, performance assessments, retention
+  and political dynamics from pages, takes, and facts across the full scan
+  scope (people, companies, meetings, dailies, cross-references — not just
+  people/), verifies with grep + retrieval passes, and purges sensitive git
+  history behind the data-loss-gate confirmation card. Also runs as a
+  report-only re-audit on an existing shared brain.
 triggers:
-  - "stand up a company brain"
-  - "create a team brain from my personal brain"
+  - "company brain"
+  - "team brain"
   - "brainify"
-  - "sanitize the brain before sharing"
+  - "sanitize the brain"
   - "share my brain with the team"
   - "strip sensitive data from the brain"
   - "scrub employee data"
-  - "scrub employee data before sharing"
   - "audit the shared brain"
   - "make the brain safe to share"
-tools:
-  - exec
-  - read
-  - write
-  - search
-  - query
-  - get_page
-  - sync_brain
 mutating: true
 writes_pages: true
 writes_to:
   - people/
+  - companies/
   - meetings/
   - daily/
-  - companies/
   - projects/
   - analysis/
-when_to_use: "Use when the user asks: \"stand up a company brain\", \"create a team brain from my personal brain\", \"brainify\", \"sanitize the brain before sharing\", \"share my brain with the team\"."
+# Brain-first in its native form: Phase-1 discovery runs through gbrain
+# retrieval (query/search/takes search/recall), and every edit is grounded
+# in a full read of the actual page. writes_to lists the scan scope the
+# skill edits IN PLACE — it does not create new pages there, except the
+# deletion-log entry under daily/ required by data-loss-gate Step 4.
+brain_first: true
+when_to_use: "Use when the user asks: \"company brain\", \"team brain\", \"brainify\", \"sanitize the brain\", \"share my brain with the team\"."
 ---
 
-# Company Brainify — Audit & Sanitize a Shared Team Brain
+# company-brainify — Personal → Team-Brain Sanitization
+
+> **Conventions:** [brain-first](../conventions/brain-first.md) (discovery runs
+> through the brain's retrieval; greps only triage),
+> [test-before-bulk](../conventions/test-before-bulk.md) (sanitize 3-5 files,
+> read them, then ramp: a bad bulk pass looks done and isn't),
+> [regex-discipline](../conventions/regex-discipline.md) ("is this sensitive?"
+> is the model's per-file judgment; patterns never judge) and
+> [_brain-filing-rules.md](../_brain-filing-rules.md) (edits stay in the page's
+> directory; the deletion log is date-keyed under `daily/`).
+
+## The Problem
+
+A personal brain holds company knowledge next to internal assessments,
+compensation, management strategy and candid opinions about colleagues. A
+shared team brain built from it (topology: `docs/architecture/brains-and-sources.md`)
+keeps the knowledge and drops the sensitive metadata. Clean working-tree files
+are NOT enough: git history keeps every pre-sanitization version, and
+takes/facts carry evaluative claims outside the prose. This skill covers all
+three surfaces: pages, takes/facts, and history.
+
+## When to Use
+
+Connecting or indexing an existing company repository without editing it is not
+sanitization. For “connect our company brain” or “import an existing company
+brain,” use the migrate (host-side) company workflow. On the trusted brain host,
+start with `gbrain sources inspect <path> --profile company-brain`; follow
+`docs/guides/company-brain-ingestion.md` for destination preview and approval.
+Do not strip metadata or purge history merely to make an existing repository
+searchable.
+
+- Standing up a shared company brain from a founder/exec's personal brain
+- Auditing an existing shared brain for sensitive content that shouldn't be there
+- Onboarding new team members to a brain repo that must be verified clean first
+- Periodic hygiene pass on a shared brain that re-accumulates sensitive data
+
+## What Gets Removed
+
+### Always strip (non-negotiable)
+
+| Category | Examples |
+|----------|----------|
+| **Internal scores/ratings** | `score:`, `rating:`, `skill:`, or any vertical-specific `*_score:` frontmatter field; any numeric rating of a person |
+| **Compensation** | Salary, equity, carry, option grants, comp changes, retention packages |
+| **Performance assessments** | Strengths/weaknesses sections about employees, "at risk" flags, underperformance mentions, "picking up slack" references |
+| **Departure/retention** | Who's considering leaving, who was convinced to stay, departure rumors, retention conversations |
+| **Management strategy** | How-to-manage-someone sections, "the hard conversation" notes, scope/title management plans |
+| **Internal political dynamics** | Who doesn't like whom, who's nervous about whom, adversarial relationships, power dynamics |
+| **Personal PII** | Phone numbers, personal email addresses, home addresses, family or medical details, personal legal matters, personal-life details |
+| **Takes/facts** | Any take or fact referencing the above categories — performance, comp, retention, weakness, management risk. Fact rows are DELETED from the page's Facts fence, never merely expired with `gbrain forget` |
+
+### Always keep
+
+| Category | Examples |
+|----------|----------|
+| **Professional identity** | Name, role, title, work email, LinkedIn |
+| **What they're building** | Current projects, product work, technical contributions |
+| **Career arc** | Prior companies, education, professional background (public info) |
+| **Professional beliefs** | Their views on technology, strategy, product philosophy |
+| **Timeline of work** | Meeting attendance, project milestones, launches (factual, not evaluative) |
+| **Skills/expertise** | Technical capabilities, domain knowledge |
+
+## Scan Scope — Wider Than people/
+
+Sensitive content leaks far beyond people pages. The scan scope is:
+
+- `people/` — the primary surface (frontmatter fields, assessment sections)
+- `meetings/` — transcripts and minutes with candid assessments
+- `daily/` — daily notes referencing comp/performance/retention conversations
+- `companies/`, `projects/`, `analysis/` — cross-references to removed content
+- **Takes** — evaluative claims in page takes fences (`gbrain takes search`)
+- **Facts** — hot-memory facts (`gbrain recall --grep`)
+- **Back-links** — after edits, `gbrain check-backlinks check` confirms no page
+  still points at removed sections
+
+A pass that only covers `people/` will certify a brain that still leaks.
+
+## Hardening notes
+
+The calibrated routing prefix above is preserved from `v0.60.781.0`. The hardened operational workflow below incorporates all eval-loop safety gates and verified commands from `#11257`.
 
 Audit or turn a personal brain into a clean shared team brain without leaking
 compensation, performance evaluations, retention risks, or private PII.
 
-## Choose Mode First (Entry Gate)
+### Choose Mode First (Entry Gate)
 
 Pick ONE mode before running any command:
 
@@ -65,7 +140,7 @@ Pick ONE mode before running any command:
 *Redirect:* To connect an already-clean company repo without sanitizing, use
 `migrate`.
 
-## Prerequisites
+### Prerequisites
 
 ```bash
 for bin in gbrain git rsync realpath; do
@@ -84,7 +159,7 @@ command -v sha256sum >/dev/null || command -v shasum >/dev/null || { echo "missi
 - **Optional companion skills:** `data-loss-gate` (card format embedded inline),
   `cron-scheduler` (optional Phase 6 weekly read-only audit).
 
-## Sensitivity Policy (What Must Never Ship)
+### Sensitivity Policy (What Must Never Ship)
 
 Strip ALL of the following from every exported page, frontmatter, take, and
 timeline entry (regex triages; a full per-file read of every shipped file
@@ -101,7 +176,7 @@ decides):
 - **Never use `gbrain forget` for sanitization:** it leaves Markdown intact.
   Delete the underlying Markdown row/section and run `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>` when autopilot is live) then `gbrain sweep --once`.
 
-## Run Setup (Persisted via Fixed Pointer for Stateless Shells)
+### Run Setup (Persisted via Fixed Pointer for Stateless Shells)
 
 Write a fixed pointer file `BRAINIFY_CURRENT="${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"`
 (mode `0600`) so **every subsequent shell block** finds the active run with
@@ -177,7 +252,7 @@ echo "Run initialized: $RUN_DIR (pointer: $STATE_ROOT/brainify-current.env)"
 
 ---
 
-## Phase 1: Separate Export Scope from Sensitivity Candidates
+### Phase 1: Separate Export Scope from Sensitivity Candidates
 
 Keep **two separate lists** so non-company personal pages mentioning salary or
 medical topics are **never** pulled into a `new-export` staging list:
@@ -237,7 +312,7 @@ Review `$SCOPE_FILE` with the user (adding any company docs without a
 
 ---
 
-## Phase 2: Triage Sensitivity
+### Phase 2: Triage Sensitivity
 
 ```bash
 set -euo pipefail
@@ -262,7 +337,7 @@ run `CLEAN` without full-file review), and exit.
 
 ---
 
-## Phase 3: Sanitize in Private `$STAGING` (Test 3–5 Files First)
+### Phase 3: Sanitize in Private `$STAGING` (Test 3–5 Files First)
 
 ```bash
 set -euo pipefail
@@ -305,7 +380,7 @@ done < "$EXPORT_LIST"
 
 ---
 
-## Phase 4: Verify Clean (Mode-Aware Grep + Isolated Retrieval)
+### Phase 4: Verify Clean (Mode-Aware Grep + Isolated Retrieval)
 
 ```bash
 set -euo pipefail
@@ -359,9 +434,9 @@ If `MODE=report-only`, emit the report below and **EXIT HERE**.
 
 ---
 
-## Phase 5: Publish & Hand Off
+### Phase 5: Publish & Hand Off
 
-### Path A — Fresh Export to a Verified-Empty Team Repo (`new-export`)
+#### Path A — Fresh Export to a Verified-Empty Team Repo (`new-export`)
 
 **STOP before pushing:** verify `TEAM_REPO_URL` is NOT the personal remote and
 is completely empty, show the user the URL, visibility, file count, and Phase 4
@@ -391,11 +466,11 @@ git remote add origin "$TEAM_REPO_URL"
 gbrain git commit-push --push-only --path "$STAGING" --branch "$DEFAULT_BRANCH"
 ```
 
-### Path B — Existing Shared Repo with Sensitive History (`remediate-existing`)
+#### Path B — Existing Shared Repo with Sensitive History (`remediate-existing`)
 
 Read and follow [HISTORY-PURGE.md](HISTORY-PURGE.md) in full before Step 1.
 
-### Rebuild Serving Index & Stamp the TEAM Brain Shared (Never the Personal Brain)
+#### Rebuild Serving Index & Stamp the TEAM Brain Shared (Never the Personal Brain)
 
 - **For `new-export`:** initialize a dedicated team profile, bind its source to
   a fresh clone `$TEAM_CLONE_DIR` (`gbrain sources add team --path "$TEAM_CLONE_DIR"`
@@ -426,7 +501,7 @@ teammate mounting the shared repo should likewise run
 
 ---
 
-## Phase 6: Optional Recurring Read-Only Audit
+### Phase 6: Optional Recurring Read-Only Audit
 
 Schedule a weekly `MODE=report-only` run via `cron-scheduler` (if installed)
 or your OS scheduler against `TEAM_BRAIN_HOME`. Automated runs never edit or
