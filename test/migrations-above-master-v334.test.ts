@@ -25,7 +25,8 @@ import { runMigrations } from '../src/core/migrate.ts';
 import { LATEST_SCHEMA_VERSION } from '../src/core/schema-migrations/latest.generated.ts';
 import { MIGRATIONS } from '../src/core/schema-migrations/registry.generated.ts';
 
-const MASTER_NEWEST = 348; // newest migration at master 3e8dc2e55222 (v348 backfill_needs_rederive_source_id; v347 people_candidates before it)
+const MASTER_V349_MIGRATION_COUNT = 344;
+const MASTER_NEWEST = 349; // newest migration at master: index_unfinished_persistence_effects.
 const TRUNK_INDEXES = ['idx_pages_source_slug_c', 'persistence_requests_source_slug_c', 'idx_page_projection_jobs_slug_c', 'idx_pages_projection_waiting_words'];
 
 let engine: PGLiteEngine;
@@ -41,10 +42,12 @@ const present = async (): Promise<string[]> => (await engine.executeRaw<{ indexn
 
 describe('trunk migrations above master v348', () => {
   test('a brain stamped at 348, master newest, runs every trunk migration above it: the indexes appear and nothing is skipped', async () => {
+    // Master v349 is the externally counted base. Do not derive this count from the full Part 8 registry.
+    expect(MIGRATIONS.filter(m => m.version <= 349)).toHaveLength(MASTER_V349_MIGRATION_COUNT);
     const trunk = MIGRATIONS.filter(m => ['byte_order_slug_indexes', 'projection_jobs_byte_order_index', 'pages_projection_waiting_haystack_trgm', 'fact_fingerprint_v3'].includes(m.name));
     expect(trunk.map(m => m.version)).toEqual([350, 351, 352, 353]);
     expect(Math.min(...trunk.map(m => m.version))).toBeGreaterThan(MASTER_NEWEST);
-    // Every registered migration above master's newest (v348): the three index migrations, fact_fingerprint_v3 and
+    // Every registered migration above master's newest (v349): the three index migrations, fact_fingerprint_v3 and
     // v354, which re-runs v348's repair for a brain already past 348 (test/needs-rederive-migration-order.test.ts).
     const above = MIGRATIONS.filter(m => m.version > MASTER_NEWEST).map(m => m.version).sort((a, b) => a - b);
     expect(above).toEqual([350, 351, 352, 353, 354]);
@@ -59,11 +62,11 @@ describe('trunk migrations above master v348', () => {
     expect((await runMigrations(engine)).applied).toBe(0);
   }, 120_000);
 
-  test('a brain stamped at 346 runs v347 and v348 first and then the five trunk migrations, seven in all', async () => {
+  test('a brain stamped at 346 runs v347 through v349 first and then the five trunk migrations, eight in all', async () => {
     for (const index of TRUNK_INDEXES) await engine.executeRaw(`DROP INDEX IF EXISTS ${index}`);
     await engine.setConfig('version', '346');
     const run = await runMigrations(engine);
-    expect(run.applied).toBe(7);
+    expect(run.applied).toBe(8);
     expect(await present()).toEqual([...TRUNK_INDEXES].sort());
     expect(await engine.getConfig('version')).toBe(String(LATEST_SCHEMA_VERSION));
     expect((await runMigrations(engine)).applied).toBe(0);
