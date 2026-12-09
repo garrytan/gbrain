@@ -1,3 +1,4 @@
+import type { QuestionReadMembers } from './engine-members/question-reads.ts';
 import type { RetiredChunkVectorRow, SegmentedProjectionPage } from './engine-sql/segmented-writes.ts';
 import type { ReadStatementMembers } from './engine-members/read-statements.ts';
 import type { FactsStatementMembers } from './engine-members/facts-statements.ts';
@@ -58,14 +59,14 @@ import type { FactPreimage, FenceProjectionTarget } from './engine-sql/facts.ts'
 import type { FenceFactRow, FenceRowsTarget, GuardedTakeRow, GuardedTakeRowsQuery, HeldRowsQuery, PageTrustRestore } from './engine-sql/trust-fence.ts';
 import type { PageBodySizes } from './engine-sql/large-page.ts';
 import type { TrustTable } from './trust/schema.ts';
-import type { NewTrustProposal, TrustProposalFilter, TrustProposalRow } from './engine-sql/trust-proposals.ts';
+import type { NewTrustProposal, PendingContradictionFilter, PendingContradictionRow, TrustProposalFilter, TrustProposalRow, TrustProposalStatus, TrustProposalTransition } from './engine-sql/trust-proposals.ts';
 import type { PageExtractionCommit, PageExtractionPipeline, PageExtractionWatermarkRow } from './engine-sql/page-extraction-state.ts';
 import type { ImportedPageSeal, InlinePageRegionsRow, LivePageBodyRow, OriginClaimRow, PageIndexingState, PageIngestStamp, PageOriginRow, PageOriginTarget, RevivalPageRow } from './engine-sql/write-guards.ts';
 import type { PageEmbeddingBudgetRow, PageEmbeddingReservation, PageEmbeddingReserveInput } from './engine-sql/page-embedding-budget.ts';
 import type { EmbeddingCompletionOpts, EmbeddingCompletionRow } from './engine-sql/embedding-install.ts';
 import type { CallerPageAccessRow, PagePolicyPart, WriteVisibilityProbe } from './engine-sql/page-visibility.ts';
 import type { PageDateFieldsByIdRow, PageDateFieldsRow, PageRefRow, RelationalPageRow } from './engine-sql/relational-reads.ts';
-import type { ActiveSourceConfigRow, DefaultSourceSplit, ImportOriginDirRow, LiveIdentityHolderRow, LocalPathSourceRow, RenameIdentityRow, SourceCheckRow, SourceInsert, SourceUpstreamObservation, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, SlugSampleRow, SourceRoutingRow, SourcePathRow } from './engine-sql/sources.ts';
+import type { ActiveSourceConfigRow, DefaultSourceSplit, ImportOriginDirRow, LiveIdentityHolderRow, LocalPathSourceRow, PlainSyncSourceRow, RenameIdentityRow, SourceCheckRow, SourceInsert, SourcesNotReadableOpts, SourceUpstreamObservation, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, SourcePathPageRow, SlugSampleRow, SourceRoutingRow, SourcePathRow } from './engine-sql/sources.ts';
 import type {
   Coverage as NotifierCoverage, MarkerIntent, NotifierHostSourceRow, NotifierLeaseClaim, NotifierLeaseClaimInput, NotifierLeaseHolder,
   NotifierSourceRow, NotifierStatusRow, PendingWantedMarker, StatePatch as NotifierStatePatch, WantedMarker, WantedMarkerInput, FirstDueRow,
@@ -135,7 +136,8 @@ import type { AliasTarget } from './engine-sql/alias-orphans.ts';
 import type { AtomFenceCandidate, AtomFenceQuery, ContactRowQuery, RepairPageRef, SplitFactsPages } from './engine-sql/repair-fence-scans.ts';
 import type { AttributionTable, DriftConflictBounds, DriftConflictDetails, DriftConflictGroups, DriftConflictQuery, FailedWriteQuery, FailedWriteRow, OriginPathPageRow, SourceHoldQuery, SourceHoldRecordRow, UntiledPage, UntiledPageQuery } from './engine-sql/repair-plan-scans.ts';
 import type { ConnectorSourceRow, LoopFactState, OrphanBinding, OrphanCheckpointBounds, OrphanCheckpointRow } from './engine-sql/repair-bookkeeping.ts';
-import type { ContentReceiptBinding, OwnedContentRow } from './engine-sql/owned-content.ts';
+import type { ContentReceiptBinding } from './engine-sql/owned-content.ts';
+import type { OwnedContentRow } from './engine-sql/doctor-sources.ts';
 import type { FileTombstone, FileTombstoneQuery, LegacyOriginPair, LiveOriginPage, OriginClaimantRow, OriginTwinGroupRow, RepairScanPage, RepairScanQuery, SafeChunksPendingRow, TwinMergeLosers, UnreviewedSyncTombstone } from './engine-sql/repair-page-scans.ts';
 import type { LinkTargetPage, LinksRearm, OwnedLink, WriterReadPolicy } from './engine-sql/remote-links.ts';
 import type { ManagedSyncOrphanRows, ManagedSyncRetireMode, ManagedSyncRetireTarget, SourceManagedSyncFailure } from './engine-sql/managed-sync-orphans.ts';
@@ -146,6 +148,7 @@ import type { SourceDeleteImpact, SourceDeleteResult, SourceSyncStampOptions, So
 import type { IgnoredLabelPageRow } from './engine-sql/entity-reads.ts';
 import type { SyncAdmissionEffectsInput } from './engine-sql/sync-admission.ts';
 import type { SyncImportPageQuery, SyncImportPageRow, SyncImportPageWindow } from './engine-sql/sync-pass-pages.ts';
+import type { SeedTitleOptions } from './engine-sql/relational-reads.ts';
 
 export type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions, PageMutationPrecondition, PageWithdrawal } from './page-state/types.ts';
 
@@ -1071,7 +1074,7 @@ export function clampSearchLimit(limit: number | undefined, defaultLimit = 20, c
   return Math.min(Math.floor(limit), cap);
 }
 
-export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, CycleReadMembers, EmbedStaleMembers, DoctorTallyMembers, ListReadMembers, FenceProjectionMembers, SurfacedReadMembers, SegmentedWriteMembers, HandoverReadMembers {
+export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, CycleReadMembers, EmbedStaleMembers, DoctorTallyMembers, ListReadMembers, FenceProjectionMembers, SurfacedReadMembers, SegmentedWriteMembers, HandoverReadMembers, QuestionReadMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
   readonly kind: 'postgres' | 'pglite' | 'rust';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind
@@ -1549,6 +1552,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listLocalPathSources(): Promise<LocalPathSourceRow[]>;
   /** Every source with a local path as `{ id, local_path }` (the API-backed `sources add` overlap check). */
   listSourcePathRows(): Promise<SourcePathRow[]>;
+  /** The registered path, last commit and config of a source that is not archived, or null (plain-directory sync). */
+  readPlainSyncSource(sourceId: string): Promise<PlainSyncSourceRow | null>;
   /** Owner-only reads (access/owner-only.ts): does any source carry the owner-only rule; one source's raw config, or null. */
   readOwnerOnlySourcesPresent(): Promise<boolean>;
   readOwnerOnlySourceConfig(sourceId: string): Promise<{ config: unknown } | null>;
@@ -1569,6 +1574,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listSourceIds(): Promise<string[]>;
   /** The only source's id, or null when there are none or several (engine-sql/sources.ts). */
   readSoleSourceId(): Promise<string | null>;
+  /** `default` when it exists, else the lowest source id in byte order, else null (engine-sql/sources.ts). */
+  readFirstSourceId(): Promise<string | null>;
   /** Locks every source row FOR UPDATE or FOR SHARE until the transaction ends (engine-sql/sources.ts). */
   lockAllSourceRows(mode: 'update' | 'share'): Promise<void>;
   /** One source's id, local_path, raw config and archived flag, or null; `lockSourceRow` reads it FOR UPDATE (engine-sql/sources.ts). */
@@ -1584,6 +1591,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   setSourceChunkerVersion(sourceId: string, version: string): Promise<void>;
   /** Advances the sync anchor: last_commit, last_sync_at and, when given, newest_content_at (null clears it); an unknown source changes nothing (engine-sql/sources.ts). */
   advanceSourceCommit(sourceId: string, commit: string, newestContentAt?: string | null): Promise<void>;
+  /** The 0-change sync heartbeat: `last_sync_at` = now, the commit anchor untouched. An unknown source changes nothing. */
+  writeSourceSyncHeartbeat(sourceId: string): Promise<void>;
   /** The sync's upstream observation of the source's checkout (engine-sql/sources.ts); an unknown source changes nothing. */
   writeSourceUpstreamObservation(sourceId: string, observed: SourceUpstreamObservation): Promise<void>;
   /** The frontmatter `id` and title of live page `pageId`; null for a missing or soft-deleted page. */
@@ -1596,6 +1605,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   advanceSyncCheckpoint(input: SyncCheckpointAdvance): Promise<{ advanced: boolean; pinnedSlugMode: string | null }>;
   /** Pages of one source, soft-deleted pages only with `includeDeleted`; an unknown source has none (engine-sql/sources.ts). */
   countSourcePages(sourceId: string, opts?: { includeDeleted?: boolean }): Promise<number>;
+  /** An unscoped remote read's `sources_not_readable` test: nothing visible in `readable`, pages elsewhere (engine-sql/sources.ts). */
+  readSourcesNotReadable(readable: readonly string[], opts: SourcesNotReadableOpts): Promise<boolean>;
   /** Inserts one source row (id, name, local_path, config); a taken id or name throws and writes nothing. */
   insertSource(row: SourceInsert): Promise<void>;
   /**
@@ -1615,6 +1626,12 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readReasonPurgeTombstones(sourceId: string, pair?: ReasonPurgeTombstone): Promise<ReasonPurgeTombstone[]>;
   /** Stores the purged (commit, path) change-reason pairs of a source; returns how many were new. */
   writeReasonPurgeTombstones(sourceId: string, pairs: readonly ReasonPurgeTombstone[]): Promise<number>;
+  /** The same store with the pairs spread into two lists (a fact purge's receipt hits). */
+  insertReasonPurgeTombstones(sourceId: string, commits: string[], paths: string[]): Promise<number>;
+  /** Adds one to the source's purge epoch and returns the new value as stored, or null for an unknown source (engine-sql/sources.ts). */
+  advanceSourcePurgeEpoch(sourceId: string): Promise<string | number | null>;
+  /** The live pages of one source that have a source_path, in no set order (engine-sql/sources.ts). */
+  listSourcePathPages(sourceId: string): Promise<SourcePathPageRow[]>;
   /** The slugs of one source's live quarantined pages, in no set order (engine-sql/sources.ts). */
   listQuarantinedSlugs(sourceId: string): Promise<string[]>;
   /** The live pages of one source whose source_path is in `paths` or whose slug is in `slugs`, in no set order (engine-sql/sources.ts). */
@@ -2086,7 +2103,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   hasSegmentedHistory(pageId: number): Promise<boolean>;
   /** The live page of a source holding the meeting (frontmatter `meeting_id`), lowest id first; null when none (SQL in engine-sql/meeting-pages.ts). */
   readMeetingPage(sourceId: string, meetingId: string): Promise<import('./engine-sql/meeting-pages.ts').MeetingPageRow | null>;
-  /** Ranked live person pages of a source an attendee can mean (SQL in engine-sql/attendance-pages.ts). */
+  /** At most two live person pages of a source an attendee name can mean: by slug, lower(title) or a lower(alias) (SQL in engine-sql/attendance-pages.ts). */
   listAttendanceMatches(
     sourceId: string,
     query: import('./engine-sql/attendance-pages.ts').AttendanceMatchQuery,
@@ -3126,8 +3143,20 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listFilesForPage(pageId: number): Promise<FileRow[]>;
   /** One page slug's files (any source) by filename, or every file by page slug then filename; at most `limit` (`files list`). */
   listFiles(opts: ListFilesOptions): Promise<FileRow[]>;
+
+  // The files commands' and file operations' statements (engine-sql/files-ops.ts).
+  /** Whether a files row already holds this hash at this storage path (`gbrain files upload` and `sync` skip it). Reads files. */
+  hasFileWithHash(contentHash: string, storagePath: string): Promise<boolean>;
   /** `gbrain files verify`: every file by storage path, at most 1000. Reads files. */
   listFileRowsForVerify(): Promise<FilesOpsSql.FileRecord[]>;
+  /** A source's checkout path for `gbrain files verify`, null when it has none or the source is unknown. Reads sources. */
+  readSourceLocalPathForVerify(sourceId: string): Promise<string | null>;
+  /** The files write of `gbrain files upload` (standard and smart): inserts the row, or on the same storage path takes the new hash, size and type and merges the metadata. Writes files. */
+  upsertCliFileRow(row: FilesOpsSql.FileRowScalars, metadata: FilesOpsSql.FileMetadata): Promise<void>;
+  /** The files write of the git lane of `gbrain files upload`: the same upsert naming the source. Writes files. */
+  upsertRawFileRow(row: FilesOpsSql.FileRowScalars & { source_id: string }, metadata: FilesOpsSql.FileMetadata): Promise<void>;
+  /** The files write of `gbrain files sync`: the same upsert as `upsertCliFileRow`. Writes files. */
+  upsertSyncFileRow(row: FilesOpsSql.FileRowScalars, metadata: FilesOpsSql.FileMetadata): Promise<void>;
   /** Whether a source with this id exists. Reads sources. */
   sourceIdExists(sourceId: string): Promise<boolean>;
   /** The id of the page at this slug in this source, null when it has none. Reads pages. */
@@ -3478,10 +3507,52 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
    * cache.ts — keeps the table bounded without requiring a cron.
    */
   sweepContradictionCache(): Promise<number>;
+  /** The live state relationships of subjects with two or more targets of one type, newest groups first. Reads link_relationships, pages. */
+  listEdgeContradictionCandidates(query: ContradictionsCycleSql.EdgeCandidateQuery): Promise<ContradictionsCycleSql.EdgeCandidateRow[]>;
+  /** The proposals of one subject and link type whose evidence hash is among these, with whether each was touched in the last 24 hours. Reads link_edge_proposals. */
+  listKnownEdgeProposals(fromPageId: number, linkType: string, evidenceHashes: string[]): Promise<ContradictionsCycleSql.KnownEdgeProposalRow[]>;
+  /** Up to three distinct non-empty contexts of one link. Reads links. */
+  listLinkContexts(fromPageId: number, toPageId: number, linkType: string): Promise<string[]>;
+  /** Records an edge proposal; an existing row of the same evidence is replaced only while it is an error row. Returns the row id, null when the existing row stood. Writes link_edge_proposals. */
+  recordEdgeProposal(proposal: ContradictionsCycleSql.EdgeProposalInput): Promise<number | null>;
+  /** One edge proposal with its subject and ending slugs, null when none. Reads link_edge_proposals, pages. */
+  readEdgeProposal(id: number): Promise<ContradictionsCycleSql.EdgeProposalRow | null>;
+  /** Whether a dream transition ends this relationship on `closeDate`. Reads link_transitions. */
+  edgeClosureLanded(fromPageId: number, endingToPageId: number | null, linkType: string, closeDate: string | null): Promise<boolean>;
+  /** The evidence hashes the two relationships of a proposal carry now, null when either is gone. Reads link_edge_proposals, link_relationships. */
+  readEdgeProposalEvidence(id: number): Promise<{ a: string; b: string } | null>;
+  /** The evidence hash a proposal was judged on, null when none. Reads link_edge_proposals. */
+  readEdgeProposalHash(id: number): Promise<{ evidence_hash: string } | null>;
+  /** Marks a proposal stale. Writes link_edge_proposals. */
+  markEdgeProposalStale(id: number): Promise<void>;
+  /** Sets a proposal's status. Writes link_edge_proposals. */
+  setEdgeProposalStatus(id: number, status: string): Promise<void>;
+  /** Rejects a proposal that is still open; true when it was. Writes link_edge_proposals. */
+  rejectOpenEdgeProposal(id: number): Promise<boolean>;
+  /** Marks an applied proposal undone. Writes link_edge_proposals. */
+  markEdgeProposalUndone(id: number): Promise<void>;
+  /** Applied proposals whose closure transition is gone become reverted_by_user; returns how many. Writes link_edge_proposals. */
+  markRevertedEdgeProposals(): Promise<number>;
+  /** `gbrain edge-proposals`: the proposals of `filter` with their slugs, newest first, at most `limit` (1 to 1000). Reads link_edge_proposals, pages. */
+  listEdgeProposalCliRows(filter: ContradictionsCycleSql.EdgeProposalCliFilter, limit: number): Promise<ContradictionsCycleSql.EdgeProposalCliRow[]>;
+  /** `gbrain edge-proposals retry --all-held`: deletes the judge errors held after their attempts; the deleted ids. Writes link_edge_proposals. */
+  deleteHeldEdgeProposalErrors(): Promise<Array<{ id: number }>>;
+  /** `gbrain edge-proposals undo --all-applied`: the applied proposals in id order. Reads link_edge_proposals. */
+  listAppliedEdgeProposalIds(): Promise<Array<{ id: number }>>;
+  /** `gbrain edge-proposals retry <id>`: deletes the proposal while it is a judge error; the deleted id. Writes link_edge_proposals. */
+  deleteEdgeProposalError(id: number): Promise<Array<{ id: number }>>;
+  /** `gbrain edge-proposals date`: the proposal's source, null when none. Reads link_edge_proposals. */
+  readEdgeProposalSourceId(id: number): Promise<string | null>;
+  /** `gbrain edge-proposals date`: rejects the proposal the user dated. Writes link_edge_proposals. */
+  markEdgeProposalDated(id: number): Promise<void>;
   /** The live chunks with these ids that the caller's read policy (and trust floor) admits, for the scoped contradiction reader. Reads content_chunks, pages. */
   listLiveChunksByIds(ids: number[], policy: PageReadPolicy, floor: import('./trust/tier.ts').TrustTier | undefined): Promise<ContradictionsCycleSql.LiveChunkRow[]>;
   /** The active takes with these ids that the caller's read policy (holder allow-list, trust floor) admits. Reads takes, pages. */
   listLiveTakesByIds(ids: number[], policy: PageReadPolicy, floor: import('./trust/tier.ts').TrustTier | undefined): Promise<ContradictionsCycleSql.LiveTakeRow[]>;
+  /** The newest captured queries, at most `limit`. Reads eval_candidates. */
+  listEvalCandidateQueries(limit: number): Promise<string[]>;
+  /** The prompt version of the most recent persisted contradiction run, null when none ran. Reads eval_contradictions_runs. */
+  readLastContradictionsPromptVersion(): Promise<string | null>;
 
   // ============================================================
   // v0.31 Hot memory — facts table operations
@@ -4094,7 +4165,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   /** The refs' pages that `policy` admits and the search visibility clause shows, with the bounded body prefix as `synopsis`; in no set order. */
   readPageSynopses(refs: readonly PageRefRow[], policy?: PageReadPolicy): Promise<RelationalPageRow[]>;
   /** At most two slugs of live, unretired pages of `sourceId` whose type is in `types` and whose title matches `title` case-insensitively; in no set order. */
-  readSeedTitleSlugs(sourceId: string, types: readonly string[], title: string): Promise<string[]>;
+  readSeedTitleSlugs(sourceId: string, types: readonly string[], title: string, opts?: SeedTitleOptions): Promise<string[]>;
   /** Page `pageId`'s body and truth sizes (deleted or not), append_page's read after its write, or null (engine-sql/large-page.ts). */
   readPageBodySizes(pageId: number): Promise<PageBodySizes | null>;
   /**
@@ -4130,6 +4201,12 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listTrustProposals(filter?: TrustProposalFilter): Promise<TrustProposalRow[]>;
   /** The pending trust proposals naming a row as target or related, by id. */
   pendingTrustProposalsFor(table: TrustTable, id: number): Promise<TrustProposalRow[]>;
+  /** Replaces a pending trust proposal's after state; a decided one is left alone. */
+  updatePendingTrustProposalAfter(id: number, after: Record<string, unknown>): Promise<void>;
+  /** Compare-and-set on a trust proposal's status, recording an after state and the decider; false when it was not in `from`. */
+  transitionTrustProposal(id: number, from: TrustProposalStatus, to: TrustProposalStatus, opts?: TrustProposalTransition): Promise<boolean>;
+  /** The contradictions `trust review` lists: pending decide proposals whose two facts are both active, by source and creation time, oldest first (at most 1000). */
+  listPendingContradictions(filter?: PendingContradictionFilter): Promise<PendingContradictionRow[]>;
 
   /**
    * v0.35.5 — narrow UPDATE of `pages.compiled_truth`, `pages.timeline`, and

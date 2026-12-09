@@ -33,7 +33,8 @@ export type OwnerIpcRoute = 'local' | 'forward' | 'refuse';
 
 // withManagedPersistencePaused runs its callback on the caller's side and reaches the owner only through its two typed
 // members (pauseManagedPersistence, restoreManagedPersistence), which are forwarded.
-const LOCAL: ReadonlySet<string> = new Set(['kind', 'capabilities', 'connect', 'disconnect', 'reconnect', 'registerBeforeDisconnect']);
+const LOCAL: ReadonlySet<string> = new Set(['kind', 'capabilities', 'connect', 'disconnect', 'reconnect', 'registerBeforeDisconnect',
+  'withManagedPersistencePaused']);
 const REFUSE: ReadonlySet<string> = new Set(['transaction', 'transactionDirect', 'withReservedConnection', 'holdSchemaMigrationLock', 'keywordBoundedRead',
   'worktreeClaimStore', 'writerAdminStore',
   // The managed-mode stores answer an object of functions that run on the owner's store: a function does not cross the

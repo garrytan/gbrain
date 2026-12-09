@@ -317,7 +317,7 @@ impl Brain {
         })
     }
 
-    /// `readSeedTitleSlugs(sourceId, types, title)`: at most two slugs.
+    /// `readSeedTitleSlugs(sourceId, types, title, attendanceOrigins)`: at most two slugs.
     #[napi]
     pub fn read_seed_title_slugs<'env>(
         &self,
@@ -325,9 +325,10 @@ impl Brain {
         source_id: String,
         types: Vec<String>,
         title: String,
+        attendance_origins: bool,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.read_seed_title_slugs(&source_id, &types, &title)
+            s.read_seed_title_slugs(&source_id, &types, &title, attendance_origins)
         })
     }
 

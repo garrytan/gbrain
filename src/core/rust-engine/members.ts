@@ -24,15 +24,6 @@ import { LEDGER_MEMBERS } from './members/ledgers.ts';
 export type MemberClass = 'implemented' | Capability;
 
 export const RUST_ENGINE_MEMBERS = {
-  // keyword_search
-  searchKeyword: 'keyword_search',
-  countKeywordPages: 'keyword_search',
-  searchKeywordPages: 'keyword_search',
-  searchTitles: 'keyword_search',
-  searchKeywordChunks: 'keyword_search',
-  searchVector: 'vector_search',
-  searchTakesVector: 'takes',
-  getRawData: 'raw_data',
   ...FOUNDATION_MEMBERS,
   ...PAGES_MEMBERS,
   ...CONTENT_MEMBERS,

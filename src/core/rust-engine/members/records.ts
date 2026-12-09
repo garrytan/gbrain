@@ -8,6 +8,7 @@ export const RECORDS_MEMBERS = {
   updateTakeEmbeddings: 'takes',
   listTakes: 'takes',
   searchTakes: 'takes',
+  searchTakesVector: 'takes',
   getTakeEmbeddings: 'takes',
   countStaleTakes: 'takes',
   listStaleTakes: 'takes',
@@ -27,7 +28,14 @@ export const RECORDS_MEMBERS = {
   getFile: 'files',
   listFilesForPage: 'files',
   listFiles: 'files',
+
+  // files: the files commands and file operations (engine-sql/files-ops.ts)
+  hasFileWithHash: 'files',
   listFileRowsForVerify: 'files',
+  readSourceLocalPathForVerify: 'sources',
+  upsertCliFileRow: 'files',
+  upsertRawFileRow: 'files',
+  upsertSyncFileRow: 'files',
   sourceIdExists: 'sources',
   readPageIdInSource: 'pages',
   readFileOwner: 'files',
@@ -71,6 +79,7 @@ export const RECORDS_MEMBERS = {
   findAnomalies: 'health',
   // raw_data
   putRawData: 'raw_data',
+  getRawData: 'raw_data',
   // eval_capture
   logEvalCandidate: 'eval_capture',
   listEvalCandidates: 'eval_capture',

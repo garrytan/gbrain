@@ -8,7 +8,6 @@
  */
 import { realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { SqlEngine } from '../persistence/model.ts';
 import type { ContentReceiptStore } from '../engine-sql/writer-admin.ts';
 
 export interface ContentReceiptRebind { source_id: string; source_incarnation: string; from: string | null; to: string }

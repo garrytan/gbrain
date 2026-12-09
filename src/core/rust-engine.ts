@@ -22,7 +22,7 @@ import { ownerWholeOperations } from './rust-engine/owner-ipc/owner-ops.ts';
 import { OWNER_FORWARDED_OPERATIONS } from './rust-engine/owner-ipc/whole-op.ts';
 import type { OwnerServerStats } from './rust-engine/owner-ipc/server.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { isAbortedTransaction } from './rust-engine/store-errors.ts';
+import { isAbortedTransaction, storeErrorCode } from './rust-engine/store-errors.ts';
 import { seededStoreBrain } from './rust-engine/seeded-store.ts';
 import { snapshotArrayArgs } from './rust-engine/call-snapshot.ts';
 

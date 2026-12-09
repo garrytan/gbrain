@@ -83,16 +83,17 @@ describe('the keyword pool', () => {
 describe('the second read of the ranked ids', () => {
   test('a fact narrowed to private between the pool read and the row read is not returned to a remote caller', async () => {
     let narrowed = 0;
+    // The second read is the typed member listPooledFactRows (the trunk moved master's raw `SELECT f.* ... id = ANY(...)` into it).
     const racing = new Proxy(engine, {
       get(target, prop) {
         const value = (target as never)[prop] as unknown;
-        if (prop !== 'executeRaw') return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
-        return async (sql: string, params?: unknown[]) => {
-          if (narrowed === 0 && /^SELECT (f\.)?\* FROM facts (f )?WHERE/.test(sql) && sql.includes('id = ANY(')) {
+        if (prop !== 'listPooledFactRows') return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+        return async (...args: Parameters<BrainEngine['listPooledFactRows']>) => {
+          if (narrowed === 0) {
             narrowed++;
             await target.executeRaw(`UPDATE facts SET visibility = 'private' WHERE id = $1`, [ids.narrowed]);
           }
-          return target.executeRaw(sql, params);
+          return target.listPooledFactRows(...args);
         };
       },
     }) as BrainEngine;
