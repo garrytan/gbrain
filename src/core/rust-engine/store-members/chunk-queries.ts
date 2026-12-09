@@ -322,13 +322,13 @@ export const resolveFrozenHits: StoreMember<[hits: FrozenHitKey[], scope: PageRe
  * Where each search hit on a served segmented page starts in its body (`segmentRegions`, search/dedup.ts), from the
  * page's segment view instead of the SQL engines' manifest join. Rows are in chunk id order.
  */
-export const readSegmentRegions: StoreMember<[hits: ReadonlyArray<{ pageId: number; chunkId: number }>], Array<{ chunk_id: number; byte_start: number }>> =
+export const readSegmentRegions: StoreMember<[hits: ReadonlyArray<{ page_id: number; chunk_id: number }>], Array<{ chunk_id: number; byte_start: number }>> =
   async (brain, hits) => {
     if (hits.length === 0) return [];
     // The SQL engines bind the chunk ids into int[]; a value outside int4 is refused there.
-    int32Ids('readSegmentRegions', hits.map(h => h.chunkId));
+    int32Ids('readSegmentRegions', hits.map(h => h.chunk_id));
     const rows: Array<{ chunk_id: number | string; byte_start: number | string }> = await storeCall({ member: 'readSegmentRegions' },
-      () => brain.readSegmentRegions(hits.map(h => ({ pageId: h.pageId, chunkId: h.chunkId }))));
+      () => brain.readSegmentRegions(hits.map(h => ({ pageId: h.page_id, chunkId: h.chunk_id }))));
     return rows.map(r => ({ chunk_id: Number(r.chunk_id), byte_start: Number(r.byte_start) }));
   };
 

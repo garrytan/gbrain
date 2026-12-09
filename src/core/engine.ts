@@ -4258,7 +4258,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
    * the search returned it on. Only the Rust engine defines it; the SQL engines run the statement through
    * keywordBoundedRead.
    */
-  readSegmentRegions?(hits: ReadonlyArray<{ pageId: number; chunkId: number }>): Promise<Array<{ chunk_id: number; byte_start: number }>>;
+  readSegmentRegions?(hits: ReadonlyArray<{ page_id: number; chunk_id: number }>): Promise<Array<{ chunk_id: number; byte_start: number }>>;
 
   // ============================================================
   // Cycle locks: TTL lease rows in `gbrain_cycle_locks` (db-lock.ts owns the policy)
