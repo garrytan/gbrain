@@ -259,7 +259,7 @@ readOauthAccessTokenRows	access_credentials_direct	yes	2	no	yes	yes	serves
 readActiveAccessTokenByHash	access_credentials_direct	yes	1	no	yes	yes	serves
 deleteExpiredOauthCredentials	access_credentials_direct	yes	1	no	yes	yes	serves
 readOauthCodeChallenge	access_credentials_direct	yes	1	no	yes	yes	serves
-insertAccessToken	access_credentials_direct	yes	3	no	yes	yes	serves
+insertAccessToken	access_credentials_direct	yes	4	no	yes	yes	serves
 upsertDerivedOriginPark	retention_purge_direct	yes	3	no	yes	yes	serves
 recordOwedPurgeRows	retention_purge_direct	yes	2	no	yes	yes	serves
 listOwedPurgeRecords	retention_purge_direct	yes	1	no	yes	yes	serves
@@ -576,7 +576,7 @@ readGenerationRestored	generation_reads_direct	yes	2	no	yes	yes	serves
 clearTieHeldGenerationRows	generation_reads_direct	yes	2	no	yes	yes	serves
 listHeldGenerationRows	generation_reads_direct	yes	3	no	yes	yes	serves
 lockSourceForUpdate	source_creation_holds_direct	yes	1	no	yes	yes	serves
-insertSource	source_creation_holds_direct	yes	2	no	yes	yes	serves
+insertSource	source_creation_holds_direct	yes	4	no	yes	yes	serves
 readPageSizeRows	source_creation_holds_direct	yes	1	no	yes	yes	serves
 holdPageEmbedding	source_creation_holds_direct	yes	2	no	yes	yes	serves
 listOverdueHeldWrites	owner_scans_direct	yes	1	no	yes	yes	refuses:persistence_journal
