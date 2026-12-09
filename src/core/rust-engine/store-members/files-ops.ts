@@ -80,7 +80,10 @@ export const upsertRawFileRow: Member<'upsertRawFileRow'> = async (brain, row, m
 };
 
 export const upsertSyncFileRow: Member<'upsertSyncFileRow'> = async (brain, row, metadata) => {
-  await storeCall({ member: 'upsertSyncFileRow' }, () => brain.upsertFileRow('sync', fileSpec('upsertSyncFileRow', row, metadata, false, false)));
+  // Sync names no page id and keeps the stored binding on conflict; command would bind a live slug.
+  await storeCall({ member: 'upsertSyncFileRow' }, () => brain.upsertFileRow('operation', {
+    ...fileSpec('upsertSyncFileRow', row, metadata, false, false), source_id: 'default', page_id: null,
+  }));
 };
 
 export const upsertOpFileRow: Member<'upsertOpFileRow'> = async (brain, row, metadata) => {
