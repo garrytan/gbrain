@@ -11,6 +11,7 @@ import type { MaintenanceAuthority } from '../persistence/prepared-maintenance.t
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import type { DiscoveredTranscript } from './transcript-discovery.ts';
 import type { PhaseResult } from '../cycle.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 /**
  * #5145: split transcripts into already-synthesized and candidates BEFORE the
@@ -129,6 +130,7 @@ async function loadSuccessfulSynthesisKeys(
   sourceId: string,
   keyPrefix: 'dream:synth:' | 'dream:synth-v2:',
 ): Promise<string[]> {
+  requireLegacyPart5Sql(engine, 'listSynthesisCompletionKeys');
   const rows = await engine.executeRaw<{ idempotency_key: string }>(
     `SELECT idempotency_key
        FROM minion_jobs
@@ -149,6 +151,7 @@ async function loadSuccessfulSynthesisKeys(
  * subagent jobs and the durable completion archive. Failed, cancelled and still-running jobs are not completions.
  */
 export async function recentSynthesisCompletions(engine: BrainEngine, sourceId: string, hours: number): Promise<Array<{ key: string; at: number }>> {
+  requireLegacyPart5Sql(engine, 'listRecentSynthesisCompletions');
   if (hours <= 0) return [];
   const rows = await engine.executeRaw<{ idempotency_key: string; at: string | Date }>(
     `SELECT idempotency_key, finished_at AS at FROM minion_jobs

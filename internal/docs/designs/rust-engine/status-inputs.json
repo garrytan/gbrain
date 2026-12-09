@@ -9,7 +9,7 @@
     },
     {
       "member": "readLedgerSource",
-      "blocks": "import on a fresh brain"
+      "blocks": "the source probe used by import on a fresh brain; its native binding now serves batch mode too, but this does not prove the enclosing import path succeeds"
     },
     {
       "member": "hasUnsealedPages",

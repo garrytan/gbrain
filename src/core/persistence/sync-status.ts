@@ -644,13 +644,13 @@ export async function readCheckpointBlockers(engine: BrainEngine, sourceId: stri
  * #6643: a cursor at its end whose checkpoint has not committed lists every receipt that would block that checkpoint now
  * (the checkpoint's own refusal names only the first), each marked when it is a knock-on; empty means the next sync commits it.
  */
-async function checkpointBlockers(engine: BrainEngine, header: CursorHeader | null): Promise<{ checkpoint_blockers: Array<Awaited<ReturnType<typeof listIncompleteSyncReceipts>>[number] & { knock_on: boolean }> }> {
+async function checkpointBlockers(engine: BrainEngine, header: CursorHeader | null): Promise<{ checkpoint_blockers: Array<Omit<Awaited<ReturnType<typeof listIncompleteSyncReceipts>>[number], 'internal_id'> & { knock_on: boolean }> }> {
   const intent = header?.pending?.intent;
   if (!header || header.done || intent?.kind !== 'managed_sync_checkpoint' || !header.binding?.worktree_id) return { checkpoint_blockers: [] };
   const rows = await listIncompleteSyncReceipts(engine, header.binding.worktree_id, header.runId, intent.supersededRequests ?? [], intent.settled ?? null);
-  const knockOns = new Set(rows.length ? (await engine.executeRaw<{ request_id: string }>(`SELECT request_id::text AS request_id FROM persistence_requests r
-    WHERE r.request_id::text = ANY($1::text[]) AND ${syncKnockOnSql('r')}`, [rows.map(row => row.request_id)])).map(row => row.request_id) : []);
-  return { checkpoint_blockers: rows.map(row => ({ ...row, recovery: row.recovery === true, knock_on: knockOns.has(row.request_id) })) };
+  const knockOns = new Set(rows.length ? (await engine.executeRaw<{ id: string }>(`SELECT id::text AS id FROM persistence_requests r
+    WHERE r.id::text = ANY($1::text[]) AND ${syncKnockOnSql('r')}`, [rows.map(row => row.internal_id)])).map(row => row.id) : []);
+  return { checkpoint_blockers: rows.map(({ internal_id, ...row }) => ({ ...row, recovery: row.recovery === true, knock_on: knockOns.has(internal_id) })) };
 }
 
 /** #6643: one managed-sync cursor of the source (the cursor key digests the writer principal, authority and options, so a source can have several). */

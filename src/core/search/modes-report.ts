@@ -18,6 +18,7 @@ import {
 } from './mode.ts';
 import { describeRerankerFix } from '../ai/reranker-readiness.ts';
 import { rerankerReadinessForEngine } from '../ai/reranker-readiness-engine.ts';
+import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 
 export const KNOB_DESCRIPTIONS: Record<keyof ModeBundle, string> = {
   cache_enabled: 'Semantic query cache on/off',
@@ -258,7 +259,7 @@ export async function buildModesReport(engine: BrainEngine): Promise<SearchModes
         synopsis_chunks: c.synopsis_chunks, coverage_pct: c.coverage_pct, large_title_pages: c.large_title_pages,
         line: sweep.formatSynopsisCoverageLine(c), fix: sweep.SYNOPSIS_SWEEP_ARGV.join(' ') };
     }
-  } catch { /* coverage is advisory; the doctor check synopsis_tier_coverage reports read failures */ }
+  } catch (error) { rethrowCapabilityMissing(error); /* coverage is advisory; the doctor check synopsis_tier_coverage reports read failures */ }
 
   return {
     schema_version: 2,

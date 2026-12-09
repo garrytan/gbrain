@@ -63,4 +63,17 @@ impl Brain {
     pub fn read_feedback_status<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         self.run(env, move |s| s.read_feedback_status())
     }
+
+    /// `scrubPurgedRetrievalRows(sourceId, slugs)`: removes retrieval rows that name purged slugs and returns each count.
+    #[napi]
+    pub fn scrub_purged_retrieval_rows<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        slugs: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.scrub_purged_retrieval_rows(&source_id, &slugs)
+        })
+    }
 }

@@ -41,6 +41,7 @@ export interface OauthClientRow {
   delegated_namespace: string;
   grant_profile: string | null;
   grant_revision: number;
+  read_shared_revision: number | null;
   grant_repair_reasons: string[];
   created_at: Date;
   source_grant: string | null;
@@ -85,4 +86,174 @@ export function requireOauthClientColumns<T extends object>(row: T, columns: rea
     throw Object.assign(new Error(`column "${column}" does not exist`), { code: '42703', column_name: column, column: column });
   }
   return row;
+}
+
+export async function listOauthClients(tx: Raw): Promise<OauthClientRow[]> {
+  const rows = await tx.executeRaw<Record<string, unknown>>(
+    'SELECT * FROM oauth_clients ORDER BY client_name COLLATE "C", client_id COLLATE "C"',
+  );
+  return rows.map(normalizeOauthClientRow);
+}
+
+export interface OauthClientInsert {
+  client_id: string;
+  client_secret_hash?: string | null;
+  client_name: string;
+  redirect_uris?: string[] | null;
+  grant_types?: string[] | null;
+  scope?: string | null;
+  token_endpoint_auth_method?: string | null;
+  client_id_issued_at?: number | null;
+  client_secret_expires_at?: number | null;
+  token_ttl?: number | null;
+  deleted_at?: Date | null;
+  source_id?: string | null;
+  federated_read?: string[];
+  budget_usd_per_day?: number | null;
+  bound_tools?: string[] | null;
+  bound_source_id?: string | null;
+  bound_brain_id?: string | null;
+  bound_slug_prefixes?: string[] | null;
+  bound_max_concurrent?: number;
+  surface?: string | null;
+  surface_set_by?: string | null;
+  allowed_operations?: string[] | null;
+  delegated_slug_prefixes?: string[] | null;
+  delegated_namespace?: string;
+  grant_profile?: string | null;
+  grant_revision?: number;
+  read_shared_revision?: number | null;
+  grant_repair_reasons?: string[];
+  created_at?: Date | null;
+  source_grant?: string | null;
+  takes_holders?: string[] | null;
+  min_trust?: string | null;
+  registered_via?: string | null;
+  private_pages?: string;
+  member_id?: string | null;
+  may_act_for?: string[] | null;
+  attest_actor?: string | null;
+  attest_ops?: string[] | null;
+  attest_sources?: string[] | null;
+  attest_read?: string | null;
+  reads_unscoped?: Date | null;
+  private_facts?: string;
+}
+
+export async function insertOauthClient(tx: Raw, row: OauthClientInsert): Promise<void> {
+  await tx.executeRaw(
+    `INSERT INTO oauth_clients (
+       client_id, client_secret_hash, client_name, redirect_uris, grant_types, scope, token_endpoint_auth_method,
+       client_id_issued_at, client_secret_expires_at, token_ttl, deleted_at, source_id, federated_read,
+       budget_usd_per_day, bound_tools, bound_source_id, bound_brain_id, bound_slug_prefixes, bound_max_concurrent,
+       surface, surface_set_by, allowed_operations, delegated_slug_prefixes, delegated_namespace, grant_profile,
+       grant_revision, read_shared_revision, grant_repair_reasons, created_at, source_grant, takes_holders, min_trust, registered_via,
+       private_pages, member_id, may_act_for, attest_actor, attest_ops, attest_sources, attest_read, reads_unscoped,
+       private_facts)
+     VALUES (
+       $1, $2, $3, $4::text[], $5::text[], $6, $7, $8::bigint, $9::bigint, $10::int, $11::timestamptz, $12,
+       $13::text[], $14, $15::text[], $16, $17, $18::text[], $19::int, $20, $21, $22::text[], $23::text[], $24, $25,
+       $26::int, $27::int, $28::text[], COALESCE($29::timestamptz, now()), $30, $31::text[], $32, $33, $34, $35, $36::text[],
+       $37, $38::text[], $39::text[], $40, $41::timestamptz, $42)`,
+    [
+    row.client_id,
+    row.client_secret_hash ?? null,
+    row.client_name,
+    row.redirect_uris ?? null,
+    row.grant_types === undefined ? ['client_credentials'] : row.grant_types,
+    row.scope ?? null,
+    row.token_endpoint_auth_method ?? null,
+    row.client_id_issued_at ?? null,
+    row.client_secret_expires_at ?? null,
+    row.token_ttl ?? null,
+    row.deleted_at ?? null,
+    row.source_id ?? null,
+    row.federated_read ?? [],
+    row.budget_usd_per_day ?? null,
+    row.bound_tools ?? null,
+    row.bound_source_id ?? null,
+    row.bound_brain_id ?? null,
+    row.bound_slug_prefixes ?? null,
+    row.bound_max_concurrent ?? 1,
+    row.surface ?? null,
+    row.surface_set_by ?? null,
+    row.allowed_operations ?? null,
+    row.delegated_slug_prefixes ?? null,
+    row.delegated_namespace ?? 'prefixes',
+    row.grant_profile ?? null,
+    row.grant_revision ?? 0,
+    row.read_shared_revision ?? null,
+    row.grant_repair_reasons ?? [],
+    row.created_at ?? null,
+    row.source_grant ?? null,
+    row.takes_holders ?? null,
+    row.min_trust ?? null,
+    row.registered_via ?? null,
+    row.private_pages ?? 'none',
+    row.member_id ?? null,
+    row.may_act_for ?? null,
+    row.attest_actor ?? null,
+    row.attest_ops ?? null,
+    row.attest_sources ?? null,
+    row.attest_read ?? null,
+    row.reads_unscoped ?? null,
+    row.private_facts ?? 'none',
+    ]);
+}
+
+export interface OauthClientPatch {
+  client_secret_hash?: string | null;
+  token_ttl?: number | null;
+  min_trust?: string | null;
+  surface?: string | null;
+  surface_set_by?: string | null;
+}
+
+export interface OauthClientPatchGuard {
+  live?: boolean;
+  unless_surface_set_by?: string;
+  client_secret_hash_is?: string;
+}
+
+export type OauthClientPatchBefore = Required<OauthClientPatch>;
+
+export interface OauthClientPatched {
+  row: OauthClientRow;
+  before: OauthClientPatchBefore;
+}
+
+export async function patchOauthClient(
+  tx: Raw, clientId: string, patch: OauthClientPatch, guard: OauthClientPatchGuard = {},
+): Promise<OauthClientPatched | null> {
+  const has = (k: keyof OauthClientPatch) => patch[k] !== undefined;
+  const rows = await tx.executeRaw<Record<string, unknown>>(
+    `WITH prior AS (
+       SELECT * FROM oauth_clients WHERE client_id = $1 AND ($2::boolean IS NOT TRUE OR deleted_at IS NULL) FOR UPDATE)
+     UPDATE oauth_clients c SET
+       client_secret_hash = CASE WHEN $3::boolean THEN $4::text ELSE c.client_secret_hash END,
+       token_ttl = CASE WHEN $5::boolean THEN $6::int ELSE c.token_ttl END,
+       min_trust = CASE WHEN $7::boolean THEN $8::text ELSE c.min_trust END,
+       surface = CASE WHEN $9::boolean THEN $10::text ELSE c.surface END,
+       surface_set_by = CASE WHEN $11::boolean THEN $12::text ELSE c.surface_set_by END
+     FROM prior
+     WHERE c.client_id = prior.client_id AND ($13::text IS NULL OR prior.surface_set_by IS DISTINCT FROM $13::text)
+       AND ($14::text IS NULL OR prior.client_secret_hash = $14::text)
+     RETURNING c.*, prior.client_secret_hash AS prior_client_secret_hash, prior.token_ttl AS prior_token_ttl,
+       prior.min_trust AS prior_min_trust, prior.surface AS prior_surface, prior.surface_set_by AS prior_surface_set_by`,
+    [clientId, guard.live === true,
+      has('client_secret_hash'), patch.client_secret_hash ?? null, has('token_ttl'), patch.token_ttl ?? null,
+      has('min_trust'), patch.min_trust ?? null, has('surface'), patch.surface ?? null,
+      has('surface_set_by'), patch.surface_set_by ?? null, guard.unless_surface_set_by ?? null, guard.client_secret_hash_is ?? null]);
+  const found = rows[0];
+  if (!found) return null;
+  const row: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(found)) if (!k.startsWith('prior_')) row[k] = v;
+  return {
+    row: normalizeOauthClientRow(row),
+    before: {
+      client_secret_hash: found.prior_client_secret_hash as string | null, token_ttl: found.prior_token_ttl as number | null,
+      min_trust: found.prior_min_trust as string | null, surface: found.prior_surface as string | null,
+      surface_set_by: found.prior_surface_set_by as string | null,
+    },
+  };
 }

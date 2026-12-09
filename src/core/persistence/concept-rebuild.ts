@@ -12,6 +12,7 @@
  * repo-less brain gets it unchanged.
  */
 import { randomUUID } from 'node:crypto';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import type { BrainEngine, PageSnapshot } from '../engine.ts';
 import type { MaintenanceAuthority } from './prepared-maintenance.ts';
 import type { ClaimPhaseClock } from './claim-phase.ts';
@@ -304,6 +305,7 @@ export async function submitHeldConceptPurge(engine: BrainEngine, authority: Mai
  * whether a synthesis model is configured; without one a concept built from many atoms is not rebuilt.
  */
 export async function readHeldConcepts(engine: Sql, model: boolean): Promise<{ held: Array<{ source_id: string; slug: string }>; kept: RebuildKept[] }> {
+  requireLegacyPart5Sql(engine, 'readHeldConceptRows');
   // Report-only: a failed read leaves the previews without it, never the purge or the status that asked for it.
   return readHeldConceptRows(engine, model).catch((e: unknown) => {
     console.warn(`[purge] held-concept report skipped: ${e instanceof Error ? e.message : String(e)}`);

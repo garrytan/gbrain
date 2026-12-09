@@ -6,6 +6,7 @@ src/core/company-brain/profile.ts	1	pending:inventory	derived or mixed writer no
 src/core/connectors/api-source.ts	1	canonical	connector delete applies an upstream deletion of a connected item (apple-contacts: soft delete, restorable)
 src/core/cycle/phantom-redirect.ts	1	pending:inventory	derived or mixed writer not yet on the generation primitive; reviewed in a later GBRA-161 PR
 src/core/engine-sql/pages.ts	5	engine	the shared soft-delete SQL both engines delegate to
+src/core/engine-sql/segmented-writes.ts	1	engine	pure move: restorePageDeletedAt restores the captured deletion timestamp during segmented materialization recovery; it does not retire a derived page
 src/core/engine.ts	3	engine	BrainEngine interface declarations of softDeletePage/softDeletePages
 src/core/facts/derivation-inputs.ts	1	pending:inventory	derived or mixed writer not yet on the generation primitive; reviewed in a later GBRA-161 PR
 src/core/generations/adapters/atoms.ts	1	primitive	the unmanaged atom adapter retires through retireDerivedPagesInTransaction inside the generation activation (publish.ts)
