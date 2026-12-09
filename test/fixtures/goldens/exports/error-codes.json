@@ -93,6 +93,7 @@
     "benchmark_rule_check_bad_arg",
     "benchmark_rule_check_malformed",
     "benchmark_rule_check_unknown_op",
+    "body_hidden_citation",
     "body_staging_expired",
     "bootstrap_cleanup_pending",
     "bootstrap_empty",
