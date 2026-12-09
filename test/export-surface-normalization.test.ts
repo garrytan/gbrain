@@ -163,7 +163,31 @@ test('export capture preserves optional-union syntax inside literal types', () =
   }
 }, 120_000);
 
+test('export capture preserves literal replacement metacharacters', () => {
+  const first = '"$&"';
+  const second = '"__gbrain_export_surface_literal_0__"';
+  const helperPreservesLiteral = stripImportQualifiers(first) !== stripImportQualifiers(second);
+
+  const fixtureName = `export-surface-replacement-probe-${randomUUID()}`;
+  const subpath = `./${fixtureName}`;
+  const file = join(import.meta.dir, '..', 'src', 'core', `${fixtureName}.ts`);
+  const exports = pkg.exports as Record<string, string>;
+  try {
+    exports[subpath] = `./src/core/${fixtureName}.ts`;
+    writeFileSync(file, `export type ReplacementProbe = ${first};\n`);
+    const before = typeSurface()[subpath];
+    writeFileSync(file, `export type ReplacementProbe = ${second};\n`);
+    const after = typeSurface()[subpath];
+    expect({ helperPreservesLiteral, capturePreservesLiteral: JSON.stringify(after) !== JSON.stringify(before) }).toEqual({ helperPreservesLiteral: true, capturePreservesLiteral: true });
+  } finally {
+    delete exports[subpath];
+    unlinkSync(file);
+  }
+}, 120_000);
+
 test('import qualifier normalization preserves literal contents and union spelling', () => {
+  expect(stripImportQualifiers('"$&"')).toBe('"$&"');
+  expect(stripImportQualifiers('"$&"')).not.toBe(stripImportQualifiers('"__gbrain_export_surface_literal_0__"'));
   expect(stripImportQualifiers('import("src/core/a.ts").Thing')).toBe('Thing');
   expect(stripImportQualifiers('"import(\\"src/core/a.ts\\").Thing"')).toBe('"import(\\"src/core/a.ts\\").Thing"');
   expect(stripImportQualifiers('__@Thing@7')).toBe('[Thing]');
