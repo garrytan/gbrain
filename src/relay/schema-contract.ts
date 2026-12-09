@@ -6,13 +6,28 @@
  * inlined; test/relay-security.test.ts pins every one against the vendored
  * file, so a drift on either side fails.
  */
-import { RELAY_ALLOWED_TOOLS, RELAY_INTENTS, RELAY_MESSAGE_STATUSES, type RelayIntentName, type RelayToolName } from './types.ts';
+import {
+  RELAY_ALL_INTENTS,
+  RELAY_ALLOWED_TOOLS,
+  RELAY_INTENTS,
+  RELAY_MESSAGE_STATUSES,
+  RELAY_V1_1_INTENTS,
+  type RelayAnyIntentName,
+  type RelayIntentName,
+  type RelayToolName,
+  type RelayV11IntentName,
+} from './types.ts';
 
 export type RelaySchema = { readonly [key: string]: unknown };
 
 const str = (extra: Record<string, unknown> = {}): RelaySchema => ({ type: 'string', ...extra });
 const int = (minimum?: number, maximum?: number): RelaySchema => ({
   type: 'integer',
+  ...(minimum === undefined ? {} : { minimum }),
+  ...(maximum === undefined ? {} : { maximum }),
+});
+const num = (minimum?: number, maximum?: number): RelaySchema => ({
+  type: 'number',
   ...(minimum === undefined ? {} : { minimum }),
   ...(maximum === undefined ? {} : { maximum }),
 });
@@ -31,9 +46,16 @@ const DATE_TIME = str({ format: 'date-time' });
 const LOCAL_DATE = str({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' });
 const CHANNEL_ID = str({ pattern: '^UC[A-Za-z0-9_-]{22}$' });
 const VIDEO_ID = str({ pattern: '^[A-Za-z0-9_-]{11}$' });
+const UUID = str({ pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' });
+const SAFE_ID = str({ pattern: '^[A-Za-z0-9._:-]{1,128}$' });
+const YT_THUMBNAIL_URL = str({
+  pattern: '^https://(?:i\\d*\\.ytimg\\.com|img\\.youtube\\.com)/[A-Za-z0-9_./-]+$',
+  maxLength: 300,
+});
 const MESSAGE_STATUS = str({ enum: [...RELAY_MESSAGE_STATUSES] });
 const MESSAGE_KIND = str({ enum: ['workflow', 'chat'] });
 const INTENT_NAME = str({ enum: [...RELAY_INTENTS] });
+const ANY_INTENT_NAME = str({ enum: [...RELAY_ALL_INTENTS] });
 
 const RELAY_EVENT = obj(
   {
@@ -308,6 +330,326 @@ export const RELAY_TOOL_CONTRACTS: Readonly<Record<RelayToolName, RelaySchema>> 
   Object.fromEntries(RELAY_ALLOWED_TOOLS.map((name) => [name, pair('input', 'output', TOOL_SCHEMAS[name].input, TOOL_SCHEMAS[name].output)])) as Record<RelayToolName, RelaySchema>,
 );
 
+const KARMA_PILLAR = str({ enum: ['kindness', 'responsibility', 'health', 'curiosity', 'honesty'] });
+const KARMA_PILLAR_SCORES = obj(
+  {
+    kindness: int(0, 100000),
+    responsibility: int(0, 100000),
+    health: int(0, 100000),
+    curiosity: int(0, 100000),
+    honesty: int(0, 100000),
+  },
+  ['kindness', 'responsibility', 'health', 'curiosity', 'honesty'],
+);
+
+/** Additive v1.1 intent contracts (kept separate from frozen v1.0.0 INTENT_CONTRACTS). */
+export const V1_1_INTENT_CONTRACTS: Record<RelayV11IntentName, IntentContract> = {
+  'bobochang.youtube.video_permission.v1': {
+    shape: 'request_response',
+    request: obj(
+      {
+        request_id: UUID,
+        video_id: VIDEO_ID,
+        video_title: str({ minLength: 1, maxLength: 160 }),
+        channel_id: CHANNEL_ID,
+        channel_title: str({ minLength: 1, maxLength: 100 }),
+        duration_seconds: int(0, 86400),
+        thumbnail_url: YT_THUMBNAIL_URL,
+        explanation_mode: str({ enum: ['written', 'voice_transcript'] }),
+        explanation_text: str({ minLength: 10, maxLength: 500 }),
+        intelligibility_score: num(0, 1),
+        safety_scan: obj(
+          {
+            risk_level: str({ enum: ['low', 'medium', 'high', 'blocked'] }),
+            profanity_count: int(0, 10000),
+            profanity_per_minute: num(0, 1000),
+            flags: arr(
+              str({
+                enum: [
+                  'profanity_excessive',
+                  'dangerous_activity',
+                  'inappropriate_mature',
+                  'violence',
+                  'clickbait_slop',
+                  'unverified_channel',
+                ],
+              }),
+              { maxItems: 16 },
+            ),
+          },
+          ['risk_level', 'profanity_count', 'profanity_per_minute', 'flags'],
+        ),
+        allow_ai_instant_decision: bool,
+      },
+      [
+        'request_id',
+        'video_id',
+        'video_title',
+        'channel_title',
+        'duration_seconds',
+        'thumbnail_url',
+        'explanation_mode',
+        'explanation_text',
+        'intelligibility_score',
+        'safety_scan',
+        'allow_ai_instant_decision',
+      ],
+    ),
+    response: obj(
+      {
+        decision: str({
+          enum: ['approved_by_dad', 'declined_by_dad', 'approved_by_ai', 'declined_by_ai', 'awaiting_parent'],
+        }),
+        decided_by: str({ enum: ['parent', 'ai_policy'] }),
+        reply_message: nullable('string', { maxLength: 300 }),
+        undoable_until: nullable('string', { format: 'date-time' }),
+        video_id: VIDEO_ID,
+      },
+      ['decision', 'decided_by', 'reply_message', 'video_id'],
+    ),
+  },
+  'bobochang.activity.detailed_digest.v1': {
+    shape: 'request_response',
+    request: obj(
+      {
+        digest_id: UUID,
+        window_start_iso: DATE_TIME,
+        window_end_iso: DATE_TIME,
+        child_age_band: str({ enum: ['age_6_8', 'age_9_12'] }),
+        total_watch_minutes: int(0, 10080),
+        watched_items: arr(
+          obj(
+            {
+              video_id: VIDEO_ID,
+              title: str({ minLength: 1, maxLength: 160 }),
+              channel_title: str({ minLength: 1, maxLength: 100 }),
+              watched_seconds: int(0, 86400),
+              duration_seconds: int(0, 86400),
+              completion_ratio: num(0, 1),
+              topics: arr(str({ minLength: 1, maxLength: 48 }), { maxItems: 10 }),
+            },
+            ['video_id', 'title', 'channel_title', 'watched_seconds', 'duration_seconds', 'completion_ratio', 'topics'],
+          ),
+          { maxItems: 25 },
+        ),
+        interactions: obj(
+          {
+            searches: arr(str({ minLength: 1, maxLength: 120 }), { maxItems: 50 }),
+            likes_count: int(0, 10000),
+            not_interested_count: int(0, 10000),
+            permission_requests_count: int(0, 1000),
+            ask_bobo_topics: arr(str({ minLength: 1, maxLength: 80 }), { maxItems: 30 }),
+            games_played: arr(
+              obj(
+                {
+                  id: str({ minLength: 1, maxLength: 64 }),
+                  title: str({ minLength: 1, maxLength: 80 }),
+                  minutes: int(0, 1440),
+                },
+                ['id', 'title', 'minutes'],
+              ),
+              { maxItems: 30 },
+            ),
+            chores_completed: int(0, 500),
+          },
+          [
+            'searches',
+            'likes_count',
+            'not_interested_count',
+            'permission_requests_count',
+            'ask_bobo_topics',
+            'games_played',
+            'chores_completed',
+          ],
+        ),
+        emerging_interests: arr(
+          obj(
+            {
+              topic: str({ minLength: 1, maxLength: 80 }),
+              summary: str({ minLength: 1, maxLength: 240 }),
+              confidence: num(0, 1),
+            },
+            ['topic', 'summary', 'confidence'],
+          ),
+          { maxItems: 8 },
+        ),
+        blocked_moderation_summary: obj(
+          {
+            total_blocked: int(0, 10000),
+            by_reason: obj(
+              {
+                profanity: int(0, 10000),
+                dangerous: int(0, 10000),
+                inappropriate: int(0, 10000),
+                shorts_stripped: int(0, 10000),
+              },
+              ['profanity', 'dangerous', 'inappropriate', 'shorts_stripped'],
+            ),
+            sample_blocked_titles: arr(str({ minLength: 1, maxLength: 160 }), { maxItems: 20 }),
+          },
+          ['total_blocked', 'by_reason', 'sample_blocked_titles'],
+        ),
+      },
+      [
+        'digest_id',
+        'window_start_iso',
+        'window_end_iso',
+        'child_age_band',
+        'total_watch_minutes',
+        'watched_items',
+        'interactions',
+        'emerging_interests',
+        'blocked_moderation_summary',
+      ],
+    ),
+    response: obj({ recorded: bool, digest_id: UUID }, ['recorded', 'digest_id']),
+  },
+  'bobochang.homework.sync.v1': {
+    shape: 'request_response',
+    request: obj({
+      since_iso: DATE_TIME,
+      checkins: arr(
+        obj(
+          {
+            assignment_id: SAFE_ID,
+            completed_at: DATE_TIME,
+            self_checked: bool,
+            needs_parent_review: bool,
+          },
+          ['assignment_id', 'completed_at', 'self_checked'],
+        ),
+        { maxItems: 50 },
+      ),
+    }),
+    response: obj(
+      {
+        child_id: SAFE_ID,
+        synced_at_iso: DATE_TIME,
+        assignments: arr(
+          obj(
+            {
+              assignment_id: SAFE_ID,
+              source: str({ enum: ['schoology', 'parent'] }),
+              course_name: str({ minLength: 1, maxLength: 100 }),
+              title: str({ minLength: 1, maxLength: 160 }),
+              due_at_iso: nullable('string', { format: 'date-time' }),
+              status: str({ enum: ['pending', 'overdue', 'submitted_by_kid', 'verified_done'] }),
+              estimated_minutes: int(0, 600),
+              reward_karma_points: int(0, 500),
+              reward_bonus_watch_minutes: int(0, 180),
+              url_redacted: { type: 'boolean', const: true },
+            },
+            [
+              'assignment_id',
+              'source',
+              'course_name',
+              'title',
+              'due_at_iso',
+              'status',
+              'estimated_minutes',
+              'reward_karma_points',
+              'reward_bonus_watch_minutes',
+              'url_redacted',
+            ],
+          ),
+          { maxItems: 100 },
+        ),
+      },
+      ['child_id', 'synced_at_iso', 'assignments'],
+    ),
+  },
+  'bobochang.karma.sync.v1': {
+    shape: 'request_response',
+    request: obj(
+      {
+        child_id: SAFE_ID,
+        total_karma: int(0, 1000000),
+        level_title: str({ minLength: 1, maxLength: 80 }),
+        pillar_scores: KARMA_PILLAR_SCORES,
+        bedtime_9pm_streak: int(0, 3650),
+        tomorrow_bonus_watch_minutes: int(0, 180),
+        meals_completed_today: int(0, 10),
+        recent_events: arr(
+          obj(
+            {
+              event_id: SAFE_ID,
+              pillar: KARMA_PILLAR,
+              title: str({ minLength: 1, maxLength: 120 }),
+              points: int(-100, 500),
+              occurred_at_iso: DATE_TIME,
+            },
+            ['event_id', 'pillar', 'title', 'points', 'occurred_at_iso'],
+          ),
+          { maxItems: 50 },
+        ),
+      },
+      [
+        'total_karma',
+        'level_title',
+        'pillar_scores',
+        'bedtime_9pm_streak',
+        'tomorrow_bonus_watch_minutes',
+        'meals_completed_today',
+        'recent_events',
+      ],
+    ),
+    response: obj(
+      {
+        recorded: bool,
+        child_id: SAFE_ID,
+        total_karma: int(0, 1000000),
+        level_title: str({ minLength: 1, maxLength: 80 }),
+        pillar_scores: KARMA_PILLAR_SCORES,
+        bedtime_9pm_streak: int(0, 3650),
+        tomorrow_bonus_watch_minutes: int(0, 180),
+        meals_completed_today: int(0, 10),
+        synced_at_iso: DATE_TIME,
+      },
+      [
+        'recorded',
+        'child_id',
+        'total_karma',
+        'level_title',
+        'pillar_scores',
+        'bedtime_9pm_streak',
+        'tomorrow_bonus_watch_minutes',
+        'meals_completed_today',
+        'synced_at_iso',
+      ],
+    ),
+  },
+};
+
+export const ALL_INTENT_CONTRACTS: Record<RelayAnyIntentName, IntentContract> = {
+  ...INTENT_CONTRACTS,
+  ...V1_1_INTENT_CONTRACTS,
+};
+
+/** Runtime tool schemas accepting both frozen v1.0.0 and additive v1.1 intents. */
+export const RUNTIME_TOOL_SCHEMAS: Record<RelayToolName, { input: RelaySchema; output: RelaySchema }> = {
+  ...TOOL_SCHEMAS,
+  relay_capabilities: {
+    input: TOOL_SCHEMAS.relay_capabilities.input,
+    output: obj(
+      {
+        ...(TOOL_SCHEMAS.relay_capabilities.output.properties as Record<string, RelaySchema>),
+        supported_intents: arr(ANY_INTENT_NAME),
+      },
+      TOOL_SCHEMAS.relay_capabilities.output.required as string[],
+    ),
+  },
+  relay_send: {
+    input: obj(
+      {
+        ...(TOOL_SCHEMAS.relay_send.input.properties as Record<string, RelaySchema>),
+        intent: ANY_INTENT_NAME,
+      },
+      TOOL_SCHEMAS.relay_send.input.required as string[],
+    ),
+    output: TOOL_SCHEMAS.relay_send.output,
+  },
+};
+
 /** Contract `$defs` shape per intent (`{ request, response }` or the flat payload), `$ref`s inlined. */
 export const RELAY_INTENT_CONTRACTS: Readonly<Record<RelayIntentName, RelaySchema>> = deepFreeze(
   Object.fromEntries(
@@ -318,9 +660,24 @@ export const RELAY_INTENT_CONTRACTS: Readonly<Record<RelayIntentName, RelaySchem
   ) as Record<RelayIntentName, RelaySchema>,
 );
 
-/** Which side of the wire each intent's payload travels on. */
+/** Additive v1.1 intent contract shapes. */
+export const RELAY_V1_1_INTENT_CONTRACTS: Readonly<Record<RelayV11IntentName, RelaySchema>> = deepFreeze(
+  Object.fromEntries(
+    RELAY_V1_1_INTENTS.map((name) => {
+      const c = V1_1_INTENT_CONTRACTS[name];
+      return [name, c.shape === 'request_response' ? pair('request', 'response', c.request, c.response) : c.flat];
+    }),
+  ) as Record<RelayV11IntentName, RelaySchema>,
+);
+
+/** Which side of the wire each frozen v1.0.0 intent's payload travels on. */
 export const RELAY_INTENT_SHAPES: Readonly<Record<RelayIntentName, IntentContract['shape']>> = Object.freeze(
   Object.fromEntries(RELAY_INTENTS.map((name) => [name, INTENT_CONTRACTS[name].shape])) as Record<RelayIntentName, IntentContract['shape']>,
+);
+
+/** Which side of the wire each v1.0.0 + v1.1 intent's payload travels on. */
+export const RELAY_ALL_INTENT_SHAPES: Readonly<Record<RelayAnyIntentName, IntentContract['shape']>> = Object.freeze(
+  Object.fromEntries(RELAY_ALL_INTENTS.map((name) => [name, ALL_INTENT_CONTRACTS[name].shape])) as Record<RelayAnyIntentName, IntentContract['shape']>,
 );
 
 const TOOL_DESCRIPTIONS: Record<RelayToolName, string> = {
