@@ -187,7 +187,10 @@ flowchart LR
 
 - **Markdown on disk, index in Postgres/PGLite:** Plain Markdown files rebuild the index and Git-backed writes commit back to disk; database-only pages need a DB backup ([memory boundaries](docs/guides/memory-boundaries.md)). Local PGLite is single-writer—use Postgres or a shared HTTP server for concurrent clients ([engines](docs/ENGINES.md)).
 - **Permissions:** HTTP MCP enforces per-member permissions on remote callers ([sharing boundaries](docs/architecture/brains-and-sources.md#what-confines-remote-callers-and-what-does-not)).
-- **Privacy & data flow:** Keyless retrieval makes zero model calls, and telemetry is off by default ([telemetry](docs/guides/telemetry.md)). Adding an embedding or chat key sends indexed text—including default local session archiving ([conversation archive](docs/guides/conversation-archive.md))—to your configured provider.
+
+## Privacy
+
+Usage telemetry is **off unless you opt in**: gbrain asks once on setup, and `gbrain telemetry off` or `GBRAIN_TELEMETRY=off` turns it off anytime ([docs/guides/telemetry.md](docs/guides/telemetry.md)). The background release check is on in `notify` mode (`gbrain config set self_upgrade.mode off` disables it). Keyless retrieval makes zero model calls; adding an embedding or chat key sends indexed text—including the default local conversation archive (`gbrain transcripts archive off` disables it)—to your configured provider ([memory boundaries](docs/guides/memory-boundaries.md), [conversation archive](docs/guides/conversation-archive.md)).
 
 ## Docs
 

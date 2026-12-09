@@ -591,6 +591,142 @@
       ],
       "pattern": "^\\$2::uuid,claim_expires_at=now\\(\\)\\+\\(\\$3::double precision\\*interval '1 millisecond'\\),$",
       "reason": "a SQL column assignment, `execution_token=$2::uuid,claim_expires_at=now()+($3::double precision*interval '1 millisecond'),` in CLAIM_STAMP_SQL (the persistence journal's claim statement): a parameter placeholder and a cast, never a credential value; for the RP2 landing (rust-engine/land-rp2)"
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/engine-sql/persistence-claims.ts"
+      ],
+      "pattern": "^\\$2::uuid,claim_expires_at=now\\(\\)\\+\\(\\$3::double precision\\*interval '1 millisecond'\\),$",
+      "reason": "1 occurrence: SQL bind placeholders assign the execution token and lease; this is SQL syntax, not a token value."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/members/access.ts"
+      ],
+      "pattern": "^access_control',$",
+      "reason": "1 occurrence: access_control is the fixed member capability name for revokeAccessToken, not a credential."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/owner-ipc/confirming-reads.ts"
+      ],
+      "pattern": "^listAccessTokens',$",
+      "reason": "2 occurrences: listAccessTokens names the confirming read for insertAccessToken and revokeAccessToken, not a token value."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/owner-ipc/confirming-reads.ts"
+      ],
+      "pattern": "^countOauthAccessTokens',$",
+      "reason": "1 occurrence: countOauthAccessTokens names the confirming read for expired OAuth credential deletion, not a credential."
+    },
+    {
+      "finding": "env.kv.js",
+      "paths": [
+        "test/engine-parity/wake-forget-direct.test.ts"
+      ],
+      "pattern": "^0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0';$",
+      "reason": "1 occurrence: fixed synthetic UUID identifies a credential in the wake-forget parity test; it is not an authentication token."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "test/fixtures/goldens/exports/types.json"
+      ],
+      "pattern": "^\\(nowEpochSeconds: number\\) => Promise<number>\",$",
+      "reason": "4 occurrences: the golden export records the deleteExpiredOauthCredentials TypeScript function signature, not a credential."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "test/fixtures/goldens/sql-text/_classification.json"
+      ],
+      "pattern": "^out-of-scope:part5 \\.\\./engine-sql/access-credentials \\(typed engine member family; facade extraction preserves the existing call boundary and this census entry\\)\",$",
+      "reason": "2 occurrences: the SQL census describes the access-credentials implementation family for deleteExpiredOauthCredentials and revokeAccessToken."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "test/fixtures/goldens/sql-text/_classification.json"
+      ],
+      "pattern": "^out-of-scope:part5 \\.\\./engine-sql/access-tokens \\(typed engine member family; facade extraction preserves the existing call boundary and this census entry\\)\",$",
+      "reason": "1 occurrence: the SQL census describes the access-tokens implementation family for insertAccessToken, not a token value."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "test/helpers/postgres-engine-sql-cases.ts"
+      ],
+      "pattern": "^out-of-scope:part5 \\.\\./engine-sql/access-credentials \\(typed engine member family; facade extraction preserves the existing call boundary and this census entry\\)',$",
+      "reason": "1 occurrence: the SQL test helper describes the access-credentials implementation family, not a credential."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/engine-sql/jobs.ts"
+      ],
+      "pattern": "^claim_generation \\+ 1,$",
+      "reason": "1 occurrence: SQL increments the job claim generation; this is a column expression, not a credential."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/persistence/sync-holds.ts"
+      ],
+      "pattern": "^fence_repair' \\| 'content_repair', value: object\\): Promise<boolean> \\{$",
+      "reason": "1 occurrence: the hold metadata parameter uses two fixed TypeScript union members, not a key value."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/owner-ipc/typed-member-classes.ts"
+      ],
+      "pattern": "^listAccessTokens', setAccessTokenMinTrust: 'listAccessTokens',$",
+      "reason": "1 occurrence: two fixed confirming-read method names share this source line, not token values."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/owner-ipc/typed-member-classes.ts"
+      ],
+      "pattern": "^countOauthAccessTokens',$",
+      "reason": "3 occurrences: the fixed confirming-read method name counts OAuth access tokens, not a credential."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/owner-ipc/typed-member-classes.ts"
+      ],
+      "pattern": "^listAccessTokens',$",
+      "reason": "1 occurrence: the fixed confirming-read method name lists access tokens, not a token value."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "test/engine-parity/attest-rights.test.ts"
+      ],
+      "pattern": "^shown\\(await engine\\.readAccessTokenAttest\\(live\\), 'revoked_at'\\),$",
+      "reason": "1 occurrence: the parity assertion formats an awaited attestation row, not a token value."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "test/engine-parity/link-reads.test.ts"
+      ],
+      "pattern": "^note:false'\\);$",
+      "reason": "1 occurrence: the link-read fixture compares a page kind and boolean, not a private credential."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/store-members/vectors.ts"
+      ],
+      "pattern": "^storePagePolicy\\('searchTakesVector', o\\.excludePrivate, \\{ callerReaders: true \\}\\) \\?\\? null,$",
+      "reason": "1 occurrence: the fixed storePagePolicy call selects private-page filtering for vector search; this is a function expression, not a credential."
     }
   ]
 }

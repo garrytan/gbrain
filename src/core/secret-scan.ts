@@ -312,7 +312,7 @@ const CORE_PATTERNS: ReadonlyArray<CorePattern> = [
   // tooling prints the Authorization header verbatim into session logs, and
   // transcript ingest carries it into pages. gbrain_cl_ client ids are public
   // identifiers, deliberately not listed here.
-  { name: 'gbrain_token', source: 'gbrain_(?:at_|rt_|cs_|code_)?[0-9a-f]{64}' },
+  { name: 'gbrain_token', source: 'gbrain_(?:at_|rt_|cs_|code_|rl_)?[0-9a-f]{64}' },
   // JWT: three base64url segments (header.payload.signature). No vendor
   // prefix — this is the wire format of many service-role / session
   // credentials, so it is matched on shape. Same source as the PII family in

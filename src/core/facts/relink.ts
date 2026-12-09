@@ -17,7 +17,7 @@ import type { GBrainConfig } from '../config.ts';
 import { inferFactSubject, recordedPageSlug } from './subject-infer.ts';
 import { entityLinkable } from './attribution.ts';
 import { RELINK_REASONS, type RelinkReason } from './relink-reasons.ts';
-import { estimateModelTokens, judgeBatch, MODEL_BATCH_SIZE, type ModelVerdict } from './relink-model.ts';
+import { estimateModelTokens, judgeBatch, MODEL_BATCH_SIZE, type ModelVerdict, type RelinkModelDiagnostic } from './relink-model.ts';
 import { relinkFactHash, submitRelinkGroup, type RelinkIntentFact } from './relink-publish.ts';
 
 export const RELINK_DEFAULT_LIMIT = 1000;
@@ -71,6 +71,7 @@ export interface RelinkReport {
   has_more: boolean;
   next_after_id: number | null;
   stopped?: string;
+  model_diagnostics?: RelinkModelDiagnostic[];
   examples: Record<string, Example[]>;
 }
 
@@ -238,7 +239,14 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
   const { withBudgetTracker } = await import('../ai/gateway.ts');
   const tracker = new BudgetTracker({ label: 'facts:relink', pricingOverrides: await loadPricingOverrides(engine),
     ...(opts.maxUsd == null ? {} : { maxCostUsd: opts.maxUsd }) });
+  const MAX_MODEL_DIAGNOSTICS = 5;
+  const diagnostics: RelinkModelDiagnostic[] = [];
   const verdicts: ModelVerdict[] = [];
+  let earliestUnfinished: number | null = null;
+  const markUnfinished = (id: number) => {
+    if (earliestUnfinished === null || id < earliestUnfinished) earliestUnfinished = id;
+  };
+  let budgetStopped = false;
   let i = 0;
   try {
     await withBudgetTracker(tracker, async () => {
@@ -247,7 +255,18 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
         const batch = eligible.slice(i, i + MODEL_BATCH_SIZE);
         report.facts_sent_to_model += batch.length;
         try {
-          verdicts.push(...await judgeBatch(engine, opts.sourceId, model, batch, opts.signal));
+          verdicts.push(...await judgeBatch(engine, opts.sourceId, model, batch, opts.signal, {
+            onDiagnostic: d => { if (diagnostics.length < MAX_MODEL_DIAGNOSTICS) diagnostics.push(d); },
+            onBudgetExhausted: () => { budgetStopped = true; },
+          }));
+          if (budgetStopped) {
+            report.stopped = 'budget_exhausted';
+            for (const c of eligible.slice(i + batch.length)) {
+              markUnfinished(c.id);
+              skip('budget_exhausted', c);
+            }
+            break;
+          }
         } catch (err) {
           if (err instanceof BudgetExhausted) throw err;
           if ((err as Error)?.name === 'AbortError') throw err;
@@ -259,8 +278,14 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
     if (!(err instanceof BudgetExhausted)) throw err;
     report.stopped = 'budget_exhausted';
     const judged = new Set(verdicts.map(v => v.id));
-    for (const c of eligible.slice(i)) if (!judged.has(c.id)) skip('budget_exhausted', c);
+    for (const c of eligible.slice(i)) {
+      if (!judged.has(c.id)) {
+        markUnfinished(c.id);
+        skip('budget_exhausted', c);
+      }
+    }
   }
+  if (diagnostics.length > 0) report.model_diagnostics = diagnostics;
   report.spend_usd = Number(tracker.totalSpent.toFixed(6));
   // The gateway records a call's real cost after it returns; a last call that
   // went over the cap surfaces here rather than at a next reservation.
@@ -268,8 +293,15 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
   const byId = new Map(eligible.map(c => [c.id, c]));
   for (const v of verdicts) {
     if (v.slug !== null) { planned.push({ id: v.id, slug: v.slug, tier: 'model', model }); continue; }
+    if (v.reason === 'budget_exhausted') markUnfinished(v.id);
     skip(v.reason, byId.get(v.id)!);
     if (MODEL_VERDICT_SKIP.has(v.reason)) await recordModelVerdict(engine, opts.sourceId, v.id, v.reason, model, report.run_id);
+  }
+  // Rewind the continuation cursor before the earliest unfinished fact so resuming with --after-id
+  // visits every unjudged row in this scan page instead of jumping past it (#11241).
+  if (earliestUnfinished !== null) {
+    report.has_more = true;
+    report.next_after_id = Math.max(0, earliestUnfinished - 1);
   }
 }
 
@@ -306,10 +338,15 @@ async function estimateUsd(model: string, tokens: { input: number; output: numbe
 
 async function logRun(engine: BrainEngine, report: RelinkReport): Promise<void> {
   try {
+    const diagNote = report.model_diagnostics?.length
+      ? `; model_issues: ${report.model_diagnostics.map(d =>
+        `${d.kind} (stop_reason=${d.stop_reason}, output_tokens=${d.output_tokens}${d.reasoning_tokens !== undefined ? `, reasoning_tokens=${d.reasoning_tokens}` : ''}, chars=${d.response_chars})`,
+      ).join('; ')}`
+      : '';
     await engine.logIngest({
       source_id: report.source_id, source_type: 'facts:relink', source_ref: report.run_id, pages_updated: [],
       summary: `relink ${report.status}: scanned ${report.scanned}, linked ${report.linked} (page ${report.linked_by_tier.page}, mention ${report.linked_by_tier.mention}, model ${report.linked_by_tier.model}), ` +
-        `deduped ${report.deduped}, skipped ${Object.values(report.skipped).reduce((n, v) => n + (v ?? 0), 0)}, spend $${report.spend_usd.toFixed(4)}${report.provider ? ` (${report.provider})` : ''}`,
+        `deduped ${report.deduped}, skipped ${Object.values(report.skipped).reduce((n, v) => n + (v ?? 0), 0)}, spend $${report.spend_usd.toFixed(4)}${report.provider ? ` (${report.provider})` : ''}${diagNote}`,
     });
   } catch (err) {
     console.warn(`[facts:relink] run summary not logged: ${err instanceof Error ? err.message : String(err)}`);

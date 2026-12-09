@@ -72,7 +72,7 @@ export interface RenderedAction extends Omit<Action, 'then' | 'docs' | 'ask_user
 
 export type NoticeKind = 'safety' | 'degraded' | 'coaching' | 'ask' | 'info';
 export interface DecisionOption { id: string; label: string; argv?: string[] }
-export interface Decision { id: string; question: string; options: DecisionOption[]; default: string; default_reason: string }
+export interface Decision { id: string; question: string; options: DecisionOption[]; default: string; default_reason: string; recommended?: string }
 
 export interface Notice {
   code: string;
@@ -163,6 +163,7 @@ export function cliRenderContext(overrides: Partial<RenderContext> = {}): Render
 
 const MARKER_RE = /\[(\/?)(AGENT|SHOW USER|gbrain notice)/gi;
 const MAX_INLINE = 2_000;
+export const MAX_USER_MESSAGE = 4_000;
 
 /**
  * Neutralise interpolated text for any agent-visible channel: newlines become
@@ -310,7 +311,7 @@ export function renderNotice(n: Notice, ctx: RenderContext): RenderedNotice {
     kind: n.kind,
     why: inertText(n.why),
     ...(n.fix ? { fix: renderAction(n.fix, ctx) } : {}),
-    ...(n.user_message !== undefined ? { user_message: inertText(n.user_message) } : {}),
+    ...(n.user_message !== undefined ? { user_message: inertText(n.user_message, MAX_USER_MESSAGE) } : {}),
     ...(n.decisions?.length ? { decisions: n.decisions } : {}),
     contract_version: CONTRACT_VERSION,
   };
@@ -358,7 +359,7 @@ export function noticeBlock(n: RenderedNotice): string {
   }
   if (n.user_message) lines.push(`user_message: ${n.user_message}`);
   for (const d of n.decisions ?? []) {
-    lines.push(`decision ${d.id}: ${inertText(d.question)} (default: ${d.default})`);
+    lines.push(`decision ${d.id}: ${inertText(d.question)} (default: ${inertText(d.default, 80)}${d.recommended ? `, recommended: ${inertText(d.recommended, 80)}` : ''})`);
   }
   return lines.join('\n');
 }

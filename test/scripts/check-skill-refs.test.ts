@@ -159,6 +159,97 @@ describe('check-skill-refs', () => {
     expect(out).toContain('ghost-two');
   });
 
+  test('supports object-form composes: entries with skill: fields', () => {
+    const ok = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      mkdirSync(join(skills, 'leaf-std'));
+      writeFileSync(join(skills, 'leaf-std', 'SKILL.md'), '---\nname: leaf-std\n---\nbody\n');
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        '---\nname: alpha\ncomposes:\n  - skill: leaf-std\n    mode: required\n    sections: ["§1"]\n    role: "normative rules"\n---\nbody\n',
+      );
+    });
+    expect(ok.code).toBe(0);
+
+    const bad = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        '---\nname: alpha\ncomposes:\n  - mode: required\n    skill: missing-leaf\n---\nbody\n',
+      );
+    });
+    expect(bad.code).toBe(1);
+    expect(bad.out).toContain('dangling-composes');
+    expect(bad.out).toContain('missing-leaf');
+    expect(bad.out).not.toContain('"mode"');
+
+    const annotated = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        '---\nname: alpha\ncomposes:\n  - ghost-skill (required)\n---\nbody\n',
+      );
+    });
+    expect(annotated.code).toBe(1);
+    expect(annotated.out).toContain('dangling-composes');
+    expect(annotated.out).toContain('ghost-skill');
+
+    const nestedList = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      mkdirSync(join(skills, 'leaf-std'));
+      writeFileSync(join(skills, 'leaf-std', 'SKILL.md'), '---\nname: leaf-std\n---\nbody\n');
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        [
+          '---',
+          'name: alpha',
+          'composes:',
+          '  - skill: leaf-std',
+          '    mode: required',
+          '    sections:',
+          '      - "§1 Scope"',
+          '      - "§2 Rules"',
+          '    role: "normative rules"',
+          '---',
+          'body',
+          '',
+        ].join('\n'),
+      );
+    });
+    expect(nestedList.code).toBe(0);
+
+    const trailingColon = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        '---\nname: alpha\ncomposes:\n  - ghost-colon:\n---\nbody\n',
+      );
+    });
+    expect(trailingColon.code).toBe(1);
+    expect(trailingColon.out).toContain('dangling-composes');
+    expect(trailingColon.out).toContain('ghost-colon');
+
+    const annotatedExisting = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      mkdirSync(join(skills, 'leaf-std'));
+      writeFileSync(join(skills, 'leaf-std', 'SKILL.md'), '---\nname: leaf-std\n---\nbody\n');
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        [
+          '---',
+          'name: alpha',
+          'composes:',
+          '  - skill: leaf-std (required)',
+          '  - leaf-std (required, strict)',
+          '---',
+          'body',
+          '',
+        ].join('\n'),
+      );
+    });
+    expect(annotatedExisting.code).toBe(0);
+  });
+
   test('exits 2 when --skills-dir does not exist', () => {
     const dir = mkdtempSync(join(tmpdir(), 'skill-refs-'));
     try {
