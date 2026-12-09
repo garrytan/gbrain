@@ -3983,6 +3983,13 @@
         ]
       },
       {
+        "kind": "variable",
+        "name": "CANONICAL_PRICING_VERSION",
+        "signature": [
+          "\"2026-12-07.v1\""
+        ]
+      },
+      {
         "kind": "interface",
         "members": [
           "cache_read?: number | undefined",
