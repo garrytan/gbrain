@@ -11,11 +11,10 @@ import { buildVisibilityClause } from '../search/sql-ranking.ts';
 import { chunkVisibleFilter, safeChunksFilter } from '../search/safe-chunks.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { renderFragment, sourceScopeFragment, sqlFragment, trustedSql } from './fragment.ts';
-import { exactIdentityStatement, type ExactIdentityRow, type ExactIdentityStatementOpts } from './exact-identity.ts';
-import { rankCoverageStatement, rankEntitiesStatement, type RankCoverageStatementOpts, type RankEntitiesStatementOpts, type RankEntityRow } from './graph-rank.ts';
 
 /** The engine's `executeRaw` (bound), with the two bounds these reads use. */
 export type EngineRawRead = <R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean; prepare?: boolean }) => Promise<R[]>;
+export type { RankCoverageRow } from './cli-reads-ranking.ts';
 
 /** One facts-fence cell of a page's text: its row number (-1 for a fragment), its claim, and whether a chunk boundary cut it. */
 export interface HeldFenceCellKey { sourceId: string; slug: string; rowNum: number; claim: string; partial: boolean }
@@ -130,28 +129,6 @@ export async function scanExactBatch(raw: EngineRawRead, opts: ExactScanOpts, af
   const stmt = buildExactBatchStatement(opts, afterPageId, batchPages);
   if (!stmt) return null;
   return raw<ExactBatchRow>(stmt.sql, stmt.params, { timeoutMs, jitOff: true });
-}
-
-/** whois: the title, slug-basename, alias and email candidates (engine-sql/exact-identity.ts). */
-export async function listExactIdentityCandidates(raw: EngineRawRead, opts: ExactIdentityStatementOpts): Promise<ExactIdentityRow[]> {
-  const { text, params } = exactIdentityStatement(opts);
-  return raw<ExactIdentityRow>(text, params);
-}
-
-/** rank_entities: the ranked rows (engine-sql/graph-rank.ts) under a `timeoutMs` statement deadline. */
-export async function rankEntities(raw: EngineRawRead, opts: RankEntitiesStatementOpts, timeoutMs: number): Promise<RankEntityRow[]> {
-  const { text, params } = rankEntitiesStatement(opts);
-  return raw<RankEntityRow>(text, params, { timeoutMs });
-}
-
-/** One source's remote rank coverage: a readable page still owes link extraction, or (with mention types) a mention pass. */
-export interface RankCoverageRow { link_behind: boolean; mention_due: boolean }
-
-/** rank_entities' remote coverage for one source (engine-sql/graph-rank.ts `rankCoverageStatement`) under a `timeoutMs` statement deadline. */
-export async function readRankCoverage(raw: EngineRawRead, opts: RankCoverageStatementOpts, timeoutMs: number): Promise<RankCoverageRow> {
-  const { text, params } = rankCoverageStatement(opts);
-  const [row] = await raw<RankCoverageRow>(text, params, { timeoutMs });
-  return { link_behind: row?.link_behind === true, mention_due: row?.mention_due === true };
 }
 
 /** One exact-scan snippet to place in its stored chunk: the page, the chunk index and the snippet text. */
