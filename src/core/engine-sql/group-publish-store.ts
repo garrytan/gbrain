@@ -132,10 +132,15 @@ const IMPORT_ROOTS_SQL = `SELECT s.id,s.local_path,h.local_path AS worktree_path
       LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation
       LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$1::uuid WHERE NOT s.archived`;
 
-const RECORD_RECOVERIES_SQL = `WITH recorded AS (UPDATE persistence_requests r SET recovery=t.record,recovery_bytes=t.bytes,updated_at=now()
-        FROM jsonb_to_recordset($1::text::jsonb) AS t(id uuid,token uuid,record jsonb,bytes bigint)
-        WHERE r.id=t.id AND r.execution_token=t.token AND r.state='running' AND r.recovery IS NULL RETURNING r.id),
-      reserved AS (UPDATE persistence_counters SET recovery_bytes=recovery_bytes+$2 WHERE key=ANY($3::text[]) AND (SELECT count(*) FROM recorded)=$4)
+const RECORD_RECOVERIES_SQL = `WITH members AS MATERIALIZED (SELECT * FROM jsonb_to_recordset($1::text::jsonb) AS t(id uuid,token uuid,record jsonb,bytes bigint)),
+      counters AS MATERIALIZED (SELECT key FROM persistence_counters WHERE key=ANY($3::text[]) FOR UPDATE),
+      eligible AS MATERIALIZED (SELECT r.id,m.record,m.bytes FROM persistence_requests r JOIN members m ON m.id=r.id
+        CROSS JOIN (SELECT count(*) AS count FROM counters) c WHERE c.count>=0 AND r.execution_token=m.token AND r.state='running' AND r.recovery IS NULL FOR UPDATE OF r),
+      recorded AS (UPDATE persistence_requests r SET recovery=e.record,recovery_bytes=e.bytes,updated_at=now()
+        FROM eligible e WHERE r.id=e.id AND (SELECT count(*) FROM eligible)=$4
+          AND (SELECT count(DISTINCT id) FROM members)=$4 RETURNING r.id),
+      reserved AS (UPDATE persistence_counters c SET recovery_bytes=c.recovery_bytes+$2 FROM counters locked
+        WHERE c.key=locked.key AND (SELECT count(*) FROM recorded)=$4)
       SELECT id FROM recorded`;
 const CLEAR_RECOVERIES_SQL = `WITH locked AS (SELECT r.id,r.recovery_bytes FROM persistence_requests r
         JOIN jsonb_to_recordset($1::text::jsonb) AS t(id uuid,record jsonb) ON t.id=r.id
