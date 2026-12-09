@@ -45,7 +45,6 @@ const EDGE = 8;
 /** Segment text one outline page reads for line numbers and dates (Wave A scans the whole page per call); later entries move to the next page. */
 const OUTLINE_READ_BYTES = 4 * 1024 * 1024;
 /** Raw bytes `tail_sha256` covers at the end of the last non-empty region. */
-const TAIL_BYTES = 4096;
 const NL = 0x0a;
 
 /**
