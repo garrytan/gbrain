@@ -33,6 +33,26 @@ parityTest('source creation reports duplicate id and name constraints without dr
   expect(duplicateName).toEqual({ code: '23505', constraint: 'sources_name_key', table: 'sources' });
   return { duplicateId, duplicateName };
 });
+parityTest('source creation preserves SQL acceptance of source IDs outside the native record grammar', {
+  methods: ['insertSource'],
+}, async (engine, backend) => {
+  const row = { id: 'Bad Id', name: 'SQL-only source ID', local_path: null, config: {} };
+  if (backend === 'rust') {
+    try {
+      await engine.insertSource(row);
+    } catch (error) {
+      expect(error).toMatchObject({
+        code: 'engine_capability_missing',
+        reason: 'sources',
+        detail: 'member=insertSource (a source ID outside the native source-record grammar) capability=sources outcome=none written=nothing',
+      });
+      throw error;
+    }
+    throw new Error('expected native source ID grammar refusal');
+  }
+  await engine.insertSource(row);
+  return row.id;
+});
 parityTest('page embedding holds retain size source and slug filters', {
   methods: ['putPage', 'getPage', 'readPageSizeRows', 'holdPageEmbedding'],
 }, async engine => {

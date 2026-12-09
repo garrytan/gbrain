@@ -6,8 +6,9 @@ import {refusing} from './constraint-errors.ts';
  */
 import type { SourceRecordRow } from '../../engine.ts';
 import type { ActiveSourceConfigRow, DefaultSourceSplit, LocalPathSourceRow, SourceCheckRow, SourceRoutingRow } from '../../engine-sql/sources.ts';
+import { isValidSourceId } from '../../source-id.ts';
 import type { StoreBrain } from '../store.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 export const listLocalPathSources: StoreMember<[], LocalPathSourceRow[]> = async (brain) =>
   (await storeCall({ member: 'listLocalPathSources' }, () => brain.listLocalPathSources())) as LocalPathSourceRow[];
@@ -44,6 +45,7 @@ export const holdPageEmbedding: StoreMember<[pageId: number, reason: string], vo
 };
 
 export const insertSource: StoreMember<[row: SourceInsert], void> = async (brain, row) => {
+  if (!isValidSourceId(row.id)) refuseMember('insertSource', 'a source ID outside the native source-record grammar');
   await refusing('insertSource', () => storeCall({ member: 'insertSource', sourceId: row.id }, () => brain.insertSource(row.id, row.name, row.local_path, row.config)));
 };
 

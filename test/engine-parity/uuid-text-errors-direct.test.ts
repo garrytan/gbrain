@@ -16,25 +16,29 @@ function invalid(run: () => Promise<unknown>) {
 }
 
 parityTest('UUID-taking adapter callers preserve PostgreSQL invalid UUID fields', {
-  methods: ['readAccessTokenMemberGrant', 'revokeAccessToken', 'readAccessTokenReceiptGrant', 'readActiveAccessTokenGrant', 'setAccessTokenReadSharedRevision', 'lockActiveAccessTokens', 'touchAccessTokenLastUsed', 'convertLegacyAccessTokenGrant', 'writeAccessTokenGrant', 'writeAccessTokenPrivateGrant', 'listLocalWriters', 'readIncompleteSyncReceipt', 'readOpenPassWork', 'readIncompleteSyncReceiptRows'],
+  methods: ['insertSource', 'insertAccessToken', 'readAccessTokenMemberGrant', 'revokeAccessToken', 'readAccessTokenReceiptGrant', 'readActiveAccessTokenGrant', 'setAccessTokenReadSharedRevision', 'lockActiveAccessTokens', 'touchAccessTokenLastUsed', 'convertLegacyAccessTokenGrant', 'writeAccessTokenGrant', 'writeAccessTokenPrivateGrant', 'listLocalWriters', 'readIncompleteSyncReceipt', 'readOpenPassWork', 'readIncompleteSyncReceiptRows'],
 }, async engine => {
+  await engine.insertSource({ id: 'uuid-error-source', name: 'UUID error source', local_path: null, config: {} });
+  await engine.insertAccessToken({ name: 'uuid-error-token', token_hash: 'uuid-error-token', source_id: 'uuid-error-source', source_grant: 'scalar', permissions: {}, scopes: null, federated_read: null, allowed_operations: null, takes_holders: null });
   const receipt = { worktreeId: BAD, runId: 'fixture', superseded: [], ranges: [] };
-  const outcomes = await Promise.all([
-    invalid(() => engine.readAccessTokenMemberGrant(BAD)),
-    invalid(() => engine.revokeAccessToken(BAD)),
-    invalid(() => engine.readAccessTokenReceiptGrant(BAD)),
-    invalid(() => engine.readActiveAccessTokenGrant(BAD, 'permissions')),
-    invalid(() => engine.setAccessTokenReadSharedRevision(BAD, 1)),
-    invalid(() => engine.lockActiveAccessTokens({ id: BAD })),
-    invalid(() => engine.touchAccessTokenLastUsed(BAD, true)),
-    invalid(() => engine.convertLegacyAccessTokenGrant(BAD, COLUMNS)),
-    invalid(() => engine.writeAccessTokenGrant(BAD, WRITE)),
-    invalid(() => engine.writeAccessTokenPrivateGrant(BAD, 'private_pages', 'none')),
-    invalid(() => engine.listLocalWriters({ before: BAD, limit: 1 })),
-    invalid(() => engine.readIncompleteSyncReceipt(receipt)),
-    invalid(() => engine.readOpenPassWork({ worktreeId: BAD, selfRequestId: BAD, ownRecovery: false })),
-    invalid(() => engine.readIncompleteSyncReceiptRows(receipt)),
-  ]);
+  const runs = [
+    () => engine.readAccessTokenMemberGrant(BAD),
+    () => engine.revokeAccessToken(BAD),
+    () => engine.readAccessTokenReceiptGrant(BAD),
+    () => engine.readActiveAccessTokenGrant(BAD, 'permissions'),
+    () => engine.setAccessTokenReadSharedRevision(BAD, 1),
+    () => engine.lockActiveAccessTokens({ id: BAD }),
+    () => engine.touchAccessTokenLastUsed(BAD, true),
+    () => engine.convertLegacyAccessTokenGrant(BAD, COLUMNS),
+    () => engine.writeAccessTokenGrant(BAD, WRITE),
+    () => engine.writeAccessTokenPrivateGrant(BAD, 'private_pages', 'none'),
+    () => engine.listLocalWriters({ before: BAD, limit: 1 }),
+    () => engine.readIncompleteSyncReceipt(receipt),
+    () => engine.readOpenPassWork({ worktreeId: BAD, selfRequestId: BAD, ownRecovery: false }),
+    () => engine.readIncompleteSyncReceiptRows(receipt),
+  ];
+  const outcomes = [];
+  for (const run of runs) outcomes.push(await invalid(run));
   for (const outcome of outcomes) {
     expect(outcome).toEqual({ code: '22P02', message: 'invalid input syntax for type uuid: "not-a-uuid"' });
   }
