@@ -133,6 +133,7 @@ export const OWNER_IPC_WHOLE_OP_CONFIRMING_READS: Readonly<Record<string, string
  * rows (`next_attempt_at <= now()` and fewer than 5 attempts). The extract rollup's day row is shared by parallel extractions.
  */
 export const OWNER_IPC_CONFIRMING_NOTES: Readonly<Record<string, string>> = {
+  queueWithdrawalReview: 'That read lists only due rows (next_attempt_at at or before now, attempts below five), up to the requested limit. A deferred, exhausted, limited-out or already consumed row may be absent even when the enqueue committed: absence does not prove that it did not commit, so do not rerun on that basis. A listed row shows the matching queue key exists, not which call created it.',
   applyDecideReviewQueue: 'That read lists only due rows: a defer or clear that committed takes the row out of it, so a row still listed means the call did not commit, and an enqueue that committed shows its row.',
   applyDecideSweepDeferred: 'That read lists only due rows: a defer or clear that committed takes the row out of it, so a row still listed means the call did not commit. A defer of a fact that had no row is never listed, so the read cannot tell; a rerun of a defer that did commit only adds one attempt and pushes the next try back.',
   upsertExtractRollupDay: 'Parallel extractions add to the same row, so that read cannot confirm this one delta, and a rerun can double-count the day: the rollup is a report-only cache that the JSONL audit can rebuild, and the rollup writer never reruns a call whose reply was lost.',
