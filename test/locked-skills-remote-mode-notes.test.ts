@@ -162,19 +162,26 @@ describe('locked skills remote / thin-client degradation notes (GST-6068 / Decis
     expect(tail).not.toContain('~/.gbrain/recall-cursors/');
     expect(tail).toContain('${GBRAIN_HOME:-$HOME}/.gbrain/recall-cursors/');
     expect(tail).toContain('<root>/.gbrain/recall-cursors/');
-    expect(tail).toContain('explicit lookback window');
+    expect(tail).toContain('remove/reset `<root>/.gbrain/recall-cursors/<source>.json`');
   });
 
-  test('round-1 security and transport accuracy invariants hold across annotated skills', () => {
+  test('security and transport accuracy invariants hold across annotated skills', () => {
     const coldSkill = readFileSync(join(SKILLS_DIR, 'cold-start', 'SKILL.md'), 'utf8');
+    expect(coldSkill).toContain('whoami.shared === false');
     expect(coldSkill).toContain('independently confirms the destination brain has a declared personal audience');
+    const voiceSkill = readFileSync(join(SKILLS_DIR, 'voice-note-ingest', 'SKILL.md'), 'utf8');
+    expect(voiceSkill).toContain('whoami.shared === false');
+    const brainPdfSkill = readFileSync(join(SKILLS_DIR, 'brain-pdf', 'SKILL.md'), 'utf8');
+    expect(brainPdfSkill).toContain('include_content: true');
     const convSkill = readFileSync(join(SKILLS_DIR, 'conversation-archive', 'SKILL.md'), 'utf8');
     expect(convSkill).toContain('gbrain delete <slug> --purge');
-    expect(convSkill).toContain('drops `--content-origin tool_output`');
+    expect(convSkill).toContain('permission_denied');
+    expect(convSkill).toContain('trust_tier: "external_untrusted"');
     const webhookHard = readFileSync(join(SKILLS_DIR, 'webhook-transforms', 'hardening.md'), 'utf8');
     expect(webhookHard).toContain('Do **not** deploy `RUNNER.md` unmodified against a thin-client launcher');
     const prepHard = readFileSync(join(SKILLS_DIR, 'daily-task-prep', 'hardening.md'), 'utf8');
-    expect(prepHard).toContain('open_loops({ group_by: "none", limit: 20 })');
+    expect(prepHard).toContain('open_loops({ group_by: "none", limit: 50 })');
+    expect(prepHard).toContain('stale_sources');
     const companyHard = readFileSync(join(SKILLS_DIR, 'company-brainify', 'hardening.md'), 'utf8');
     expect(companyHard).toContain('Never pass `--who` or `--semantic` to `gbrain takes search`');
     const perpSkill = readFileSync(join(SKILLS_DIR, 'perplexity-research', 'SKILL.md'), 'utf8');
