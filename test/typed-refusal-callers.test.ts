@@ -68,7 +68,7 @@ test('alias fan-out rethrows typed title, alias-row, config, keyword, and outer-
 
 test('mention explain rethrows a typed frontmatter-alias refusal', async () => {
   await resetMentionBrain(engine);
-  await page(engine, 'people/alice', 'person', 'Alice Example', 'Alice Example', { aliases: ['Al'] });
+  await page(engine, 'people/alice', 'person', 'Alice Example', 'Alice Example', { frontmatter: { aliases: ['Al'] } });
   const member = spyOn(engine, 'listFrontmatterAliasNorms').mockRejectedValue(refused('listFrontmatterAliasNorms'));
   try {
     await expect(explainMention(engine, 'people/alice')).rejects.toMatchObject({ code: 'engine_capability_missing' });

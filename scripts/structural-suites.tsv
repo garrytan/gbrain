@@ -237,7 +237,7 @@ test/hook-command.serial.test.ts	user-prompt	18	source-surface-helper
 test/hook-push-spawn-env.test.ts	spawnDetachedPush env handoff	2	readFileSync
 test/hook-push-spawn-env.test.ts	tryExecAsync env handoff	1	readFileSync
 test/imessage-owned-folder.test.ts	owned folder (${kind})	28	readFileSync
-test/imessage-source.test.ts	repo-less brain (${kind})	10	readFileSync
+test/imessage-source.test.ts	repo-less brain (${kind})	11	readFileSync
 test/import-calls.test.ts	operations filter guard	1	exec-scan
 test/import-private-hold-callers-7897.test.ts	import entry points hold a non-canonical private request (#7897)	2	readFileSync
 test/init-first-value.test.ts	gbrain init on a new brain: setup migrations and the first-run memory check	8	readFileSync

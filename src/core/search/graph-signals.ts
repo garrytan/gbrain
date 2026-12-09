@@ -44,6 +44,7 @@ import type { BrainEngine } from '../engine.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { truncateUtf8 } from '../text-safe.ts';
 
 // ===========================================================================
 // Constants (D14=B halved magnitudes; the score-distribution probe feeds the

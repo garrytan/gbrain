@@ -25,6 +25,7 @@ import { advanceProjectionCursor, ineligibleKey, rememberIneligible, type Projec
 import { acceptedEmbeddingInputHashes, embeddingInputHash, plainEmbeddingTier, synopsisBodyHash,
   type EmbeddingInputContext, type EmbeddingTier } from '../embedding-input-hash.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
+import { withStoredSlug } from '../utils.ts';
 import { DEFERRED_CHUNK_CLAIM, DEFERRED_CHUNK_REPLACEMENT, projectionJobProbes } from '../engine-sql/projection-rebuild.ts';
 
 export { sealPageTextProjection } from './text-seal.ts';
@@ -909,4 +910,3 @@ export async function drainProjections(engine: BrainEngine, opts: { limit?: numb
   const result: ProjectionDrainResult = { rebuilt, superseded, failed, remaining: after.pending, limited: more };
   return opts.media ? { ...result, ...seal, statistics_refreshed: projectionStatisticsRefreshes(engine) > refreshes, remaining_by_class: after } : result;
 }
-

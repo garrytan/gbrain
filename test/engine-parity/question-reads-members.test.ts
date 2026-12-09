@@ -55,7 +55,7 @@ describe('engine parity: pinned-question fact reads', () => {
         id: Number(row.id) === Number(newest.id) ? 'newest' : Number(row.id) === Number(old.id) ? 'old' : 'unexpected',
         fact: row.fact,
         entity: row.entity_slug,
-        validFrom: row.valid_from === null ? null : new Date(row.valid_from).toISOString(),
+        validFrom: row.valid_from === null || row.valid_from === undefined ? null : new Date(row.valid_from as string | number | Date).toISOString(),
         hash: /^[0-9a-f]{32}$/.test(row.hash),
       }));
       expect(shape).toEqual([
