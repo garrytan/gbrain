@@ -117,7 +117,7 @@ describe('a refresh surfaces an engine refusal instead of reporting a failed ref
     engine.listQuestionCandidatePages = async () => { throw refused; };
     try {
       const outcome = await refreshQuestion(localCtx(engine, s.sourceId), { id: `${s.sourceId}:${slug}`, full: true }, { chat: chat.fn })
-        .then(o => o.status, (e: { code?: string }) => e.code);
+        .then(o => o.refresh?.status, (e: { code?: string }) => e.code);
       expect(outcome).toBe('engine_capability_missing');
       expect(chat.calls).toEqual([]);
     } finally {

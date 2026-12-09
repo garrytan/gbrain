@@ -8,12 +8,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
-import { createSource, archiveSource } from './harness.ts';
+import { createSource, archiveSource, parityArms } from './harness.ts';
 import { seedHostBinding, seedSourceBinding, seedWorktree } from './persistence-fixtures.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { loadRustArmAddon, openRustBrain, removeBrainDir, rustArmRequested } from './rust-arm.ts';
+import { testBackends } from '../helpers/test-backends.ts';
 
 const HOST = '00000000-0000-4000-8000-0000000000c1';
+const { parityTest } = parityArms(testBackends());
 type Backend = 'pglite' | 'postgres' | 'rust';
 const backends: Backend[] = ['pglite', ...(process.env.DATABASE_URL ? ['postgres' as const] : []),
   ...(rustArmRequested() ? ['rust' as const] : [])];
@@ -54,6 +56,18 @@ async function request(engine: BrainEngine, incarnation: string) {
     terminalReservation: 0, targetKind: 'page', protocolVersion: 1, admitterVersion: 'fixture', admitterHostId: null,
     counterKeys: [], clientRequestId: null, state: 'queued', deferredRefreshId: null });
 }
+
+// This all-arm case covers the safe empty result. The detailed fixture below
+// separately proves that populated owned-content reads refuse rather than
+// inventing a coherent recovery snapshot on Rust.
+parityTest(
+  'owned-content known-empty reads agree across all engine arms',
+  { methods: ['listOwnedContentRows'] },
+  async (engine) => {
+    await (await engine.writerReleaseStore()).setBrainEnabled(true);
+    return engine.listOwnedContentRows(null, false);
+  },
+);
 
 async function populated(engine: BrainEngine, backend: Backend, sourceIds: readonly string[] | null, inherited: boolean) {
   // Owner: part 5 recovery owner. Remove after exact NULL/JSON-null recovery and snapshot parity.

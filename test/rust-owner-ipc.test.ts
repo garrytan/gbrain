@@ -791,8 +791,7 @@ describe('the writer gate on the owner socket', () => {
       snapshotStore: async () => { ran.push('snapshotStore'); return { state: 'completed' }; },
       snapshotStatus: async () => { ran.push('snapshotStatus'); return { state: 'unknown' }; },
     };
-    // The owner lists its persistence journal: on the trunk a whole import is refused before it is sent to an owner without one.
-    const owner = { kind: 'rust', capabilities: new Set<string>(['persistence_journal']) } as unknown as BrainEngine;
+    const owner = { kind: 'rust', capabilities: new Set(['persistence_journal']) } as unknown as BrainEngine;
     const server = await serveOwnerEngine(owner, join(dir, 'owner.sock'), { writerGate, wholeOperations });
     if (!server) throw new Error('no socket');
     const { engine, close } = await clientOf(server.socketPath);
@@ -1402,13 +1401,13 @@ describe('a Rust owner whose engine does not report persistence_journal', () => 
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test('a serve on that engine starts no persistence listener', async () => {
+  test('a serve on that engine starts its owner listener but keeps whole-operation delegation disabled', async () => {
     await withEnv({ GBRAIN_HOME: dir, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
       const provider = { brainId: '10000000-0000-4000-8000-0000000000bb', dispatch: async () => ({}) } as never;
       const binding = await bindResolveIpcForServe(rust as unknown as BrainEngine, 'default', provider);
       try {
-        expect(binding.persistence ?? null).toBeNull();
-        expect(existsSync(persistenceSocketPathForConfig(config)!)).toBe(false);
+        expect(binding.persistence).toBeDefined();
+        expect(existsSync(persistenceSocketPathForConfig(config)!)).toBe(true);
       } finally { binding.close(); }
     });
   });
@@ -1427,12 +1426,9 @@ describe('a Rust owner whose engine does not report persistence_journal', () => 
     try {
       const calls: Array<[string, (e: BrainEngine) => Promise<unknown>]> = [
         ['executeRaw', e => e.executeRaw('SELECT 1')],
-        // transaction is served in process now; a client refuses it with the owner-socket refusal (tested above).
-        // A member the Rust store does not serve (capability facts): readFactsFtsIndexState, the keyword-index state read
-        // (store-members/facts-write-path.ts keeps it refused). The earlier examples are served now: listFactsReconcileBacklog
-        // (main join da99c637a7), lockOAuthClient (the cli-members line), in batch 14 readFactTableCatalog (lane 4
-        // sweep-facts-rust cd03205999, rust-5a 5ad596fad1) and, in batch 16, listUnarchivedSourceRows (lane4-facts-tail-stops).
-        ['readFactsFtsIndexState', e => e.readFactsFtsIndexState('idx_facts_fts')],
+        // transaction is served in process now; a client refuses it with the owner-socket refusal (tested elsewhere).
+        // A member the Rust store does not serve: this remains an immediate local refusal.
+        ['listKnownNames', e => e.listKnownNames({} as never)],
       ];
       for (const [member, call] of calls) {
         expect(member in STORE_MEMBERS).toBe(false);

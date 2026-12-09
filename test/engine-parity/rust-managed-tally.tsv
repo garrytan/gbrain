@@ -201,6 +201,7 @@ test/engine-parity/op-checkpoint.test.ts	2	0
 test/engine-parity/open-loops.test.ts	7	0
 test/engine-parity/open-pages.test.ts	5	0
 test/engine-parity/orphan-lifetimes.test.ts	1	0
+test/engine-parity/owned-content-failclosed.test.ts	1	0
 test/engine-parity/owner-lineage-plain-fact-forms.test.ts	1	0
 test/engine-parity/owner-only-marks.test.ts	1	1
 test/engine-parity/owner-only-reads.test.ts	4	0
@@ -245,6 +246,7 @@ test/engine-parity/purge-receipt-members.test.ts	3	0
 test/engine-parity/purge-verify.test.ts	3	0
 test/engine-parity/purge-writes.test.ts	5	0
 test/engine-parity/put-source-fork.test.ts	3	0
+test/engine-parity/question-reads-members.test.ts	2	0
 test/engine-parity/raw-sql.test.ts	0	5
 test/engine-parity/read-shared-revision.test.ts	3	0
 test/engine-parity/readable-fact-pages.test.ts	1	0
@@ -307,10 +309,12 @@ test/engine-parity/sync-admission-effects.test.ts	7	0
 test/engine-parity/sync-aliases.test.ts	11	0
 test/engine-parity/sync-checkpoint-callers.test.ts	1	0
 test/engine-parity/sync-checkpoint.test.ts	2	0
+test/engine-parity/sync-file-dispatch.test.ts	3	0
 test/engine-parity/sync-import-provenance.test.ts	4	0
 test/engine-parity/sync-pass-pages.test.ts	4	0
 test/engine-parity/sync-pass-row-first-lease.test.ts	1	0
 test/engine-parity/sync-restored-file-holds.test.ts	0	1
+test/engine-parity/sync-route.test.ts	7	0
 test/engine-parity/sync-run-reads.test.ts	3	0
 test/engine-parity/sync-stamp.test.ts	1	1
 test/engine-parity/sync-status-reads.test.ts	10	0
