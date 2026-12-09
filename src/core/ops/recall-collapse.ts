@@ -36,12 +36,17 @@ export async function recallKeylessKeywordRows(
   stages: DegradedStageEntry[],
   operators?: ParsedQueryOperators,
 ): Promise<SearchResult[]> {
-  const lexicalQuery = operators ? operators.compiledWebsearchQuery : queryText;
+  // GST-5929: when invoked from natural-language `question` (no parsed query operators), strip prose quotes and leading dashes so websearch_to_tsquery and OR-fallback never treat prose punctuation as search operators.
+  const lexicalQuery = operators
+    ? operators.compiledWebsearchQuery
+    : queryText.replace(/["\u201C\u201D\uFF02]/g, ' ').replace(/(^|\s)[-\uFF0D]+(?=\S)/g, '$1');
   const fetchLimit = operators?.hasExclusions ? Math.min(limit * 2, searchLimitCap()) : limit;
   const kwOpts: SearchOpts = {
     limit: fetchLimit,
     excludePrivate,
     requireSafeChunks: ctx.remote !== false,
+    // GST-5929: natural-language question fallback (no explicit query operators) relaxes to OR-of-terms when strict AND finds 0 rows.
+    ...(operators ? {} : { orFallback: true }),
     ...searchScope,
     onKeywordIncomplete: reason => {
       stages.push({ stage: 'keyword_candidates_incomplete', reason });
