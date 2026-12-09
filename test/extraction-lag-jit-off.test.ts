@@ -8,6 +8,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { heldExtractionReport, readExtractionLag } from '../src/core/extraction-lag.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { deadlineBoundEngine, withStatementDeadline } from '../src/core/statement-deadline.ts';
+import { readExtractionLagCounts as memberReadExtractionLagCounts } from '../src/core/engine-sql/entity-reads.ts';
 
 interface RawOpts {
   timeoutMs?: number;
@@ -22,6 +23,9 @@ describe('extraction-lag census disables Postgres JIT (#11243)', () => {
     const engine = {
       kind: 'postgres',
       getConfig: async () => null,
+      readManagedModeRows: async () => [{ enabled: false }],
+      readMentionLastPass: async () => null,
+      listAllSources: async () => [],
       executeRaw: async (sql: string, _params?: unknown[], opts?: RawOpts) => {
         if (/links_extracted/.test(sql)) {
           calls.push({ sql, opts });
@@ -33,6 +37,8 @@ describe('extraction-lag census disables Postgres JIT (#11243)', () => {
         if (/persistence_brain/.test(sql)) return [{ enabled: false }];
         return [];
       },
+      readExtractionLagCounts: (q: { sourceId?: string; versionTs: string; attendance: boolean; held: boolean; guests: boolean; wantedProducers?: string[]; timeoutMs?: number }) =>
+        memberReadExtractionLagCounts({ executeRaw: engine.executeRaw.bind(engine) } as never, q),
     } as unknown as BrainEngine;
 
     const lag = await readExtractionLag(engine);
@@ -55,6 +61,9 @@ describe('extraction-lag census disables Postgres JIT (#11243)', () => {
     const raw = {
       kind: 'postgres',
       getConfig: async () => null,
+      readManagedModeRows: async () => [{ enabled: false }],
+      readMentionLastPass: async () => null,
+      listAllSources: async () => [],
       executeRaw: async (sql: string, _params?: unknown[], opts?: RawOpts) => {
         if (/links_extracted/.test(sql)) {
           seenJitOff.push(opts?.jitOff);
@@ -67,6 +76,8 @@ describe('extraction-lag census disables Postgres JIT (#11243)', () => {
         if (/persistence_brain/.test(sql)) return [{ enabled: false }];
         return [];
       },
+      readExtractionLagCounts: (q: { sourceId?: string; versionTs: string; attendance: boolean; held: boolean; guests: boolean; wantedProducers?: string[]; timeoutMs?: number }) =>
+        memberReadExtractionLagCounts({ executeRaw: raw.executeRaw.bind(raw) } as never, q),
     } as unknown as BrainEngine;
 
     const bound = deadlineBoundEngine(raw);
