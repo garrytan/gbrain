@@ -21,6 +21,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildCoverage, COVERAGE_FILE, FAMILIES, interfaceMethods, parityDeclarations } from './coverage.ts';
+import { DOCTOR_MEMBERS } from '../../src/core/rust-engine/members/doctor.ts';
 import { armCapabilities, isCapabilityRefusal, missingCapability, PARITY_ARMS } from './arm-capabilities.ts';
 
 describe('engine parity coverage list', () => {
@@ -34,6 +35,16 @@ describe('engine parity coverage list', () => {
     const assigned = Object.values(FAMILIES).flat();
     expect([...assigned].sort()).toEqual([...report.methods].sort());
     expect(new Set(assigned).size).toBe(assigned.length);
+  });
+
+  test('receipt members live in the canonical doctor interface and member map', () => {
+    const methods = interfaceMethods([]);
+    for (const member of ['readPeoplePromotionReceipt', 'listPendingPeoplePromotions',
+      'insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt',
+      'acquirePeoplePromotionLease', 'releasePeoplePromotionLease'] as const) {
+      expect(methods).toContain(member);
+      expect(DOCTOR_MEMBERS[member as keyof typeof DOCTOR_MEMBERS]).toBe('persistence_journal');
+    }
   });
 
   test('an augmented method without implementation never becomes served coverage', () => {
@@ -72,8 +83,7 @@ describe('engine parity coverage list', () => {
   test('a truly missing method remains absent and fails the census', () => {
     const methods = interfaceMethods([]);
     expect(methods).not.toContain('trulyMissingReceiptProbe');
-    expect(methods).not.toContain('readPeoplePromotionReceipt');
-    expect(() => buildCoverage(methods)).toThrow('not in BrainEngine: readPeoplePromotionReceipt');
+    expect(() => buildCoverage(methods.filter(name => name !== 'readPeoplePromotionReceipt'))).toThrow('not in BrainEngine: readPeoplePromotionReceipt');
   });
 
   test('every parity case declares at least one method, with no duplicates', () => {

@@ -357,7 +357,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
  * Callable members of `interface BrainEngine`, in declaration order (`kind` excluded): its own members, then those of
  * the interfaces it extends (src/core/engine-members/*.ts, in `extends` order).
  */
-export function interfaceMethods(augmentationFiles = [join(REPO, 'src/core/rust-engine/register-people-promotion-receipts.ts')]): string[] {
+export function interfaceMethods(augmentationFiles: string[] = []): string[] {
   const names: string[] = [];
   const declared = new Map<string, ts.InterfaceDeclaration>();
   const load = (file: string) => {
