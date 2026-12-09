@@ -192,6 +192,7 @@ test/engine-parity/page-vector-flip.test.ts
 test/engine-parity/page-vector-overflow.test.ts
 test/engine-parity/page-write-readers.test.ts
 test/engine-parity/pages.test.ts
+test/engine-parity/part6-abort-proof.test.ts
 test/engine-parity/part6-access-control-proof.test.ts
 test/engine-parity/part6-catalog-proof.test.ts
 test/engine-parity/part6-chunks-proof.test.ts
