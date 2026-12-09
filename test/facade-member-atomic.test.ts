@@ -69,8 +69,10 @@ for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM =
       try {
         await engine.readAccessTokenMemberGrant(id, { lock: false });
         await engine.readAccessTokenMemberGrant(id, { lock: true });
+        await engine.readAccessTokenMemberGrant(id);
+        await engine.readAccessTokenMemberGrant(id, {});
       } finally { target.preparationRead = original; }
-      expect(seen).toEqual([false, true]);
+      expect(seen).toEqual([false, true, true, true]);
     });
 
     test('insertRetrievalEvents rolls back the populated event when its real page insert fails second', async () => {
