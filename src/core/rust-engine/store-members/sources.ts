@@ -49,6 +49,6 @@ export const advanceSyncCheckpoint: StoreMember<[input: SyncCheckpointAdvance], 
 
 
 /** A scalar slug read's stored-spelling scan. */
-export const readStoredSlugSpellings: StoreMember<[key: string, scope: StoredSpellingScope, after: string, keys?: readonly string[] | null], string[]> = (brain, key, scope, after) =>
+export const readStoredSlugSpellings: StoreMember<[key: string, scope: StoredSpellingScope, after: string, keys?: readonly string[] | null], string[]> = (brain, key, scope, after, keys) =>
   storeCall({ member: 'readStoredSlugSpellings', ...(scope.sourceId !== undefined ? { sourceId: scope.sourceId } : {}) }, () =>
-    brain.readStoredSlugSpellings(key, scope.sourceId ?? null, scope.sourceIds ? [...scope.sourceIds] : null, after)) as Promise<string[]>;
+    brain.readStoredSlugSpellings(key, scope.sourceId ?? null, scope.sourceIds ? [...scope.sourceIds] : null, after, keys ? [...keys] : null)) as Promise<string[]>;

@@ -24,7 +24,7 @@ import type { CorpusSampleOpts, DomainBankRow, DomainBankSampleOpts, PageReadSco
 import { toGetPage } from '../store-codec.ts';
 import { storeErrorCode } from '../store-errors.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { HYBRID_BAG_KEYS, storePagePolicy } from './private-provenance.ts';
+import { HYBRID_BAG_KEYS, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
 /** PGLite's single-batch primitives throw a plain `Error` past `DELETE_BATCH_SIZE`; the caller chunks. */
 function checkBatch(member: string, n: number): void {
@@ -39,7 +39,7 @@ function checkBatch(member: string, n: number): void {
  * as the page policy `pageReadFilter` adds (private-provenance.ts `storePagePolicy`, which refuses a caller whose policy
  * is wider than the store's). The three marker reads (getContentFlagsByPageIds, getUnverifiedExtractionPageIds, getEffectiveDates) pass it.
  */
-function readScope(member: string, opts: PageReadScope | undefined, markerRead = false): Record<string, unknown> {
+async function readScope(brain: StoreBrain, member: string, opts: PageReadScope | undefined, markerRead = false): Promise<Record<string, unknown>> {
   if (opts === undefined || opts === null) return {};
   for (const key of markerRead ? (['minTrust', 'suppressFlagged'] as const) : (['excludePrivate', 'minTrust', 'suppressFlagged'] as const)) {
     if (opts[key]) refuseMember(member, `option ${key}`);
@@ -47,6 +47,7 @@ function readScope(member: string, opts: PageReadScope | undefined, markerRead =
   const ignored = ['requireSafeChunks', 'excludePrivate', 'minTrust', 'suppressFlagged', ...(markerRead ? HYBRID_BAG_KEYS : [])];
   const taken = takeOptions(member, opts, ['sourceId', 'sourceIds'], ignored);
   const excludePrivate = markerRead ? storePagePolicy(member, opts.excludePrivate) : undefined;
+  await refuseUnmodelledLineage(brain, member, excludePrivate);
   return { ...taken, live: true, ...(excludePrivate ? { excludePrivate } : {}) };
 }
 
@@ -250,7 +251,7 @@ export const getContentFlagsByPageIds: StoreMember<[pageIds: number[], opts?: Pa
   opts,
 ) => {
   if (!ids.length) return new Map();
-  const scope = readScope('getContentFlagsByPageIds', opts, true);
+  const scope = await readScope(brain, 'getContentFlagsByPageIds', opts, true);
   const rows: Array<{ id: number; reason: string; detail: string }> = await storeCall({ member: 'getContentFlagsByPageIds' }, () =>
     brain.getContentFlagsByPageIds(pageIds('getContentFlagsByPageIds', ids), scope));
   return new Map(rows.map((r) => [Number(r.id), { reason: r.reason, detail: r.detail }]));
@@ -262,7 +263,7 @@ export const getUnverifiedExtractionPageIds: StoreMember<[pageIds: number[], opt
   opts,
 ) => {
   if (!ids.length) return new Map();
-  const scope = readScope('getUnverifiedExtractionPageIds', opts, true);
+  const scope = await readScope(brain, 'getUnverifiedExtractionPageIds', opts, true);
   const rows: Array<{ id: number; status: string; unverified: boolean }> = await storeCall({ member: 'getUnverifiedExtractionPageIds' }, () =>
     brain.getUnverifiedExtractionPageIds(pageIds('getUnverifiedExtractionPageIds', ids), scope));
   return new Map(rows.map((r) => [Number(r.id), { unverified: r.unverified === true, status: r.status }]));
@@ -280,7 +281,7 @@ export const getEffectiveDates: StoreMember<[refs: Array<{ slug: string; source_
   opts,
 ) => {
   if (!refs.length) return new Map();
-  const scope = readScope('getEffectiveDates', opts, true);
+  const scope = await readScope(brain, 'getEffectiveDates', opts, true);
   const rows: Array<{ slug: string; source_id: string; ts: string }> = await storeCall({ member: 'getEffectiveDates' }, () =>
     brain.getEffectiveDates(refs.map((r) => ({ slug: r.slug, source_id: r.source_id })), scope));
   return new Map(rows.map((r) => [`${r.source_id}::${r.slug}`, reviveDate(r.ts)]));

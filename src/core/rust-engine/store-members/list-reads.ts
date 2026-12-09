@@ -28,7 +28,9 @@ export const resolveChainAnchorRows: StoreMember<[slug: string, policy: PageRead
 };
 
 export const probeTargetRows: StoreMember<[slug: string, policy: PageReadPolicy, chunkManifest?: boolean], TargetProbeSqlRow[]> = async (brain, slug, policy, chunkManifest = true) => {
-  const rows = await storeCall({ member: 'probeTargetRows' }, () => brain.probeTargetRows(slug, policyScope('probeTargetRows', policy), chunkManifest !== false)) as TargetProbeSqlRow[];
+  const scope = policyScope('probeTargetRows', policy);
+  await refuseUnmodelledLineage(brain, 'probeTargetRows', scope.excludePrivate as StorePrivacyPolicy | undefined, {slug});
+  const rows = await storeCall({ member: 'probeTargetRows' }, () => brain.probeTargetRows(slug, scope, chunkManifest !== false)) as TargetProbeSqlRow[];
   return rows.map(row => ({ ...row, chunks: Number(row.chunks), embedded: Number(row.embedded), current: row.current === true,
     chunker_version: row.chunker_version == null ? null : Number(row.chunker_version) }));
 };

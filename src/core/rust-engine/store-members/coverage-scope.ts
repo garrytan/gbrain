@@ -1,11 +1,14 @@
 import type { ProjectionReadinessScope } from '../../search/projection-readiness.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
+import type { StoreBrain } from '../store.ts';
 
-export function coverageScope(member: string, scope: ProjectionReadinessScope = {}) {
+export async function coverageScope(brain: StoreBrain, member: string, scope: ProjectionReadinessScope = {}) {
+  const excludePrivate = storePagePolicy(member, scope.excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, member, excludePrivate);
   return {
     sourceId: scope.sourceId ?? null,
     sourceIds: scope.sourceIds ? [...scope.sourceIds] : null,
-    excludePrivate: storePagePolicy(member, scope.excludePrivate, { callerReaders: true }) ?? null,
+    excludePrivate: excludePrivate ?? null,
     pageKind: scope.pageKind ?? null,
     types: scope.types ? [...scope.types] : null,
     excludeSlugPrefixes: [...(scope.excludeSlugPrefixes ?? [])],

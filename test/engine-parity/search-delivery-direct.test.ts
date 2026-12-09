@@ -48,4 +48,19 @@ describe('engine parity: typed search delivery reads', () => {
       expect(output.unresolved).toEqual([2]);
       return { rows: output.rows.map(({ page_id: _pageId, chunk_id: _chunkId, ...row }) => row), unresolved: output.unresolved };
     });
+
+  parityTest('resolveFrozenHits treats excludePrivate as a safe-chunk read without an explicit requireSafeChunks option',
+    { methods: ['putPage', 'sealChunks', 'getChunks', 'upsertChunks', 'resolveFrozenHits'] }, async (engine, backend) => {
+      await engine.putPage('notes/frozen-safe', page('Frozen safe', 'marmot frozen body'));
+      await installChunks(engine, 'notes/frozen-safe', [chunk(0, 'marmot frozen chunk')]);
+      const [frozen] = await engine.getChunks('notes/frozen-safe');
+      // A changed chunk invalidates the safe stamp but remains readable outside a safe scope.
+      await engine.upsertChunks('notes/frozen-safe', [chunk(0, 'marmot rewritten chunk')]);
+      const hit = [{ source_id: 'default', slug: 'notes/frozen-safe', chunk_id: frozen!.id, ord: 0 }];
+      const plain = await engine.resolveFrozenHits(hit, {});
+      const served = await engine.resolveFrozenHits(hit, { excludePrivate: true });
+      expect(plain.map(row => row.chunk_text)).toEqual(['marmot rewritten chunk']);
+      expect(served).toEqual([]);
+      return { plain: plain.map(row => row.chunk_text), served };
+    });
 });

@@ -13,7 +13,7 @@ import type { SegmentRegionHit, SegmentRegionRow } from '../../engine-sql/segmen
 import type { FrozenHitKey, FrozenHitRow } from '../../engine-sql/chunk-reads.ts';
 import { requiresSafeChunks } from '../../search/safe-chunks.ts';
 import { TrustFloorError } from '../../engine-errors.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 import type { PageChunkCounts, WindowChunkRow } from '../../engine-sql/page-window-chunks.ts';
 import { toChunk } from '../store-codec.ts';
 import { namedSourceIds, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
@@ -71,11 +71,13 @@ export const resolveFrozenHits: StoreMember<[hits: FrozenHitKey[], scope: PageRe
   if (options.minTrust && typeof options.minTrust !== 'string') throw new TrustFloorError(options.minTrust);
   const ids = hits.flatMap(hit => [hit.chunk_id, hit.ord]);
   if (ids.some(id => !Number.isInteger(id) || Math.abs(id) > 2 ** 31 - 1)) refuseMember('resolveFrozenHits', 'an id that is not a 32-bit integer');
+  const excludePrivate = storePagePolicy('resolveFrozenHits', options.excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, 'resolveFrozenHits', excludePrivate as StorePrivacyPolicy | undefined);
   const rows = await storeCall({ member: 'resolveFrozenHits' }, () => brain.resolveFrozenHits({
     hits: hits.map(hit => ({ source_id: String(hit.source_id), slug: String(hit.slug), chunk_id: hit.chunk_id, ord: hit.ord })),
     scope: {
       sourceId: options.sourceId, sourceIds: options.sourceIds,
-      excludePrivate: storePagePolicy('resolveFrozenHits', options.excludePrivate, { callerReaders: true }) ?? null,
+      excludePrivate: excludePrivate ?? null,
       minTrust: options.minTrust ?? null, suppressFlagged: options.suppressFlagged === true,
       requireSafeChunks: requiresSafeChunks(scope),
     },
