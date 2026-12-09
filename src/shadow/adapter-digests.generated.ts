@@ -49,7 +49,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/belief-ledger.ts", "0c03a0b848f6d1a6258f7f42e36b7c744b18aa233121e30c313f80691abd73d2"],
 
-  ["store-members/belief-purge-ledger.ts", "de197dca3800c5c4a15995517e20972a561741c6bc0b36b5634e470ebd344e06"],
+  ["store-members/belief-purge-ledger.ts", "17062726f443744e034c0ef5d3e6fae68e7c644ff5a1dc8607521f918653f94f"],
 
   ["store-members/belief-purge.ts", "fe3fc95d40a91a2e36ccbfe9c7fcfa63763aaf2d04c9836cde701cfb418210f8"],
 
@@ -61,7 +61,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/checkpoint-validation.ts", "5cf97ed6142438012408f45319c1b1f32bf000b47d282dbc2e12372a3f5cc083"],
 
-  ["store-members/chunk-queries.ts", "dc7ebfd152d4cde1deb56aae50a59804a8b6d776850ebe74badb7e1e1aac5521"],
+  ["store-members/chunk-queries.ts", "0ef8763dc26ea871ebcebdd4a0ccb661d8d74aa1c1f6f13fd837bc1bb630ac1e"],
 
   ["store-members/chunks.ts", "6c3f11ae1dd080b04a2a7024f253df61217d59d73e857a956fd64826ab739f85"],
 
@@ -169,7 +169,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/link-evidence.ts", "8f4bcd8ce422bed63f67fd84625b6b19aa06ebed734758ff225f7c1160b05d1d"],
 
-  ["store-members/link-queries.ts", "a02bbd0b50f79a533035d305e406ca5747cdd52ae8d30d0c4ab4b9b217a81ba4"],
+  ["store-members/link-queries.ts", "ea298522473b000bca46b1b1e65ab8211c741fe7b5f8a83eed367b1a20ae346b"],
 
   ["store-members/links.ts", "8aa9dba952cdf69e080804a0931b42090b2ab8b7d95767435a16f900623a035d"],
 

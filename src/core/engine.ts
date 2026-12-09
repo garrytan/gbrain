@@ -65,6 +65,7 @@ import type {
   AdjacencyRow,
   EnrichCandidatesOpts, EnrichCandidate,
 } from './types.ts';
+
 /**
  * v0.38: bare row shape returned by `BrainEngine.listAllSources()`.
  * Kept lean (no per-source page_count) so the autopilot tick stays O(1)
@@ -1519,8 +1520,7 @@ export interface BrainEngine extends Part5FacadeMembers, C1PrivacyMembers, C1Cou
   /**
    * Records now as the last retrieval of each listed page that exists (the page_retrievals row `bumpLastRetrievedAt`
    * writes after a read returned it), at most once per 5 minutes per page. Ids that name no page are skipped; an empty
-   * list writes nothing.
-   */
+   * list writes nothing. */
   bumpPageRetrievals(pageIds: number[]): Promise<void>;
 
   // Search

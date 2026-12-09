@@ -7,24 +7,32 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import type { BeliefEventInsertRow } from '../src/core/engine-sql/belief-ledger.ts';
 import { publishSegmentedPage, segmentText, stageGeneration, flipInput } from './helpers/page-body-fixtures.ts';
 
-let engine: PGLiteEngine;
+let engine: BrainEngine;
+let close: () => Promise<void>;
 let incarnation: string;
 let otherIncarnation: string;
 
 beforeAll(async () => {
-  engine = new PGLiteEngine();
-  await engine.connect({});
-  await engine.initSchema();
+  if (process.env.DATABASE_URL) {
+    ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL));
+  } else {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+    close = () => engine.disconnect();
+  }
   await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('other', 'other') ON CONFLICT DO NOTHING");
   incarnation = (await engine.readSourceMembership('default'))!.incarnation;
   otherIncarnation = (await engine.readSourceMembership('other'))!.incarnation;
 }, 60_000);
 
 afterAll(async () => {
-  await engine.disconnect();
+  await close();
 });
 
 const page = (slug: string, text = `Body of ${slug}.`, extra: { frontmatter?: Record<string, unknown>; type?: string } = {}) =>
@@ -283,10 +291,10 @@ describe('segmented page storage', () => {
     const ids = inserted.map((r) => Number(r.id)).sort((a, b) => a - b);
     await raw("INSERT INTO page_versions (page_id, compiled_truth) VALUES ($1, 'inline version')", [published.pageId]);
     const rows = (await engine.listSegmentedVersionBodies('default', 100)).filter((r) => r.page_id === published.pageId);
-    expect(rows).toEqual([
+    expect<unknown>(rows).toEqual([
       { page_id: published.pageId, slug: 'segmented/versions', generation: 1, version_id: ids[0]! },
       { page_id: published.pageId, slug: 'segmented/versions', generation: 2, version_id: ids[1]! },
-    ].map((r) => ({ ...r, generation: Number(r.generation), version_id: Number(r.version_id) })));
+    ].map((r) => ({ ...r, generation: engine.kind === 'postgres' ? BigInt(r.generation) : Number(r.generation), version_id: Number(r.version_id) })));
     expect(await engine.listSegmentedVersionBodies('default', 1)).toHaveLength(1);
     expect(await engine.listSegmentedVersionBodies('other', 100)).toEqual([]);
   });
@@ -470,6 +478,8 @@ describe('belief ledger', () => {
       beliefRow({ ...base, subject_kind: 'fact', subject_key: 'fact:hidden', event_type: 'created', ord: 4 }),
       beliefRow({ ...base, subject_kind: 'fact', subject_key: 'fact:hidden', event_type: 'derived.hidden', ord: 5 }),
     ]);
+    // Legacy events can use a plain-text fact key; a live fact makes the history predicate inspect it.
+    await fact('A live fact makes the history predicate inspect legacy keys', { slug: 'belief/history' });
     const query = { sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 100, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false };
     const all = await engine.readBeliefHistoryRows(query);
     const label = (r: Record<string, unknown>) => `${r.subject_key}:${r.event_type}`;
@@ -914,7 +924,7 @@ describe('live takes and link effect re-arming', () => {
 
     const open = await engine.listLiveTakesByIds(all, {}, undefined);
     expect(byRow(open)).toEqual([1, 2, 4]);
-    expect(open.find((r) => r.row_num === 2)).toEqual({ id: ids.get(2)!, page_id: owner.id, slug: 'takes/live-owner', source_id: 'default', row_num: 2, claim: 'Alice-example take', holder: 'alice-example' });
+    expect<unknown>(open.find((r) => r.row_num === 2)).toEqual({ id: engine.kind === 'postgres' ? BigInt(ids.get(2)!) : ids.get(2)!, page_id: owner.id, slug: 'takes/live-owner', source_id: 'default', row_num: 2, claim: 'Alice-example take', holder: 'alice-example' });
     expect(byRow(await engine.listLiveTakesByIds(all, { takesHoldersAllowList: ['brain'] }, undefined))).toEqual([1, 4]);
     expect(byRow(await engine.listLiveTakesByIds(all, {}, 'unknown'))).toEqual([1, 2]);
     expect(byRow(await engine.listLiveTakesByIds(all, { sourceId: 'other' }, undefined))).toEqual([]);

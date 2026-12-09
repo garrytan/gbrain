@@ -103,11 +103,11 @@ The source members below behave differently on the Rust engine. Each difference 
   sort them by the database collation. The callers put the pairs in a set or a map, so no caller
   reaches this difference.
 - Restore-target and connector status sort sources by id in byte order on every engine.
-- `insertSource` refuses an id outside `[a-z0-9-]{1,32}` with `invalid_argument`. The SQL engines
-  have no check on the id column, so they accept such an id. `sources add` validates the id
-  before the insert, so no caller reaches this difference.
-- `insertSource` refuses a taken id or name with `constraint_violation`. The SQL engines throw the
-  driver's unique-key error (`23505`). Callers treat both as a failed insert.
+- The typed engine `insertSource` refuses an id outside `[a-z0-9-]{1,32}` (for example `Bad Id`) with
+  `engine_capability_missing`, reason `sources`. The SQL engines accept that id; this is an explicit named loss,
+  not a fabricated SQL check-constraint error. The native storage record keeps its stricter id grammar.
+- The typed engine maps a taken id or name to SQL-style `23505`, with table `sources` and constraint
+  `sources_pkey` or `sources_name_key`, respectively. The native store's constraint error is not exposed unchanged.
 - A source write whose new config is owner-only holds the brain, as the Postgres sources trigger does, and the hold is
   permanent: `upsertSource` (for a new source or a given `config`), `updateSourceConfig`, `replaceSourceConfig`,
   `archiveSource`, `restoreArchivedSource`, `advanceSyncCheckpoint` (when it advances), `attachSourcePath` and
