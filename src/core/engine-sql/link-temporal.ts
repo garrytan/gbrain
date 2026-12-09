@@ -117,3 +117,5 @@ export async function refreshRelationshipsSql(exec: Exec, keys: Iterable<Relatio
 export * from './link-temporal-producers6a.ts';
 
 export * from './link-temporal-part6a.ts';
+
+export * from './link-temporal-producers6a.ts';

@@ -210,6 +210,12 @@ const OOS = {
 } as const;
 
 export const DOMAIN_OF: Record<string, string> = {
+  "writeManualLinkTransitions": "out-of-scope:links (member=writeManualLinkTransitions; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",
+  "writeLinkRelationshipState": "out-of-scope:links (member=writeLinkRelationshipState; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",
+  "renameSource": "out-of-scope:sources (member=renameSource; SQL=src/core/engine-sql/sources-producers6a.ts; parity=test/engine-parity/part6-sources-proof.test.ts; approved=EMBER-part6-missing-three-owner; transferred-from=5b-13)",
+  "advanceSourceCommit": "out-of-scope:sources (member=advanceSourceCommit; SQL=src/core/engine-sql/sources-producers6a.ts; parity=test/engine-parity/part6-sources-proof.test.ts:207; approved=EMBER-part6-6a-prereqs)",
+  "recordHeldGenerationRow": "out-of-scope:persistence_journal (member=recordHeldGenerationRow; SQL=src/core/engine-sql/derived-generations.ts; parity=test/engine-parity/part6-takes-proof.test.ts:83; approved=EMBER-part6-6a-prereqs)",
+  "readDoctorSources": "out-of-scope:sources (member=readDoctorSources; SQL=src/core/engine-sql/doctor-sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:147; approved=EMBER-part6-6a-prereqs)",
   "backfillSearchVectors": "out-of-scope:keyword_search (member=backfillSearchVectors; SQL=src/core/search-vector-backfill.ts; parity=test/engine-parity/part6-keyword-proof.test.ts:21)",
   "countDefaultSourceFiles": "out-of-scope:sources (member=countDefaultSourceFiles; SQL=src/core/engine-sql/doctor-sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:97)",
   "countOffGridTakeWeights": "out-of-scope:takes (member=countOffGridTakeWeights; SQL=src/core/engine-sql/takes-reads.ts; parity=test/engine-parity/part6-takes-proof.test.ts:42)",

@@ -7,9 +7,9 @@
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
-# covered: 835/1075
+# covered: 836/1076
 # keyword_search: 3/3
-# sources: 14/14
+# sources: 15/15
 # salience: 1/1
 # telemetry: 4/4
 # access_control: 6/6
@@ -251,6 +251,7 @@ method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
 replaceSearchVectorTriggerFunction	keyword_search	yes	1	no	yes	yes	serves
 backfillSearchVectors	keyword_search	yes	1	no	yes	yes	serves
 ensureFactsKeywordIndex	keyword_search	yes	1	no	yes	yes	serves
+renameSource	sources	yes	2	no	yes	yes	serves
 advanceSourceCommit	sources	yes	1	no	yes	yes	serves
 readDoctorSources	sources	yes	1	no	yes	yes	serves
 listGuestSourceRows	sources	yes	1	no	yes	yes	serves
@@ -910,7 +911,7 @@ applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
 listAllPageRefs	pages	yes	1	yes	yes	yes	serves
 listAllSources	pages	yes	5	no	yes	yes	serves
 updateSourceConfig	pages	yes	18	no	yes	yes	serves
-getSource	pages	yes	7	no	yes	yes	serves
+getSource	pages	yes	8	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listLocalPathSources	pages	no	0	no	-	-	-
 listSourceRoutingRows	pages	no	0	no	-	-	-

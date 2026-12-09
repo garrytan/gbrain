@@ -478,3 +478,5 @@ export async function listSourceIds(exec: LegacyUnscopedRead): Promise<string[]>
 export * from './sources-producers6a.ts';
 
 export * from './sources-part6a.ts';
+
+export * from './sources-producers6a.ts';

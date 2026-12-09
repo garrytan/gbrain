@@ -6,6 +6,7 @@
  * parity result rather than an assumed divergence.
  */
 import { describe, expect } from 'bun:test';
+import { runSources } from '../../src/commands/sources.ts';
 import { RustEngine } from '../../src/core/rust-engine.ts';
 import { initGuestSource } from '../../src/core/guests/sources.ts';
 import { archiveSource, createSource, parityArms } from './harness.ts';
@@ -237,4 +238,36 @@ parityTest('sole-source and stale-source reads distinguish populated fresh and h
   expect(sole).toBeNull();
   expect(stale).toEqual(['old-source']);
   return { sole, stale };
+});
+
+parityTest('source rename changes only the display name, preserves identity and pages, and ignores unknown IDs', {
+  methods: ['renameSource'],
+}, async (engine, backend) => {
+  await createSource(engine, backend, 'rename-target', { retained: true }, '/fixture/rename');
+  await createSource(engine, backend, 'rename-other');
+  await engine.putPage('rename/page', note('Unchanged page'), { sourceId: 'rename-target' });
+  const before = await engine.getSource('rename-target');
+  expect(await engine.renameSource('rename-target', "Display 'name' → renamed")).toBe(true);
+  expect(await engine.renameSource('missing-source', 'Must not exist')).toBe(false);
+  const after = await engine.getSource('rename-target');
+  expect(after).toEqual({ ...before!, name: "Display 'name' → renamed" });
+  expect((await engine.getSource('rename-other'))?.name).toBe('rename-other');
+  expect(await engine.getSource('missing-source')).toBeNull();
+  expect((await engine.getPage('rename/page', { sourceId: 'rename-target' }))?.title).toBe('Unchanged page');
+  return { id: after!.id, name: after!.name, config: after!.config, local_path: after!.local_path };
+});
+
+parityTest('sources rename CLI preserves exact output and reaches typed members on every engine', {
+  methods: ['getSource', 'renameSource'],
+}, async (engine, backend) => {
+  await createSource(engine, backend, 'rename-cli');
+  const output: string[] = [];
+  const log = console.log;
+  try {
+    console.log = (...args: unknown[]) => { output.push(args.join(' ')); };
+    await runSources(engine, ['rename', 'rename-cli', 'New display']);
+  } finally { console.log = log; }
+  expect(output).toEqual(['Renamed source "rename-cli" display: rename-cli → New display (id is immutable).']);
+  expect((await engine.getSource('rename-cli'))?.name).toBe('New display');
+  return output;
 });

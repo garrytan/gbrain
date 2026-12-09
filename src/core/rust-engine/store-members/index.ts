@@ -205,6 +205,7 @@ moveTwinRelationships: cut37,
 deleteVolunteerEventsOlderThan: cut38,
 insertVolunteerEvents: cut39,
 readVolunteerUsage: cut40,
+renameSource: renameSource6a,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;
@@ -255,3 +256,5 @@ import { moveTwinRelationships as cut37 } from './twin-merge.ts';
 import { deleteVolunteerEventsOlderThan as cut38 } from './volunteer-events.ts';
 import { insertVolunteerEvents as cut39 } from './volunteer-events.ts';
 import { readVolunteerUsage as cut40 } from './volunteer-events.ts';
+
+import { renameSource as renameSource6a } from './cli-sources-producers6a.ts';
