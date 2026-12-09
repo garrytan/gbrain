@@ -163,18 +163,36 @@ export function citationCandidatePresent(body: string): boolean {
   return false;
 }
 
-/** Every citation source slug a stream of body bytes names, under sourceBlocks' protected-region grammar. */
+/**
+ * Every citation source slug a stream of body bytes names, under sourceBlocks'
+ * protected-region grammar: the dated-bullet grammar per line, and the inline
+ * `[Source: …, YYYY-MM-DD]` grammar (`inlineCitationSourceEntries`) over each
+ * paragraph the bytes carry — blank and comment-only lines and markdown block
+ * starts split paragraphs, so a citation named anywhere in a streamed segmented
+ * page's bytes reaches the same hidden-source checks the bullet sources do.
+ */
 export async function streamCitationSources(read: (bytes: number) => Promise<Uint8Array | null>): Promise<string[]> {
   const sources = new Set<string>();
   const utf8 = new StringDecoder('utf8'); // a multibyte character split across reads never corrupts a line
   const regions = initialRegionScan(false);
   let carry = '';
+  let paragraph: string[] = [];
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    const text = paragraph.join('\n');
+    paragraph = [];
+    for (const entry of inlineCitationSourceEntries(text)) sources.add(entry.source);
+  };
   const line = (text: string) => {
     const start = regions.split.pos;
     const wasProtected = regions.track.open !== null;
     const scanned = protectedRegionScan(regions, `${text}\n`);
-    if (wasProtected || regions.track.open !== null || scanned.regions.some(region => region.start <= start && region.end > start)) return;
+    if (wasProtected || regions.track.open !== null || scanned.regions.some(region => region.start <= start && region.end > start)) { flushParagraph(); return; }
     for (const block of sourceBlocks(text)) if (block.source) sources.add(block.source);
+    const trimmed = text.trim();
+    if (trimmed.length === 0 || (trimmed.length >= 7 && trimmed.startsWith('<!--') && trimmed.endsWith('-->'))) { flushParagraph(); return; }
+    if (startsMarkdownBlock(text)) { flushParagraph(); paragraph.push(text); flushParagraph(); return; }
+    paragraph.push(text);
   };
   for (let chunk: Uint8Array | null; (chunk = await read(1 << 20)) !== null;) {
     carry += utf8.write(Buffer.from(chunk));
@@ -184,6 +202,7 @@ export async function streamCitationSources(read: (bytes: number) => Promise<Uin
   }
   carry += utf8.end();
   if (carry) line(carry);
+  flushParagraph();
   return [...sources];
 }
 
