@@ -31,6 +31,7 @@ import { listLiveLocks } from '../core/db-lock.ts';
 import { drainProjections, queuePageProjection } from '../core/page-state/projections.ts';
 import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
+import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
 export { copyMigrationEventTimeline };
@@ -484,7 +485,7 @@ export async function copyPageLinksToTarget(
   const manual = await source.executeRaw<{ to_slug: string; to_source_id: string; link_type: string; kind: string; occurred_on: string }>(
     `SELECT t.slug AS to_slug, t.source_id AS to_source_id, lt.link_type, lt.kind, lt.occurred_on::text AS occurred_on
        FROM link_transitions lt JOIN pages f ON f.id = lt.from_page_id JOIN pages t ON t.id = lt.to_page_id
-      WHERE f.slug = $1 AND f.source_id = $2 AND lt.producer = 'manual'`, [page.slug, page.source_id]).catch(() => []);
+      WHERE f.slug = $1 AND f.source_id = $2 AND f.deleted_at IS NULL AND t.deleted_at IS NULL AND lt.producer = 'manual'`, [page.slug, page.source_id]).catch(() => []);
   if (manual.length) {
     const { writeManualTransitions } = await import('../core/link-temporal-apply.ts');
     for (const m of manual) {
@@ -559,100 +560,102 @@ export async function copyPageToTarget(
                         FROM timeline_entries te WHERE te.page_id = pages.id AND te.event_page_id IS NULL), '[]'::json) AS raw_timeline
        FROM pages WHERE slug=$1 AND source_id=$2`, [page.slug, page.source_id ?? 'default', page.content_hash ?? null]);
   const asDate = (value: Date | string | null | undefined) => value == null ? null : value instanceof Date ? value : new Date(value);
-  await target.putPage(page.slug, nullifyUndefinedColumns({
-    type: page.type,
-    title: page.title,
-    compiled_truth: page.compiled_truth,
-    timeline: page.timeline,
-    frontmatter: page.frontmatter,
-    content_hash: page.content_hash,
-    ...(row ? { page_kind: row.page_kind ?? undefined, source_path: row.source_path, effective_date: asDate(row.effective_date), effective_date_source: row.effective_date_source,
-      import_filename: row.import_filename, source_kind: row.source_kind, source_uri: row.source_uri, ingested_via: row.ingested_via,
-      content_author: row.content_author } : {}),
-  }), { ...sourceOpts, allowEmptyOverwrite: true, ...(row ? { exactContentAuthor: true } : {}) });
-  await target.setPageAliases(page.slug, page.source_id ?? 'default', normalizeAliasList(page.frontmatter?.aliases));
+  return withStoredSlug(page.slug, async () => {
+    await target.putPage(page.slug, nullifyUndefinedColumns({
+      type: page.type,
+      title: page.title,
+      compiled_truth: page.compiled_truth,
+      timeline: page.timeline,
+      frontmatter: page.frontmatter,
+      content_hash: page.content_hash,
+      ...(row ? { page_kind: row.page_kind ?? undefined, source_path: row.source_path, effective_date: asDate(row.effective_date), effective_date_source: row.effective_date_source,
+        import_filename: row.import_filename, source_kind: row.source_kind, source_uri: row.source_uri, ingested_via: row.ingested_via,
+        content_author: row.content_author } : {}),
+    }), { ...sourceOpts, allowEmptyOverwrite: true, ...(row ? { exactContentAuthor: true } : {}) });
+    await target.setPageAliases(page.slug, page.source_id ?? 'default', normalizeAliasList(page.frontmatter?.aliases));
 
-  // #4527: putPage stamps created_at/updated_at with now() (PageInput has no
-  // timestamp fields), so without this every migrated page loses its
-  // chronology — recency ranking, `--since` filters, and timeline ordering
-  // all silently reset to the migration date. Restore the source row's
-  // timestamps directly; COALESCE keeps the putPage-stamped value if the
-  // source engine ever hands back a NULL (never expected, but a copy must
-  // not null out a NOT NULL column).
-  if (page.created_at != null || page.updated_at != null || row?.ingested_at != null) {
-    await target.executeRaw(
-      `UPDATE pages
-          SET created_at = COALESCE($1, created_at),
-              updated_at = COALESCE($2, updated_at),
-              ingested_at = COALESCE($5::timestamptz, ingested_at)
-        WHERE slug = $3 AND source_id = $4`,
-      [page.created_at ?? null, page.updated_at ?? null, page.slug, page.source_id ?? 'default', asDate(row?.ingested_at)],
-    );
-  }
+    // #4527: putPage stamps created_at/updated_at with now() (PageInput has no
+    // timestamp fields), so without this every migrated page loses its
+    // chronology — recency ranking, `--since` filters, and timeline ordering
+    // all silently reset to the migration date. Restore the source row's
+    // timestamps directly; COALESCE keeps the putPage-stamped value if the
+    // source engine ever hands back a NULL (never expected, but a copy must
+    // not null out a NOT NULL column).
+    if (page.created_at != null || page.updated_at != null || row?.ingested_at != null) {
+      await target.executeRaw(
+        `UPDATE pages
+            SET created_at = COALESCE($1, created_at),
+                updated_at = COALESCE($2, updated_at),
+                ingested_at = COALESCE($5::timestamptz, ingested_at)
+          WHERE slug = $3 AND source_id = $4`,
+        [page.created_at ?? null, page.updated_at ?? null, page.slug, page.source_id ?? 'default', asDate(row?.ingested_at)],
+      );
+    }
 
-  // Migration preserves stored data even when it is not a verified search
-  // projection. The target rebuilds sanitized text under its new revision.
-  const chunks = await source.getChunksWithEmbeddings(page.slug, { ...sourceOpts, includeUnsealed: true });
-  if (chunks.length > 0) {
-    await target.upsertChunks(page.slug, chunks.map(c => carryChunkMetadata(c, {
-      chunk_index: c.chunk_index,
-      chunk_text: c.chunk_text,
-      chunk_source: c.chunk_source,
-      embedding: c.embedding || undefined,
-      embedding_image: c.embedding_image || undefined,
-      model: c.model,
-      token_count: c.token_count || undefined,
-    })), sourceOpts);
-  }
+    // Migration preserves stored data even when it is not a verified search
+    // projection. The target rebuilds sanitized text under its new revision.
+    const chunks = await source.getChunksWithEmbeddings(page.slug, { ...sourceOpts, includeUnsealed: true });
+    if (chunks.length > 0) {
+      await target.upsertChunks(page.slug, chunks.map(c => carryChunkMetadata(c, {
+        chunk_index: c.chunk_index,
+        chunk_text: c.chunk_text,
+        chunk_source: c.chunk_source,
+        embedding: c.embedding || undefined,
+        embedding_image: c.embedding_image || undefined,
+        model: c.model,
+        token_count: c.token_count || undefined,
+      })), sourceOpts);
+    }
 
-  // Copy tags
-  const tags = await source.getTags(page.slug, sourceOpts);
-  for (const tag of tags) {
-    await target.addTag(page.slug, tag, sourceOpts);
-  }
+    // Copy tags
+    const tags = await source.getTags(page.slug, sourceOpts);
+    for (const tag of tags) {
+      await target.addTag(page.slug, tag, sourceOpts);
+    }
 
-  // Copy timeline. #4485: getTimeline defaults to LIMIT 100 (newest-first)
-  // in both engines, so a page with a longer history silently lost everything
-  // past its newest 100 entries — pass an explicit unbounded limit (max int4,
-  // safely above any real per-page timeline).
-  const rawTimeline = row?.raw_timeline == null
-    ? null
-    : (typeof row.raw_timeline === 'string' ? JSON.parse(row.raw_timeline) : row.raw_timeline) as Array<{ date: string; source: string; summary: string; detail: string }>;
-  const timeline = Array.isArray(rawTimeline)
-    ? rawTimeline
-    : await source.getTimeline(page.slug, { ...sourceOpts, limit: 2_147_483_647 });
-  if (typeof target.executeRaw === 'function') {
-    await target.executeRaw(
-      'DELETE FROM timeline_entries WHERE page_id = (SELECT id FROM pages WHERE slug = $1 AND source_id = $2) AND event_page_id IS NULL',
-      [page.slug, page.source_id ?? 'default'],
-    );
-  }
-  for (const entry of timeline) {
-    await target.addTimelineEntry(page.slug, {
-      date: entry.date,
-      source: entry.source,
-      summary: entry.summary,
-      detail: entry.detail,
-    }, sourceOpts);
-  }
+    // Copy timeline. #4485: getTimeline defaults to LIMIT 100 (newest-first)
+    // in both engines, so a page with a longer history silently lost everything
+    // past its newest 100 entries — pass an explicit unbounded limit (max int4,
+    // safely above any real per-page timeline).
+    const rawTimeline = row?.raw_timeline == null
+      ? null
+      : (typeof row.raw_timeline === 'string' ? JSON.parse(row.raw_timeline) : row.raw_timeline) as Array<{ date: string; source: string; summary: string; detail: string }>;
+    const timeline = Array.isArray(rawTimeline)
+      ? rawTimeline
+      : await source.getTimeline(page.slug, { ...sourceOpts, limit: 2_147_483_647 });
+    if (typeof target.executeRaw === 'function') {
+      await target.executeRaw(
+        'DELETE FROM timeline_entries WHERE page_id = (SELECT id FROM pages WHERE slug = $1 AND source_id = $2) AND event_page_id IS NULL',
+        [page.slug, page.source_id ?? 'default'],
+      );
+    }
+    for (const entry of timeline) {
+      await target.addTimelineEntry(page.slug, {
+        date: entry.date,
+        source: entry.source,
+        summary: entry.summary,
+        detail: entry.detail,
+      }, sourceOpts);
+    }
 
-  // Copy raw data (includeDeleted: a migration copies whatever the page row
-  // carries — the page list already decided which rows travel).
-  const rawData = await source.getRawData(page.slug, undefined, { ...sourceOpts, includeDeleted: true });
-  for (const rd of rawData) {
-    await target.putRawData(page.slug, rd.source, rd.data, sourceOpts);
-  }
+    // Copy raw data (includeDeleted: a migration copies whatever the page row
+    // carries — the page list already decided which rows travel).
+    const rawData = await source.getRawData(page.slug, undefined, { ...sourceOpts, includeDeleted: true });
+    for (const rd of rawData) {
+      await target.putRawData(page.slug, rd.source, rd.data, sourceOpts);
+    }
 
-  // #6286: a page sealed on the source is rebuilt on the target before the flip (MIGRATION_PROJECTION_REASONS); one
-  // the source itself had not sealed stays queued as it was, so the copy keeps its verbatim chunks and vectors.
-  await queuePageProjection(target, page.source_id ?? 'default', page.slug, row?.sealed === false ? 'engine_migration_source_unsealed' : 'engine_migration');
+    // #6286: a page sealed on the source is rebuilt on the target before the flip (MIGRATION_PROJECTION_REASONS); one
+    // the source itself had not sealed stays queued as it was, so the copy keeps its verbatim chunks and vectors.
+    await queuePageProjection(target, page.source_id ?? 'default', page.slug, row?.sealed === false ? 'engine_migration_source_unsealed' : 'engine_migration');
 
-  return {
-    chunks: chunks.length,
-    tags: tags.length,
-    timeline_entries: timeline.length,
-    raw_data: rawData.length,
-  };
+    return {
+      chunks: chunks.length,
+      tags: tags.length,
+      timeline_entries: timeline.length,
+      raw_data: rawData.length,
+    };
+  });
 }
 
 /** A page's identity: what the copy lists before it reads each page body. */
@@ -676,6 +679,43 @@ export interface MigratePageFailure {
  * never swallowed into the success count; it stays OUT of completed_slugs (a
  * resume retries it; every write is an upsert) and is returned in `failures`.
  */
+/**
+ * Filter `allPages` down to pages still needing copy on resume.
+ * For any v3 manifest entry whose slug differs from `normalizeSlug(slug)`
+ * (legacy uppercase or non-NFC spelling), verify the exact stored spelling
+ * exists on `targetEngine` before skipping: an older copier normalized the
+ * target row while recording the source spelling in `completed_slugs`.
+ */
+export async function filterRemainingMigrationPages(
+  targetEngine: BrainEngine,
+  allPages: readonly MigratePageRef[],
+  completedSet: ReadonlySet<string>,
+): Promise<MigratePageRef[]> {
+  const remaining: MigratePageRef[] = [];
+  const legacyCompleted: MigratePageRef[] = [];
+  for (const p of allPages) {
+    if (!completedSet.has(makeManifestKey(p.source_id, p.slug))) remaining.push(p);
+    else if (p.slug !== normalizeSlug(p.slug)) legacyCompleted.push(p);
+  }
+  if (legacyCompleted.length > 0 && typeof targetEngine.listAllPageRefs === 'function') {
+    const sourceKeys = new Set(allPages.map(p => makeManifestKey(p.source_id, p.slug)));
+    const existing = new Set(
+      (await targetEngine.listAllPageRefs()).map(r => makeManifestKey(r.source_id, r.slug)),
+    );
+    for (const p of legacyCompleted) {
+      if (existing.has(makeManifestKey(p.source_id, p.slug))) continue;
+      const normKey = makeManifestKey(p.source_id, normalizeSlug(p.slug));
+      if (existing.has(normKey) && !sourceKeys.has(normKey)) {
+        throw new Error(
+          `Incompatible migration resume: target already holds normalized slug "${normalizeSlug(p.slug)}" for source page "${p.slug}" (source "${p.source_id}") from an older copier. Re-run with --force to rebuild a clean target.`,
+        );
+      }
+      remaining.push(p);
+    }
+  }
+  return remaining;
+}
+
 export async function copyMigrationPages(
   sourceEngine: BrainEngine,
   targetEngine: BrainEngine,
@@ -1156,7 +1196,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // is read in the copy loop, so memory holds refs, not the whole brain.
     sourceStats = await sourceEngine.getStats();
     const allPages = await sourceEngine.listAllPageRefs();
-    pagesToMigrate = allPages.filter(p => !completedSet.has(makeManifestKey(p.source_id, p.slug)));
+    pagesToMigrate = await filterRemainingMigrationPages(targetEngine, allPages, completedSet);
 
     console.log(`Migrating ${pagesToMigrate.length} pages (${allPages.length} total, ${completedSet.size} already done)...`);
 
