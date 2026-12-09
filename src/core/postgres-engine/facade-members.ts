@@ -739,8 +739,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readOpCheckpointRecords(op: string, fingerprints: readonly string[]) { return opCheckpointImpl.readOpCheckpointRecords(this, op, fingerprints); }
     writeOpCheckpointRecords(op: string, rows: ReadonlyArray<{ fingerprint: string; record: unknown }>) { return opCheckpointImpl.writeOpCheckpointRecords(this, op, rows); }
     readOpCheckpointRecord(op: string, fingerprint: string, opts?: { freshWithinDays?: number }) { return writeMiscImpl.readOpCheckpointRecord(this.writeMiscReads, op, fingerprint, opts); }
-  readPeoplePromotionReceipt(q: peoplePromotions.PeoplePromotionQuery) { return this.engineRead(exec => peoplePromotions.readPeoplePromotionReceipt(exec.executeRaw.bind(exec), q)); },
-  listPendingPeoplePromotions(sourceIds?: readonly string[]) { return this.engineRead(exec => peoplePromotions.listPendingPeoplePromotions(exec.executeRaw.bind(exec), sourceIds)); },
+  readPeoplePromotionReceipt(q: peoplePromotions.PeoplePromotionQuery) { return this.engineRead(exec => peoplePromotions.readPeoplePromotionReceipt((sql, params) => exec.executeRaw(sql, params), q)); }
+  listPendingPeoplePromotions(sourceIds?: readonly string[]) { return this.engineRead(exec => peoplePromotions.listPendingPeoplePromotions((sql, params) => exec.executeRaw(sql, params), sourceIds)); }
     /** The attested-actor link read (access/actor.ts linkedMember): master sent it through executeRaw, so it ends at a read deadline. */
 }
 
