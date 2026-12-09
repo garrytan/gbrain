@@ -49,7 +49,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   access_control: ['hasOAuthBoundSourceColumn', 'listDanglingOAuthClients', 'listMalformedReaderPages', 'listPageAccessKeys', 'listRecentReaderNarrowings', 'listUnknownReaders'],
   telemetry: ['deleteVolunteerEventsOlderThan', 'insertVolunteerEvents', 'logChatUsage', 'readVolunteerUsage'],
   salience: ['countZeroWeightWithTakes'],
-  sources: ['readDoctorSources', 'advanceSourceCommit', 'countDefaultSourceFiles', 'listAdoptedSkillPackSourceIds', 'listCheckoutRoots', 'listGuestSourceRows', 'listPendingRoster', 'listStaleSyncSourceIds', 'listTrustClaimTargets', 'lockAllSourceRows', 'readSoleSourceId', 'readSourceChunkerVersion', 'setSourceChunkerVersion', 'writeSourceUpstreamObservation'],
+  sources: ['renameSource', 'readDoctorSources', 'advanceSourceCommit', 'countDefaultSourceFiles', 'listAdoptedSkillPackSourceIds', 'listCheckoutRoots', 'listGuestSourceRows', 'listPendingRoster', 'listStaleSyncSourceIds', 'listTrustClaimTargets', 'lockAllSourceRows', 'readSoleSourceId', 'readSourceChunkerVersion', 'setSourceChunkerVersion', 'writeSourceUpstreamObservation'],
   keyword_search: ['backfillSearchVectors', 'ensureFactsKeywordIndex', 'replaceSearchVectorTriggerFunction'],
   mention_pass: ['storeSegmentDerivationsIfLive'],
   belief_purge: ['hasBeliefEvents', 'bumpSourcePurgeEpoch'],

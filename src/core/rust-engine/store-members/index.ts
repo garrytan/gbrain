@@ -1,4 +1,4 @@
-import { advanceSourceCommit as producer0 } from './cli-sources-producers6a.ts';
+import { renameSource, advanceSourceCommit as producer0 } from './cli-sources-producers6a.ts';
 import { recordHeldGenerationRow as producer1 } from './derived-generations.ts';
 import { readDoctorSources as producer2 } from './doctor-sources-producers6a.ts';
 import { writeManualLinkTransitions as producer3 } from './link-temporal-producers6a.ts';
@@ -105,6 +105,7 @@ import * as access from './access.ts';
 const initSchema: StoreMember<[], void> = async () => undefined;
 
 export const STORE_MEMBERS = {
+  renameSource,
   initSchema,
   advanceSourceCommit: producer0,
   recordHeldGenerationRow: producer1,

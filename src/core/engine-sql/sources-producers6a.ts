@@ -12,3 +12,9 @@ export async function advanceSourceCommit(exec: SqlExecutor, sourceId: string, c
         await exec.executeRaw(`UPDATE sources SET last_commit = $1, last_sync_at = now() WHERE id = $2`, [commit, sourceId]);
     }
 }
+
+/** Changes only the display name; unknown source IDs leave all sources unchanged. */
+export async function renameSource(exec: SqlExecutor, sourceId: string, name: string): Promise<boolean> {
+  const rows = await exec.executeRaw('UPDATE sources SET name = $1 WHERE id = $2 RETURNING id', [name, sourceId]);
+  return rows.length > 0;
+}

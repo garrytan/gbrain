@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const CONTENT_MEMBERS = {
+  renameSource: 'sources',
   writeManualLinkTransitions: 'links',
   writeLinkRelationshipState: 'links',
   advanceSourceCommit: 'sources',

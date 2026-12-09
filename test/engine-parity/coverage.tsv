@@ -6,11 +6,11 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 387/632
+# covered: 388/633
 # access_control: 6/6
 # telemetry: 4/4
 # salience: 1/1
-# sources: 14/14
+# sources: 15/15
 # keyword_search: 3/3
 # mention_pass: 0/1
 # belief_purge: 0/2
@@ -91,6 +91,7 @@ readVolunteerUsage	telemetry	yes	2	no	yes	yes	serves
 deleteVolunteerEventsOlderThan	telemetry	yes	1	no	yes	yes	serves
 logChatUsage	telemetry	yes	1	no	yes	yes	serves
 countZeroWeightWithTakes	salience	yes	1	no	yes	yes	serves
+renameSource	sources	yes	2	no	yes	yes	serves
 advanceSourceCommit	sources	yes	1	no	yes	yes	serves
 readDoctorSources	sources	yes	1	no	yes	yes	serves
 listGuestSourceRows	sources	yes	1	no	yes	yes	serves
@@ -300,7 +301,7 @@ applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
 listAllPageRefs	pages	yes	1	yes	yes	yes	serves
 listAllSources	pages	yes	5	no	yes	yes	serves
 updateSourceConfig	pages	yes	18	no	yes	yes	serves
-getSource	pages	yes	5	no	yes	yes	serves
+getSource	pages	yes	6	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listLocalPathSources	pages	no	0	no	-	-	-
 listSourceRoutingRows	pages	no	0	no	-	-	-
