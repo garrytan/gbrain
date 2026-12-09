@@ -741,7 +741,6 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readOpCheckpointRecord(op: string, fingerprint: string, opts?: { freshWithinDays?: number }) { return writeMiscImpl.readOpCheckpointRecord(this.writeMiscReads, op, fingerprint, opts); }
   readPeoplePromotionReceipt(q: peoplePromotions.PeoplePromotionQuery) { return this.engineRead(exec => peoplePromotions.readPeoplePromotionReceipt((sql, params) => exec.executeRaw(sql, params), q)); }
   listPendingPeoplePromotions(sourceIds?: readonly string[]) { return this.engineRead(exec => peoplePromotions.listPendingPeoplePromotions((sql, params) => exec.executeRaw(sql, params), sourceIds)); }
-    /** The attested-actor link read (access/actor.ts linkedMember): master sent it through executeRaw, so it ends at a read deadline. */
 }
 
 export interface PostgresFacadeMembers extends BrainEngine {}
