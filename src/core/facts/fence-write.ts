@@ -49,6 +49,7 @@ import { gbrainPath } from '../config.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { isDurabilityHardened, commitWriteThroughFile } from '../brain-repo-durability.ts';
 import { upsertFactRow, parseAllFactsFencesFor, formatFenceDate, hasRepeatedSectionFactsFence } from '../facts-fence.ts';
+import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { withHeldFactsFence } from './unfenced-facts.ts';
 import { unparsedFenceRefusal } from '../fence-repair/refusal.ts';
 import type { OperationError } from '../ops/contract.ts';
@@ -585,27 +586,8 @@ export async function writeFactsToFence(
         source_session: facts[i].sessionId,
       }));
 
-      let published = false;
-      const result = await maintenanceTransaction(engine, async tx => {
-        // A run that lost an optimistic commit (multi-user Rust) published the file: put it back before this run reads it.
-        if (published) { restoreLostPublication(filePath, tmpBody, fileBefore, { path: tmpPath, body: tmpBody }); published = false; }
-        if (fileBefore === null ? existsSync(filePath) : !existsSync(filePath) || readFileSync(filePath, 'utf-8') !== fileBefore) return null;
-        if (stored && !await bestEffortStoredBodyMirror(tx, target.sourceId, target.slug, stored,
-          savepoint => withPageTierKept(savepoint, target, () => mirrorFileBody(savepoint, target.sourceId, target.slug, tmpBody, stored)),
-          err => console.warn(`[facts.fence] FACTS_PAGE_MIRROR_FAILED: ${target.slug} (source ${target.sourceId}): ${err instanceof Error ? err.message : String(err)}; page cache stale until gbrain sync --source ${target.sourceId}`))) return null;
-        if (!stored && await readStoredBody(tx, target.sourceId, target.slug, true)) return null;
-        const inserted = await insertFenceRows(tx, target.sourceId, enriched, facts, derivation);
-        if (fileBefore === null ? existsSync(filePath) : !existsSync(filePath) || readFileSync(filePath, 'utf-8') !== fileBefore) {
-          throw new FenceFileChanged();
-        }
-        assertSourceFilesystemActive();
-        renameSync(tmpPath, filePath);
-        published = true;
-        return inserted;
-      }).catch(err => {
-        if (err instanceof FenceFileChanged) return null;
-        throw err;
-      });
+      const clearHold = readFenceBlocks({ compiled_truth: tmpBody }, 'facts').state === 'parsed';
+      const result = await commitFenceWriteTransaction(engine, { target, filePath, tmpPath, tmpBody, fileBefore, stored, enriched, facts, derivation, clearHold });
       if (!result) {
         rmSync(tmpPath, { force: true });
         return drift('during');
@@ -634,6 +616,53 @@ export async function writeFactsToFence(
 }
 
 class FenceFileChanged extends Error {}
+
+async function commitFenceWriteTransaction(
+  engine: BrainEngine,
+  ctx: {
+    target: FenceTarget;
+    filePath: string;
+    tmpPath: string;
+    tmpBody: string;
+    fileBefore: string | null;
+    stored: Awaited<ReturnType<typeof readStoredBody>>;
+    enriched: Parameters<BrainEngine['insertFacts']>[0];
+    facts: FenceInputFact[];
+    derivation?: { trust: WriteTrust; inputs: readonly TaintInput[] };
+    clearHold: boolean;
+  },
+) {
+  const { target, filePath, tmpPath, tmpBody, fileBefore, stored, enriched, facts, derivation, clearHold } = ctx;
+  const unchanged = () => (fileBefore === null ? !existsSync(filePath) : existsSync(filePath) && readFileSync(filePath, 'utf-8') === fileBefore);
+  let published = false;
+  return maintenanceTransaction(engine, async tx => {
+    // A run that lost an optimistic commit (multi-user Rust) published the file: put it back before this run reads it.
+    if (published) { restoreLostPublication(filePath, tmpBody, fileBefore, { path: tmpPath, body: tmpBody }); published = false; }
+    if (!unchanged()) return null;
+    let mirrored = false;
+    if (stored && !await bestEffortStoredBodyMirror(tx, target.sourceId, target.slug, stored,
+      async savepoint => {
+        const ok = await withPageTierKept(savepoint, target, () => mirrorFileBody(savepoint, target.sourceId, target.slug, tmpBody, stored));
+        if (ok) mirrored = true;
+        return ok;
+      },
+      err => {
+        mirrored = false;
+        console.warn(`[facts.fence] FACTS_PAGE_MIRROR_FAILED: ${target.slug} (source ${target.sourceId}): ${err instanceof Error ? err.message : String(err)}; page cache stale until gbrain sync --source ${target.sourceId}`);
+      })) return null;
+    if (!stored && await readStoredBody(tx, target.sourceId, target.slug, true)) return null;
+    const inserted = await insertFenceRows(tx, target.sourceId, enriched, facts, derivation);
+    if (clearHold && mirrored) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: target.sourceId, ownerKey: fenceOwnerKey(target.slug) });
+    if (!unchanged()) throw new FenceFileChanged();
+    assertSourceFilesystemActive();
+    renameSync(tmpPath, filePath);
+    published = true;
+    return inserted;
+  }).catch(err => {
+    if (err instanceof FenceFileChanged) return null;
+    throw err;
+  });
+}
 
 /**
  * The DB stamp of new fence rows in one attributed transaction: at the

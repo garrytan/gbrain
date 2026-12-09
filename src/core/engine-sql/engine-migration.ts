@@ -140,15 +140,15 @@ export async function readMigrationPageColumns(exec: Raw, slug: string, sourceId
 export interface ManualLinkTransition { to_slug: string; to_source_id: string; link_type: string; kind: string; occurred_on: string }
 
 /**
- * The manual statements of the relationships `slug` starts, by target slug, link type, kind and day. A schema that
- * predates `link_transitions` has none.
+ * The manual statements of the relationships live page `slug` starts to live targets, by target slug, link type, kind
+ * and day. A schema that predates `link_transitions` has none.
  */
 export async function listManualLinkTransitions(exec: Raw, slug: string, sourceId: string): Promise<ManualLinkTransition[]> {
   try {
     return await exec.executeRaw<ManualLinkTransition>(
       `SELECT t.slug AS to_slug, t.source_id AS to_source_id, lt.link_type, lt.kind, lt.occurred_on::text AS occurred_on
          FROM link_transitions lt JOIN pages f ON f.id = lt.from_page_id JOIN pages t ON t.id = lt.to_page_id
-        WHERE f.slug = $1 AND f.source_id = $2 AND lt.producer = 'manual'
+        WHERE f.slug = $1 AND f.source_id = $2 AND f.deleted_at IS NULL AND t.deleted_at IS NULL AND lt.producer = 'manual'
         ORDER BY t.source_id COLLATE "C", t.slug COLLATE "C", lt.link_type COLLATE "C", lt.kind COLLATE "C", lt.occurred_on`, [slug, sourceId]);
   } catch (error) {
     if (isMissingSchemaObject(error, 'table', 'link_transitions')) return [];

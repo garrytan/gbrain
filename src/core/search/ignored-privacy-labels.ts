@@ -18,6 +18,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { hasReaders } from '../access/principals.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { edgeTrimSql } from '../edge-whitespace.ts';
+import { truncateUtf8 } from '../text-safe.ts';
 import { folderRestrictedSql, isPrivacyDerivationPrivate, PRIVACY_ALIASES, privacyAliasSql, readHonorAliases } from './private-visibility.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
@@ -148,7 +149,7 @@ export function privacyLabelKeySql(p: string): string {
 }
 
 export function displayLabelValue(value: string): string {
-  const shown = value.length > DISPLAY_CHARS ? `${value.slice(0, DISPLAY_CHARS)}…` : value;
+  const shown = value.length > DISPLAY_CHARS ? `${truncateUtf8(value, DISPLAY_CHARS)}…` : value;
   return JSON.stringify(shown);
 }
 

@@ -100,11 +100,44 @@ function contentToText(content: unknown): string {
 
 const HERMES_SKILL_SCAFFOLDING_RE = /^\[IMPORTANT: The user has invoked the "[^"\n]*" skill\b/;
 const HERMES_SKILL_INSTRUCTION_MARKER = '\n\nThe user has provided the following instruction alongside the skill invocation:';
+const HERMES_ASYNC_DELEGATION_RE = /^\[ASYNC DELEGATION(?:\s+(?:BATCH|TASK))?\s+(?:COMPLETE|COMPLETED|FAILED|TIMED OUT|CANCELLED|CANCELED|RESULT)(?:\s*(?:—|--|-|:|\(|#)\s*[^\n\]]*)?\]/;
+const HERMES_COMPACTION_PREFIX_RE = /^\[(?:CONTEXT COMPACTION(?:\s*(?:—|--|-|:)\s*[^\n\]]*|\s+SUMMARY(?:\s*(?:—|--|-|:)\s*[^\n\]]*)?)?|CONTEXT SUMMARY)\]/;
+const HERMES_MERGED_PRIOR_CONTEXT_RE = /^\[PRIOR CONTEXT — for reference only; not a new message\]/;
+const HERMES_MERGED_SUMMARY_DELIMITER_RE = /^\[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW\][ \t]*\r?$/m;
+const HERMES_COMPACTION_END_MARKER_RE = /^--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---[ \t]*\r?$/m;
 
 function extractHermesSkillUserInstruction(text: string): string {
   const idx = text.lastIndexOf(HERMES_SKILL_INSTRUCTION_MARKER);
   if (idx === -1) return '';
   return text.slice(idx + HERMES_SKILL_INSTRUCTION_MARKER.length).trim();
+}
+
+function extractAfterCompactionEndMarker(text: string): string {
+  const match = HERMES_COMPACTION_END_MARKER_RE.exec(text);
+  if (!match || match.index === undefined) return '';
+  return text.slice(match.index + match[0].length).trim();
+}
+
+function normalizeHermesUserTurn(text: string, sessionSource: string | null): string | null {
+  let out = text;
+  if (HERMES_MERGED_PRIOR_CONTEXT_RE.test(out)) {
+    const delimMatch = HERMES_MERGED_SUMMARY_DELIMITER_RE.exec(out);
+    if (delimMatch && delimMatch.index !== undefined) {
+      out = extractAfterCompactionEndMarker(out.slice(delimMatch.index + delimMatch[0].length));
+      if (!out) return null;
+    }
+  }
+  if (HERMES_COMPACTION_PREFIX_RE.test(out)) {
+    out = extractAfterCompactionEndMarker(out);
+    if (!out) return null;
+  }
+  if (HERMES_ASYNC_DELEGATION_RE.test(out)) return null;
+  if (HERMES_SKILL_SCAFFOLDING_RE.test(out)) {
+    if (sessionSource === 'cron') return null;
+    out = extractHermesSkillUserInstruction(out);
+    if (!out) return null;
+  }
+  return out;
 }
 
 interface SessionRow {
@@ -277,10 +310,10 @@ export const hermesAdapter: TranscriptAdapter = {
               const text = contentToText(m.content);
               if (!text) continue;
               let outText = text;
-              if (role === 'user' && HERMES_SKILL_SCAFFOLDING_RE.test(text)) {
-                if (row.source === 'cron') continue;
-                outText = extractHermesSkillUserInstruction(text);
-                if (!outText) continue;
+              if (role === 'user') {
+                const normalized = normalizeHermesUserTurn(text, row.source);
+                if (!normalized) continue;
+                outText = normalized;
               }
               messages.push({ role, timestamp: epochToIso(m.timestamp), text: outText });
             }

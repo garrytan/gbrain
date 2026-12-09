@@ -2835,12 +2835,13 @@ impl Store {
         })
     }
 
-    /// `listManualLinkTransitions`: the manual dated statements of the relationships the page
-    /// (in any deletion state) starts, with each target's slug and source, by target source, target
-    /// slug, link type, kind and day (bytewise). The engine copier carries them with the page.
+    /// `listManualLinkTransitions`: the manual dated statements of the relationships the live page
+    /// starts to live targets, with each target's slug and source, by target source, target slug,
+    /// link type, kind and day (bytewise). The engine copier carries them with the page.
     pub fn list_manual_link_transitions(&self, source_id: &str, slug: &str) -> Result<Value> {
         let read = self.read()?;
-        let Some(from) = read_page(&*read, source_id, slug)? else {
+        let Some(from) = read_page(&*read, source_id, slug)?.filter(|p| p.deleted_at_us.is_none())
+        else {
             return Ok(Value::Array(Vec::new()));
         };
         let mut prefix = family_prefix(&from.source_id, TRANSITION);
@@ -2850,7 +2851,8 @@ impl Store {
             if t.producer != "manual" {
                 continue;
             }
-            let Some(to) = read_page_by_id(&*read, t.to_page_id)? else {
+            let Some(to) = read_page_by_id(&*read, t.to_page_id)?.filter(|p| p.deleted_at_us.is_none())
+            else {
                 continue;
             };
             rows.push((to.source_id, to.slug, t.link_type, t.kind, t.occurred_on));
