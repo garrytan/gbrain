@@ -653,8 +653,6 @@ const recall: Operation = {
       ...(pending_consolidation_count !== undefined ? { pending_consolidation_count } : {}),
       // MEMORY_VERBS v1 envelope (G1B superset — additive on every response).
       protocol_version: MEMORY_VERBS_VERSION,
-      ...(!queryText && searchResults.length === 0 && (searchDegraded === 'keyword_timeout' || searchDegraded === 'keyword_skipped_after_timeout')
-        ? { search_degraded: searchDegraded } : {}),
       ...(queryText || searchResults.length > 0
         ? {
             results: packedResults.map(r => {
@@ -1475,23 +1473,20 @@ async function recallPageRows(
   searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier }, rankCutOpts: Pick<HybridSearchOpts, 'pageRankCut'>,
   operators?: ParsedQueryOperators,
 ): Promise<{ rows: SearchResult[]; keywordOnly?: string; searched: boolean }> {
-  const { recallKeylessKeywordRows, runQuestionFallbackPageSearch } = await import('./recall-collapse.ts');
-  return runQuestionFallbackPageSearch(ctx, !operators, async () => {
-    const keywordOnly = await recallKeywordOnlyReason(ctx);
-    const stages: DegradedStageEntry[] = [];
-    const searched = !keywordOnly || await keylessChainQuestion(ctx, operators?.cleanQuery ?? queryText);
-    const rows = searched
-      ? await hybridSearchCached(ctx.engine, queryText, {
-        ...(operators ? {} : LITERAL_QUERY_OPERATORS),
-        limit, expansion: false, excludePrivate, requireSafeChunks: ctx.remote !== false,
-        takesHoldersAllowList: readHolders(ctx), ...searchScope, ...rankCutOpts,
-        onMeta: m => { stages.push(...(m.degraded ?? [])); },
-      })
-      : await recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators);
-    const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
-    if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
-    return { rows, searched, ...(keywordOnly ? { keywordOnly } : {}) };
-  });
+  const keywordOnly = await recallKeywordOnlyReason(ctx);
+  const stages: DegradedStageEntry[] = [];
+  const searched = !keywordOnly || await keylessChainQuestion(ctx, operators?.cleanQuery ?? queryText);
+  const rows = searched
+    ? await hybridSearchCached(ctx.engine, queryText, {
+      ...(operators ? {} : LITERAL_QUERY_OPERATORS),
+      limit, expansion: false, excludePrivate, requireSafeChunks: ctx.remote !== false,
+      takesHoldersAllowList: readHolders(ctx), ...searchScope, ...rankCutOpts,
+      onMeta: m => { stages.push(...(m.degraded ?? [])); },
+    })
+    : await (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators);
+  const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
+  if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
+  return { rows, searched, ...(keywordOnly ? { keywordOnly } : {}) };
 }
 
 /** Keyless recall routes a planned multi-relation question through the relational chain when the planner is on. */

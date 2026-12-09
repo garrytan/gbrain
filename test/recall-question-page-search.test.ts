@@ -19,7 +19,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
 import { OperationError, operations, operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { hybridSearch } from '../src/core/search/hybrid.ts';
-import { LITERAL_QUERY_OPERATORS } from '../src/core/search/query-operators.ts';
+import { LITERAL_QUERY_OPERATORS, literalQueryOperators } from '../src/core/search/query-operators.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { allowedOpNames } from '../src/mcp/surface.ts';
 import { DEFAULT_RECALL_INLINE_BYTES } from '../src/mcp/recall-inline-budget.ts';
@@ -223,6 +223,14 @@ describe('GST-5929: recall({ question }) without query searches pages on factles
       });
       expect(hybridRows.map((r) => r.slug), `hybrid LITERAL_QUERY_OPERATORS missed page for: ${q}`).toContain('reference/compiler-switches');
     }
+
+    // Standalone case-insensitive "or" in literal prose must not compile to PostgreSQL OR disjunction.
+    const lit = literalQueryOperators('where is "budget or variance"?');
+    const [row] = await engine.executeRaw<{ q: string }>(
+      `SELECT websearch_to_tsquery('english', $1)::text AS q`,
+      [lit.compiledWebsearchQuery],
+    );
+    expect(row?.q).toBe("'budget' & 'varianc'");
   });
 
   test('budget_policy query_first without explicit query preserves facts_first packing and never drops matching facts', async () => {
@@ -275,11 +283,34 @@ describe('GST-5929: recall({ question }) without query searches pages on factles
 
       expect(out.facts.length).toBe(1);
       expect(out.facts[0].fact).toContain('Compiler verbose switch');
-      expect(out.search_degraded).toBe('keyword_timeout');
+      expect(out.search_degraded).toBeUndefined();
       const retrievalMeta = metas.find(m => m.key === 'retrieval')?.value as { degraded?: Array<{ stage: string; reason?: string }> } | undefined;
       expect(retrievalMeta?.degraded).toContainEqual({ stage: 'keyword_arm_failed', reason: 'timeout' });
 
-      // 2. Authorization / caller OperationError must NOT be swallowed.
+      // 2. User cancellation (57014 user request) and caller AbortError must propagate.
+      const cancelEngine = Object.create(engine) as PGLiteEngine;
+      cancelEngine.searchKeyword = async () => {
+        throw Object.assign(new Error('canceling statement due to user request'), { code: '57014' });
+      };
+      await expect(
+        operationsByName.recall.handler({ ...localCtx(), engine: cancelEngine } as OperationContext, {
+          question: 'compiler verbose switch',
+        }),
+      ).rejects.toThrow(/user request/);
+
+      const abortEngine = Object.create(engine) as PGLiteEngine;
+      abortEngine.searchKeyword = async () => {
+        const err = new Error('The operation was aborted.');
+        err.name = 'AbortError';
+        throw err;
+      };
+      await expect(
+        operationsByName.recall.handler({ ...localCtx(), engine: abortEngine } as OperationContext, {
+          question: 'compiler verbose switch',
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+
+      // 3. Authorization / caller OperationError must NOT be swallowed.
       const deniedEngine = Object.create(engine) as PGLiteEngine;
       deniedEngine.searchKeyword = async () => {
         throw new OperationError('scope_denied', 'Denied source.', 'Check grants.');

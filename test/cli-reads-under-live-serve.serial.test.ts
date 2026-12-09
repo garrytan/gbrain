@@ -164,8 +164,13 @@ describe('read-only CLI commands while a live serve owns the PGLite brain', () =
     expect(r.exitCode).not.toBe(0);
   }, 90_000);
 
-  test('zero-LLM stats, conflicts, and entity-timeline still delegate through the live serve when provider keys or search excludes differ', async () => {
-    const extraEnv = { OPENAI_API_KEY: 'sk-test-different-from-serve', GBRAIN_SEARCH_EXCLUDE: 'people/' };
+  test('zero-LLM stats, conflicts, and entity-timeline still delegate through the live serve when provider keys, search excludes, schema pack, or PG timeout differ', async () => {
+    const extraEnv = {
+      OPENAI_API_KEY: 'sk-test-different-from-serve',
+      GBRAIN_SEARCH_EXCLUDE: 'people/',
+      GBRAIN_SCHEMA_PACK: 'different-pack',
+      GBRAIN_STATEMENT_TIMEOUT: '1234',
+    };
     for (const [name, args] of [
       ['stats', ['stats', '--json']],
       ['conflicts', ['conflicts', 'people/alice-example', '--json']],

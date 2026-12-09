@@ -11,7 +11,6 @@ import { collapseResults } from '../search/collapse.ts';
 import { markKeywordHits } from '../search/evidence.ts';
 import { stampEvidenceSafe } from './context.ts';
 import { stampContentFlags } from '../search/hybrid.ts';
-import { isTimeoutError } from '../search/hybrid/degraded.ts';
 import { isKeywordSkippedAfterTimeout } from '../postgres-engine/keyword-timeout-cache.ts';
 import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -52,7 +51,27 @@ export async function recallKeylessKeywordRows(
       stages.push({ stage: 'keyword_candidates_incomplete', reason });
     },
   };
-  let rows = filterExcludedRows(dedupResults(await ctx.engine.searchKeyword(lexicalQuery, kwOpts)), operators ?? { hasExclusions: false, excludeTerms: [], excludePhrases: [] } as unknown as ParsedQueryOperators);
+  let rawRows: SearchResult[];
+  if (!operators) {
+    try {
+      rawRows = await ctx.engine.searchKeyword(lexicalQuery, kwOpts);
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      if (err instanceof OperationError) throw err;
+      if (isKeywordSkippedAfterTimeout(err)) {
+        stages.push({ stage: 'keyword_arm_failed', reason: 'skipped_after_timeout' });
+        return [];
+      }
+      if (isKeywordStatementTimeout(err)) {
+        stages.push({ stage: 'keyword_arm_failed', reason: 'timeout' });
+        return [];
+      }
+      throw err;
+    }
+  } else {
+    rawRows = await ctx.engine.searchKeyword(lexicalQuery, kwOpts);
+  }
+  let rows = filterExcludedRows(dedupResults(rawRows), operators ?? { hasExclusions: false, excludeTerms: [], excludePhrases: [] } as unknown as ParsedQueryOperators);
   if (rows.length === 0 && operators?.hasExclusions && operators.compiledOrFallbackQuery) {
     rows = filterExcludedRows(
       dedupResults(await ctx.engine.searchKeyword(operators.compiledOrFallbackQuery, { ...kwOpts, orFallback: false })),
@@ -83,31 +102,12 @@ export async function recallKeylessKeywordRows(
 }
 
 /**
- * GST-5929: When recall's page-search arm runs as an additive question-only
- * fallback (no explicit `query`), a keyword statement timeout or negative-cache
- * skip must degrade and return the already-ranked facts instead of failing the
- * whole call. Capability refusals and authorization/caller OperationErrors
- * always propagate.
+ * Match genuine PostgreSQL keyword statement_timeout diagnostics only; never
+ * swallow user-initiated query cancellations (`57014: canceling statement due
+ * to user request`) or caller `AbortError`.
  */
-export async function runQuestionFallbackPageSearch(
-  ctx: OperationContext,
-  isQuestionFallback: boolean,
-  run: () => Promise<{ rows: SearchResult[]; keywordOnly?: string; searched: boolean }>,
-): Promise<{ rows: SearchResult[]; keywordOnly?: string; searched: boolean }> {
-  if (!isQuestionFallback) return run();
-  try {
-    return await run();
-  } catch (err) {
-    rethrowCapabilityRefusal(err);
-    if (err instanceof OperationError) throw err;
-    if (isKeywordSkippedAfterTimeout(err)) {
-      ctx.emitResponseMeta?.('retrieval', { degraded: [{ stage: 'keyword_arm_failed', reason: 'skipped_after_timeout' }] });
-      return { rows: [], searched: false, keywordOnly: 'keyword_skipped_after_timeout' };
-    }
-    if (isTimeoutError(err)) {
-      ctx.emitResponseMeta?.('retrieval', { degraded: [{ stage: 'keyword_arm_failed', reason: 'timeout' }] });
-      return { rows: [], searched: false, keywordOnly: 'keyword_timeout' };
-    }
-    throw err;
-  }
+function isKeywordStatementTimeout(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const msg = err instanceof Error ? err.message : String((err as { message?: unknown }).message ?? '');
+  return /statement_timeout|canceling statement due to statement timeout/i.test(msg);
 }

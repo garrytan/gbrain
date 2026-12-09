@@ -180,6 +180,25 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
         ],
       },
       {
+        label: 'bash toolResult carrying truncated formatFindPages output with [find] stderr header',
+        prior: [
+          {
+            role: 'toolResult',
+            toolCallId: 'sh4',
+            toolName: 'bash',
+            content: `[find] showing 2 of 50 matches (--limit 2); narrow the pattern, add --type or --source, or raise --limit.\n` + formatFindPages({
+              complete: true,
+              total: 2,
+              limit: 2,
+              pages: [
+                { slug: 'people/alice-example', source_id: 'default', type: 'person', updated_at: null, title: 'Alice Example' },
+                { slug: TARGET_SLUG, source_id: 'default', type: 'reference', updated_at: '2026-12-08T00:00:00Z', title: TARGET_TITLE },
+              ],
+            }),
+          },
+        ],
+      },
+      {
         label: 'Anthropic user tool_result for non-page tool (whois) does not gain new suppression',
         prior: [
           { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_whois', name: 'whois', input: { query: 'Calibration' } }] },
@@ -227,6 +246,31 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
       ],
     });
     expect(entityRead.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
+
+    // Anthropic Bash tool_result carrying opened-page JSON (`gbrain get ... --json`) or frontmatter markdown suppresses.
+    const anthropicBashJson = await ce.assemble({
+      sessionId: 'gst5938-anthropic-bash-json',
+      messages: [
+        { role: 'user', content: 'Open the Calibration Ledger via shell.' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_bash_json', name: 'Bash', input: { command: `gbrain get ${TARGET_SLUG} --json` } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_bash_json', content: GET_PAGE_JSON }] },
+        { role: 'assistant', content: 'Opened via JSON.' },
+        { role: 'user', content: 'What else is in the Calibration Ledger?' },
+      ],
+    });
+    expect(anthropicBashJson.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
+
+    const anthropicBashMd = await ce.assemble({
+      sessionId: 'gst5938-anthropic-bash-md',
+      messages: [
+        { role: 'user', content: 'Open the Calibration Ledger markdown.' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_bash_md', name: 'Bash', input: { command: `gbrain get ${TARGET_SLUG}` } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_bash_md', content: `---\ntitle: ${TARGET_TITLE}\ntype: reference\n---\n# ${TARGET_TITLE}\n\nSlug: ${TARGET_SLUG}` }] },
+        { role: 'assistant', content: 'Opened via markdown.' },
+        { role: 'user', content: 'What else is in the Calibration Ledger?' },
+      ],
+    });
+    expect(anthropicBashMd.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
   });
 
   test('prior assistant mention / already-injected proactive pointer still suppresses', async () => {

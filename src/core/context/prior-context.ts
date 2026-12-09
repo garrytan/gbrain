@@ -157,7 +157,7 @@ export function isCatalogToolPayload(text: string): boolean {
   const lines = core
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith('[outside guest') && !l.startsWith('[gbrain '));
+    .filter((l) => l.length > 0 && !l.startsWith('[outside guest') && !l.startsWith('[gbrain ') && !l.startsWith('[find] '));
   return lines.length > 0 && lines.every((l) => TSV_LIST_LINE.test(l) || TSV_FIND_LINE.test(l));
 }
 
@@ -166,13 +166,16 @@ function isOpenedPagePayload(text: string): boolean {
   if (!trimmed) return false;
   const noticeIdx = trimmed.indexOf('\n\n[gbrain ');
   const core = (noticeIdx >= 0 ? trimmed.slice(0, noticeIdx) : trimmed).trim();
-  if (!core.startsWith('{')) return false;
-  try {
-    const parsed: unknown = JSON.parse(core);
-    return isRecord(parsed) && hasPageBodyField(parsed);
-  } catch { // silent-read-ok: non-JSON tool_result block is not an opened-page JSON payload
-    return false;
+  if (core.startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(core);
+      return isRecord(parsed) && hasPageBodyField(parsed);
+    } catch { // silent-read-ok: non-JSON tool_result block falls through to frontmatter check
+      return false;
+    }
   }
+  // Plain markdown page body opened via shell (e.g. `gbrain get <slug>`) starts with YAML frontmatter.
+  return /^---\r?\n[\s\S]+?\r?\n---(?:\r?\n|$)/.test(core);
 }
 
 function shouldIncludeToolResult(rawToolName: unknown, text: string): boolean {
@@ -186,7 +189,7 @@ function shouldIncludeToolResultBlock(rawToolName: unknown, text: string): boole
   const norm = normalizeToolName(rawToolName);
   if (norm && CATALOG_TOOL_NAMES.has(norm)) return false;
   if (norm && OPENED_PAGE_TOOL_NAMES.has(norm)) return true;
-  return !norm && isOpenedPagePayload(text);
+  return isOpenedPagePayload(text);
 }
 
 /**

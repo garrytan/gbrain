@@ -665,6 +665,7 @@ export function sanitizeLiteralWebsearchQuery(raw: string): string {
   return raw
     .replace(/["\u201C\u201D\uFF02]/g, ' ')
     .replace(/(?<![\p{L}\p{N}])[-\uFF0D]+|[-\uFF0D]+(?![\p{L}\p{N}])/gu, ' ')
+    .replace(/(?<![\p{L}\p{N}_])or(?![\p{L}\p{N}_])/giu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
