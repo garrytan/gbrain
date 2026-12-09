@@ -27,7 +27,16 @@ async function expectNativeRelationRefusal(relation: string, run: () => Promise<
 parityTest('relation presence recognizes page, fact, request, retrieval, and other native stores with public qualification', {
   methods:['relationExists'],
 }, async engine => {
-  for (const name of ['people_promotion_receipts','public.people_promotion_receipts','PEOPLE_PROMOTION_RECEIPTS','pages','facts','persistence_requests','retrieval_event_pages','retrieval_event_links','retrieval_feedback','retrieval_weights','persistence_worktree_refreshes','shared_skill_revisions','link_edge_proposals','session_context_state','sync_notifier_sources','take_grade_cache','public.pages','PAGES']) expect(await engine.relationExists(name)).toBe(true);
+  for (const name of ['pages','facts','persistence_requests','retrieval_event_pages','retrieval_event_links','retrieval_feedback','retrieval_weights','persistence_worktree_refreshes','shared_skill_revisions','link_edge_proposals','session_context_state','sync_notifier_sources','take_grade_cache','public.pages','PAGES']) expect(await engine.relationExists(name)).toBe(true);
+  return true;
+});
+parityTest('stored receipt relation presence must succeed, never end on a typed refusal', {
+  methods: ['relationExists'],
+}, async engine => {
+  for (const name of ['people_promotion_receipts', 'public.people_promotion_receipts', 'PEOPLE_PROMOTION_RECEIPTS']) {
+    const answer = await engine.relationExists(name).then(value => ({ present: value }), error => ({ refused: String(error?.code) }));
+    expect(answer).toEqual({ present: true });
+  }
   return true;
 });
 for (const table of UNSUPPORTED_NATIVE_RELATIONS) {

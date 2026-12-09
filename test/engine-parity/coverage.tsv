@@ -529,7 +529,7 @@ isFactWithdrawn	withdrawal_match_direct	yes	2	no	yes	yes	serves
 readPrivateOnlySlugs	private_only_slugs_direct	yes	2	no	yes	yes	serves
 continueDerivationSweep	derivation_sweep_direct	yes	2	no	yes	yes	serves
 listWantedPages	wanted_pages_direct	yes	3	no	yes	yes	serves
-relationExists	relation_probe_direct	yes	5	no	yes	yes	serves
+relationExists	relation_probe_direct	yes	6	no	yes	yes	serves
 probeIdleWork	idle_probe_direct	yes	1	no	yes	yes	serves
 stampEffectClaim	effect_claim_stamp_direct	yes	6	no	yes	yes	serves
 selectClaimableEffect	effect_settle_direct	yes	4	no	yes	yes	serves
