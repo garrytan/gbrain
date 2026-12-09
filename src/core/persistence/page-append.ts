@@ -51,7 +51,7 @@ import { buildSegmentedProjection } from '../page-body/projection.ts';
 import { segmentWriteScope } from '../page-body/ingest.ts';
 import { spliceSegmentedBody, splicePage, type BodyReplacement, type SplicePage } from '../page-body/splice.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
-import { APPEND_TAIL_BYTES, inlineRegions, inlineRegionTail, type RegionTail } from '../page-body/tail-digest.ts';
+import { APPEND_TAIL_BYTES, hiddenCitationTailGuarded, inlineRegions, inlineRegionTail, type RegionTail } from '../page-body/tail-digest.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { storedWriterCallerAccess } from './page-visibility.ts';
@@ -181,7 +181,7 @@ export async function admitPageAppend(ctx: OperationContext, input: AppendPageIn
     const sourceId = String(error.receiptFields?.source_id ?? input.source_id ?? ctx.sourceId ?? 'default');
     const slug = normalizeSlug(String(error.receiptFields?.slug ?? input.slug));
     const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId });
-    const found = snapshot && !snapshot.page.deleted_at ? await regionTail(ctx.engine, snapshot, intent.region) : null;
+    const found = snapshot && !snapshot.page.deleted_at ? await regionTail(ctx.engine, snapshot, intent.region, ctx.remote !== false) : null;
     const tail = found && !(ctx.remote !== false && found.guarded) ? found : null;
     Object.assign(error, tailChangedError(sourceId, slug, tail));
     throw error;
@@ -192,41 +192,57 @@ export async function admitPageAppend(ctx: OperationContext, input: AppendPageIn
 const targetRegion = (region: AppendRegion, hasTimeline: boolean): 'truth' | 'timeline' => region === 'auto' ? (hasTimeline ? 'timeline' : 'truth') : region;
 const sha256Hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
-/** The tail of a segmented region: its last rows' raw text, guarded when one of those rows holds a protected or facts region. */
-async function segmentedRegionTail(engine: BrainEngine, sourceId: string, page: Pick<SplicePage, 'id' | 'generation'>, region: 'truth' | 'timeline'): Promise<RegionTail> {
-  const rows = await engine.executeRaw<{ sha256: Uint8Array; byte_len: number; guarded: boolean }>(`SELECT sha256, byte_len,
+/** The tail of a segmented region: its last rows' raw text, guarded when one of those rows holds a protected or facts region, or cites a page a remote caller cannot read. */
+async function segmentedRegionTail(engine: BrainEngine, sourceId: string, page: Pick<SplicePage, 'id' | 'generation'>, region: 'truth' | 'timeline', remote: boolean): Promise<RegionTail> {
+  type Row = { seq: number; sha256: Uint8Array; byte_len: number; guarded: boolean };
+  const tailRows = await engine.executeRaw<Row>(`SELECT seq, sha256, byte_len,
       (protected_regions <> '[]'::jsonb OR facts_slots <> '[]'::jsonb) AS guarded FROM page_body_manifest
     WHERE page_id=$1 AND staging_id IS NULL AND gen_from<=$2 AND (gen_to IS NULL OR gen_to>$2) AND region=$3 AND byte_len > 0
-    ORDER BY seq ASC`, [page.id, page.generation, region]);
-  const tail: typeof rows = [];
-  for (let i = rows.length - 1, bytes = 0; i >= 0 && bytes < APPEND_TAIL_BYTES; i--) { tail.unshift(rows[i]!); bytes += Number(rows[i]!.byte_len); }
-  if (!tail.length) return { region, bytes: new Uint8Array(), guarded: false };
-  const texts = await engine.readSegmentTexts(sourceId, tail.map(r => r.sha256));
-  const raw = Buffer.concat(tail.map(r => {
+    ORDER BY seq DESC LIMIT 8`, [page.id, page.generation, region]);
+  const picked: Row[] = [];
+  const bytesOf = (rows: readonly Row[]) => rows.reduce((n, r) => n + Number(r.byte_len), 0);
+  for (let i = 0, bytes = 0; i < tailRows.length && bytes < APPEND_TAIL_BYTES; i++) { picked.unshift(tailRows[i]!); bytes += Number(tailRows[i]!.byte_len); }
+  if (!picked.length) return { region, bytes: new Uint8Array(), guarded: false };
+  // Rows before the tail: needed to extend a tail of tiny segments (the walk above must cover the same rows a whole
+  // manifest read would), and, for a remote caller, to carry citation state into the tail. One statement, read once.
+  const needPrefix = remote || (tailRows.length === 8 && bytesOf(picked) < APPEND_TAIL_BYTES);
+  const before: Row[] = needPrefix ? await engine.executeRaw<Row>(`SELECT seq, sha256, byte_len,
+      (protected_regions <> '[]'::jsonb OR facts_slots <> '[]'::jsonb) AS guarded FROM page_body_manifest
+    WHERE page_id=$1 AND staging_id IS NULL AND gen_from<=$2 AND (gen_to IS NULL OR gen_to>$2) AND region=$3 AND byte_len > 0 AND seq<$4
+    ORDER BY seq ASC`, [page.id, page.generation, region, Number(picked[0]!.seq)]) : [];
+  for (let i = before.length - 1, bytes = bytesOf(picked); i >= 0 && bytes < APPEND_TAIL_BYTES; i--) { picked.unshift(before[i]!); bytes += Number(before[i]!.byte_len); before.pop(); }
+  // Every segment text in one batched read: never a statement per segment.
+  const texts = await engine.readSegmentTexts(sourceId, [...before, ...picked].map(r => r.sha256));
+  const textOf = (r: Row) => {
     const text = texts.get(Buffer.from(r.sha256).toString('hex'));
     if (!text) throw new Error(`Segment text ${Buffer.from(r.sha256).toString('hex')} of page ${page.id} is missing.`);
     return text;
-  }));
-  return { region, bytes: raw.subarray(Math.max(0, raw.length - APPEND_TAIL_BYTES)),
-    guarded: tail.some(r => r.guarded) || await (await import('../page-body/tail-digest.ts')).hiddenCitationTailGuarded(engine, sourceId, raw, (async function* () {
-      for (const row of rows.slice(0, rows.length - tail.length)) {
-        const texts = await engine.readSegmentTexts(sourceId, [row.sha256]);
-        const bytes = texts.get(Buffer.from(row.sha256).toString('hex'));
-        if (bytes) yield bytes;
-      }
-    })()) };
+  };
+  const raw = Buffer.concat(picked.map(textOf));
+  // The citation guard exists to protect remote readers (a trusted local caller is shown a guarded tail either way,
+  // admitPageAppend), so a local append never pays to scan the region.
+  let citationGuarded = false;
+  if (remote) {
+    async function* preceding(): AsyncIterable<Uint8Array> {
+      for (const row of before) yield textOf(row);
+    }
+    citationGuarded = await hiddenCitationTailGuarded(engine, sourceId, raw, preceding());
+  }
+  return { region, bytes: raw.subarray(Math.max(0, raw.length - APPEND_TAIL_BYTES)), guarded: picked.some(r => r.guarded) || citationGuarded };
 }
 
 /** The tail an append to `region` of the page in `snapshot` extends, raw; null for a segmented page that stopped being one. */
-async function regionTail(engine: BrainEngine, snapshot: PageSnapshot, region: AppendRegion): Promise<RegionTail | null> {
+async function regionTail(engine: BrainEngine, snapshot: PageSnapshot, region: AppendRegion, remote: boolean): Promise<RegionTail | null> {
   if (isSegmentedPage(snapshot.page)) {
     const page = await splicePage(engine, Number(snapshot.page.id));
-    return page && segmentedRegionTail(engine, snapshot.page.source_id, page, targetRegion(region, page.bodyBytes > page.truthBytes));
+    return page && segmentedRegionTail(engine, snapshot.page.source_id, page, targetRegion(region, page.bodyBytes > page.truthBytes), remote);
   }
   const { truth, timeline } = await inlineRegions(engine, Number(snapshot.page.id));
   const target = targetRegion(region, !!timeline);
   const tail = inlineRegionTail(target === 'timeline' ? timeline : truth, target);
-  return { ...tail, guarded: tail.guarded || await (await import('../page-body/tail-digest.ts')).hiddenCitationTailGuarded(engine, snapshot.page.source_id, target === 'timeline' ? timeline : truth) };
+  // The citation guard protects remote readers only; a trusted local caller is shown a guarded tail either way.
+  if (!remote) return tail;
+  return { ...tail, guarded: tail.guarded || await hiddenCitationTailGuarded(engine, snapshot.page.source_id, target === 'timeline' ? timeline : truth) };
 }
 
 function tailChangedError(sourceId: string, slug: string, tail: RegionTail | null): { fix: ReturnType<typeof readFix>; detail: string } {
@@ -560,7 +576,7 @@ async function prepareAppendMutationAsWriter(engine: BrainEngine, row: WriteRequ
     let mentionRange: PreparedMutation['mentionRange'];
     const prepared = await prepareSegmentedSpliceMutation(engine, row, stored, { full: appendProbe.fullRewrite, replacements: async page => {
       const region = targetRegion(intent.region, page.bodyBytes > page.truthBytes);
-      const tail = await segmentedRegionTail(engine, row.source_id, page, region);
+      const tail = await segmentedRegionTail(engine, row.source_id, page, region, row.authority.remote);
       checkTail(tail);
       if (region === 'timeline' && page.bodyBytes === page.truthBytes) return null;
       const bytes = Buffer.from(separatorFor(tail) + text, 'utf8');
@@ -582,7 +598,7 @@ async function prepareAppendMutationAsWriter(engine: BrainEngine, row: WriteRequ
   const page = snapshot.page;
   const region = targetRegion(intent.region, !!(page.timeline ?? ''));
   const before = (region === 'timeline' ? page.timeline : page.compiled_truth) ?? '';
-  checkTail((await regionTail(engine, stored, region))!);
+  checkTail((await regionTail(engine, stored, region, row.authority.remote))!);
   const after = before + separatorFor(inlineRegionTail(before, region)) + text;
   const content = serializePageToMarkdown({ ...page, ...(region === 'timeline' ? { timeline: after } : { compiled_truth: after }) }, snapshot.tags);
   const beforeBytes = Buffer.byteLength(page.compiled_truth ?? '', 'utf8') + Buffer.byteLength(page.timeline ?? '', 'utf8');

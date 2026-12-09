@@ -386,10 +386,11 @@ export async function tailDigest(engine: BrainEngine, body: SegmentedBody, remot
   segmentedReadWork.bytes += raw.length;
   if (remote) {
     const prefix = rows.slice(0, rows.length - tail.length);
+    // One batched read for the whole prefix: never a statement per segment.
+    const prefixTexts = prefix.length ? await engine.readSegmentTexts(body.sourceId, prefix.map(r => r.sha256)) : new Map<string, Uint8Array>();
     async function* preceding(): AsyncIterable<Uint8Array> {
       for (const row of prefix) {
-        const one = await engine.readSegmentTexts(body.sourceId, [row.sha256]);
-        const bytes = one.get(Buffer.from(row.sha256).toString('hex'));
+        const bytes = prefixTexts.get(Buffer.from(row.sha256).toString('hex'));
         if (bytes) { segmentedReadWork.bytes += bytes.length; yield bytes; }
       }
     }
