@@ -32,39 +32,48 @@ const REMOTE_PG_URL = 'postgresql://postgres@aws-0-us-west-1.pooler.supabase.com
 const LOCAL_PG_URL = 'postgresql://postgres@127.0.0.1:5432/gbrain';
 
 describe('isRemotePostgresUrl / isRemotePostgresConfig', () => {
-  test('classifies loopback and unix-socket URLs as local (false)', () => {
-    expect(isRemotePostgresUrl(undefined)).toBe(false);
-    expect(isRemotePostgresUrl('')).toBe(false);
-    expect(isRemotePostgresUrl('postgresql://user@localhost:5432/db')).toBe(false);
-    expect(isRemotePostgresUrl('postgresql://user@127.0.0.1:5432/db')).toBe(false);
-    expect(isRemotePostgresUrl('postgresql://user@[::1]:5432/db')).toBe(false);
-    expect(isRemotePostgresUrl('postgresql:///db?host=/var/run/postgresql')).toBe(false);
-    expect(isRemotePostgresConfig({ engine: 'pglite', database_path: '/tmp/db' })).toBe(false);
-    expect(isRemotePostgresConfig({ engine: 'postgres', database_url: LOCAL_PG_URL })).toBe(false);
+  test('classifies loopback, unix-socket, and PGHOST-local URLs as local (false)', () => {
+    expect(isRemotePostgresUrl(undefined, {})).toBe(false);
+    expect(isRemotePostgresUrl('', {})).toBe(false);
+    expect(isRemotePostgresUrl('postgresql://user@localhost:5432/db', {})).toBe(false);
+    expect(isRemotePostgresUrl('postgresql://user@127.0.0.1:5432/db', {})).toBe(false);
+    expect(isRemotePostgresUrl('postgresql://user@[::1]:5432/db', {})).toBe(false);
+    expect(isRemotePostgresUrl('postgresql:///db', {})).toBe(false);
+    expect(isRemotePostgresUrl('postgresql:///db', { PGHOST: 'localhost' })).toBe(false);
+    expect(isRemotePostgresUrl('postgresql:///db', { PGHOST: '/var/run/postgresql' })).toBe(false);
+    // Matches postgres.js precedence: authority host wins over ?host= query param.
+    expect(isRemotePostgresUrl('postgresql://localhost/db?host=db.example.com', {})).toBe(false);
+    expect(isRemotePostgresConfig({ engine: 'pglite', database_path: '/tmp/db' }, {})).toBe(false);
+    expect(isRemotePostgresConfig({ engine: 'postgres', database_url: LOCAL_PG_URL }, {})).toBe(false);
   });
 
-  test('classifies remote Postgres hosts as remote (true)', () => {
-    expect(isRemotePostgresUrl(REMOTE_PG_URL)).toBe(true);
-    expect(isRemotePostgresUrl('postgresql://user@ep-example-123.us-east-2.aws.neon.tech/neondb')).toBe(true);
-    expect(isRemotePostgresUrl('postgresql://u@127.0.0.1:5432,10.0.0.5:5432/db')).toBe(true);
-    expect(isRemotePostgresUrl('postgresql:///db?host=db.example.com')).toBe(true);
-    expect(isRemotePostgresConfig({ engine: 'postgres', database_url: REMOTE_PG_URL })).toBe(true);
+  test('classifies remote Postgres hosts (including PGHOST fallback) as remote (true)', () => {
+    expect(isRemotePostgresUrl(REMOTE_PG_URL, {})).toBe(true);
+    expect(isRemotePostgresUrl('postgresql://user@ep-example-123.us-east-2.aws.neon.tech/neondb', {})).toBe(true);
+    expect(isRemotePostgresUrl('postgresql://u@127.0.0.1:5432,10.0.0.5:5432/db', {})).toBe(true);
+    expect(isRemotePostgresUrl('postgresql:///brain', { PGHOST: 'db.example.test' })).toBe(true);
+    expect(isRemotePostgresConfig({ engine: 'postgres', database_url: REMOTE_PG_URL }, {})).toBe(true);
   });
 
-  test('resolveServeIpcBudgets selects remote budgets only for non-loopback Postgres engines', () => {
+  test('resolveServeIpcBudgets aligns with shared host cfg and selects remote budgets only for remote Postgres', () => {
     expect(resolveServeIpcBudgets({ kind: 'postgres', connectedDatabaseUrl: REMOTE_PG_URL })).toEqual({
       turnContextBudgetMs: REMOTE_TURN_CONTEXT_SERVER_BUDGET_MS,
       contextPackBudgetMs: REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS,
     });
-    expect(resolveServeIpcBudgets({ kind: 'postgres' }, { database_url: REMOTE_PG_URL })).toEqual({
+    expect(resolveServeIpcBudgets({ kind: 'postgres' }, { engine: 'postgres', database_url: REMOTE_PG_URL })).toEqual({
       turnContextBudgetMs: REMOTE_TURN_CONTEXT_SERVER_BUDGET_MS,
       contextPackBudgetMs: REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS,
+    });
+    // Mounted remote engine on a local host brain keeps host budgets so server never outlasts client timeout.
+    expect(resolveServeIpcBudgets({ kind: 'postgres', connectedDatabaseUrl: REMOTE_PG_URL }, { engine: 'pglite' })).toEqual({
+      turnContextBudgetMs: TURN_CONTEXT_SERVER_BUDGET_MS,
+      contextPackBudgetMs: CONTEXT_PACK_SERVER_BUDGET_MS,
     });
     expect(resolveServeIpcBudgets({ kind: 'postgres', connectedDatabaseUrl: LOCAL_PG_URL })).toEqual({
       turnContextBudgetMs: TURN_CONTEXT_SERVER_BUDGET_MS,
       contextPackBudgetMs: CONTEXT_PACK_SERVER_BUDGET_MS,
     });
-    expect(resolveServeIpcBudgets({ kind: 'pglite' }, { database_url: REMOTE_PG_URL })).toEqual({
+    expect(resolveServeIpcBudgets({ kind: 'pglite' }, { engine: 'postgres', database_url: REMOTE_PG_URL })).toEqual({
       turnContextBudgetMs: TURN_CONTEXT_SERVER_BUDGET_MS,
       contextPackBudgetMs: CONTEXT_PACK_SERVER_BUDGET_MS,
     });
@@ -206,6 +215,54 @@ describe('remote Postgres hook budgets (#11278)', () => {
     });
   }, 10_000);
 
+  test('context_pack backstop: when IPC backstop fires before assembly finishes, lastWakeAt cursor is NOT advanced', async () => {
+    const { PGLiteEngine } = await import('../src/core/pglite-engine.ts');
+    const { makeContextPackIpcHandler } = await import('../src/mcp/context-pack-handler.ts');
+    const { getSessionContextState } = await import('../src/core/context/session-state.ts');
+    const { requestContextPack } = await import('../src/core/context/resolve-ipc.ts');
+    const dbDir = join(tmp, 'cursor-db');
+    const engine = new PGLiteEngine();
+    await engine.connect({ database_path: dbDir });
+    await engine.initSchema();
+    try {
+      // Wrap getConfig to simulate a 350ms cold-reconnect delay inside setup, past a 50ms budget (+200ms backstop = 250ms).
+      const delayedEngine = new Proxy(engine, {
+        get(target, prop, receiver) {
+          if (prop === 'getConfig') {
+            return async (k: string) => {
+              await new Promise((r) => setTimeout(r, 350));
+              return target.getConfig(k);
+            };
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+      const cfg: IpcPathConfig = { engine: 'pglite', database_path: dbDir };
+      const socket = resolveSocketPathForConfig(cfg)!;
+      const secret = ensureIpcSecretForConfig(cfg)!;
+      const srv = await startResolveIpcServer(
+        socket,
+        {
+          resolve: async () => ({ text: '', pointers: [], factsCount: 0 }),
+          context_pack: makeContextPackIpcHandler(delayedEngine, 'default', { deadlineMs: 50 }),
+        },
+        { secret, contextPackBudgetMs: 50 },
+      );
+      expect(srv).not.toBeNull();
+      servers.push(srv!);
+
+      const res = await requestContextPack(socket, { secret, sessionId: 'sess-timeout-cursor', trigger: 'session-start' }, { timeoutMs: 2000 });
+      expect(typeof res === 'object' && res !== null && 'degradedReason' in res ? res.degradedReason : null).toBe('server_budget');
+      // Wait for the in-flight handler to finish its trailing upsertSessionContextState call.
+      await new Promise((r) => setTimeout(r, 500));
+      const state = await getSessionContextState(engine, 'default', null, 'sess-timeout-cursor');
+      expect(state?.last_wake_at ?? null).toBeNull();
+    } finally {
+      await engine.disconnect();
+    }
+  }, 10_000);
+
   test('clean shutdown: resolve IPC server with remote budgets and pool with GBRAIN_POOL_IDLE_TIMEOUT_S=0 leave no lingering timers/sockets blocking process exit', async () => {
     const proc = Bun.spawn({
       cmd: [
@@ -244,19 +301,20 @@ describe('remote Postgres hook budgets (#11278)', () => {
         await new Promise<void>((r) => srv!.close(() => r()));
         const cm = new ConnectionManager({ url: 'postgresql://user@127.0.0.1:5/never-connected' });
         const pool = await cm.getReadPool();
+        const tTeardown = Date.now();
         await endPoolBounded(pool);
         rmSync(dir, { recursive: true, force: true });
+        process.stdout.write(String(Date.now() - tTeardown));
         `,
       ],
       cwd: process.cwd(),
       stdout: 'pipe',
       stderr: 'pipe',
     });
-    const t0 = Date.now();
     const exit = await proc.exited;
-    const elapsed = Date.now() - t0;
+    const stdout = await new Response(proc.stdout).text();
     const stderr = await new Response(proc.stderr).text();
     expect({ exit, stderr }).toEqual({ exit: 0, stderr: '' });
-    expect(elapsed).toBeLessThan(1500);
+    expect(Number(stdout)).toBeLessThan(200);
   }, 10_000);
 });

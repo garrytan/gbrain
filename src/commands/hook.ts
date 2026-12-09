@@ -539,7 +539,8 @@ async function hookSessionStart(io: HookIo): Promise<number> {
     const j = await readStdinJson(io, 250);
     startup = j?.source === 'startup';
     sessionId = sanitizeSessionId(j?.session_id);
-    const sessionCfg = io.configOverride !== undefined ? io.configOverride : loadConfig();
+    let sessionCfg: GBrainConfig | null = null;
+    try { sessionCfg = io.configOverride !== undefined ? io.configOverride : loadConfig(); } catch { sessionCfg = null; } // silent-read-ok: unreadable config falls back to local session-start budget so MEMORY.md digest still emits
     const budgets = hookBudgetsForConfig(sessionCfg, { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS });
     // silent-read-ok: a thin client's background policy refresh never delays or fails session start; the hook decides from the copy it has
     void import('../core/policy/hosted.ts').then(m => m.refreshHostedPolicySoon(sessionCfg)).catch(() => undefined);
@@ -1175,6 +1176,8 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
   // Per-turn brain-first rule (brain-first.ts): every turn, with or without a block.
   let turnRule: string | null = null;
 
+  let cachedCfg: GBrainConfig | null | undefined;
+  const promptCfg = (): GBrainConfig | null => (cachedCfg !== undefined ? cachedCfg : (cachedCfg = io.configOverride !== undefined ? io.configOverride : loadConfig()));
   const work = (async (): Promise<UserPromptOutcome> => {
     // Push failure wins the single banner slot; the monthly backup notice
     // rides the same rail (systemMessage + additionalContext) when no push
@@ -1242,7 +1245,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
     if (prompt.trim()) turns = [...turns, { role: 'user', text: prompt }];
     if (turns.length === 0) return { outcome: 'ok', reason: 'empty_window' };
 
-    const cfg = io.configOverride !== undefined ? io.configOverride : loadConfig();
+    const cfg = promptCfg();
     // Engine-uniform (#4245): PGLite keys the socket off the data dir,
     // Postgres off hash12(database_url) under ~/.gbrain/run. Null = no
     // keying material at all (no config, thin-client remote) — ENGINE-FREE
@@ -1319,7 +1322,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
 
   let result: UserPromptOutcome;
   try {
-    const raced = await withDeadline(io.userPromptDeadlineMs ?? hookBudgetsForConfig(io.configOverride !== undefined ? io.configOverride : loadConfig(), { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS }).userPromptMs, work);
+    const raced = await withDeadline(io.userPromptDeadlineMs ?? hookBudgetsForConfig(promptCfg(), { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS }).userPromptMs, work);
     if (raced === DEADLINE) {
       expired = true; // late writes are suppressed — a post-deadline block must not appear
       result = { outcome: 'degraded', reason: 'deadline' };
@@ -1477,7 +1480,7 @@ async function hookCompact(io: HookIo): Promise<number> {
       trigger: 'compact-bank',
       ...(flushCorpusFile ? { flushCorpusFile } : {}),
       ...(source ? { sourceId: source } : {}),
-    });
+    }, { timeoutMs: hookBudgetsForConfig(cfg, { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS }).contextPackClientMs });
     if (res === IPC_UNAVAILABLE) { outcome = 'degraded'; reason = 'ipc_unavailable'; return; }
     if ('degraded' in res && res.degraded === 'stale_serve') { outcome = 'degraded'; reason = 'stale_serve'; return; }
     const resp = res as ContextPackResponse;
@@ -1612,7 +1615,7 @@ async function hookStop(io: HookIo): Promise<number> {
         trigger: 'writeback-bank',
         ...(banked.flushCorpusFile ? { flushCorpusFile: banked.flushCorpusFile } : {}),
         ...(source ? { sourceId: source } : {}),
-      });
+      }, { timeoutMs: hookBudgetsForConfig(cfg, { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS }).contextPackClientMs });
       if (res === IPC_UNAVAILABLE) return 'ipc_unavailable';
       if ('degraded' in res && res.degraded === 'stale_serve') return 'stale_serve';
       const resp = res as ContextPackResponse;

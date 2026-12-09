@@ -10,9 +10,11 @@
 import { describe, expect, test, beforeEach } from 'bun:test';
 import {
   DEFAULT_POOL_IDLE_TIMEOUT_S,
+  MAX_POOL_IDLE_TIMEOUT_S,
   resolveIdleTimeoutSeconds,
   _resetIdleTimeoutWarningForTests,
 } from '../src/core/db.ts';
+import { buildSlimPostgresPoolOptions } from '../scripts/lib/openclaw-slim-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 beforeEach(() => {
@@ -33,6 +35,30 @@ describe('resolveIdleTimeoutSeconds', () => {
 
   test('env 0 disables idle close (null — postgres.js timer no-op)', () => {
     expect(resolveIdleTimeoutSeconds({ GBRAIN_POOL_IDLE_TIMEOUT_S: '0' })).toBeNull();
+  });
+
+  test('values above 32-bit setTimeout limit clamp to MAX_POOL_IDLE_TIMEOUT_S with one warning', () => {
+    const writes: string[] = [];
+    const realWrite = process.stderr.write.bind(process.stderr);
+    (process.stderr as { write: unknown }).write = (chunk: string) => {
+      writes.push(String(chunk));
+      return true;
+    };
+    try {
+      expect(resolveIdleTimeoutSeconds({ GBRAIN_POOL_IDLE_TIMEOUT_S: '2592000' })).toBe(MAX_POOL_IDLE_TIMEOUT_S);
+      expect(resolveIdleTimeoutSeconds({ GBRAIN_POOL_IDLE_TIMEOUT_S: '999999999' })).toBe(MAX_POOL_IDLE_TIMEOUT_S);
+    } finally {
+      (process.stderr as { write: unknown }).write = realWrite;
+    }
+    expect(writes.filter((w) => w.includes('GBRAIN_POOL_IDLE_TIMEOUT_S')).length).toBe(1);
+  });
+
+  test('OpenClaw slim Postgres adapter honors GBRAIN_POOL_IDLE_TIMEOUT_S (including 0 and 32-bit clamp)', () => {
+    const url = 'postgresql://user@127.0.0.1:5432/gbrain';
+    expect(buildSlimPostgresPoolOptions(url, {}).idle_timeout).toBe(20);
+    expect(buildSlimPostgresPoolOptions(url, { GBRAIN_POOL_IDLE_TIMEOUT_S: '300' }).idle_timeout).toBe(300);
+    expect(buildSlimPostgresPoolOptions(url, { GBRAIN_POOL_IDLE_TIMEOUT_S: '0' }).idle_timeout).toBeNull();
+    expect(buildSlimPostgresPoolOptions(url, { GBRAIN_POOL_IDLE_TIMEOUT_S: '2592000' }).idle_timeout).toBe(MAX_POOL_IDLE_TIMEOUT_S);
   });
 
   test('invalid values warn once on stderr and fall back to 20s', () => {

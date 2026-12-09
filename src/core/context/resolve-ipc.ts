@@ -99,8 +99,8 @@ export const TURN_CONTEXT_SERVER_BUDGET_MS = 400;
  * pool closes idle sockets, so the next hook pays cold DNS + TCP/TLS + pooler
  * auth plus remote query RTT. Kept safely under the 3s UserPromptSubmit cap.
  */
-export const REMOTE_TURN_CONTEXT_SERVER_BUDGET_MS = 1500;
-export const REMOTE_TURN_CONTEXT_CLIENT_TIMEOUT_MS = 1800;
+export const REMOTE_TURN_CONTEXT_SERVER_BUDGET_MS = 1200;
+export const REMOTE_TURN_CONTEXT_CLIENT_TIMEOUT_MS = 1500;
 /**
  * v0.45.7 ambient recall — context_pack budgets. Packs build entity CARDS
  * (heavier than turn_context's three arms), and their consumer is the
@@ -311,7 +311,7 @@ export type TurnContextHandler = (req: TurnContextRequest) => Promise<TurnContex
  * `progress.assembled` is set by a handler once its pack is assembled; the transport's backstop returns that pack
  * (marked `server_budget`) instead of nothing when the handler's later work (core, session state, brief) runs past it.
  */
-export type ContextPackHandler = (req: ContextPackRequest, progress?: { assembled?: TurnContextResult | null }) => Promise<TurnContextResult | null>;
+export type ContextPackHandler = (req: ContextPackRequest, progress?: { assembled?: TurnContextResult | null; timedOut?: boolean }) => Promise<TurnContextResult | null>;
 
 export type SyncStartIpcHandler = (req: SyncStartRequest) => SyncStartResponse | Promise<SyncStartResponse>;
 export type SyncStatusIpcHandler = (req: SyncStatusRequest) => SyncStatusResponse | Promise<SyncStatusResponse>;
@@ -455,29 +455,38 @@ function stripHostPort(entry: string): string {
   return (e.match(/:/g) ?? []).length === 1 ? e.slice(0, e.indexOf(':')) : e;
 }
 
-/** True when a Postgres URL dials any non-loopback host (engine-free for hooks). */
-export function isRemotePostgresUrl(url: string | null | undefined): boolean {
+const processEnv = (): Record<string, string | undefined> => process.env;
+
+/**
+ * True when a Postgres URL dials any non-loopback host, matching postgres.js
+ * dial-host precedence (authority host list, else PGHOST, else localhost).
+ * Engine-free so hooks never pull in postgres or engine modules.
+ */
+export function isRemotePostgresUrl(
+  url: string | null | undefined,
+  env: Record<string, string | undefined> = processEnv(),
+): boolean {
   if (!url || typeof url !== 'string') return false;
   const trimmed = url.trim();
   if (!trimmed) return false;
-  const withoutFragment = trimmed.split('#', 1)[0] ?? '';
-  const queryAt = withoutFragment.indexOf('?');
-  const queryHost = queryAt >= 0 ? new URLSearchParams(withoutFragment.slice(queryAt + 1)).get('host') : null;
-  const afterScheme = withoutFragment.indexOf('://') >= 0 ? withoutFragment.slice(withoutFragment.indexOf('://') + 3) : '';
+  const afterScheme = trimmed.indexOf('://') >= 0 ? trimmed.slice(trimmed.indexOf('://') + 3) : '';
   const authority = afterScheme.split(/[?/#]/)[0] ?? '';
   let urlHost = '';
   try { urlHost = decodeURIComponent(authority.slice(authority.lastIndexOf('@') + 1)); } catch { urlHost = authority.slice(authority.lastIndexOf('@') + 1); }
-  const raw = queryHost || urlHost;
-  if (!raw || raw.startsWith('/')) return false;
+  const raw = urlHost || env.PGHOST || 'localhost';
+  if (raw.startsWith('/')) return false;
   const hosts = raw.split(',').map(stripHostPort).filter(Boolean);
   return hosts.length > 0 && hosts.some((h) => !isLoopbackHost(h));
 }
 
 /** True when a brain config targets a non-loopback Postgres server. */
-export function isRemotePostgresConfig(cfg: IpcPathConfig | null | undefined): boolean {
+export function isRemotePostgresConfig(
+  cfg: IpcPathConfig | null | undefined,
+  env: Record<string, string | undefined> = processEnv(),
+): boolean {
   if (!cfg?.engine) return false;
   switch (cfg.engine) {
-    case 'postgres': return isRemotePostgresUrl(cfg.database_url);
+    case 'postgres': return isRemotePostgresUrl(cfg.database_url, env);
     case 'pglite':
     case 'rust': return false;
     default: { const unreachable: never = cfg.engine; return unreachable; }
@@ -485,13 +494,17 @@ export function isRemotePostgresConfig(cfg: IpcPathConfig | null | undefined): b
 }
 
 /** Remote-Postgres-aware client timeouts and hook deadlines (#11278). */
-export function hookBudgetsForConfig(cfg: IpcPathConfig | null | undefined, local: { sessionStartMs: number; userPromptMs: number }): {
+export function hookBudgetsForConfig(
+  cfg: IpcPathConfig | null | undefined,
+  local: { sessionStartMs: number; userPromptMs: number },
+  env: Record<string, string | undefined> = processEnv(),
+): {
   sessionStartMs: number;
   userPromptMs: number;
   turnContextClientMs: number;
   contextPackClientMs: number;
 } {
-  if (!isRemotePostgresConfig(cfg)) {
+  if (!isRemotePostgresConfig(cfg, env)) {
     return {
       sessionStartMs: local.sessionStartMs,
       userPromptMs: local.userPromptMs,
@@ -501,7 +514,7 @@ export function hookBudgetsForConfig(cfg: IpcPathConfig | null | undefined, loca
   }
   return {
     sessionStartMs: Math.max(local.sessionStartMs, 3000),
-    userPromptMs: Math.max(local.userPromptMs, 2200),
+    userPromptMs: Math.max(local.userPromptMs, 1800),
     turnContextClientMs: REMOTE_TURN_CONTEXT_CLIENT_TIMEOUT_MS,
     contextPackClientMs: REMOTE_CONTEXT_PACK_CLIENT_TIMEOUT_MS,
   };
@@ -1085,7 +1098,7 @@ export async function startResolveIpcServer(
     let listened = false;
     server.once('close', () => { void binding.release(); });
     server.on('error', (e: NodeJS.ErrnoException) => {
-      if (process.env.GBRAIN_DEBUG === '1') {
+      if (processEnv().GBRAIN_DEBUG === '1') {
         process.stderr.write(`[resolve-ipc] listen failed (${e.code ?? 'unknown'}) at ${socketPath}\n`);
       }
       if (server.listening) server.close();
@@ -1178,9 +1191,10 @@ async function handleContextPack(
       budgetTimer = setTimeout(() => r('__budget__'), serverBudgetMs + 200);
       budgetTimer.unref?.();
     });
-    const progress: { assembled?: TurnContextResult | null } = {};
+    const progress: { assembled?: TurnContextResult | null; timedOut?: boolean } = {};
     const result = await Promise.race([handlers.context_pack(req, progress), budget]);
     if (result === '__budget__') {
+      progress.timedOut = true;
       return { ok: true, protocol: 2, block: progress.assembled ?? null, degradedReason: 'server_budget' };
     }
     return {

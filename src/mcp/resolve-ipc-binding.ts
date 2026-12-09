@@ -27,6 +27,7 @@ import {
   REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS,
   REMOTE_TURN_CONTEXT_SERVER_BUDGET_MS,
   TURN_CONTEXT_SERVER_BUDGET_MS,
+  isRemotePostgresConfig,
   isRemotePostgresUrl,
   resolveSocketPathForConfig,
   startResolveIpcServer,
@@ -65,11 +66,15 @@ const NULL_BINDING: ResolveIpcBinding = { server: null, socketPath: null, close:
 
 export function resolveServeIpcBudgets(
   engine: Pick<BrainEngine, 'kind'> & { connectedDatabaseUrl?: string },
-  cfg?: { database_url?: string } | null,
+  cfg?: { engine?: 'postgres' | 'pglite' | 'rust'; database_url?: string } | null,
 ): { turnContextBudgetMs: number; contextPackBudgetMs: number } {
   let remotePg = false;
   switch (engine.kind) {
-    case 'postgres': remotePg = isRemotePostgresUrl(engine.connectedDatabaseUrl ?? cfg?.database_url); break;
+    case 'postgres':
+      // When the serve bound its socket via host cfg, match hook.ts's budget decision on that same cfg
+      // so a mounted remote engine never outlasts a local-host hook's client timeout.
+      remotePg = cfg?.engine ? isRemotePostgresConfig(cfg) : isRemotePostgresUrl(engine.connectedDatabaseUrl ?? cfg?.database_url);
+      break;
     case 'pglite':
     case 'rust': break;
     default: { const unreachable: never = engine.kind; void unreachable; }

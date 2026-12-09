@@ -265,6 +265,8 @@ export function resolvePoolSize(explicit?: number): number {
 const processEnv = (): Record<string, string | undefined> => process.env;
 
 export const DEFAULT_POOL_IDLE_TIMEOUT_S = 20;
+/** Max safe 32-bit signed setTimeout delay in seconds (Math.floor(2_147_483_647 / 1000)). */
+export const MAX_POOL_IDLE_TIMEOUT_S = 2_147_483;
 
 let warnedBadIdleTimeout = false;
 /** Test-only: reset the warn-once latch. */
@@ -288,7 +290,17 @@ export function resolveIdleTimeoutSeconds(
   if (raw !== undefined && raw !== '') {
     const parsed = Number(raw);
     if (Number.isFinite(parsed) && Number.isInteger(parsed) && parsed >= 0) {
-      return parsed === 0 ? null : parsed;
+      if (parsed === 0) return null;
+      if (parsed > MAX_POOL_IDLE_TIMEOUT_S) {
+        if (!warnedBadIdleTimeout) {
+          warnedBadIdleTimeout = true;
+          process.stderr.write(
+            `[gbrain] Clamping GBRAIN_POOL_IDLE_TIMEOUT_S=${parsed} to ${MAX_POOL_IDLE_TIMEOUT_S}s (max 32-bit timer; use 0 to disable idle closing)\n`,
+          );
+        }
+        return MAX_POOL_IDLE_TIMEOUT_S;
+      }
+      return parsed;
     }
     if (!warnedBadIdleTimeout) {
       warnedBadIdleTimeout = true;

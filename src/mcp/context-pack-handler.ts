@@ -242,7 +242,7 @@ export function makeContextPackIpcHandler(
       sessionId: sessionId ?? undefined,
       since: state?.last_wake_at ?? undefined,
       maxEntities: PUSH_PACK_MAX_ENTITIES,
-      deadlineMs: opts.deadlineMs ?? CONTEXT_PACK_SERVER_BUDGET_MS,
+      deadlineMs: Math.max(1, (opts.deadlineMs ?? CONTEXT_PACK_SERVER_BUDGET_MS) - (Date.now() - startedAt)),
       // #8377 (decision A): injected into a model's context, so hot and entity facts below the owner's tier are quoted.
       untrusted: true,
       // includePrivate NEVER set on the push path (D2=A).
@@ -271,7 +271,7 @@ export function makeContextPackIpcHandler(
       // an interleaved delta advance is never rewound.
       await upsertSessionContextState(engine, sessionSource, null, sessionId, {
         standingEntities: entities.slice(0, PUSH_PACK_MAX_ENTITIES * 2),
-        ...(result.degradedReason ? {} : { lastWakeAt: new Date().toISOString() }),
+        ...(result.degradedReason || progress?.timedOut ? {} : { lastWakeAt: new Date().toISOString() }),
       });
     }
     // Named sections (onboarding PR 2): a hook that declares `sections` composes them itself under one shared byte
