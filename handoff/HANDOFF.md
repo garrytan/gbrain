@@ -1,3 +1,5 @@
+> READY checkpoint: 54140e72882ba6624f8a7b4d22e28eac28975cef. Full census2743pass0fail; verify111pass0fail1selfskip; no-undo0/32. Read [RECEIPT-PLACEMENT.md](RECEIPT-PLACEMENT.md) for four-way per-file trials and owner follow-ups.
+
 > Current: product a75ffbe0e4, BLOCKED on augmentation-aware census reader decision. Read [RECEIPT-PLACEMENT.md](RECEIPT-PLACEMENT.md). Integrated verify green; doctor output checks 11/11.
 
 > Latest receipt placement: [RECEIPT-PLACEMENT.md](RECEIPT-PLACEMENT.md). Product a95d78101c is pushed. Ember approved placement; 52 own-block trial checks pass. Final census/verify and human-text checks pending.
