@@ -23,6 +23,8 @@ parityTest('relationship evidence renders an owner-only origin without the calle
  const result=await withCallerAccess({owner:true,identity:['member:owner'],lineage:true},()=>engine.readLinkRelationshipEvidence([key])).then(rows=>({rows,error:null}),error=>({rows:null,error}));
  expect(result.error).toBeNull();
  const rows=result.rows!;
- expect(rows.assertions).toMatchObject([{...key,origin_public:backend==='rust'?false:true,source_id:'vault'}]);
- return {checked:true};
+ expect(rows.assertions).toMatchObject([{...key,origin_public:false,source_id:'vault'}]);
+ // Compare real evidence fields; normalize only generated IDs and wall-clock creation times.
+ const page=(id:number|null)=>id===a.id?'notes/a':id===b.id?'notes/b':id;
+ return {...rows,assertions:rows.assertions.map(({created_at,...row})=>({...row,from_page_id:page(row.from_page_id),to_page_id:page(row.to_page_id),origin_id:page(row.origin_id)})),transitions:rows.transitions.map(({created_at,...row})=>({...row,from_page_id:page(row.from_page_id),to_page_id:page(row.to_page_id),origin_id:page(row.origin_id)}))};
 });
