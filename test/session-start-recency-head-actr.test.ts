@@ -1015,3 +1015,124 @@ describe('sb2-03 Step 1: cross-turn non-starvation, context_pack ID parity, & ca
     expect(recoveredFacts).toHaveLength(2);
   });
 });
+
+describe('GST-5786: generic-plan quarantine anti-join regression guard (listFactsSince + excludeAuditRows)', () => {
+  test('6th+ prepared execution avoids per-row Seq Scan on pages elig_qp while preserving quarantine hiding for all frontmatter shapes', async () => {
+    const perfEngine = new PGLiteEngine();
+    await perfEngine.connect({});
+    await perfEngine.initSchema();
+    try {
+      const db = (perfEngine as unknown as { db: { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> } }).db;
+      const FILLER_PAGES = 2_000;
+      const NOISE_FACTS = 4_000;
+
+      await db.query(`INSERT INTO pages (slug, type, title, compiled_truth, frontmatter, source_id, created_at, updated_at)
+        SELECT 'filler/page-' || gs::text, 'note', 'Filler ' || gs::text, '# Filler', '{}', 'default', NOW(), NOW()
+        FROM generate_series(1, ${FILLER_PAGES}) gs`);
+      await db.query(`INSERT INTO pages (slug, type, title, compiled_truth, frontmatter, source_id, created_at, updated_at)
+        VALUES
+          ('notes/clean-page', 'note', 'Clean Page', '# Clean', '{}'::jsonb, 'default', NOW(), NOW()),
+          ('notes/tagged-page', 'note', 'Tagged Page', '# Tagged', '{"tags":["ops"]}'::jsonb, 'default', NOW(), NOW()),
+          ('notes/quarantined-page', 'note', 'Quarantined Page', '# Quarantined', '{"quarantine":{"reason":"junk_pattern"}}'::jsonb, 'default', NOW(), NOW())`);
+
+      await db.query(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, created_at)
+        SELECT 'default', 'filler/page-' || ((gs % ${FILLER_PAGES}) + 1)::text,
+               'noise fact ' || gs::text, 'fact', 'world', 'medium', NOW() - interval '1 hour', 'perf-seed', 1.0, NOW() - interval '1 hour'
+        FROM generate_series(1, ${NOISE_FACTS}) gs`);
+      await db.query(`INSERT INTO facts (source_id, entity_slug, source_markdown_slug, fact, kind, visibility, notability, valid_from, source, confidence, created_at)
+        SELECT 'default', 'notes/clean-page', NULL,
+               'recent filler ' || gs::text, 'fact', 'world', 'medium', NOW(), 'perf-seed', 1.0, NOW()
+        FROM generate_series(1, 200) gs`);
+      await db.query(`INSERT INTO facts (source_id, entity_slug, source_markdown_slug, fact, kind, visibility, notability, valid_from, source, confidence, created_at)
+        VALUES
+          ('default', 'notes/clean-page', NULL, 'fact-with-null-slug', 'fact', 'world', 'medium', NOW() + interval '1 second', 'perf-seed', 1.0, NOW() + interval '1 second'),
+          ('default', 'notes/clean-page', 'notes/clean-page', 'fact-on-clean-page', 'fact', 'world', 'medium', NOW() + interval '1 second', 'perf-seed', 1.0, NOW() + interval '1 second'),
+          ('default', 'notes/tagged-page', 'notes/tagged-page', 'fact-on-tagged-page', 'fact', 'world', 'medium', NOW() + interval '1 second', 'perf-seed', 1.0, NOW() + interval '1 second'),
+          ('default', 'notes/quarantined-page', 'notes/quarantined-page', 'fact-on-quarantined-page', 'fact', 'world', 'medium', NOW() + interval '1 second', 'perf-seed', 1.0, NOW() + interval '1 second')`);
+      await perfEngine.executeRaw('ANALYZE pages, facts');
+
+      const since = new Date(Date.now() - 90 * 86_400_000);
+      const readOpts = {
+        activeOnly: true,
+        limit: 100,
+        visibility: ['world'] as ('world' | 'private')[],
+        excludePrivate: true,
+        fingerprint: true,
+        eligibility: {},
+        excludeAuditRows: true,
+      };
+
+      const origQuery = db.query.bind(db);
+      let capturedSql = '';
+      let capturedParams: unknown[] = [];
+      db.query = async (sql: string, params?: unknown[]) => {
+        if (!capturedSql && sql.includes('gbrain_fact_fingerprint') && sql.includes('created_at >=')) {
+          capturedSql = sql;
+          capturedParams = params ?? [];
+        }
+        return origQuery(sql, params);
+      };
+
+      // Cross PostgreSQL's 5-custom-plan threshold into generic prepared plans (calls 6..8)
+      // and verify quarantine semantics hold on every execution.
+      for (let i = 0; i < 8; i++) {
+        const rows = await perfEngine.listFactsSince('default', since, readOpts);
+        const texts = rows.map((r) => r.fact);
+        expect(texts).toContain('fact-with-null-slug');
+        expect(texts).toContain('fact-on-clean-page');
+        expect(texts).toContain('fact-on-tagged-page');
+        expect(texts).not.toContain('fact-on-quarantined-page');
+      }
+
+      // Releasing quarantine restores the fact immediately on the cached prepared path.
+      await db.query(`UPDATE pages SET frontmatter = frontmatter - 'quarantine' WHERE slug = 'notes/quarantined-page'`);
+      const afterRelease = await perfEngine.listFactsSince('default', since, readOpts);
+      expect(afterRelease.map((r) => r.fact)).toContain('fact-on-quarantined-page');
+      await db.query(`UPDATE pages SET frontmatter = '{"quarantine":{"reason":"junk_pattern"}}'::jsonb WHERE slug = 'notes/quarantined-page'`);
+
+      // Inspect the 6th prepared execution (generic plan) directly via EXPLAIN (ANALYZE, FORMAT JSON).
+      db.query = origQuery;
+      expect(capturedSql).toContain('elig_qp');
+      await db.query(`PREPARE p_gst5786_quar_plan AS ${capturedSql}`);
+      try {
+        const sinceIso = new Date(capturedParams[1] as Date | string).toISOString();
+        const excluded = (capturedParams[2] as string[]).map((s) => `'${s.replace(/'/g, "''")}'`).join(',');
+        const execSql = `EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE p_gst5786_quar_plan('default', '${sinceIso}'::timestamptz, ARRAY[${excluded}]::text[], 100, 0)`;
+        let sixthPlan: unknown;
+        for (let i = 1; i <= 6; i++) {
+          const res = await db.query(execSql);
+          if (i === 6) sixthPlan = res.rows[0]?.['QUERY PLAN'];
+        }
+
+        type PlanNode = {
+          'Node Type'?: string;
+          Alias?: string;
+          'Actual Loops'?: number;
+          'Actual Rows'?: number;
+          'Rows Removed by Filter'?: number;
+          Plans?: PlanNode[];
+        };
+        let seqScanLoops = 0;
+        let seqScanInspected = 0;
+        const walk = (node: PlanNode) => {
+          if (node['Node Type'] === 'Seq Scan' && node.Alias === 'elig_qp') {
+            const loops = node['Actual Loops'] ?? 0;
+            const inspected = loops * ((node['Actual Rows'] ?? 0) + (node['Rows Removed by Filter'] ?? 0));
+            seqScanLoops += loops;
+            seqScanInspected += inspected;
+          }
+          for (const child of node.Plans ?? []) walk(child);
+        };
+        const root = Array.isArray(sixthPlan) ? (sixthPlan[0] as { Plan?: PlanNode })?.Plan : undefined;
+        expect(root).toBeDefined();
+        walk(root!);
+        expect(seqScanLoops).toBeLessThanOrEqual(1);
+        expect(seqScanInspected).toBeLessThan(FILLER_PAGES * 2);
+      } finally {
+        await db.query('DEALLOCATE p_gst5786_quar_plan');
+      }
+    } finally {
+      await perfEngine.disconnect();
+    }
+  }, 30_000);
+});
