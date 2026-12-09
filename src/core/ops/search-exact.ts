@@ -193,20 +193,6 @@ const search_exact: Operation = {
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     const { resolveHardExcludes } = await import('../search/source-boost.ts');
     const excludeSlugPrefixes = resolveHardExcludes();
-    const result = await runExactScan(ctx.engine, {
-      phrase: params.phrase,
-      caseSensitive: params.caseSensitive,
-      ...scope,
-      ...(params.types ? { types: params.types } : {}),
-      ...(params.slugPrefix ? { slugPrefix: params.slugPrefix, ...alsoPrefixes('slugPrefixAlso', params.slugPrefix) } : {}),
-      excludeSlugPrefixes,
-      excludePrivate,
-      remote: ctx.remote !== false,
-      ...(floor ? { minTrust: floor } : {}),
-      limit: params.limit,
-      ...(params.after !== undefined ? { afterPageId: params.after } : {}),
-      deadlineMs: startedAt + params.seconds * 1000,
-    });
     const { stampPageTrust } = await import('../eligibility/stamp.ts');
     const pattern = phrasePattern(params.phrase);
     const needle = (params.caseSensitive ? params.phrase.trim() : params.phrase.trim().toLowerCase()).replace(/\s+/g, ' ');
@@ -223,11 +209,26 @@ const search_exact: Operation = {
       const o = folded.indexOf(needle);
       return o === -1 ? null : [at[o]!, at[o + needle.length - 1]! + 1];
     };
-    const held = worldOnlyFacts(ctx.remote)
-      ? pattern ? await withoutHeldSnippets(ctx.engine, result.matches, find) : []
-      : result.matches;
-    const visible = ctx.remote === false ? held : await withoutHiddenExactSnippets(ctx, held, find);
-    const matches = await stampPageTrust(ctx.engine, visible.map(m => ({ ...m, chunk_text: m.snippets.map(s => s.text).join('\n') })), floor);
+    const result = await runExactScan(ctx.engine, {
+      phrase: params.phrase,
+      caseSensitive: params.caseSensitive,
+      ...scope,
+      ...(params.types ? { types: params.types } : {}),
+      ...(params.slugPrefix ? { slugPrefix: params.slugPrefix, ...alsoPrefixes('slugPrefixAlso', params.slugPrefix) } : {}),
+      excludeSlugPrefixes,
+      excludePrivate,
+      remote: ctx.remote !== false,
+      ...(floor ? { minTrust: floor } : {}),
+      limit: params.limit,
+      ...(params.after !== undefined ? { afterPageId: params.after } : {}),
+      deadlineMs: startedAt + params.seconds * 1000,
+    }, async candidates => {
+      const held = worldOnlyFacts(ctx.remote)
+        ? pattern ? await withoutHeldSnippets(ctx.engine, candidates, find) : []
+        : candidates;
+      return ctx.remote === false ? held : withoutHiddenExactSnippets(ctx, held, find);
+    });
+    const matches = await stampPageTrust(ctx.engine, result.matches.map(m => ({ ...m, chunk_text: m.snippets.map(s => s.text).join('\n') })), floor);
     // GST-687: an untrusted reader gets a chat page's snippets, or snippets below the owner's tier, quoted (tool calls summarized on a chat page).
     const { quotePageText, quotesStored } = await import('../search/transcript-quote.ts');
     // GST-4961: a verified operator-authored meeting whose snippets still read as notes is quoted by its tier alone.

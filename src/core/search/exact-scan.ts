@@ -173,7 +173,7 @@ SELECT p.id AS page_id, p.slug, p.source_id, p.title, p.type, pp.matching_chunks
 }
 
 /** Runs the scan from `afterPageId` until the scope ends, the limit fills or the deadline passes. */
-export async function runExactScan(engine: Pick<BrainEngine, 'executeRaw'>, opts: ExactScanOpts): Promise<ExactScanResult> {
+export async function runExactScan(engine: Pick<BrainEngine, 'executeRaw'>, opts: ExactScanOpts, visibleMatches?: (matches: ExactMatch[]) => Promise<ExactMatch[]>): Promise<ExactScanResult> {
   const matches: ExactMatch[] = [];
   const gaps: Array<{ page_id: number; slug: string; source_id: string; reason: ExactGapReason }> = [];
   let after = opts.afterPageId ?? 0;
@@ -202,13 +202,20 @@ export async function runExactScan(engine: Pick<BrainEngine, 'executeRaw'>, opts
       continue;
     }
     if (rows.length === 0) { done = true; break; }
+    // Apply reader membership before the limit probe. A hidden-only phrase is
+    // a non-match, including for continuation and scan-boundary metadata.
+    const candidates = rows.filter(row => row.matching_chunks).map(row => {
+      const snippets = (typeof row.snippets === 'string' ? JSON.parse(row.snippets) : row.snippets) as ExactMatch['snippets'] | null;
+      return { page_id: Number(row.page_id), slug: row.slug!, source_id: row.source_id!, title: row.title ?? row.slug!, type: row.type ?? '',
+        matching_chunks: Number(row.matching_chunks), snippets: (snippets ?? []).map(s => ({ chunk_index: Number(s.chunk_index), chunk_source: s.chunk_source, text: s.text })) };
+    });
+    const visible = new Map((visibleMatches ? await visibleMatches(candidates) : candidates).map(match => [match.page_id, match]));
     for (const row of rows) {
       const id = Number(row.page_id);
-      if (row.matching_chunks) {
+      const match = visible.get(id);
+      if (match) {
         if (matches.length >= opts.limit) { reason = 'limit'; break; }
-        const snippets = (typeof row.snippets === 'string' ? JSON.parse(row.snippets) : row.snippets) as ExactMatch['snippets'] | null;
-        matches.push({ page_id: id, slug: row.slug!, source_id: row.source_id!, title: row.title ?? row.slug!, type: row.type ?? '',
-          matching_chunks: Number(row.matching_chunks), snippets: (snippets ?? []).map(s => ({ chunk_index: Number(s.chunk_index), chunk_source: s.chunk_source, text: s.text })) });
+        matches.push(match);
       } else if (row.gap) {
         gaps.push({ page_id: id, slug: row.slug!, source_id: row.source_id!, reason: row.gap });
       }

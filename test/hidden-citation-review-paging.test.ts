@@ -46,6 +46,36 @@ for (const backend of testBackends()) {
     const text = response.content.map(c => c.text).join('\n');
     return { text, meta: (response as unknown as { _meta: { retrieval: Record<string, unknown> } })._meta.retrieval };
   }
+  async function exact(auth: Record<string, unknown>, phrase: string, extra: Record<string, unknown> = {}) {
+    const response = await dispatchToolCall(engine, 'search_exact', { phrase, limit: 1, ...extra }, { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+    expect(response.isError).not.toBe(true);
+    const text = response.content.map(c => c.text).join('\n').split('\n[gbrain')[0]!;
+    return JSON.parse(text) as { matches: Array<{ slug: string }>; complete: boolean; incomplete_reasons: string[]; resume_after: number | null; pages_scanned: number; unreadable: unknown };
+  }
+  test(`exact limit and cursor use visible matches only (${backend})`, async () => {
+    const slugs: string[] = []; let after: number | undefined;
+    for (let i = 0; i < 4; i++) {
+      const result = await exact(reader, 'visiblepagingword', after === undefined ? {} : { after });
+      expect(result.matches.map(m => m.slug)).toEqual([`notes/paging-${i * 2 + 1}`]);
+      slugs.push(...result.matches.map(m => m.slug));
+      expect(result.incomplete_reasons).toEqual(i === 3 ? [] : ['limit']);
+      expect(result.complete).toBe(i === 3);
+      after = result.resume_after ?? undefined;
+    }
+    expect(new Set(slugs).size).toBe(4);
+  }, 180000);
+  test(`exact hidden-only and absent phrases have identical continuation metadata (${backend})`, async () => {
+    const hidden = await exact(reader, 'hidden row');
+    const absent = await exact(reader, 'absent row');
+    for (const key of ['matches', 'complete', 'incomplete_reasons', 'resume_after', 'pages_scanned', 'unreadable'] as const) expect(hidden[key]).toEqual(absent[key]);
+    // Positive control: the owner sees the same original scan boundary as master.
+    const { runExactScan } = await import('../src/core/search/exact-scan.ts');
+    const { resolveHardExcludes } = await import('../src/core/search/source-boost.ts');
+    const raw = await runExactScan(engine, { phrase: 'visiblepagingword', limit: 1, excludePrivate: false, remote: true, sourceId: 'default', excludeSlugPrefixes: resolveHardExcludes(), deadlineMs: Date.now() + 30000 });
+    const allowed = await exact(owner, 'visiblepagingword');
+    for (const key of ['complete', 'incomplete_reasons', 'resume_after', 'pages_scanned', 'unreadable'] as const) expect(allowed[key]).toEqual(raw[key]);
+    expect(allowed.matches.map(m => m.slug)).toEqual(raw.matches.map(m => m.slug));
+  }, 180000);
   test(`hidden keyword candidates never affect total offset or continuation (${backend})`, async () => {
     let params: Record<string, unknown> = {}; const pages: string[] = [];
     for (let page = 0; page < 2; page++) {
