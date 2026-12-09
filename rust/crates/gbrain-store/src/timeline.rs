@@ -152,8 +152,12 @@ pub(crate) fn source_mention_visible(
     source: &str,
     policy: Option<&PrivacyPolicy>,
 ) -> Result<bool> {
-    let Some(policy) = policy else { return Ok(true); };
-    if source.is_empty() { return Ok(true); }
+    let Some(policy) = policy else {
+        return Ok(true);
+    };
+    if source.is_empty() {
+        return Ok(true);
+    }
     let target = crate::aliases::read_slug_alias(read, source_id, source)?
         .map(|alias| alias.canonical_slug)
         .unwrap_or_else(|| source.to_string());
@@ -673,7 +677,12 @@ impl Store {
             {
                 let keep = |row: &TimelineRecord| -> Result<bool> {
                     if !trust.admits(&*read, "timeline_entries", row.id, row.trust.tier())?
-                        || !source_mention_visible(&*read, &page.source_id, &row.source, options.hide_source_mentions.as_ref())?
+                        || !source_mention_visible(
+                            &*read,
+                            &page.source_id,
+                            &row.source,
+                            options.hide_source_mentions.as_ref(),
+                        )?
                         || crate::generations::timeline_hidden_by_rederive(
                             &*read,
                             row.id,
