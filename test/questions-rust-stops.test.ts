@@ -22,7 +22,6 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { addSpend, getPin, releaseLease, updatePinState } from '../src/core/questions/store.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { pinQuestion, refreshQuestion } from '../src/core/questions/service.ts';
-import { refreshPin } from '../src/core/questions/refresh.ts';
 import { parseQuestionId } from '../src/core/questions/identity.ts';
 import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import { openRustBrain, removeBrainDir, rustArmRequested } from './engine-parity/rust-arm.ts';
