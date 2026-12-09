@@ -202,7 +202,6 @@ const realOr = (p: string) => { try { return realpathSync(p); } catch { return p
 const isDir = (p: string) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 const isFilesystemRoot = (p: string) => dirname(p) === p;
 const within = (p: string, root: string) => p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);
-const CONFIG_OWNED_SOURCES = new Set(['openclaw-workspace', 'agents-skills-project', 'openclaw-managed', 'openclaw-extra']);
 
 /**
  * OpenClaw's skill sources, highest precedence first. OpenClaw 2026.11.4 lists its roots lowest first
@@ -292,11 +291,17 @@ export function openclawExtraDirs(): string[] {
 export function openclawSkillRoots(agentId: string, host: HostSkills | null, deps: { run?: Run; bin?: string | null; roster?: RosterEntry[]; prior?: readonly OpenclawSkillRoot[]; priorHost?: readonly OpenclawSkillRoot[] } = {}): { roots: OpenclawSkillRoot[]; hostRoots: OpenclawSkillRoot[]; notes: string[] } {
   const roster = deps.roster ?? openclawRoster();
   const notes: string[] = [];
-  const ws = host?.workspaceDir ?? openclawAgentWorkspace(agentId, roster);
+  const localWs = openclawAgentWorkspace(agentId, roster);
+  const localManaged = join(openclawStateDir(), 'skills');
+  const ws = host?.workspaceDir ?? localWs;
   const extras = openclawExtraDirs();
+  const hostReported: OpenclawSkillRoot[] = [
+    ...(host?.workspaceDir && (!localWs || realOr(host.workspaceDir) !== realOr(localWs)) ? [{ dir: join(host.workspaceDir, 'skills'), source: 'openclaw-workspace' }, { dir: join(host.workspaceDir, '.agents', 'skills'), source: 'agents-skills-project' }] : []),
+    ...(host?.managedSkillsDir && realOr(host.managedSkillsDir) !== realOr(localManaged) ? [{ dir: host.managedSkillsDir, source: 'openclaw-managed' }] : []),
+  ];
   const known: OpenclawSkillRoot[] = [
     ...(ws ? [{ dir: join(ws, 'skills'), source: 'openclaw-workspace' }, { dir: join(ws, '.agents', 'skills'), source: 'agents-skills-project' }] : []),
-    { dir: host?.managedSkillsDir ?? join(openclawStateDir(), 'skills'), source: 'openclaw-managed' },
+    { dir: host?.managedSkillsDir ?? localManaged, source: 'openclaw-managed' },
     ...extras.map((dir) => ({ dir, source: 'openclaw-extra' })).reverse(),
   ];
   const found: OpenclawSkillRoot[] = [];
@@ -304,7 +309,7 @@ export function openclawSkillRoots(agentId: string, host: HostSkills | null, dep
   const add = (file: string, source: string) => { if (!placed(file)) found.push({ dir: dirname(dirname(file)), source }); };
   for (const s of host?.skills ?? []) if (s.filePath) add(s.filePath, s.source);
   if (!host) {
-    const priorCandidates = deps.priorHost ?? (deps.prior?.filter((r) => !CONFIG_OWNED_SOURCES.has(r.source)) ?? []);
+    const priorCandidates = deps.priorHost ?? (deps.prior?.filter((r) => r.source !== 'openclaw-extra') ?? []);
     const kept = priorCandidates.filter((r) => { const real = realOr(r.dir); return !isFilesystemRoot(real) && !known.some((k) => realOr(k.dir) === real) && isDir(real); });
     found.push(...kept.map((r) => ({ dir: r.dir, source: r.source })));
     if (kept.length) notes.push(`OpenClaw did not answer, so the ${kept.length} skill root(s) it reported last time (${[...new Set(kept.map((r) => r.source))].join(', ')}) were kept`);
@@ -329,7 +334,7 @@ export function openclawSkillRoots(agentId: string, host: HostSkills | null, dep
   const seen = new Set<string>();
   const roots = ordered.flatMap((r) => { const real = realOr(r.dir); if (!isDir(real) || isFilesystemRoot(real) || seen.has(real)) return []; seen.add(real); return [{ dir: real, source: r.source }]; });
   const hostSeen = new Set<string>();
-  const hostRoots = found.flatMap((r) => { const real = realOr(r.dir); if (!isDir(real) || isFilesystemRoot(real) || hostSeen.has(real)) return []; hostSeen.add(real); return [{ dir: real, source: r.source }]; });
+  const hostRoots = [...hostReported, ...found].flatMap((r) => { const real = realOr(r.dir); if (!isDir(real) || isFilesystemRoot(real) || hostSeen.has(real)) return []; hostSeen.add(real); return [{ dir: real, source: r.source }]; });
   return { roots, hostRoots, notes };
 }
 

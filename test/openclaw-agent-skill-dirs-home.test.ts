@@ -133,5 +133,26 @@ test('openclawExtraDirs parses skills.load.extraDirs safely: tilde, relative, de
       { dir: realpathSync(winTildeDir), source: 'openclaw-extra' },
       { dir: realpathSync(highDir), source: 'openclaw-extra' },
     ]);
+
+    // Gateway-reported workspaceDir and managedSkillsDir differing from local defaults are recorded in hostRoots
+    // and preserved across offline refreshes without resurrecting removed config extraDirs.
+    const gwWs = join(root, 'gw-workspace');
+    const gwManaged = join(root, 'gw-managed-skills');
+    mkdirSync(join(gwWs, 'skills'), { recursive: true });
+    mkdirSync(gwManaged, { recursive: true });
+    const online = openclawSkillRoots(
+      'main',
+      { via: 'gateway', workspaceDir: gwWs, managedSkillsDir: gwManaged, skills: [], listed: new Set(), visible: new Set() },
+      { roster: [] },
+    );
+    expect(online.hostRoots).toEqual([
+      { dir: realpathSync(join(gwWs, 'skills')), source: 'openclaw-workspace' },
+      { dir: realpathSync(gwManaged), source: 'openclaw-managed' },
+    ]);
+    writeFileSync(join(state, 'openclaw.json'), JSON.stringify({ skills: { load: { extraDirs: [] } } }));
+    const offline = openclawSkillRoots('main', null, { roster: [], prior: online.roots, priorHost: online.hostRoots });
+    expect(offline.roots).toContainEqual({ dir: realpathSync(join(gwWs, 'skills')), source: 'openclaw-workspace' });
+    expect(offline.roots).toContainEqual({ dir: realpathSync(gwManaged), source: 'openclaw-managed' });
+    expect(offline.roots.some((r) => r.source === 'openclaw-extra')).toBe(false);
   });
 });
