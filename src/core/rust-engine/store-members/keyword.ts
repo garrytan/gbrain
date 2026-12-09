@@ -87,6 +87,7 @@ type Member = 'searchKeyword' | 'searchKeywordChunks' | 'countKeywordPages' | 's
 /** Checks every option `member` gets, refusing one it cannot answer exactly, and returns the store options. */
 function keywordOptions(member: Member, query: string, opts: (SearchOpts & { timeoutMs?: number }) | undefined): Record<string, unknown> {
   if (typeof query !== 'string') refuseMember(member, 'a query that is not a string');
+  if (hasCJK(query)) refuseMember(member, 'a CJK query (follow-up keyword-cjk)');
   // Pages are found through the keyword index, whose postings the store builds with the English stemmer.
   if (getFtsLanguage() !== 'english') refuseMember(member, `the keyword index holds English postings; FTS language ${getFtsLanguage()}`);
   const o = (opts ?? {}) as Record<string, unknown>;
