@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -90,11 +91,12 @@ test('export capture preserves optional-union syntax inside literal types', () =
   const second = '"key?: string"';
   const helperPreservesLiteral = stripImportQualifiers(first) !== stripImportQualifiers(second);
 
-  const subpath = './export-surface-literal-probe';
-  const file = join(import.meta.dir, '..', 'src', 'core', 'export-surface-literal-probe.ts');
+  const fixtureName = `export-surface-literal-probe-${randomUUID()}`;
+  const subpath = `./${fixtureName}`;
+  const file = join(import.meta.dir, '..', 'src', 'core', `${fixtureName}.ts`);
   const exports = pkg.exports as Record<string, string>;
   try {
-    exports[subpath] = './src/core/export-surface-literal-probe.ts';
+    exports[subpath] = `./src/core/${fixtureName}.ts`;
     writeFileSync(file, `export type LiteralProbe = ${first};\n`);
     const before = typeSurface()[subpath];
     writeFileSync(file, `export type LiteralProbe = ${second};\n`);
@@ -112,6 +114,13 @@ test('import qualifier normalization preserves literal contents and union spelli
   expect(stripImportQualifiers('__@Thing@7')).toBe('[Thing]');
   expect(stripImportQualifiers('"__@Thing@7"')).toBe('"__@Thing@7"');
   expect(stripImportQualifiers('"second" | "first"')).toBe('"first" | "second"');
+});
+
+test('import qualifier normalization preserves interpolated template literals', () => {
+  expect(stripImportQualifiers('`prefix ${string} key?: string | undefined`'))
+    .toBe('`prefix ${string} key?: string | undefined`');
+  expect(stripImportQualifiers('`prefix ${string} "second" | "first"`'))
+    .toBe('`prefix ${string} "second" | "first"`');
 });
 
 test('canonical type spelling treats nested Array syntax as equivalent', () => {

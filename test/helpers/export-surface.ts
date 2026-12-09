@@ -60,9 +60,18 @@ const FLAGS =
  * pinned.
  */
 export function stripImportQualifiers(text: string): string {
+  if (hasInterpolatedTemplateLiteral(text)) return text;
   const withoutImports = stripCheckerImportQualifiers(text);
   return normalizeOutsideLiteralTokens(withoutImports, (safeText, literalToken) =>
     normalizeLiteralUnionOrder(canonicalOptionalUndefined(safeText.replace(/__@([A-Za-z0-9_$]+)@\d+/g, '[$1]')), literalToken));
+}
+
+function hasInterpolatedTemplateLiteral(text: string): boolean {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    if (kind === ts.SyntaxKind.TemplateHead || kind === ts.SyntaxKind.TemplateMiddle) return true;
+  }
+  return false;
 }
 
 function stripCheckerImportQualifiers(text: string): string {
