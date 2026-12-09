@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { OauthClientInsert } from '../src/core/engine-sql/oauth-clients.ts';
+import type { OauthClientGrantPersist } from '../src/core/engine-sql/client-grants.ts';
 import { readSharedFromColumns } from '../src/core/grants/model.ts';
 
 let engine: PGLiteEngine;
@@ -20,6 +21,16 @@ const policyChanges = (ruleId: string, prefix: string, pending: string[] = []) =
   pending,
   revision: 1,
   actor: 'fixture',
+});
+
+const grantPersist = (clientId: string): OauthClientGrantPersist => ({
+  client_id: clientId, expected_revision: 0, scope: 'read', source_id: null, federated_read: [], source_grant: 'none',
+  takes_holders: null, bound_slug_prefixes: null, allowed_operations: null, bound_tools: null, bound_source_id: null,
+  bound_brain_id: null, delegated_slug_prefixes: null, delegated_namespace: 'job', bound_max_concurrent: 1,
+  budget_usd_per_day: null, surface: null, surface_set_by: null, token_ttl: null, grant_profile: null,
+  grant_revision: 1, grant_repair_reasons: [], private_pages: 'granted_sources', private_facts: 'granted_sources',
+  legacy_jobs: { brain_id: null, federated_read: [], scopes: ['read'], allowed_operations: null, max_concurrent: 1, budget_usd_per_day: null },
+  audit: { actor: 'fixture', action: 'fixture', before_grant: '{}', after_grant: '{}' },
 });
 
 async function policySource(sourceId: string): Promise<void> {
@@ -109,6 +120,25 @@ describe('direct auth members retain their compound-write contracts', () => {
 
     const rows = await engine.executeRaw<{ token_type: string }>('SELECT token_type FROM oauth_tokens WHERE token_hash = $1', ['part5-oauth-duplicate']);
     expect(rows).toEqual([]);
+  });
+
+  test('persistOauthClientGrant rolls back its grant and audit when a private-axis write is interrupted', async () => {
+    const clientId = 'part5-grant-persist';
+    await engine.insertOauthClient({ client_id: clientId, client_name: clientId });
+    const executeRaw = engine.executeRaw;
+    engine.executeRaw = async function(this: BrainEngine, sql, params) {
+      if (/UPDATE oauth_clients SET private_pages/.test(sql)) throw new Error('simulated private-axis failure');
+      return executeRaw.call(this, sql, params);
+    } as BrainEngine['executeRaw'];
+    try {
+      await expect(engine.persistOauthClientGrant(grantPersist(clientId))).rejects.toThrow('simulated private-axis failure');
+    } finally {
+      engine.executeRaw = executeRaw;
+    }
+    const [client] = await engine.executeRaw<{ grant_revision: number; private_pages: string; private_facts: string }>(
+      'SELECT grant_revision, private_pages, private_facts FROM oauth_clients WHERE client_id = $1', [clientId]);
+    expect(client).toEqual({ grant_revision: 0, private_pages: 'none', private_facts: 'none' });
+    expect(await engine.executeRaw('SELECT 1 FROM oauth_grant_audit WHERE client_id = $1', [clientId])).toEqual([]);
   });
 
   test('insertOauthClient preserves supplied read-shared revision while null and omitted stamps stay off', async () => {

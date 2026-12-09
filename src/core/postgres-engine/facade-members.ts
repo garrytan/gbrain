@@ -634,7 +634,9 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     deleteOauthClientTokens(clientId: string) { return oauthRevocation.deleteOauthClientTokens(this, clientId); }
     deleteOauthTokenByHash(hash: string, clientId: string) { return oauthRevocation.deleteOauthTokenByHash(this, hash, clientId); }
     listAccessTokenRows() { return clientGrants.listAccessTokenRows(this); }
-    persistOauthClientGrant(grant: OauthClientGrantPersist) { return clientGrants.persistOauthClientGrant(this, grant); }
+    persistOauthClientGrant(grant: OauthClientGrantPersist) {
+      return this._pageTransaction ? clientGrants.persistOauthClientGrant(this, grant) : this.transaction(tx => tx.persistOauthClientGrant(grant));
+    }
     readLatestCatalogProvenanceAudit(clientId: string) { return clientGrants.readLatestCatalogProvenanceAudit(this, clientId); }
     deleteSourceRecord(sourceId: string, opts?: { expiredArchiveOnly?: boolean }) { return sourcesImpl.deleteSourceRecord(this.autocommitSql, sourceId, opts); }
     async deletePurgedSlugStoreRows(sourceId: string, slugs: readonly string[], opts?: { ifPresent?: boolean }) { return purgeSlugStores.deletePurgedSlugStoreRows(this, sourceId, slugs, opts); }
