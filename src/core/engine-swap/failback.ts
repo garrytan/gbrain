@@ -197,10 +197,10 @@ async function reverseFingerprints(primary: BrainEngine): Promise<'pass'> {
   // code points, only a stored fact holding one fingerprints differently; with no differing code point, any corpus
   // mismatch is unexplained and refuses.
   const affected = probe.differing_code_points_total > 0
-    ? probe.facts_with_differing_code_points > 0 || probe.fact_purges_unverifiable > 0
+    ? probe.facts_with_differing_code_points > 0 || (probe.fact_purges_unverifiable ?? 0) > 0
     : probe.corpus_mismatches > 0;
   if (affected) {
-    const purges = probe.fact_purges_unverifiable > 0
+    const purges = (probe.fact_purges_unverifiable ?? 0) > 0
       ? `; ${probe.fact_purges_unverifiable} purged fact tombstone(s) cannot be checked because they retain only a claim hash`
       : '';
     throw swapRefusal('fingerprint_semantics_differ',
