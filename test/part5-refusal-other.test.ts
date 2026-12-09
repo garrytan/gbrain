@@ -16,6 +16,11 @@ import { symbolLanguages, supportedChunkIds } from '../src/core/code-intel/recur
 import { staleAtoms } from '../src/core/repair/stale-atoms.ts';
 import { planEvents, planAliases, planNamed } from '../src/core/repair/visibility.ts';
 import { countReasons } from '../src/core/repair/open-facts.ts';
+import { planWindow } from '../src/core/repair/open-facts.ts';
+import { tightenDatabaseFacts } from '../src/core/repair/visibility.ts';
+import { runClaimConflicts } from '../src/core/facts/claim-conflicts.ts';
+import { claimChronicleRow } from '../src/core/chronicle/execute.ts';
+import type { ChronicleLedgerRow } from '../src/core/chronicle/contract.ts';
 import { countConversationPipelinePages, countLegacyUnknownBySource } from '../src/core/engine-sql/doctor-facts-trust.ts';
 import { readPurgeSourceLocalPath, listGitEffectsCarryingReason } from '../src/core/engine-sql/facts-purge.ts';
 import { openRustBrain, removeBrainDir, type RustBrainDir } from './engine-parity/rust-arm.ts';
@@ -142,6 +147,21 @@ describe('Part 5 legacy refusal product paths', () => {
       ['countOpenFactReasons', () => countReasons(rust.engine, selection)],
     ];
     for (const [member, run] of cases) expectRawSqlMember(await refusalOf(run), member);
+  });
+
+  test('operation-level guards retain SQL results and named Rust losses', async () => {
+    const selection = { source_id: 'default', created_before: new Date(0).toISOString(), classes: [], ids: null, ids_file: null, after: 0, undo: null };
+    const row = { source_id: 'default', page_id: 1, content_hash: 'missing', extractor_version: 2, slug: 'missing', state: 'pending' } as ChronicleLedgerRow;
+    for (const engine of [sql, postgres]) {
+      expect(await planWindow(engine, selection, 1, null)).toEqual([]);
+      expect(await tightenDatabaseFacts(engine, 'default', [])).toEqual([]);
+      expect(await claimChronicleRow(engine, row)).toBeNull();
+      expect((await runClaimConflicts(engine, { dryRun: true })).status).toBeDefined();
+    }
+    expectRawSqlMember(await refusalOf(() => planWindow(rust.engine, selection, 1, null)), 'listOpenFactsWindow');
+    expectRawSqlMember(await refusalOf(() => tightenDatabaseFacts(rust.engine, 'default', [])), 'tightenDatabaseFactVisibility');
+    expectRawSqlMember(await refusalOf(() => claimChronicleRow(rust.engine, row)), 'chronicleStore');
+    expectRawSqlMember(await refusalOf(() => runClaimConflicts(rust.engine, { dryRun: true })), 'listActiveSourceIds');
   });
 
   test('legacy raw-read helpers preserve callback mode and accept real engines', async () => {

@@ -253,7 +253,7 @@ export function aliasOnlyPagesSql(p: string): string {
 export const FACT_VISIBILITY_INTENT = 'managed_maintenance_tighten_fact_visibility';
 
 /** Database-only rows still world and unfenced become private; the compare runs in the UPDATE, which locks the row. */
-const tightenDatabaseFacts = (tx: BrainEngine, sourceId: string, ids: number[]) => {
+export const tightenDatabaseFacts = (tx: BrainEngine, sourceId: string, ids: number[]) => {
   requireLegacyPart5Sql(tx, 'tightenDatabaseFactVisibility');
   return tx.executeRaw<{ id: number | string }>(
   `UPDATE facts SET visibility='private' WHERE source_id=$1 AND id=ANY($2::bigint[]) AND visibility='world' AND row_num IS NULL AND expired_at IS NULL RETURNING id`,
