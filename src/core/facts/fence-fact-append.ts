@@ -313,13 +313,13 @@ export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteR
   const content = serializePageToMarkdown({ ...base, ...next }, snapshot.tags);
   const prepared = await preparePageMutation(engine, { ...row, slug, page_id: snapshot.page.id,
     intent: { ...row.intent, content, expected_revision: snapshot.revision, force: false } }, config, undefined, signal, { unprojected: true, ...(retire.multiPageTargets ? { multiPageTargets: true } : {}) });
-  return { slug, pageId: snapshot.page.id, observedRevision: prepared.observedRevision, mutation: prepared, ...(prepared.file ? { file: prepared.file } : {}),
-    ...(prepared.validate ? { validate: (tx: BrainEngine) => prepared.validate!(tx) } : {}),
-    apply: async (tx, preimage) => {
-      const receipt = await prepared.apply(tx, preimage);
-      if (clearHold && !prepared.noop) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: row.source_id, ownerKey: fenceOwnerKey(slug) });
-      return receipt;
-    } };
+  const apply: PreparedMutation['apply'] = async (tx, preimage) => {
+    const receipt = await prepared.apply(tx, preimage);
+    if (clearHold && !prepared.noop) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: row.source_id, ownerKey: fenceOwnerKey(slug) });
+    return receipt;
+  };
+  return { slug, pageId: snapshot.page.id, observedRevision: prepared.observedRevision, mutation: { ...prepared, apply }, ...(prepared.file ? { file: prepared.file } : {}),
+    ...(prepared.validate ? { validate: (tx: BrainEngine) => prepared.validate!(tx) } : {}), apply };
 }
 
 

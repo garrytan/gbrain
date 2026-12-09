@@ -136,19 +136,9 @@ export async function resolveImportFences(input: {
  */
 export async function normalizeTargetFences(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'isFolderRestricted'>, input: StoredPageInput & { kind: FenceKind }): Promise<{ page: FencePage; fixes: FenceFix[] }> {
   const { page, step } = await storedPageStep(engine, input);
-  const own = (fence: FenceKind) => fence === input.kind;
-  if (step.status === 'normalized') {
-    if (!step.fixes.some(fix => own(fix.fence))) return { page, fixes: [] };
-    if (!step.fixes.some(fix => !own(fix.fence))) return { page: step.page, fixes: step.fixes };
-    const other = step.fixes.filter(fix => !own(fix.fence));
-    const defect = scanCanonicalFences(page).defects.find(d => !own(d.fence));
-    const first = other[0]!;
-    throw targetFenceRefusal(
-      defect ?? { fence: first.fence, section: first.section, reason: 'unparseable', rows: first.row === null ? [] : [first.row], columns: first.column === null ? [] : [first.column], line: first.line },
-      input.slug, input.sourceId, fenceIssuesWire(other) as unknown as Array<Record<string, unknown>>,
-    );
-  }
+  if (step.status === 'normalized') return { page: step.page, fixes: step.fixes };
   if (step.status === 'clean') return { page, fixes: [] };
+  const own = (fence: FenceKind) => fence === input.kind;
   if (!step.issues.some(issue => own(issue.fence)) && !step.fixable.some(fix => own(fix.fence)) && !scanCanonicalFences(page).defects.some(d => own(d.fence))) return { page, fixes: [] };
   const mine = step.issues.filter(issue => own(issue.fence));
   const location = mine.length ? residualLocation(mine) : step.location;
