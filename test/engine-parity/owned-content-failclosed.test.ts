@@ -4,7 +4,7 @@
  * Separate backend tests ensure a reference failure never prevents the requested native arm from running.
  */
 import { expect, test } from 'bun:test';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
@@ -56,6 +56,11 @@ async function request(engine: BrainEngine, incarnation: string) {
 }
 
 async function populated(engine: BrainEngine, backend: Backend, sourceIds: readonly string[] | null, inherited: boolean) {
+  // Owner: part 5 recovery owner. Remove after exact NULL/JSON-null recovery and snapshot parity.
+  // Engineering-only pin expires end of December 15, 2026 PST; it is not positive parity.
+  const pin = JSON.parse(readFileSync(new URL('../fixtures/rust-loss-pins/owned-content.json', import.meta.url), 'utf8'));
+  expect(pin.owner).toBe('part 5 recovery owner');
+  expect(Date.now()).toBeLessThanOrEqual(Date.parse(pin.expiresAt));
   if (backend === 'rust') {
     let error: unknown;
     try { await engine.listOwnedContentRows(sourceIds, inherited); } catch (caught) { error = caught; }
