@@ -51,6 +51,8 @@ import type { ExactScanOpts } from '../search/exact-scan.ts';
 import * as gitHoldsImpl from '../engine-sql/git-holds.ts';
 import * as memoryMutationReads from '../engine-sql/memory-mutation-reads.ts';
 import * as listReadsImpl from '../engine-sql/list-reads.ts';
+import * as embeddingCatalogImpl from '../engine-sql/embedding-catalog.ts';
+import * as contentSetupImpl from '../engine-sql/content-setup.ts';
 import * as purgeReceiptImpl from '../engine-sql/purge-receipt.ts';
 import * as fenceHoldsImpl from '../engine-sql/fence-holds.ts';
 import * as remirrorEffects from '../engine-sql/segmented-mirror-effects.ts';
@@ -477,6 +479,12 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readFactActivity(id: number, sourceId: string) { return factsTrustImpl.readFactActivity(this.rawRead, id, sourceId); }
     readCurrentWriteTrust() { return transactionSettingsImpl.readCurrentWriteTrust(unscopedExecutor(this.engineSql, 'transaction settings: write trust read ran through the transaction executeRaw')); }
     listLiveSlugSourceIds(slug: string) { return listReadsImpl.listLiveSlugSourceIds(this.rawRead, slug); }
+    readChunkVectorColumn(column: string) { return embeddingCatalogImpl.readChunkVectorColumn(this.rawRead, column); }
+    readEmbeddingIdentity() { return embeddingCatalogImpl.readEmbeddingIdentity(this.rawRead, () => this.getConfig('embedding_model')); }
+    listEmbeddingStores() { return embeddingCatalogImpl.listEmbeddingStores(this.rawRead); }
+    hasStoredVectors(store: embeddingCatalogImpl.EmbeddingStore) { return embeddingCatalogImpl.hasStoredVectors(this.rawRead, store); }
+    readFreshContentDatabase() { return contentSetupImpl.readFreshContentDatabase(this.rawRead); }
+    readContentSetupSource(sourceId: string) { return contentSetupImpl.readContentSetupSource(this.rawRead, sourceId); }
     listDerivationClaimForms(claims: readonly string[]) { return purgeReceiptImpl.listDerivationClaimForms(this, claims); }
     listFenceRetireCandidates(target: factsImpl.FenceProjectionTarget) {
       return factsImpl.listFenceRetireCandidates(unscopedExecutor(this.engineSql, 'fence projection: fact read ran unscoped through executeRaw'), target);

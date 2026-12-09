@@ -187,6 +187,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'nextLivePageAfter',
   'readDerivationPurgeState',
   'readDatabaseClock',
+  'hasStoredVectors', 'listEmbeddingStores', 'readChunkVectorColumn', 'readEmbeddingIdentity', 'readFreshContentDatabase', 'readContentSetupSource',
   'hasSegmentStorage', 'listRevivalPages',
   'readSyncAdmissionSettingRow',
   'listActiveFactsForEntity', 'readFactSubject',

@@ -36,6 +36,10 @@ export const CONTENT_MEMBERS = {
   readSegmentedEmbedPage: 'page_body',
   deleteRewrittenSegmentDerivations: 'page_body',
   hasUnsealedPages: 'chunks',
+  hasStoredVectors: 'embeddings',
+  listEmbeddingStores: 'embeddings',
+  readChunkVectorColumn: 'embeddings',
+  readEmbeddingIdentity: 'embeddings',
   readPageEmbeddingBudget: 'pages', // held: no Rust store member yet; served later as 'embeddings'
   recordPageEmbeddingHold: 'pages', // held: no Rust store member yet; served later as 'embeddings'
   openPageEmbeddingHold: 'pages', // held: no Rust store member yet; served later as 'embeddings'

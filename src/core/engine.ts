@@ -467,6 +467,7 @@ import type { BodyFlipInput, BodyFlipResult, BodyRegion, BodyStagingInput, BodyS
 import type { SegmentDerivationInput, SegmentDerivationKind, SegmentDerivationRow } from './page-body/derivations.ts';
 import type { SegmentRegionHit, SegmentRegionRow } from './engine-sql/segmented-regions.ts';
 import type { ListReadMembers } from './engine-members/list-reads.ts';
+import type { SetupIdentityMembers } from './engine-members/setup-identity.ts';
 import type { Part5FacadeMembers } from './engine-members/part5-facade-members.ts';
 import type { C1PrivacyMembers } from './engine-members/c1-privacy.ts';
 import type { C1CountMembers } from './engine-members/c1-count.ts';
@@ -1005,7 +1006,7 @@ export interface SourceRecordRow {
   created_at: Date; archived?: boolean; newest_content_at?: Date | null;
 }
 
-export interface BrainEngine extends Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers {
+export interface BrainEngine extends Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, SetupIdentityMembers, ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
   readonly kind: 'postgres' | 'pglite' | 'rust';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind

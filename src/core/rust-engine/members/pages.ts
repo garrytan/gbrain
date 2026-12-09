@@ -27,6 +27,8 @@ export const PAGES_MEMBERS = {
   listLiveSlugSourceIds: 'pages',
   nextLivePageAfter: 'pages',
   readDatabaseClock: 'pages',
+  readFreshContentDatabase: 'sources',
+  readContentSetupSource: 'sources',
   listRevivalPages: 'pages',
   advanceSyncCheckpoint: 'sources',
   readAdmittedWriteRequests: 'persistence_journal',
