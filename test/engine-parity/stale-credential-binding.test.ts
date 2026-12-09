@@ -72,8 +72,8 @@ parityTest('a rebound credential snapshot cannot validate readers as its replace
   await ensureMember(engine, BOB);
   await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB });
   const out = await call(engine, 'put_page', { slug: 'notes/for-bob', content: '---\ntitle: Bob\nreadable_by: [bob-example]\n---\nBody.' }, auth);
-  expect(out.text).toContain('readable_by_invalid');
-  expect(out.text).toContain('readable_by would leave this page unreadable by this connection.');
+  expect(out.text).toContain('member_mismatch');
+  expect(out.text).toContain('The call claimed a member other than the one its credential is bound to, so nothing ran.');
   expect(out).toEqual({ isError: true, text: expect.not.stringContaining(BOB) });
   return { refused: out.isError };
 });
@@ -103,7 +103,8 @@ parityTest('a rebind between dispatch identity and reader admission cannot name 
   await ensureMember(engine, BOB);
   const out = await call(hooked, 'put_page', { slug: 'notes/race', content: '---\ntitle: Race\nreadable_by: [bob-example]\n---\nBody.' }, auth);
   expect(rebound).toBe(true);
-  expect(out.text).toContain('readable_by_invalid');
+  expect(out.text).toContain('member_mismatch');
+  expect(out.text).toContain('The call claimed a member other than the one its credential is bound to, so nothing ran.');
   expect(out).toEqual({ isError: true, text: expect.not.stringContaining(BOB) });
   return { refused: out.isError };
 });
@@ -116,7 +117,8 @@ parityTest('a rebound labelled-only replacement cannot broaden a stale writer sn
   await engine.setAccessMemberLabelledOnly(BOB, true);
   await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB });
   const out = await call(engine, 'put_page', { slug: 'notes/labelled-replacement', content: '---\ntitle: Replacement\nreadable_by: [bob-example]\n---\nBody.' }, auth);
-  expect(out.text).toContain('readable_by_invalid');
+  expect(out.text).toContain('member_mismatch');
+  expect(out.text).toContain('The call claimed a member other than the one its credential is bound to, so nothing ran.');
   expect(out).toEqual({ isError: true, text: expect.not.stringContaining(BOB) });
   return { refused: out.isError };
 });

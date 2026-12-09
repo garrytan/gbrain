@@ -128,19 +128,28 @@ export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: O
     || typeof auth.member.id !== 'string' || !Array.isArray(auth.member.groups) || !auth.member.groups.every(g => typeof g === 'string'))) throw refused('member_mismatch', name);
   const bound = await memberIdentityFor(engine, { principal });
   const claimed = callerAccessRecord();
-  if (auth.member !== undefined && sorted(auth.member ? identityFor(auth.member.id, auth.member.groups) : []) !== sorted(bound)) {
-    const id = await engine.readCredentialMemberId({ kind: principal.kind === 'oauth_client' ? 'client' : 'token', id: principal.id });
-    const member = id === null ? null : await engine.readLiveMember('member', id);
-    // Fail closed: a stale caller snapshot never promotes its call to the replacement member. Only a frame with no
-    // caller access record (a member key's session) resolves to the live binding; the reader and scope checks then
-    // answer with the same refusals the SQL/embedded engines give (readable_by_invalid, requester_scope_required).
-    if (claimed !== null) return;
-    const current = { ...auth, member: member ? { id: member.id, groups: member.groups } : null } as AuthInfo;
-    const access = await storedRecord(engine, principal, claimed ?? { audience: null, actor: null } as CallerAccess, op,
-      typeof transport === 'string' ? transport : 'http', name);
-    return { auth: current, access, claimed: auth.member, bound: current.member };
+  const claim: readonly string[] | null | undefined = auth.member && typeof auth.member === 'object'
+    ? identityFor(auth.member.id, auth.member.groups) : auth.member === null ? null : undefined;
+  const storedAccess = async () => storedRecord(engine, principal, claimed ?? { audience: null, actor: null } as CallerAccess, op,
+    typeof transport === 'string' ? transport : 'http', name);
+  if (claim !== undefined) {
+    // (b) A rebind or a null-member claim never promotes and never keeps the raw caller snapshot: member_mismatch.
+    const claimMember = claim === null ? null : claim?.find(identity => identity.startsWith('member:'))?.slice('member:'.length) ?? null;
+    const boundMember = bound.find(identity => identity.startsWith('member:'))?.slice('member:'.length) ?? null;
+    if (claimMember === null || boundMember === null || claimMember !== boundMember) throw refused('member_mismatch', name);
+    // (a) Same-member drift (a revoked group) always narrows against the live record and never keeps the group.
+    if (sorted(claim ?? undefined) !== sorted(bound)) {
+      const own = await storedAccess();
+      if (claimed !== null && !narrows(claimed, own)) throw refused('access_mismatch', name);
+      const live = { id: boundMember, groups: bound.filter(i => i.startsWith('group:')).map(i => i.slice('group:'.length)) };
+      return { auth: { ...auth, member: live } as AuthInfo, access: own, claimed: auth.member, bound: live };
+    }
   }
-  if (claimed === null) return;
-  const own = await storedRecord(engine, principal, claimed, op, typeof transport === 'string' ? transport : 'http', name);
-  if (!narrows(claimed, own)) throw refused('access_mismatch', name);
+  // (c) A frame without a caller access record still runs under the stored record's narrowing flags (labelledOnly,
+  // folderCoverage, hidePrivate); the member claim above was answered from the live binding, so nothing promotes a
+  // frame to a binding the caller did not prove. A member-key session always carries its record (frame-access.ts,
+  // session.ts), so a record-less frame is never a member-key session.
+  const own = await storedAccess();
+  if (claimed !== null && !narrows(claimed, own)) throw refused('access_mismatch', name);
+  return { auth, access: own, claimed: null, bound: null };
 }

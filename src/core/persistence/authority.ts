@@ -71,12 +71,8 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   const actingFor: WriteAuthority['actingFor'] = access?.actor ? { ...access.actor } : access?.audience?.length ? [...access.audience] : undefined;
   const boundMember = principal.kind === 'legacy_token' || principal.kind === 'oauth_client'
     ? await ctx.engine.readCredentialMemberId({ kind: principal.kind === 'legacy_token' ? 'token' : 'client', id: principal.id }) : null;
-  // A stale caller snapshot must not resolve to the credential's replacement member: the snapshot's own member claim
-  // either matches the live binding or the write resolves to nobody (receipts stay unreadable, writes refuse).
-  const claimedMember = ctx.auth?.member && typeof ctx.auth.member === 'object' ? ctx.auth.member.id : null;
-  if (claimedMember !== null && claimedMember !== boundMember) {
-    deny('The caller snapshot names a member this credential is no longer bound to.');
-  }
+  // D1(d): the snapshot identity check also runs in page admission, before reader validation answers first.
+  await assertCallerSnapshotLive(ctx);
   const a: WriteAuthority = {
     ...(ctx.agentLabel ? { agentLabel: ctx.agentLabel } : {}),
     version: 1, principal, remote: ctx.remote !== false, sourceId, sourceIncarnation,
@@ -408,4 +404,35 @@ export async function authorizeTakeHolder(engine: AuthorityEngine, authority: Wr
     current = row.takes_holders == null ? ['world'] : strings(row.takes_holders) ? row.takes_holders : [];
   }
   if (!current.includes(holder)) deny('The current holder grant excludes this write.');
+}
+
+/**
+ * D1(d): a caller snapshot's member claim must match the credential's full sorted live identity (member id and
+ * groups), or the call refuses before anything runs. A null member claim with a live binding refuses too, and page
+ * admission runs the same check so a stale snapshot never reaches reader validation with a different answer.
+ */
+export async function assertCallerSnapshotLive(ctx: OperationContext): Promise<void> {
+  const principal = ctx.auth?.principal as { kind?: unknown; id?: unknown } | undefined;
+  if (!principal || (principal.kind !== 'legacy_token' && principal.kind !== 'oauth_client') || typeof principal.id !== 'string') return;
+  const claim = ctx.auth?.member;
+  if (claim === undefined) return;
+  const claimedIdentity = claim === null ? [] : claim && typeof claim === 'object' && typeof (claim as { id?: unknown }).id === 'string'
+    ? sortedIdentityFor((claim as { id: string }).id, Array.isArray((claim as { groups?: unknown[] }).groups) ? (claim as { groups: string[] }).groups : []) : null;
+  if (claimedIdentity === null) return;
+  const boundMember = await ctx.engine.readCredentialMemberId({ kind: principal.kind === 'legacy_token' ? 'token' : 'client', id: principal.id });
+  const live = boundMember === null ? [] : await liveIdentityFor(ctx.engine, boundMember);
+  if (claimedIdentity.join('\u0000') !== live.join('\u0000')) {
+    throw opError('permission_denied', 'The call claimed a member other than the one its credential is bound to, so nothing ran.',
+      'Inspect the current writer registration and source/operation grants.', { reason: 'member_mismatch', retryable: false });
+  }
+}
+
+/** The caller snapshot's identity strings in store order, so group drift and rebinds compare byte for byte. */
+function sortedIdentityFor(id: string, groups: readonly string[]): string[] {
+  return [`member:${id}`, ...groups.map(group => `group:${group}`)].sort();
+}
+
+async function liveIdentityFor(engine: { readLiveMember?: unknown }, id: string): Promise<string[]> {
+  const member = await (engine.readLiveMember as (kind: 'member', id: string) => Promise<{ id: string; groups: string[] } | null>)('member', id);
+  return member === null ? [] : sortedIdentityFor(member.id, member.groups);
 }
