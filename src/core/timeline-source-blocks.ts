@@ -2,6 +2,7 @@ import type { BrainEngine } from './engine.ts';
 import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from './timeline-citations.ts';
 import { findTimelineSourceDelimiter } from './link-extraction.ts';
 import { protectedRegions } from './fence-scan.ts';
+import { StringDecoder } from 'node:string_decoder';
 import { remoteTargetHidden } from './persistence/page-visibility.ts';
 import { PROTECTED_PAIRS } from './remote-body.ts';
 
@@ -58,6 +59,7 @@ export function citationCandidatePresent(body: string): boolean {
 /** Every citation source slug a stream of body bytes names. A fenced code block is skipped, like sourceBlocks does. */
 export async function streamCitationSources(read: (bytes: number) => Promise<Uint8Array | null>): Promise<string[]> {
   const sources = new Set<string>();
+  const utf8 = new StringDecoder('utf8'); // a multibyte character split across reads never corrupts a line
   let carry = '';
   let fence = false;
   const line = (text: string) => {
@@ -70,11 +72,12 @@ export async function streamCitationSources(read: (bytes: number) => Promise<Uin
     if (at > 0) sources.add(rest.slice(0, at).trim());
   };
   for (let chunk: Uint8Array | null; (chunk = await read(1 << 20)) !== null;) {
-    carry += Buffer.from(chunk).toString('utf8');
+    carry += utf8.write(Buffer.from(chunk));
     const lines = carry.split('\n');
     carry = lines.pop() ?? '';
     for (const text of lines) line(text);
   }
+  carry += utf8.end();
   if (carry) line(carry);
   return [...sources];
 }
