@@ -256,11 +256,11 @@
 # sync_routing_notifier_direct: 2/2
 # sync_routing_job_admission_direct: 1/1
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
-resolveFrozenHits	c1a_page_delivery	yes	1	no	yes	yes	serves
-probeTargetRows	c1a_page_delivery	yes	1	no	yes	yes	serves
+resolveFrozenHits	c1a_page_delivery	yes	2	no	yes	yes	serves
+probeTargetRows	c1a_page_delivery	yes	2	no	yes	yes	serves
 readWindowChunk	c1a_page_delivery	yes	1	no	yes	yes	serves
 countPageChunks	c1a_page_delivery	yes	1	no	yes	yes	serves
-readStoredSlugSpellings	c1a_page_delivery	yes	1	no	yes	yes	serves
+readStoredSlugSpellings	c1a_page_delivery	yes	2	no	yes	yes	serves
 readRetirementHop	c1a_page_delivery	yes	1	no	yes	yes	serves
 countPendingProjectionPages	c1a_readiness	yes	2	no	yes	yes	serves
 projectionRebuildProgress	c1a_readiness	yes	1	no	yes	yes	serves
@@ -443,7 +443,7 @@ listTimelineVersionWitnesses	timeline_versions_direct	yes	2	no	yes	yes	serves
 deletePurgedSlugHolds	slug_purge_direct	yes	1	no	yes	yes	serves
 listPageSecretOccurrences	slug_purge_direct	yes	1	no	yes	yes	refuses:pages
 deletePurgedSlugStoreRows	slug_purge_direct	yes	1	no	yes	yes	serves
-deleteSourceRecord	source_delete_direct	yes	2	no	yes	yes	serves
+deleteSourceRecord	source_delete_direct	yes	3	no	yes	yes	serves
 readLatestCatalogProvenanceAudit	grant_persist_direct	yes	2	no	yes	yes	serves
 persistOauthClientGrant	grant_persist_direct	yes	2	no	yes	yes	serves
 listAccessTokenRows	token_rows_direct	yes	2	no	yes	yes	serves
@@ -492,9 +492,9 @@ listArchivedSourceRows	source_archive_direct	yes	2	no	yes	yes	serves
 archiveSource	source_archive_direct	yes	2	no	yes	yes	serves
 countSourcePages	source_page_count_direct	yes	2	no	yes	yes	serves
 listFactsForRelevance	fact_relevance_direct	yes	2	no	yes	yes	serves
-readPeoplePromotionReceipt	people_promotion_receipts	yes	2	no	yes	yes	serves
-listPendingPeoplePromotions	people_promotion_receipts	yes	2	no	yes	yes	serves
-insertPeoplePromotionReceipt	people_promotion_receipts	yes	2	no	yes	yes	serves
+readPeoplePromotionReceipt	people_promotion_receipts	yes	3	no	yes	yes	serves
+listPendingPeoplePromotions	people_promotion_receipts	yes	3	no	yes	yes	serves
+insertPeoplePromotionReceipt	people_promotion_receipts	yes	3	no	yes	yes	serves
 patchPeoplePromotionReceipt	people_promotion_receipts	yes	2	no	yes	yes	serves
 acquirePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
 releasePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
@@ -905,7 +905,7 @@ getPage	pages	yes	78	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	290	yes	yes	yes	serves
+putPage	pages	yes	293	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -966,9 +966,9 @@ slugsEndingIn	search_reads	yes	2	no	yes	yes	serves
 generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
-upsertChunks	chunks	yes	27	yes	yes	yes	serves
-sealChunks	chunks	yes	28	no	yes	yes	serves
-getChunks	chunks	yes	28	yes	yes	yes	serves
+upsertChunks	chunks	yes	28	yes	yes	yes	serves
+sealChunks	chunks	yes	29	no	yes	yes	serves
+getChunks	chunks	yes	29	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
 countStaleChunks	chunks	yes	7	no	yes	yes	serves
