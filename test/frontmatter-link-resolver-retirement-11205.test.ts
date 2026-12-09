@@ -3,9 +3,16 @@
  * redirect chains (with cycle and hop-limit guards) and refuses dead-end retired targets.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { extractFrontmatterLinks, makeResolver, type LinkExtractionPack } from '../src/core/link-extraction.ts';
+import { loadLinkPageMetadata, makeIndexedLinkResolver } from '../src/core/link-reconciliation.ts';
+import { runBackfillAttended } from '../src/core/repair/backfill-attended.ts';
+import { extractLinksFromFile } from '../src/commands/extract.ts';
+import { loadFsPageTypesWithRetirement } from '../src/commands/extract-tree.ts';
 
 let engine: PGLiteEngine;
 
@@ -34,16 +41,34 @@ beforeAll(async () => {
     ['teams/too-long-4', 'merged_into: teams/too-long-5'],
     ['teams/too-long-5', 'merged_into: teams/too-long-6'],
     ['teams/too-long-6', ''],
+    ['teams/noncanonical-only', 'canonical: false'],
+    ['teams/noncanonical-only-copy', ''],
     ['people/alice-example', ''],
     ['people/alice-old', 'merged_into: people/alice-example'],
+    ['people/email-live', 'email: real@example.com'],
+    ['people/email-alias', 'merged_into: people/email-live'],
+    ['people/multi-a', ''],
+    ['people/multi-a-old-1', 'merged_into: people/multi-a'],
+    ['people/multi-a-old-2', 'merged_into: people/multi-a'],
+    ['people/multi-a-old-3', 'merged_into: people/multi-a'],
+    ['people/multi-a-old-4', 'merged_into: people/multi-a'],
+    ['people/multi-b', ''],
   ];
   for (const [slug, extra] of defaultPages) {
     const type = slug.startsWith('people/') ? 'person' : 'concept';
     const title = slug === 'teams/dead-end-copy'
       ? 'Dead End'
-      : slug === 'people/alice-example' || slug === 'people/alice-old'
-        ? 'Alice Example'
-        : slug;
+      : slug === 'teams/noncanonical-only-copy'
+        ? 'teams/noncanonical-only'
+        : slug === 'people/alice-example' || slug === 'people/alice-old'
+          ? 'Alice Example'
+          : slug === 'people/email-live'
+            ? 'Email Live'
+            : slug === 'people/email-alias'
+              ? 'Email Alias'
+              : slug.startsWith('people/multi-')
+                ? 'Sam Duplicate'
+                : slug;
     await importFromContent(
       engine,
       slug,
@@ -143,5 +168,108 @@ describe('#11205 — frontmatter link resolver retirement redirect following', (
         originField: 'teams',
       }),
     ]);
+  });
+
+  test('target-less retired exact/dir-hint hit returns null and never fuzzy-matches sibling', async () => {
+    const resolver = makeResolver(engine, { mode: 'batch', sourceId: 'default' });
+    expect(await resolver.resolve('teams/noncanonical-only')).toBeNull();
+    expect(await resolver.resolve('noncanonical-only', 'teams')).toBeNull();
+  });
+
+  test('globalBasename never revives a dead-end or cyclic retired page after resolver refusal', async () => {
+    const resolver = makeResolver(engine, { mode: 'batch', sourceId: 'default' });
+    expect(await resolver.resolveBasenameMatches!('dead-end')).toEqual([]);
+    expect(await resolver.resolveBasenameMatches!('cycle-a')).toEqual([]);
+    expect(await resolver.resolveBasenameMatches!('alpha')).toEqual(['teams/alpha-canonical']);
+
+    const pack: LinkExtractionPack = {
+      link_types: [{ name: 'related_to', inference: { target_type: 'concept' } }],
+      frontmatter_links: [{ fields: ['related'], link_type: 'related_to', page_type: 'concept' }],
+    };
+    const res = await extractFrontmatterLinks(
+      'teams/beta-live',
+      'concept',
+      { related: ['[[dead-end]]', '[[cycle-a]]', '[[alpha]]'] },
+      resolver,
+      true,
+      pack,
+      () => 'concept',
+    );
+    expect(res.candidates.map(c => c.targetSlug)).toEqual(['teams/alpha-canonical']);
+    expect(res.unresolved.map(u => u.name)).toEqual(['[[dead-end]]', '[[cycle-a]]']);
+  });
+
+  test('resolveAttendance checks uniqueness past 4 retired alias rows and verifies canonical email', async () => {
+    const resolver = makeResolver(engine, { mode: 'batch', sourceId: 'default' });
+    // 4 retired aliases of multi-a + 1 live multi-b => ambiguous, must NOT guess multi-a
+    expect(await resolver.resolveAttendance!('Sam Duplicate', 'people')).toBeNull();
+
+    // Alias has no email, canonical target has real@example.com => wrong email must be refused, matching email succeeds
+    expect(await resolver.resolveAttendance!('Email Alias <wrong@example.com>', 'people')).toBeNull();
+    expect(await resolver.resolveAttendance!('Email Alias <real@example.com>', 'people')).toBe('people/email-live');
+  });
+
+  test('indexed reconciliation, backfill-attended, and FS extraction agree on live canonical targets', async () => {
+    // 1. makeIndexedLinkResolver (used by reconcileSourceLinks)
+    const metadata = await loadLinkPageMetadata(engine);
+    const indexed = makeIndexedLinkResolver(metadata, 'default');
+    expect(await indexed.resolve('Alpha', 'teams')).toBe('teams/alpha-canonical');
+    expect(await indexed.resolve('teams/beta')).toBe('teams/beta-live');
+    expect(await indexed.resolve('teams/hop-1')).toBe('teams/hop-3');
+    expect(await indexed.resolve('teams/dead-end')).toBeNull();
+    expect(await indexed.resolve('teams/cycle-a')).toBeNull();
+    expect(await indexed.resolveQualified!('source-b', 'teams/gamma')).toBe('teams/gamma-live');
+    expect(await indexed.resolveAttendance!('people/alice-old', 'people')).toBe('people/alice-example');
+    expect(await indexed.resolveAttendance!('Email Alias <wrong@example.com>', 'people')).toBeNull();
+    expect(await indexed.resolveAttendance!('Email Alias <real@example.com>', 'people')).toBe('people/email-live');
+    expect(await indexed.resolveBasenameMatches!('dead-end')).toEqual([]);
+
+    // 2. repair backfill-attended resolves retired person alias to live canonical person
+    await importFromContent(
+      engine,
+      'meetings/backfill-redirect-check',
+      '---\ntype: meeting\ntitle: Redirect Check\nattendees:\n  - people/alice-old\n---\n\n## Attendees\n- people/alice-old\n',
+      { noEmbed: true, sourceId: 'default' },
+    );
+    await runBackfillAttended(engine, { sourceId: 'default', apply: true });
+    const attRows = await engine.executeRaw<{ from_slug: string; to_slug: string }>(
+      `SELECT pf.slug AS from_slug, pt.slug AS to_slug
+       FROM links l
+       JOIN pages pf ON pf.id = l.from_page_id
+       JOIN pages pt ON pt.id = l.to_page_id
+       WHERE l.link_type = 'attended' AND pt.slug = 'meetings/backfill-redirect-check'`,
+    );
+    expect(attRows).toEqual([{ from_slug: 'people/alice-example', to_slug: 'meetings/backfill-redirect-check' }]);
+
+    // 3. FS extraction (extractLinksFromFile + loadFsPageTypesWithRetirement)
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-fs-retire-'));
+    try {
+      mkdirSync(join(dir, 'teams'), { recursive: true });
+      mkdirSync(join(dir, 'people'), { recursive: true });
+      const alphaPath = join(dir, 'teams/alpha.md');
+      const alphaLivePath = join(dir, 'teams/alpha-canonical.md');
+      const deadPath = join(dir, 'teams/dead-end.md');
+      const alicePath = join(dir, 'people/alice-example.md');
+      writeFileSync(alphaPath, '---\ntype: concept\ntitle: Alpha\nmerged_into: teams/alpha-canonical\n---\n');
+      writeFileSync(alphaLivePath, '---\ntype: concept\ntitle: Alpha Canonical\n---\n');
+      writeFileSync(deadPath, '---\ntype: concept\ntitle: Dead End\nmerged_into: teams/missing\n---\n');
+      const aliceMd = '---\ntype: person\ntitle: Alice Example\nrelated:\n  - teams/alpha\n  - teams/dead-end\n---\n';
+      writeFileSync(alicePath, aliceMd);
+      const files = [
+        { path: alphaPath, relPath: 'teams/alpha.md' },
+        { path: alphaLivePath, relPath: 'teams/alpha-canonical.md' },
+        { path: deadPath, relPath: 'teams/dead-end.md' },
+        { path: alicePath, relPath: 'people/alice-example.md' },
+      ];
+      const allSlugs = new Set(['teams/alpha', 'teams/alpha-canonical', 'teams/dead-end', 'people/alice-example']);
+      const pageTypes = loadFsPageTypesWithRetirement(files, null);
+      const fsLinks = await extractLinksFromFile(aliceMd, 'people/alice-example.md', allSlugs, {
+        includeFrontmatter: true,
+        pageTypes,
+      });
+      expect(fsLinks.map(l => l.to_slug)).toEqual(['teams/alpha-canonical']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

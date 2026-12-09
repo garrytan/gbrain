@@ -15,6 +15,7 @@ import type { BrainEngine, LinkBatchInput } from '../engine.ts';
 import type { PageType } from '../types.ts';
 import {
   buildPersonAttendanceIndex,
+  collapseRetiredAttendancePeople,
   type PersonAttendanceIndex,
 } from '../attendance-extraction.ts';
 import { beliefCoveredSources, unmanagedBeliefPoint } from '../belief/projection-point.ts';
@@ -162,8 +163,23 @@ async function loadSourceContext(engine: BrainEngine, sourceId: string): Promise
     loadActivePackForEngine(engine, { remote: false, sourceId }),
   ]);
   const pack = resolvedPack.manifest;
-  const personSlugs = new Set(peopleRows.map(p => p.slug));
-  const personRevisions = new Map(peopleRows.map(p => [p.slug, p.knowledge_revision ?? null]));
+  const collapsed = collapseRetiredAttendancePeople(peopleRows.map(p => ({
+    id: p.id,
+    slug: p.slug,
+    type: 'person',
+    title: p.title,
+    email: p.email,
+    emails: p.emails,
+    aliases: p.aliases,
+    extraAliases: Array.isArray(p.page_aliases) ? p.page_aliases.filter((v): v is string => typeof v === 'string') : undefined,
+    canonical: p.canonical,
+    status: p.status,
+    superseded_by: p.superseded_by,
+    merged_into: p.merged_into,
+  })));
+  const liveRows = peopleRows.filter(p => collapsed.retiredToLive.get(p.slug) === p.slug);
+  const personSlugs = new Set(liveRows.map(p => p.slug));
+  const personRevisions = new Map(liveRows.map(p => [p.slug, p.knowledge_revision ?? null]));
   const localRefIndex = buildSourceLocalReferenceIndex(peopleRows.map(p => ({
     slug: p.slug,
     source_id: sourceId,
@@ -172,19 +188,15 @@ async function loadSourceContext(engine: BrainEngine, sourceId: string): Promise
     aliases: p.aliases,
     knowledge_revision: p.knowledge_revision ?? '',
   })));
-  const index = buildPersonAttendanceIndex(peopleRows.map(p => ({
-    id: p.id,
-    slug: p.slug,
-    title: p.title,
-    email: p.email,
-    emails: p.emails,
-    aliases: p.aliases,
-    extraAliases: Array.isArray(p.page_aliases) ? p.page_aliases.filter((v): v is string => typeof v === 'string') : undefined,
-  })));
+  const index = buildPersonAttendanceIndex(collapsed.people);
   return {
     sourceId,
     index,
-    basenameMatches: name => localRefIndex.basenameMatches(name),
+    basenameMatches: name => [...new Set(
+      localRefIndex.basenameMatches(name)
+        .map(s => collapsed.retiredToLive.get(s) ?? null)
+        .filter((s): s is string => s !== null),
+    )],
     personSlugs,
     personRevisions,
     pack,

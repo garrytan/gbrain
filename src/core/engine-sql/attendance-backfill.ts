@@ -19,6 +19,10 @@ export interface BackfillPersonRow {
   emails: unknown;
   aliases: unknown;
   page_aliases: unknown;
+  canonical?: unknown;
+  status?: unknown;
+  superseded_by?: unknown;
+  merged_into?: unknown;
   knowledge_revision: string | null;
 }
 
@@ -82,6 +86,10 @@ export async function loadSourcePeopleForBackfill(
            p.frontmatter->'emails' AS emails,
            p.frontmatter->'aliases' AS aliases,
            pa.page_aliases,
+           p.frontmatter->'canonical' AS canonical,
+           p.frontmatter->'status' AS status,
+           p.frontmatter->'superseded_by' AS superseded_by,
+           p.frontmatter->'merged_into' AS merged_into,
            p.knowledge_revision::text AS knowledge_revision
     FROM pages p
     LEFT JOIN (

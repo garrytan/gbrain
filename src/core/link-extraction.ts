@@ -29,7 +29,7 @@ export { EXACT_SLUG_SHAPE_RE, exactSlugCandidates } from './exact-slug-candidate
 import { SLUG_WORD_CHARS, SLUG_VARIATION_SELECTORS_RE } from './cjk.ts';
 import { foldNonDecomposingLatin } from './latin-fold.ts';
 import { normalizeSlug } from './utils.ts';
-import { followRetirement, hasExplicitRedirect, isIdentityEntity, isRetiredPageFrontmatter, resolveLivePageSlug, retiredPageSql, sameEntityName } from './entities/resolve.ts';
+import { collapseSqlAttendanceMatches, isGlobalBasenameResolver, isIdentityEntity, isRetiredPageFrontmatter, markGlobalBasenameResolver, resolveLivePageSlug, retiredPageSql, sameEntityName } from './entities/resolve.ts';
 // #3190: pack-aware link typing. link-inference imports only manifest-v1
 // (zod) + redos-guard (node:vm) — no cycle back into this module.
 import type { SchemaPackManifest } from './schema-pack/manifest-v1.ts';
@@ -769,16 +769,19 @@ function makeTypeFor(slug: string, content: string, pageType: PageType, opts: Ex
   // fenced `## Timeline` never opens a range). idx is the link's position in
   // `content` (stripCodeBlocks and the wikilink mask are length-preserving,
   // so indices line up); idx < 0 / undefined keeps the old behavior.
-  const isAttendancePage = !isRetiredPageFrontmatter(opts.frontmatter) && isAttendanceOriginPage({ type: pageType, slug, frontmatter: opts.frontmatter });
+  const isRetiredOrigin = isRetiredPageFrontmatter(opts.frontmatter);
+  const isAttendancePage = isAttendanceOriginPage({ type: pageType, slug, frontmatter: opts.frontmatter });
   const suppressedRanges = rolePriorSuppressedRanges(stripCodeBlocks(content));
   const roleText = opts.roleText ?? roleTriggerText(content);
-  const attendanceRanges = isAttendancePage ? attendanceEvidenceRanges(content) : [];
+  const attendanceRanges = !isRetiredOrigin && isAttendancePage ? attendanceEvidenceRanges(content) : [];
   const statedType = statedRelationTypes(content, { ...opts.lineGrammar, declaredVerbs: pack?.link_types.map(lt => lt.name) });
   return (ctx, targetSlug, idx, sourceId, bodyReference = true) => {
     const explain = opts.explain;
     const decide = (linkType: string, why: Partial<LinkTypeExplanation> = {}, canonicalAttendance?: boolean) => {
-      explain?.({ target: targetSlug, index: idx, context: ctx, linkType, stated: null, packRule: null, rule: null, attachment: 'none', suppressed: [], prior: null, unit: null, ...why });
-      return canonicalAttendance ? { linkType, canonicalAttendance } : { linkType };
+      const finalType = isRetiredOrigin && linkType === 'attended' ? 'mentions' : linkType;
+      const finalCanonical = finalType === 'attended' ? canonicalAttendance : undefined;
+      explain?.({ target: targetSlug, index: idx, context: ctx, linkType: finalType, stated: null, packRule: null, rule: null, attachment: 'none', suppressed: [], prior: null, unit: null, ...why });
+      return finalCanonical ? { linkType: finalType, canonicalAttendance: finalCanonical } : { linkType: finalType };
     };
     const stated = bodyReference ? statedType(idx) : undefined; // a typed relation line wins (core/line-grammar.ts)
     if (stated && !(stated === 'attended' && isAttendancePage)) return decide(stated, { stated });
@@ -792,7 +795,7 @@ function makeTypeFor(slug: string, content: string, pageType: PageType, opts: Ex
       }
     }
     if (isAttendancePage) {
-      const inEvidence = bodyReference && idx !== undefined && hasAttendanceEvidence(attendanceRanges, idx);
+      const inEvidence = !isRetiredOrigin && bodyReference && idx !== undefined && hasAttendanceEvidence(attendanceRanges, idx);
       if (inEvidence && !(packOwnsAttendance && pack?.link_types.some(lt => lt.name === 'attended' && (lt.inference?.page_type || lt.inference?.target_type)))) {
         attendancePending.add(idx);
         if (!opts.targetType || targetType !== undefined) attendanceResolved.add(idx);
@@ -1791,7 +1794,22 @@ export function makeResolver(
     return idx;
   }
 
-  return {
+  const pageOpts = opts.sourceId ? { sourceId: opts.sourceId } : undefined;
+  const canonicalBasenameMatches = async (name: string): Promise<string[]> => {
+    if (!basenameMatches.has(name)) {
+      const raw = queryBasenameIndex(await ensureBasenameIndex(), name);
+      const out = new Set<string>();
+      for (const s of raw) {
+        const page = await engine.getPage(s, pageOpts); // gbrain-allow-unscoped-getpage: read-only retirement check on basename index hit
+        const live = page ? await resolveLivePageSlug(engine, s, page, opts.sourceId) : s;
+        if (live) out.add(live);
+      }
+      basenameMatches.set(name, [...out]);
+    }
+    return [...basenameMatches.get(name)!];
+  };
+
+  return markGlobalBasenameResolver({
     async resolveAttendance(name: string, dirHint?: string | string[]): Promise<string | null> {
       const sourceId = opts.sourceId ?? 'default';
       const parsed = parseAttendanceEntry(name);
@@ -1812,43 +1830,27 @@ export function makeResolver(
       const emailMatchSql = `($4::text <> '' AND (EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('email')}) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('emails')}) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4)))`;
       const exactSql = `(slug=ANY($2::text[]) OR ($3::text <> '' AND (${foldSql('title')}=$6 OR lower(title)=lower($3) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('aliases')}) al WHERE lower(al)=lower($3) OR ${foldSql('al')}=$6) OR ($6::text <> '' AND EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6)))))`;
       const hasEmailSql = `(EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('email')}) em WHERE trim(em) LIKE '%@%') OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('emails')}) em WHERE trim(em) LIKE '%@%'))`;
+      const rawLimit = 50;
       const rawMatches = await engine.executeRaw<{ slug: string; by_email?: boolean; exact?: boolean; has_email?: boolean; retired?: boolean }>(`SELECT slug,
         ${emailMatchSql} AS by_email, ${exactSql} AS exact, ${hasEmailSql} AS has_email, ${retiredPageSql('pages')} AS retired
         FROM pages
         WHERE source_id=$1 AND deleted_at IS NULL AND type='person'
           AND (${exactSql} OR ${emailMatchSql} OR ($5::text <> '' AND ${foldSql('title')} LIKE $5 ESCAPE '\\'))
         ORDER BY by_email DESC, exact DESC, slug ASC
-        LIMIT 4`,
+        LIMIT ${rawLimit}`,
       [sourceId, slugs, lookupName, email, firstPrefix, foldedName]);
-      const deduped = new Map<string, { slug: string; by_email?: boolean; exact?: boolean; has_email?: boolean }>();
-      for (const r of rawMatches) {
-        let targetSlug: string | null = r.slug;
-        if (r.retired) {
-          const live = await followRetirement(engine, sourceId, r.slug);
-          targetSlug = live && live.type === 'person' ? live.slug : null;
-        }
-        if (!targetSlug) continue;
-        const prev = deduped.get(targetSlug);
-        deduped.set(targetSlug, prev
-          ? { slug: targetSlug, by_email: prev.by_email || r.by_email, exact: prev.exact || r.exact, has_email: prev.has_email || r.has_email }
-          : { slug: targetSlug, by_email: r.by_email, exact: r.exact, has_email: r.has_email });
-      }
-      const matches = [...deduped.values()];
+      const matches = await collapseSqlAttendanceMatches(engine, sourceId, rawMatches, email);
       const emailHits = matches.filter(r => r.by_email === true);
       let resolved: string | null = null;
-      if (emailHits.length === 1) resolved = emailHits[0].slug;
-      else if (emailHits.length === 0 && lookupName && matches.length === 1 && matches[0].exact !== false && (!email || matches[0].has_email !== true)) resolved = matches[0].slug;
+      if (rawMatches.length < rawLimit) {
+        if (emailHits.length === 1) resolved = emailHits[0].slug;
+        else if (emailHits.length === 0 && lookupName && matches.length === 1 && matches[0].exact !== false && (!email || matches[0].has_email !== true)) resolved = matches[0].slug;
+      }
       if (attendanceCache.size >= attendanceCacheLimit) attendanceCache.clear();
       attendanceCache.set(cacheKey, resolved);
       return resolved;
     },
-    async resolveBasenameMatches(name: string): Promise<string[]> {
-      // Issue #972 (codex [P2] DRY): shared query so resolver + FS + doctor
-      // return the same matches in the same stable order. Memoized per
-      // resolver: a shared opts.basenameIndex may grow while a page extracts.
-      if (!basenameMatches.has(name)) basenameMatches.set(name, queryBasenameIndex(await ensureBasenameIndex(), name));
-      return [...basenameMatches.get(name)!];
-    },
+    resolveBasenameMatches: canonicalBasenameMatches,
     resolveQualified(targetSourceId: string, targetSlug: string): Promise<string | null> {
       return resolveQualifiedSlug(engine, cache, exactSlugCandidates, targetSourceId, targetSlug);
     },
@@ -1868,14 +1870,13 @@ export function makeResolver(
       // candidate (the value itself when slug-shaped, then the slug sync
       // mints for that path), then a rename alias. Exact lookups only, so a
       // miss falls through to the steps below and never invents an edge.
-      const pageOpts = opts.sourceId ? { sourceId: opts.sourceId } : undefined;
       let sawDeadEndRedirect = false;
       for (const candidate of exactSlugCandidates(trimmed)) {
         const page = await engine.getPage(candidate, pageOpts); // gbrain-allow-unscoped-getpage: read-only wikilink resolution; unscoped-when-no-source is the documented single-source behavior
         if (page) {
           const live = await resolveLivePageSlug(engine, candidate, page, opts.sourceId);
           if (live) { cache.set(cacheKey, live); return live; }
-          if (hasExplicitRedirect(page.frontmatter)) sawDeadEndRedirect = true;
+          if (isRetiredPageFrontmatter(page.frontmatter)) sawDeadEndRedirect = true;
           continue;
         }
         if (typeof engine.resolveSlugWithAlias === 'function') {
@@ -1884,7 +1885,7 @@ export function makeResolver(
           const aliased = canonical !== candidate ? await engine.getPage(canonical, { sourceId: scope }) : null;
           const live = aliased ? await resolveLivePageSlug(engine, canonical, aliased, scope) : null;
           if (live) { cache.set(cacheKey, live); return live; }
-          if (aliased && hasExplicitRedirect(aliased.frontmatter)) sawDeadEndRedirect = true;
+          if (aliased && isRetiredPageFrontmatter(aliased.frontmatter)) sawDeadEndRedirect = true;
         }
       }
       if (sawDeadEndRedirect) { cache.set(cacheKey, null); return null; }
@@ -1899,7 +1900,7 @@ export function makeResolver(
           if (page) {
             const live = await resolveLivePageSlug(engine, candidate, page, opts.sourceId);
             if (live) { cache.set(cacheKey, live); return live; }
-            if (hasExplicitRedirect(page.frontmatter)) sawDeadEndRedirect = true;
+            if (isRetiredPageFrontmatter(page.frontmatter)) sawDeadEndRedirect = true;
           }
         }
       }
@@ -1909,13 +1910,10 @@ export function makeResolver(
       // page whose slug basename IS the name wins before fuzzy or keyword
       // evidence about some other page (exact-name-first precedence, #5769).
       if (resolveOpts?.globalBasename) {
-        const matches = queryBasenameIndex(await ensureBasenameIndex(), trimmed)
-          .filter(s => s !== resolveOpts.selfSlug);
-        if (matches.length === 1) {
-          const page = await engine.getPage(matches[0], pageOpts); // gbrain-allow-unscoped-getpage: read-only retirement check on unique basename hit
-          const live = page ? await resolveLivePageSlug(engine, matches[0], page, opts.sourceId) : matches[0];
-          if (live) { cache.set(cacheKey, live); return live; }
-        }
+        const rawMatches = queryBasenameIndex(await ensureBasenameIndex(), trimmed).filter(s => s !== resolveOpts.selfSlug);
+        const matches = (await canonicalBasenameMatches(trimmed)).filter(s => s !== resolveOpts.selfSlug);
+        if (matches.length === 1) { cache.set(cacheKey, matches[0]); return matches[0]; }
+        if (rawMatches.length > 0 && matches.length === 0) { cache.set(cacheKey, null); return null; }
       }
 
       // Step 3: pg_trgm fuzzy title match — both modes (#1436 source-scoped,
@@ -1953,7 +1951,7 @@ export function makeResolver(
       cache.set(cacheKey, null);
       return null;
     },
-  };
+  });
 }
 
 // ─── Frontmatter extractor ──────────────────────────────────────
@@ -2098,7 +2096,9 @@ export async function extractFrontmatterLinks(
               ? Promise.resolve(null)
               : resolver.resolve(linkTarget, mapping.dirHint, allowBasename ? { globalBasename: true, selfSlug: slug } : undefined));
           if (!resolved && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
-            && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
+            && ((canonicalAttendance && resolver.resolveAttendance)
+              ? (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/'))
+              : !isGlobalBasenameResolver(resolver))) {
             const rawMatches = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
             if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);
             const matches = canonicalAttendance && targetType ? rawMatches.filter(s => targetType(s) === 'person') : rawMatches;

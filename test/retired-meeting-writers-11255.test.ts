@@ -4,8 +4,9 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { extractPageLinks, makeResolver } from '../src/core/link-extraction.ts';
+import { extractPageLinks, makeResolver, type LinkExtractionPack } from '../src/core/link-extraction.ts';
 import { extractLinksFromFile } from '../src/commands/extract.ts';
+import { isRetiredPageFrontmatter, retiredPageSql } from '../src/core/entities/resolve.ts';
 import { extractTimelineFromMeetings } from '../src/core/extract-timeline-from-meetings.ts';
 import { buildGazetteer } from '../src/core/by-mention.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
@@ -112,7 +113,7 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
       '',
       MEETING_BODY,
     ].join('\n');
-    const fsLinks = await extractLinksFromFile('meetings/sync-retired.md', retiredMd, allSlugs, {
+    const fsLinks = await extractLinksFromFile(retiredMd, 'meetings/sync-retired.md', allSlugs, {
       includeFrontmatter: true,
       pageTypes,
     });
@@ -263,4 +264,98 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
     expect(retireCalls).toEqual([]);
     expect(retirePhase.details).toMatchObject({ events_retired: 1 });
   }, 60_000);
+
+  test('retired meetings never turn body mentions into attended edges (with or without pack, DB and FS)', async () => {
+    const resolver = makeResolver(engine, { mode: 'batch', sourceId: 'default' });
+    const targetType = (slug: string) => (slug.startsWith('people/') ? 'person' : 'meeting');
+    const bodyWithMention = [
+      '## Attendees',
+      '- [[people/alice-example]]',
+      '',
+      '## Notes',
+      'We talked about [[people/bob-example]] and the roadmap.',
+    ].join('\n');
+    const retiredFm = { attendees: ['Alice Example'], date: TODAY, merged_into: 'meetings/sync-live' };
+    const meetingPack: LinkExtractionPack = {
+      link_types: [
+        { name: 'attended', inference: { page_type: 'meeting', target_type: 'person' } },
+      ],
+      frontmatter_links: [
+        { fields: ['attendees'], link_type: 'attended', page_type: 'meeting' },
+      ],
+    };
+
+    // DB path: without pack AND with meeting-wide attended pack rule
+    for (const pack of [null, meetingPack] as const) {
+      const extracted = await extractPageLinks('meetings/sync-retired', bodyWithMention, retiredFm, 'meeting', resolver, {
+        pack,
+        targetType,
+      });
+      expect(extracted.candidates.filter(c => c.linkType === 'attended')).toEqual([]);
+      const bobEdges = extracted.candidates.filter(c => c.targetSlug === 'people/bob-example');
+      expect(bobEdges.length).toBeGreaterThan(0);
+      expect(bobEdges.every(c => c.linkType === 'mentions')).toBe(true);
+    }
+
+    // FS path: without pack AND with meeting-wide attended pack rule
+    const allSlugs = new Set(['people/alice-example', 'people/bob-example', 'meetings/sync-retired']);
+    const pageTypes = new Map([
+      ['people/alice-example', 'person'],
+      ['people/bob-example', 'person'],
+      ['meetings/sync-retired', 'meeting'],
+    ]);
+    const retiredMd = [
+      '---',
+      'type: meeting',
+      'title: Retired Sync',
+      'merged_into: meetings/sync-live',
+      'attendees:',
+      '  - Alice Example',
+      '---',
+      '',
+      bodyWithMention,
+    ].join('\n');
+    for (const pack of [null, meetingPack] as const) {
+      const fsLinks = await extractLinksFromFile(retiredMd, 'meetings/sync-retired.md', allSlugs, {
+        includeFrontmatter: true,
+        pack,
+        pageTypes,
+      });
+      expect(fsLinks.filter(l => l.link_type === 'attended')).toEqual([]);
+      const bobFs = fsLinks.filter(l => l.to_slug === 'people/bob-example');
+      expect(bobFs.length).toBeGreaterThan(0);
+      expect(bobFs.every(l => l.link_type === 'mentions')).toBe(true);
+    }
+  });
+
+  test('isRetiredPageFrontmatter matches retiredPageSql across JSONB types', async () => {
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['live-empty', {}],
+      ['canonical-true', { canonical: true }],
+      ['canonical-false', { canonical: false }],
+      ['canonical-no-str', { canonical: 'No' }],
+      ['superseded-str', { superseded_by: 'people/alice-example' }],
+      ['superseded-ws', { superseded_by: '   ' }],
+      ['superseded-array', { superseded_by: ['people/alice-example'] }],
+      ['merged-num', { merged_into: 42 }],
+      ['merged-empty', { merged_into: '' }],
+      ['status-alias', { status: 'historical-retired-alias' }],
+      ['status-retired-only', { status: 'retired' }],
+    ];
+    for (const [label, fm] of cases) {
+      const slug = `notes/parity-${label}`;
+      await engine.putPage(slug, {
+        type: 'note',
+        title: label,
+        compiled_truth: 'body',
+        timeline: '',
+        frontmatter: fm,
+      });
+      const [row] = await engine.executeRaw<{ retired: boolean }>(
+        `SELECT ${retiredPageSql('p')} AS retired FROM pages p WHERE p.source_id = 'default' AND p.slug = $1`,
+        [slug],
+      );
+      expect(isRetiredPageFrontmatter(fm), label).toBe(row.retired);
+    }
+  });
 });

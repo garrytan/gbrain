@@ -12,7 +12,8 @@ import { DerivedLinkSettingsChangedError } from './derived-links.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
 import { extractSegmentedPageLinks } from './page-body/segment-links.ts';
 import type { TemporalBody } from './link-temporal-apply.ts';
-import { buildPersonAttendanceIndex, isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extraction.ts';
+import { buildPersonAttendanceIndex, collapseRetiredAttendancePeople, isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extraction.ts';
+import { isRetiredPageFrontmatter, markGlobalBasenameResolver, resolveRetiredTargetFromMap } from './entities/resolve.ts';
 
 export interface LinkPageMetadata {
   slug: string;
@@ -28,6 +29,10 @@ export interface LinkPageMetadata {
   category?: unknown;
   source_type?: unknown;
   tags?: unknown;
+  canonical?: unknown;
+  status?: unknown;
+  superseded_by?: unknown;
+  merged_into?: unknown;
   knowledge_revision: string;
 }
 
@@ -44,7 +49,8 @@ const LINK_PAGE_METADATA_COLUMNS = `p.slug, p.source_id, p.type, p.title, p.fron
   pa.page_aliases, p.frontmatter->>'email' AS email, p.frontmatter->'emails' AS emails,
   p.frontmatter->>'subtype' AS subtype, p.frontmatter->>'legacy_type' AS legacy_type,
   p.frontmatter->>'category' AS category, p.frontmatter->>'source_type' AS source_type,
-  p.frontmatter->'tags' AS tags, p.knowledge_revision`;
+  p.frontmatter->'tags' AS tags, p.frontmatter->'canonical' AS canonical, p.frontmatter->'status' AS status,
+  p.frontmatter->'superseded_by' AS superseded_by, p.frontmatter->'merged_into' AS merged_into, p.knowledge_revision`;
 
 const PAGE_ALIASES_JOIN = `LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm) AS page_aliases FROM page_aliases pa
   WHERE pa.source_id = p.source_id AND pa.slug = p.slug) pa ON true`;
@@ -57,22 +63,44 @@ export async function loadLinkPageMetadata(engine: Pick<BrainEngine, 'executeRaw
 export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sourceId: string): SlugResolver {
   const inSource = pages.filter(page => page.source_id === sourceId);
   const index = buildSourceLocalReferenceIndex(inSource);
-  const slugsBySource = new Map<string, Set<string>>();
+  const bySourceSlug = new Map<string, Map<string, LinkPageMetadata>>();
   for (const page of pages) {
-    let set = slugsBySource.get(page.source_id);
-    if (!set) { set = new Set(); slugsBySource.set(page.source_id, set); }
-    set.add(page.slug);
+    let map = bySourceSlug.get(page.source_id);
+    if (!map) { map = new Map(); bySourceSlug.set(page.source_id, map); }
+    map.set(page.slug, page);
   }
-  const people = inSource.filter(page => page.type === 'person').map(page => ({
-    slug: page.slug,
-    title: page.title,
-    aliases: page.aliases,
-    extraAliases: Array.isArray(page.page_aliases) ? page.page_aliases.filter((v): v is string => typeof v === 'string') : undefined,
-    email: page.email,
-    emails: page.emails,
-  }));
-  const attendanceIndex = buildPersonAttendanceIndex(people);
-  return {
+  const inSourceBySlug = bySourceSlug.get(sourceId) ?? new Map<string, LinkPageMetadata>();
+  const canonicalize = (srcId: string, slug: string): string | null => {
+    const map = bySourceSlug.get(srcId);
+    if (!map) return null;
+    return resolveRetiredTargetFromMap(map, slug)?.slug ?? null;
+  };
+  const canonicalizeAll = (slugs: readonly string[]): string[] => {
+    const out = new Set<string>();
+    for (const s of slugs) {
+      const live = canonicalize(sourceId, s);
+      if (live) out.add(live);
+    }
+    return [...out];
+  };
+  const collapsed = collapseRetiredAttendancePeople(
+    inSource.filter(page => page.type === 'person').map(page => ({
+      slug: page.slug,
+      type: page.type,
+      title: page.title,
+      aliases: page.aliases,
+      extraAliases: Array.isArray(page.page_aliases) ? page.page_aliases.filter((v): v is string => typeof v === 'string') : undefined,
+      email: page.email,
+      emails: page.emails,
+      canonical: page.canonical,
+      status: page.status,
+      superseded_by: page.superseded_by,
+      merged_into: page.merged_into,
+    })),
+    inSourceBySlug,
+  );
+  const attendanceIndex = buildPersonAttendanceIndex(collapsed.people);
+  return markGlobalBasenameResolver({
     async resolveAttendance(name, dirHint) {
       if (!name) return null;
       const res = attendanceIndex.resolve(name, dirHint, sourceId);
@@ -85,7 +113,7 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
       }
       return null;
     },
-    async resolve(name, dirHint) {
+    async resolve(name, dirHint, resolveOpts?) {
       if (!name) return null;
       let value = name.trim();
       const colon = value.indexOf(':');
@@ -93,19 +121,32 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
         if (value.slice(0, colon) !== sourceId) return null;
         value = value.slice(colon + 1);
       }
-      const matches = index.resolveMatches(value, dirHint);
-      return matches.length === 1 ? matches[0] : null;
+      const rawMatches = index.resolveMatches(value, dirHint);
+      if (rawMatches.length > 0) {
+        const liveMatches = canonicalizeAll(rawMatches);
+        if (liveMatches.length === 1) return liveMatches[0];
+        if (rawMatches.some(m => {
+          const meta = inSourceBySlug.get(m);
+          return meta && isRetiredPageFrontmatter(meta as unknown as Record<string, unknown>);
+        })) return null;
+        return null;
+      }
+      if (resolveOpts?.globalBasename) {
+        const bm = canonicalizeAll(index.basenameMatches(value)).filter(s => s !== resolveOpts.selfSlug);
+        if (bm.length === 1) return bm[0];
+      }
+      return null;
     },
     async resolveQualified(targetSourceId, targetSlug) {
-      const set = slugsBySource.get(targetSourceId);
-      if (!set) return null;
+      const map = bySourceSlug.get(targetSourceId);
+      if (!map) return null;
       const trimmed = targetSlug.trim();
-      if (set.has(trimmed)) return trimmed;
+      if (map.has(trimmed)) return canonicalize(targetSourceId, trimmed);
       const slugified = slugifyPath(trimmed);
-      return set.has(slugified) ? slugified : null;
+      return map.has(slugified) ? canonicalize(targetSourceId, slugified) : null;
     },
-    async resolveBasenameMatches(name) { return index.basenameMatches(name); },
-  };
+    async resolveBasenameMatches(name) { return canonicalizeAll(index.basenameMatches(name)); },
+  });
 }
 
 export interface SourceLinkReconciliationResult {

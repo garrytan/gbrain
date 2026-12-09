@@ -239,23 +239,19 @@ export function sameEntityName(reference: string, candidateTitle: string | null 
  */
 const RETIRED_STATUS_RE = /(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)/i;
 
-/** True when frontmatter names an explicit `superseded_by` or `merged_into` redirect target. */
-export function hasExplicitRedirect(frontmatter: Record<string, unknown> | null | undefined): boolean {
-  if (!frontmatter || typeof frontmatter !== 'object') return false;
-  return (typeof frontmatter.superseded_by === 'string' && frontmatter.superseded_by.trim() !== '')
-    || (typeof frontmatter.merged_into === 'string' && frontmatter.merged_into.trim() !== '');
+function jsonbText(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
-/** JS mirror of `retiredPageSql` for in-memory frontmatter checks. */
+/** JS mirror of `retiredPageSql` for in-memory frontmatter checks (matches Postgres `jsonb ->> key` coercion). */
 export function isRetiredPageFrontmatter(frontmatter: Record<string, unknown> | null | undefined): boolean {
   if (!frontmatter || typeof frontmatter !== 'object') return false;
-  const canonical = frontmatter.canonical;
-  if (canonical === false || (typeof canonical === 'string' && ['false', 'no'].includes(canonical.toLowerCase()))) {
-    return true;
-  }
-  if (typeof frontmatter.superseded_by === 'string' && frontmatter.superseded_by.trim() !== '') return true;
-  if (typeof frontmatter.merged_into === 'string' && frontmatter.merged_into.trim() !== '') return true;
-  if (typeof frontmatter.status === 'string' && RETIRED_STATUS_RE.test(frontmatter.status)) return true;
+  const canonical = jsonbText(frontmatter.canonical).toLowerCase();
+  if (canonical === 'false' || canonical === 'no') return true;
+  if (jsonbText(frontmatter.superseded_by).trim() !== '') return true;
+  if (jsonbText(frontmatter.merged_into).trim() !== '') return true;
+  if (RETIRED_STATUS_RE.test(jsonbText(frontmatter.status))) return true;
   return false;
 }
 
@@ -284,18 +280,118 @@ function redirectSlug(value: string): string | null {
  * so it is followed whatever its type; the strict resolver still applies its
  * fact-entity check to the page it lands on.
  */
+const GLOBAL_BASENAME_AWARE = Symbol('gbrain.globalBasenameAware');
+
+export function markGlobalBasenameResolver<T extends object>(resolver: T): T {
+  Object.defineProperty(resolver, GLOBAL_BASENAME_AWARE, { value: true });
+  return resolver;
+}
+
+export function isGlobalBasenameResolver(resolver: object): boolean {
+  return (resolver as Record<symbol, unknown>)[GLOBAL_BASENAME_AWARE] === true;
+}
+
+export interface RetirementMetadata {
+  canonical?: unknown;
+  status?: unknown;
+  superseded_by?: unknown;
+  merged_into?: unknown;
+}
+
+/** Follow `superseded_by` / `merged_into` across an in-memory map with cycle and hop-cap guards. */
+export function resolveRetiredTargetFromMap<T extends RetirementMetadata>(
+  bySlug: { get(slug: string): T | undefined },
+  startSlug: string,
+): T | null {
+  const seen = new Set<string>();
+  let current: string | null = startSlug;
+  while (current && !seen.has(current) && seen.size <= MAX_RETIREMENT_HOPS) {
+    seen.add(current);
+    const row = bySlug.get(current);
+    if (!row) return null;
+    if (!isRetiredPageFrontmatter(row as unknown as Record<string, unknown>)) return row;
+    const raw =
+      (typeof row.superseded_by === 'string' && row.superseded_by.trim()) ||
+      (typeof row.merged_into === 'string' && row.merged_into.trim()) ||
+      '';
+    current = raw ? redirectSlug(raw) : null;
+  }
+  return null;
+}
+
+/** Check whether a page's frontmatter declares any email address and whether it matches `targetEmail`. */
+export function frontmatterEmailMatch(
+  frontmatter: Record<string, unknown> | null | undefined,
+  targetEmail: string,
+): { byEmail: boolean; hasEmail: boolean } {
+  if (!frontmatter || typeof frontmatter !== 'object') return { byEmail: false, hasEmail: false };
+  const norm = targetEmail.trim().toLowerCase();
+  let byEmail = false;
+  let hasEmail = false;
+  const inspect = (v: unknown) => {
+    if (typeof v !== 'string') return;
+    const trimmed = v.trim();
+    if (trimmed.includes('@')) hasEmail = true;
+    if (norm && trimmed.replace(/^mailto:/i, '').toLowerCase() === norm) byEmail = true;
+  };
+  for (const key of ['email', 'emails'] as const) {
+    const val = frontmatter[key];
+    if (Array.isArray(val)) for (const item of val) inspect(item);
+    else inspect(val);
+  }
+  return { byEmail, hasEmail };
+}
+
+export interface RawAttendanceMatch {
+  slug: string;
+  by_email?: boolean;
+  exact?: boolean;
+  has_email?: boolean;
+  retired?: boolean;
+}
+
+/** Collapse raw SQL person matches across retirement chains and verify canonical email evidence. */
+export async function collapseSqlAttendanceMatches(
+  engine: BrainEngine,
+  sourceId: string,
+  rawMatches: readonly RawAttendanceMatch[],
+  email: string,
+): Promise<Array<{ slug: string; by_email?: boolean; exact?: boolean; has_email?: boolean }>> {
+  const deduped = new Map<string, { slug: string; by_email?: boolean; exact?: boolean; has_email?: boolean }>();
+  for (const r of rawMatches) {
+    let targetSlug: string | null = r.slug;
+    let byEmail = r.by_email;
+    let hasEmail = r.has_email;
+    if (r.retired) {
+      const live = await followRetirement(engine, sourceId, r.slug);
+      targetSlug = live && live.type === 'person' ? live.slug : null;
+      if (live && targetSlug) {
+        const em = frontmatterEmailMatch(live.frontmatter, email);
+        byEmail = byEmail || em.byEmail;
+        hasEmail = hasEmail || em.hasEmail;
+      }
+    }
+    if (!targetSlug) continue;
+    const prev = deduped.get(targetSlug);
+    deduped.set(targetSlug, prev
+      ? { slug: targetSlug, by_email: prev.by_email || byEmail, exact: prev.exact || r.exact, has_email: prev.has_email || hasEmail }
+      : { slug: targetSlug, by_email: byEmail, exact: r.exact, has_email: hasEmail });
+  }
+  return [...deduped.values()];
+}
+
 export async function followRetirement(
   engine: BrainEngine,
   source_id: string,
   slug: string,
   privacy = '',
-): Promise<{ slug: string; type: string | null } | null> {
+): Promise<{ slug: string; type: string | null; frontmatter?: Record<string, unknown> | null } | null> {
   const seen = new Set<string>();
   let current: string | null = slug;
   while (current && !seen.has(current) && seen.size <= MAX_RETIREMENT_HOPS) {
     seen.add(current);
-    const [row]: Array<{ slug: string; type: string | null; retired: boolean; target: string | null }> = await engine.executeRaw(
-      `SELECT p.slug, p.type, ${retiredPageSql('p')} AS retired,
+    const [row]: Array<{ slug: string; type: string | null; frontmatter?: Record<string, unknown> | null; retired: boolean; target: string | null }> = await engine.executeRaw(
+      `SELECT p.slug, p.type, p.frontmatter, ${retiredPageSql('p')} AS retired,
               COALESCE(NULLIF(btrim(p.frontmatter->>'superseded_by'), ''), NULLIF(btrim(p.frontmatter->>'merged_into'), '')) AS target
          FROM pages p
         WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL ${privacy}
@@ -303,7 +399,7 @@ export async function followRetirement(
       [source_id, current],
     );
     if (!row) return null;
-    if (!row.retired) return { slug: row.slug, type: row.type };
+    if (!row.retired) return { slug: row.slug, type: row.type, frontmatter: row.frontmatter };
     current = row.target ? redirectSlug(row.target) : null;
   }
   return null;

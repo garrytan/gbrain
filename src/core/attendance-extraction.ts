@@ -12,6 +12,7 @@ import { normalizeAlias, normalizeAliasList } from './search/alias-normalize.ts'
 import { isValidSourceId } from './source-id.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
 import { normalizeSlug } from './utils.ts';
+import { isRetiredPageFrontmatter, resolveRetiredTargetFromMap, type RetirementMetadata } from './entities/resolve.ts';
 
 /** Canonical page types that can author reversed person --attended--> origin edges. */
 export const ATTENDANCE_ORIGIN_TYPES: ReadonlySet<string> = new Set([
@@ -739,6 +740,77 @@ export interface PersonAttendanceRecord {
   emails?: unknown;
   aliases?: unknown;
   extraAliases?: readonly string[];
+  aliasSlugs?: readonly string[];
+  extraTitles?: readonly string[];
+}
+
+export interface RetirablePersonAttendanceRecord extends PersonAttendanceRecord, RetirementMetadata {
+  type?: string;
+}
+
+/**
+ * Fold retired person pages onto their live canonical person target so
+ * attendance indices resolve old slugs, titles, aliases and emails to the live
+ * canonical person while dropping dead-end, cyclic, or non-person redirects.
+ */
+export function collapseRetiredAttendancePeople<T extends RetirablePersonAttendanceRecord>(
+  people: readonly T[],
+  allPagesBySlug?: ReadonlyMap<string, RetirementMetadata & { slug: string; type?: string }>,
+): { people: PersonAttendanceRecord[]; retiredToLive: Map<string, string | null> } {
+  const lookup = allPagesBySlug ?? new Map(people.map(p => [p.slug, p]));
+  const liveBySlug = new Map<string, {
+    id?: number;
+    slug: string;
+    title: string;
+    emails: Set<string>;
+    aliases: unknown;
+    extraAliases: string[];
+    aliasSlugs: string[];
+    extraTitles: string[];
+  }>();
+  const retiredToLive = new Map<string, string | null>();
+  for (const p of people) {
+    if (isRetiredPageFrontmatter(p as unknown as Record<string, unknown>)) continue;
+    retiredToLive.set(p.slug, p.slug);
+    liveBySlug.set(p.slug, {
+      id: p.id,
+      slug: p.slug,
+      title: p.title,
+      emails: new Set(extractEmails(p.email, p.emails)),
+      aliases: p.aliases,
+      extraAliases: [...(p.extraAliases ?? [])],
+      aliasSlugs: [...(p.aliasSlugs ?? [])],
+      extraTitles: [...(p.extraTitles ?? [])],
+    });
+  }
+  for (const p of people) {
+    if (!isRetiredPageFrontmatter(p as unknown as Record<string, unknown>)) continue;
+    const target = resolveRetiredTargetFromMap(lookup, p.slug);
+    const live = target && (target.type === undefined || target.type === 'person') ? liveBySlug.get(target.slug) : undefined;
+    retiredToLive.set(p.slug, live?.slug ?? null);
+    if (!live) continue;
+    live.aliasSlugs.push(p.slug);
+    if (p.title) {
+      live.extraAliases.push(p.title);
+      live.extraTitles.push(p.title);
+    }
+    for (const alias of normalizeAliasList(p.aliases)) live.extraAliases.push(alias);
+    for (const alias of p.extraAliases ?? []) live.extraAliases.push(alias);
+    for (const em of extractEmails(p.email, p.emails)) live.emails.add(em);
+  }
+  return {
+    people: [...liveBySlug.values()].map(acc => ({
+      id: acc.id,
+      slug: acc.slug,
+      title: acc.title,
+      emails: [...acc.emails],
+      aliases: acc.aliases,
+      extraAliases: acc.extraAliases,
+      aliasSlugs: acc.aliasSlugs,
+      extraTitles: acc.extraTitles,
+    })),
+    retiredToLive,
+  };
 }
 
 export type AttendanceResolution =
@@ -792,6 +864,11 @@ export function buildPersonAttendanceIndex(people: readonly PersonAttendanceReco
     bySlug.set(person.slug, person.slug);
     const normSlug = normalizeSlug(person.slug);
     if (normSlug && !bySlug.has(normSlug)) bySlug.set(normSlug, person.slug);
+    for (const aliasSlug of person.aliasSlugs ?? []) {
+      if (!bySlug.has(aliasSlug)) bySlug.set(aliasSlug, person.slug);
+      const normAlias = normalizeSlug(aliasSlug);
+      if (normAlias && !bySlug.has(normAlias)) bySlug.set(normAlias, person.slug);
+    }
     if (person.id !== undefined) slugToId.set(person.slug, person.id);
 
     const emails = extractEmails(person.email, person.emails);
@@ -800,11 +877,13 @@ export function buildPersonAttendanceIndex(people: readonly PersonAttendanceReco
       addToMapSet(byEmail, email, person.slug);
     }
 
-    const titleKey = attendanceNameKey(person.title);
-    if (titleKey) {
-      addToMapSet(byName, titleKey, person.slug);
-      const firstToken = titleKey.split(' ')[0]!;
-      if (firstToken) addToMapSet(byFirstName, firstToken, person.slug);
+    for (const title of [person.title, ...(person.extraTitles ?? [])]) {
+      const titleKey = attendanceNameKey(title);
+      if (titleKey) {
+        addToMapSet(byName, titleKey, person.slug);
+        const firstToken = titleKey.split(' ')[0]!;
+        if (firstToken) addToMapSet(byFirstName, firstToken, person.slug);
+      }
     }
 
     const rawAliases = [
