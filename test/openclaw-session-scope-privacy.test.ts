@@ -478,6 +478,57 @@ describe('P0 fail-closed session/room scope classifier', () => {
       reason: 'strict_owner_scope',
     });
 
+    // Under strictOwnerScope, catch-all wildcards MUST NOT attest direct, conversation, or unrecognized keys (nor children spawned from them)
+    const strictDirect = 'agent:main:telegram:direct:stranger-99';
+    const strictConv = 'agent:main:chat:thread:t-99';
+    const strictUnknown = 'agent:main:whatsapp:chat:5551234';
+    const strictChild = 'agent:main:subagent:from-wildcard-parent';
+    expect(classifySessionOwnerScope({ sessionKey: strictDirect, policy: catchAllStrict })).toMatchObject({
+      ownerBrainAllowed: false,
+      sessionClass: 'direct',
+      reason: 'direct_unverified_owner',
+    });
+    expect(classifySessionOwnerScope({ sessionKey: strictConv, policy: catchAllStrict })).toMatchObject({
+      ownerBrainAllowed: false,
+      sessionClass: 'conversation',
+      reason: 'session_key_conversation',
+    });
+    expect(classifySessionOwnerScope({ sessionKey: strictUnknown, policy: catchAllStrict })).toMatchObject({
+      ownerBrainAllowed: false,
+      sessionClass: 'unknown',
+      reason: 'session_key_unverified',
+    });
+    for (const parentKey of [strictDirect, strictConv, strictUnknown]) {
+      expect(classifySessionOwnerScope({ sessionKey: strictChild, spawnedBy: parentKey, policy: catchAllStrict })).toMatchObject({
+        ownerBrainAllowed: false,
+        reason: 'non_owner_spawn_lineage',
+      });
+    }
+    // Exact non-wildcard key or host senderIsOwner still attests direct/conversation/unknown under strictOwnerScope
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: strictDirect,
+        policy: { ownerAgentIds: ['main'], ownerSessionPatterns: [strictDirect], strictOwnerScope: true },
+      }),
+    ).toMatchObject({ ownerBrainAllowed: true, sessionClass: 'direct', reason: 'direct_verified_owner' });
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: strictDirect,
+        senderIsOwner: true,
+        policy: catchAllStrict,
+      }),
+    ).toMatchObject({ ownerBrainAllowed: true, sessionClass: 'direct', reason: 'direct_verified_owner' });
+
+    // Malformed empty-agent and whitespace-padded keys MUST fail closed (never elevate to owner main)
+    for (const badKey of ['agent::main', 'agent:   :main', 'agent::subagent:x', 'agent::cron:daily', 'agent::work', 'agent:main:   ']) {
+      expect(classifySessionOwnerScope({ sessionKey: badKey }).ownerBrainAllowed).toBe(false);
+    }
+    const paddedExcluded = 'agent: support :main';
+    expect(classifySessionOwnerScope({ sessionKey: paddedExcluded, policy: { excludedAgentIds: ['support'] } })).toMatchObject({
+      ownerBrainAllowed: false,
+      reason: 'agent_excluded',
+    });
+
     // Explicit cron namespace allowlist (agent:main:cron:*) opts owner crons in under strictOwnerScope
     const allOwnerCronsStrict = {
       ownerAgentIds: ['main'],

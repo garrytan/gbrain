@@ -64,11 +64,12 @@ test('openclawExtraDirs parses skills.load.extraDirs safely: tilde, relative, de
     });
   }
 
-  // Unreadable openclaw.json path (EISDIR) -> [] without throwing
+  // Unreadable openclaw.json path (EISDIR) -> [] without throwing on both openclawExtraDirs and openclawSkillRoots
   const dirConfig = join(root, 'config-is-a-dir');
   mkdirSync(dirConfig, { recursive: true });
   await withEnv({ ...baseEnv, OPENCLAW_CONFIG_PATH: dirConfig }, async () => {
     expect(openclawExtraDirs()).toEqual([]);
+    expect(openclawSkillRoots('main', null, { roster: [] }).roots).toEqual([{ dir: realpathSync(managedSkills), source: 'openclaw-managed' }]);
   });
 
   // Valid JSON5 with tilde (POSIX & Windows), relative path, duplicates (including symlink alias),
@@ -115,7 +116,16 @@ test('openclawExtraDirs parses skills.load.extraDirs safely: tilde, relative, de
 
     // openclawSkillRoots reverses extraDirs so last-listed (lowDir via aliasLink) beats winTildeDir beats highDir,
     // drops missing dirs and regular files, and keeps workspace/managed ahead of extraDirs without duplicates.
-    const { roots } = openclawSkillRoots('main', null, { roster: [] });
+    // Prior filesystem-root or removed config-owned extras are NEVER re-admitted on offline refresh.
+    const removedExtra = join(root, 'removed-extra');
+    mkdirSync(removedExtra, { recursive: true });
+    const { roots } = openclawSkillRoots('main', null, {
+      roster: [],
+      prior: [
+        { dir: '/', source: 'openclaw-bundled' },
+        { dir: removedExtra, source: 'openclaw-extra' },
+      ],
+    });
     expect(roots).toEqual([
       { dir: realpathSync(wsSkills), source: 'openclaw-workspace' },
       { dir: realpathSync(managedSkills), source: 'openclaw-managed' },

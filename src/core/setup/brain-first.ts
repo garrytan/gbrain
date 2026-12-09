@@ -289,7 +289,12 @@ export function resolveOpenclawWorkspace(): { path: string } | { error: string }
   const configPath = openclawConfigPath();
   let configured: string | undefined;
   if (existsSync(configPath)) {
-    const cfg = parseJson5ish(readFileSync(configPath, 'utf8')) as { agents?: { defaults?: { workspace?: unknown }; list?: unknown; entries?: unknown } } | undefined;
+    let rawConfig: string;
+    try { rawConfig = readFileSync(configPath, 'utf8'); } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code ?? 'error';
+      return { error: `${configPath} could not be read (${code}), so the workspace is unknown. Pass --workspace <dir>.` };
+    }
+    const cfg = parseJson5ish(rawConfig) as { agents?: { defaults?: { workspace?: unknown }; list?: unknown; entries?: unknown } } | undefined;
     if (!cfg || typeof cfg !== 'object') return { error: `${configPath} could not be read as JSON, so the workspace is unknown. Pass --workspace <dir>.` };
     const roster = Array.isArray(cfg.agents?.list) ? cfg.agents.list.length : cfg.agents?.entries && typeof cfg.agents.entries === 'object' ? Object.keys(cfg.agents.entries).length : 0;
     if (roster > 1) return { error: `${configPath} defines ${roster} agents, each with its own workspace. Pass --workspace <dir> for the agent that should use gbrain.` };

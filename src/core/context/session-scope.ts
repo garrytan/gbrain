@@ -229,9 +229,13 @@ export function sessionScopePolicyFromPluginConfig(input?: PluginSessionScopeCon
   };
 }
 
+function splitSessionKeyParts(sessionKey?: string | null): string[] {
+  if (typeof sessionKey !== 'string' || !sessionKey.trim()) return [];
+  return sessionKey.trim().toLowerCase().split(':').map((s) => s.trim());
+}
+
 function extractAgentIdFromSessionKey(sessionKey?: string | null): string | null {
-  if (typeof sessionKey !== 'string' || !sessionKey.trim()) return null;
-  const parts = sessionKey.trim().toLowerCase().split(':');
+  const parts = splitSessionKeyParts(sessionKey);
   if (parts[0] === 'agent' && parts.length >= 2 && parts[1]) {
     return parts[1];
   }
@@ -256,8 +260,8 @@ export function parseOpenClawAgentId(sessionKey?: string | null, explicitAgentId
  * named "subagent" or a bare "subagent:..." key cannot elevate privileges.
  */
 export function classifyOpenClawSessionKeyClass(sessionKey?: string | null): OpenClawSessionClass {
-  if (typeof sessionKey !== 'string' || !sessionKey.trim()) return 'unknown';
-  const parts = sessionKey.trim().toLowerCase().split(':').map((s) => s.trim());
+  const parts = splitSessionKeyParts(sessionKey);
+  if (parts.length === 0) return 'unknown';
   if (parts[0] === 'hook' || parts[0] === 'webhook') return 'webhook';
   const hasAgentPrefix = parts[0] === 'agent' && parts.length >= 3 && Boolean(parts[1]);
   const rest = parts[0] === 'agent' ? parts.slice(2) : parts;
@@ -286,7 +290,7 @@ export function classifyOpenClawSessionKeyClass(sessionKey?: string | null): Ope
   if (rest.includes('thread')) return 'conversation';
   if (hasAgentPrefix && rest[0] === 'cron' && rest.length >= 2 && rest[1]) return 'cron';
   if (hasAgentPrefix && rest[0] === 'subagent' && rest.length >= 2 && rest[1]) return 'subagent';
-  if (rest.length === 1 && rest[0] === 'main') return 'main';
+  if (rest.length === 1 && rest[0] === 'main' && (parts[0] !== 'agent' || hasAgentPrefix)) return 'main';
   return 'unknown';
 }
 
@@ -325,7 +329,7 @@ function isWildcardPattern(pattern: string): boolean {
 
 function patternExplicitlyScopesCron(pattern: string): boolean {
   if (!isWildcardPattern(pattern)) return true;
-  const parts = pattern.trim().toLowerCase().split(':');
+  const parts = splitSessionKeyParts(pattern);
   return (
     parts[0] === 'agent' &&
     Boolean(parts[1]) &&
@@ -510,6 +514,9 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
   // Strict per-session attestation excludes wildcard globs so patterns like
   // "agent:main:subagent:*" or "agent:main:*" cannot bypass strictOwnerScope.
   const hasPerSessionOwnerAttestation = hasHostOwnerAttestation || matchedExactOwnerPattern;
+  const hasSessionAttestation = policy?.strictOwnerScope
+    ? hasPerSessionOwnerAttestation
+    : hasExplicitOwnerAttestation;
   const hasChannelChatContext = Boolean(
     input.channelContext &&
     typeof input.channelContext === 'object' &&
@@ -518,14 +525,14 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
   );
 
   if (keyClass === 'direct') {
-    if (hasExplicitOwnerAttestation) {
+    if (hasSessionAttestation) {
       return { ownerBrainAllowed: true, sessionClass: 'direct', agentId: effectiveAgentId, reason: 'direct_verified_owner' };
     }
     return { ownerBrainAllowed: false, sessionClass: 'direct', agentId: effectiveAgentId, reason: 'direct_unverified_owner' };
   }
 
   if (keyClass === 'conversation') {
-    if (hasExplicitOwnerAttestation) {
+    if (hasSessionAttestation) {
       return { ownerBrainAllowed: true, sessionClass: 'conversation', agentId: effectiveAgentId, reason: 'conversation_verified_owner' };
     }
     return { ownerBrainAllowed: false, sessionClass: 'conversation', agentId: effectiveAgentId, reason: 'session_key_conversation' };
@@ -566,7 +573,7 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
   // 3-segment local owner-agent named sessions (e.g. agent:main:one) contain no
   // channel/group/relay/dm/webhook segment and belong to an allowed owner agent;
   // denied under strictOwnerScope: true unless explicitly attested.
-  const parts = rawKey.toLowerCase().split(':');
+  const parts = splitSessionKeyParts(rawKey);
   const isOwnerLocalNamedSession =
     parts[0] === 'agent' && parts.length === 3 && Boolean(parts[1]) && Boolean(parts[2]);
   if (isOwnerLocalNamedSession) {
@@ -576,7 +583,7 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
     return { ownerBrainAllowed: true, sessionClass: 'unknown', agentId: effectiveAgentId, reason: 'local_owner_agent_session' };
   }
 
-  if (hasExplicitOwnerAttestation) {
+  if (hasSessionAttestation) {
     return { ownerBrainAllowed: true, sessionClass: 'unknown', agentId: effectiveAgentId, reason: 'attested_owner_session' };
   }
 
