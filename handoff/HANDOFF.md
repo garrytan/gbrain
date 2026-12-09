@@ -1,3 +1,5 @@
+> Latest receipt placement: [RECEIPT-PLACEMENT.md](RECEIPT-PLACEMENT.md). Product a95d78101c is pushed. Ember approved placement; 52 own-block trial checks pass. Final census/verify and human-text checks pending.
+
 > Latest receipt work: [RECEIPT-CHECKPOINT.md](RECEIPT-CHECKPOINT.md). Product 4105e3f39b is pushed, not READY; own-hunk placement decision pending.
 
 > Superseded checkpoint: read [CONTINUATION-2026-12-09.md](CONTINUATION-2026-12-09.md) first. Product now 94dcc3ef4b; final verify and census green. Receipt lifecycle decision pending.
