@@ -5,6 +5,18 @@ import {testBackends} from '../helpers/test-backends.ts';
 import { createSource } from './harness.ts';
 import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
 const {parityTest}=parityArms(testBackends());
+parityTest('segment region offsets serve only live segmented chunks', { methods: ['readSegmentRegions'] }, async engine => {
+ const texts = [segmentText('first region\n'), segmentText('second region\n')];
+ const { pageId } = await publishSegmentedPage(engine, 'notes/segment-regions', texts, { chunkTexts: true });
+ await engine.sealSegmentedPage(pageId, { timelineLead: '' });
+ const { pageId: otherPageId } = await publishSegmentedPage(engine, 'notes/other-segment-regions', [segmentText('other region\n')], { chunkTexts: true });
+ await engine.sealSegmentedPage(otherPageId, { timelineLead: '' });
+ const chunks = await engine.getChunks('notes/segment-regions');
+ const rows = await engine.readSegmentRegions(chunks.map(chunk => ({ page_id: pageId, chunk_id: Number(chunk.id) })));
+ expect(rows).toEqual(chunks.map((chunk, index) => ({ chunk_id: Number(chunk.id), byte_start: index === 0 ? 0 : texts[0]!.body.byteLength })));
+ expect(await engine.readSegmentRegions([{ page_id: pageId, chunk_id: 999999 }, { page_id: otherPageId, chunk_id: Number(chunks[0]!.id) }])).toEqual([]);
+ return rows;
+});
 parityTest('segmented projections retain deleted timestamps and populated occurrence rows', {
  methods: ['readSegmentedRechunkPage', 'readSegmentedRewritePage', 'readSegmentedLivePage', 'hasLiveSegmentedPage',
   'countSegmentedEmbedRows', 'listSegmentedStaleRows', 'readSegmentChunkInputHashes', 'listLiveEmbedSegments', 'listSegmentChunkRows'],

@@ -178,6 +178,7 @@ export const RUST_ENGINE_MEMBERS = {
   getChunks: 'chunks',
   getChunkPage: 'chunks',
   getChunkWindows: 'chunks',
+  readSegmentRegions: 'chunks',
   countChunklessPagesWithContent: 'chunks',
   listChunklessPagesWithContent: 'chunks',
   deleteChunks: 'chunks',
@@ -455,4 +456,3 @@ export const RUST_ENGINE_MEMBERS = {
 } as const satisfies Record<keyof BrainEngine, MemberClass>;
 
 export type RustEngineMember = keyof typeof RUST_ENGINE_MEMBERS;
-
