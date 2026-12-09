@@ -5,14 +5,17 @@
  * event projection rows and their restore, the content hashes and slot fields of event pages, and the live chronicle
  * generations whose depth page is gone. One SQL implementation for both engines; each statement is the text the caller
  * sent through `executeRaw`, with the same parameters, on the engine's own `executeRaw` (the writes run on the caller's
- * transaction engine). These are internal reads of derived pages and ledger rows, not caller page reads, so they take
- * no page read policy, as the statements never did. No statement orders text: each result is read as a set or a map,
+ * transaction engine). These are internal reads of derived pages and ledger rows, not caller page reads, except the advisor coverage-gap read, which preserves the caller source/privacy policy and source/type order. Other results are read as a set or a map,
  * or ordered by date, `updated_at` and id. The Rust engine serves them from its page, ledger and timeline records
  * (rust/crates/gbrain-store/src/generations/chronicle_events.rs and timeline_queries/event_rows.rs); it keeps no
  * chronicle ledger (`chronicle_page_state`), so the two ledger reads answer empty there.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import type { GenerationRowKey } from './derived-generations.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
+import { withCallerAccess, privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 /** The depth page row of a slug (a live one first): its id and whether it is live. */
 export interface ChronicleDepthRow { id: number; live: boolean }
@@ -29,7 +32,7 @@ export type PageContentHashQuery =
   | { sourceId: string; match: 'live_slugs'; slugs: readonly string[] };
 
 /** One recent chronicle-shaped page with no event projection yet: its type, stored date and frontmatter date fields. */
-export interface ChronicleCoverageGapRow { type: string; effective_date: Date | null; effective_date_source: string | null; fm_date: string | null; fm_start: string | null }
+export interface ChronicleCoverageGapRow { source_id: string; type: string; effective_date: Date | null; effective_date_source: string | null; fm_date: string | null; fm_start: string | null }
 
 /** The `frontmatter.event` slot fields of one page, as text. */
 export interface ChronicleEventSlotRow { slug: string; when: string | null; where: string | null; kind: string | null }
@@ -150,9 +153,11 @@ export async function listChronicleEventSlotRows(raw: EngineRawRead, sourceId: s
   return raw<ChronicleEventSlotRow>(EVENT_SLOTS_SQL, [sourceId, [...slugs]]);
 }
 
-const COVERAGE_GAP_SQL = `SELECT p.type, p.effective_date, p.effective_date_source, p.frontmatter->>'date' AS fm_date, p.frontmatter->>'start' AS fm_start
+const COVERAGE_GAP_SQL = `SELECT p.source_id, p.type, p.effective_date, p.effective_date_source, p.frontmatter->>'date' AS fm_date, p.frontmatter->>'start' AS fm_start
            FROM pages p
           WHERE p.type IN ('meeting','conversation','calendar-event') AND p.deleted_at IS NULL
+            AND ${rederiveHiddenSql('pages', 'p')} AND ${quarantineFilterFragment('p')}
+            AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id=p.source_id AND s.archived=true)
             AND p.updated_at > now() - interval '30 days'
             AND NOT EXISTS (
               SELECT 1 FROM timeline_entries te
@@ -161,11 +166,16 @@ const COVERAGE_GAP_SQL = `SELECT p.type, p.effective_date, p.effective_date_sour
 
 /**
  * The chronicle advisor's coverage-gap read (advisor/collect-chronicle.ts): the live meeting, conversation and
- * calendar-event pages of every source updated in the last 30 days (by the database clock) that no timeline row with an
- * event page projects yet, with the date fields the caller filters on. In no set order. `effective_date` comes back as a
- * Date (or null) on every engine.
+ * calendar-event pages in the supplied source/privacy scope updated in the last 30 days (by the database clock) that no timeline row with an
+ * event page projects yet, with the date fields the caller filters on, ordered by source and type. `effective_date` comes back as a
+ * Date (or null) on every engine; archived, quarantined and rederive-held pages are excluded.
  */
-export async function listChronicleCoverageGapRows(raw: EngineRawRead): Promise<ChronicleCoverageGapRow[]> {
-  const rows = await raw<Omit<ChronicleCoverageGapRow, 'effective_date'> & { effective_date: Date | string | null }>(COVERAGE_GAP_SQL);
+export async function listChronicleCoverageGapRows(raw: EngineRawRead, opts: { sourceIds?: string[]; remote?: boolean; excludePrivate?: boolean } = {}): Promise<ChronicleCoverageGapRow[]> {
+  const scope = opts.sourceIds ? sqlFragment`AND p.source_id = ANY(${opts.sourceIds}::text[])` : sqlFragment``;
+  const privacy = !opts.remote ? sqlFragment`` : opts.excludePrivate
+    ? sqlFragment`AND ${trustedSql(privatePagesFilterForCaller('p'))}`
+    : withCallerAccess({ hidePrivate: false }, () => sqlFragment`AND ${trustedSql(privatePagesFilterForCaller('p'))}`);
+  const { text, params } = renderFragment(sqlFragment`${trustedSql(COVERAGE_GAP_SQL)} ${scope} ${privacy} ORDER BY p.source_id, p.type`);
+  const rows = await raw<Omit<ChronicleCoverageGapRow, 'effective_date'> & { effective_date: Date | string | null }>(text, params);
   return rows.map(r => ({ ...r, effective_date: r.effective_date == null ? null : new Date(r.effective_date) }));
 }
