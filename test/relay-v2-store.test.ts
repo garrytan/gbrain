@@ -131,7 +131,7 @@ describe('Relay v2 path layout, hardening & v1 alias refusal', () => {
   test('refuses malformed or future schema_version without mutating the database', () => {
     const futurePath = join(workDir, 'relay', 'future-v2.sqlite');
     const store = openRelayV2Store({ dbPath: futurePath, env: { GBRAIN_HOME: workDir } });
-    store.db.prepare("UPDATE relay_v2_meta SET value = '99' WHERE key = 'schema_version'").run();
+    store.db.run("UPDATE relay_v2_meta SET value = '99' WHERE key = 'schema_version'");
     store.close();
 
     expect(() => openRelayV2Store({ dbPath: futurePath, env: { GBRAIN_HOME: workDir } })).toThrow(
@@ -140,7 +140,7 @@ describe('Relay v2 path layout, hardening & v1 alias refusal', () => {
 
     const badPath = join(workDir, 'relay', 'malformed-v2.sqlite');
     const store2 = openRelayV2Store({ dbPath: badPath, env: { GBRAIN_HOME: workDir } });
-    store2.db.prepare("UPDATE relay_v2_meta SET value = 'not-a-number' WHERE key = 'schema_version'").run();
+    store2.db.run("UPDATE relay_v2_meta SET value = 'not-a-number' WHERE key = 'schema_version'");
     store2.close();
 
     expect(() => openRelayV2Store({ dbPath: badPath, env: { GBRAIN_HOME: workDir } })).toThrow(
@@ -1161,7 +1161,7 @@ describe('Relay v2 schema constraints, EXPLAIN QUERY PLAN, dedupe, compaction & 
     const appDb = new Database(appDbPath, { create: true, readwrite: true });
     appDb.run('PRAGMA journal_mode = DELETE');
     appDb.run('CREATE TABLE app_notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)');
-    appDb.prepare('INSERT INTO app_notes (body) VALUES (?)').run('private note');
+    appDb.run("INSERT INTO app_notes (body) VALUES ('private note')");
     appDb.close();
     if (process.platform !== 'win32') chmodSync(appDbPath, 0o600);
     const beforeBytes = readFileSync(appDbPath);
@@ -1186,11 +1186,13 @@ describe('Relay v2 schema constraints, EXPLAIN QUERY PLAN, dedupe, compaction & 
     expect(Buffer.compare(beforeBytes, afterBytes)).toBe(0);
     const verifyApp = new Database(appDbPath, { readonly: true });
     try {
-      const tables = (verifyApp.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map(
-        (r) => r.name,
-      );
+      const tblStmt = verifyApp.prepare("SELECT name FROM sqlite_master WHERE type='table'");
+      const tables = (tblStmt.all() as Array<{ name: string }>).map((r) => r.name);
+      tblStmt.finalize();
       expect(tables).toEqual(['app_notes']);
-      const jmode = verifyApp.prepare('PRAGMA journal_mode').get() as { journal_mode: string };
+      const jmStmt = verifyApp.prepare('PRAGMA journal_mode');
+      const jmode = jmStmt.get() as { journal_mode: string };
+      jmStmt.finalize();
       expect(jmode.journal_mode.toLowerCase()).toBe('delete');
     } finally {
       verifyApp.close();

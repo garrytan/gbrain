@@ -182,6 +182,7 @@ export class RelayV2Store {
   readonly dbPath: string;
   private readonly defaultSanitizeOpts: RelayV2SanitizeOpts;
   private readonly sessionSanitizeOpts = new Map<string, RelayV2SanitizeOpts>();
+  private readonly stmtCache = new Map<string, ReturnType<Database['prepare']>>();
 
   constructor(db: Database, dbPath: string, defaultSanitizeOpts: RelayV2SanitizeOpts = {}) {
     this.db = db;
@@ -189,7 +190,33 @@ export class RelayV2Store {
     this.defaultSanitizeOpts = defaultSanitizeOpts;
   }
 
+  private prepareCached(sql: string): ReturnType<Database['prepare']> {
+    const existing = this.stmtCache.get(sql);
+    if (existing) return existing;
+    if (this.stmtCache.size >= 256) {
+      const oldestKey = this.stmtCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        const oldest = this.stmtCache.get(oldestKey);
+        this.stmtCache.delete(oldestKey);
+        try {
+          oldest?.finalize();
+        } catch { // silent-read-ok: best-effort statement finalize on eviction
+        }
+      }
+    }
+    const stmt = this.db.prepare(sql);
+    this.stmtCache.set(sql, stmt);
+    return stmt;
+  }
+
   close(): void {
+    for (const stmt of this.stmtCache.values()) {
+      try {
+        stmt.finalize();
+      } catch { // silent-read-ok: best-effort statement finalize before db.close
+      }
+    }
+    this.stmtCache.clear();
     this.db.close();
   }
 
@@ -209,21 +236,23 @@ export class RelayV2Store {
   }
 
   getSchemaVersion(): number {
-    const row = this.db
-      .prepare('SELECT value FROM relay_v2_meta WHERE key = ?')
+    const row = this.prepareCached('SELECT value FROM relay_v2_meta WHERE key = ?')
       .get('schema_version') as { value?: string } | null;
     return row?.value ? Number.parseInt(row.value, 10) : 0;
   }
 
   getDataVersion(): number {
-    const row = this.db.prepare('PRAGMA data_version').get() as { data_version?: number } | null;
+    const row = this.prepareCached('PRAGMA data_version').get() as { data_version?: number } | null;
     return Number(row?.data_version ?? 0);
   }
 
   explainQueryPlan(sql: string, params: unknown[] = []): Array<{ id: number; parent: number; detail: string }> {
-    return this.db
-      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
-      .all(...(params as never[])) as Array<{ id: number; parent: number; detail: string }>;
+    const stmt = this.db.prepare(`EXPLAIN QUERY PLAN ${sql}`);
+    try {
+      return stmt.all(...(params as never[])) as Array<{ id: number; parent: number; detail: string }>;
+    } finally {
+      stmt.finalize();
+    }
   }
 
   // ── Grants ────────────────────────────────────────────────────────────────
@@ -249,22 +278,19 @@ export class RelayV2Store {
 
     return this.inImmediateTx(() => {
       if (input.ed25519_pubkey_b64url) {
-        const activeKey = this.db
-          .prepare(
+        const activeKey = this.prepareCached(
             'SELECT grant_id, expires_at FROM relay_v2_grants WHERE ed25519_pubkey_b64url = ? AND revoked_at IS NULL',
           )
           .get(input.ed25519_pubkey_b64url) as { grant_id: string; expires_at: string } | null;
         if (activeKey) {
           const existingExpMs = parseStrictIsoMs(activeKey.expires_at);
           if (existingExpMs === null || existingExpMs <= parsedCreatedMs) {
-            this.db
-              .prepare('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL')
+            this.prepareCached('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL')
               .run(createdAt, activeKey.grant_id);
           }
         }
       }
-      this.db
-        .prepare(
+      this.prepareCached(
           `INSERT INTO relay_v2_grants (
             grant_id, principal_id, label, role, token_sha256, ed25519_pubkey_b64url,
             require_route, allowed_tailnet_node_id, allowed_tailnet_tag,
@@ -305,22 +331,19 @@ export class RelayV2Store {
   }
 
   getGrantById(grantId: string): RelayV2GrantRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM relay_v2_grants WHERE grant_id = ?')
+    const row = this.prepareCached('SELECT * FROM relay_v2_grants WHERE grant_id = ?')
       .get(grantId) as Record<string, unknown> | null;
     return row ? mapGrantRow(row) : null;
   }
 
   getGrantByTokenHash(tokenSha256: string): RelayV2GrantRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM relay_v2_grants WHERE token_sha256 = ?')
+    const row = this.prepareCached('SELECT * FROM relay_v2_grants WHERE token_sha256 = ?')
       .get(tokenSha256) as Record<string, unknown> | null;
     return row ? mapGrantRow(row) : null;
   }
 
   getGrantByPubkey(ed25519PubkeyB64url: string): RelayV2GrantRecord | null {
-    const row = this.db
-      .prepare(
+    const row = this.prepareCached(
         'SELECT * FROM relay_v2_grants WHERE ed25519_pubkey_b64url = ? ORDER BY (revoked_at IS NULL) DESC, created_at DESC LIMIT 1',
       )
       .get(ed25519PubkeyB64url) as Record<string, unknown> | null;
@@ -342,21 +365,19 @@ export class RelayV2Store {
       where.push('revoked_at IS NULL');
     }
     const clause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
-    const rows = this.db
-      .prepare(`SELECT * FROM relay_v2_grants ${clause} ORDER BY created_at DESC, grant_id ASC`)
+    const rows = this.prepareCached(`SELECT * FROM relay_v2_grants ${clause} ORDER BY created_at DESC, grant_id ASC`)
       .all(...(params as never[])) as Record<string, unknown>[];
     return rows.map(mapGrantRow);
   }
 
   listGrantsByBoundSession(sessionId: string): RelayV2GrantRecord[] {
-    const rows = this.db
-      .prepare('SELECT * FROM relay_v2_grants WHERE bound_session_id = ?')
+    const rows = this.prepareCached('SELECT * FROM relay_v2_grants WHERE bound_session_id = ?')
       .all(sessionId) as Record<string, unknown>[];
     return rows.map(mapGrantRow);
   }
 
   touchGrantLastUsed(grantId: string, nowIso: string = new Date().toISOString()): void {
-    this.db.prepare('UPDATE relay_v2_grants SET last_used_at = ? WHERE grant_id = ?').run(nowIso, grantId);
+    this.prepareCached('UPDATE relay_v2_grants SET last_used_at = ? WHERE grant_id = ?').run(nowIso, grantId);
   }
 
   /**
@@ -364,8 +385,7 @@ export class RelayV2Store {
    * and unexpired at nowIso). Returns false if revoked or expired mid-request.
    */
   touchActiveGrantLastUsed(grantId: string, nowIso: string = new Date().toISOString()): boolean {
-    const res = this.db
-      .prepare(
+    const res = this.prepareCached(
         'UPDATE relay_v2_grants SET last_used_at = ? WHERE grant_id = ? AND revoked_at IS NULL AND expires_at > ?',
       )
       .run(nowIso, grantId, nowIso);
@@ -383,12 +403,10 @@ export class RelayV2Store {
         return { revoked: false, stopped_sessions: 0, offlined_targets: 0, cancelled_webhooks: 0 };
       }
 
-      this.db
-        .prepare('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL')
+      this.prepareCached('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL')
         .run(nowIso, grantId);
 
-      const whRes = this.db
-        .prepare(
+      const whRes = this.prepareCached(
           `UPDATE relay_v2_webhook_deliveries
            SET status = 'dlq', last_error = 'grant_revoked'
            WHERE status = 'pending'
@@ -396,21 +414,18 @@ export class RelayV2Store {
         )
         .run(grantId);
 
-      this.db
-        .prepare("UPDATE relay_v2_webhooks SET status = 'disabled' WHERE grant_id = ? AND status != 'disabled'")
+      this.prepareCached("UPDATE relay_v2_webhooks SET status = 'disabled' WHERE grant_id = ? AND status != 'disabled'")
         .run(grantId);
 
       let offlinedTargets = 0;
       let stoppedSessions = 0;
 
       if (existing.role === 'worker') {
-        const targetRes = this.db
-          .prepare("UPDATE relay_v2_targets SET status = 'offline' WHERE grant_id = ? AND status != 'offline'")
+        const targetRes = this.prepareCached("UPDATE relay_v2_targets SET status = 'offline' WHERE grant_id = ? AND status != 'offline'")
           .run(grantId);
         offlinedTargets = targetRes.changes;
 
-        const sessRes = this.db
-          .prepare(
+        const sessRes = this.prepareCached(
             `UPDATE relay_v2_sessions
              SET status = 'stopping', stop_requested_at = COALESCE(stop_requested_at, ?),
                  stop_deadline_at = COALESCE(stop_deadline_at, ?), stop_reason = 'worker_grant_revoked', updated_at = ?
@@ -420,8 +435,7 @@ export class RelayV2Store {
           .run(nowIso, stopDeadlineIso, nowIso, grantId);
         stoppedSessions += sessRes.changes;
 
-        this.db
-          .prepare(
+        this.prepareCached(
             `UPDATE relay_v2_approvals
              SET status = 'cancelled', resolved_at = ?
              WHERE status = 'pending'
@@ -432,8 +446,7 @@ export class RelayV2Store {
           )
           .run(nowIso, grantId);
       } else if (opts.stopSessions) {
-        const sessRes = this.db
-          .prepare(
+        const sessRes = this.prepareCached(
             `UPDATE relay_v2_sessions
              SET status = 'stopping', stop_requested_at = COALESCE(stop_requested_at, ?),
                  stop_deadline_at = COALESCE(stop_deadline_at, ?), stop_reason = 'grant_revoked', updated_at = ?
@@ -443,8 +456,7 @@ export class RelayV2Store {
           .run(nowIso, stopDeadlineIso, nowIso, grantId);
         stoppedSessions += sessRes.changes;
 
-        this.db
-          .prepare(
+        this.prepareCached(
             `UPDATE relay_v2_approvals
              SET status = 'cancelled', resolved_at = ?
              WHERE status = 'pending'
@@ -471,12 +483,10 @@ export class RelayV2Store {
     const stopDeadlineIso = new Date(now.getTime() + 30_000).toISOString();
 
     return this.inImmediateTx(() => {
-      const grantRes = this.db
-        .prepare('UPDATE relay_v2_grants SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL')
+      const grantRes = this.prepareCached('UPDATE relay_v2_grants SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL')
         .run(nowIso, principalId);
 
-      const whRes = this.db
-        .prepare(
+      const whRes = this.prepareCached(
           `UPDATE relay_v2_webhook_deliveries
            SET status = 'dlq', last_error = 'principal_revoked'
            WHERE status = 'pending'
@@ -488,23 +498,20 @@ export class RelayV2Store {
         )
         .run(principalId);
 
-      this.db
-        .prepare(
+      this.prepareCached(
           `UPDATE relay_v2_webhooks SET status = 'disabled'
            WHERE grant_id IN (SELECT grant_id FROM relay_v2_grants WHERE principal_id = ?)`,
         )
         .run(principalId);
 
-      const targetRes = this.db
-        .prepare(
+      const targetRes = this.prepareCached(
           `UPDATE relay_v2_targets SET status = 'offline'
            WHERE status != 'offline'
              AND grant_id IN (SELECT grant_id FROM relay_v2_grants WHERE principal_id = ?)`,
         )
         .run(principalId);
 
-      const sessRes = this.db
-        .prepare(
+      const sessRes = this.prepareCached(
           `UPDATE relay_v2_sessions
            SET status = 'stopping', stop_requested_at = COALESCE(stop_requested_at, ?),
                stop_deadline_at = COALESCE(stop_deadline_at, ?), stop_reason = 'principal_revoked', updated_at = ?
@@ -520,8 +527,7 @@ export class RelayV2Store {
         )
         .run(nowIso, stopDeadlineIso, nowIso, principalId, principalId);
 
-      this.db
-        .prepare(
+      this.prepareCached(
           `UPDATE relay_v2_approvals
            SET status = 'cancelled', resolved_at = ?
            WHERE status = 'pending'
@@ -622,8 +628,7 @@ export class RelayV2Store {
       const canEnforce = effectiveIsolation === 'os_isolated' && input.can_enforce_approvals ? 1 : 0;
       if (canEnforce === 0) {
         const terminalList = RELAY_V2_TERMINAL_SESSION_STATUSES.map(() => '?').join(', ');
-        const activeEnforced = this.db
-          .prepare(
+        const activeEnforced = this.prepareCached(
             `SELECT COUNT(*) AS cnt FROM relay_v2_sessions
              WHERE lease_owner_target_id = ? AND require_enforced_approvals = 1 AND status NOT IN (${terminalList})`,
           )
@@ -635,8 +640,7 @@ export class RelayV2Store {
           throw relayTargetCannotEnforceApprovalsError(osTargets);
         }
       }
-      this.db
-        .prepare(
+      this.prepareCached(
           `INSERT INTO relay_v2_targets (
             target_id, grant_id, label, kind, isolation_level, trust_tier,
             can_enforce_approvals, allowed_workspace_roots_json, worker_incarnation_id,
@@ -680,18 +684,16 @@ export class RelayV2Store {
   }
 
   getTarget(targetId: string): RelayV2TargetRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM relay_v2_targets WHERE target_id = ?')
+    const row = this.prepareCached('SELECT * FROM relay_v2_targets WHERE target_id = ?')
       .get(targetId) as Record<string, unknown> | null;
     return row ? mapTargetRow(row) : null;
   }
 
   listTargets(opts: { status?: RelayV2TargetStatus } = {}): RelayV2TargetRecord[] {
     const rows = opts.status
-      ? (this.db
-          .prepare('SELECT * FROM relay_v2_targets WHERE status = ? ORDER BY target_id ASC')
+      ? (this.prepareCached('SELECT * FROM relay_v2_targets WHERE status = ? ORDER BY target_id ASC')
           .all(opts.status) as Record<string, unknown>[])
-      : (this.db.prepare('SELECT * FROM relay_v2_targets ORDER BY target_id ASC').all() as Record<string, unknown>[]);
+      : (this.prepareCached('SELECT * FROM relay_v2_targets ORDER BY target_id ASC').all() as Record<string, unknown>[]);
     return rows.map(mapTargetRow);
   }
 
@@ -727,8 +729,7 @@ export class RelayV2Store {
         }
       }
 
-      const existing = this.db
-        .prepare('SELECT * FROM relay_v2_sessions WHERE owner_principal_id = ? AND idempotency_key = ?')
+      const existing = this.prepareCached('SELECT * FROM relay_v2_sessions WHERE owner_principal_id = ? AND idempotency_key = ?')
         .get(input.owner_principal_id, input.idempotency_key) as Record<string, unknown> | null;
       if (existing) {
         if (String(existing.request_hash) !== input.request_hash) {
@@ -787,8 +788,7 @@ export class RelayV2Store {
       }
 
       const terminalList = RELAY_V2_TERMINAL_SESSION_STATUSES.map(() => '?').join(', ');
-      const activeCountRow = this.db
-        .prepare(
+      const activeCountRow = this.prepareCached(
           `SELECT COUNT(*) AS cnt FROM relay_v2_sessions
            WHERE grant_id = ? AND status NOT IN (${terminalList})`,
         )
@@ -797,8 +797,7 @@ export class RelayV2Store {
         throw relayQuotaExceededError('max_concurrent_sessions', grant.max_concurrent_sessions);
       }
 
-      const activeLaneRows = this.db
-        .prepare(
+      const activeLaneRows = this.prepareCached(
           `SELECT DISTINCT lane FROM relay_v2_sessions
            WHERE grant_id = ? AND status NOT IN (${terminalList})`,
         )
@@ -815,8 +814,7 @@ export class RelayV2Store {
         effective_status: status,
       };
 
-      this.db
-        .prepare(
+      this.prepareCached(
           `INSERT INTO relay_v2_sessions (
             session_id, owner_principal_id, grant_id, parent_session_id, forked_from_session_id,
             source_quiescence, title, harness_id, driver_id, lease_owner_target_id,
@@ -865,8 +863,7 @@ export class RelayV2Store {
   }
 
   getSession(sessionId: string): RelayV2SessionRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM relay_v2_sessions WHERE session_id = ?')
+    const row = this.prepareCached('SELECT * FROM relay_v2_sessions WHERE session_id = ?')
       .get(sessionId) as Record<string, unknown> | null;
     return row ? mapSessionRow(row) : null;
   }
@@ -876,8 +873,7 @@ export class RelayV2Store {
     status: RelayV2SessionStatus,
     nowIso: string = new Date().toISOString(),
   ): boolean {
-    const res = this.db
-      .prepare('UPDATE relay_v2_sessions SET status = ?, updated_at = ? WHERE session_id = ?')
+    const res = this.prepareCached('UPDATE relay_v2_sessions SET status = ?, updated_at = ? WHERE session_id = ?')
       .run(status, nowIso, sessionId);
     return res.changes > 0;
   }
@@ -891,21 +887,18 @@ export class RelayV2Store {
     nowIso: string,
     sanitizeOpts: RelayV2SanitizeOpts = {},
   ): { pruned_count: number; min_retained_seq: number } {
-    const stats = this.db
-      .prepare(
+    const stats = this.prepareCached(
         'SELECT COUNT(*) AS cnt, COALESCE(SUM(bytes), 0) AS total_bytes FROM relay_v2_session_events WHERE session_id = ?',
       )
       .get(sessionId) as { cnt: number; total_bytes: number };
 
     if (stats.cnt <= maxRetainedEvents && stats.total_bytes <= maxRetainedBytes) {
-      const sess = this.db
-        .prepare('SELECT min_retained_seq FROM relay_v2_sessions WHERE session_id = ?')
+      const sess = this.prepareCached('SELECT min_retained_seq FROM relay_v2_sessions WHERE session_id = ?')
         .get(sessionId) as { min_retained_seq: number };
       return { pruned_count: 0, min_retained_seq: sess.min_retained_seq };
     }
 
-    const metaRows = this.db
-      .prepare('SELECT seq, bytes FROM relay_v2_session_events WHERE session_id = ? ORDER BY seq ASC')
+    const metaRows = this.prepareCached('SELECT seq, bytes FROM relay_v2_session_events WHERE session_id = ? ORDER BY seq ASC')
       .all(sessionId) as Array<{ seq: number; bytes: number }>;
 
     const targetEvents = maxRetainedEvents >= 10 ? Math.max(1, Math.floor(maxRetainedEvents * 0.9)) : maxRetainedEvents;
@@ -922,19 +915,16 @@ export class RelayV2Store {
     }
 
     if (pruneCount === 0) {
-      const sess = this.db
-        .prepare('SELECT min_retained_seq FROM relay_v2_sessions WHERE session_id = ?')
+      const sess = this.prepareCached('SELECT min_retained_seq FROM relay_v2_sessions WHERE session_id = ?')
         .get(sessionId) as { min_retained_seq: number };
       return { pruned_count: 0, min_retained_seq: sess.min_retained_seq };
     }
 
     const newMinRetainedSeq = metaRows[pruneCount]!.seq;
-    const prunedRows = this.db
-      .prepare('SELECT * FROM relay_v2_session_events WHERE session_id = ? AND seq < ? ORDER BY seq ASC')
+    const prunedRows = this.prepareCached('SELECT * FROM relay_v2_session_events WHERE session_id = ? AND seq < ? ORDER BY seq ASC')
       .all(sessionId, newMinRetainedSeq) as Record<string, unknown>[];
     const pruned = prunedRows.map(mapEventRow);
-    const sessRow = this.db
-      .prepare('SELECT rolling_snapshot_json FROM relay_v2_sessions WHERE session_id = ?')
+    const sessRow = this.prepareCached('SELECT rolling_snapshot_json FROM relay_v2_sessions WHERE session_id = ?')
       .get(sessionId) as { rolling_snapshot_json: string };
     const snapshot = parseRollingSnapshot(sessRow.rolling_snapshot_json);
 
@@ -944,8 +934,7 @@ export class RelayV2Store {
       foldEventIntoSnapshot(snapshot, ev, sanitizeOpts);
     }
 
-    const newerRetainedPlan = this.db
-      .prepare(
+    const newerRetainedPlan = this.prepareCached(
         "SELECT 1 FROM relay_v2_session_events WHERE session_id = ? AND seq >= ? AND kind = 'plan.update' AND redacted = 0 LIMIT 1",
       )
       .get(sessionId, newMinRetainedSeq);
@@ -955,8 +944,7 @@ export class RelayV2Store {
         ? 'latest_plan_json = ?'
         : 'latest_plan_json = COALESCE(latest_plan_json, ?)';
 
-    this.db
-      .prepare(
+    this.prepareCached(
         `UPDATE relay_v2_sessions
          SET rolling_snapshot_json = ?,
              ${updateLatestPlanSql},
@@ -972,8 +960,7 @@ export class RelayV2Store {
         sessionId,
       );
 
-    this.db
-      .prepare('DELETE FROM relay_v2_session_events WHERE session_id = ? AND seq < ?')
+    this.prepareCached('DELETE FROM relay_v2_session_events WHERE session_id = ? AND seq < ?')
       .run(sessionId, newMinRetainedSeq);
 
     return { pruned_count: pruneCount, min_retained_seq: newMinRetainedSeq };
@@ -1002,8 +989,7 @@ export class RelayV2Store {
       opts.sanitizeOpts ?? this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
 
     const result = this.inImmediateTx(() => {
-      const sess = this.db
-        .prepare(
+      const sess = this.prepareCached(
           'SELECT lease_epoch, lease_expires_at, last_seq, min_retained_seq, rolling_snapshot_json FROM relay_v2_sessions WHERE session_id = ?',
         )
         .get(sessionId) as {
@@ -1023,23 +1009,23 @@ export class RelayV2Store {
         throw relayEpochMismatchError(sessionId, leaseEpoch, sess.lease_epoch);
       }
 
-      const findDedupe = this.db.prepare(
+      const findDedupe = this.prepareCached(
         'SELECT seq, payload_sha256 FROM relay_v2_event_dedupe WHERE session_id = ? AND event_id = ?',
       );
-      const findRetainedEvent = this.db.prepare(
+      const findRetainedEvent = this.prepareCached(
         'SELECT seq, payload_sha256 FROM relay_v2_session_events WHERE session_id = ? AND event_id = ?',
       );
-      const insertEvent = this.db.prepare(
+      const insertEvent = this.prepareCached(
         `INSERT INTO relay_v2_session_events (
           session_id, seq, event_id, payload_sha256, lease_epoch, ts, kind,
           turn_id, item_id, redacted, payload_json, bytes
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-      const insertDedupe = this.db.prepare(
+      const insertDedupe = this.prepareCached(
         `INSERT OR IGNORE INTO relay_v2_event_dedupe (session_id, event_id, seq, payload_sha256, expires_at)
          VALUES (?, ?, ?, ?, ?)`,
       );
-      const redactPriorEvent = this.db.prepare(
+      const redactPriorEvent = this.prepareCached(
         'UPDATE relay_v2_session_events SET redacted = 1, payload_json = NULL, bytes = 0 WHERE session_id = ? AND seq = ?',
       );
 
@@ -1116,8 +1102,7 @@ export class RelayV2Store {
             snapshot.in_progress_items[itemId] = { ...cur, text: '[redacted]', redacted: true };
           }
         }
-        this.db
-          .prepare(
+        this.prepareCached(
             `UPDATE relay_v2_sessions
              SET last_seq = ?,
                  latest_plan_json = COALESCE(?, latest_plan_json),
@@ -1127,8 +1112,7 @@ export class RelayV2Store {
           )
           .run(lastSeq, latestPlanJson, JSON.stringify(snapshot), nowIso, sessionId);
       } else {
-        this.db
-          .prepare(
+        this.prepareCached(
             `UPDATE relay_v2_sessions
              SET last_seq = ?,
                  latest_plan_json = COALESCE(?, latest_plan_json),
@@ -1206,8 +1190,7 @@ export class RelayV2Store {
 
       if (afterSeq < sess.min_retained_seq - 1) {
         const snapshot = parseRollingSnapshot(JSON.stringify(sess.rolling_snapshot));
-        const retainedRows = this.db
-          .prepare('SELECT * FROM relay_v2_session_events WHERE session_id = ? ORDER BY seq ASC')
+        const retainedRows = this.prepareCached('SELECT * FROM relay_v2_session_events WHERE session_id = ? ORDER BY seq ASC')
           .all(sessionId) as Record<string, unknown>[];
         const retainedEvents = retainedRows.map(mapEventRow);
         if (from === 'latest') {
@@ -1260,8 +1243,7 @@ export class RelayV2Store {
         };
       }
 
-      const rows = this.db
-        .prepare('SELECT * FROM relay_v2_session_events WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
+      const rows = this.prepareCached('SELECT * FROM relay_v2_session_events WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
         .all(sessionId, afterSeq, limit) as Record<string, unknown>[];
       const events = rows.map(mapEventRow);
       const nextAfterSeq = events.length > 0 ? events[events.length - 1]!.seq : afterSeq;
@@ -1281,8 +1263,7 @@ export class RelayV2Store {
   sweepExpiredEventDedupe(nowIso: string = new Date().toISOString()): number {
     // Keep dedupe records for events still retained in relay_v2_session_events
     // so retries on quiet sessions never collide with UNIQUE(session_id, event_id).
-    return this.db
-      .prepare(
+    return this.prepareCached(
         `DELETE FROM relay_v2_event_dedupe
          WHERE expires_at <= ?
            AND NOT EXISTS (
@@ -1311,11 +1292,9 @@ export class RelayV2Store {
     const expiresAtIso = new Date(expiresAtSec * 1000).toISOString();
 
     const accepted = this.inImmediateTx(() => {
-      this.db
-        .prepare('DELETE FROM relay_v2_nonces WHERE nonce_hash = ? AND expires_at <= ?')
+      this.prepareCached('DELETE FROM relay_v2_nonces WHERE nonce_hash = ? AND expires_at <= ?')
         .run(nonceHash, nowIso);
-      const res = this.db
-        .prepare('INSERT OR IGNORE INTO relay_v2_nonces (nonce_hash, expires_at) VALUES (?, ?)')
+      const res = this.prepareCached('INSERT OR IGNORE INTO relay_v2_nonces (nonce_hash, expires_at) VALUES (?, ?)')
         .run(nonceHash, expiresAtIso);
       return res.changes === 1;
     });
@@ -1325,13 +1304,12 @@ export class RelayV2Store {
 
   getNonceRecord(grantId: string, nonce: string): { nonce_hash: string; expires_at: string } | null {
     const nonceHash = sha256Hex(`${grantId}\0${nonce}`);
-    return this.db
-      .prepare('SELECT nonce_hash, expires_at FROM relay_v2_nonces WHERE nonce_hash = ?')
+    return this.prepareCached('SELECT nonce_hash, expires_at FROM relay_v2_nonces WHERE nonce_hash = ?')
       .get(nonceHash) as { nonce_hash: string; expires_at: string } | null;
   }
 
   sweepExpiredNonces(nowIso: string = new Date().toISOString()): number {
-    return this.db.prepare('DELETE FROM relay_v2_nonces WHERE expires_at <= ?').run(nowIso).changes;
+    return this.prepareCached('DELETE FROM relay_v2_nonces WHERE expires_at <= ?').run(nowIso).changes;
   }
 
   // ── v2 Canary Runs (strictly disjoint from v1 relay_canary_runs) ──────────
@@ -1340,8 +1318,7 @@ export class RelayV2Store {
     if (parseStrictIsoMs(receipt.recorded_at) === null || parseStrictIsoMs(receipt.expires_at) === null) {
       throw new Error('Canary receipt recorded_at and expires_at must be valid ISO-8601 timestamps');
     }
-    const res = this.db
-      .prepare(
+    const res = this.prepareCached(
         `INSERT INTO relay_v2_canary_runs (
           release_sha, driver_digests_json, trust_mode, config_hash, passed,
           owner_brain_reads, cross_profile_leaks, sentinel_bytes_leaked,
@@ -1374,8 +1351,7 @@ export class RelayV2Store {
     config_hash: string;
     now?: Date;
   }): RelayV2CanaryRunRecord | null {
-    const row = this.db
-      .prepare(
+    const row = this.prepareCached(
         `SELECT * FROM relay_v2_canary_runs
          WHERE release_sha = ? AND config_hash = ?
          ORDER BY id DESC LIMIT 1`,
@@ -1399,8 +1375,7 @@ export class RelayV2Store {
   }
 
   getLatestCanaryReceipt(): RelayV2CanaryRunRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM relay_v2_canary_runs ORDER BY id DESC LIMIT 1')
+    const row = this.prepareCached('SELECT * FROM relay_v2_canary_runs ORDER BY id DESC LIMIT 1')
       .get() as Record<string, unknown> | null;
     return row ? mapCanaryRow(row) : null;
   }

@@ -143,9 +143,16 @@ export function assertNotRelayV2StorePath(
     const roDb = new Database(candReal, { readonly: true });
     try {
       roDb.run('PRAGMA busy_timeout = 5000');
-      const marker = roDb
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'relay_v2_%' LIMIT 1")
-        .get() as { name?: string } | null;
+      const stmt = roDb.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'relay_v2_%' LIMIT 1",
+      );
+      const marker = (() => {
+        try {
+          return stmt.get() as { name?: string } | null;
+        } finally {
+          stmt.finalize();
+        }
+      })();
       if (marker?.name) {
         throw new RelayV2StoreSecurityError(
           `Refusing to open Agent Relay v2 database (${candidateAbs}, table ${marker.name}) with a Relay v1 CLI command; use gbrain relay grant or gbrain relay canary --v2.`,

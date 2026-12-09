@@ -6,7 +6,7 @@ export const RELAY_V2_FORBIDDEN_IMPORTS_CLEAN: boolean = true;
 export const RELAY_V2_BIDIRECTIONAL_ISOLATION_CLEAN: boolean = true;
 
 export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
-  ["src/commands/relay-v2.ts", "cc0d7b9764ba7a0888775f4c0fc5c14b4be171f10ebd86a29cc87c5dd9af4556"],
+  ["src/commands/relay-v2.ts", "85ed97bf87bb722bdad4fc32f76980d434384358fa1a924c7f27d045bb4bb120"],
   ["src/core/fs-durable.ts", "3cf97c7e94c85053a3430345be0976219b30a4b52e63bc89a0d8b4e97e763c9d"],
   ["src/core/page-size-policy.ts", "a54d6d5ad613bb0a93fa038ccdc2e484f5fffa311f6e5ef3b70cb61301f4638d"],
   ["src/core/secret-scan-allowlist.ts", "632100ccd1ac7d10865406a60a80f3dc11a68d0aeac15ee4fb5b22004ecc3ff5"],
@@ -27,9 +27,9 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/relay-session/grants.ts", "bdee5a8749f7db54ac43d84485e86ecdf2991514a1662005827d2cd06ad718be"],
   ["src/relay-session/paths.ts", "259bc6bea38bead844188d9d5d005730990fdac8ea7c33971af2ac90374fa39f"],
   ["src/relay-session/sanitize.ts", "b7a93a7674adf7839abdbf229eca8726884bcc321f4f7c6bae124a563c9fbf46"],
-  ["src/relay-session/store-open.ts", "7ffc0ea2b482bd62933d6c2402fdaf785cb9b43c1bd24d69efea7e8101e84d95"],
-  ["src/relay-session/store-rows.ts", "3bceefcb3a771bda82a9389a3ea872fed505ade1848c46e38d9a5277dae757b6"],
-  ["src/relay-session/store.ts", "1a8613e40c6604414eac90c5d2538d3c633b29c8c585c3c9bcd1cf068e761fe5"],
+  ["src/relay-session/store-open.ts", "4d28a0857a67c6418e092d683bb6089330f101f3d8b9085685d927281726bfb5"],
+  ["src/relay-session/store-rows.ts", "d7db9015715f9ccb877ae4c53216a07528e717f4af6850e4b40b750c671c2b6b"],
+  ["src/relay-session/store.ts", "18b8b1d88ebea625175d76fb05fb3d09bc4c3de514c2711e0b16ec02fc045770"],
   ["src/relay-session/types.ts", "46e88ef04e48d1786602db9510f379afd0695188cb984aeec5baa5c6853a82d5"],
   ["src/version.ts", "42791f2d98d308d8c87b915b7938a34c6fbc916658f240f97dd355ba0e39dd6c"],
 ];

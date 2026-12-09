@@ -519,32 +519,32 @@ export function stageRelayV2EventsForAppend<T extends AppendStageInput>(opts: {
     let cursorSeq = Number.MAX_SAFE_INTEGER;
     let hitCompletionBoundary = false;
     const PAGE = 256;
-    while (accBytes < scanOverlapBytes) {
-      const rows = (
-        ev.item_id
-          ? db
-              .prepare(
-                `SELECT seq, kind, redacted, payload_json FROM relay_v2_session_events
-                 WHERE session_id = ? AND item_id = ? AND seq < ? AND kind IN ('message.delta', 'tool.update', 'message.complete')
-                 ORDER BY seq DESC LIMIT ?`,
-              )
-              .all(sessionId, ev.item_id, cursorSeq, PAGE)
-          : ev.turn_id
-            ? db
-                .prepare(
-                  `SELECT seq, kind, redacted, payload_json FROM relay_v2_session_events
-                   WHERE session_id = ? AND item_id IS NULL AND turn_id = ? AND seq < ? AND kind IN ('message.delta', 'tool.update', 'message.complete')
-                   ORDER BY seq DESC LIMIT ?`,
-                )
-                .all(sessionId, ev.turn_id, cursorSeq, PAGE)
-            : db
-                .prepare(
-                  `SELECT seq, kind, redacted, payload_json FROM relay_v2_session_events
-                   WHERE session_id = ? AND item_id IS NULL AND turn_id IS NULL AND seq < ? AND kind IN ('message.delta', 'tool.update', 'message.complete')
-                   ORDER BY seq DESC LIMIT ?`,
-                )
-                .all(sessionId, cursorSeq, PAGE)
-      ) as Array<{ seq: number; kind: string; redacted: number; payload_json: string | null }>;
+    const stmt = ev.item_id
+      ? db.prepare(
+          `SELECT seq, kind, redacted, payload_json FROM relay_v2_session_events
+           WHERE session_id = ? AND item_id = ? AND seq < ? AND kind IN ('message.delta', 'tool.update', 'message.complete')
+           ORDER BY seq DESC LIMIT ?`,
+        )
+      : ev.turn_id
+        ? db.prepare(
+            `SELECT seq, kind, redacted, payload_json FROM relay_v2_session_events
+             WHERE session_id = ? AND item_id IS NULL AND turn_id = ? AND seq < ? AND kind IN ('message.delta', 'tool.update', 'message.complete')
+             ORDER BY seq DESC LIMIT ?`,
+          )
+        : db.prepare(
+            `SELECT seq, kind, redacted, payload_json FROM relay_v2_session_events
+             WHERE session_id = ? AND item_id IS NULL AND turn_id IS NULL AND seq < ? AND kind IN ('message.delta', 'tool.update', 'message.complete')
+             ORDER BY seq DESC LIMIT ?`,
+          );
+    try {
+      while (accBytes < scanOverlapBytes) {
+        const rows = (
+          ev.item_id
+            ? stmt.all(sessionId, ev.item_id, cursorSeq, PAGE)
+            : ev.turn_id
+              ? stmt.all(sessionId, ev.turn_id, cursorSeq, PAGE)
+              : stmt.all(sessionId, cursorSeq, PAGE)
+        ) as Array<{ seq: number; kind: string; redacted: number; payload_json: string | null }>;
       if (rows.length === 0) break;
       for (const r of rows) {
         cursorSeq = r.seq;
@@ -561,7 +561,10 @@ export function stageRelayV2EventsForAppend<T extends AppendStageInput>(opts: {
         accBytes += bytes;
         if (accBytes >= scanOverlapBytes) break;
       }
-      if (hitCompletionBoundary || rows.length < PAGE) break;
+        if (hitCompletionBoundary || rows.length < PAGE) break;
+      }
+    } finally {
+      stmt.finalize();
     }
 
     revSegments.reverse();

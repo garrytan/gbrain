@@ -402,9 +402,18 @@ export function assertNotRelayV1DbAlias(
   }
 }
 
+function withStmt<T>(db: Database, sql: string, fn: (stmt: ReturnType<Database['prepare']>) => T): T {
+  const stmt = db.prepare(sql);
+  try {
+    return fn(stmt);
+  } finally {
+    stmt.finalize();
+  }
+}
+
 function applyPragmas(db: Database, expectWal: boolean): void {
   db.run('PRAGMA busy_timeout = 5000');
-  const mode = db.prepare('PRAGMA journal_mode = WAL').get() as { journal_mode?: string } | null;
+  const mode = withStmt(db, 'PRAGMA journal_mode = WAL', (s) => s.get()) as { journal_mode?: string } | null;
   if (expectWal && mode?.journal_mode?.toLowerCase() !== 'wal') {
     throw new RelayV2StoreSecurityError(
       `Relay v2 database did not enter WAL mode (journal_mode=${String(mode?.journal_mode)})`,
@@ -416,9 +425,11 @@ function applyPragmas(db: Database, expectWal: boolean): void {
 
 function assertEmptyOrRelayV2Db(db: Database): void {
   const placeholders = V1_MARKER_TABLES.map(() => '?').join(', ');
-  const v1Rows = db
-    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${placeholders})`)
-    .all(...V1_MARKER_TABLES) as Array<{ name: string }>;
+  const v1Rows = withStmt(
+    db,
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${placeholders})`,
+    (s) => s.all(...V1_MARKER_TABLES),
+  ) as Array<{ name: string }>;
   if (v1Rows.length > 0) {
     throw new RelayV2StoreSecurityError(
       `Refusing to open Relay v1 database as Relay v2 store (found v1 tables: ${v1Rows.map((r) => r.name).join(', ')})`,
@@ -428,9 +439,11 @@ function assertEmptyOrRelayV2Db(db: Database): void {
   // Use GLOB 'sqlite_*' (literal underscore, unlike LIKE wildcard '_') and inspect
   // ALL user schema objects (tables, views, triggers, indexes) so user views or
   // tables like sqliteData are never mistaken for an empty database.
-  const userObjects = db
-    .prepare("SELECT type, name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'")
-    .all() as Array<{ type: string; name: string }>;
+  const userObjects = withStmt(
+    db,
+    "SELECT type, name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'",
+    (s) => s.all(),
+  ) as Array<{ type: string; name: string }>;
   if (userObjects.length === 0) return;
 
   const hasV2Meta = userObjects.some((o) => o.type === 'table' && o.name === 'relay_v2_meta');
@@ -534,11 +547,11 @@ export function applyRelayV2Schema(db: Database): void {
   try {
     assertEmptyOrRelayV2Db(db);
     db.run('CREATE TABLE IF NOT EXISTS relay_v2_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-    db.prepare('INSERT OR IGNORE INTO relay_v2_meta (key, value) VALUES (?, ?)').run('schema_version', '0');
+    withStmt(db, 'INSERT OR IGNORE INTO relay_v2_meta (key, value) VALUES (?, ?)', (s) => s.run('schema_version', '0'));
 
-    const row = db
-      .prepare('SELECT value FROM relay_v2_meta WHERE key = ?')
-      .get('schema_version') as { value?: string } | null;
+    const row = withStmt(db, 'SELECT value FROM relay_v2_meta WHERE key = ?', (s) =>
+      s.get('schema_version'),
+    ) as { value?: string } | null;
     if (!row || typeof row.value !== 'string' || !/^\d+$/.test(row.value)) {
       throw new RelayV2StoreSecurityError(
         `Relay v2 database has malformed schema_version: ${JSON.stringify(row?.value ?? null)}`,
@@ -564,13 +577,15 @@ export function applyRelayV2Schema(db: Database): void {
       }
     }
 
-    db.prepare(
+    withStmt(
+      db,
       "UPDATE relay_v2_meta SET value = ? WHERE key = 'schema_version' AND CAST(value AS INTEGER) < ?",
-    ).run(String(RELAY_V2_SQLITE_SCHEMA_VERSION), RELAY_V2_SQLITE_SCHEMA_VERSION);
+      (s) => s.run(String(RELAY_V2_SQLITE_SCHEMA_VERSION), RELAY_V2_SQLITE_SCHEMA_VERSION),
+    );
 
-    const verified = db
-      .prepare('SELECT value FROM relay_v2_meta WHERE key = ?')
-      .get('schema_version') as { value?: string } | null;
+    const verified = withStmt(db, 'SELECT value FROM relay_v2_meta WHERE key = ?', (s) =>
+      s.get('schema_version'),
+    ) as { value?: string } | null;
     if (verified?.value !== String(RELAY_V2_SQLITE_SCHEMA_VERSION)) {
       throw new RelayV2StoreSecurityError(
         `Relay v2 schema migration verification failed (expected ${RELAY_V2_SQLITE_SCHEMA_VERSION}, got ${String(verified?.value)})`,
