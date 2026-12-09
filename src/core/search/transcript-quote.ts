@@ -45,6 +45,7 @@ import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
 import type { SearchResult } from '../types.ts';
 import type { BrainEngine } from '../engine.ts';
 import { markDeliveredLineRangeRemapped } from '../line-anchors.ts';
+import { truncateUtf8 } from '../text-safe.ts';
 import { admitsTrust, OWNER_TIER_FLOOR, storedTrustTier, TRUST_TIER_RANK, trustRankSql } from '../trust/tier.ts';
 import { EMPTY_OPERATOR_MEETINGS, isOperatorMeetingRow, loadOperatorMeetings, type OperatorMeetingSet } from './operator-meetings.ts';
 import { TRANSCRIPT_QUOTE_MARKER_SUFFIX } from '../context/pack-headings.ts';
@@ -729,6 +730,6 @@ export async function quoteSearchRows<T extends Row>(engine: MeetingReads, rows:
 /** The human CLI preview of a row: a quoted transcript row shows a marker and the start of its fenced text. */
 export function rowPreview(row: { chunk_text?: string; quoted?: string }, chars: number): string {
   const text = row.chunk_text ?? '';
-  if (row.quoted !== 'transcript') return text.slice(0, chars);
-  return `[quoted transcript] ${text.split('\n').slice(2, -1).join('\n').slice(0, chars)}`;
+  if (row.quoted !== 'transcript') return truncateUtf8(text, chars);
+  return `[quoted transcript] ${truncateUtf8(text.split('\n').slice(2, -1).join('\n'), chars)}`;
 }
