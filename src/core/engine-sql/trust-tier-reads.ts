@@ -195,13 +195,6 @@ export async function countUnscannedTrustRows(tx: Raw, spec: UnscannedTrustSpec)
   return Number(row?.n ?? 0);
 }
 
-const NON_PAGE_REOPEN_TYPES = [
-  'fact.asserted', 'fact.revised', 'fact.adopted', 'fact.transferred',
-  'take.asserted', 'take.revised', 'take.resolved', 'take.unresolved', 'take.transferred',
-  'link.asserted', 'link.revised', 'link.transferred',
-  'link.transition_added', 'link.transition_revised',
-].map(t => `'${t}'`).join(', ');
-
 /**
  * Excludes events hidden by a `derived.hidden` cutoff:
  * - for non-page subjects (`fact`, `take`, etc.), every event on the same key (pre-hide history,
@@ -231,13 +224,36 @@ export function derivedHiddenCutoffSql(alias: string, opts: { pageOnly?: boolean
         AND r.subject_kind = h.subject_kind AND r.subject_key = h.subject_key
         AND r.id > h.id AND r.id <= ${alias}.id
         AND r.origin IN ('live', 'unmanaged')
-        AND r.event_type IN (${NON_PAGE_REOPEN_TYPES})
+        AND r.event_type IN ('fact.asserted', 'fact.revised', 'fact.adopted', 'fact.transferred',
+          'take.asserted', 'take.revised', 'take.resolved', 'take.unresolved', 'take.transferred',
+          'link.asserted', 'link.revised', 'link.transferred', 'link.transition_added', 'link.transition_revised')
         AND COALESCE((r.cause->>'needs_rederive')::boolean, false) = false))`;
   const cleanSelf = `COALESCE((${alias}.cause->>'needs_rederive')::boolean, false) = false`;
   const body = opts.pageOnly ? pageBranch : `((${subjectBranch}) OR (${pageBranch}))`;
   const pred = `${cleanSelf} AND NOT EXISTS (SELECT 1 FROM belief_events h WHERE h.source_id = ${alias}.source_id AND h.source_incarnation = ${alias}.source_incarnation AND (h.event_type = 'derived.hidden' OR COALESCE((h.cause->>'needs_rederive')::boolean, false) = true) AND h.id <> ${alias}.id AND (${body}))`;
   return opts.allowMarker ? `(${alias}.event_type = 'derived.hidden' OR (${pred}))` : pred;
 }
+
+const DERIVED_HIDDEN_CUTOFF_E = `(e.event_type = 'derived.hidden' OR (COALESCE((e.cause->>'needs_rederive')::boolean, false) = false AND NOT EXISTS (SELECT 1 FROM belief_events h WHERE h.source_id = e.source_id AND h.source_incarnation = e.source_incarnation AND (h.event_type = 'derived.hidden' OR COALESCE((h.cause->>'needs_rederive')::boolean, false) = true) AND h.id <> e.id AND (((e.subject_kind <> 'page' AND h.subject_kind = e.subject_kind AND h.subject_key = e.subject_key
+    AND NOT (e.id > h.id AND e.origin <> 'backfill' AND EXISTS (
+      SELECT 1 FROM belief_events r
+      WHERE r.source_id = h.source_id AND r.source_incarnation = h.source_incarnation
+        AND r.subject_kind = h.subject_kind AND r.subject_key = h.subject_key
+        AND r.id > h.id AND r.id <= e.id
+        AND r.origin IN ('live', 'unmanaged')
+        AND r.event_type IN ('fact.asserted', 'fact.revised', 'fact.adopted', 'fact.transferred',
+          'take.asserted', 'take.revised', 'take.resolved', 'take.unresolved', 'take.transferred',
+          'link.asserted', 'link.revised', 'link.transferred', 'link.transition_added', 'link.transition_revised')
+        AND COALESCE((r.cause->>'needs_rederive')::boolean, false) = false))) OR (e.page_lifetime IS NOT NULL AND h.subject_kind = 'page' AND h.page_lifetime = e.page_lifetime
+    AND NOT (e.id > h.id AND e.origin <> 'backfill' AND EXISTS (
+      SELECT 1 FROM belief_events r
+      WHERE r.source_id = h.source_id AND r.source_incarnation = h.source_incarnation
+        AND r.subject_kind = 'page' AND r.page_lifetime = h.page_lifetime
+        AND r.id > h.id AND r.id <= e.id
+        AND r.origin IN ('live', 'unmanaged')
+        AND (r.event_type = 'page.published' OR (r.event_type = 'page.restored' AND COALESCE(r.cause->>'op', '') <> 'restore_page'))
+        AND COALESCE((r.value->>'deleted')::boolean, false) = false
+        AND COALESCE((r.cause->>'needs_rederive')::boolean, false) = false))))))))`;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Belief history
@@ -281,7 +297,7 @@ export async function readBeliefHistoryRows(tx: Raw, q: BeliefHistoryRowQuery): 
       AND (${q.recordedUntil}::timestamptz IS NULL OR e.recorded_at <= ${q.recordedUntil}::timestamptz)
       AND (${q.subjectKeys ? [...q.subjectKeys] : null}::text[] IS NULL OR e.subject_key = ANY(${q.subjectKeys ? [...q.subjectKeys] : null}::text[]))
       AND (${q.beforeId}::bigint IS NULL OR e.id < ${q.beforeId}::bigint)
-      AND ${trustedSql(derivedHiddenCutoffSql('e', { allowMarker: true }))}
+      AND ${trustedSql(DERIVED_HIDDEN_CUTOFF_E)}
       AND (e.event_type = 'derived.hidden' OR e.page_lifetime IS NULL OR NOT EXISTS (
         SELECT 1 FROM belief_page_lifetimes bpl JOIN pages p ON p.id = bpl.page_id
         WHERE bpl.page_lifetime = e.page_lifetime AND NOT ${trustedSql(rederiveHiddenSql('pages', 'p'))}))
