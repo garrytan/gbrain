@@ -17,7 +17,7 @@ test('embedding doctor requires the Rust query_cache adapter to answer false, no
   const engine = {
     getConfig: async () => null,
     listEmbeddingStores: async () => ['query_cache'] as const,
-    hasStoredVectors: (store: string) => hasStoredVectors(brain as never, store),
+    hasStoredVectors: (store: Parameters<BrainEngine['hasStoredVectors']>[0]) => hasStoredVectors(brain as never, store),
   } as unknown as BrainEngine;
   await expect(embeddingPlaneDisagreementCheck(engine, { engine: 'rust', embedding_disabled: true })).resolves.toMatchObject({
     status: 'ok', details: { vector_tables: [] },
