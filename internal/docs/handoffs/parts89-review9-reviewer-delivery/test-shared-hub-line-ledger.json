@@ -1,0 +1,1698 @@
+{
+  "head": "be27296ae5890fcd68cedce03e5f8b4fad1fb0f9",
+  "mergeBase": "05ec8436a9bde6ae72a18e6aea8e06f931b1a721",
+  "ownershipGroup": "9.1\u20139.4",
+  "kind": "test",
+  "sharedHubOwnedLines": [
+    {
+      "file": "test/engine-parity/collate-command-listings.test.ts",
+      "sign": "+",
+      "line": 24,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:MIXED_SOURCES / ab",
+      "text": "const MIXED_SOURCES = ['ab', 'a0', 'a-z'];"
+    },
+    {
+      "file": "test/engine-parity/collate-command-listings.test.ts",
+      "sign": "+",
+      "line": 25,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:BYTE_SOURCES",
+      "text": "const BYTE_SOURCES = byteOrder(MIXED_SOURCES);"
+    },
+    {
+      "file": "test/engine-parity/collate-command-listings.test.ts",
+      "sign": "+",
+      "line": 27,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "typealias:Backend",
+      "text": "const BYTE_PAIRS = BYTE_SOURCES.flatMap(source => BYTE_SLUGS.map(slug => [source, slug]));"
+    },
+    {
+      "file": "test/engine-parity/collate-command-listings.test.ts",
+      "sign": "+",
+      "line": 28,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "typealias:Backend",
+      "text": ""
+    },
+    {
+      "file": "test/engine-parity/collate-command-listings.test.ts",
+      "sign": "+",
+      "line": 29,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "typealias:Backend",
+      "text": "type Backend = Parameters<typeof createSource>[1];"
+    },
+    {
+      "file": "test/engine-parity/collate-command-listings.test.ts",
+      "sign": "+",
+      "line": 30,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sources",
+      "text": ""
+    },
+    {
+      "file": "test/engine-parity/collate-command-listings.test.ts",
+      "sign": "+",
+      "line": 31,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sources",
+      "text": "async function sources(engine: BrainEngine, backend: Backend) {"
+    },
+    {
+      "file": "test/engine-parity/collate-command-listings.test.ts",
+      "sign": "+",
+      "line": 32,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sources",
+      "text": "  for (const id of MIXED_SOURCES) await createSource(engine, backend, id);"
+    },
+    {
+      "file": "test/engine-parity/collate-command-listings.test.ts",
+      "sign": "+",
+      "line": 33,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sources",
+      "text": "}"
+    },
+    {
+      "file": "test/engine-parity/collate-command-listings.test.ts",
+      "sign": "+",
+      "line": 34,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:page",
+      "text": ""
+    },
+    {
+      "file": "test/engine-parity/collate-command-listings.test.ts",
+      "sign": "+",
+      "line": 35,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:page",
+      "text": "/** A page in `sourceId` with `frontmatter`, written by putPage. */"
+    },
+    {
+      "file": "test/engine-parity/collate-command-listings.test.ts",
+      "sign": "+",
+      "line": 36,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:page",
+      "text": "async function page(engine: BrainEngine, sourceId: string, slug: string, frontmatter: Record<string, unknown> = {}, body = `${slug} body`) {"
+    },
+    {
+      "file": "test/engine-parity/collate-command-listings.test.ts",
+      "sign": "+",
+      "line": 37,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:page",
+      "text": "  await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: body, timeline: '', frontmatter }, { sourceId });"
+    },
+    {
+      "file": "test/engine-parity/collate-command-listings.test.ts",
+      "sign": "+",
+      "line": 38,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:page",
+      "text": "}"
+    },
+    {
+      "file": "test/engine-parity/collate-core-page-lists.test.ts",
+      "sign": "+",
+      "line": 27,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:MIXED_SOURCES / ab",
+      "text": "const MIXED_SOURCES = ['ab', 'a0', 'a-z'];"
+    },
+    {
+      "file": "test/engine-parity/collate-core-page-lists.test.ts",
+      "sign": "+",
+      "line": 28,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:BYTE_SOURCES",
+      "text": "const BYTE_SOURCES = byteOrder(MIXED_SOURCES);"
+    },
+    {
+      "file": "test/engine-parity/collate-core-page-lists.test.ts",
+      "sign": "+",
+      "line": 30,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:note",
+      "text": "const note = (title: string, extra: Record<string, unknown> = {}) =>"
+    },
+    {
+      "file": "test/engine-parity/collate-core-page-lists.test.ts",
+      "sign": "+",
+      "line": 31,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:note",
+      "text": "  ({ type: 'note', title, compiled_truth: `${title} body`, timeline: '', ...extra }) as never;"
+    },
+    {
+      "file": "test/engine-parity/collate-core-page-lists.test.ts",
+      "sign": "+",
+      "line": 32,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:ctxFor",
+      "text": ""
+    },
+    {
+      "file": "test/engine-parity/collate-core-page-lists.test.ts",
+      "sign": "+",
+      "line": 33,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:ctxFor",
+      "text": "function ctxFor(engine: BrainEngine): OperationContext {"
+    },
+    {
+      "file": "test/engine-parity/collate-core-page-lists.test.ts",
+      "sign": "+",
+      "line": 34,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:ctxFor",
+      "text": "  return { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default',"
+    },
+    {
+      "file": "test/engine-parity/collate-core-page-lists.test.ts",
+      "sign": "+",
+      "line": 35,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:ctxFor",
+      "text": "    logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;"
+    },
+    {
+      "file": "test/engine-parity/collate-core-page-lists.test.ts",
+      "sign": "+",
+      "line": 36,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:ctxFor",
+      "text": "}"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 52,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:SRC / ac",
+      "text": "const SRC = ['ac', 'a-z', 'ab'] as const;"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 53,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:SRC_BYTES",
+      "text": "const SRC_BYTES = byteOrder(SRC);"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 55,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:SRC4 / ad",
+      "text": "const SRC4 = ['ad', 'a-z', 'ab', 'ac'] as const;"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 56,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:SRC4_BYTES",
+      "text": "const SRC4_BYTES = byteOrder(SRC4);"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 58,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:ctx",
+      "text": "const ctx = (engine: BrainEngine) => ({ engine, progress: { heartbeat() {} } }) as unknown as DoctorContext;"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 59,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:runEntry",
+      "text": "const runEntry = async (entry: DoctorEntry, engine: BrainEngine): Promise<Check[]> => entry.run(ctx(engine)) as Promise<Check[]>;"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 60,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:detailsOf",
+      "text": "const detailsOf = (check: Check | undefined) => (check?.details ?? {}) as Record<string, any>;"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 61,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:named",
+      "text": "const named = (checks: Check[], name: string): Check => {"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 62,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:named",
+      "text": "  const check = checks.find(c => c.name === name);"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 63,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:named",
+      "text": "  if (!check) throw new Error(`no ${name} check among ${checks.map(c => c.name).join(', ')}`);"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 64,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:named",
+      "text": "  return check;"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 65,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:named",
+      "text": "};"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 67,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:inOrder",
+      "text": "const inOrder = (text: string, needles: readonly string[]): boolean => {"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 68,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:inOrder",
+      "text": "  let from = 0;"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 69,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:inOrder",
+      "text": "  for (const needle of needles) {"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 70,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:inOrder",
+      "text": "    const at = text.indexOf(needle, from);"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 71,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:inOrder",
+      "text": "    if (at < 0) return false;"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 72,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:inOrder",
+      "text": "    from = at + needle.length;"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 73,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:inOrder",
+      "text": "  }"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 74,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:inOrder",
+      "text": "  return true;"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 75,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:inOrder",
+      "text": "};"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 76,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:setLimit",
+      "text": ""
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 77,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:setLimit",
+      "text": "async function setLimit(engine: BrainEngine, key: string, value: number): Promise<void> {"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 78,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:setLimit",
+      "text": "  await engine.executeRaw(`INSERT INTO config(key,value) VALUES($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [key, String(value)]);"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 79,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:setLimit",
+      "text": "}"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 80,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:counter",
+      "text": ""
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 81,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:counter",
+      "text": "async function counter(engine: BrainEngine, key: string, cols: { outstanding?: number; lifetime?: number; terminal?: number } = {}): Promise<void> {"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 82,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:counter",
+      "text": "  await engine.executeRaw(`INSERT INTO persistence_counters(key,outstanding_count,lifetime_ids,terminal_bytes) VALUES($1,$2,$3,$4)"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 83,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:counter",
+      "text": "    ON CONFLICT (key) DO UPDATE SET outstanding_count=EXCLUDED.outstanding_count,lifetime_ids=EXCLUDED.lifetime_ids,terminal_bytes=EXCLUDED.terminal_bytes`,"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 84,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:counter",
+      "text": "  [key, cols.outstanding ?? 0, cols.lifetime ?? 0, cols.terminal ?? 0]);"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 85,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:typedCounter",
+      "text": "}"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 86,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:typedCounter",
+      "text": ""
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 87,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:typedCounter",
+      "text": "/** The same counter row as `counter`, through the typed counter members: create it, then add each column. */"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 88,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:typedCounter",
+      "text": "async function typedCounter(engine: BrainEngine, key: string, cols: { outstanding?: number; lifetime?: number; terminal?: number } = {}): Promise<void> {"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 89,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:typedCounter",
+      "text": "  await engine.lockPersistenceCounters([key]);"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 90,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:typedCounter",
+      "text": "  await engine.addPersistenceCounters(key, { outstanding_count: cols.outstanding ?? 0, lifetime_ids: cols.lifetime ?? 0, terminal_bytes: cols.terminal ?? 0 });"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 91,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "interface:Req / #shell",
+      "text": "}"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 92,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "interface:Req / #shell",
+      "text": ""
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 93,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "interface:Req / slug",
+      "text": "interface Req { principal?: string; source: string; slug?: string; state?: string; ageSql?: string; outcome?: unknown; worktree?: string; requestId?: string; errorCode?: string }"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 94,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:request",
+      "text": "/** One request row under the protocol the table's guard asks for. */"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 95,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:request",
+      "text": "async function request(engine: BrainEngine, r: Req): Promise<void> {"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 96,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:request",
+      "text": "  await engine.transaction(async tx => {"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 97,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:request",
+      "text": "    await tx.executeRaw(\"SELECT set_config('gbrain.persistence_protocol','2',true)\");"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 98,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:request",
+      "text": "    await tx.executeRaw(`INSERT INTO persistence_requests(principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,digest,authority,intent_bytes,terminal_reservation,state,created_at,completed_at,outcome,worktree_id,error_code)"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 99,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:request",
+      "text": "      VALUES('local_cli',$1,$2::uuid,'put_page',$3,(SELECT incarnation FROM sources WHERE id=$3),$4,$5,'{}'::jsonb,0,0,$6,now()-${r.ageSql ?? \"interval '0 seconds'\"},"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 100,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:request",
+      "text": "        CASE WHEN $6 IN ('committed','conflict','failed','cancelled') THEN now() END,$7::text::jsonb,$8::uuid,$9)`,"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 101,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:request",
+      "text": "    [r.principal ?? 'doctor', r.requestId ?? randomUUID(), r.source, r.slug ?? 'notes/x', randomUUID(), r.state ?? 'queued', r.outcome === undefined ? null : JSON.stringify(r.outcome), r.worktree ?? null, r.errorCode ?? null]);"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 102,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:request",
+      "text": "  });"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 103,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:request",
+      "text": "}"
+    },
+    {
+      "file": "test/engine-parity/collate-doctor-persistence.test.ts",
+      "sign": "+",
+      "line": 463,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:ctx",
+      "text": "        const ctx = { engine, sourceId, remote: false, config: { engine: engine.kind, embedding_disabled: true } as never, dryRun: false, logger } as OperationContext;"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 36,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:MIXED_SOURCES / ab",
+      "text": "const MIXED_SOURCES = ['ab', 'a0', 'a-z'];"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 37,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:BYTE_SOURCES",
+      "text": "const BYTE_SOURCES = byteOrder(MIXED_SOURCES);"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 39,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:provider",
+      "text": "const provider = (engine: BrainEngine) => new GBrainOAuthProvider({"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 40,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:provider",
+      "text": "  sql: sqlQueryForEngine(engine),"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 41,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:provider",
+      "text": "  transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))),"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 42,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:provider",
+      "text": "});"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 45,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:byteRows",
+      "text": "const byteRows = (rows: string[][]) => [...rows].sort((x, y) => {"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 46,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:byteRows",
+      "text": "  for (let i = 0; i < x.length; i++) {"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 47,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:byteRows",
+      "text": "    const c = Buffer.compare(Buffer.from(x[i]!, 'utf8'), Buffer.from(y[i]!, 'utf8'));"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 48,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:byteRows",
+      "text": "    if (c !== 0) return c;"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 49,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:byteRows",
+      "text": "  }"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 50,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:byteRows",
+      "text": "  return 0;"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 51,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:byteRows",
+      "text": "});"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 53,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:byteTuples",
+      "text": "const byteTuples = (firsts: readonly string[], seconds: readonly string[]) => byteRows(firsts.flatMap(a => seconds.map(b => [a, b])));"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 54,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:heldPage",
+      "text": ""
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 55,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:heldPage",
+      "text": "/** A page over the inline limit with one chunk waiting for a vector and a held budget row carrying `reason`, by typed writers. */"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 56,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:heldPage",
+      "text": "async function heldPage(engine: BrainEngine, sourceId: string, slug: string, reason: string) {"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 57,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:heldPage",
+      "text": "  const page = await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'x'.repeat(PAGE_INLINE_MAX_BYTES + 1), timeline: '' }, { sourceId });"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 58,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:heldPage",
+      "text": "  await engine.upsertChunks(slug, [{ chunk_index: 0, chunk_text: 'chunk', chunk_source: 'compiled_truth' }], { sourceId });"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 59,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:heldPage",
+      "text": "  await engine.recordPageEmbeddingHold(Number(page.id), reason);"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 60,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:heldPage",
+      "text": "}"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 61,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:rawHeldPage",
+      "text": ""
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 62,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:rawHeldPage",
+      "text": "/** The same rows written by harness SQL, for source ids no engine writer accepts (the Rust arm stops on its raw_sql refusal). */"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 63,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:rawHeldPage",
+      "text": "async function rawHeldPage(engine: BrainEngine, sourceId: string, slug: string, reason: string) {"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 64,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:rawHeldPage",
+      "text": "  await engine.executeRaw("
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 65,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:rawHeldPage",
+      "text": "    `INSERT INTO pages (slug, source_id, type, title, compiled_truth, frontmatter, content_hash, created_at, updated_at)"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 66,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:rawHeldPage",
+      "text": "     VALUES ($1, $2, 'note', $1, repeat('x', ${PAGE_INLINE_MAX_BYTES + 1}), '{}', 'h', now(), now())`, [slug, sourceId]);"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 67,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:rawHeldPage",
+      "text": "  await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text) SELECT id, 0, 'chunk' FROM pages WHERE slug = $1 AND source_id = $2`, [slug, sourceId]);"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 68,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:rawHeldPage",
+      "text": "  await engine.executeRaw(`INSERT INTO page_embedding_budget (page_id, state, reason) SELECT id, 'held', $3 FROM pages WHERE slug = $1 AND source_id = $2`, [slug, sourceId, reason]);"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 69,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:seedSources",
+      "text": "}"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 70,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:seedSources",
+      "text": ""
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 71,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:seedSources",
+      "text": "async function seedSources(engine: BrainEngine, backend: ParityBackend) {"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 72,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:seedSources",
+      "text": "  for (const id of MIXED_SOURCES) await createSource(engine, backend, id);"
+    },
+    {
+      "file": "test/engine-parity/collate-store-listings.test.ts",
+      "sign": "+",
+      "line": 73,
+      "hub": true,
+      "owner": "9.4",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:seedSources",
+      "text": "}"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 45,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:dir",
+      "text": "const dir = mkdtempSync(join(tmpdir(), 'gbrain-parity-segmented-callers-'));"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 48,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:sha",
+      "text": "const sha = (text: string) => createHash('sha256').update(text).digest('hex');"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 49,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:streamed",
+      "text": ""
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 50,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:streamed",
+      "text": "/** Write `body` under frontmatter to a file named for `slug` and import it through the streamed segmented path. */"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 51,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:streamed",
+      "text": "async function streamed(engine: BrainEngine, backend: string, slug: string, body: string) {"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 52,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:streamed",
+      "text": "  const file = join(dir, `${backend}-${slug.replaceAll('/', '-')}.md`);"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 53,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:streamed",
+      "text": "  writeFileSync(file, `---\\ntype: note\\ntitle: ${slug}\\n---\\n\\n${body}\\n`);"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 54,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:streamed",
+      "text": "  const result = await importStreamedMarkdownFile(engine, file, `${slug}.md`, { noEmbed: true }, statSync(file), await readPageBodyPolicy(engine));"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 55,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:streamed",
+      "text": "  const { slug: resultSlug, status, chunks, error, searchable, projection } = result;"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 56,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:streamed",
+      "text": "  return { slug: resultSlug, status, chunks, error: error ?? null, searchable: searchable ?? null, projection: projection ?? null };"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 57,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:pageView",
+      "text": "}"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 58,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:pageView",
+      "text": ""
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 59,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:pageView",
+      "text": "/** The page and its visible chunks as a reader sees them; ids are left out. */"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 60,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:pageView",
+      "text": "async function pageView(engine: BrainEngine, slug: string) {"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 61,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:pageView",
+      "text": "  const page = await engine.getPage(slug);"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 62,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:pageView",
+      "text": "  const chunks = await engine.getChunks(slug);"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 63,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:pageView",
+      "text": "  return {"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 64,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:pageView",
+      "text": "    title: page?.title ?? null, type: page?.type ?? null, content_hash: page?.content_hash ?? null,"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 65,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:pageView",
+      "text": "    chunks: chunks.length, chunk_texts: sha(chunks.map(c => `${c.chunk_source}\\0${c.chunk_text}`).join('\\n')),"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 66,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:pageView",
+      "text": "  };"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 67,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:pageView",
+      "text": "}"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 69,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:dayOf",
+      "text": "const dayOf = (n: number) => new Date(Date.UTC(2018, 11, 29 + n)).toISOString().slice(0, 10);"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 70,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:needleBody",
+      "text": "/** test/helpers/rechunk-segmented-cases.ts's needle page, smaller: the needle day first, then filler days. */"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 71,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:needleBody",
+      "text": "function needleBody(bytes: number): string {"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 72,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:needleBody",
+      "text": "  let body = N14_REDUCED;"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 73,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:needleBody",
+      "text": "  for (let d = 1; Buffer.byteLength(body) < bytes; d++) body += '\\n' + needleChat(100 + d, 400, -1, dayOf(d));"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 74,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:needleBody",
+      "text": "  return body;"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 75,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:needleBody",
+      "text": "}"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 76,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": ""
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 77,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "/** Store the page's chunks as the version-4 segmented chunker made them, through typed members only. */"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 78,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "async function sealAtOldChunker(engine: BrainEngine, slug: string): Promise<void> {"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 79,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "  const page = (await engine.getPage(slug))!;"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 80,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "  const head = (await engine.readSegmentedPageHead(page.id))!;"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 81,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "  const rows = await engine.readManifest(page.id);"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 82,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "  const texts = await engine.readSegmentTexts('default', rows.map(row => row.sha256));"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 83,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "  const chunks: SegmentChunkInput[] = [];"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 84,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "  for (const row of rows) {"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 85,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "    const text = new TextDecoder().decode(texts.get(Buffer.from(row.sha256).toString('hex'))!);"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 86,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "    chunkProjectedText(text, { maxTokens: resolveMaxChunkTokens(), spans: true, headingsLead: true }).forEach((c, i) => chunks.push({"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 87,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "      chunk_text: c.text, chunk_source: row.region === 'truth' ? 'compiled_truth' : 'timeline', occurrence_id: Number(row.occurrenceId), local_ordinal: i,"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 88,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "      projected_byte_start: c.byte_start, projected_byte_end: c.byte_end, raw_byte_start: c.byte_start!, raw_byte_end: c.byte_end! }));"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 89,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "  }"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 90,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "  await engine.deleteChunks(slug, { sourceId: 'default' });"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 91,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "  await engine.stageSegmentChunks(page.id, Number(head.body_generation), chunks);"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 92,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "  // deleteChunks unseals the page; the old chunker's rows are its whole projection, so seal it again."
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 93,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "  await engine.sealSegmentedPage(page.id);"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 94,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "  await engine.setChunkerVersion(slug, 4, { sourceId: 'default' });"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 95,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:sealAtOldChunker",
+      "text": "}"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 97,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:receiptView",
+      "text": "const receiptView = (r: Awaited<ReturnType<typeof runSegmentedRechunk>>) => ({"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 98,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:receiptView",
+      "text": "  dry_run: r.dry_run, chunker_version: r.chunker_version, commands: r.commands,"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 99,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:receiptView",
+      "text": "  pages: r.pages.map(p => ({ ...p })),"
+    },
+    {
+      "file": "test/engine-parity/segmented-callers.test.ts",
+      "sign": "+",
+      "line": 100,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:receiptView",
+      "text": "});"
+    },
+    {
+      "file": "test/shadow-follow-seal.test.ts",
+      "sign": "-",
+      "line": 45,
+      "hub": true,
+      "owner": "9.2",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:store",
+      "text": "  relationEntries: async () => [], allocatorCheck: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),"
+    },
+    {
+      "file": "test/shadow-follow-seal.test.ts",
+      "sign": "+",
+      "line": 34,
+      "hub": true,
+      "owner": "9.2",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:store",
+      "text": "  relationEntries: async () => [], allocatorCheck: async () => [], allocatorAdvance: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),"
+    },
+    {
+      "file": "test/shadow-follow-seal.test.ts",
+      "sign": "-",
+      "line": 530,
+      "hub": true,
+      "owner": "9.2",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:fakeReads",
+      "text": " * writer evidence read (five parameters) with `uncovered` roles, and the hook catalog with `hooked` of `tables`."
+    },
+    {
+      "file": "test/shadow-follow-seal.test.ts",
+      "sign": "+",
+      "line": 519,
+      "hub": true,
+      "owner": "9.2",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:fakeReads",
+      "text": " * writer evidence read (the statement that names uncovered_roles) with `uncovered` roles, and the hook catalog with `hooked` of `tables`."
+    },
+    {
+      "file": "test/shadow-follow-seal.test.ts",
+      "sign": "+",
+      "line": 529,
+      "hub": true,
+      "owner": "9.2",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:fakeReads",
+      "text": "    // The writer evidence read is the one statement that names uncovered_roles (writer-observations.ts EVIDENCE_SQL)."
+    },
+    {
+      "file": "test/shadow-follow-seal.test.ts",
+      "sign": "-",
+      "line": 543,
+      "hub": true,
+      "owner": "9.2",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:fakeReads",
+      "text": "      : params?.length === 5"
+    },
+    {
+      "file": "test/shadow-follow-seal.test.ts",
+      "sign": "-",
+      "line": 544,
+      "hub": true,
+      "owner": "9.2",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:fakeReads",
+      "text": "      ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0 }]"
+    },
+    {
+      "file": "test/shadow-follow-seal.test.ts",
+      "sign": "+",
+      "line": 533,
+      "hub": true,
+      "owner": "9.2",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:fakeReads",
+      "text": "      : q.includes('AS uncovered_roles')"
+    },
+    {
+      "file": "test/shadow-follow-seal.test.ts",
+      "sign": "+",
+      "line": 534,
+      "hub": true,
+      "owner": "9.2",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:fakeReads",
+      "text": "      ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0,"
+    },
+    {
+      "file": "test/shadow-follow-seal.test.ts",
+      "sign": "+",
+      "line": 535,
+      "hub": true,
+      "owner": "9.2",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:fakeReads",
+      "text": "        old_counter_last_seen: null, unclaimed_writer_last_seen: null, coverage_gap_last_seen: null }]"
+    }
+  ]
+}

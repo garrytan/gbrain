@@ -1,0 +1,53 @@
+{
+  "frozenHead": "be27296ae5890fcd68cedce03e5f8b4fad1fb0f9",
+  "mergeBase": "05ec8436a9bde6ae72a18e6aea8e06f931b1a721",
+  "owner": "9.1\u20139.4",
+  "note": "Patches contain only canonical whole-file-owned paths. Shared-hub files are intentionally excluded from patches to avoid inherited hunks; their exact owned line ledger is included separately.",
+  "files": [
+    {
+      "file": "REVIEW-PACKET.md",
+      "bytes": 5589,
+      "sha256": "fc93301ca3e5ee4f54bedf6c017f68051baeb900337f5ba09a785587944e174d"
+    },
+    {
+      "file": "source-accounting.json",
+      "bytes": 411806,
+      "sha256": "b8c43dbb1784b0f3e4e7802b434cc50ff7ee8d53b8bc338f6cedc3ba607de7ff"
+    },
+    {
+      "file": "source-owned-whole-files.patch",
+      "bytes": 701291,
+      "sha256": "bad350cfeda08763b8edf8b5894515485b5875c389b107e772d952b80a3546de"
+    },
+    {
+      "file": "source-patch-scope.json",
+      "bytes": 4558,
+      "sha256": "5d50aaafc75f9862358b3efdf6637a8b2833d8c02c0420f2920e441d5a6b06d2"
+    },
+    {
+      "file": "source-shared-hub-line-ledger.json",
+      "bytes": 55249,
+      "sha256": "b7c0fd3e8a95ff6479af39122b14b4f3ea68bd585fa909c019cebfa006553e3a"
+    },
+    {
+      "file": "test-accounting.json",
+      "bytes": 399083,
+      "sha256": "e4d664cddca45e2f2e2db96c677fc5d6f39347f6bd04a0547b0ee3f7b39c3bc9"
+    },
+    {
+      "file": "test-owned-whole-files.patch",
+      "bytes": 2579183,
+      "sha256": "2ad64e293f7bd5f0935558e5caafaf47122e6855b90af09eaadde29ba0015762"
+    },
+    {
+      "file": "test-patch-scope.json",
+      "bytes": 13140,
+      "sha256": "4470380ed0e158159ecb9e62009c00d4c9806c9572bd438cad76a83d8725b123"
+    },
+    {
+      "file": "test-shared-hub-line-ledger.json",
+      "bytes": 57691,
+      "sha256": "0d019f565927b0b2c52e16e688099f4a886b0fd2eaa7225f6dcf1462d12773b8"
+    }
+  ]
+}

@@ -1,0 +1,1608 @@
+{
+  "head": "be27296ae5890fcd68cedce03e5f8b4fad1fb0f9",
+  "mergeBase": "05ec8436a9bde6ae72a18e6aea8e06f931b1a721",
+  "ownershipGroup": "9.1\u20139.4",
+  "kind": "source",
+  "sharedHubOwnedLines": [
+    {
+      "file": "src/core/error-registry.ts",
+      "sign": "+",
+      "line": 535,
+      "hub": true,
+      "owner": "9.1",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:CODES / engine_swap_refused / reasons / brain_in_use",
+      "text": "  engine_swap_refused: { class: 'caller', reasons: ['refresh_unsettled', 'managed_storage', 'no_shadow', 'not_ready', 'multiple_writer_hosts', 'writer_coverage_unknown', 'team_brain', 'follower_behind', 'digest_mismatch', 'route_override', 'host_access_unbound', 'host_access_changed', 'fingerprint_semantics_differ', 'folder_rules_unserved', 'remote_access_unserved', 'brain_in_use', 'verification_incomplete', 'checkpoint_unavailable', 'failback_unavailable', 'failback_mismatch', 'evidence_epoch_changed'], reason_overrides: { refresh_unsettled: { class: 'retryable', exit: 1 }, evidence_epoch_changed: { class: 'retryable', exit: 1 }, failback_mismatch: { class: 'unavailable', exit: 1 }, managed_storage: { class: 'consent', exit: 3 }, no_shadow: { class: 'consent', exit: 3 }, follower_behind: { class: 'retryable', exit: 1 }, multiple_writer_hosts: { class: 'consent', exit: 3 }, writer_coverage_unknown: { class: 'consent', exit: 3 }, team_brain: { class: 'consent', exit: 3 }, route_override: { class: 'consent', exit: 3 }, host_access_unbound: { class: 'consent', exit: 3 }, host_access_changed: { class: 'consent', exit: 3 }, digest_mismatch: { class: 'unavailable', exit: 1 }, fingerprint_semantics_differ: { class: 'unavailable', exit: 1 }, folder_rules_unserved: { class: 'unavailable', exit: 1 }, remote_access_unserved: { class: 'unavailable', exit: 1 }, brain_in_use: { class: 'retryable', exit: 1 }, verification_incomplete: { class: 'unavailable', exit: 1 }, checkpoint_unavailable: { class: 'unavailable', exit: 1 } }, summary: \"The move to another engine (`gbrain engine swap`) was refused before anything changed; the current engine keeps authority.\", why: 'A swap needs a settled, unmanaged brain and readiness evidence that cannot be waived: managed storage, unfinished worktree refreshes, failing readiness criteria, more than one writer host, a team brain, a lagging follower, differing digests or fingerprints, an engine-selecting override, host access that would change, or a shadow evidence epoch that changed while the plan was read. Each reason has one recovery row in docs/guides/engine-swap.md.', docs: 'docs/guides/engine-swap.md#refusals', fix: { argv: ['gbrain', 'engine', 'swap', '--to', 'rust', '--plan', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the plan again: the verdict, each criterion and the refusal reason, without writing anything.' } },"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 319,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    const role = await electOwner(this as unknown as BrainEngine, this.databasePath, {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 320,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      wholeOperations: ownerWholeOperations(),"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 321,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      writerGate: { waitFor: (member) => this._writeWouldWait(member) },"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 322,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      ...(this._ownerWaitMs !== undefined ? { waitMs: this._ownerWaitMs } : {}),"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 323,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    });"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 324,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    if (generation !== this._generation) { await leaveRole(role); throw abandoned(); }"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 345,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    let opened: RustStore | null = null;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 346,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    // Set when the store open under the owner lock failed or was abandoned: the election then ends with that error and"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 347,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    // this engine no longer reaches the owner it had."
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 348,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    let storeFailure: { error: unknown } | null = null;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 349,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    let role: OwnerRole;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 350,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    try {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 351,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      role = await electOwner(this as unknown as BrainEngine, this.databasePath, {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 352,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        wholeOperations: ownerWholeOperations({ config: (this._savedConfig ?? undefined) as GBrainConfig | undefined }),"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 353,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        writerGate: { waitFor: (member) => this._writeWouldWait(member) },"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 354,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        forwardedOperations: [...OWNER_FORWARDED_OPERATIONS],"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 355,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        ...(this._ownerWaitMs !== undefined ? { waitMs: this._ownerWaitMs } : {}),"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 356,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        ...(this._createStore ? {} : { createStore: false }),"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 357,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        // Holding the owner lock: open the store before the socket serves, so no client call reaches this engine"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 358,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        // without it. A call this process makes meanwhile waits for the open (`storeFor`), and ends at once when its"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 359,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        // caller cancels or its deadline passes."
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 360,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        onLock: async () => {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 361,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "          let storeSettled!: () => void;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 362,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "          const storeReady = new Promise<void>(resolve => { storeSettled = resolve; });"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 363,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "          this._storeReady = storeReady;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 364,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "          this._claiming = true;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 365,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "          let store: RustStore;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 366,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "          try {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 367,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            // Holding the owner lock: a store that must be there is checked again, so one moved during the election is"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 368,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            // refused, not recreated (the store's open refuses too, `createMissing`)."
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 369,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            if (!this._createStore) await refuseMissingStore(this.databasePath);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 370,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            store = await this._openVerified(await seedEmbeddingIdentity(this), this._createStore);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 371,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            if (generation !== this._generation) {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 372,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "              await store.close().catch(() => undefined);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 373,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "              throw abandoned();"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 374,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            }"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 375,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            opened = store;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 376,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            this._store = store;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 377,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "          } catch (error) {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 378,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            storeFailure = { error };"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 379,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            throw error;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 380,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "          } finally {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 381,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            storeSettled();"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 382,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            if (this._storeReady === storeReady) this._storeReady = null;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 383,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "          }"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 384,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "          return async () => {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 385,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            opened = null;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 386,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            this._claiming = false;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 387,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            if (this._store === store) this._store = null;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 388,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "            await store.close().catch(() => undefined);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 389,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "          };"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 390,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        },"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 391,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      });"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 392,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    } catch (error) {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 393,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      this._claiming = false;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 394,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      const failure = storeFailure as { error: unknown } | null;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 395,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      if (failure && this._owner?.role === 'client') {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 396,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        // A takeover whose store would not open: the engine ends disconnected, as an open that fails does, and its calls"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 397,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        // see the store's own error."
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 398,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        this._owner = null;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 399,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        this._connected = false;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 400,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        this._leaveClient();"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 401,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      }"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 402,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      throw error;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 403,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    }"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 404,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    this._claiming = false;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 405,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    if (generation !== this._generation) {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 406,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      if (role.role === 'owner') {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 407,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        await role.server.close().catch(() => undefined);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 408,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        const store = opened as RustStore | null;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 409,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        if (store && this._store === store) this._store = null;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 410,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        await store?.close().catch(() => undefined);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 411,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        await role.lock.release().catch(() => undefined);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 412,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      } else role.connection.close();"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 413,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      throw abandoned();"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 414,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    }"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 329,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        await leaveRole(role);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 419,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        role.connection.close();"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 344,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    // The owner socket already answers; a call that reaches it before the store is open waits for it (`storeFor`)."
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 345,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    let storeSettled!: () => void;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 346,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    const storeReady = new Promise<void>(resolve => { storeSettled = resolve; });"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 347,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    this._storeReady = storeReady;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 350,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      // The members of the owner that went away give way to this engine's own, which wait for the store (`storeFor`)."
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 436,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      // The members of the owner that went away give way to this engine's own, which run on the store opened above."
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 354,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    try {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 355,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      let store: RustStore;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 356,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      try {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 357,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        store = await this._openVerified();"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 358,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      } catch (error) {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 359,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        if (this._owner === role) this._owner = null;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 360,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        this._connected = false;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 361,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        storeSettled();"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 362,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        await leaveRole(role);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 363,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        throw error;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 364,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      }"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 365,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      if (generation !== this._generation) {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 366,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        storeSettled();"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 367,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        await store.close().catch(() => undefined);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 368,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        if (this._owner === role) this._owner = null;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 369,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        await leaveRole(role);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 370,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "        throw abandoned();"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 371,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      }"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 372,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      this._store = store;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 373,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      this._gateClosed = false;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 374,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      this._connected = true;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 375,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    } finally {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 376,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      storeSettled();"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 377,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "      if (this._storeReady === storeReady) this._storeReady = null;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 378,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    }"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 440,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    this._gateClosed = false;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 441,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openAdmitted",
+      "text": "    this._connected = true;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 384,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "   * holds (`storedSeedIdAt`, which writes no record; a record file a crash left open gets redb's own recovery first), so a"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 385,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "   * refused store keeps every record and its format. Only when that read-only open cannot run (an addon without it, a store"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 386,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "   * another handle holds, a short I/O error) does the first ask go through a writable open that keeps the format number"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 387,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "   * (`keepSeedFormat`): it is `rust_store_locked` while the other handle holds the store, and it refuses a store of an older build"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 388,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "   * (`format_upgrade_refused`) rather than upgrade it. When the read-only open failed for a reason that may pass (the store was"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 389,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "   * held, or a short I/O error), that refusal becomes `rust_store_locked`: the store is not shown to be the wrong one, and the next"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 390,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "   * ask reads the seed read-only. A read-only open that failed on the store itself (damaged, an unknown format) and an addon"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 391,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "   * without the read-only open leave `format_upgrade_refused` a refusal, so a damaged store is not retried on every heartbeat. A store that is accepted is opened the usual way"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 392,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "   * (which makes the move) and asked once more, since the same admission still holds the lock and the store directory."
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 457,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "   * holds (`storedSeedIdAt`, which writes nothing), so a refused store stays byte for byte as it was. Only when that read-only"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 458,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "   * open cannot run (an addon without it, a record file left open by a crash, a store another handle holds) does the first ask"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 459,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "   * go through a writable open that keeps the format number (`keepSeedFormat`): the store's records may then be touched, but"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 460,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "   * its format stays. A store that is accepted is opened the usual way (which makes the move) and asked once more, since the"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 461,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "   * same admission still holds the lock and the store directory."
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 394,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "  private async _openVerified(): Promise<RustStore> {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 463,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "  private async _openVerified(embedding: { model: string; dimensions: number }, createMissing: boolean): Promise<RustStore> {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 464,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "    const usual = { embedding, createMissing };"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 396,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "    if (!verify) return openRustStore(this.addon, this.databasePath);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 466,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "    if (!verify) return openRustStore(this.addon, this.databasePath, usual);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 404,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "    else {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 405,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "      const kept = await openRustStore(this.addon, this.databasePath, { keepSeedFormat: true }).catch((error: unknown) => {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 406,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "        throw held.transient && storeErrorCode(error) === 'format_upgrade_refused'"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 407,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "          ? mapStoreError(Object.assign(new Error('the read-only ask of the store seed failed, so this refusal is not final'), { code: 'store_locked' }), { member: 'connect' })"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 408,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "          : error;"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 409,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "      });"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 410,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "      await (await opened(kept)).close();"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 411,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "    }"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 412,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "    return opened(await openRustStore(this.addon, this.databasePath));"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 474,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "    else await (await opened(await openRustStore(this.addon, this.databasePath, { ...usual, keepSeedFormat: true }))).close();"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "+",
+      "line": 475,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "class:RustEngine / _openVerified",
+      "text": "    return opened(await openRustStore(this.addon, this.databasePath, usual));"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 849,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:leaveRole",
+      "text": "/** Gives up an owner role: the owner stops serving and releases the lock; a client closes its connection. */"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 850,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:leaveRole",
+      "text": "async function leaveRole(role: OwnerRole): Promise<void> {"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 851,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:leaveRole",
+      "text": "  if (role.role === 'client') { role.connection.close(); return; }"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 852,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:leaveRole",
+      "text": "  await role.server.close().catch(() => undefined);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 853,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:leaveRole",
+      "text": "  await role.lock.release().catch(() => undefined);"
+    },
+    {
+      "file": "src/core/rust-engine.ts",
+      "sign": "-",
+      "line": 854,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "function:leaveRole",
+      "text": "}"
+    },
+    {
+      "file": "src/core/rust-engine/owner-ipc/confirming-reads.ts",
+      "sign": "-",
+      "line": 68,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:OWNER_IPC_CONFIRMING_READS / writerAdminStore",
+      "text": "  worktreeClaimStore: 'nothing: the lock is released when the call ends, so running it again repeats no write',"
+    },
+    {
+      "file": "src/core/rust-engine/owner-ipc/confirming-reads.ts",
+      "sign": "+",
+      "line": 122,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:OWNER_IPC_WHOLE_OP_CONFIRMING_READS / runOperation",
+      "text": "  // A forwarded registry write (whole-op.ts: put_page, add_tag, remove_tag): its request id replays the stored"
+    },
+    {
+      "file": "src/core/rust-engine/owner-ipc/confirming-reads.ts",
+      "sign": "+",
+      "line": 123,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:OWNER_IPC_WHOLE_OP_CONFIRMING_READS / runOperation",
+      "text": "  // receipt, so the safe check is a rerun of runOperation with that same id, which also waits here until the earlier"
+    },
+    {
+      "file": "src/core/rust-engine/owner-ipc/confirming-reads.ts",
+      "sign": "+",
+      "line": 124,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:OWNER_IPC_WHOLE_OP_CONFIRMING_READS / runOperation",
+      "text": "  // call has ended. The receipt reads (get_write_request) and get_page's snapshot read are named too, so each waits as well."
+    },
+    {
+      "file": "src/core/rust-engine/owner-ipc/confirming-reads.ts",
+      "sign": "+",
+      "line": 125,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:OWNER_IPC_WHOLE_OP_CONFIRMING_READS / runOperation",
+      "text": "  runOperation: 'getPage, readPageSnapshot, getTags or listFactsByEntity for the page the call named, or the write request the error names (readWriteRequestsByRequestId, readWriteRequest or readWriteRequestById); a rerun of runOperation with that same request id replays its receipt and never writes twice',"
+    },
+    {
+      "file": "src/core/rust-engine/owner-ipc/confirming-reads.ts",
+      "sign": "+",
+      "line": 128,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:OWNER_IPC_WHOLE_OP_CONFIRMING_READS / engineSwapFence",
+      "text": "  engineSwapFence: 'engineSwapFence with op read for the same run: install and accept are idempotent for one run, so run it again',"
+    },
+    {
+      "file": "src/core/rust-engine/owner-ipc/confirming-reads.ts",
+      "sign": "+",
+      "line": 139,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:OWNER_IPC_CONFIRMING_NOTES / upsertExtractRollupDay",
+      "text": "  upsertExtractRollupDay: 'Parallel extractions add to the same row, so that read cannot confirm this one delta, and a rerun can double-count the day: the rollup is a report-only cache that the JSONL audit can rebuild, and the rollup writer never reruns a call whose reply was lost.',"
+    },
+    {
+      "file": "src/core/rust-engine/owner-ipc/routes.ts",
+      "sign": "+",
+      "line": 38,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:REFUSE / worktreeClaimStore",
+      "text": "const REFUSE: ReadonlySet<string> = new Set(['transaction', 'transactionDirect', 'withReservedConnection', 'holdSchemaMigrationLock', 'keywordBoundedRead',"
+    },
+    {
+      "file": "src/core/rust-engine/owner-ipc/routes.ts",
+      "sign": "+",
+      "line": 39,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:REFUSE / writerAdminStore",
+      "text": "  'worktreeClaimStore', 'writerAdminStore',"
+    },
+    {
+      "file": "src/core/rust-engine/owner-ipc/routes.ts",
+      "sign": "+",
+      "line": 84,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:OWNER_IPC_REMOTE_READS / hasUnsealedPages",
+      "text": "  'getUnverifiedExtractionPageIds', 'getVersions', 'hasNonOwnerAccessHolder', 'hasNotifierCoverage', 'hasSupersedeEdges', 'hasUnsealedPages',"
+    },
+    {
+      "file": "src/core/rust-engine/owner-ipc/routes.ts",
+      "sign": "+",
+      "line": 97,
+      "hub": true,
+      "owner": "9.3",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:OWNER_IPC_REMOTE_READS / resolveCaseSensitiveAliases",
+      "text": "  'relationalChainHop', 'relationalFanout', 'resolveAliases', 'resolveCaseSensitiveAliases', 'resolveSlugWithAlias',"
+    },
+    {
+      "file": "src/shadow/write-map.ts",
+      "sign": "-",
+      "line": 254,
+      "hub": true,
+      "owner": "9.2",
+      "reason": "exact canonical atom including leading trivia",
+      "key": "var:READ_ONLY_MEMBERS / hasNotifierCoverage",
+      "text": "  'normalizeFenceLines', 'hasNotifierCoverage', 'sampleDefaultHashTwinSlugs', 'sampleEffectiveDates', 'sampleEffectiveDateSources', 'sampleImportedDirSlugs', 'sharedSkillPackTablePresent',"
+    }
+  ]
+}
