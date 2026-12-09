@@ -1,0 +1,91 @@
+/** A credential rebound from one member must not authorize a stale snapshot as its replacement. */
+import { expect, test } from 'bun:test';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+
+const ALICE = 'alice-example';
+const BOB = 'bob-example';
+const TARGET = 'notes/bob-restricted';
+const RECEIPT_PAGE = 'notes/alice-receipt';
+
+type Auth = {
+  token: string;
+  principal: { kind: 'legacy_token'; id: string };
+  member: { id: string; groups: string[] };
+  scopes: string[];
+  sourceId: string;
+  allowedSources: string[];
+};
+
+async function open(kind: 'pglite' | 'postgres'): Promise<{ engine: BrainEngine; close(): Promise<void> }> {
+  if (kind === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
+  const engine = new PGLiteEngine();
+  await engine.connect({ engine: 'pglite' } as never);
+  await engine.initSchema();
+  return { engine, close: () => engine.disconnect() };
+}
+
+async function call(engine: BrainEngine, auth: Auth, name: string, params: Record<string, unknown>) {
+  const out = await dispatchToolCall(engine, name, params, {
+    remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'],
+  } as never);
+  const text = out.content.map(part => part.text).join('\n');
+  let body: Record<string, unknown> = {};
+  try { body = JSON.parse(text); } catch { /* text result */ }
+  return { isError: out.isError === true, text, body };
+}
+
+for (const kind of testBackends()) {
+  test(`stale member snapshot cannot add tags after a credential rebind (${kind})`, async () => {
+    const { engine, close } = await open(kind);
+    try {
+      await addMember(engine, ALICE);
+      await addMember(engine, BOB);
+      const minted = await mintLegacyToken(engine, { name: `stale-rebind-${kind}`, scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: minted.id }, { member: ALICE });
+      const stale: Auth = {
+        token: minted.token, principal: { kind: 'legacy_token', id: minted.id }, member: { id: ALICE, groups: [] },
+        scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'],
+      };
+      await engine.putPage(TARGET, {
+        type: 'note', title: 'Bob restricted', compiled_truth: 'Bob only body.', timeline: '', frontmatter: { readable_by: [BOB] },
+      }, { sourceId: 'default' });
+      // A separate, honestly bound Bob credential creates a real receipt before
+      // the stale Alice snapshot is rebound to Bob.
+      const bobToken = await mintLegacyToken(engine, { name: `receipt-owner-${kind}`, scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: bobToken.id }, { member: BOB });
+      const bob: Auth = { token: bobToken.token, principal: { kind: 'legacy_token', id: bobToken.id }, member: { id: BOB, groups: [] }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] };
+      const receipt = await call(engine, bob, 'add_tag', { slug: TARGET, tag: 'bob-receipt' });
+      expect(receipt.isError).toBe(false);
+      const receiptId = String(receipt.body.request_id);
+      expect(receiptId.length).toBeGreaterThan(10);
+      await bindCredential(engine, { kind: 'token', id: minted.id }, { member: BOB });
+
+      const readRequest = await call(engine, stale, 'get_write_request', { request_id: receiptId });
+      const listRequests = await call(engine, stale, 'list_write_requests', {});
+      const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+      const edit = await call(engine, stale, 'edit_page', { slug: TARGET, expected_revision: revision, edits: [{ old_text: 'Bob only body.', new_text: 'Changed.' }] });
+      const remove = await call(engine, stale, 'delete_page', { slug: TARGET, expected_revision: revision });
+      // Existing surfaces retain their baseline behavior; only add_tag below
+      // accepts the stale member snapshot on master.
+      expect({ request: [readRequest.isError, readRequest.body.code], list: [listRequests.isError, listRequests.body.code], edit: [edit.isError, edit.body.code], delete: [remove.isError, remove.body.code] })
+        .toEqual({ request: [true, 'not_found'], list: [false, undefined], edit: [false, undefined], delete: [true, 'revision_conflict'] });
+
+      const addTag = await call(engine, stale, 'add_tag', { slug: TARGET, tag: 'stale-rebind-tag' });
+      expect({ isError: addTag.isError, code: addTag.body.code }).toEqual({ isError: true, code: 'page_not_found' });
+      const [tag] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM tags t JOIN pages p ON p.id = t.page_id WHERE p.slug = $1 AND t.tag = $2', [TARGET, 'stale-rebind-tag']);
+      expect(tag?.n).toBe(0);
+
+      const honest: Auth = { ...stale, member: { id: BOB, groups: [] } };
+      const allowed = await call(engine, honest, 'add_tag', { slug: TARGET, tag: 'honest-rebind-tag' });
+      expect({ isError: allowed.isError, code: allowed.body.code }).toEqual({ isError: false, code: undefined });
+    } finally {
+      await close();
+    }
+  }, 180_000);
+}
