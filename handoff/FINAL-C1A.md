@@ -1,89 +1,119 @@
-# C1a combined neon/carbon delta verification
+# C1a Delta 3 final verification
 
-TL;DR: READY at 5f2adaadc5d56e6bf96fe80e34ac20629dc1804b. The reopened-brain catalog and addon-free stress fixes pass the required gates. We learned that a five-file subset missed setup-identity. Use the full-directory result before READY.
+TL;DR: Delta 3 resolves all identified OWN failures. We learned that the full PostgreSQL gate exposed two stale test seams and receipt reads that lost the doctor deadline. You should integrate the checked head and retain the classified PART 5 BASE failures, not treat the gate as fully green.
 
-## Scope and integration
+## Changes
 
-- Product branch: vorflux/part5b-c1a. Current local head: 5f2adaadc5. Both delta reviews completed. Exactly one product push contains both halves: 0b97a8795a → 5f2adaadc5.
-- Merged master 1d364dbf61f2e97264fcf9e8b31e473fa84b3888 exactly once with plain --no-ff at e361111167. The only conflict was the generated OpenClaw bundle; regenerated it from merged source.
-- No PR, CI dispatch, GitHub comments, bot contact, rebase, amend, stash, force push, or configured/production GBrain call.
-- Prior N1–N8 and C-a/C-c–C-g remain accepted by both delta reviews. Their original evidence remains in Test Report history and Git history, not duplicated as superseded READY drafts here.
+- PostgreSQL reopened setup seeds embedding identity before initSchema. Fresh PostgreSQL explicitly returns [] from listEmbeddingStores. Temporary PGLite fixture uses tmpdir().
+- New three-engine test calls listEmbeddingStores and readFreshContentDatabase inside a transaction after initSchema. Rust now carries the root SCHEMA_INITIALISED marker into its transaction StoreBrain.
+- Initial and reset Rust parity arms both call initSchema. A randomized source-consistency guard pins the two calls; this is a plain consistency check, not a claim of a reproduced randomized live failure.
+- Added exactly 19 C1a names to UNMAPPED_WRITE_MEMBERS, from the write-map test's 216-name output minus integrated part 5's exact 197-name output. memberKind remains unmapped; no shadow-comparator behavior changes. The inherited 197 entries are untouched.
+- Added missing findPagesByTitles to the MCP backup-nag fake engine. This repairs 12 C1a-caused failures; the two frozen-base refresher failures remain.
 
-## Neon delta changes
-
-The embedding catalog is empty only when info.created === true and initSchema has not run on that handle. Existing/reopened brains return the full list. A fresh never-initialized brain still returns []. The reopened test creates and initializes the brain, writes a vector, disconnects/reconnects without initSchema, then asserts the full list and doctor disagreement warning.
-
-The parity harness's shared Rust arm now initializes its newly created reset store, like both SQL arms. Fresh-database tests still use unconnectedEngine. This does not disguise reopen behavior: reverting only the production catalog still fails the new reopened case.
-
-Updated spelling comments to the five native parameters, including optional indexed keys. Removed the double storeCall mapping around coverageScope for projectionRebuildProgress and readProjectionReadiness. The redundant coverage negative-control SHOULD is note-only and remains unchanged by ruling.
-
-## Carbon delta changes
-
-Both legacy refusal test files execute one real capability-boundary assertion without the addon; neither becomes an all-skip file. Actual addon mode still exercises the stored Rust engine. Both GBRAIN_TEST_REQUIRE_RUST_ADDON=1 and GBRAIN_TEST_RUST_ADDON_REQUIRED=1 require a present addon even when GBRAIN_TEST_RUST_ARM is unset. Missing required addon fails.
-
-The rust-engine legacy-refusals lane now uses run-with-receipt.sh rust-store legacy-refusals with the receipt directory. require-executed-tests verifies both tests ran. Both files have explicit all:1 lanes in rust-addon-required.yml.
-
-## Red / green / revert evidence
+## Red / green / revert / restore
 
 | Fix | Before | Fixed | Isolated revert | Restored |
 |---|---|---|---|---|
-| Neon setup identity | Original 9-case Rust-arm file: 6 pass / 3 fail | Setup 10 + fresh catalog unit: 11 pass / 0 fail | Catalog-only revert: 9 pass / 1 fail; reopened case fails | 11 pass / 0 fail |
-| Reopened brain | Persistent PGLite reference passes; Rust fails: 0 pass / 1 fail | Full store list and doctor warn | Same catalog-only revert above | Same restored group above |
-| Carbon stress | Both files fail zero-executed guard | 2 files × 2 iterations; 4 executed, 0 skipped | Restore only old two test files: both fail zero-executed | All 4 iterations pass |
-| Required addon missing | Old guard ignores required-only mode | Each required flag with ARM unset: 0 pass / 2 fail / 2 errors, as required | Old guard covered by stress revert; new required-only controls explicitly fail | Real addon receipt lane: 2 pass / 0 fail |
+| PostgreSQL identity seed | Three-arm setup 9 pass / 1 fail | 11 / 0 | Seed line removed only: reopened case 0 / 1 | Full three-arm setup 11 / 0 |
+| Transaction schema mark | New three-arm transaction case 0 / 1, SQL succeeds and Rust fails | Full setup 11 / 0 | Root marker propagation removed only: 0 / 1 | Full setup 11 / 0 |
+| Initial/reset harness consistency | Randomized seed 7 guard 1 / 1 | 2 / 0 | Initial initSchema removed only: 1 / 1 | 2 / 0 |
+| C1a write-map registration | 216 missing vs frozen part-5 197 | Exact remaining set equals inherited 197; new 19-name regression passes 1 / 0 | Registration-only revert fails the new regression | Restored regression 1 / 0 |
+| MCP fake engine | 0 / 14 | 12 / 2 BASE failures | Fake method removed only: 0 / 14 | 12 / 2 BASE failures |
+| Receipt read deadlines | Registry 41 / 1; added probes 1 / 2 | 3 / 0 | Facade-only revert 1 / 2 | 3 / 0; full file 44 / 0 |
+| Fact-source failure proxy | Full file 20 / 1; focused case 0 / 1 | Focused 1 / 0 | Seam-only revert 0 / 1 | Focused 1 / 0; composed file 21 / 0 |
+| Projection readiness SQL recorder | Full file 14 / 1; focused case 0 / 1 | Focused 1 / 0 | Seam-only revert 0 / 1 | Focused 1 / 0; composed file 15 / 0 |
 
-The initial full directory run passed 256 files and failed setup-identity because its fresh fixture inherited the PGLite snapshot. Disabled GBRAIN_PGLITE_SNAPSHOT only during that never-initialized connection, then the failed file passed 10/0 with the same full-run snapshot environment. The other 256 files remain verified without wasteful reruns. An initial attempt using GBRAIN_NO_SNAPSHOT did not disable the actual connect input and failed; corrected it to the actual snapshot variable. Fresh tests explicitly assert [] before setup and the full list afterward.
+All failures and full outputs are retained in local delta3 proof logs. Neither a baseline failure nor a typed refusal is counted as executed successful behavior.
 
-Initial reopened fixture used in-memory PGLite and failed its own reference on reconnect. Corrected the fixture to persistent storage before accepting the fail-first proof; no product change hid that error.
-
-## Completed gates
+## Gate table
 
 | Gate | Result |
 |---|---|
-| Full cargo test -p gbrain-store, debug info 0 | 3393 passed, 0 failed, 24 ignored, 268 target result rows |
+| setup-identity, PGLite + real PG17 + required Rust | 11 passed / 0 failed; Rust 10 equal and 1 expected typed refusal |
+| Typecheck on pushed c6bebb2250 | PASS standalone after verify timeout |
+| Verify | Earlier integrated a6108016c5: 111 passed / 0 failed / 1 self-skip (57s). Pushed c6bebb2250: 110 passed / 1 typecheck timeout / 1 self-skip; standalone typecheck recovery PASS. The other 110 passed checks were not repeated. |
 | cargo fmt --check | PASS |
-| Owner IPC | 10 passed / 0 failed |
-| Store boundaries | 281 passed / 0 failed |
-| Stress without addon | 2 files, 4 passing iterations, one executed test per iteration, no skips |
-| Real addon receipt lane | 2 passed / 0 failed; require-executed-tests passed |
-| Final typecheck / verify | PASS; verify 111 passed / 0 failed / 1 self-skip, 65 seconds; last fixture-only typecheck also passed |
-| Full Rust-arm engine-parity directory | All 257 files exercised; final aggregate 1109 passed / 0 failed / 1 skipped; Rust 864 equal / 185 typed refusals / 0 expected divergences |
-| No-undo after the single push | PASS 0/35 vs fetched origin/master 1d364dbf61; remote product head verified |
+| Full Rust-arm engine-parity directory | PASS 257/257 files after initial/reset fix; final Postgres-only receipt adapter follow-up did not change Rust behavior |
+| Full test/postgres-unit-arms.txt on real Postgres | 1219/1219 unique listed paths accounted. Initial final recovery 1214 passed / 5 failed; two OWN seams restored, inherited salience fixed by master: composed 1217 passed / 2 PART 5 BASE failed / 0 skipped. This is full coverage plus focused follow-ups, not a second full run at the final head. |
+| Idle retrieval / isolated SCRAM authentication | 5/0 and 12/0 |
+| Receipt deadline / pre-v347 PostgreSQL | 44/0 and 3/0 |
+| Master salience follow-up | 6/0 after merging upstream wall-clock fix |
+| Latest master integration follow-up | 27/0 across pricing, retired-meeting writers and usage-ledger admin |
+| Post-push no-undo | PASS 0/39 against fetched origin/master 8b5bce24d40bac71b29835c872f3c9ad873e6fa9 |
 
-## Disk and cleanup
+The first 151-file partial Rust pass preceded the initial/reset addon and does not substitute for the final full directory run.
 
-Before build /code 21%, root 22%. Unused test-tmp/tmp/unit-tmp output removed before the build. Previous obsolete 87 GB cache was already removed. Needed debug target (6.6 GB) and final addon retained; no cargo clean. Final /code 21%, root 22% (unchanged). PostgreSQL remains stopped.
+## Part 5 bounce registry: PART 5 BASE versus OWN
 
-## Storage, gaps, and owner follow-ups
+Ran every file in a separate PGLite process on current C1a and frozen integrated part 5 2757db49f99e7bc319d099c4373258f296ef3db4. The baseline rejects the current snapshot by hash and cold-initializes. No baseline typecheck polluted the main incremental cache.
 
-Storage: new receipt key family, prefix 0x34 (ASCII 4); existing layouts unchanged. Native source deletion cleanup is atomic; page-purge receipt cleanup is deferred. TS purge lifecycle stays untouched.
+| File | C1a | PART 5 BASE | Classification |
+|---|---|---|---|
+| shadow-follow-producer | 90 pass / 1 fail | 89 / 1 | Same exact inherited 197-name omission set; added C1a regression passes |
+| config-reader-keys-registered | 17 / 2 | 17 / 2 | PART 5 BASE: persistence.writer_admin_lock and doctor checkpoint parameter |
+| hybrid-arm-rethrow | 12 / 1 | 12 / 1 | PART 5 BASE: capabilityMissing caller scan omits legacy-part5-surface.ts |
+| decide-read-request-abort | 48 / 1 | 48 / 1 | PART 5 BASE: hasSharedSkillPack missing abort-registry case |
+| mcp-backup-nag.serial | 12 / 2 | 12 / 2 | PART 5 BASE: two cache refresher cases |
+| engine-landing-members-pages | 40 / 1 | 40 / 1 | PART 5 BASE: readBeliefHistoryRows fixture seeds invalid JSON fact:1 |
+| large-pages/segmented-evidence | 4 / 1 | 4 / 1 | PART 5 BASE: far-apart segmentRegions window lookup |
+| belief-ledger-privacy / belief-ledger-purge / typed-belief-privacy | 4 / 8 / 8 pass | Same | PASS |
+| known-as-of-owner-r94 / schema-field-usage-typed-members | 1 / 1 pass | Same | Supplemental PASS |
 
-Original five gap rows stay byte-for-byte unchanged. The company receipt row now also names hasCompanyBrainReceipt. All rows keep three tab-separated fields.
+OWN failures after fixes: 0 in the completed bounce registry. Do not claim all tests green: the named PART 5 BASE failures remain for the successor owner. The pre-existing bumpPageRetrievals map entry at eba73857b3 is not part of this correctness-registration delta.
+
+## Integration, scope, storage
+
+Merged moved origin/master fed2c62b85 with one plain --no-ff at 576a18e119. No rebase, amend, stash, force push, PR, CI dispatch, comments, bot contact, or configured/production GBrain calls.
+
+Delta-only accounting excludes all master merge contents: +59/-9 in 12 files against the first integration merge 576a18e119, restricted to the 12 Delta 3 paths. Source-only +6/-2; tests and coverage +53/-7. The two receipt read delegates now use the bounded executor; transaction schema marking and 19 correctness registrations comprise the other source changes. Source comparator behavior unchanged. Storage remains receipt key prefix 0x34 (ASCII 4), existing layouts unchanged. TS purge lifecycle untouched.
+
+Original five gaps unchanged. Native source receipt cascade works; page-purge receipt cleanup and the two unstored-field behaviors remain explicitly owned gaps in c1a-gaps.tsv.
+
+Required follow-ups:
 
 fold the people-promotion receipt members back into the doctor member map and interface when that part lands; remove src/core/rust-engine/register-people-promotion-receipts.ts
 
 census reader: augmentation support can be removed when the receipt members fold back into the doctor map
 
-readStoredPageHead and readSyncDispatchRow remain multiple reads, not atomic snapshot APIs. Historical full doctor JSON was not byte-identical; no new normalizer or byte-identity claim.
+## Machine cleanup
 
-## Exact gaps
+Before Delta 3 /code 21%, root 22%. Final pre-cleanup /code 21%, root 24%. Preserve final addon and needed target cache; no cargo clean. Stop scratch PostgreSQL and remove scratch worktrees after completed gates.
 
-```text
-# Named C1a gaps. Columns: member, owner, reason.
-probeLiveConsumerRows	consumer registry: later 5b slice, not C1a	Rust has no consumer registry; refuse rather than report an invented empty registry.
-renewConsumerRow	consumer registry: later 5b slice, not C1a	Rust has no consumer registry; refuse rather than report an unrecorded renewal.
-deleteConsumerRow	consumer registry: later 5b slice, not C1a	Rust has no consumer registry; refuse rather than report an unrecorded deletion.
-countEmbeddingHeldPages	embedding-held pages: later 5b slice, not C1a	Rust has no page_embedding_budget storage; refuse rather than report an invented empty held-page count.
-listEffectRecoveries	effect recovery worktree: later 5b slice, not C1a	Rust has no recovery-worktree records; refuse rather than report an invented empty recovery scan.
-people-promotion receipts	part 7 purge cut or parts 8/9 purge-path members	deletePages and purgeDeletedPages receipt cleanup not wired; lands with the part that owns the purge lifecycle.
-readSyncDispatchRow.company_receipt, hasCompanyBrainReceipt	source-ingestion receipt owner	source_ingestion_receipts is not stored; false is retained for served sync/company-profile callers.
-hasStoredVectors(query_cache)	query-cache storage owner	query_cache is not stored; false is retained for served embedding init and doctor callers.
-```
+## Final state
 
-## Stop rule
+Both confirming reviews reported; no third review requested. C1b remains a separate session. Final product head and post-push no-undo receipt appear below.
 
-This fold is C1a. C1b remains a separate session. Both fixes, all required gates, one product push, and post-push no-undo are complete. Stop after this corrected READY.
+## Full PostgreSQL gate findings and recovery
 
-## Current source accounting
+The full PG list found an OWN gap not visible in the subset: the doctor deadline registry included both receipt reads but the test omitted them, and their Postgres facade delegated directly to executeRaw, losing the ambient deadline. Added the two CASES and routed the two reads through engineRead's deadline-bound executor. No shadow comparator change.
 
-Source proxy: src/rust/scripts; exclude /tests/, /test/, /fixtures/, test_support, generated, schema-embedded. Inline Rust tests remain conservatively included. Own +3365/-1268 in 181 files; inherited +15865/-887 in 328 files. Baseline merges exact current master 1d364dbf61 with integrated part-5 2757db49f99e7bc319d099c4373258f296ef3db4. The only baseline merge-tree conflict is the generated plugin binary, outside this source proxy. New delta source only +15/-8 in 4 files.
+- Initial full-file result: 41 pass / 1 fail (missing registration).
+- Added receipt probes before production fix: 1 pass / 2 fail (both blocked calls returned after the lock instead of the doctor deadline).
+- Fixed 3 pass / 0 fail; facade-only revert 1 pass / 2 fail; restored 3 pass / 0 fail. Final class-typed bridge also passes 3/0.
+- Pre-v347 actual Postgres compatibility follow-up: 3/0.
+- Initial executor bridge used the object instead of its executeRaw function and failed TypeError; corrected. Moving methods into the typed class first retained object commas, causing a short parse-error window during PG workers. Those file processes must be retried as not executed, never silently counted as passes. Typecheck also rejected a raw opts signature; adapted only the two SQL arguments. Final typecheck and verify pass.
+- The original serial PG runner continued after its supervisor stopped, duplicating part of the four-worker continuation. Terminated its remaining process tree at 16:51 UTC. Preserve duplicate evidence but count unique listed paths once. This was wasted work, not extra coverage.
+- graduation-target wrong-password failure came from scratch PG trust authentication, not application behavior. Isolated SCRAM recheck passed 12/0; HBA restored byte-for-byte and temporary password cleared.
+- retrieval-coverage generation can return null while other database transactions share the server snapshot. Idle follow-up passed 5/0.
+
+
+## Full PostgreSQL remaining failures
+
+- PART 5 BASE: test/large-pages/segmented-evidence.test.ts current 4/1, frozen baseline 4/1; non-integer segmentRegions assertion.
+- PART 5 BASE: test/pathological/a12-withdrawal-mirror-gate.test.ts current 6/6, frozen baseline 6/6; same parked withdrawal-mirror assertions.
+- PART 5 BASE historical only: salience rounding differed by one millionth. Master 962558332d replaced wall-clock-sensitive fixture inputs; merged follow-up passes 6/0.
+- OWN: zero remaining identified failures. Fact-source proxy now rejects listFactQuotedPageMatches directly. Readiness recorder invokes the shared SQL implementation through its captured raw executor. Both keep the original fail-closed and query-plan assertions.
+
+The full corpus ran across successive heads. Rust directory completed at 0531800bb5; receipt-only PostgreSQL changes followed. PostgreSQL final recovery completed at f95a3524b4, seam checks at ebb2323544, and master integration checks followed. No full rerun is claimed on the final merged commit. No benchmark or paid provider ran.
+
+## Pushed checkpoint
+
+Product head: c6bebb2250ba5d83becd5a4804cffe1cdae9b45b. One normal Delta 3 product push includes both add-ons and subsequent OWN fixes. Master integration merges: 576a18e119, a6108016c5, c6bebb2250. Moved part 5 was not merged, per the later owner ruling.
+
+Full test.yml was dispatched immediately after that push under EMBER-speed-all, which supersedes the earlier no-CI instruction. No PR, comment, bot contact or merge occurred. CI is pending, not green: https://github.com/garrytan/gbrain/actions/runs/48375837487 . Gemini delta-pair review is owner-run and pending; prior confirming review findings were resolved.
+
+Raw PostgreSQL composite test totals: 9361 pass / 7 fail / 50 skip / 1 todo / 0 error. Rust: 1110 pass / 0 fail / 1 skip. File coverage and test totals are different denominators.
+
+Historical doctor output caveat: controlled runs kept 317 checks in the same order and identical batch_retry_health, but full raw JSON was not byte-identical because timing and runtime fields differed. No normalizer or doctor-output change was added. The transaction identity difference named in Delta 3 now passes the three-engine parity check; do not claim that the historical whole-doctor raw-byte comparison passed.
+
+Final status is READY for owner delta review, not merge-ready while CI and the Gemini pair remain pending. Ember never merges.
