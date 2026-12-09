@@ -444,10 +444,16 @@ accordingly). Nothing is deleted or mutated; the doctor's
 
 ## Hot memory and other sessions
 
-Hot memory (the recent facts the turn hook and the session-start pack inject)
-reads the current session's own facts first. A session with no facts of its
-own gets the source's newest facts from the last 24 hours instead, and those
-can come from other sessions. To keep each session to its own facts, turn on
+Hot memory (the facts the turn hook and the session-start pack inject) gives
+priority to the current session's own facts. Under the default `recency_head`
+mode, head-eligible (trusted, confirmed, non-quoted) current-session facts
+have priority in the protected recency head and session slots, while remaining
+open slots backfill from other sessions' facts over the last 90 days (admitted
+quoted, unconfirmed, or untrusted current-session facts do not enter the
+protected head and compete with 90-day history in the ranked tail);
+when `context.hot_memory.ranking` is set to `recent`, the source's newest facts
+from the last 24 hours are used only when the current session has no facts of
+its own. To keep each session to its own facts, turn on
 `context.hot_memory.session_only` (DB plane, off by default):
 
 ```bash
@@ -466,23 +472,28 @@ context.hot_memory.session_only` restores the fallback.
 
 ### Hot memory ranking (`context.hot_memory.ranking`)
 
-By default (`recent`), hot memory keeps legacy 24-hour fallback behavior, which
-leaves a quiet session after a weekend with no fallback facts. To recover
-standing preferences and decisions across idle gaps while protecting what just
-happened, enable `recency_head` (DB plane, opt-in):
+By default (`recency_head`, DB plane), `turn_context` and `context_pack`
+recover standing preferences and quiet-weekend notes that the old 24-hour
+window dropped while preserving 100/100 fresh-turn accuracy and 0 hijacks in
+the counted `sb2-03` benchmark. Unlike legacy `recent` (which fell back to
+24-hour cross-session facts only when the current session had zero facts),
+`recency_head` prioritizes head-eligible (trusted, confirmed, non-quoted)
+current-session facts first and backfills remaining open slots up to `topK`
+from other sessions' 90-day facts even when the current session already has
+facts (with admitted quoted, unconfirmed, or untrusted current-session facts
+competing with 90-day history in the ranked tail), unless
+`context.hot_memory.session_only` is enabled. This Step 1 default recovers
+quiet-weekend notes the 24-hour window dropped (5 of 10 primary notes in the
+counted `sb2-03` benchmark), and does not yet recover every older note until
+persistent cross-day reinforcement tracking ships in Step 2.
 
-```bash
-gbrain config set context.hot_memory.ranking recency_head
-```
+With default `recency_head` on `turn_context` and `context_pack`:
 
-**Say to your agent:** *"Turn on recency-head hot memory ranking so standing
-preferences survive a quiet weekend."* Your agent runs the command above.
-
-With `recency_head` enabled on `turn_context` and `context_pack`:
-
-- **Session-first backfill:** Current-session facts stay first; remaining open
-  slots backfill from the last 90 days of ranked history unless
-  `context.hot_memory.session_only` is enabled.
+- **Session-first backfill:** Head-eligible (trusted, confirmed, non-quoted)
+  current-session facts take priority in the protected recency head and
+  session slots; remaining open slots backfill from the last 90 days of ranked
+  history, where admitted quoted, unconfirmed, or untrusted current-session
+  facts also compete, unless `context.hot_memory.session_only` is enabled.
 - **Protected 25% recency head:** The newest `ceil(topK / 4)` trusted facts stay
   pinned at the front and survive token-budget trimming ahead of older tail
   facts. Untrusted, unconfirmed, and quoted third-party rows never enter the
@@ -491,10 +502,22 @@ With `recency_head` enabled on `turn_context` and `context_pack`:
   activation and trust/confidence decay, rewarding trusted facts corroborated
   across distinct UTC days in the same visibility and member-page domain.
 
+To opt out and restore legacy 24-hour-only fallback behavior:
+
+```bash
+gbrain config set context.hot_memory.ranking recent
+```
+
+**Say to your agent:** *"Switch hot memory ranking back to legacy 24-hour recent
+mode."* Your agent runs the command above.
+
 Passive MCP `_meta.brain_hot_memory` payloads keep the 24-hour fallback window
-so idle brains do not inflate tool responses. `reinforced` is accepted and uses
+(defaulting to legacy `recent` when unset, and keeping the 24-hour window even
+when `recency_head` or `reinforced` is explicitly set) so idle brains do not
+inflate tool responses. `reinforced` is accepted and uses
 the same ranked path until persistent cross-day reinforcement ships in Step 2;
-`gbrain config unset context.hot_memory.ranking` returns to legacy `recent`.
+`gbrain config unset context.hot_memory.ranking` returns to the default
+`recency_head` mode.
 
 ## Privacy and visibility
 

@@ -143,7 +143,7 @@ const failureWriter = createAuditWriter<GraphSignalsFailureEvent>({
 
 function truncateErrorSummary(msg: string, max = 200): string {
   if (msg.length <= max) return msg;
-  return msg.slice(0, max - 1) + '…';
+  return truncateUtf8(msg, max - 1) + '…';
 }
 
 /**

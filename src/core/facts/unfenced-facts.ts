@@ -59,7 +59,7 @@ import type { BrainEngine } from '../engine.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { isDurabilityHardened } from '../brain-repo-durability.ts';
 import { factsFenceHeld } from '../generations/fence-evidence.ts';
-import { readFenceBlocks } from '../generations/fence.ts';
+import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { fenceCellReadBackProblem, formatFenceDate, hasRepeatedSectionFactsFence, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, type FactAttribution, type ParsedFact } from '../facts-fence.ts';
 import { fenceRefusal, scanCanonicalFences } from '../fence-repair/refusal.ts';
 import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
@@ -692,6 +692,9 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
       // differs from its fence row).
       for (const a of fence.assignments) {
         await tx.adoptFactIntoFence(sourceId, a.id, a.row_num, entitySlug, a.fact);
+      }
+      if (readFenceBlocks({ compiled_truth: tmpBody }, 'facts').state === 'parsed') {
+        await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId, ownerKey: fenceOwnerKey(entitySlug) });
       }
       assertSourceFilesystemActive();
       if (readFileSync(filePath, 'utf-8') !== bytes) throw new FileChangedDuringFence();

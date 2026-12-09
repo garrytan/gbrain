@@ -13,6 +13,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { PricingOverrides } from '../budget/budget-tracker.ts';
 import { usageCostUsd } from '../budget/reservation-cost.ts';
 import { CHRONICLE_DEFAULTS, CHRONICLE_EXTRACTOR_VERSION, type ChronicleLedgerRow } from './contract.ts';
+import { SUPERSEDED_EXTRACTION_SQL } from './ledger.ts';
 import { JUDGE_BODY_CHARS, JUDGE_PROMPT_CHARS } from './extract-events.ts';
 
 /** The only stamped pricing policy: the stamped per-attempt cap is enforced (an unpriced model refuses). */
