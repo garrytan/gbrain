@@ -11,7 +11,8 @@
  *   run is otherwise fully clean: the report exists and parses, the one Rust failure is exactly the known
  *   persistence_journal import refusal, both Rust verb suites ran and passed at least as many checks as today (16
  *   CLI, 8 MCP) with no wrong answer (skips, and refusals that name raw_sql, facts, pages or access_control, are the
- *   gap's own consequence; any other refusal is not; the entity seed may fail only on the missing pages capability), and PGLite and Postgres each ran with no error, a passing import smoke test,
+ *   gap's own consequence; any other refusal is not; the entity seed may fail only on a refusal that names one of those
+ *   four capabilities, which the issue body records), and PGLite and Postgres each ran with no error, a passing import smoke test,
  *   both verb suites run with every check passing, and every search arm present, scored on every question and never
  *   degraded. See `knownOnlyProblems`.
  * - Anything else, a missing or unreadable report included, opens a NEW issue every time. No adoption of an older
@@ -39,9 +40,15 @@ const GAP_CAPABILITIES = ['raw_sql', 'facts', 'pages', 'access_control'];
 const GAP_REFUSE = [new RegExp(`does not support .+ yet \\(it needs the (${GAP_CAPABILITIES.join('|')}) capability\\)`), /^not_found: No fact with id "MISSING-ID-[\w-]+"/];
 /** The checks each Rust verb suite passes today; fewer is a regression hidden behind the refusals. */
 const RUST_MIN_PASS: Record<string, number> = { cli: 16, mcp: 8 };
-/** The conformance entity seed (put_page) fails today only because the Rust engine lacks the pages capability. The
- * checks that need the entity skip the same way whatever made the seed fail, so the seed's own error decides. */
-const SEED_GAP = /does not support .+ yet \(it needs the pages capability\)/;
+/** The conformance entity seed fails today only because the Rust engine lacks one of GAP_CAPABILITIES (CI shows
+ * raw_sql on the CLI path and access_control on the MCP path). The checks that need the entity skip the same way
+ * whatever made the seed fail, so the seed's own error decides: it must be a capability refusal, and every capability
+ * it names must be in GAP_CAPABILITIES. */
+const SEED_REFUSAL = /does not support .+ yet \(it needs the .+ capability\)/;
+/** Every capability a seed error names as missing; empty when it is not a capability refusal. */
+const seedCapabilities = (seedError: unknown): string[] =>
+  typeof seedError === 'string' && SEED_REFUSAL.test(seedError) ? [...new Set([...seedError.matchAll(/it needs the ([^()]*?) capability/g)].map(m => m[1]!))] : [];
+const isSeedGap = (named: string[]) => named.length > 0 && named.every(c => GAP_CAPABILITIES.includes(c));
 const ENTITY_SEED_SKIP = 'entity seed is unavailable or has not committed';
 /** A check's status, read only when it is a string: a malformed report must open an issue, not stop the job. */
 const statusOf = (c: Obj | null): string | null => (typeof c?.status === 'string' ? c.status : null);
@@ -125,7 +132,8 @@ export function knownOnlyProblems(f: RunFacts): string[] {
     // An empty or malformed suite is no evidence that anything ran, and a check that stopped passing can hide among
     // the refusals: each suite must pass at least as many checks as it passes today.
     const passed = cases.filter(c => statusOf(c) === 'pass').length;
-    if (v.seeded !== true && !(typeof v.seed_error === 'string' && SEED_GAP.test(v.seed_error))) out.push(`rust ${surface} entity seed failed for a reason outside the known gap (pages): ${text(v.seed_error ?? 'no seed error recorded', 200)}`);
+    const seedNamed = seedCapabilities(v.seed_error);
+    if (v.seeded !== true && !isSeedGap(seedNamed)) out.push(`rust ${surface} entity seed failed for a reason outside the known gap (${GAP_CAPABILITIES.join(', ')}); capability named: ${text(seedNamed.join(', ') || 'none', 80)}: ${text(v.seed_error ?? 'no seed error recorded', 200)}`);
     else if (v.seeded === true && cases.some(c => statusOf(c) === 'skip' && c?.detail === ENTITY_SEED_SKIP)) out.push(`rust ${surface} verb suite skipped its entity checks although its seed did not fail`);
     if (passed < RUST_MIN_PASS[surface]!) out.push(`rust ${surface} verb suite passed ${passed} check(s), fewer than the ${RUST_MIN_PASS[surface]} it passes today${Array.isArray(v.cases) ? '' : ' (no check list)'}`);
     for (const why of ['gave a wrong answer', REFUSED_OUTSIDE]) {
@@ -143,7 +151,18 @@ function body(runUrl: string, f: RunFacts, reasons: string[]): string {
   const rust = obj(obj(f.report)?.rust);
   const lines = [`Scheduled run: ${runUrl}`, '', `Rust: ${text(rust?.status ?? 'unknown', 20)}. ${text(rust?.detail ?? '', 600)}`, ''];
   if (reasons.length) lines.push('The report does not show a run that failed only on the known Rust gap:', '', ...reasons.slice(0, 40).map(x => `- ${inert(x, 400)}`), '');
-  else lines.push('This run failed only on the known Rust gap: `.rust.expected` matches exactly, and PGLite and Postgres were fully clean (no verb-suite error, every search arm scored on every question, none degraded). This issue stays open until the Rust engine supports persistence_journal.', '');
+  else {
+    lines.push('This run failed only on the known Rust gap: `.rust.expected` matches exactly, and PGLite and Postgres were fully clean (no verb-suite error, every search arm scored on every question, none degraded). This issue stays open until the Rust engine supports persistence_journal.', '');
+    // Record which capability refused each Rust entity seed, so a change in the refusal stays visible here.
+    const engines = obj(f.report)?.engines;
+    const verbs = obj((Array.isArray(engines) ? engines.map(obj) : []).find(e => e?.engine === 'rust')?.verbs);
+    for (const surface of ['cli', 'mcp']) {
+      const v = obj(verbs?.[surface]);
+      const named = seedCapabilities(v?.seed_error);
+      if (v?.seeded !== true && isSeedGap(named)) lines.push(`- Rust ${surface} entity seed refused: it needs the ${named.join(', ')} capability.`);
+    }
+    if (lines.at(-1) !== '') lines.push('');
+  }
   lines.push('The report is in the run\'s `engine-pregate` artifact. Re-check: `gh workflow run engine-pregate-nightly.yml --ref master`.');
   if (reasons.length) lines.push('', 'The nightly pre-gate opens a new issue for every run that is not the known gap alone; duplicates are closed by hand.');
   return lines.join('\n');
