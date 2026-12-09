@@ -10,6 +10,7 @@ import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { initGuestSource } from '../../src/core/guests/sources.ts';
 import { archiveSource, createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { seedHostBinding, seedSourceBinding, seedWorktree } from './persistence-fixtures.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -143,7 +144,7 @@ describe('Part 6a sources capability proof', () => {
 
   parityTest(
     'source controls distinguish the sole default source, a stale historic source, fresh rows, and a persisted upstream observation',
-    { methods: ['listStaleSyncSourceIds', 'readSoleSourceId', 'lockAllSourceRows', 'writeSourceUpstreamObservation'] },
+    { methods: ['writeSourceUpstreamObservation'] },
     async (engine, backend) => {
       expect(await engine.readSoleSourceId()).toBe('default');
       await createSource(engine, backend, 'sync-target', { remote_url: 'https://example.invalid/repo.git' }, '/srv/parity/sync-target');
@@ -169,4 +170,67 @@ describe('Part 6a sources capability proof', () => {
       return { stale, sole, target: target ? { id: target.id, local_path: target.local_path, config: target.config } : null, freshness, missing };
     },
   );
+});
+
+parityTest('checkout roots include only the requested host bindings, preserve null source identity, and deduplicate paths', {
+  methods: ['listCheckoutRoots'],
+}, async (engine, backend) => {
+  const hostA = '22222222-2222-4222-8222-222222222222';
+  const hostB = '33333333-3333-4333-8333-333333333333';
+  await createSource(engine, backend, 'repo-live', {}, '/fixture/shared');
+  await createSource(engine, backend, 'repo-archived', {}, '/fixture/archive-only');
+  await archiveSource(engine, backend, 'repo-archived');
+  const first = await seedWorktree(engine, hostA);
+  await seedHostBinding(engine, first, hostA, '/fixture/shared');
+  await seedHostBinding(engine, first, hostB, '/fixture/foreign');
+  await seedSourceBinding(engine, 'repo-live', (await engine.readSourceState('repo-live'))!.incarnation, first);
+  await seedHostBinding(engine, await seedWorktree(engine, hostA), hostA, '/fixture/shared');
+  await seedHostBinding(engine, await seedWorktree(engine, hostA), hostA, '/fixture/host-only');
+  const view = (rows: Array<{ root: string; source_id: string | null }>) => rows
+    .map(row => `${row.root}|${row.source_id ?? '<host>'}`).sort();
+  const none = view(await engine.listCheckoutRoots(null));
+  const a = view(await engine.listCheckoutRoots(hostA));
+  const b = view(await engine.listCheckoutRoots(hostB));
+  const missing = view(await engine.listCheckoutRoots('44444444-4444-4444-8444-444444444444'));
+  expect(none).toEqual(['/fixture/shared|repo-live']);
+  expect(a).toEqual(['/fixture/host-only|<host>', '/fixture/shared|<host>', '/fixture/shared|repo-live']);
+  expect(b).toEqual(['/fixture/foreign|<host>', '/fixture/shared|repo-live']);
+  expect(missing).toEqual(none);
+  return { none, a, b, missing };
+});
+
+parityTest('pending roster reads committed sync anchors and host roots for live bound pathless sources', {
+  methods: ['listPendingRoster'],
+}, async (engine, backend) => {
+  const host = '22222222-2222-4222-8222-222222222222';
+  await createSource(engine, backend, 'bound-source');
+  await createSource(engine, backend, 'other-source', {}, '/fixture/other');
+  const worktree = await seedWorktree(engine, host);
+  await seedHostBinding(engine, worktree, host, '/fixture/managed');
+  await seedSourceBinding(engine, 'bound-source', (await engine.readSourceState('bound-source'))!.incarnation, worktree);
+  await engine.advanceSourceCommit('bound-source', 'anchor-one');
+  const rows = await engine.listPendingRoster(['bound-source'], host);
+  expect(rows.map(sourceView)).toEqual([{ id: 'bound-source', last_commit: 'anchor-one', managed: true, root: '/fixture/managed' }]);
+  const noHost = await engine.listPendingRoster(['bound-source'], null);
+  expect(noHost.map(sourceView)).toEqual([{ id: 'bound-source', last_commit: 'anchor-one', managed: true, root: null }]);
+  return { rows: rows.map(sourceView), noHost: noHost.map(sourceView) };
+});
+
+parityTest('sole-source and stale-source reads distinguish populated fresh and historical sources without the Part 5 freshness reader', {
+  methods: ['readSoleSourceId', 'listStaleSyncSourceIds', 'lockAllSourceRows'],
+}, async (engine, backend) => {
+  expect(await engine.readSoleSourceId()).toBe('default');
+  await createSource(engine, backend, 'fresh-source');
+  await engine.markSourceSynced('fresh-source');
+  await createHistoricalSource(engine, backend, 'old-source', '2000-01-01T00:00:00.000Z');
+  await engine.transaction(async tx => {
+    await tx.lockAllSourceRows('share');
+    expect(await tx.readSoleSourceId()).toBeNull();
+  });
+  await engine.transaction(async tx => { await tx.lockAllSourceRows('update'); });
+  const sole = await engine.readSoleSourceId();
+  const stale = await engine.listStaleSyncSourceIds();
+  expect(sole).toBeNull();
+  expect(stale).toEqual(['old-source']);
+  return { sole, stale };
 });

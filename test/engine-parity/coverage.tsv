@@ -873,8 +873,8 @@ listManagedSyncOrphanRowsets	part6_doctor	yes	2	no	yes	yes	serves
 listDurableManagedSyncFailureKeys	part6_doctor	yes	2	no	yes	yes	serves
 readDoctorSources	part6_doctor	no	0	no	-	-	-
 listGuestSourceRows	part6_doctor	yes	1	no	yes	yes	serves
-listCheckoutRoots	part6_doctor	yes	1	no	yes	yes	serves
-listPendingRoster	part6_doctor	yes	1	no	yes	yes	serves
+listCheckoutRoots	part6_doctor	yes	2	no	yes	yes	serves
+listPendingRoster	part6_doctor	yes	2	no	yes	yes	serves
 countDefaultSourceFiles	part6_doctor	yes	1	no	yes	yes	serves
 listAdoptedSkillPackSourceIds	part6_doctor	yes	1	no	yes	yes	serves
 listPersistentWriterContention	part6_doctor	no	0	no	-	-	-

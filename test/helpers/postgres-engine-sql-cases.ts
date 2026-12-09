@@ -110,6 +110,15 @@ const OOS = {
 } as const;
 
 export const DOMAIN_OF: Record<string, string> = {
+  "listGuestSourceRows": "out-of-scope:sources (member=listGuestSourceRows; SQL=src/core/engine-sql/doctor-sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:66)",
+  "listCheckoutRoots": "out-of-scope:sources (member=listCheckoutRoots; SQL=src/core/engine-sql/doctor-sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:176)",
+  "listPendingRoster": "out-of-scope:sources (member=listPendingRoster; SQL=src/core/engine-sql/doctor-sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:203)",
+  "countDefaultSourceFiles": "out-of-scope:sources (member=countDefaultSourceFiles; SQL=src/core/engine-sql/doctor-sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:97)",
+  "listAdoptedSkillPackSourceIds": "out-of-scope:sources (member=listAdoptedSkillPackSourceIds; SQL=src/core/engine-sql/doctor-sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:112)",
+  "listTrustClaimTargets": "out-of-scope:sources (member=listTrustClaimTargets; SQL=src/core/engine-sql/doctor-facts-trust.ts; parity=test/engine-parity/part6-sources-proof.test.ts:126)",
+  "readSoleSourceId": "out-of-scope:sources (member=readSoleSourceId; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:220)",
+  "listStaleSyncSourceIds": "out-of-scope:sources (member=listStaleSyncSourceIds; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:220)",
+  "lockAllSourceRows": "out-of-scope:sources (member=lockAllSourceRows; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:220; invariant=test/part6-source-lock-invariant.test.ts)",
   "readSourceChunkerVersion": "out-of-scope:sources (member=readSourceChunkerVersion; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part6-chunks-proof.test.ts:8)",
   "setSourceChunkerVersion": "out-of-scope:sources (member=setSourceChunkerVersion; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part6-chunks-proof.test.ts:8)",
   'abortPurgedStagings': OOS.factPurgeSites,

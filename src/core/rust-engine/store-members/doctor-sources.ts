@@ -8,7 +8,7 @@
  * listGuestSourceRows reads guest fields separately. The synopsis projection currently answers empty.
  * Unordered statements answer by id.
  */
-import type { BrainEngine, GuestSourceLookupRow } from '../../engine.ts';
+import type { BrainEngine, GuestSourceLookupRow, SourceRecordRow } from '../../engine.ts';
 import type { DoctorSourceRows, DoctorSourceScope, DoctorSourceVariant } from '../../engine-sql/doctor-sources.ts';
 import { isConnectorSourceKind } from '../../persistence/connector-kinds.ts';
 import { sourceConfigText } from '../../source-rows.ts';
@@ -96,17 +96,39 @@ export const listGuestSourceRows: Member<'listGuestSourceRows'> = async (brain) 
   return guests;
 };
 
-/** No worktree binding exists, so only live sources' own paths are roots. */
-export const listCheckoutRoots: Member<'listCheckoutRoots'> = async (brain) => {
-  const rows = await storeCall({ member: 'listCheckoutRoots' }, () => brain.listDoctorSources()) as StoreSource[];
-  return rows.filter((s) => live(s) && hasPath(s)).map((s) => ({ root: s.local_path as string, source_id: s.id }));
+/** Live source paths plus the requested host's distinct checkout paths, with SQL UNION identity semantics. */
+export const listCheckoutRoots: Member<'listCheckoutRoots'> = async (brain, hostId) => {
+  const context = { member: 'listCheckoutRoots' };
+  const rows = await storeCall(context, () => brain.listDoctorSources()) as StoreSource[];
+  const roots: Array<{ root: string; source_id: string | null }> = rows
+    .filter((source) => live(source) && hasPath(source))
+    .map((source) => ({ root: source.local_path as string, source_id: source.id }));
+  if (hostId !== null) {
+    const bindings = await storeCall(context, () => brain.listHostRepositoryRoots(hostId)) as Array<{ local_path: string }>;
+    const paths = new Set(bindings.map(binding => binding.local_path));
+    for (const root of paths) roots.push({ root, source_id: null });
+  }
+  return roots;
 };
 
-/** A brain on this engine is unmanaged: no source is bound, its root is its own path, and no commit is recorded. */
-export const listPendingRoster: Member<'listPendingRoster'> = async (brain, sourceIds) => {
-  const rows = await storeCall({ member: 'listPendingRoster' }, () => brain.listDoctorSources()) as StoreSource[];
-  return rows.filter((s) => live(s) && hasPath(s) && (!sourceIds || sourceIds.includes(s.id)))
-    .map((s) => ({ id: s.id, last_commit: null, config: s.config, managed: false, root: s.local_path }));
+/** Live source sync anchors and current-incarnation bindings, with this host's root when present. */
+export const listPendingRoster: Member<'listPendingRoster'> = async (brain, sourceIds, hostId) => {
+  const context = { member: 'listPendingRoster' };
+  const sources = await storeCall(context, () => brain.listDoctorSources()) as StoreSource[];
+  const records = await storeCall(context, () => brain.listSourceRecords()) as SourceRecordRow[];
+  const commits = new Map(records.map(source => [source.id, source.last_commit]));
+  const roster = [];
+  for (const source of sources) {
+    if (!live(source) || (sourceIds && !sourceIds.includes(source.id))) continue;
+    const stored = await storeCall(context, () => brain.getWorktreeBinding(source.id, hostId)) as {
+      source_incarnation: string; local_path: string | null;
+    } | null;
+    const binding = stored?.source_incarnation.toLowerCase() === source.incarnation.toLowerCase() ? stored : null;
+    if (!binding && !hasPath(source)) continue;
+    roster.push({ id: source.id, last_commit: commits.get(source.id) ?? null, config: source.config,
+      managed: binding !== null, root: binding?.local_path ?? source.local_path });
+  }
+  return roster;
 };
 
 export const countDefaultSourceFiles: Member<'countDefaultSourceFiles'> = async (brain) => {
