@@ -42,7 +42,24 @@ async function main(): Promise<void> {
   }
 
   const coverage = await import(pathToFileURL(join(repo, 'test/engine-parity/coverage.ts')).href);
-  const methods = new Set<string>(coverage.interfaceMethods());
+  const interfaceMethods = new Set<string>(coverage.interfaceMethods());
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+  const expected = new Set<string>();
+  function expectedMethods(value: unknown): void {
+    if (!value || typeof value !== 'object') return;
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      // Engine contract interfaces only: data-record interfaces and private class
+      // helpers are not BrainEngine methods. Never infer methods from
+      // arbitrary text, file names, import names, or a name-only test catalog.
+      const match = /^interface:(?:BrainEngine|\w+Members) \/ (\w+)$/.exec(key);
+      if (match && typeof child === 'string') expected.add(match[1]!);
+      else expectedMethods(child);
+    }
+  }
+  expectedMethods(manifest.hubs);
+  expectedMethods(manifest.overrides);
+  const methods = new Set<string>([...interfaceMethods, ...expected]);
+  const absent = new Set([...expected].filter(method => !interfaceMethods.has(method)));
   const parity = new Set<string>(coverage.parityDeclarations().flatMap((declaration: { methods: string[] }) => declaration.methods));
   const surfaceTest = join(repo, 'test/engine-surface-coverage.test.ts');
   const testRoot = join(repo, 'test');
@@ -75,9 +92,8 @@ async function main(): Promise<void> {
     for (const match of text.matchAll(/[.](\w+)(?:\s*!?\s*\(|\?\.\()|\b(\w+)\s*:/g)) record(match[1] ?? match[2]!, file);
   }
   for (const method of parity) direct.add(method);
-  const uncovered = [...methods].filter(method => !direct.has(method));
+  const uncovered = [...methods].filter(method => absent.has(method) || !direct.has(method));
 
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
   const entries: Array<{ unit: string; owner: string }> = [];
   function flatten(prefix: string, value: unknown): void {
     if (typeof value === 'string') entries.push({ unit: prefix, owner: value });
@@ -136,11 +152,15 @@ async function main(): Promise<void> {
       candidate_owners: owners.join(', ') || '—',
     };
   });
+  for (const row of rows) {
+    (row as Row & { presence: string }).presence = absent.has(row.method) ? 'absent_from_interface' : 'present_but_uncovered';
+  }
   rows.sort((a, b) => a.owning_part.localeCompare(b.owning_part, undefined, { numeric: true }) || a.owning_slice.localeCompare(b.owning_slice, undefined, { numeric: true }) || a.method.localeCompare(b.method));
   const count = (items: readonly string[]) => Object.fromEntries([...new Set(items)].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(key => [key, items.filter(item => item === key).length]));
   const result = {
-    source: { repo, manifest: manifestPath, test_files: files.length, method_count: methods.size, evidence: 'gate regex plus parity declarations', explicit_owner_rulings: rulings },
+    source: { repo, manifest: manifestPath, test_files: files.length, method_count: methods.size, interface_method_count: interfaceMethods.size, manifest_expected_count: expected.size, denominator: 'union of current callable interface and manifest BrainEngine/member-interface method units; absence remains a gap even with a test reference', evidence: 'gate regex plus parity declarations; absent expected methods always fail', explicit_owner_rulings: rulings },
     total_uncovered: rows.length,
+    total_absent: absent.size,
     counts: { by_part: count(rows.map(row => row.owning_part)), by_8_9_slice: count(rows.filter(row => row.owning_slice !== '—').map(row => row.owning_slice)) },
     rows,
   };
