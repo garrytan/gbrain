@@ -5,7 +5,7 @@ import { PRIMARY_EMBEDDING_TABLES } from '../src/core/engine-sql/embedding-catal
 import type { StoreBrain } from '../src/core/rust-engine/store.ts';
 
 test('embedding catalog stays absent until schema setup on the handle', async () => {
-  const brain = {} as StoreBrain;
+  const brain = { info: async () => ({ created: true }) } as unknown as StoreBrain;
   expect(await listEmbeddingStores(brain)).toEqual([]);
   markSchemaInitialised(brain);
   expect(await listEmbeddingStores(brain)).toEqual([...PRIMARY_EMBEDDING_TABLES]);

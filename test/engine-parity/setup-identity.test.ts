@@ -206,6 +206,34 @@ describe('engine parity: fresh setup and embedding identity', () => {
   );
 
   parityTest(
+    'reopened brains retain embedding stores and warn about disabled file settings over stored vectors',
+    { methods: ['initSchema', 'setConfig', 'putPage', 'upsertChunks', 'listEmbeddingStores', 'getConfig', 'hasStoredVectors', 'readEmbeddingIdentity'], timeout: 60_000 },
+    async (_engine, backend, ctx) => {
+      const { engine, config } = ctx.unconnectedEngine();
+      const dir = backend === 'pglite' ? mkdtempSync('/var/tmp/gbrain-reopened-') : null;
+      if (dir) config.database_path = join(dir, 'brain');
+      try {
+        await engine.connect(config);
+        await engine.initSchema();
+        await seedEmbeddingConfig(engine);
+        await engine.putPage('notes/reopened', PAGE('Reopened', 'Stored vectors survive a reopened brain.'));
+        await engine.upsertChunks('notes/reopened', [chunk(0, 'Stored vectors survive a reopened brain.', { embedding: basisEmbedding(7), model: MODEL })]);
+        await engine.disconnect();
+        await engine.connect(config);
+        const stores = await engine.listEmbeddingStores();
+        const check = await embeddingPlaneDisagreementCheck(engine, { engine: 'pglite', embedding_disabled: true } as GBrainConfig);
+        expect(stores).toEqual(['content_chunks', 'facts', 'query_cache', 'takes']);
+        expect(check.status).toBe('warn');
+        expect(check.message).toContain(`vectors (content_chunks) from ${MODEL} (1536d)`);
+        return { stores, status: check.status };
+      } finally {
+        await engine.disconnect();
+        if (dir) rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  parityTest(
     'setupSharedBrainContent refuses an archived or unregistered source from the engine read before it touches anything else',
     { methods: ['readContentSetupSource'], timeout: 60_000 },
     async (engine, backend) => {

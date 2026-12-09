@@ -111,7 +111,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/effect-worker.ts", "66fc652afa1b47165d24f794d1a03dbdf0e32f44d65a7950669c350c4b21b513"],
 
-  ["store-members/embedding-catalog.ts", "67b1e8e87272e216151a7853f21055856d0ddb294c57341bcf01b54dd3f9b009"],
+  ["store-members/embedding-catalog.ts", "01b3a6bd88fa64d514031521f39d1dac7755c091db87083169bc93a1d27347da"],
 
   ["store-members/embeddings.ts", "a3979157d2b634deaf31e0f2a927d938fc0f0512d108033fe7ab9fa1d6340a32"],
 
@@ -255,7 +255,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/retention-purge.ts", "9277bfa67acd4b3fc649d1201c00ed5b14a3dc2ccc423214d4beddfef99c77da"],
 
-  ["store-members/retrieval-coverage.ts", "a889cd6681fe8b17a951e98d83ac57c74371552d866f50e7097c16fb95bc8a1c"],
+  ["store-members/retrieval-coverage.ts", "202ef4a1d9c8bc8add8bc5a48deb58039095c8b3418804f52e34d78c25e4dfc9"],
 
   ["store-members/retrieval-feedback.ts", "fe11103f6182a51db5298e3977c03898f615406d8451e8f183fbe97df169d265"],
 

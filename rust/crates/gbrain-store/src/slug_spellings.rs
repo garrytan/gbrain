@@ -39,7 +39,7 @@ pub fn stored_spelling_key(slug: &str) -> String {
 }
 
 impl Store {
-    /// `readStoredSlugSpellings(key, { sourceId, sourceIds }, after)`: the distinct stored slugs whose spelling key is
+    /// `readStoredSlugSpellings(key, sourceId, sourceIds, after, keys)`: the distinct stored slugs whose spelling key is
     /// `key` (or one of the indexed `keys`) and that sort after `after` by bytes, in byte order, at most
     /// STORED_SPELLINGS_PAGE. The scope is
     /// `source_ids` when given (an empty list matches nothing), else `source_id`, else every source.

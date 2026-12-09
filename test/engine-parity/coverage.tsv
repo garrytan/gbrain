@@ -560,9 +560,9 @@ listFenceRetireCandidates	fence_retire_direct	yes	2	no	yes	yes	serves
 listDerivationClaimForms	derivation_claim_forms_direct	yes	2	no	yes	yes	serves
 listLiveSlugSourceIds	live_slug_sources_direct	yes	2	no	yes	yes	serves
 readChunkVectorColumn	setup_identity	yes	1	no	yes	yes	serves
-readEmbeddingIdentity	setup_identity	yes	2	no	yes	yes	serves
-listEmbeddingStores	setup_identity	yes	3	no	yes	yes	serves
-hasStoredVectors	setup_identity	yes	2	no	yes	yes	serves
+readEmbeddingIdentity	setup_identity	yes	3	no	yes	yes	serves
+listEmbeddingStores	setup_identity	yes	4	no	yes	yes	serves
+hasStoredVectors	setup_identity	yes	3	no	yes	yes	serves
 readFreshContentDatabase	setup_identity	yes	1	no	yes	yes	serves
 readContentSetupSource	setup_identity	yes	3	no	yes	yes	serves
 readCurrentWriteTrust	current_write_trust_direct	yes	2	no	yes	yes	serves
@@ -895,7 +895,7 @@ hasGuestSource	cli_reads_import	yes	1	no	yes	yes	serves
 connect	lifecycle	yes	1	yes	yes	yes	serves
 disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
-initSchema	lifecycle	yes	3	yes	yes	yes	serves
+initSchema	lifecycle	yes	4	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
 transaction	lifecycle	yes	34	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
@@ -905,7 +905,7 @@ getPage	pages	yes	78	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	293	yes	yes	yes	serves
+putPage	pages	yes	294	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -966,7 +966,7 @@ slugsEndingIn	search_reads	yes	2	no	yes	yes	serves
 generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
-upsertChunks	chunks	yes	28	yes	yes	yes	serves
+upsertChunks	chunks	yes	29	yes	yes	yes	serves
 sealChunks	chunks	yes	29	no	yes	yes	serves
 getChunks	chunks	yes	29	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
@@ -1140,8 +1140,8 @@ replaceDerivedAliases	sync_aliases	yes	6	no	yes	yes	refuses:pages
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	2	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
-getConfig	config	yes	6	no	yes	yes	serves
-setConfig	config	yes	20	no	yes	yes	serves
+getConfig	config	yes	7	no	yes	yes	serves
+setConfig	config	yes	21	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves

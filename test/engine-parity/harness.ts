@@ -116,6 +116,8 @@ async function resetRustArm(arm: ParityArm): Promise<void> {
   await arm.engine.disconnect();
   removeBrainDir(previous.databasePath);
   arm.engine = (await openRustBrain()).engine as unknown as BrainEngine;
+  // Match the initialized SQL arms; fresh-database cases use unconnectedEngine instead.
+  await arm.engine.initSchema();
   // The brain directories of every reset are removed here; the arm's own list only holds what `unconnected` made.
 }
 

@@ -18,11 +18,15 @@ export const countPendingProjectionPages: StoreMember<[ProjectionReadinessScope,
   })) as Promise<ScopedCount | null>;
 };
 
-export const projectionRebuildProgress: StoreMember<[ProjectionReadinessScope], ProjectionRebuildProgress | null> = async (brain, scope) =>
-  storeCall({ member: 'projectionRebuildProgress' }, async () => brain.projectionRebuildProgress(await coverageScope(brain, 'projectionRebuildProgress', scope)));
+export const projectionRebuildProgress: StoreMember<[ProjectionReadinessScope], ProjectionRebuildProgress | null> = async (brain, scope) => {
+  const coverage = await coverageScope(brain, 'projectionRebuildProgress', scope);
+  return storeCall({ member: 'projectionRebuildProgress' }, () => brain.projectionRebuildProgress(coverage));
+};
 
 export const readProjectionReadinessGeneration: StoreMember<[], string | null> = brain =>
   storeCall({ member: 'readProjectionReadinessGeneration' }, () => brain.readProjectionReadinessGeneration());
 
-export const readProjectionReadiness: StoreMember<[ProjectionReadinessScope], ProjectionReadinessRow> = async (brain, scope) =>
-  storeCall({ member: 'readProjectionReadiness' }, async () => brain.readProjectionReadiness(await coverageScope(brain, 'readProjectionReadiness', scope)));
+export const readProjectionReadiness: StoreMember<[ProjectionReadinessScope], ProjectionReadinessRow> = async (brain, scope) => {
+  const coverage = await coverageScope(brain, 'readProjectionReadiness', scope);
+  return storeCall({ member: 'readProjectionReadiness' }, () => brain.readProjectionReadiness(coverage));
+};

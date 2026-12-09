@@ -7,7 +7,7 @@
  * `readEmbeddingIdentity` resolves null. The model is the first chunk vector's model, else the config `embedding_model`.
  * `embedding_image` and `embedding_multimodal` read as `vector(1024)`, as they are declared on every Postgres and PGLite brain.
  * The store keeps every table of PRIMARY_EMBEDDING_TABLES but `query_cache`, which never holds a vector, so
- * `listEmbeddingStores` answers the whole list after initSchema and `hasStoredVectors('query_cache')` is false.
+ * `listEmbeddingStores` answers the whole list for existing brains or after initSchema and `hasStoredVectors('query_cache')` is false.
  *
  * Export only BrainEngine members from this file (index.ts spreads the whole module into STORE_MEMBERS).
  */
@@ -23,7 +23,10 @@ export const readChunkVectorColumn: Member<'readChunkVectorColumn'> = (brain, co
 export const readEmbeddingIdentity: Member<'readEmbeddingIdentity'> = (brain) =>
   storeCall({ member: 'readEmbeddingIdentity' }, () => brain.readEmbeddingIdentity());
 
-export const listEmbeddingStores: Member<'listEmbeddingStores'> = async (brain) => schemaInitialised(brain) ? [...PRIMARY_EMBEDDING_TABLES] : [];
+export const listEmbeddingStores: Member<'listEmbeddingStores'> = async (brain) => {
+  const info = await storeCall({ member: 'listEmbeddingStores' }, () => brain.info()) as { created?: unknown };
+  return info.created === true && !schemaInitialised(brain) ? [] : [...PRIMARY_EMBEDDING_TABLES];
+};
 
 export const hasStoredVectors: Member<'hasStoredVectors'> = (brain, store) =>
   storeCall({ member: 'hasStoredVectors' }, () => brain.hasStoredVectors({ name: store }));
