@@ -23,7 +23,7 @@ export async function resolveChainAnchorRows(raw: EngineRawRead, slug: string, p
 /** One readable live copy of a slug as `explain_target` probes it, with its served chunks and vectors. */
 export interface TargetProbeSqlRow { source_id: string; chunks: number; embedded: number; current: boolean; chunker_version: number | null }
 
-/** Every readable live copy of `slug` under the caller's policy, in source byte order. */
+/** Every readable live copy of `slug` under the caller's policy, in database source order. */
 export async function probeTargetRows(raw: EngineRawRead, slug: string, policy: PageReadPolicy, chunkManifest = true): Promise<TargetProbeSqlRow[]> {
   const params: unknown[] = [];
   const slugBind = bindParam(params, slug);
@@ -34,7 +34,7 @@ export async function probeTargetRows(raw: EngineRawRead, slug: string, policy: 
        (SELECT COUNT(*)::int FROM content_chunks cc WHERE cc.page_id = p.id AND cc.embedding IS NOT NULL AND ${chunkGenerationFilter('p', 'cc', chunkManifest)}) AS embedded,
        ((p.text_projection_revision = p.knowledge_revision) IS TRUE) AS current,
        p.chunker_version
-     FROM pages p WHERE p.slug = ${slugBind} AND ${filter} ORDER BY p.source_id COLLATE "C"`, params);
+     FROM pages p WHERE p.slug = ${slugBind} AND ${filter} ORDER BY p.source_id`, params);
   return rows.map(row => ({ ...row, chunks: Number(row.chunks), embedded: Number(row.embedded), current: row.current === true,
     chunker_version: row.chunker_version == null ? null : Number(row.chunker_version) }));
 }
