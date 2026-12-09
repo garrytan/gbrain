@@ -159,6 +159,30 @@ describe('check-skill-refs', () => {
     expect(out).toContain('ghost-two');
   });
 
+  test('supports object-form composes: entries with skill: fields', () => {
+    const ok = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      mkdirSync(join(skills, 'leaf-std'));
+      writeFileSync(join(skills, 'leaf-std', 'SKILL.md'), '---\nname: leaf-std\n---\nbody\n');
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        '---\nname: alpha\ncomposes:\n  - skill: leaf-std\n    mode: required\n    sections: ["§1"]\n    role: "normative rules"\n---\nbody\n',
+      );
+    });
+    expect(ok.code).toBe(0);
+
+    const bad = runOn((skills) => {
+      mkdirSync(join(skills, 'alpha'));
+      writeFileSync(
+        join(skills, 'alpha', 'SKILL.md'),
+        '---\nname: alpha\ncomposes:\n  - mode: required\n    skill: missing-leaf\n---\nbody\n',
+      );
+    });
+    expect(bad.code).toBe(1);
+    expect(bad.out).toContain('dangling-composes');
+    expect(bad.out).toContain('missing-leaf');
+  });
+
   test('exits 2 when --skills-dir does not exist', () => {
     const dir = mkdtempSync(join(tmpdir(), 'skill-refs-'));
     try {

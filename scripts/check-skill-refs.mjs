@@ -216,19 +216,21 @@ for (const file of files) {
   const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (fmMatch) {
     const fm = fmMatch[1];
-    const composesMatch = fm.match(/^composes:\s*(.*)$/m);
+    const composesMatch = fm.match(/^composes:[ \t]*(.*)$/m);
     if (composesMatch) {
       const inline = composesMatch[1].trim();
       let slugs = [];
       if (inline && inline !== '|' && !inline.startsWith('#')) {
         slugs = inline.replace(/^\[|\]$/g, '').split(',').map((s) => s.trim()).filter(Boolean);
       } else {
-        // block-list form: lines "  - slug" following the key
+        // block-list form: "  - slug" or object entries ("  - skill: slug" / "    skill: slug")
         const after = fm.slice(fm.indexOf(composesMatch[0]) + composesMatch[0].length);
         for (const line of after.split(/\r?\n/)) {
-          const lm = line.match(/^\s+-\s+(\S+)/);
+          if (line.trim() && !line.startsWith(' ')) break;
+          const objMatch = line.match(/^\s+(?:-\s+)?skill:\s*["']?([^"'\s#]+)["']?/);
+          if (objMatch) { slugs.push(objMatch[1]); continue; }
+          const lm = line.match(/^\s+-\s+["']?([^"'\s#:]+)["']?(?:\s*(?:#.*)?)?$/);
           if (lm) slugs.push(lm[1]);
-          else if (line.trim() && !line.startsWith(' ')) break;
         }
       }
       for (const slug of slugs) {

@@ -176,9 +176,9 @@ describe('locked skills BM25F routing-prefix invariance (GST-5944)', () => {
         const hasCompanion = existsSync(hardeningPath) && readFileSync(hardeningPath, 'utf8').trim().length > 200;
         expect(hasTailHardening || hasCompanion).toBe(true);
         if (hasCompanion) {
-          const linkedInTail = hasTailHardening && text.includes('](hardening.md)');
-          const linkedInFrontmatter = /^hardening_docs:\n(?:\s+-\s+.*\n)*\s+-\s+hardening\.md\b/m.test(text);
-          expect(linkedInTail || linkedInFrontmatter).toBe(true);
+          const tailLink = hasTailHardening && text.includes('](hardening.md)');
+          const frontmatterLink = /^hardening_docs:\n(?:\s+-\s+.*\n)*\s+-\s+hardening\.md\b/m.test(text);
+          expect(tailLink || frontmatterLink).toBe(true);
         }
       });
     });
