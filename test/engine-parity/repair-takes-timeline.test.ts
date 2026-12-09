@@ -32,6 +32,7 @@ import { renderTakesFence, type ParsedTake } from '../../src/core/takes-fence.ts
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../../src/core/facts-fence.ts';
 import { EPOCH_SEGMENT_MARKER, LABEL_LINE_SQL } from '../../src/core/repair/conversation-labels.ts';
 import { NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE, stampExtractorVersion } from '../../src/core/facts/audit-sources.ts';
+import { isCapabilityRefusal } from './arm-capabilities.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -69,6 +70,7 @@ async function previewThenApply(engine: BrainEngine, backend: string, kind: Repa
       const applied = await runKind(engine, kind, true, { ...opts, expect: previewed.preview_hash });
       return { preview: shape(previewed), applied: shape(applied) };
     } catch (err) {
+      if (isCapabilityRefusal(err, 'raw_sql')) throw err;
       if (backend === 'rust') expect(refusalText(err)).toContain(stop);
       throw err;
     }

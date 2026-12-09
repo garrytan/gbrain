@@ -46,6 +46,7 @@ import { withCoordinatedWrite } from '../../src/core/persistence/context.ts';
 import { registerLocalWriter } from '../../src/core/persistence/identity.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
 import { renderTakesFence, type ParsedTake } from '../../src/core/takes-fence.ts';
+import { isCapabilityRefusal } from './arm-capabilities.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -90,6 +91,7 @@ async function previewThenApply(engine: BrainEngine, backend: string, kind: Repa
     const applied = await runKind(engine, kind, true, { ...opts, expect: previewed.preview_hash });
     return { preview: shape(previewed, root), applied: shape(applied, root) };
   } catch (err) {
+    if (isCapabilityRefusal(err, 'raw_sql')) throw err;
     if (backend === 'rust' && stop) expect(refusalText(err)).toContain(stop);
     throw err;
   }

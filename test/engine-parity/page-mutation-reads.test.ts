@@ -60,13 +60,6 @@ const run = async (engine: BrainEngine, name: string, params: Record<string, unk
 };
 /** The error each refused `run` caught, kept off the compared value. */
 const thrown = new WeakMap<object, unknown>();
-/**
- * A re-put of an existing page versions it with the `preimage` option, which the Rust createVersion member does not
- * serve yet (bench-save-repro case 2, another lane). Until it does, the Rust arm ends on that typed refusal, which
- * comes after the reads this file covers; a refusal naming executeRaw is the regression.
- */
-const preimageOnRust = (backend: string, out: { ok: boolean; code?: unknown; detail?: unknown }) => backend === 'rust' && out.ok === false
-  && out.code === 'engine_capability_missing' && String(out.detail).startsWith('member=createVersion (option preimage)');
 const COMMITTED = { ok: true, state: 'committed', status: 'created_or_updated' };
 const frontmatterOf = (value: unknown) => typeof value === 'string' ? JSON.parse(value) as unknown : value;
 
