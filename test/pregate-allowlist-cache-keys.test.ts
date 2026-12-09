@@ -327,7 +327,7 @@ describe('pregate allowlist: the persistence journal claim statement (for the RP
   const entry = rows[0]!;
 
   test('exactly one entry for the file, env.kv, one exact path, no glob, anchored at both ends, and the original journal entry position', () => {
-    expect(policy.allowlist).toHaveLength(ORIGINAL + 29 + 1 + 9 + 7);
+    expect(policy.allowlist).toHaveLength(ORIGINAL + 29 + 1 + 9 + 8);
     expect(policy.allowlist[ORIGINAL + 29]).toBe(entry);
     expect(rows).toHaveLength(1);
     expect(entry.finding).toBe('env.kv');
@@ -453,6 +453,11 @@ describe('pregate allowlist: the persistence journal claim statement (for the RP
       "path": "test/engine-parity/link-reads.test.ts",
       "finding": "env.kv",
       "value": "note:false');"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/vectors.ts",
+      "finding": "env.kv",
+      "value": "storePagePolicy('searchTakesVector', o.excludePrivate, { callerReaders: true }) ?? null,"
     }
   ];
   test.each(CONTINUATION.map((item, index) => ({ ...item, index })))(

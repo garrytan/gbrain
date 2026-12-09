@@ -12,6 +12,7 @@
   "land": { "merged_checks": ["bun run typecheck", "bun run verify"] },
   "stamp_files": [
     "VERSION", "package.json", "CHANGELOG.md", "openclaw.plugin.json",
+    "plugins/gbrain-context-engine/openclaw.plugin.json",
     ".claude-plugin/plugin.json", ".codex-plugin/plugin.json",
     "plugin-variants/*/.claude-plugin/plugin.json", "plugin-variants/*/.codex-plugin/plugin.json",
     "plugin-variants/*/README.md", "plugin/README.md",
