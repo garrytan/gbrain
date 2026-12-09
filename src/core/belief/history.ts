@@ -61,7 +61,7 @@ export async function readBeliefHistoryPage(engine: BrainEngine, q: BeliefHistor
     limit: Math.min(Math.max(q.limit ?? 1000, 1), 10_000), recordedAfter: q.recordedAfter ?? null,
     recordedUntil: q.recordedUntil ?? null, subjectKeys: q.subjectKeys ? [...q.subjectKeys] : null,
     beforeId: q.beforeId ?? null, descending: q.descending === true,
-  }) as Array<BeliefHistoryRow & { stream_visible: boolean | null; later_private: boolean; take_holder: string | null }>;
+  }) as unknown as Array<BeliefHistoryRow & { stream_visible: boolean | null; later_private: boolean; take_holder: string | null }>;
   const json = (v: unknown) => typeof v === 'string' ? JSON.parse(v) : v;
   const out = rows.map(r => ({ ...r, id: Number(r.id), value: json(r.value) as BeliefHistoryRow['value'], cause: json(r.cause) as BeliefHistoryRow['cause'] }));
   const page = (kept: typeof out) => ({ rows: kept.map(({ stream_visible: _, later_private: __, take_holder: ___, ...row }) => row), scanned: out.length, lastScannedId: out.at(-1)?.id ?? null });
