@@ -32,7 +32,7 @@ export type OriginParkOp = string;
 export interface OwedPurgeRecord { source_id: string; page_id: number | string; deleted_us: string; request_id: string }
 
 /** One managed purge candidate: an expired tombstone no hold keeps, with the cutoff and its tombstone time as text. */
-export interface ManagedPurgeCandidate { id: number | string; source_id: string; slug: string; cutoff: string; deleted_us: string }
+export interface ManagedPurgeCandidate { id: number | string; source_id: string; slug: string; cutoff: string; deleted_us: string; store_pages?: number | string }
 
 /** One parked origin a manual purge's preview counts as released. */
 export interface ReleasedPurgeOrigin { slug: string; source_id: string; deleted_at: Date | string }

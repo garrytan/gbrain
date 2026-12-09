@@ -14,10 +14,11 @@
  * scripts/check-test-discriminates.sh and CONTRIBUTING.md's Discrimination
  * test field from #3665):
  *
- *   1. CHANGELOG (topmost entry only): every `gbrain <verb>` in fenced code /
- *      inline spans resolves to a live command. Historical entries document
- *      their era's CLI and are never rewritten (CLAUDE.md), so only the entry
- *      being shipped is gated — rot is caught while the author is still here.
+ *   1. CHANGELOG (topmost entry) + changelog.d fragments: every `gbrain <verb>`
+ *      in fenced code / inline spans resolves to a live command. Historical
+ *      entries document their era's CLI and are never rewritten (CLAUDE.md), so
+ *      only the shipped top entry and unreleased fragments are gated — rot is
+ *      caught on PR CI before the release lane folds fragments into CHANGELOG.md.
  *
  *   2. src remediation strings: any string in src TS files that names
  *      `gbrain <verb> ... --flag` must use a verb that resolves AND flags
@@ -32,10 +33,12 @@
  * test/helpers/cli-command-surface.ts.
  */
 import { describe, expect, test } from 'bun:test';
-import { readdirSync, readFileSync, statSync } from 'fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { dirname, join, relative } from 'path';
+import { ROUTE_COMMAND_ALIASES, routeCommand } from '../src/cli/command-route.ts';
 import { CLI_FLAG_REGISTRY } from '../src/core/cli-flag-registry.generated.ts';
-import { codeRegions, gbrainInvocations, liveCliVerbs } from './helpers/cli-command-surface.ts';
+import { codeRegions, gbrainInvocations, HISTORICAL_MARKER, liveCliVerbs } from './helpers/cli-command-surface.ts';
 
 const ROOT = dirname(import.meta.dir);
 
@@ -79,14 +82,37 @@ function topChangelogEntry(): string {
   return second === -1 ? text.slice(first) : text.slice(first, second);
 }
 
-function scanChangelogTopEntry(): string[] {
-  const valid = liveCliVerbs();
+const CHANGELOG_FRAGMENTS_DIR = join(ROOT, 'changelog.d');
+
+function scanChangelogText(
+  source: string,
+  text: string,
+  valid: Set<string> = liveCliVerbs(),
+  allowlist: ReadonlySet<string> = new Set(),
+): string[] {
   const violations: string[] = [];
-  for (const { code } of codeRegions(topChangelogEntry())) {
+  for (const { code, historical } of codeRegions(text)) {
+    if (historical) continue;
     for (const { verb } of gbrainInvocations(code)) {
-      if (valid.has(verb) || CHANGELOG_ALLOWLIST.has(verb)) continue;
-      violations.push(`CHANGELOG.md (top entry): \`gbrain ${verb}\` is not a real command — ${code.trim().slice(0, 90)}`);
+      if (valid.has(verb) || allowlist.has(verb)) continue;
+      violations.push(`${source}: \`gbrain ${verb}\` is not a real command — ${code.trim().slice(0, 90)}`);
     }
+  }
+  return violations;
+}
+
+function scanChangelogTopEntry(): string[] {
+  return scanChangelogText('CHANGELOG.md (top entry)', topChangelogEntry(), liveCliVerbs(), CHANGELOG_ALLOWLIST);
+}
+
+function scanChangelogFragments(dir: string = CHANGELOG_FRAGMENTS_DIR, valid: Set<string> = liveCliVerbs()): string[] {
+  if (!existsSync(dir)) return [];
+  const violations: string[] = [];
+  for (const entry of readdirSync(dir).sort()) {
+    if (entry === 'README.md' || !entry.endsWith('.md')) continue;
+    const full = join(dir, entry);
+    if (!statSync(full).isFile()) continue;
+    violations.push(...scanChangelogText(`changelog.d/${entry}`, readFileSync(full, 'utf-8'), valid));
   }
   return violations;
 }
@@ -138,13 +164,14 @@ function scanSrcStrings(): string[] {
           violations.push(`${rel}:${i + 1}: \`gbrain ${verb}\` is not a real command — ${t.slice(0, 100)}`);
           continue;
         }
-        const registry = (CLI_FLAG_REGISTRY as Record<string, readonly string[]>)[verb];
+        const canonical = Object.hasOwn(ROUTE_COMMAND_ALIASES, verb) ? ROUTE_COMMAND_ALIASES[verb]! : verb;
+        const registry = (CLI_FLAG_REGISTRY as Record<string, readonly string[]>)[canonical];
         if (!registry) continue; // op-dispatched commands map flags to op params
         for (const flag of flags) {
           if (registry.includes(flag)) continue;
           if (GLOBAL_FLAGS.has(flag)) continue;
-          if (REGISTRY_GAPS[verb]?.includes(flag)) continue;
-          violations.push(`${rel}:${i + 1}: \`gbrain ${verb} ... ${flag}\` — flag not in ${verb}'s registry row — ${t.slice(0, 100)}`);
+          if (REGISTRY_GAPS[canonical]?.includes(flag)) continue;
+          violations.push(`${rel}:${i + 1}: \`gbrain ${verb} ... ${flag}\` — flag not in ${canonical}'s registry row — ${t.slice(0, 100)}`);
         }
       }
     }
@@ -162,6 +189,15 @@ describe('#3697 — remediation text resolves against the live CLI surface', () 
     ).toEqual([]);
   });
 
+  test('changelog.d fragments: every gbrain verb resolves', () => {
+    const violations = scanChangelogFragments();
+    expect(
+      violations,
+      `Unreleased changelog.d fragments name gbrain commands that do not resolve:\n${violations.join('\n')}\n` +
+      `Fix the command text (or, if the command should exist, wire it).`,
+    ).toEqual([]);
+  });
+
   test('src strings: every `gbrain <verb> --flag` uses a real verb + registered flags', () => {
     const violations = scanSrcStrings();
     expect(
@@ -174,8 +210,18 @@ describe('#3697 — remediation text resolves against the live CLI surface', () 
   // The scanner must actually catch the classes it exists for — otherwise this
   // gate is itself the #3665 pattern (an assertion nobody checks discriminates).
   test('scanner self-check: the historical rot shapes would have been caught', () => {
+    const valid = liveCliVerbs();
     // fake verb: never a command
-    expect(liveCliVerbs().has('reinit-everything')).toBe(false);
+    expect(valid.has('reinit-everything')).toBe(false);
+    // every routeCommand alias maps to a live target, resolves in liveCliVerbs(), and skips Object.prototype keys
+    expect(Object.keys(ROUTE_COMMAND_ALIASES)).toContain('published-works');
+    for (const [alias, target] of Object.entries(ROUTE_COMMAND_ALIASES)) {
+      expect(valid.has(target)).toBe(true);
+      expect(valid.has(alias)).toBe(true);
+      expect(routeCommand(alias, ['list'])).toEqual({ command: target, subArgs: ['list'] });
+    }
+    expect(routeCommand('toString', [])).toEqual({ command: 'toString', subArgs: [] });
+    expect(routeCommand('constructor', [])).toEqual({ command: 'constructor', subArgs: [] });
     // fake flag on a real verb: the shipped #3697 instances. If a future
     // registry regen adds these flags, the commands grew them for real and
     // this pin should flip WITH the hint text.
@@ -185,5 +231,27 @@ describe('#3697 — remediation text resolves against the live CLI surface', () 
     const embed = (CLI_FLAG_REGISTRY as Record<string, readonly string[]>)['embed'];
     expect(embed).toBeDefined();
     expect(embed!.includes('--source-id')).toBe(false);
+  });
+
+  test('changelog.d fragment scanner catches bogus verbs and accepts live route aliases', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-changelog-frag-scan-'));
+    try {
+      expect(scanChangelogFragments(dir)).toEqual([]);
+      writeFileSync(join(dir, 'README.md'), 'Example: `gbrain readme-not-scanned`\n');
+      expect(scanChangelogFragments(dir)).toEqual([]);
+
+      writeFileSync(join(dir, 'good-alias.md'), `**Alias check.**\n\n- Run \`gbrain published-works\`, \`gbrain works\`, \`gbrain ask --help\`, and \`gbrain version\` (or \`gbrain v0.60.818.0\`).\n${HISTORICAL_MARKER}\n\`gbrain retired-cmd\`\n`);
+      expect(scanChangelogFragments(dir)).toEqual([]);
+
+      writeFileSync(join(dir, 'bad-verb.md'), '**Broken note.**\n\n- Run `gbrain definitely-bogus-verb` or `gbrain ls` to fix.\n');
+      const violations = scanChangelogFragments(dir);
+      expect(violations).toHaveLength(2);
+      expect(violations[0]).toContain('changelog.d/bad-verb.md');
+      expect(violations[0]).toContain('`gbrain definitely-bogus-verb`');
+      expect(violations[1]).toContain('changelog.d/bad-verb.md');
+      expect(violations[1]).toContain('`gbrain ls`');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

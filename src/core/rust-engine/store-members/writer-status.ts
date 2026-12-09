@@ -26,6 +26,8 @@ export const readWriterDiagnosticRows = async function readWriterDiagnosticRows(
   return {
     worktrees: rows.worktrees.map(row => ({ ...row, heartbeat_at: at(row.heartbeat_at), oldest_request_at: at(row.oldest_request_at) })),
     counters: rows.counters,
+    fast_import_active_count: rows.fast_import_active_count,
+    pinned_git_effects_active_count: rows.pinned_git_effects_active_count,
     blockers: rows.blockers.map(row => ({ ...row, created_at: new Date(row.created_at) })),
     queue: rows.queue.map(row => ({ ...row, oldest_request_at: at(row.oldest_request_at) })),
     effects: rows.effects.map(row => ({ ...row, oldest_at: at(row.oldest_at) })),

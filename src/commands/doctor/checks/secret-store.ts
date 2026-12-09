@@ -13,6 +13,7 @@ import { connectedEngine, type DoctorContext, type DoctorEntry } from '../contex
 import { agentFix } from '../check-fix.ts';
 import { execFileSync } from '../../../core/spawn.ts';
 import { gitChildEnv } from '../../../core/git-env.ts';
+import { isMissingSchemaObject } from '../../../core/utils.ts';
 
 const NAME = 'secret_store';
 const DOCS = 'docs/guides/secret-store.md#health-and-backups';
@@ -50,7 +51,8 @@ async function inspectSecretStore(ctx: DoctorContext): Promise<Check> {
   let rules: Record<string, { entries: number; occurrences: number }>;
   let inUse: Array<{ key_id: string; key_host: string; entries: number }>;
   let unreferenced: number;
-  try { [rules, inUse, unreferenced] = await Promise.all([countsByRule(engine), keysInUse(engine), unreferencedEntryCount(engine)]); } catch {
+  try { [rules, inUse, unreferenced] = await Promise.all([countsByRule(engine), keysInUse(engine), unreferencedEntryCount(engine)]); } catch (error) {
+    if (!isMissingSchemaObject(error, 'table', ['secret_store', 'secret_store_occurrence'])) throw error;
     return { name: NAME, status: 'ok', message: 'The secret store tables are not there yet (the migration has not run); nothing to check.' };
   }
   const entries = Object.values(rules).reduce((sum, r) => sum + r.entries, 0);

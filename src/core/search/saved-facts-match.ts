@@ -13,6 +13,8 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { hasCJK } from '../cjk.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 import { type CollapseColumns } from './entity-facts.ts';
+import { RETRACTION } from './retraction-cues.ts';
+import { matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
 
 /** Words too common to count toward a saved-fact match; also the coverage relevance stopwords in ops/search.ts. */
 export const FACT_MATCH_STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their', 'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next']);
@@ -32,10 +34,10 @@ export interface SavedFactMatches { facts: Array<SavedFactMatch & CollapseColumn
 /** Default on (set false to turn off): a newer saved fact carrying a correction cue is returned ahead of the older fact it corrects, which is labelled `corrected_by`. */
 export const SAVED_FACTS_SUPERSEDE_KEY = 'search.saved_facts_supersede';
 /** Cues that withdraw what was said, so they correct without stating a new figure; the facts block's retraction cue starts from them (fact-relevance.ts). */
-export const RETRACTION = String.raw`retract(s|ed|ing|ion)?|disregard|scratch that|i misspoke|i was wrong|not what (i|we) (posted|said|wrote)|ignore (the|my|that|what)`;
+export { RETRACTION };
 const RETRACTION_CUE = new RegExp(String.raw`\b(${RETRACTION})\b`, 'i');
 /** What marks a saved fact as making a correction (Postgres ARE, matched case-insensitively); "corrected" and "correcting" report one made elsewhere. */
-export const CORRECTION_CUE = String.raw`\m(correction|${RETRACTION})\M`;
+const CORRECTION_CUE = String.raw`\m(correction|${RETRACTION})\M`;
 
 const MONTH = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?`;
 const DATES = new RegExp(String.raw`\b\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?|\b\d{1,2}:\d{2}\b|\b\d{1,2}(?:st|nd|rd|th)? ${MONTH}|\b${MONTH} \d{1,2}(?:st|nd|rd|th)?\b`, 'gi');
@@ -108,7 +110,7 @@ async function savedFactsSupersedeEnabled(engine: { getConfig(key: string): Prom
  * for facts the cap cut too, so a caller merging other reads of the same facts
  * (the entity facts) can drop or label them the same way.
  */
-export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier }, queryText: string, otherNames: string[] = []): Promise<SavedFactMatches> {
+export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier }, queryText: string, otherNames: string[] = [], operators?: ParsedQueryOperators): Promise<SavedFactMatches> {
   const none: SavedFactMatches = { facts: [], correctedBy: new Map() };
   // A query naming one of two declared names also matches facts saved under the other.
   if (otherNames.length) queryText += ` ${otherNames.join(' ')}`;
@@ -135,7 +137,8 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     const { applySlotEnds } = await import('./slot-ends.ts');
     const current = await applySlotEnds(ctx.engine, { sourceIds: sources, worldOnly: worldOnlyFacts(ctx.remote), excludePrivate, minTrust: scope.minTrust },
       rows.map(r => ({ ...r, id: Number(r.id) })), { activeOnly: true });
-    const found = current.map(({ at, matched, need, cue, trust_rank, pool_rank: _p, dimension: _d, ...fact }) => ({ fact: fact as SavedFactMatch & CollapseColumns,
+    const filtered = operators?.hasExclusions ? current.filter(r => !matchesNegativeFilter(r.fact, operators)) : current;
+    const found = filtered.map(({ at, matched, need, cue, trust_rank, pool_rank: _p, dimension: _d, ...fact }) => ({ fact: fact as SavedFactMatch & CollapseColumns,
       at: new Date(at as string).getTime(), words: new Set(matched.map(Number)), need: Number(need), cue, trust: Number(trust_rank), figures: figures(fact.fact) }));
     const admitted = found.filter(r => r.words.size >= r.need);
     const correcting = new Set<number>();

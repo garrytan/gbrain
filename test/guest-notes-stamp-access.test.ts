@@ -193,17 +193,20 @@ describe('guest marks reach only callers who can read the note', () => {
   test('(f) only the stamp-built guest.writer passes redaction; another writer field that looks like a secret does not', async () => {
     const owner = await call('owner', 'list_pages', {}, SRC);
     expect(stamps(owner.text).filter(s => s.at === GUEST).map(s => s.guest.writer)).toEqual([writer]);
+    const prefixEnd = writer.indexOf(':');
+    expect(prefixEnd).toBeGreaterThan(0);
+    const highEntropyWriter = `${writer.slice(0, prefixEnd + 1)}01234567-89ab-4cde-8f01-23456789abcd`;
     const handler = withOutputRedaction({ outputRedaction: 'retrieval', handler: async () => ({
       writer: KEY,
-      owner_style: { writer },
+      owner_style: { writer: highEntropyWriter },
       forged: { slug: 'notes/look-alike', origin: 'guest', guest: { sender: SENDER, writer: KEY } },
-      stamped: { slug: GUEST, origin: 'guest', guest: exemptGuestWriter({ sender: KEY, writer }) },
+      stamped: { slug: GUEST, origin: 'guest', guest: exemptGuestWriter({ sender: KEY, writer: highEntropyWriter }) },
     }) });
     const out = await handler({ engine, remote: true, sourceId: SRC } as never, {}) as Record<string, Record<string, Record<string, unknown>>>;
     expect(String(out.writer)).toContain('<REDACTED:');
     expect(String(out.owner_style!.writer)).toContain('<REDACTED:');
     expect(String(out.forged!.guest!.writer)).toContain('<REDACTED:');
-    expect(out.stamped!.guest!.writer).toBe(writer);
+    expect(out.stamped!.guest!.writer).toBe(highEntropyWriter);
     expect(String(out.stamped!.guest!.sender)).toContain('<REDACTED:');
   });
 });

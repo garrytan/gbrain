@@ -93,7 +93,10 @@ describe('SQL predicates', () => {
   });
   test('projection eligibility always hides quarantined-page projections and rows awaiting re-derivation', () => {
     const facts = projectionEligibleSql('facts', 'f', {});
+    expect(facts).toContain('f.source_markdown_slug IS NULL OR NOT EXISTS');
     expect(facts).toContain('elig_qp.slug = f.source_markdown_slug');
+    expect(facts).toContain("elig_qp.frontmatter ? 'quarantine'");
+    expect(facts).not.toContain('COALESCE(elig_qp.frontmatter');
     expect(facts).toContain('needs_rederive');
     expect(facts).not.toContain('write_gate_receipts');
     expect(projectionEligibleSql('takes', 't', { suppressFlagged: true })).toContain(`elig_r.target_table = 'takes'`);

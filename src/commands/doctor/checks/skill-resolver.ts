@@ -255,7 +255,8 @@ function routerProblem(r: SkillResolverRouterView): { code: string; what: string
   const docs = (code: string) => `docs/guides/skill-resolver.md#router_fallback-${code}`;
   const base = { requires_exclusive: false, verify: doctorVerify(name) };
   const spent = r.spent_usd >= r.cap_usd * ROUTER_CAP_NEAR;
-  if (r.fallbacks.daily_cap && r.cap_usd > 0 && (spent || (r.last === 'daily_cap' && r.last_at?.slice(0, 10) === r.today))) {
+  const atCapToday = r.day === r.today && r.spent_usd >= r.cap_usd;
+  if (r.cap_usd > 0 && (atCapToday || (r.fallbacks.daily_cap && (spent || (r.last === 'daily_cap' && r.last_at?.slice(0, 10) === r.today))))) {
     const raise = Math.min(ROUTER_MAX_USD_PER_DAY_MAX, Math.max(1, r.cap_usd * 2));
     const told = spent
       ? `The skill picker spent its ${r.cap_usd.toFixed(2)} USD daily cap`

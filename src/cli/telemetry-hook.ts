@@ -12,7 +12,7 @@
 import { CLI_COMMANDS } from './command-table.ts';
 import { cliCommandOf } from './cli-error.ts';
 import { parseGlobalFlags } from '../core/cli-options.ts';
-import { jsonRequested } from '../core/cli-force-exit.ts';
+import { installBeforeProcessExitHook, jsonRequested, shouldForceExitAfterMain } from '../core/cli-force-exit.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { codeEntry } from '../core/error-catalogue.ts';
 import { loadConfigFileOnly } from '../core/config.ts';
@@ -24,7 +24,7 @@ import {
   awaitingAnswer, countCommand, countCrash, countErrorCode, currentTier, flushCounts, harnessOf, noteRunVersion, recordEvent, shouldSpawnSync, telemetryDir,
 } from '../core/telemetry/client.ts';
 
-const NO_SEND_COMMANDS = new Set(['serve', 'hook', 'mcp', 'telemetry', 'check-update', 'self-upgrade', 'upgrade', 'post-upgrade']);
+const NO_SEND_COMMANDS = new Set(['serve', 'hook', 'mcp', 'telemetry', 'usage', 'check-update', 'self-upgrade', 'upgrade', 'post-upgrade']);
 const UPGRADE_COMMANDS = new Set(['upgrade', 'self-upgrade', 'post-upgrade', 'apply-migrations']);
 
 let known: Set<string> | null = null;
@@ -45,9 +45,11 @@ function lastRegisteredCode(): string | undefined {
   return renderedCliErrorCodes().filter(c => codeEntry(c)).at(-1);
 }
 
+const SETUP_SKIP_FLAGS = ['--dry-run', '--help', '-h', '--remove', '--instructions-only', '--skills-index-only', '--status'] as const;
+
 function recordSetupRun(command: string, argv: readonly string[], exitCode: number): void {
-  if (command === 'setup' && argv[1] === 'verify') return;
-  if (['--dry-run', '--help', '-h', '--remove'].some(f => argv.includes(f))) return;
+  if (command === 'setup' && (argv.length <= 1 || argv[1] === 'verify')) return;
+  if (SETUP_SKIP_FLAGS.some(f => argv.includes(f))) return;
   const named = argv.filter(a => !a.startsWith('-')).slice(1).map(harnessOf);
   recordEvent({
     event_type: 'setup',
@@ -82,6 +84,32 @@ function spawnSync(): void {
   child.unref();
 }
 
+let recordedForProcess = false;
+
+/** Test seam — clears the once-per-process guard so unit tests stay independent. */
+export function _resetCliTelemetryOnceForTests(): void {
+  recordedForProcess = false;
+}
+
+/**
+ * Canonical once-per-process CLI exit seam: invokes telemetryAfterCli at most
+ * once per process across normal completion, fatal errors, exitCliError, and
+ * direct process.exit calls.
+ */
+export function recordCliExitOnce(exitCode: number, crash?: unknown, rawArgv: readonly string[] = process.argv.slice(2)): void {
+  if (recordedForProcess) return;
+  recordedForProcess = true;
+  telemetryAfterCli(exitCode, crash, rawArgv);
+}
+
+/** Installs the canonical pre-exit telemetry hook so one-shot direct process.exit and exitCliError record once per process. */
+export function armCliTelemetryExitHook(): void {
+  installBeforeProcessExitHook((code) => {
+    if (!shouldForceExitAfterMain()) return;
+    recordCliExitOnce(code);
+  });
+}
+
 /** Once per one-shot command, after it finished (crash: the fatal error, when it threw). */
 export function telemetryAfterCli(exitCode: number, crash?: unknown, rawArgv: readonly string[] = process.argv.slice(2)): void {
   try {
@@ -89,6 +117,8 @@ export function telemetryAfterCli(exitCode: number, crash?: unknown, rawArgv: re
     const waiting = currentTier() === 'off' && awaitingAnswer();
     if (currentTier() === 'off' && !waiting) return;
     const command = cliCommandOf(argv);
+    // Strict isolation (GST-5756): local usage ledger invocations never touch public telemetry.
+    if (command === 'usage') return;
     if (!knownCommands().has(command)) return;
     if (waiting) {
       recordOutcomes(command, argv, exitCode);

@@ -11,14 +11,13 @@
  * net and `basis` says so. Rates are the larger of the window mean and the
  * last 24 hours.
  *
- * The window is read without a `created_at` index (PR A adds no migration):
- * per principal, one statement walks the existing principal index newest
- * first until `created_at` leaves the window and buckets the walked range by
- * day; the brain row sums the principals. Receipts admitted
- * before reservations counted their intent can hold more than they reserve;
- * `basis` notes them (`:legacy_under_reserved`) until compaction drops the
- * intent. `light` (the 60 s receipt snapshot) skips the whole-table reclaim
- * read and the table size.
+ * The 7-day window is read once across all principals via the
+ * `persistence_requests_created` index and bucketed by UTC day; the brain
+ * row sums the principals. Receipts admitted before reservations counted
+ * their intent can hold more than they reserve; `basis` notes them
+ * (`:legacy_under_reserved`) until compaction drops the intent. `light`
+ * (the 60 s receipt snapshot) skips the whole-table reclaim read and the
+ * table size.
  */
 import type { BrainEngine } from '../engine.ts';
 import { DEFAULT_JOURNAL_LIMITS, type JournalLimits } from './model.ts';
@@ -104,8 +103,8 @@ export async function readCapacityThresholds(engine: Pick<BrainEngine, 'getConfi
 
 export async function readCapacityForecast(engine: Pick<BrainEngine, 'readJournalLimitRows' | 'readCapacityForecastInputs' | 'getConfigValues'> & { kind?: string },
   opts: { limits?: JournalLimits; light?: boolean; config?: Promise<CapacityConfig> } = {}): Promise<CapacityForecast> {
-  // Every read is independent of the others (the principal walks need only the counters), so they are issued together:
-  // one round trip for the lot instead of one each (GBRA-133). engine-sql/persistence-housekeeping.ts holds the statements.
+  // Every read is independent of the others, so they are issued together in one round trip (GBRA-133, #8810).
+  // engine-sql/persistence-housekeeping.ts holds the statements.
   // The typed read is called inside an async function: a member that throws on the call (the deadline wrapper refusing a
   // read past its deadline, an engine without the member) must reject with the others, not orphan the limits read's rejection.
   const [limits, { warnDays, failDays, retentionDays: retention }, inputs] = await Promise.all([

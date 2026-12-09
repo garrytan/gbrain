@@ -1343,7 +1343,12 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
     const delegated = await maybeDelegateLocalOperation('forget', params, cfg, {
       brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined,
     });
-    let result: { id: string; expired: boolean; similar_active?: { candidates?: Array<{ fact_id: string; similarity: number }>; next?: string } };
+    let result: {
+      id: string;
+      expired: boolean;
+      similar_active?: { candidates?: Array<{ fact_id: string; similarity: number }>; next?: string };
+      stale_compiled_views?: Array<{ path: string; command: string; cwd: string }>;
+    };
     if (delegated.handled) result = delegated.result as typeof result;
     else {
       const connected = typeof engine === 'function' ? await engine() : engine;
@@ -1362,6 +1367,10 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
       if (similar?.next) {
         const [{ directiveBlock }, { isHumanStderr }] = await Promise.all([import('../core/agent-markers.ts'), import('../core/interaction.ts')]);
         process.stderr.write(directiveBlock({ next: similar.next }, { human: isHumanStderr() }));
+      }
+      if (Array.isArray(result.stale_compiled_views) && result.stale_compiled_views.length > 0) {
+        const { formatStaleCompiledViewsWarning } = await import('../core/context/compiled-core.ts');
+        process.stderr.write(formatStaleCompiledViewsWarning(result.stale_compiled_views));
       }
     }
   } catch (error) {

@@ -1104,6 +1104,7 @@ async function diagnoseOne(ctx: DiagnoseOneCtx): Promise<MissDiagnosticsRow> {
         ...armOpts, limit, offset,
         // hybrid opts in to the AND→OR fallback; later pages only keep it when the first page was relaxed
         orFallback: firstPage ? knobs.keywordOrFallback : firstPageRelaxed && knobs.keywordOrFallback,
+        recallProbes: firstPage,
       });
       if (firstPage) firstPageRelaxed = rows.some(r => r.keyword_relaxed === true);
       return rows;

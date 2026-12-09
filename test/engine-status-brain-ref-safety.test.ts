@@ -56,11 +56,11 @@ describe('the PGLite lock is unchanged', () => {
       registerPgliteReopen: digest(functionText(lifecycle, 'export function registerPgliteReopen(')),
       notifyPgliteOpened: digest(functionText(lifecycle, 'export function notifyPgliteOpened(')),
     }).toEqual({
-      // acquireLock changed on purpose: it runs doctor's create guard once it holds the kernel lock, before it creates the folder (the doctor missing-brain follow-up). The other digests stay master's.
-      acquireLock: '2fbeaa680d9bc10a',
+      // acquireLock and inspectHolderMetadata changed on purpose: GST-5088 verifies the kernel-v1 OS lock during read-only holder inspection (preventing stale post-SIGKILL serve metadata on PID reuse) and retries once on a transient LiveServeLockError miss. The other digests stay master's.
+      acquireLock: '5593139abceff65a',
       acquireKernelLockOnly: '032f1bcef451a37c',
       releaseLock: 'ba777d1371424ba4',
-      inspectHolderMetadata: 'e90a1e489ce338f7',
+      inspectHolderMetadata: '300b297dba3a8d26',
       inspectLockHolder: 'ad79eda60c28558f',
       peekLock: 'c394ab2cf16269db',
       registerPgliteReopen: 'b44dfcd149a2ed2d',

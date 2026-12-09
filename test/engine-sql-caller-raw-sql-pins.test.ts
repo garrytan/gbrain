@@ -4608,7 +4608,8 @@ const PINS: Pin[] = [
     case: { method: 'listManagedPurgeCandidates', variant: 'default', run: e => e.listManagedPurgeCandidates('72', [1], [2]) },
     // purgeHoldsSql('p', 's', '$2::int[]') at 85ad984039 (purge-deleted.ts:279), spelled in.
     texts: () => [`SELECT p.id, p.source_id, p.slug, (now() - ($1 || ' hours')::interval)::text AS cutoff,
-      floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us FROM pages p JOIN sources s ON s.id = p.source_id
+      floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us,
+      (SELECT COUNT(*)::int FROM pages) AS store_pages FROM pages p JOIN sources s ON s.id = p.source_id
       WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($1 || ' hours')::interval AND NOT s.archived AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')} AND ${derivedRetirementPurgeHold('p')} AND (${derivedOriginPurgeHold('p')} OR p.id = ANY($2::int[])) AND p.id <> ALL($3::int[])
       ORDER BY p.deleted_at ASC, p.source_id COLLATE "C" ASC, p.slug COLLATE "C" ASC`],
   },

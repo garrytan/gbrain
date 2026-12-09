@@ -160,7 +160,13 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
   }
   if (!dryRun) await ctx.completeStartup?.(engine);
   const { runTrustBackfill } = await import('../../core/trust/backfill.ts');
-  const report = await runTrustBackfill(engine, { dryRun, resume: rest.includes('--resume'), ...(batchSize ? { batchSize } : {}) });
+  let report: TrustBackfillReport;
+  try {
+    report = await runTrustBackfill(engine, { dryRun, resume: rest.includes('--resume'), ...(batchSize ? { batchSize } : {}) });
+  } catch (error) {
+    if (await reportTrustCliError(error, jsonRequested(args))) return;
+    throw error;
+  }
   if (jsonRequested(args)) await writeStdoutFinal(`${JSON.stringify(report, null, 2)}\n`);
   else console.log(render(report));
 }

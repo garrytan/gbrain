@@ -18,7 +18,7 @@ Search and query rows are lean for remote callers by default; see [Search and qu
 | `verbs` | 7 | Frozen [MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md) quickstart verbs only. |
 | `core` | 25 | Pure memory tools (<5K tokens, Codex default; no `request_tools`). |
 | `starter` | 35 | Daily-driver memory tools plus `request_tools` discovery (documented below). |
-| `full` | 205 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
+| `full` | 199 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
 
 ## Opt-in packs
 
@@ -69,7 +69,7 @@ Cancel your accepted write before publication starts. Returns the actual receipt
 
 ## `capture`
 
-**Surfaces:** `core`, `starter`, `full` · **Scope:** `write` · **Area:** `pages` · **Hints:** mutating, destructive, idempotent
+**Surfaces:** `core`, `starter`, `full` · **Scope:** `write` · **Area:** `pages` · **Hints:** mutating, idempotent
 
 Capture a quick note into the brain — the "just remember this" write. Auto-derives a stable inbox/ slug from the content date + hash (recapturing identical text is idempotent), merges frontmatter, refuses binary/empty payloads, then delegates to put_page (inheriting its fences and provenance stamping). Prefer capture for quick notes and put_page when you need to control the slug, type, or an existing page's content. For structured facts about entities, prefer remember.
 
@@ -119,7 +119,7 @@ MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing en
 
 ## `correct`
 
-**Surfaces:** `core`, `starter`, `full` · **Scope:** `write` · **Area:** `correct` · **Hints:** mutating, destructive, idempotent
+**Surfaces:** `core`, `starter`, `full` · **Scope:** `write` · **Area:** `correct` · **Hints:** mutating, idempotent
 
 Save a standing rule the user stated and optionally replace or withdraw a wrong fact (`fact_id`) in one tracked receipt. Use `correct` only when the user states a standing rule (`rule` is required); for a plain fact fix with no standing rule, use `remember` with `replaces`. Remote MCP writes may await owner approval depending on policy — branch on `state` and `next` in the reply, and pass `{receipt_id, resume: true}` when a stopped receipt names it.
 
@@ -158,15 +158,16 @@ MEMORY VERB (v1): "what changed since T" for heartbeats — pages updated after 
 
 ## `edit_page`
 
-**Surfaces:** `core`, `starter`, `full` · **Scope:** `write` · **Area:** `pages` · **Hints:** mutating, destructive, idempotent
+**Surfaces:** `core`, `starter`, `full` · **Scope:** `write` · **Area:** `pages` · **Hints:** mutating, idempotent
 
-Change part of an existing page without resending it: prefer this over put_page for small changes to large pages. Read get_page with include_content:true and pass its revision as expected_revision. Each edit replaces old_text with new_text; edits apply in order, each to the text the previous edit produced, and each old_text must match exactly once in that content. Protected takes and facts sections never match (use the takes_* operations or remember/forget). All edits publish together or none do, through the same receipts, fences and write-through as put_page. Returns the new revision and a unified diff of your view (at most 8 KB). Refusals name the edit: edit_no_match, edit_ambiguous_match (with match_count), edit_protected_span, edit_invalid; a stale revision returns revision_conflict with current_revision. Retain request_id and repeat identical arguments after a pending receipt.
+Change part of an existing page without resending it: prefer this over put_page for small changes to large pages. Pass expected_revision from get_page and either edits (1 to 50 ordered replacements; each old_text matches once by default, or pass expect_matches 1..100 for exact non-overlapping multi-replace) or section ({heading, mode: replace|append|prepend, content, occurrence?, create_if_missing?}) resolved over the same ATX heading scanner as get_page section:. Protected takes and facts fences never match (edit_protected_span / protected_fence_in_section; use takes_* or remember/forget). All edits publish together or none do on inline and segmented pages, through the same receipts, fences and write-through as put_page. Returns the new revision and a unified diff of your view (at most 8 KB). Refusals name the edit or heading; a stale revision returns revision_conflict with current_revision. Retain request_id and repeat identical arguments after a pending receipt.
 
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
 | `slug` (required) | string | starter | Slug of the existing page to edit. |
-| `expected_revision` (required) | string | starter | The `revision` from get_page include_content:true. The edit is refused if the page changed since. |
-| `edits` (required) | `Array<object { old_text, new_text }>` | starter | 1 to 50 replacements, applied in order and all or nothing. |
+| `expected_revision` (required) | string | starter | The `revision` from get_page (include_content:true, section, or body:'none'). The edit is refused if the page changed since. |
+| `edits` | `Array<object { old_text, new_text, expect_matches }>` | starter | 1 to 50 replacements, applied in order and all or nothing (mutually exclusive with section). Each item takes old_text, new_text, and optional expect_matches (1..100, callable on starter via the reviewed nested-param allowance). |
+| `section` | object { heading, mode, content, occurrence, create_if_missing } | starter | Edit one Markdown ATX heading section by name (mutually exclusive with edits and within): {heading, mode: 'replace'\|'append'\|'prepend', content, occurrence?, create_if_missing?}. Duplicate headings require explicit 1-based occurrence; create_if_missing appends a new ## heading before <!-- timeline -->. |
 | `within` | object { byte_start, byte_end } | starter (callable) | Match only in this stored-body range: edit_target's byte_start/byte_end from a get_page window read. |
 | `source_id` | string | starter | Source to mutate. Defaults to the selected source. Remote callers may only use their current write source. |
 | `request_id` | string | starter | Optional caller-generated UUID for this write. Reuse the same UUID and original arguments to recover its outcome after a timeout; a different intent requires a new UUID. |
@@ -303,7 +304,7 @@ Read a page by slug (supports optional fuzzy matching). Slug aliases left by ren
 | `max_bytes` | number | starter (callable) | Window bytes (40000). |
 | `view` | string (`read`, `markdown`) | starter (callable) | markdown: page the round-trip content. |
 | `outline_from` | number | starter (callable) | Outline next_from_index. |
-| `section` | string | starter (callable) | Only the section under this heading (case-insensitive, first match), with `heading_path`, `line_start` and `line_end`. Accepted on the starter surface; advertised on full. |
+| `section` | string | starter | Only the section under this heading (case-insensitive, first match), with `heading_path`, `line_start`, `line_end`, `edit_target` (stored byte range + revision when safe for this caller), and `duplicate_headings_count` when more than one matching heading exists. Advertised on core, starter, and full. |
 | `grep` | string | starter (callable) | Only the paragraphs containing this text (case-insensitive substring, not a regex; an inner `a\|b` also matches either side, listed in `grep.alternatives`), with line numbers and `total_matches`. Accepted on the starter surface; advertised on full. |
 | `context` | number | starter (callable) | Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5). |
 | `include_deleted` | boolean | full only | Surface soft-deleted pages with deleted_at populated (default: false). Used by restore workflows. Full surface only: a starter caller that passes it is refused (`param_not_on_surface`). |
@@ -403,7 +404,7 @@ Mute or unmute a coaching or informational `[gbrain notice <code>]` block (inclu
 
 ## `put_page`
 
-**Surfaces:** `core`, `starter`, `full` · **Scope:** `write` · **Area:** `pages` · **Hints:** mutating, destructive, idempotent
+**Surfaces:** `core`, `starter`, `full` · **Scope:** `write` · **Area:** `pages` · **Hints:** mutating, idempotent
 
 Replace a complete canonical Markdown page. Read get_page with include_content:true and pass its revision as expected_revision; force explicitly overwrites the current revision. Omitting both permits creation only. Retain a UUID request_id and repeat identical arguments after transport failure or a pending receipt. Content, tags, sanitized text projections, versions and the committed receipt publish together; embedding and optional Git effects have separate status. Remote callers preserve protected facts/takes fences. For remote writes, `[[wikilinks]]` and markdown links in the body that point at pages already in the same source become plain `mentions` links after the commit (a journaled `links` effect; the receipt's `auto_links.mention_links` says it is queued; `mcp.remote_auto_links false` turns it off). Typed and frontmatter links are skipped for untrusted writes: a stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` or use trusted local capture/put_page for inline link extraction. Pass `wait_ms` (up to 30000) to hold the reply until the commit instead of polling get_write_request. For more than 3 pages, use `put_pages` (full surface). To add to the end of a log or conversation, use `append_page` instead of re-sending the page, and send a page larger than one request through an upload session (`begin_page_upload`, `upload_page_part`, `commit_page_upload`); both are on the full surface ([adding to a large page](../guides/memory-boundaries.md#adding-to-a-large-page)). Remote callers receive write_through.warning when no repo is configured. For file input use gbrain capture --file PATH --slug SLUG. A write the content-quality gate quarantined still commits but reports `quarantined: { reason, detail }` with a `page_quarantined` safety notice (put_pages marks each such page and emits one notice).
 
@@ -501,7 +502,7 @@ MEMORY VERB (v1): retrieve saved facts/snippets — the protocol read verb. Filt
 
 ## `remember`
 
-**Surfaces:** `verbs`, `core`, `starter`, `full` · **Scope:** `write` · **Area:** `memory-verbs` · **Hints:** mutating, destructive, idempotent
+**Surfaces:** `verbs`, `core`, `starter`, `full` · **Scope:** `write` · **Area:** `memory-verbs` · **Hints:** mutating, idempotent
 
 MEMORY VERB (v1): save one fact to durable agent memory — the protocol write verb. provenance is REQUIRED (free text, e.g. "conversation 2026-06-12", "user said in chat", "import: notes.md"). Set `entity` whenever the fact is about a specific person/company/project — entity-scoped recall will not find it otherwise. ttl accepts duration shorthand ("30d", "12h") or an absolute ISO 8601 timestamp; ISO-8601 durations like "P30D" are rejected with a fix. visibility defaults to "world" (readable by every agent connected to this brain; pass "private" for local-CLI-only facts). A credential bound to a member saves on its own member page as "private" by default; pass share: true to share a fact with everyone who reads the source. The brain owner's own credential saves shared on the subject's page unless it passes visibility "private" or the page or the brain's default keeps facts private (then on its member page); the reply names the page and visibility. Response: branch on `status` (inserted|duplicate|superseded), never on `status_text` (human rendering only). On duplicate, `id` is the EXISTING fact's id. `page` names the page whose Facts table now holds the fact, and is absent when the fact is on no page: `remember` never creates a page, so a fact whose `entity` slug has no page is stored in the database only (`persistence: {mode: "database"}`, `write_through: {written: false, skipped: "entity_page_missing"}`) and still recalls; on a source canonical in Git it is instead committed as a row of memory/unattributed naming the entity (`page: "memory/unattributed"`, `write_through: {written: true, held_for: "<entity>"}`) until maintenance moves it into the entity's page. Each `items` entry carries its own `page`, `persistence` and `write_through`. Where the brain's pages are in a Git repository, that reply also carries an `entity_page_missing` notice whose step is `ask_user`: relay its `user_message` (the fact is saved in the database only; should a page be created for the entity?) and, if the user agrees, make its `put_page` call; the next maintenance cycle can then move the entity's facts into the page. A held fact's notice only says where the fact is and that it moves once the page exists, with no step to run. For bulk extraction from a raw transcript use extract_facts instead.
 
@@ -531,7 +532,7 @@ MEMORY VERB (v1): save one fact to durable agent memory — the protocol write v
 
 ## `request_tools`
 
-**Surfaces:** `starter`, `full` · **Scope:** `read` · **Area:** `discovery` · **Hints:** mutating, destructive
+**Surfaces:** `starter`, `full` · **Scope:** `read` · **Area:** `discovery` · **Hints:** mutating
 
 Discover this brain's tool catalog, load opt-in domain packs, or widen the tool surface for your client. No arguments (or `detail: "summary"`) returns the compact catalog visible to your credentials, grouped by area (`one_line` summaries + tool names) plus available opt-in packs. `{area: "name"}` lists per-tool summaries for one visible area; `{detail: "full"}` lists per-tool summaries across all visible areas. `{tools: ["name", ...]}` returns full read-only schemas for the visible subset of those names (unknown or hidden names are omitted; an empty list or no visible names returns the catalog plus `did_you_mean`). `{pack: "household"|"action-policy"|"skills"}` loads an opt-in domain pack into a stdio `starter` session when `mcp.allow_session_widen` is enabled (HTTP clients receive read-only schemas and persist `surface: "full"` to widen). `{surface: "verbs"|"starter"|"full"}` widens or persists the tool surface (bounded by the server ceiling; denied when operator-pinned; ~5 persists/hour).
 
@@ -558,7 +559,7 @@ Fuzzy-resolve a partial slug to matching page slugs
 
 **Surfaces:** `core`, `starter`, `full` · **Scope:** `read` · **Area:** `search` · **Hints:** read-only
 
-Cheap hybrid search (vector + keyword + RRF) with no LLM expansion. Best for exact known tokens, names, and structured-field lookups. A populated result set is NOT proof of coverage — for concept / synonym / landscape questions use `query` (it can add multi-query expansion with `expand: true`); for exhaustive enumeration use list_pages pagination. Pass `return_unit` ('window' / 'section' / 'page') for whole evidence instead of chunks; conversation pages already come back whole by default (return_unit 'auto'; 'chunk' opts out). For personal/emotional questions, prefer get_recent_salience or find_anomalies — they surface activity bursts without needing a search term. To find every page that contains a literal phrase or identifier, where you would otherwise grep, use `search_exact` on the full surface (CLI `gbrain search --exact "<phrase>"`): it is unranked and exhaustive and says whether it read the whole scope ([exact search](../guides/exact-search.md)). For code-symbol questions (callers, callees, definitions, blast radius), use code_callers / code_callees / code_def / code_refs instead — those return structural graph data, not text chunks. For agent memory reads (saved facts + budget-packed retrieval), prefer the `recall` verb.
+Cheap hybrid search (vector + keyword + RRF) with no LLM expansion. Best for exact known tokens, names, and structured-field lookups. A populated result set is NOT proof of coverage — for concept / synonym / landscape questions use `query` (it can add multi-query expansion with `expand: true`); for exhaustive enumeration use list_pages pagination. Pass `return_unit` ('window' / 'section' / 'page') for whole evidence instead of chunks; conversation pages already come back whole by default (return_unit 'auto'; 'chunk' opts out). For personal/emotional questions, prefer get_recent_salience or find_anomalies — they surface activity bursts without needing a search term. To find every page that contains a literal phrase or identifier, where you would otherwise grep, use `search_exact` on the full surface (CLI `gbrain search --exact "<phrase>"`): it is unranked and exhaustive and says whether it read the whole scope ([exact search](../guides/exact-search.md)). For code-symbol questions (callers, callees, definitions, blast radius), local CLI sessions can use code_callers / code_callees / code_def / code_refs (structural graph data, not text chunks; temporarily suspended on remote MCP — use search or search_exact remotely). For agent memory reads (saved facts + budget-packed retrieval), prefer the `recall` verb.
 
 Every call also reports how many pages match the query's keywords (`keyword_total`, `keyword_truncated`; "10000+" past 10,000) in one line after the rows. That count covers keyword (full-text) matches only, not the ranked rows. To list every one of those pages, pass `match: "keyword"`: rows come one per page in keyword-score order with `total`, `truncated` and `next`, a ready-to-send argument object; keep calling with `next` until it is absent. A page whose text did not fit `token_budget` still gets a row, with `evidence_omitted: true`. If the count times out, the line says it is unavailable (degraded stage `keyword_count_unavailable`), never zero.
 
@@ -588,7 +589,7 @@ On a large Postgres brain a broad keyword statement can hit the keyword time lim
 
 ## `submit_agent`
 
-**Surfaces:** `starter`, `full` · **Scope:** `agent` · **Area:** `jobs` · **Hints:** mutating, destructive
+**Surfaces:** `starter`, `full` · **Scope:** `agent` · **Area:** `jobs` · **Hints:** mutating
 
 Submit an LLM agent job that the worker dispatches via the gateway-native tool loop. Requires the `agent` OAuth scope. Tools, source, slug prefixes, max concurrency, and daily budget are bound at OAuth client registration time.
 

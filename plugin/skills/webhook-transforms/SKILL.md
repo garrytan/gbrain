@@ -14,6 +14,15 @@ tools:
   - add_timeline_entry
   - search
 mutating: true
+audience: owner
+writes_pages: true
+writes_to:
+  - people/
+  - media/
+  - inbox/
+hardening_docs:
+  - hardening.md
+  - RUNNER.md
 when_to_use: "Use when the user asks: \"set up webhook\", \"process webhook event\", \"transform this event\"."
 ---
 

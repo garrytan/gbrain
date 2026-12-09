@@ -1053,6 +1053,85 @@ fn fact_relink_attempts_keep_attempted_at_and_both_keys() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+/// A Postgres primary keys a withdrawal by `gbrain_fact_fingerprint_v1` (rows from before v174) or, on glibc
+/// `en_US.utf8`, by the locale's fold of the claim, and the seed copies the hash as it is. `listUnwithdrawnFacts` must
+/// still report the retired row withdrawn, as the primary's SQL does, so `gbrain repair unwithdrawn-facts` does not
+/// bring a forgotten fact back.
+#[test]
+fn a_seeded_withdrawal_under_another_fingerprint_keeps_a_retired_fact_withdrawn() {
+    use crate::trust::fact_fingerprint_v1;
+    for (claim, hash) in [
+        // v1 keeps the sentence dot the current fingerprint drops.
+        (
+            "Alice founded acme.",
+            fact_fingerprint_v1("Alice founded acme."),
+        ),
+        // en_US folds U+1680 to a space; the store keeps it.
+        (
+            "Alice\u{1680}founded acme.",
+            crate::facts::fact_fingerprint("Alice founded acme"),
+        ),
+    ] {
+        assert_ne!(hash, crate::facts::fact_fingerprint(claim), "{claim:?}");
+        let s = seeded_pages();
+        import(
+            &s,
+            "facts",
+            vec![row(&[
+                ("id", "501"),
+                ("source_id", "default"),
+                ("entity_slug", "people/alice-example"),
+                ("fact", claim),
+                ("kind", "fact"),
+                ("visibility", "world"),
+                ("valid_from", "2026-01-01 00:00:00+00"),
+                ("expired_at", "2026-02-01 00:00:00+00"),
+                ("source", "meeting"),
+                ("created_at", "2026-01-01 12:00:00+00"),
+            ])],
+        );
+        import(
+            &s,
+            "derived_generations",
+            vec![generation_row("301", "page:people/alice-example", "live")],
+        );
+        let preimage =
+            json!({ "id": 501, "row_num": 1, "fact": claim, "visibility": "world" }).to_string();
+        import(
+            &s,
+            "derived_generation_items",
+            vec![item_row("301", "fact:501", "retired", Some(&preimage))],
+        );
+        let read = || {
+            s.list_unwithdrawn_facts(
+                &serde_json::from_value(json!({"sourceIds": ["default"], "fenceKind": "fence"}))
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            read()[0]["withdrawn"],
+            json!(false),
+            "the control {claim:?}"
+        );
+        let r = import(
+            &s,
+            "fact_withdrawals",
+            vec![row(&[
+                ("source_id", "default"),
+                ("visibility", "world"),
+                ("subject", "*"),
+                ("fact_hash", &hash),
+                ("withdrawn_at", "2026-03-04 05:06:07+00"),
+            ])],
+        );
+        assert_eq!((r.imported, r.skipped), (1, 0), "{claim:?}");
+        let rows = read();
+        assert_eq!(rows.len(), 1, "{claim:?}");
+        assert_eq!(rows[0]["withdrawn"], json!(true), "{claim:?}");
+    }
+}
+
 fn generation_row(id: &str, owner: &str, state: &str) -> SeedRow {
     row(&[
         ("id", id),

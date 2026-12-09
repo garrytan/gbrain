@@ -139,8 +139,33 @@ fn fence_row_groups_collect_numbers_and_expiry_and_skip_conversation_rows() {
     assert_eq!(
         groups,
         [
-            json!({ "source_id": "default", "source_markdown_slug": "n/a", "row_nums": [1, 3], "all_expired": false }),
-            json!({ "source_id": "default", "source_markdown_slug": "n/b", "row_nums": [1, 2], "all_expired": true }),
+            json!({ "source_id": "default", "source_markdown_slug": "n/a", "row_nums": [1, 3], "cli_rows": [], "all_expired": false }),
+            json!({ "source_id": "default", "source_markdown_slug": "n/b", "row_nums": [1, 2], "cli_rows": [], "all_expired": true }),
+            json!({ "source_id": "default", "source_markdown_slug": "n/c", "row_nums": [], "cli_rows": [{ "row_num": 1, "fact": "c1", "visibility": "private", "expired": false }], "all_expired": true }),
+        ]
+    );
+}
+
+#[test]
+fn fence_row_groups_split_cli_rows_and_preserve_ordinary_all_expired() {
+    let b = brain("cycle-groups-cli");
+    insert(
+        &b,
+        "default",
+        json!([
+            { "fact": "m1", "source": "manual", "row_num": 1, "source_markdown_slug": "n/mixed" },
+            { "fact": "m2", "source": "cli:extract-conversation-facts", "visibility": "world", "row_num": 2, "source_markdown_slug": "n/mixed" },
+            { "fact": "m3", "source": "cli:remember", "row_num": 3, "source_markdown_slug": "n/mixed" },
+            { "fact": "g1", "source": "manual", "row_num": 1, "source_markdown_slug": "n/gone", "expired_at": iso(T0 - DAY) },
+            { "fact": "g2", "source": "cli:extract-conversation-facts:seg", "row_num": 2, "source_markdown_slug": "n/gone", "expired_at": iso(T0 - DAY) },
+        ]),
+    );
+    let groups = b.list_fence_row_groups().unwrap();
+    assert_eq!(
+        groups,
+        [
+            json!({ "source_id": "default", "source_markdown_slug": "n/gone", "row_nums": [1], "cli_rows": [{ "row_num": 2, "fact": "g2", "visibility": "private", "expired": true }], "all_expired": true }),
+            json!({ "source_id": "default", "source_markdown_slug": "n/mixed", "row_nums": [1, 3], "cli_rows": [{ "row_num": 2, "fact": "m2", "visibility": "world", "expired": false }], "all_expired": false }),
         ]
     );
 }

@@ -45,6 +45,7 @@ pub struct ManagedPurgeCandidate {
     pub slug: String,
     pub cutoff: String,
     pub deleted_us: String,
+    pub store_pages: u64,
 }
 
 /// One parked origin a manual purge counts as released (`listReleasedPurgeOrigins`); `deleted_at` is ISO text.
@@ -528,6 +529,7 @@ impl Store {
                 .then_with(|| a.slug.as_bytes().cmp(b.slug.as_bytes()))
         });
         let cutoff_text = timestamptz_text(cutoff);
+        let store_pages = all.len() as u64;
         Ok(picked
             .into_iter()
             .map(|page| ManagedPurgeCandidate {
@@ -536,6 +538,7 @@ impl Store {
                 slug: page.slug.clone(),
                 cutoff: cutoff_text.clone(),
                 deleted_us: deleted_us(page).unwrap_or_default(),
+                store_pages,
             })
             .collect())
     }

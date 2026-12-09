@@ -338,7 +338,7 @@ export interface GitHoldItem {
 }
 
 /** Locks the source's summary row (creating it), so hold writes of one source serialize. */
-function lockSummary(tx: HoldStore, sourceId: string, incarnation: string): Promise<number> {
+export function lockSummary(tx: HoldStore, sourceId: string, incarnation: string): Promise<number> {
   return tx.lockGitHoldSummary ? tx.lockGitHoldSummary(sourceId, incarnation) : holdStore.lockGitHoldSummary(tx, sourceId, incarnation);
 }
 

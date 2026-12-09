@@ -178,11 +178,28 @@ for (const label of ['**Attendees:**', '**Attendees**:']) {
   });
 }
 
-for (const body of [`**Attendees:** [[${person}]] (Acme)`, `- **Attendees:** [[${person}]]`, `**Attendees** [[${person}]]`]) {
-  test(`a qualified or non-label bold line is not attendance evidence: ${JSON.stringify(body)}`, async () => {
+for (const body of [
+  `- **Attendees:** [[${person}]]`,
+  `**Attendees** [[${person}]]`,
+  `**Attendees:** [[${person}]] (absent)`,
+  `**Attendees:** [[${person}]] (invited)`,
+  `**Attendees:** [[${person}]] (declined)`,
+]) {
+  test(`a negatively qualified or non-label bold line is not attendance evidence: ${JSON.stringify(body)}`, async () => {
     expect(attendanceEvidenceRanges(body)).toEqual([]);
     const db = await extractPageLinks(meeting, body, {}, 'meeting', resolver, { targetType: slug => types.get(slug) });
     expect(db.candidates.filter(row => row.canonicalAttendance)).toEqual([]);
+  });
+}
+
+for (const body of [
+  `**Attendees:** [[${person}]] (Acme)`,
+  `## Attendees\n- [[${person}]] (Acme)\n## Notes`,
+]) {
+  test(`an attendee line with a neutral org/role qualifier is canonical attendance: ${JSON.stringify(body)}`, async () => {
+    expect(hasAttendanceEvidence(attendanceEvidenceRanges(body), body.indexOf(`[[${person}]]`))).toBe(true);
+    const db = await extractPageLinks(meeting, body, {}, 'meeting', resolver, { targetType: slug => types.get(slug) });
+    expect(db.candidates.filter(row => row.canonicalAttendance).map(row => row.targetSlug)).toEqual([person]);
   });
 }
 

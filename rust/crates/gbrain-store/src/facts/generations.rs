@@ -16,6 +16,7 @@ use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::read_page;
 use crate::timeline_queries::jsonb_field_text;
+use crate::trust::fingerprint::withdrawal_fingerprints;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -131,14 +132,15 @@ impl Store {
             if !withdrawals.contains_key(source) {
                 withdrawals.insert(source, self.withdrawal_keys(source)?);
             }
-            // The SQL also matches the v1 fingerprint of rows from before v174. The store's only
-            // writer, `insertFactWithdrawal`, keys a withdrawal by the current fingerprint, so a
-            // store holds no v1 key.
+            // The SQL matches the current and the v1 fingerprint. A shadow seed copies a primary's
+            // ledger hashes as they are: v1 keys from before v174 and, on an `en_US.utf8` primary,
+            // the locale's hashes, so every one of `withdrawal_fingerprints` counts.
             let fingerprint = fact_fingerprint(&f.fact);
+            let prints = withdrawal_fingerprints(&f.fact);
             let mut withdrawn = false;
             for (visibility, hash, subject) in &withdrawals[source] {
                 if visibility == &f.visibility
-                    && hash == &fingerprint
+                    && prints.contains(hash)
                     && covers_fact(&*read, &f, subject)?
                 {
                     withdrawn = true;

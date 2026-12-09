@@ -460,6 +460,38 @@ Every metric `gbrain eval *` and `gbrain search stats` reports has a plain-Engli
 
 **Range:** 0..unbounded, lower is better ONLY while recall_all@k holds. Approximates OpenAI tiktoken counts for English; off by ~5-10% for other tokenizers.
 
+### MemScore 3-tuple (quality / search latency / retrieved context size, LongMemEval)
+
+**Key:** `memscore`
+
+**Plain English:** Three numbers side by side so accuracy gains never hide slowness or context bloat: explicit quality (judged QA accuracy when the judge ran, otherwise recall_all@k), median isolated search speed, and mean retrieved-memory tokens. Marked incomplete whenever any required telemetry is missing or configs/token bases are mixed.
+
+**Range:** Quality 0..1 (higher is better), search_latency_ms p50 >= 0 (lower is better), retrieved_context_tokens mean >= 0 (lower is better at equal quality).
+
+### Isolated per-question retrieval latency (ms, LongMemEval)
+
+**Key:** `search_latency_ms`
+
+**Plain English:** How many milliseconds the search step itself took for one question, measured strictly around retrieval — excluding table reset, haystack import, embedding ingest, synopsis/fact-key build, trajectory routing, answer generation, and judging. Missing legacy values stay null and are never imputed as zero.
+
+**Range:** 0..unbounded milliseconds (p50, p95, mean), lower is better. Comparable only across runs on the same engine kind, machine, embed-cache state, and expansion/rerank configuration.
+
+### Retrieved context token size (deterministic estimate, LongMemEval)
+
+**Key:** `retrieved_context_tokens`
+
+**Plain English:** How many estimated tokens of retrieved session context were assembled for the question, computed with one consistent deterministic script-aware token estimator in both retrieval-only and reader/QA runs. Never mixed or averaged with full reader prompt tokens.
+
+**Range:** 0..unbounded tokens (mean, p50, p95), lower is better ONLY while quality holds.
+
+### Reader prompt input tokens (provider diagnostic, LongMemEval)
+
+**Key:** `reader_input_tokens`
+
+**Plain English:** Exact total input tokens reported by the answer-model provider for the full reader prompt (system instruction, question, trajectory, and retrieved sessions). Kept strictly separate from retrieved_context_tokens as a diagnostic; null on retrieval-only runs and deterministic no-reader abstentions.
+
+**Range:** 0..unbounded tokens (mean, p50, p95) when a reader ran; null otherwise.
+
 ---
 
 ## Coverage

@@ -127,6 +127,8 @@ const VETTED_BUILDERS: Record<string, string> = {
   privacyPartSql: 'src/core/search/private-visibility.ts: the constant privacy part (snapshot, derived-origin and declared-lineage tests) over a code-provided page alias; no values',
   activationSuppressedSql: 'src/core/eligibility/sql.ts: constant activation-suppression predicate over a caller alias; tier ranks and reason families come from constant tables',
   textFrontmatterSql: 'src/core/persistence/content-author-schema.ts: constant CASE removing NON_TEXT_FRONTMATTER_KEYS_SQL from a code-provided frontmatter expression (GST-4056); no values',
+  unverifiedExtractionFragment: 'src/core/extraction-review.ts: constant unverified auto-extracted frontmatter predicate (code-constant keys and values) over a caller alias; no values',
+  buildVisibilityClause: 'src/core/search/sql-ranking.ts: the read visibility clause over caller page/source aliases, composed only of vetted builders (quarantine, privacy, safe-chunk, eligibility and projection filters) and constant text; no values',
   edgeTrimSql: 'src/core/edge-whitespace.ts: btrim of a code-provided constant expression over the constant EDGE_WHITESPACE set; no values',
   precedenceSql: 'src/core/eligibility/precedence.ts: constant source-precedence CASE over caller-given constant aliases and the vetted guest predicate (no input)',
   guestSourceSql: 'src/core/guests/note.ts: constant guest-source predicate over caller-given constant aliases (no input)',

@@ -36,12 +36,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { runCli } from './helpers/cli-spawn.ts';
-import { CLAUDE_PLUGINS_CATALOG, HERMES_HOOK_FIELDS, LANE_DEADLINE_MS, LANE_WORKER_START_MS, projectCatalogPrefix, WORKER_SRC_PATH } from '../src/core/skills/resolver/hook-lane.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { CLAUDE_PLUGINS_CATALOG, HERMES_HOOK_FIELDS, LANE_DEADLINE_MS, LANE_WORKER_START_MS, projectCatalogPrefix, runSkillResolverLane, skillResolverOwner, WORKER_SRC_PATH } from '../src/core/skills/resolver/hook-lane.ts';
 import { cpuMsAsync } from './helpers/cpu-time.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS, warmDeadlineMs } from '../src/core/skills/resolver/limits.ts';
-import { HOOK_FIELD_CAP, readHookFields, readJsonFields } from '../src/core/skills/resolver/hook-input.ts';
-import { historyShrank, sessionKey } from '../src/core/skills/resolver/session.ts';
+import { readHookFields } from '@gskills/core/hooks';
 import { MESSAGE_CAP_BYTES } from '../src/core/skills/resolver/resolve.ts';
+const HOOK_FIELD_CAP = MESSAGE_CAP_BYTES;
+const readJsonFields = async (stream: AsyncIterable<Buffer | Uint8Array | string>, paths: string[], cap = HOOK_FIELD_CAP) =>
+  (await readHookFields(stream, { strings: paths }, cap))?.strings ?? null;
+const sessionKey = (scope: 'on' | 'shadow', harness: string | undefined, sessionId: string) =>
+  createHash('sha256').update(JSON.stringify(['gbrain-skill-resolver-session', 1, scope, harness ?? '', sessionId])).digest('hex');
 import { RANKER_VERSION } from '../src/core/skills/resolver/index-format.ts';
 import { dailyLogFile, LANE_LOG } from '../src/core/skills/resolver/daily-log.ts';
 import { renderPinnedBlock } from '../src/core/skills/resolver/pinned-block.ts';
@@ -905,16 +910,60 @@ describe('skill-resolver lane: hermes', () => {
 
   test('a stored session from before the history field, or a turn with no history, never resets', async () => {
     const b = await hermesBox();
-    const home = join(b.home, '.gbrain');
     const key = sessionKey('on', 'hermes', 'h8');
+    const sessFile = join(b.home, '.gbrain', 'skill-index', 'sessions', key + '.json');
     mkdirSync(join(b.home, '.gbrain', 'skill-index', 'sessions'), { recursive: true });
-    writeFileSync(join(b.home, '.gbrain', 'skill-index', 'sessions', key + '.json'), JSON.stringify({ v: 1, turn: 3, spent: 10, last: { 'deploy-widget': 3 }, again: {} }));
-    expect(await historyShrank(home, key, 0)).toBe(false);
-    expect(await historyShrank(home, key, undefined)).toBe(false);
-    expect(await historyShrank(home, sessionKey('on', 'hermes', 'none-yet'), 0)).toBe(false);
-    writeFileSync(join(b.home, '.gbrain', 'skill-index', 'sessions', key + '.json'), JSON.stringify({ v: 1, turn: 3, spent: 10, last: {}, again: {}, history: 5 }));
-    expect(await historyShrank(home, key, 4)).toBe(true);
-    expect(await historyShrank(home, key, 5)).toBe(false);
+    writeFileSync(sessFile, JSON.stringify({ v: 1, turn: 3, spent: 10, last: { 'deploy-widget': 3 }, again: {} }));
+    // Pre-history session with 0-item history or missing history stays deduped (does not reset)
+    expect((await hook(b, hermesCmd(b), { session_id: 'h8', extra: { user_message: 'please deploy the widget to staging', conversation_history: [] } }, WIDE)).stdout).toBe('');
+    writeFileSync(sessFile, JSON.stringify({ v: 1, turn: 3, spent: 10, last: { 'deploy-widget': 3 }, again: {} }));
+    expect((await hook(b, hermesCmd(b), { session_id: 'h8', extra: { user_message: 'please deploy the widget to staging' } }, WIDE)).stdout).toBe('');
+    // Equal history length stays deduped
+    writeFileSync(sessFile, JSON.stringify({ v: 1, turn: 3, spent: 10, last: { 'deploy-widget': 3 }, again: {}, history: 5 }));
+    expect((await hook(b, hermesCmd(b), { session_id: 'h8', extra: { user_message: 'please deploy the widget to staging', conversation_history: [1, 2, 3, 4, 5] } }, WIDE)).stdout).toBe('');
+    // Shrinking history (5 -> 4) triggers in-place compaction reset and re-suggests deploy-widget
+    writeFileSync(sessFile, JSON.stringify({ v: 1, turn: 3, spent: 10, last: { 'deploy-widget': 3 }, again: {}, history: 5 }));
+    const shrank = await hook(b, hermesCmd(b), { session_id: 'h8', extra: { user_message: 'please deploy the widget to staging', conversation_history: [1, 2, 3, 4] } }, WIDE);
+    expect(JSON.parse(shrank.stdout).context).toContain('id: "deploy-widget"');
+  });
+
+  test('invalid relative GBRAIN_HOME fails open returning 0, and Codex owner election ignores untrusted standalone hooks in config.toml (GST-5215)', async () => {
+    expect(await runSkillResolverLane('user-prompt', 'codex', { env: { GBRAIN_HOME: 'relative/path' } })).toBe(0);
+
+    // Codex owner election must check config.toml trust approvals so an untrusted earlier standalone hook does not steal ownership
+    const root = mkdtempSync(join(tmpdir(), 'codex-elect-'));
+    roots.push(root);
+    const codexHome = join(root, '.codex');
+    const gskillsHome = join(root, 'gskills-home');
+    const gbrainHome = join(root, 'gbrain-home');
+    mkdirSync(codexHome, { recursive: true });
+    mkdirSync(gskillsHome, { recursive: true });
+    mkdirSync(join(gbrainHome, '.gbrain'), { recursive: true });
+    writeFileSync(join(gskillsHome, 'config.json'), JSON.stringify({ skills: { resolver: { enabled: true, harnesses: ['codex'] } } }));
+    writeFileSync(join(gbrainHome, '.gbrain', 'config.json'), JSON.stringify({ skills: { resolver: { enabled: true, harnesses: ['codex'] } } }));
+
+    const hooksFile = join(codexHome, 'hooks.json');
+    const configFile = join(codexHome, 'config.toml');
+    const gbrainCmd = `env GBRAIN_HOOK_LANE=skill-resolver GSKILLS_CORE_ROUTER=1 GBRAIN_HOME=${gbrainHome} /usr/local/bin/gbrain hook user-prompt --harness codex`;
+    const untrustedStandaloneCmd = `env GSKILLS_HOOK_LANE=skill-resolver GSKILLS_HOME=${gskillsHome} /usr/local/bin/gskills hook user-prompt --harness codex`;
+    const { codexSetupTrustEntry } = await import('../src/core/bootstrap/codex-hooks.ts');
+    const gbrainGroup = { hooks: [{ type: 'command' as const, command: gbrainCmd, timeout: 5 }] };
+    writeFileSync(hooksFile, JSON.stringify({
+      hooks: {
+        UserPromptSubmit: [
+          { hooks: [{ type: 'command', command: untrustedStandaloneCmd, timeout: 5 }] },
+          gbrainGroup,
+        ],
+      },
+    }));
+    // Approve ONLY index 1 (gbrain) in config.toml; index 0 (standalone) is NOT trusted
+    const trust = codexSetupTrustEntry(hooksFile, 'UserPromptSubmit', 1, gbrainGroup);
+    writeFileSync(configFile, `[features]\ncodex_hooks = true\n\n[hooks.state."${trust.key}"]\ntrusted_hash = "${trust.trusted_hash}"\n`);
+
+    await withEnv({ CODEX_HOME: codexHome, GBRAIN_HOME: gbrainHome }, async () => {
+      const owner = await skillResolverOwner('codex', 'user-prompt', root);
+      expect(owner).toBe(join(gbrainHome, '.gbrain'));
+    });
   });
 
   test('skills.resolver.lane_payload_chars caps the Hermes JSON too', async () => {

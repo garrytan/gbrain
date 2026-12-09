@@ -803,8 +803,8 @@ export interface FactsStatementMembers {
   listEntityHintPages(sourceId: string, slugs: string[]): Promise<FactsConversationSql.EntityHintPageRow[]>;
   /** Locks one page row until the transaction ends. */
   lockPageById(pageId: number): Promise<void>;
-  /** The page's expired conversation facts, newest first; `carried` marks one a relink had linked to a still-live entity page (#10443: the caller takes each claim's newest row). */
-  listClearedRelinkedFacts(sourceId: string, slug: string): Promise<FactsConversationSql.ClearedRelinkedFactRow[]>;
+  /** Eligible expired or retiring conversation facts of the named claims, newest first; `carried` marks one a relink had linked to a still-live entity page. */
+  listClearedRelinkedFacts(sourceId: string, slug: string, query?: FactsConversationSql.ClearedRelinkedFactsQuery): Promise<FactsConversationSql.ClearedRelinkedFactRow[]>;
   /** How many of the facts `ids` carry an embedding. */
   countEmbeddedFactsAmong(sourceId: string, ids: number[]): Promise<number>;
   // Facts statements, write path and recall pool reads (engine-sql/facts-trust.ts, facts-recall.ts)

@@ -286,7 +286,7 @@ describe.each(testBackends())('GST-2869: a re-hold that settled nothing is not s
     const before = '2026-01-01T00:00:00.000Z', started = '2026-01-02T00:00:00.000Z', during = '2026-01-02T00:05:00.000Z';
     const hold = (path: string, attempts: number) => [`default:${inc}:${path}`, JSON.stringify([{ version: 1, source_id: 'default', incarnation: inc, path, source_path: path, slug: null,
       page_id: null, code: 'preparation_stalled', message: 'synthetic', upstream_version: null, observed_at: during, held_at: before, updated_at: during, run_id: 'pass-1', mode: 'managed',
-      meta: { recovery_version: RECOVERY_VERSION, attempts, stall: { request_id: 'r', step: null, attempts: 1, gbrain_version: VERSION } } }])];
+      meta: { recovery_version: RECOVERY_VERSION, attempts, stall: { request_id: 'r', step: null, attempts: 1, gbrain_version: VERSION } } }])]; // pregate-literal: RECOVERY_VERSION=1 attempts: 1 is stall count; recovery_version uses RECOVERY_VERSION
     const insert = (rows: string[][]) => coordinated(engine, "INSERT INTO op_checkpoints(op,fingerprint,completed_keys) SELECT 'sync-hold', f, k::jsonb FROM unnest($1::text[], $2::text[]) AS t(f, k)",
       [rows.map(([fingerprint]) => fingerprint), rows.map(([, keys]) => keys)]);
     await insert([hold('a/capped.md', HOLD_ATTEMPTS_NEEDS_HUMAN)]);
@@ -323,7 +323,7 @@ describe.each(testBackends())('GST-2843: a pass that settled one re-check among 
     const before = '2026-01-01T00:00:00.000Z', started = '2026-01-02T00:00:00.000Z', during = '2026-01-02T00:05:00.000Z';
     const hold = (path: string, code: string, meta: Record<string, unknown>) => [`default:${inc}:${path}`, JSON.stringify([{ version: 1, source_id: 'default', incarnation: inc, path,
       source_path: path, slug: null, page_id: null, code, message: 'synthetic', upstream_version: null, observed_at: during, held_at: before, updated_at: during,
-      run_id: 'pass-1', mode: 'managed', meta: { recovery_version: RECOVERY_VERSION, ...meta } }])];
+      run_id: 'pass-1', mode: 'managed', meta: { recovery_version: RECOVERY_VERSION, ...meta } }])]; // pregate-literal: RECOVERY_VERSION=1 'pass-1' is a run_id string; recovery_version uses RECOVERY_VERSION
     // Rewritten by the pass and still due (a transient hold below its attempt cap), then one hold whose re-screen settled.
     const rows = [...Array.from({ length: 520 }, (_, i) => hold(`a/n${String(i).padStart(3, '0')}.md`, 'preparation_stalled', { attempts: 1 })), hold('z/settled.md', 'invalid_frontmatter', {})];
     await coordinated(engine, "INSERT INTO op_checkpoints(op,fingerprint,completed_keys) SELECT 'sync-hold', f, k::jsonb FROM unnest($1::text[], $2::text[]) AS t(f, k)",

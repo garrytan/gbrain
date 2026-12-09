@@ -224,6 +224,7 @@
         "reindex-frontmatter",
         "reindex-search-vector",
         "reinit-pglite",
+        "relay",
         "remote",
         "repair",
         "repair-jsonb",
@@ -257,11 +258,13 @@
         "transcripts",
         "trust",
         "upgrade",
+        "usage",
         "value",
         "waiting",
         "wakeshift",
         "watch",
-        "whoknows"
+        "whoknows",
+        "works"
       ],
       "CLI_ONLY_SELF_HELP": [
         "access",
@@ -355,6 +358,7 @@
         "recall",
         "reindex",
         "reinit-pglite",
+        "relay",
         "remote",
         "repair",
         "resolvers",
@@ -382,11 +386,13 @@
         "transcripts",
         "trust",
         "upgrade",
+        "usage",
         "value",
         "waiting",
         "wakeshift",
         "watch",
-        "whoknows"
+        "whoknows",
+        "works"
       ],
       "SELF_HELP_WITHOUT_ENGINE": [
         "access",
@@ -443,7 +449,8 @@
         "value",
         "wakeshift",
         "watch",
-        "whoknows"
+        "whoknows",
+        "works"
       ],
       "STARTUP_HOOK_SKIP_COMMANDS": [
         "bundled-skill",
@@ -451,12 +458,14 @@
         "git",
         "hook",
         "post-upgrade",
+        "relay",
         "self-upgrade",
         "skill-resolver",
         "skills-loop",
         "telemetry",
         "trust",
-        "upgrade"
+        "upgrade",
+        "usage"
       ],
       "THIN_CLIENT_REFUSED_COMMANDS": [
         "access",
@@ -520,7 +529,8 @@
         "trust",
         "value",
         "wakeshift",
-        "watch"
+        "watch",
+        "works"
       ],
       "THIN_CLIENT_REFUSE_HINTS": [
         "advisor",
@@ -565,7 +575,8 @@
         "sync",
         "takes",
         "transcripts",
-        "wakeshift"
+        "wakeshift",
+        "works"
       ]
     }
   },

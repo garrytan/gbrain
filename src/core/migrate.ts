@@ -38,8 +38,8 @@ export function isMigrationIdempotent(m: Migration): boolean {
 
 /**
  * Migration drift error — verify hook failed and migration is non-idempotent.
- * Caller surfaces the column/table names that diverged and requires
- * `--skip-verify` to force re-run.
+ * Caller surfaces the column/table names that diverged so the operator can
+ * inspect and repair the schema before retrying.
  */
 export class MigrationDriftError extends Error {
   constructor(
@@ -596,7 +596,7 @@ async function applyOneMigration(engine: BrainEngine, m: Migration): Promise<voi
     // v0.30.1 (D6): post-condition probe. If a verify hook is declared, run
     // it before bumping config.version. When verify returns false, check
     // idempotent — if true, log + retry the same migration once; if false,
-    // throw MigrationDriftError so operator runs --skip-verify deliberately.
+    // throw MigrationDriftError so the operator repairs the drift before retry.
     if (m.verify) {
       const verifyOk = await m.verify(engine).catch(() => false);
       if (!verifyOk) {
@@ -611,7 +611,7 @@ async function applyOneMigration(engine: BrainEngine, m: Migration): Promise<voi
           throw new MigrationDriftError(
             m.version,
             m.name,
-            `Schema does not match expected post-condition. Run with --skip-verify to force.`,
+            `Schema does not match expected post-condition. Run gbrain doctor --json and repair the drifted schema before retrying.`,
           );
         }
       }

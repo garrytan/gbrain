@@ -20,7 +20,7 @@ instead of the CLI (one connection, no per-call startup).
 | Answer a question, search a topic | `gbrain query "<question>" [--types '["meeting"]'] [--since 30d]` | `query` |
 | Pages with these words | `gbrain search "<words>" [--match keyword] [--source S]` | `search` |
 | Read a known page | `gbrain get <slug>` | `get_page` |
-| Read only the part a search hit points at | `gbrain get <slug> --around-chunk-id <chunk_id>` or `--lines '{"from":1,"count":200}'` | `get_page` |
+| Read only the part a search hit points at | `gbrain get '<slug>#line=42'` (or `#line=42-80`), `--around-chunk-id <chunk_id>` or `--lines '{"from":1,"count":200}'` | `get_page` |
 | What the brain knows about a person or company | `gbrain entity <slug>`, then `gbrain recall "<topic>" --json` | `entity`, `recall` |
 | Where notes disagree about an entity, or its dated history | `gbrain conflicts <slug>`, `gbrain entity-timeline <slug>` | `find_conflicts`, `entity_timeline` |
 | Links, dated events, every page of a type | `gbrain backlinks <slug>`, `gbrain timeline <slug>`, `gbrain list --type T` | `get_backlinks`, `get_timeline`, `list_pages` |
@@ -126,8 +126,7 @@ thousands of pages. The answer is almost always there.
 - **User's direct statements are highest-authority data.** The brain captures
   what the user said in meetings, conversations, and notes. External sources
   are supplementary.
-- **After any brain page write:** trigger a sync so new pages are searchable.
-  In OpenClaw: `gbrain__sync_brain`. From CLI: `gbrain sync --no-pull`.
+- **After any brain page write:** when `gbrain autopilot` or on-commit sync is live, verify with `gbrain get <slug>` / `gbrain sync status --source <id>` or nudge with `gbrain sync trigger --source <id>` instead of running a blocking bare `gbrain sync`. Without autopilot: `gbrain sync --source <id> --no-pull` (or `gbrain__sync_brain` in OpenClaw).
 - **Bank every notable external API pull** via `gbrain capture` into the inbox
   before the conversation moves on — the cycle enriches it later. A lookup you
   paid for and didn't bank is a lookup you'll pay for again.

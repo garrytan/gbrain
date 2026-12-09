@@ -7,7 +7,7 @@
 //! that is not UTF-8 refuses, as `convert_from` does). The text probe finds the texts that hold a needle byte for byte,
 //! named or not as asked.
 
-use super::purge_sweep::{named_texts, recorded_by_live};
+use super::purge_sweep::{TextRefs, for_each_key_paged};
 use super::{
     DERIVATION, DerivationRecord, MANIFEST, ManifestRow, STAGING, STAGING_TEXT, StagingRecord,
     TEXT, TextRecord, derivation_key, from_hex, kind_key, page_u64, signed, to_hex,
@@ -18,8 +18,8 @@ use crate::cli_reads::pg_text::pg_lower;
 use crate::facts::fact_normalize;
 use crate::facts::purge_plan::derivation_fold;
 use crate::facts::purge_probe::{EachRow, ProbeCell, ProbeRow, each_json};
+use crate::kv::KvRead;
 use crate::kv::for_each_prefix_paged_from;
-use crate::kv::{KvRead, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::{PageRecord, read_page_by_id};
 use crate::{Result, StoreError};
@@ -28,7 +28,8 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 /// Calls `f` with each text of the source (its sha as hex and its record), in sha order, until it returns false or fails. A
-/// record is read when the scan reaches it, so a stop leaves the later texts, bodies included, unread.
+/// record is read when the walk reaches it, so a stop leaves the later texts, bodies included, unread. The keys are read a
+/// page at a time (`for_each_key_paged`), so `f` may read the store.
 fn for_each_source_text(
     read: &dyn KvRead,
     source_id: &str,
@@ -37,20 +38,14 @@ fn for_each_source_text(
     let mut prefix = kind_key(TEXT);
     prefix.extend_from_slice(source_id.as_bytes());
     prefix.push(0);
-    let mut failure = None;
-    scan_prefix(read, &prefix, false, &mut |key, value| {
-        let step = serde_json::from_slice::<TextRecord>(value)
-            .map_err(StoreError::from)
-            .and_then(|text| f(to_hex(&key[prefix.len()..]), text));
-        match step {
-            Ok(more) => more,
-            Err(e) => {
-                failure = Some(e);
-                false
-            }
-        }
-    })?;
-    failure.map_or(Ok(()), Err)
+    let end = crate::kv::prefix_end(&prefix).unwrap_or_else(|| vec![0xFF; 64]);
+    for_each_key_paged(read, &prefix, &end, &mut |key| {
+        let Some(value) = read.get(key)? else {
+            return Ok(true);
+        };
+        let text = serde_json::from_slice::<TextRecord>(&value).map_err(StoreError::from)?;
+        f(to_hex(&key[prefix.len()..]), text)
+    })
 }
 
 fn body(text: &TextRecord) -> Result<Vec<u8>> {
@@ -76,15 +71,13 @@ pub(crate) fn count_page_texts(
     for sha in shas {
         wanted.insert(to_hex(&from_hex(sha, "segment sha256")?));
     }
-    let named = named_texts(read)?;
-    let recorded = recorded_by_live(read)?;
+    let mut refs = TextRefs::new();
     let mut count = 0;
     for_each_source_text(read, source_id, &mut |hex, text| {
-        let key = (source_id.to_string(), hex);
-        if named.contains(&key) || recorded.contains(&key) {
+        if refs.needed(read, source_id, &from_hex(&hex, "segment sha256")?)? {
             return Ok(true);
         }
-        let hit = if wanted.contains(&key.1) {
+        let hit = if wanted.contains(&hex) {
             true
         } else if forms.is_empty() {
             false
@@ -110,10 +103,10 @@ pub(crate) fn count_texts_holding(
     referenced: bool,
     cap: usize,
 ) -> Result<usize> {
-    let named = named_texts(read)?;
+    let refs = TextRefs::new();
     let mut count = 0;
     for_each_source_text(read, source_id, &mut |hex, text| {
-        if named.contains(&(source_id.to_string(), hex)) != referenced {
+        if refs.named(read, source_id, &from_hex(&hex, "segment sha256")?)? != referenced {
             return Ok(true);
         }
         let bytes = body(&text)?;
@@ -511,17 +504,29 @@ mod tests {
             .entries
             .extend([text("other", 1, "holds notes/doomed here")]);
         let forms = vec!["notes/doomed".to_string()];
+        // The walk lists keys a page at a time and reads a text's record (`get`) only when it reaches it; no listed key
+        // goes past the source's texts.
         let page = |cap| {
+            store.gets.set(0);
             store.delivered.set(0);
             let found = count_page_texts(&store, "default", &[], &forms, cap).unwrap();
-            (found, store.delivered.get())
+            assert!(
+                store.delivered.get() <= 30,
+                "a key of another source was listed"
+            );
+            (found, store.gets.get())
         };
         let holding = |cap| {
+            store.gets.set(0);
             store.delivered.set(0);
             let found = count_texts_holding(&store, "default", &forms, false, cap).unwrap();
-            (found, store.delivered.get())
+            assert!(
+                store.delivered.get() <= 30,
+                "a key of another source was listed"
+            );
+            (found, store.gets.get())
         };
-        // (matches, text records handed out): the scan ends at the cap'th match, and another source's text is never reached.
+        // (matches, text records read): the walk ends at the cap'th match, and another source's text is never reached.
         assert_eq!(page(1), (1, 1));
         assert_eq!(page(5), (5, 5));
         assert_eq!(holding(1), (1, 1));

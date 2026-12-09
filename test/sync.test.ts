@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test';
-import { buildSyncManifest, isSyncable, pathToSlug, pruneDir, isCodeFilePath, unquoteGitPath } from '../src/core/sync.ts';
+import { buildSyncManifest, CODE_EXTENSIONS, isSyncable, pathToSlug, pruneDir, isCodeFilePath, unquoteGitPath } from '../src/core/sync.ts';
+import { poolLine } from '../src/commands/sync/imports.ts';
 import { buildAutoEmbedArgs, buildGitInvocation } from '../src/commands/sync.ts';
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'fs';
 import { join } from 'path';
@@ -1302,5 +1303,33 @@ describe('v0.42.52.0: 0-changes sync bumps last_sync_at heartbeat (D4 invariant 
       `SELECT last_commit FROM sources WHERE id = 'default'`,
     );
     expect(lastCommitRows[0]?.last_commit).toEqual(lastCommit);
+  });
+});
+
+describe('isCodeFilePath suffix lookup (#6712)', () => {
+  const byLoop = (path: string) => [...CODE_EXTENSIONS].some(ext => path.toLowerCase().endsWith(ext));
+
+  test('every extension is a dot and a dot-free suffix', () => {
+    expect([...CODE_EXTENSIONS].filter(ext => !/^\.[^./]+$/.test(ext))).toEqual([]);
+  });
+
+  test('the suffix lookup answers as the loop over every extension', () => {
+    const paths = ['', '.', 'README', 'Makefile', 'a.', 'dir.ts/file', 'dir.ts/file.md', 'notes/a.md', 'img/x.png', 'x.d.ts', 'x.test.TSX', 'a.tfvars.bak', 'a.bak.tfvars',
+      '.ts', '..ts', 'src/.eslintrc.json', 'x.mdx', 'x.json5', 'x.c.md', 'x.md.c', 'x.sql~', 'x.\u212At'];
+    for (const ext of CODE_EXTENSIONS) for (const stem of ['a', 'dir/a', 'dir.v2/a.b', '']) for (const tail of ['', 'x', '.md', '/x'])
+      paths.push(stem + ext + tail, stem + ext.toUpperCase() + tail, stem + ext.slice(0, -1) + tail);
+    const differ = paths.filter(path => isCodeFilePath(path) !== byLoop(path));
+    expect(differ).toEqual([]);
+    expect(paths.filter(isCodeFilePath).length).toBeGreaterThan(CODE_EXTENSIONS.size * 4);
+  });
+});
+
+describe('sync imports poolLine (#6366)', () => {
+  test('poolLine renders the driver pool numbers for a Postgres engine and nothing for an engine without a pool', () => {
+    const postgres = { getPoolDiagnostics: () => ({ pool: { checked_out: 3, max: 4, waiters: 2, inflight_oldest_ms: 0, completed: 10 } }) };
+    expect(poolLine(postgres)).toBe(' · pool max=4 checked_out=3 waiters=2');
+    expect(poolLine({})).toBe('');
+    expect(poolLine({ getPoolDiagnostics: () => null })).toBe('');
+    expect(poolLine({ getPoolDiagnostics: () => { throw new Error('no pool'); } })).toBe('');
   });
 });

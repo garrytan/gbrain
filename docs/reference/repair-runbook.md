@@ -202,6 +202,7 @@ work behind exits 0, so scripts should also check `results[].complete`.
 | `attribution-backfill` | none | Fills write attribution (who wrote it) on pages, page versions and facts written before attribution was recorded, only where exactly one committed request in the write journal proves the writer: the page write whose recorded result is the row's revision, or the `remember` that inserted the fact. Fills NULLs only, in committed batches of 1,000 that resume after an interruption; no content, revision, page file or request ID changes. See [write attribution](../mcp/ADMIN.md#write-attribution). | `unrecorded_pages`, `unrecorded_page_versions`, `unrecorded_facts`: rows the journal cannot prove. They stay `unrecorded`; nothing is inferred. |
 | `safe-chunks` | `safe_index_pending` (also `contextual_retrieval_coverage`, `details.unsealed_pages`) | Rebuilds the chunks of markdown and code pages indexed before the safe-chunk fence, which remote and MCP search withhold. It rebuilds projections only: no page write, no new page version and no request ID. Vectors whose embedding input did not change are kept; the rest are embedded unless you pass `--no-embed` or no embedding model is configured. | `code_without_source_path`: code pages with no recorded file to re-chunk. `unsupported_page_kind`: other page kinds, such as images. Their importer re-seals them. |
 | `orphan-children` | `child_table_orphans` (also a `storage_corrupt` error) | Explicit-only. Deletes rows of page child tables (chunks, versions, tags, takes, raw data, timeline, links) whose page row no longer exists, and clears dangling `links.origin_page_id` and `files.page_id` references, each in one statement that rechecks the orphan condition. See [orphan children](#orphan-children). | `torn_pages`: page rows whose stored body cannot be read (torn TOAST). The preview names them; the repair never changes them. |
+| `prune-noisy-mentions` | none (explicit operator cleanup) | Explicit-only, dry-run by default (accepts `--dry-run` as an explicit preview alias; refuses `--dry-run --apply`). Prunes plain-text derived auto-mention edges (`link_type='mentions' AND link_source='mentions' AND (link_kind IS NULL OR link_kind = 'plain')`) whose target page title is suppressed by the common-word gate, `DEFAULT_IGNORE_LIST`, `mentions.ignore`, or `mentions.exclude_slugs`, deleting in bounded short-transaction batches (`--batch-size`, default 10,000, max 100,000) via `idx_links_to` and cleaning stale single-token `mention_gazetteer_entries`. Sources without a completed belief ledger baseline take a zero-`belief_events` fast path (atomically appending one canonical `coverage.stopped` row under `sources FOR UPDATE` for any open incomplete `coverage.started` baseline and reporting `stopped_incomplete_baselines` so `gbrain beliefs enable --source <id>` builds a fresh post-prune baseline); sources with a completed baseline keep ledger-consistent journaling capped at 500 origin pages per transaction. Never touches explicit markdown links, wikilinks, manual `add_link`, `mcp-remote-mention`, typed NER mentions, pages, or git files. See [prune noisy mentions](#prune-noisy-mentions). | `targets_with_surviving_aliases`: suppressed-title pages that still have a surviving gazetteer alias (such as a multi-word alias) are left untouched so `gbrain extract --stale` can reconcile them without losing valid alias links. |
 | `planner-stats` | `planner_stats_stale` | Runs `ANALYZE` on the hot tables (pages, links, facts, takes, content_chunks, timeline_entries) whose planner statistics are stale, so search and graph reads stop planning as slow nested loops. PGLite also resets each table's pending row count; Postgres runs each `ANALYZE` with a 60 s statement timeout and a 2 s lock timeout. No journal admission, no user data changes, brain-wide. | none |
 | `contextual-mode` | `contextual_retrieval_coverage` (pages with no recorded mode) | Stamps the contextual retrieval mode on markdown pages imported without one (for example by a large `--no-embed` sync, or by a connector source on an older gbrain), exactly as a fresh import of the page would: the page, source and brain settings decide, and the per-chunk synopsis tier lands at the free title tier. It rebuilds projections only: no page write, no new page version and no request ID. A page whose stored vectors already match the stamped convention keeps them and queues no re-embedding; a page whose embedding input changes has only those vectors cleared and is re-embedded once, unless you pass `--no-embed`. | `unsealed_projection`: pages whose chunks lag their text; `gbrain embed --stale` or `safe-chunks` seals them first, and the next run stamps them. `embed_skip`: pages marked to skip embedding keep their stored vectors and are not stamped. |
 | `file-drift` | `maintenance_write_drift` | Explicit-only, preview-bound. Resolves pages whose canonical file differs from the database copy (`source_changed` / `file_database_drift`) through canonical reconciliation, preferring the file or the database copy within reconcile's protections. `--all-drifted` refuses mixed drift classes unless `--class` keeps one; `--only`/`--skip` narrow by canonical file path glob. Opt-in `storage.keep_db` lets the owner host's resident consumer resolve drift under declared prefixes with the database copy. A page whose file is gone from the last commit: `--prefer database` recreates the file, `--prefer file` soft-deletes the page ([deleted canonical files](#deleted-canonical-files)). See [file drift](#file-drift). | Protected metadata, the tag union and protected takes or private fact rows, listed per page as `exceptions`; pages changed after the preview (`changed_since_preview`). |
@@ -1360,6 +1361,38 @@ the upgrade could not backfill is refused with `revision_backfill_pending`;
 doctor's `revision_backfill` check names those pages, and
 `gbrain apply-migrations --force-schema` resumes the backfill for the rest and
 prints its progress.
+
+<a id="prune-noisy-mentions"></a>
+### Prune noisy mentions
+
+Single-word common English words, stopwords, punctuated words, pure numbers, and
+`DEFAULT_IGNORE_LIST` titles are suppressed from plain-text auto-mentions unless
+opted in with `mentions.allow`. Brains built before this gate may still hold
+derived plain-text auto-mention edges pointing to those targets. Preview first;
+the repair is read-only unless `--apply` is passed:
+
+```bash
+gbrain repair prune-noisy-mentions                      # dry-run: candidate_edges, by_reason, top_targets
+gbrain repair prune-noisy-mentions --dry-run            # explicit preview alias (cannot combine with --apply)
+gbrain repair prune-noisy-mentions --apply              # delete in bounded batches (default --batch-size 10000)
+gbrain repair prune-noisy-mentions --apply --batch-size 5000 --limit 25  # resumable bounded run
+```
+
+Only derived plain-text auto-mentions (`link_type = 'mentions' AND link_source = 'mentions' AND (link_kind IS NULL OR link_kind = 'plain')`) are ever removed.
+Explicit `[[wikilinks]]`, `[markdown](links)`, manual `add_link`,
+`mcp-remote-mention`, typed NER mentions, pages, and git files are never
+touched. Interrupted runs resume idempotently.
+
+On sources without a completed belief ledger baseline (off, `coverage.stopped`,
+or an incomplete `coverage.started` baseline), pruning skips per-origin belief
+journaling and origin page locks so bulk deletion avoids per-edge `belief_events`
+write amplification while preserving the full target-page TOCTOU guard; when a
+source holds an open incomplete `coverage.started` baseline, pruning first
+appends one canonical `coverage.stopped` row under `sources FOR UPDATE` and
+reports `stopped_incomplete_baselines` so you can run
+`gbrain beliefs enable --source <id>` afterward for a fresh post-prune baseline.
+Sources with a completed baseline (`coverage.complete`) keep ledger-consistent
+`link.retracted` journaling bounded to at most 500 origin pages per transaction.
 
 <a id="timeline-comments"></a>
 ### Timeline comments

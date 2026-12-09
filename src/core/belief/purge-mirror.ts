@@ -233,7 +233,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   const purgedHere = new Set(inputs.map(r => `${r.table}:${r.id}`));
   const walk = walkable && inputs.length ? await derivedRowsFrom(tx, inputs) : { rows: [], truncated: false };
   const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
-  const targets = ledger ? await derivedBeliefTargets(tx, src, derivedRows) : [];
+  const targets = ledger && derivedRows.length ? await derivedBeliefTargets(tx, src, derivedRows, { allSources: true }) : [];
   await hideDerivedRows(tx, derivedRows, { sourceId: src, requestId: intent.request, reason: 'restore replay' });
   if (derivedRows.length) await clearRebuildableCache(tx, 'query_cache');
   await removeRows();

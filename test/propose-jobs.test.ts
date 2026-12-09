@@ -27,8 +27,7 @@ import { INSTALL_RECEIPT_KEY, type InstallReceipt } from '../src/core/onboard/se
 import { FIRST_SESSION_KEY, firstSessionSectionFor } from '../src/core/onboard/first-session.ts';
 import { PROPOSAL_CACHE_MAX_AGE_MS, PROPOSE_SIGNALS, SIGNAL_LABEL, proposeJobs, refreshProposalCache, setProposalDecision, type ProposeResult } from '../src/core/onboard/propose.ts';
 import { proposeOperations } from '../src/core/ops/propose.ts';
-import { __setEmbedTransportForTests } from '../src/core/skills/resolver/embed-http.ts';
-import { __setPickerTransportForTests } from '../src/core/skills/resolver/router-http.ts';
+import { __setEmbedTransportForTests, __setPickerTransportForTests } from '@gskills/core/testing';
 import { buildSkillIndex } from '../src/core/skills/resolver/index.ts';
 import { __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/core/search/private-visibility.ts';
 

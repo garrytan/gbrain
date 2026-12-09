@@ -80,13 +80,15 @@ export function shouldForceExitAfterMain(
   // heuristic saw `30s` as the command for `gbrain --timeout 30s serve` and
   // (post-#2084, where this gates an unconditional process.exit) would have
   // killed the daemon ~250ms after boot. Cross-model adversarial finding.
-  let command: string | undefined;
+  let rest: string[];
   try {
-    command = parseGlobalFlags(argv).rest[0];
+    rest = parseGlobalFlags(argv).rest;
   } catch {
-    command = argv.find((arg) => !arg.startsWith('-'));
+    rest = argv.filter((arg) => !arg.startsWith('-'));
   }
+  const command = rest[0];
   if (!command) return true;
+  if (command === 'relay' && (rest[1] === 'serve' || rest[1] === 'listen')) return false;
   return !DAEMON_COMMANDS.has(command);
 }
 
@@ -814,7 +816,9 @@ export function installStdoutPipeDelivery(opts: { json?: 'document' | 'ndjson' }
   // fallback document (A0 golden json-fallback.json) so fd 1 always parses.
   const realExit = process.exit.bind(process);
   const patchedExit = ((code?: number | string | null): never => {
-    writeJsonFallbackIfMissing(typeof code === 'number' ? code : Number(code ?? process.exitCode ?? 0) || 0);
+    const exitCode = normalizeExitCode(code);
+    writeJsonFallbackIfMissing(exitCode);
+    invokeBeforeProcessExitHook(exitCode);
     if (stdoutTailPending > 0) drainStdoutQueueSync();
     return realExit(code as number);
   }) as typeof process.exit;
@@ -833,6 +837,43 @@ export function installStdoutPipeDelivery(opts: { json?: 'document' | 'ndjson' }
   console.log = consoleToChain;
   console.info = consoleToChain;
   console.debug = consoleToChain;
+}
+
+let beforeProcessExitHook: ((code: number) => void) | null = null;
+let exitHookWrapped = false;
+
+function normalizeExitCode(code?: number | string | null): number {
+  if (typeof code === 'number' && Number.isFinite(code)) return code;
+  if (typeof code === 'string' && code.trim() !== '') {
+    const n = Number(code);
+    if (Number.isFinite(n)) return n;
+  }
+  return typeof process.exitCode === 'number' ? process.exitCode : 0;
+}
+
+function invokeBeforeProcessExitHook(code: number): void {
+  const fn = beforeProcessExitHook;
+  if (!fn) return;
+  beforeProcessExitHook = null;
+  try {
+    fn(code);
+  } catch { /* exit hook must never interfere with process exit */ }
+}
+
+/**
+ * Registers one process-wide pre-exit hook invoked synchronously right before
+ * any process.exit() (both interposed pipe/--json runs and interactive TTY runs).
+ * Fires at most once per process and swallows errors so exit is never disrupted.
+ */
+export function installBeforeProcessExitHook(hook: ((code: number) => void) | null): void {
+  beforeProcessExitHook = hook;
+  if (!hook || stdoutInterposed || exitHookWrapped) return;
+  exitHookWrapped = true;
+  const realExit = process.exit.bind(process);
+  process.exit = ((code?: number | string | null): never => {
+    invokeBeforeProcessExitHook(normalizeExitCode(code));
+    return realExit(code as number);
+  }) as typeof process.exit;
 }
 
 let jsonGuardMode: 'document' | 'ndjson' | null = null;

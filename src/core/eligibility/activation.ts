@@ -41,13 +41,17 @@ export interface ActivationVerdict {
    * "unconfirmed, agent-written" label, so it never reaches proactive context unlabeled.
    */
   unconfirmed: boolean;
+  /** GST-5461: true when a facts row carries a non-null row_num (markdown ## Facts fence row). */
+  fenced?: boolean;
+  /** GST-5461: stored facts.source_markdown_slug for domain-safe clustering (absent on non-fact tables). */
+  sourceMarkdownSlug?: string | null;
 }
 
 /** The typed trust reads activationVerdicts runs: each row's tier and its `activationSuppressedSql` flag. */
 type VerdictExec = Pick<BrainEngine, 'readRowTrustRows' | 'readPageTrustRows'>;
 
 /** One table's rows by id: pages through readPageTrustRows, the projection tables through readRowTrustRows. */
-async function trustRowsById(engine: VerdictExec, table: EligibilityTable, ids: number[]): Promise<Array<{ id: number; trust_tier: string; flagged: boolean }>> {
+async function trustRowsById(engine: VerdictExec, table: EligibilityTable, ids: number[]): Promise<Array<{ id: number; trust_tier: string; flagged: boolean; fenced?: boolean; source_markdown_slug?: string | null }>> {
   return table === 'pages' ? engine.readPageTrustRows({ ids }) : engine.readRowTrustRows({ table, ids });
 }
 
@@ -66,6 +70,8 @@ export async function activationVerdicts(engine: VerdictExec, refs: readonly Act
         belowFloor: policy.floor ? !admitsTrust(tier, policy.floor) : false,
         suppressed: policy.suppressFlagged === true && flagged,
         unconfirmed: flagged,
+        ...(row.fenced === true ? { fenced: true } : {}),
+        ...(typeof row.source_markdown_slug === 'string' ? { sourceMarkdownSlug: row.source_markdown_slug } : {}),
       });
     }
   }
@@ -74,7 +80,7 @@ export async function activationVerdicts(engine: VerdictExec, refs: readonly Act
 
 export interface ActivationPartition<T> {
   /** `unconfirmed`: the kept row carries an unconfirmed instruction-family flag; render its label. */
-  kept: Array<{ item: T; tier: TrustTier; unconfirmed: boolean }>;
+  kept: Array<{ item: T; tier: TrustTier; unconfirmed: boolean; fenced?: boolean; sourceMarkdownSlug?: string | null }>;
   /** Items activation control withheld (authorized for an explicit read, not for injection). */
   withheld: number;
 }
@@ -98,7 +104,13 @@ export async function partitionForActivation<T>(
     const v = verdicts.get(`${ref.table}:${ref.id}`);
     if (!v || v.belowFloor) continue;
     if (v.suppressed) { withheld++; continue; }
-    kept.push({ item, tier: v.tier, unconfirmed: v.unconfirmed });
+    kept.push({
+      item,
+      tier: v.tier,
+      unconfirmed: v.unconfirmed,
+      ...(v.fenced ? { fenced: true } : {}),
+      ...(v.sourceMarkdownSlug !== undefined ? { sourceMarkdownSlug: v.sourceMarkdownSlug } : {}),
+    });
   }
   return { kept, withheld };
 }

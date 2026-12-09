@@ -40,6 +40,13 @@ export interface SearchTitlesDialect {
    * pages_pkey for a word on a few percent of pages (about 0.8 s at 1,000,000 pages against 40 ms from idx_pages_search).
    */
   completeOnly?: boolean;
+  /**
+   * Per-word rarity probe for `rankByRarity` (engine-sql/titles.ts): a word
+   * participates only when fewer than `limit` pages match its title. Stop the
+   * candidate scan at `LIMIT $3` and skip ranking and representative-chunk
+   * reads whenever the count reaches `$3`.
+   */
+  rareOnly?: boolean;
 }
 
 /**
@@ -135,6 +142,13 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
         ${hardExcludeClause}
         ${visibilityClause}`;
   const capped = !titleOnly;
+  const rareOnly = titleOnly && dialect.rareOnly === true;
+  const pageProbe = `CROSS JOIN LATERAL (
+        SELECT p.id, p.slug, p.title, p.type, p.source_id,
+          p.effective_date, p.effective_date_source, p.updated_at, p.body_storage, p.body_generation,
+          p.search_vector, p.frontmatter
+        FROM pages p WHERE p.id = c.id LIMIT 1
+      ) p`;
   const sql = `
     WITH ${capped ? `candidates AS MATERIALIZED (
       SELECT p.id FROM pages p
@@ -144,14 +158,29 @@ export function buildSearchTitlesStatement(query: string, opts: SearchOpts | und
       ${dialect.completeOnly ? '' : 'ORDER BY p.id'}
       LIMIT ${wholeVectorCandidates + 1}
     ),
+    ` : rareOnly ? `rare_candidates AS MATERIALIZED (
+      SELECT p.id FROM pages p
+      JOIN sources s ON s.id = p.source_id
+      WHERE ${matchSql}
+        ${pageFilters}
+      LIMIT $3
+    ),
     ` : ''}top_pages AS (
       SELECT p.slug, p.id AS page_id, p.title, p.type, p.source_id,
         p.effective_date, p.effective_date_source, p.updated_at, p.body_storage, p.body_generation,
         (lower(btrim(p.title, ' "''' || chr(160))) = $2) AS exact_title,
         ${rankSql} * ${sourceFactorCase} AS score
-      FROM ${capped ? `(SELECT id FROM candidates ORDER BY id LIMIT ${wholeVectorCandidates}) c JOIN pages p ON p.id = c.id` : 'pages p'}
-      JOIN sources s ON s.id = p.source_id
-      WHERE ${capped ? (dialect.completeOnly ? `(SELECT count(*) FROM candidates) <= ${wholeVectorCandidates}` : 'true') : `${matchSql}
+      FROM ${capped
+        ? `(SELECT id FROM candidates ORDER BY id LIMIT ${wholeVectorCandidates}) c ${pageProbe}`
+        : rareOnly
+          ? `rare_candidates c ${pageProbe}`
+          : `pages p
+      JOIN sources s ON s.id = p.source_id`}
+      WHERE ${capped
+        ? (dialect.completeOnly ? `(SELECT count(*) FROM candidates) <= ${wholeVectorCandidates}` : 'true')
+        : rareOnly
+          ? '(SELECT count(*) FROM rare_candidates) < $3'
+          : `${matchSql}
         ${pageFilters}`}
       ORDER BY exact_title DESC, score DESC, p.id ASC
       LIMIT $3 OFFSET $4

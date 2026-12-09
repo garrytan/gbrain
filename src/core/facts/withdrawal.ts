@@ -13,6 +13,7 @@ import { validateSlug } from '../utils.ts';
 import { factWithdrawalSubjectSql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { ownedMemorySubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
 import { dropWithdrawnLabels } from '../people/purge.ts';
+import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 
 export interface WithdrawalCommit {
   withdrawn: boolean;
@@ -38,6 +39,12 @@ export type WithdrawalInvalidation = (tx: BrainEngine, w: { sourceId: string; fa
 const withdrawalInvalidations: WithdrawalInvalidation[] = [];
 export function registerWithdrawalInvalidation(fn: WithdrawalInvalidation): void {
   if (!withdrawalInvalidations.includes(fn)) withdrawalInvalidations.push(fn);
+}
+
+/** Remove a previously registered withdrawal invalidation callback (primarily for tests and teardown). */
+export function unregisterWithdrawalInvalidation(fn: WithdrawalInvalidation): void {
+  const idx = withdrawalInvalidations.indexOf(fn);
+  if (idx >= 0) withdrawalInvalidations.splice(idx, 1);
 }
 
 /** The DB-plane switch for overnight semantic withdrawal review (decide review lane). */
@@ -92,7 +99,7 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
 
 export async function recordFactWithdrawal(
   engine: BrainEngine, id: number, sourceId: string, worldOnly = false,
-  opts: { requestId?: string; publicationId?: string; semanticReview?: boolean; excludePrivate?: boolean; beliefReport?: { appended: number }; memberPage?: string;
+  opts: { requestId?: string; publicationId?: string; semanticReview?: boolean; excludePrivate?: boolean; beliefReport?: { appended: number }; commitMeta?: { subject?: string; visibility?: string }; memberPage?: string;
     /**
      * GBRA-190 G4: the withdrawal is the database half of a coordinated publication (forget-prepare.ts) whose page
      * files the coordinator already published and committed, under page keys and a belief batch the publication holds.
@@ -175,8 +182,15 @@ export async function recordFactWithdrawal(
       }
       const committed = pages.map(page => ({ sourceId, slug: page.slug, revision: page.knowledge_revision }));
       for (const invalidate of withdrawalInvalidations) await invalidate(tx, { sourceId, factId: id, subject: row.subject, pages: committed });
+      if (opts.commitMeta) {
+        opts.commitMeta.subject = row.subject;
+        opts.commitMeta.visibility = row.visibility;
+      }
       return { withdrawn: true, pages: committed };
     });
+  }).then((res) => {
+    if (res.withdrawn) bumpWithdrawalVersion();
+    return res;
   });
 }
 

@@ -250,6 +250,7 @@ describe('opt-in usage telemetry in the first-run bundle', () => {
     for (const label of decision.options.map(o => o.label)) expect(label.toLowerCase()).not.toContain('recommended');
     expect(decision.default_reason).toContain('No option is recommended');
     expect(decision.question).toContain('Never pick one yourself');
+    expect(decision.question).toContain('--yes or an unattended run never answers it');
     expect(bundle.user_message).toContain(TELEMETRY_LINE);
   });
 
