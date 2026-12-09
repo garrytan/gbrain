@@ -6,6 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { factKey, lifetimeRef, pageKey, takeKey } from '../src/core/belief/keys.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BeliefEventInsertRow } from '../src/core/engine-sql/belief-ledger.ts';
 import { publishSegmentedPage, segmentText, stageGeneration, flipInput } from './helpers/page-body-fixtures.ts';
@@ -462,29 +463,34 @@ describe('belief ledger', () => {
     const lifetime = randomUUID();
     await raw(`INSERT INTO belief_page_lifetimes (page_lifetime, source_id, source_incarnation, slug, page_id) VALUES ($1::uuid, 'default', $2::uuid, 'belief/history', $3)`, [lifetime, incarnation, owner.id]);
     const base = { slug: 'belief/history', page_lifetime: lifetime };
+    const pageSubject = pageKey(lifetime);
+    const worldFact = factKey(lifetimeRef(lifetime), 'fp-claim', 'world');
+    const privateFact = factKey(lifetimeRef(lifetime), 'fp-claim', 'private');
+    const takeSubject = takeKey(lifetime, 'take-claim', 0);
+    const hiddenFact = factKey(lifetimeRef(lifetime), 'hidden-claim', 'world');
     await engine.insertBeliefEvents([
-      beliefRow({ ...base, subject_key: 'belief/history', event_type: 'created', ord: 0 }),
-      beliefRow({ ...base, subject_kind: 'fact', subject_key: 'fact:1', event_type: 'created', ord: 1, claim_fp: 'fp-claim', visibility: 'world' }),
-      beliefRow({ ...base, subject_kind: 'fact', subject_key: 'fact:1', event_type: 'updated', ord: 2, claim_fp: 'fp-claim', visibility: 'private' }),
-      beliefRow({ ...base, subject_kind: 'take', subject_key: 'take:1', event_type: 'created', ord: 3, value: JSON.stringify({ holder: 'alice-example' }) }),
-      beliefRow({ ...base, subject_kind: 'fact', subject_key: 'fact:hidden', event_type: 'created', ord: 4 }),
-      beliefRow({ ...base, subject_kind: 'fact', subject_key: 'fact:hidden', event_type: 'derived.hidden', ord: 5 }),
+      beliefRow({ ...base, subject_key: pageSubject, event_type: 'created', ord: 0 }),
+      beliefRow({ ...base, subject_kind: 'fact', subject_key: worldFact, event_type: 'created', ord: 1, claim_fp: 'fp-claim', visibility: 'world' }),
+      beliefRow({ ...base, subject_kind: 'fact', subject_key: privateFact, event_type: 'updated', ord: 2, claim_fp: 'fp-claim', visibility: 'private' }),
+      beliefRow({ ...base, subject_kind: 'take', subject_key: takeSubject, event_type: 'created', ord: 3, value: JSON.stringify({ holder: 'alice-example' }) }),
+      beliefRow({ ...base, subject_kind: 'fact', subject_key: hiddenFact, event_type: 'created', ord: 4 }),
+      beliefRow({ ...base, subject_kind: 'fact', subject_key: hiddenFact, event_type: 'derived.hidden', ord: 5 }),
     ]);
     const query = { sourceId: 'default', slug: null, subjectKey: null, afterId: 0, limit: 100, recordedAfter: null, recordedUntil: null, subjectKeys: null, beforeId: null, descending: false };
     const all = await engine.readBeliefHistoryRows(query);
     const label = (r: Record<string, unknown>) => `${r.subject_key}:${r.event_type}`;
-    expect(all.map(label)).toEqual(['belief/history:created', 'fact:1:created', 'fact:1:updated', 'take:1:created', 'fact:hidden:derived.hidden']);
+    expect(all.map(label)).toEqual([`${pageSubject}:created`, `${worldFact}:created`, `${privateFact}:updated`, `${takeSubject}:created`, `${hiddenFact}:derived.hidden`]);
     expect(all.every((r) => r.stream_visible === true)).toBe(true);
-    expect(all.map((r) => [r.subject_key, r.event_type, r.later_private])).toContainEqual(['fact:1', 'created', true]);
-    expect(all.map((r) => [r.subject_key, r.event_type, r.later_private])).toContainEqual(['fact:1', 'updated', false]);
-    expect(all.find((r) => r.subject_key === 'take:1')).toMatchObject({ take_holder: 'alice-example', page_lifetime: lifetime });
+    expect(all.map((r) => [r.subject_key, r.event_type, r.later_private])).toContainEqual([worldFact, 'created', true]);
+    expect(all.map((r) => [r.subject_key, r.event_type, r.later_private])).toContainEqual([privateFact, 'updated', false]);
+    expect(all.find((r) => r.subject_key === takeSubject)).toMatchObject({ take_holder: 'alice-example', page_lifetime: lifetime });
 
     const ids = all.map((r) => Number(r.id));
     expect((await engine.readBeliefHistoryRows({ ...query, descending: true })).map(label)).toEqual([...all.map(label)].reverse());
-    expect((await engine.readBeliefHistoryRows({ ...query, afterId: ids[1]!, limit: 2 })).map(label)).toEqual(['fact:1:updated', 'take:1:created']);
-    expect((await engine.readBeliefHistoryRows({ ...query, beforeId: ids[2]! })).map(label)).toEqual(['belief/history:created', 'fact:1:created']);
-    expect((await engine.readBeliefHistoryRows({ ...query, subjectKey: 'take:1' })).map(label)).toEqual(['take:1:created']);
-    expect((await engine.readBeliefHistoryRows({ ...query, subjectKeys: ['fact:1', 'take:1'] })).map(label)).toEqual(['fact:1:created', 'fact:1:updated', 'take:1:created']);
+    expect((await engine.readBeliefHistoryRows({ ...query, afterId: ids[1]!, limit: 2 })).map(label)).toEqual([`${privateFact}:updated`, `${takeSubject}:created`]);
+    expect((await engine.readBeliefHistoryRows({ ...query, beforeId: ids[2]! })).map(label)).toEqual([`${pageSubject}:created`, `${worldFact}:created`]);
+    expect((await engine.readBeliefHistoryRows({ ...query, subjectKey: takeSubject })).map(label)).toEqual([`${takeSubject}:created`]);
+    expect((await engine.readBeliefHistoryRows({ ...query, subjectKeys: [worldFact, privateFact, takeSubject] })).map(label)).toEqual([`${worldFact}:created`, `${privateFact}:updated`, `${takeSubject}:created`]);
     expect((await engine.readBeliefHistoryRows({ ...query, slug: 'belief/nowhere' }))).toEqual([]);
     expect((await engine.readBeliefHistoryRows({ ...query, recordedAfter: new Date(Date.now() + 3_600_000).toISOString() }))).toEqual([]);
     expect((await engine.readBeliefHistoryRows({ ...query, recordedUntil: new Date(Date.now() - 3_600_000).toISOString() }))).toEqual([]);
@@ -493,11 +499,11 @@ describe('belief ledger', () => {
     const historyOtherIncarnation = (await engine.readSourceMembership('history-other'))!.incarnation;
     const otherBase = { source_id: 'history-other', source_incarnation: historyOtherIncarnation, slug: 'belief/history-other' };
     await engine.insertBeliefEvents([
-      beliefRow({ ...otherBase, subject_key: 'k-second', ord: 1, event_type: 'updated' }),
-      beliefRow({ ...otherBase, subject_key: 'k-first', ord: 0 }),
-      beliefRow({ ...otherBase, subject_key: 'k-third', ord: 2 }),
+      beliefRow({ ...otherBase, subject_key: pageKey('history-other-second'), ord: 1, event_type: 'updated' }),
+      beliefRow({ ...otherBase, subject_key: pageKey('history-other-first'), ord: 0 }),
+      beliefRow({ ...otherBase, subject_key: pageKey('history-other-third'), ord: 2 }),
     ]);
-    expect((await engine.readBeliefHistoryRows({ ...query, sourceId: 'history-other' })).map((r) => r.subject_key)).toEqual(['k-first', 'k-second', 'k-third']);
+    expect((await engine.readBeliefHistoryRows({ ...query, sourceId: 'history-other' })).map((r) => r.subject_key)).toEqual([pageKey('history-other-first'), pageKey('history-other-second'), pageKey('history-other-third')]);
     expect(await engine.readBeliefHistoryRows({ ...query, sourceId: 'no-such-source' })).toEqual([]);
 
     await engine.endBeliefLifetime(lifetime);
