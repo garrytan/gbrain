@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2016/2629
+# covered: 2017/2629
 # facts_second: 12/32
 # repair_followup: 14/28
 # repair_foundations: 13/54
@@ -25,7 +25,7 @@
 # timeline: 24/28
 # ontology: 8/8
 # raw_files: 25/25
-# takes: 61/67
+# takes: 62/67
 # dream: 37/37
 # contradictions: 17/28
 # facts: 94/117
@@ -686,8 +686,8 @@ listWaveAppliedTakeIds	takes	yes	1	no	yes	yes	serves
 revertWaveTakeResolutions	takes	yes	1	no	yes	yes	serves
 unapplyWaveTakeGrades	takes	yes	1	no	yes	yes	serves
 purgeTakeNudgesByWave	takes	yes	1	no	yes	yes	serves
-insertTakeNudge	takes	yes	1	no	yes	yes	serves
-listTakeNudges	takes	no	0	no	-	-	-
+insertTakeNudge	takes	yes	3	no	yes	yes	serves
+listTakeNudges	takes	yes	2	no	yes	yes	serves
 listPendingTakeProposals	takes	yes	11	no	yes	yes	serves
 readTakeProposal	takes	yes	5	no	yes	yes	serves
 claimTakeProposal	takes	yes	4	no	yes	yes	serves
