@@ -8,7 +8,7 @@ import type { WithdrawalEffectsSpec } from '../engine-sql/persistence-journal.ts
 import type { TopologyChangeInsert } from '../engine-sql/persistence-claims.ts';
 import type { LaneHeadSpec, LaneHeadStamp, TransientCharge } from '../engine-sql/persistence-claims.ts';
 import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary } from '../engine-sql/applied-watermark-reads.ts';
-import type { ConsumerProbe, ConsumerRenewal, ConsumerRowKey, ConsumerRowRead } from '../engine-sql/persistence-claims.ts';
+import type { ConsumerRowRead } from '../engine-sql/persistence-claims.ts';
 import type { ClaimExpiry, ClaimHeadSpec } from '../engine-sql/persistence-claims.ts';
 import type { ReceiptBudget } from '../engine-sql/persistence-housekeeping.ts';
 import type { LocalWriterListRow } from '../engine-sql/persistence-state.ts';
@@ -58,9 +58,6 @@ export interface PersistenceMembers {
   lockNoopEmbeddingWindow(spec: { from: string; limit: number }): Promise<NoopSettleWindow>;
   readNoopEmbeddingCandidates(spec: NoopSettleCandidateSpec): Promise<NoopSettleCandidate[]>;
   settleNoopEmbeddingRows(ids: readonly string[]): Promise<NoopSettledRow[]>;
-  probeLiveConsumerRows(probe: ConsumerProbe, opts?: { signal?: AbortSignal; direct?: boolean }): Promise<ConsumerRowRead[]>;
-  renewConsumerRow(renewal: ConsumerRenewal, opts?: { signal?: AbortSignal }): Promise<void>;
-  deleteConsumerRow(key: ConsumerRowKey, opts?: { signal?: AbortSignal }): Promise<void>;
   readCurrentWriteTrust(): Promise<{ tier: string | null; origin: string | null }>;
   setLocalStatementTimeout(ms: number): Promise<void>;
   listFenceHoldRows(sourceIds: readonly string[], kinds: readonly string[], ownerKey?: string): Promise<FenceHoldRow[]>;

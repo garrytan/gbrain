@@ -1413,7 +1413,6 @@ src/core/persistence/connector-sync.ts#prepareConnectorMutation	promise_catch_em
 src/core/persistence/consumer-diagnostics.ts#hostIdentityMismatches<anon@1>	catch_empty	1
 src/core/persistence/consumer-election.ts#WaiterOnlyConsumer.reportServeOverlap	catch_empty	1
 src/core/persistence/consumer-heartbeat.ts#consumerIdentity	catch_empty	2
-src/core/persistence/consumer-heartbeat.ts#startConsumerHeartbeat>stop	catch_empty	2	best-effort stop deletes a lapsed heartbeat row and stamps activity without changing consumer state
 src/core/persistence/coordinator.ts#interruptionCharge	catch_empty	1
 src/core/persistence/coordinator.ts#publishMutation	capability_refusal_swallowed	1
 src/core/persistence/deactivation.ts#gitManagedMarker	catch_empty	1
