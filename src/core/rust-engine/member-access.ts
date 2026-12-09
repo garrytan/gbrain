@@ -273,7 +273,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'lockLegacyAccessTokens', 'lockLiveConceptMembers', 'lockMentionEntries', 'lockMentionSources',
   'lockNoopEmbeddingWindow', 'lockOAuthClient', 'lockOauthClientName', 'lockOverdueHold', 'lockPageById',
   'lockPurgeSource', 'lockReconcileRevision', 'lockRegisteredSourceIds', 'lockSegmentedGenerationPage', 'lockSourceForUpdate', 'lockSourceRow', 'lockSourceShared', 'lockWriteRequest',
-  'lockWriteRequestsById', 'loopFactDrift', 'markTransactionReadOnly', 'matchHeadStems', 'matchSavedFacts',
+  'lockWriteRequestsById', 'loopFactDrift', 'matchHeadStems', 'matchSavedFacts',
   'matchTakeRows', 'maxConversationRowNum', 'maxFenceRowNum', 'maxFenceRowNumOfPage', 'nextLivePageAfter',
   'normalizeFenceLines', 'oauthClientHoldsAuthorization', 'oauthClientLive', 'originIndexPresent',
   'ownerOnlyMarkTriggers', 'ownerReachesFact', 'ownsSchemaTables', 'pageAwaitsRederive', 'pageCollapseFacts',
@@ -449,6 +449,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  // Changes transaction state and must wait behind pending nested transactions, even though its root call is a no-op.
+  'markTransactionReadOnly',
   'abortPurgedStagings', 'acquireCycleLock', 'activateGenerationRows',
   'addAccessGroupMembers', 'addCodeEdges', 'addJobTokens', 'addLink', 'addLinksBatch', 'addLoopSuppression',
   'addPageTagsById', 'addPersistenceCounters', 'addSoakCounterEvent', 'addSynthesisEvidence', 'addTag',
