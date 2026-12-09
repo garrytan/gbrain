@@ -24,6 +24,14 @@ const PACK = {
 const note = (title: string, sourcePath?: string) => ({ type: 'note' as const, title, compiled_truth: `${title} body`, timeline: '',
   ...(sourcePath === undefined ? {} : { source_path: sourcePath }) });
 
+async function setSynopsisMode(engine: Parameters<typeof createSource>[0], backend: Parameters<typeof createSource>[1], sourceId: string): Promise<void> {
+  if (backend === 'rust') {
+    await (engine as RustEngine).openStore('part6 source mode fixture').brain.setSourceContextualMode(sourceId, 'per_chunk_synopsis');
+    return;
+  }
+  await engine.executeRaw("UPDATE sources SET contextual_retrieval_mode = 'per_chunk_synopsis' WHERE id = $1", [sourceId]);
+}
+
 const sourceView = (row: { id: string; local_path?: string | null; last_commit?: string | null; managed?: unknown; root?: string | null }) => ({
   id: row.id,
   ...(row.local_path === undefined ? {} : { local_path: row.local_path }),
@@ -217,8 +225,49 @@ parityTest('pending roster reads committed sync anchors and host roots for live 
   const rows = await engine.listPendingRoster(['bound-source'], host);
   expect(rows.map(sourceView)).toEqual([{ id: 'bound-source', last_commit: 'anchor-one', managed: true, root: '/fixture/managed' }]);
   const noHost = await engine.listPendingRoster(['bound-source'], null);
+  const invalidHost = await engine.listPendingRoster(['bound-source'], 'not-a-uuid');
   expect(noHost.map(sourceView)).toEqual([{ id: 'bound-source', last_commit: 'anchor-one', managed: true, root: null }]);
-  return { rows: rows.map(sourceView), noHost: noHost.map(sourceView) };
+  expect(invalidHost.map(sourceView)).toEqual(noHost.map(sourceView));
+  return { rows: rows.map(sourceView), noHost: noHost.map(sourceView), invalidHost: invalidHost.map(sourceView) };
+});
+
+parityTest('doctor source projections retain sync anchors, source modes, all-source drift rows, and SQL missing-source validation', {
+  methods: ['advanceSourceCommit', 'readDoctorSources'],
+}, async (engine, backend) => {
+  await createSource(engine, backend, 'doctor-live', { canonical: 'git', strategy: 'detached' }, '/fixture/doctor-live');
+  await createSource(engine, backend, 'doctor-archived', {}, '/fixture/doctor-archived');
+  await archiveSource(engine, backend, 'doctor-archived');
+  await engine.advanceSourceCommit('doctor-live', 'commit-123', '2026-12-01T02:03:04.567Z');
+  await setSynopsisMode(engine, backend, 'doctor-live');
+
+  const freshness = await engine.readDoctorSources('freshness', { sourceIds: ['doctor-live'] });
+  const strict = await engine.readDoctorSources('strict_git');
+  const detached = await engine.readDoctorSources('detached', { sourceId: 'doctor-live' });
+  const synopsis = await engine.readDoctorSources('synopsis_ids');
+  const driftAll = await engine.readDoctorSources('drift_roster');
+  const driftNamed = await engine.readDoctorSources('drift_roster', { sourceIds: ['doctor-archived'] });
+  const needsSourceId = await Promise.all(['storage_shelf', 'brain_writer_by_id', 'shared_skills_view', 'detached'].map(async variant => {
+    try { await engine.readDoctorSources(variant as 'storage_shelf'); return null; }
+    catch (error) { return error instanceof Error ? error.message : String(error); }
+  }));
+
+  expect(freshness.map(row => ({ ...row, last_sync_at: row.last_sync_at?.toISOString(), newest_content_at: row.newest_content_at?.toISOString() })))
+    .toEqual([{ id: 'doctor-live', name: 'doctor-live', local_path: '/fixture/doctor-live', last_sync_at: expect.any(String), last_commit: 'commit-123', chunker_version: null, newest_content_at: '2026-12-01T02:03:04.567Z', config: { canonical: 'git', strategy: 'detached' }, upstream_checked_at: null, upstream_commit: null, upstream_behind: null }]);
+  expect(strict).toEqual([{ id: 'doctor-live', local_path: '/fixture/doctor-live', last_commit: 'commit-123' }]);
+  expect(detached).toEqual([{ local_path: '/fixture/doctor-live', strategy: 'detached', last_commit: 'commit-123' }]);
+  expect(synopsis).toEqual([{ id: 'doctor-live' }]);
+  expect(driftAll).toEqual([{ id: 'default', local_path: null }, { id: 'doctor-archived', local_path: '/fixture/doctor-archived' }, { id: 'doctor-live', local_path: '/fixture/doctor-live' }]);
+  expect(driftNamed).toEqual([{ id: 'doctor-archived', local_path: '/fixture/doctor-archived' }]);
+  expect(needsSourceId).toEqual([
+    'readDoctorSources: storage_shelf needs a sourceId',
+    'readDoctorSources: brain_writer_by_id needs a sourceId',
+    'readDoctorSources: shared_skills_view needs a sourceId',
+    'readDoctorSources: detached needs a sourceId',
+  ]);
+  return {
+    freshness: freshness.map(({ last_sync_at, ...row }) => ({ ...row, synced: last_sync_at !== null, newest_content_at: row.newest_content_at?.toISOString() })),
+    strict, detached, synopsis, driftAll, driftNamed, needsSourceId,
+  };
 });
 
 parityTest('sole-source and stale-source reads distinguish populated fresh and historical sources without the Part 5 freshness reader', {
