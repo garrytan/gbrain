@@ -1,15 +1,15 @@
-#     a fresh database per iteration);
-#     and fails on a row for a missing file or a file with no gated arm.
-#     scripts/postgres-unit-arms.ts, one Bun process per file);
-#   - persistence-validation.yml `unit-postgres-arms` (shards by
-#   - scripts/check-postgres-lane-coverage.ts, which counts each row as a lane
-#   - the scheduled race hunt (test.yml `race-hunt`, 10 iterations per file,
+# Unit-lane suites whose PostgreSQL arm is gated on DATABASE_URL and that no
+# other Postgres lane runs. The unit, serial and slow lanes unset
 # DATABASE_URL, so these arms run only where this list is read:
+#   - persistence-validation.yml `unit-postgres-arms` (shards by
+#     scripts/postgres-unit-arms.ts, one Bun process per file);
+#   - the scheduled race hunt (test.yml `race-hunt`, 10 iterations per file,
+#     a fresh database per iteration);
+#   - scripts/check-postgres-lane-coverage.ts, which counts each row as a lane
+#     and fails on a row for a missing file or a file with no gated arm.
 # Docs: docs/TESTING.md#postgres-arm-lanes
 # One repo-relative path per line, sorted; '#' starts a comment. Adding a
-# Unit-lane suites whose PostgreSQL arm is gated on DATABASE_URL and that no
 # file is a one-line edit: insert its path in sorted order. Shards balance
-# other Postgres lane runs. The unit, serial and slow lanes unset
 # themselves from cached postgres-arm-weights.json (cold fallback: uniform).
 test/access-as.test.ts
 test/access-audience-members.test.ts
@@ -192,6 +192,14 @@ test/engine-parity/page-vector-flip.test.ts
 test/engine-parity/page-vector-overflow.test.ts
 test/engine-parity/page-write-readers.test.ts
 test/engine-parity/pages.test.ts
+test/engine-parity/part6-access-control-proof.test.ts
+test/engine-parity/part6-catalog-proof.test.ts
+test/engine-parity/part6-chunks-proof.test.ts
+test/engine-parity/part6-keyword-proof.test.ts
+test/engine-parity/part6-links-proof.test.ts
+test/engine-parity/part6-sources-proof.test.ts
+test/engine-parity/part6-takes-proof.test.ts
+test/engine-parity/part6-telemetry-proof.test.ts
 test/engine-parity/private-page-reads.test.ts
 test/engine-parity/put-source-fork.test.ts
 test/engine-parity/raw-sql.test.ts
@@ -588,6 +596,7 @@ test/pages-prune-history-9737.test.ts
 test/pages-source-created-idx-7379.test.ts
 test/pages-status-7179.test.ts
 test/parallel-projection-drain-9192.test.ts
+test/part6-source-lock-invariant.test.ts
 test/pathological/a-36-facts-batch-partial-refusal.test.ts
 test/pathological/a-42-atom-dot-led-slug.test.ts
 test/pathological/a-51-conversation-batch-booking.test.ts
@@ -1035,12 +1044,3 @@ test/write-through-leak-guard-alias-7203.test.ts
 test/writer-admin-state-embed-lease.test.ts
 test/writer-status-movement-not-read-gbra130.test.ts
 test/writer-status-owner-backends.test.ts
-test/engine-parity/part6-sources-proof.test.ts
-test/engine-parity/part6-chunks-proof.test.ts
-test/engine-parity/part6-links-proof.test.ts
-test/engine-parity/part6-takes-proof.test.ts
-test/engine-parity/part6-telemetry-proof.test.ts
-test/engine-parity/part6-access-control-proof.test.ts
-test/engine-parity/part6-keyword-proof.test.ts
-test/engine-parity/part6-catalog-proof.test.ts
-test/part6-source-lock-invariant.test.ts

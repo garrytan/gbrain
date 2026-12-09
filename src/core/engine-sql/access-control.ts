@@ -203,5 +203,3 @@ export async function readAccessMembers(exec: MemberLookupRead, by: AccessMember
   if ('email' in by) return exec.executeRaw<AccessMemberRow>(ACCESS_MEMBER_SQL.by_email, [by.email]);
   return exec.executeRaw<AccessMemberRow>(by.includeRemoved ? ACCESS_MEMBER_SQL.all : ACCESS_MEMBER_SQL.live);
 }
-
-export * from './access-control-types6a.ts';
