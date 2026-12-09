@@ -660,7 +660,7 @@ function report(ctx: Ctx, state: State, outcome: Outcome, committed: string | nu
 }
 
 /** Generated trees whose stamp lines name the release; their other bytes do not depend on VERSION. */
-const GENERATED_STAMP_ROOTS = ['plugin', 'plugin-variants', 'plugins/gbrain-context-engine', 'templates/bootstrap/template-repo'];
+export const GENERATED_STAMP_ROOTS = ['plugin', 'plugin-variants', 'plugins/gbrain-context-engine', 'templates/bootstrap/template-repo'];
 
 /**
  * The release stamp under merge: direct: every STAMPS row and every stamp line of the generated trees moves from the
