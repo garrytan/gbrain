@@ -303,7 +303,7 @@ branch, and the reserved ones, with the owner who claimed it. The rules:
 timestamps and lease. The receipt id is the single `keys::text` part, so its UTF-8 bytes follow `4` directly with no
 separator; source deletion scans those records and removes rows whose nested `row.source_id` matches.
 
-Free one-byte tags: the digit `0` (released: the guest-source claim of rust-engine/collate-equal did not land, and guest sources stay refused on Rust), the digits `4` to `9` (approved rows only) and punctuation other than `~`, which stays unclaimed
+Free one-byte tags: the digit `0` (released: the guest-source claim of rust-engine/collate-equal did not land, and guest sources stay refused on Rust), the digits `5` to `9` (approved rows only) and punctuation other than `~`, which stays unclaimed
 unless a reviewed change to this table names it.
 
 `rust/crates/gbrain-store/tests/keys_registry.rs` fails when two constants of `keys.rs` take one tag byte (or one
