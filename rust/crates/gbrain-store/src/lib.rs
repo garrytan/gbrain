@@ -1910,3 +1910,5 @@ mod json_depth_tests {
         assert_eq!(json_depth(br#"["\\",[[]]]"#), 3);
     }
 }
+
+pub mod people_promotions;

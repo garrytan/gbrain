@@ -453,3 +453,6 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
 export function isReadMember(member: string): boolean {
   return READ_MEMBERS.has(member) && !WRITE_MEMBERS.has(member);
 }
+
+for (const member of ['readPeoplePromotionReceipt', 'listPendingPeoplePromotions']) (READ_MEMBERS as Set<string>).add(member);
+for (const member of ['insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt', 'acquirePeoplePromotionLease', 'releasePeoplePromotionLease']) (WRITE_MEMBERS as Set<string>).add(member);

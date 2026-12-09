@@ -646,3 +646,14 @@ export function membersWaitingFor(write: string): ReadonlySet<string> {
   const named = read.match(MEMBER_TOKEN) ?? [];
   return new Set(named.length === 0 ? [write] : named);
 }
+
+// Receipt reads confirm writes whose owner reply was lost.
+for (const member of ['readPeoplePromotionReceipt', 'listPendingPeoplePromotions']) {
+  (OWNER_IPC_LOCAL_ONLY_READS as Set<string>).add(member);
+}
+Object.assign(OWNER_IPC_CONFIRMING_READS, {
+  insertPeoplePromotionReceipt: 'readPeoplePromotionReceipt',
+  patchPeoplePromotionReceipt: 'readPeoplePromotionReceipt',
+  acquirePeoplePromotionLease: 'readPeoplePromotionReceipt; do not retry a lease before its holder expires',
+  releasePeoplePromotionLease: 'readPeoplePromotionReceipt; a lease release is conditional on its holder',
+});

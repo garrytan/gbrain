@@ -185,3 +185,8 @@ export function deadlineBoundEngine<E extends object>(engine: E): E {
   rawEngines.set(wrapper, raw);
   return wrapper;
 }
+
+for (const member of ['readPeoplePromotionReceipt', 'listPendingPeoplePromotions']) {
+  (BOUNDED_TYPED_READS as Set<string>).add(member);
+  (DEADLINE_BOUND_READS as Set<string>).add(member);
+}

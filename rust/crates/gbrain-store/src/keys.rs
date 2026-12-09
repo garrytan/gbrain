@@ -540,3 +540,6 @@ mod family_tag_tests {
         let _ = family_tag(zero);
     }
 }
+
+/// People-promotion receipts: `4 <receipt id>`. New family; existing layouts stay unchanged.
+pub const PEOPLE_PROMOTION_RECEIPT: u8 = b'4';

@@ -401,6 +401,13 @@ export const DOMAIN_OF: Record<string, string> = {
   'listFactsAboveWriter': OOS.part5_trust_fence,
   'listFactsForRelevance': OOS.part5_facts_trust,
   'listFactQuotedPageMatches': OOS.part5_facts_trust,
+  'readPeoplePromotionReceipt': OOS.part5_facts_trust,
+  'listPendingPeoplePromotions': OOS.part5_facts_trust,
+  'insertPeoplePromotionReceipt': OOS.part5_facts_trust,
+  'patchPeoplePromotionReceipt': OOS.part5_facts_trust,
+  'acquirePeoplePromotionLease': OOS.part5_facts_trust,
+  'releasePeoplePromotionLease': OOS.part5_facts_trust,
+
   'listFenceCandidateRecords': OOS.part5_doctor_checkpoints,
   'listFenceCensusPagesById': OOS.part5_fence_census,
   'listFenceCensusPagesUpdated': OOS.part5_fence_census,

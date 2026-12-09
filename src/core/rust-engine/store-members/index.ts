@@ -172,3 +172,6 @@ export const STORE_MEMBERS = {
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;
+
+import * as peoplePromotions from './people-promotions.ts';
+Object.assign(STORE_MEMBERS, peoplePromotions);
