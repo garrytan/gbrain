@@ -5,8 +5,8 @@
 //!
 //! What the store does not keep, and what each read answers for it (rust/docs/store/cli-reads-ops.md):
 //! - no page_aliases rows: the whois alias arm finds nothing;
-//! - no `body_storage` / `body_bytes`: a page has body text when `compiled_truth` or `timeline` is
-//!   not empty;
+//! - a segmented page's `body_bytes` lives in the page-body state; a positive value is body text
+//!   even before it has chunks;
 //! - no private visibility, trust tier or safe-chunk fence: the TypeScript members refuse the
 //!   options that need them (`excludePrivate`, `minTrust`, a remote exact scan).
 //!
@@ -19,7 +19,7 @@ use super::pg_text::{
 use crate::alias_fanout_reads::reject_nul;
 use crate::aliases::alias_row_slugs;
 use crate::chunks::SAFE_FENCE_CHUNKER_VERSION;
-use crate::chunks::{read_chunks, read_segment_view};
+use crate::chunks::{read_chunks, read_segment_view, segmented};
 use crate::error::{INVALID_ARGUMENT, Result, STORE_CORRUPT, StoreError};
 use crate::facts::{PrivacyPolicy, page_hidden};
 use crate::generations::page_marked;
@@ -601,7 +601,11 @@ impl Store {
                     });
                 }
             }
-            let has_body = !page.compiled_truth.is_empty() || !page.timeline.is_empty();
+            let has_body = !page.compiled_truth.is_empty()
+                || !page.timeline.is_empty()
+                || (segmented(&page)
+                    && crate::page_body::segmented_body_bytes(&*read, page.id)?
+                        .is_some_and(|bytes| bytes > 0));
             let gap = if count > 0 {
                 None
             } else if input.remote && !sealed {

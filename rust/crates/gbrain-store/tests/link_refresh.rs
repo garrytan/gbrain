@@ -386,3 +386,41 @@ fn duplicate_batch_leaves_relationship_state_unchanged() {
     assert_eq!(b.s.add_links_batch(&rows).unwrap(), 0);
     assert_eq!(b.rows(b.f, b.t, "advises"), before);
 }
+
+#[test]
+fn retired_attended_origin_refusal_preserves_relationship_state() {
+    let b = Brain::new();
+    b.s.put_page("notes/one",&de(json!({"type":"meeting","title":"Retired","compiled_truth":"body","frontmatter":{"canonical":false}})),&de(json!({"index":false}))).unwrap();
+    b.s.put_page(
+        "notes/two",
+        &de(json!({"type":"person","title":"Person","compiled_truth":"body"})),
+        &de(json!({"index":false})),
+    )
+    .unwrap();
+    b.s.add_link(
+        "notes/one",
+        "notes/two",
+        &de::<AddLinkOptions>(
+            json!({"linkType":"attended","linkSource":"frontmatter","originSlug":"notes/one"}),
+        ),
+    )
+    .unwrap();
+    let rows:Vec<Value>=["all","world"].iter().map(|scope|json!({"from_page_id":b.f,"to_page_id":b.t,"link_type":"attended","scope":scope,"source_id":"default","semantics":"event","valid_ranges":"{(,)}","status_now":"live","first_start":null,"last_start":null,"last_end":null,"undated_present":1,"undated_past":0,"disputed":false,"recorded_at":"2020-01-01T00:00:00.000Z","retired_at":null,"evidence_hash":"attendance-seed"})).collect();
+    b.s.write_link_relationship_state(&de::<StateWrite>(
+        json!({"upserts":rows,"removals":[],"changed":2}),
+    ))
+    .unwrap();
+    let before = b.rows(b.f, b.t, "attended");
+    for batch in [false, true] {
+        let item = b.item("notes/one", "notes/two", "attended");
+        let mut items = vec![item];
+        if batch {
+            let mut second = b.item("notes/three", "notes/two", "related");
+            second.rows.clear();
+            items.insert(0, second);
+        }
+        let err = b.s.replace_derived_links(&items).unwrap_err();
+        assert!(err.to_string().contains("attendance_retired"));
+        assert_eq!(b.rows(b.f, b.t, "attended"), before);
+    }
+}

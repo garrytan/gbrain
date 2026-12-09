@@ -1,3 +1,10 @@
+import type { FactWithdrawalClaim, FactWithdrawalClaimSpec } from '../engine.ts';
+import { factWithdrawalSubjectSql } from '../access/member-facts.ts';
+import { outcomeMarkerSql } from '../facts/audit-sources.ts';
+import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
+import { trustedSql } from './fragment.ts';
+import type { SourceWriteRow } from '../engine.ts';
+import { sqlFragment } from './fragment.ts';
 /**
  * The reads `remember` and `forget` (src/core/persistence/memory-mutations.ts) ran through `executeRaw` before they had
  * typed members. Each function keeps the statement text its call site ran, so PGLite and Postgres answer exactly as
@@ -28,4 +35,17 @@ type Raw = Pick<BrainEngine, 'executeRaw'>;
 async function rows<T>(exec: Raw, fragment: SqlFragment): Promise<T[]> {
   const { text, params } = renderFragment(fragment);
   return exec.executeRaw<T>(text, params);
+}
+
+export async function readSourceWriteRow(exec: Raw, sourceId: string): Promise<SourceWriteRow | null> {
+  const [row] = await rows<SourceWriteRow>(exec,
+    sqlFragment`SELECT incarnation,archived,local_path,config->>'kind' AS kind,config->>'role' AS role FROM sources WHERE id=${sourceId}`);
+  return row ?? null;
+}
+
+export async function readFactWithdrawalClaim(exec: Raw, spec: FactWithdrawalClaimSpec): Promise<FactWithdrawalClaim | null> {
+  const [row] = await rows<FactWithdrawalClaim>(exec,
+    sqlFragment`SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,${trustedSql(factWithdrawalSubjectSql('facts'))} AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=${spec.id} AND source_id=${spec.sourceId}
+      AND NOT ${trustedSql(outcomeMarkerSql('facts'))} AND (${spec.worldOnly}::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=${spec.memberPage}::text))${trustedSql(spec.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')}` : '')}${trustedSql(spec.lock ? ' FOR UPDATE' : '')}`);
+  return row ?? null;
 }

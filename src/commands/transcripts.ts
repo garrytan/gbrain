@@ -66,6 +66,7 @@ const FORMATS: readonly TranscriptFormat[] = [
   'openclaw',
   'hermes',
   'grok',
+  'gemini-cli',
   'chatgpt',
   'claude-export',
 ];
@@ -219,12 +220,12 @@ long sessions split into searchable parts). Re-runs are free (content-hash
 skip). Embedding is OFF by default; run the embed backfill later or opt in.
 
   --all             Import every session log discovered under the harness
-                    roots (claude/codex/openclaw/grok projects + the hermes store)
+                    roots (claude/codex/openclaw/grok/gemini-cli + the hermes store)
   --include-self    Also discover gbrain's OWN claude-cli subprocess sessions
                     (recorded by Claude Code for the provider's scratch cwds;
                     excluded by default to avoid a self-ingestion loop)
   --format F        claude-code | codex | openclaw | hermes | grok |
-                    chatgpt | claude-export (auto-detected when omitted)
+                    gemini-cli | chatgpt | claude-export (auto-detected when omitted)
   --provider SLUG   Label the origin of a converted transcript, without
                     changing its format (e.g. muse-example; up to 40
                     lowercase letters or digits with single hyphens)

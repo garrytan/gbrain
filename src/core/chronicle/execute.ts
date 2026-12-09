@@ -44,6 +44,7 @@ import { CAMPAIGN_PRICING_POLICY, rowMaxAttempts } from './campaign.ts';
 import { CHRONICLE_RETIRED_BY, pinDepth, publishChronicleGeneration, type ChronicleDepthPin } from './publish.ts';
 import { describeMalformedProposals, diagnoseMalformedProposals, type MalformedProposalDiagnostics } from './proposal-diagnostics.ts';
 import { sha256 } from '../persistence/digest.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export interface ChronicleExecContext {
   engine: BrainEngine;
@@ -84,6 +85,7 @@ function key(row: ChronicleLedgerRow) {
  * yields an extra paid attempt.
  */
 export async function claimChronicleRow(engine: BrainEngine, row: ChronicleLedgerRow): Promise<ChronicleLedgerRow | null> {
+  requireLegacyPart5Sql(engine, 'chronicleStore');
   const [claimed] = await engine.executeRaw<ChronicleLedgerRow>(
     `UPDATE chronicle_page_state SET next_attempt_at = now() + ($5::int * interval '1 millisecond'),
        attempts = attempts + CASE WHEN campaign_id IS NOT NULL AND state IN ('pending','failed') THEN 1 ELSE 0 END
