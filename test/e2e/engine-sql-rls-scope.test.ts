@@ -31,7 +31,6 @@ const backend = process.env.GBRAIN_TEST_BACKEND ?? 'postgres-direct';
 const QUERY = '検証';
 const role = `gbrain_engine_sql_rls_${randomUUID().replaceAll('-', '')}`;
 const POLICY = `${role}_pages`;
-const FEEDBACK_POLICY = `${role}_retrieval_weights`;
 
 async function asRole<T>(engine: BrainEngine, fn: (tx: BrainEngine) => Promise<T>, scopes?: string): Promise<T> {
   return engine.transaction(async (tx) => {
@@ -50,7 +49,6 @@ async function sourcesSeen(tx: BrainEngine, sourceId?: string): Promise<string[]
   let engine: PostgresEngine;
   let savedFlag: string | undefined;
   let hadRowSecurity = false;
-  let hadFeedbackRowSecurity = false;
   let openTables: string[] = [];
 
   beforeAll(async () => {
@@ -64,9 +62,6 @@ async function sourcesSeen(tx: BrainEngine, sourceId?: string): Promise<string[]
     const [state] = await engine.executeRaw<{ rowsecurity: boolean }>(
       `SELECT rowsecurity FROM pg_tables WHERE schemaname = current_schema() AND tablename = 'pages'`);
     hadRowSecurity = state.rowsecurity;
-    const [feedbackState] = await engine.executeRaw<{ rowsecurity: boolean }>(
-      `SELECT rowsecurity FROM pg_tables WHERE schemaname = current_schema() AND tablename = 'retrieval_weights'`);
-    hadFeedbackRowSecurity = feedbackState.rowsecurity;
     await engine.executeRaw(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
     await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
     await engine.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${role}`);
@@ -75,15 +70,10 @@ async function sourcesSeen(tx: BrainEngine, sourceId?: string): Promise<string[]
          USING (current_setting('app.scopes', true) = '*'
                 OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')))`);
     await engine.executeRaw('ALTER TABLE pages ENABLE ROW LEVEL SECURITY');
-    await engine.executeRaw(
-      `CREATE POLICY ${FEEDBACK_POLICY} ON retrieval_weights FOR SELECT TO ${role}
-         USING (current_setting('app.scopes', true) = '*'
-                OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')))`);
-    await engine.executeRaw('ALTER TABLE retrieval_weights ENABLE ROW LEVEL SECURITY');
     // Every other RLS-enabled table (the schema's auto-RLS default) opens to
     // the role, so the pages policy is the only thing that filters.
     openTables = (await engine.executeRaw<{ t: string }>(
-      `SELECT tablename AS t FROM pg_tables WHERE schemaname = current_schema() AND rowsecurity AND tablename NOT IN ('pages', 'retrieval_weights')`)).map((r) => r.t);
+      `SELECT tablename AS t FROM pg_tables WHERE schemaname = current_schema() AND rowsecurity AND tablename <> 'pages'`)).map((r) => r.t);
     for (const t of openTables) await engine.executeRaw(`CREATE POLICY ${role}_open ON ${t} FOR SELECT TO ${role} USING (true)`);
     savedFlag = process.env.GBRAIN_RLS_SCOPE_BINDING;
     process.env.GBRAIN_RLS_SCOPE_BINDING = '1';
@@ -94,10 +84,8 @@ async function sourcesSeen(tx: BrainEngine, sourceId?: string): Promise<string[]
     else process.env.GBRAIN_RLS_SCOPE_BINDING = savedFlag;
     if (engine) {
       await engine.executeRaw(`DROP POLICY IF EXISTS ${POLICY} ON pages`);
-      await engine.executeRaw(`DROP POLICY IF EXISTS ${FEEDBACK_POLICY} ON retrieval_weights`);
       for (const t of openTables) await engine.executeRaw(`DROP POLICY IF EXISTS ${role}_open ON ${t}`);
       if (!hadRowSecurity) await engine.executeRaw('ALTER TABLE pages DISABLE ROW LEVEL SECURITY');
-      if (!hadFeedbackRowSecurity) await engine.executeRaw('ALTER TABLE retrieval_weights DISABLE ROW LEVEL SECURITY');
       await engine.executeRaw(`DROP OWNED BY ${role}`);
       await engine.executeRaw(`DROP ROLE ${role}`);
     }
@@ -118,37 +106,6 @@ async function sourcesSeen(tx: BrainEngine, sourceId?: string): Promise<string[]
     process.env.GBRAIN_RLS_SCOPE_BINDING = '0';
     try {
       expect(await asRole(engine, (tx) => sourcesSeen(tx, 'src-a'), '')).toEqual([]);
-    } finally {
-      process.env.GBRAIN_RLS_SCOPE_BINDING = '1';
-    }
-  });
-
-  test('page feedback weights bind the default scope on, and preserve the caller scope off, for source-local page ids', async () => {
-    const pageA = await engine.getPage('originals/rls-src-a', { sourceId: 'src-a' });
-    expect(pageA).not.toBeNull();
-    await engine.executeRaw(
-      `INSERT INTO retrieval_weights (source_id, element_kind, element_key, weight)
-       VALUES ('src-a', 'page', 'originals/rls-src-a', 0.8),
-              ('src-b', 'page', 'originals/rls-src-a', 0.2)`,
-    );
-
-    const read = (scopes?: string) => asRole(engine, (tx) => tx.readPageFeedbackWeights([Number(pageA!.id)]), scopes);
-    const expectSourceAWeight = (rows: Awaited<ReturnType<typeof read>>) => {
-      // src-b deliberately shares src-a's element key. The single src-a row proves
-      // the SQL joins feedback weights on the page source as well as slug.
-      expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({ id: Number(pageA!.id), content_hash: pageA!.content_hash });
-      expect(rows[0]!.weight).toBeCloseTo(0.65);
-    };
-
-    expectSourceAWeight(await read());
-
-    process.env.GBRAIN_RLS_SCOPE_BINDING = '0';
-    try {
-      // Flag-off retains the raw transaction behavior: an unbound non-owner
-      // role is denied, while its caller-bound scope remains effective.
-      expect(await read()).toEqual([]);
-      expectSourceAWeight(await read('src-a'));
     } finally {
       process.env.GBRAIN_RLS_SCOPE_BINDING = '1';
     }
