@@ -21,6 +21,16 @@ export async function visibleRecallKeywordRows(ctx: OperationContext, queryText:
   return rows.flatMap(row => { const shown = byChunk.get(key(row)); return shown ? [shown] : []; });
 }
 
+/**
+ * The keyless arm's visibility filter, bound to its query and scope. Candidate reads that cut at a
+ * rank bound (recall-collapse.ts's refill) apply it before the cut, so a raw top candidate matching
+ * only through a hidden citation never consumes a visible slot.
+ */
+export function recallVisibleKeywordFilter(ctx: OperationContext, queryText: string, opts: SearchOpts,
+  operators?: ParsedQueryOperators): (rows: SearchResult[]) => Promise<SearchResult[]> {
+  return rows => visibleRecallKeywordRows(ctx, queryText, rows, opts, operators);
+}
+
 export async function visibleRecallPageRows(ctx: OperationContext, query: string, rows: SearchResult[], searched: boolean,
   opts: SearchOpts, operators?: ParsedQueryOperators): Promise<SearchResult[]> {
   if (ctx.remote === false) return rows;
