@@ -84,7 +84,8 @@ export async function readBeliefEventValue(exec: LegacyUnscopedRead, sourceId: s
 export async function rewriteBeliefEventFields(exec: SqlExecutor, input: BeliefEventRewrite): Promise<void> {
   await exec.executeRaw(`UPDATE belief_events e SET value = $2::text::jsonb, value_hash = $3, redacted_fields = $4::text[],
           prior_hash = CASE WHEN EXISTS (SELECT 1 FROM belief_events o WHERE o.source_id = e.source_id AND o.subject_key = e.subject_key AND o.id < e.id
-            AND o.value_hash = e.prior_hash) THEN e.prior_hash END WHERE e.id = $1`, [input.id, input.value, input.valueHash, [...input.redactedFields]]);
+            AND o.value_hash = e.prior_hash) THEN e.prior_hash END WHERE e.id = $1 AND e.source_id = $5`,
+  [input.id, input.value, input.valueHash, [...input.redactedFields], input.sourceId]);
 }
 
 /** The subject's events after `afterId` whose prior hash is `oldHash` take `newHash`. Write. */

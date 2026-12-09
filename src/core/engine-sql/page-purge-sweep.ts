@@ -50,7 +50,7 @@ export async function listPageTimelineReceipts(engine: Raw, sourceId: string, sl
   return engine.executeRaw<PageTimelineReceiptRow>(`SELECT id::text AS id, principal_kind, principal_id, sequence::text AS sequence, outcome->'entry'->>'summary' AS summary,
     outcome->'entry'->>'source' AS source, outcome->>'bullet' AS bullet, outcome->>'diff' AS diff FROM persistence_requests
     WHERE source_id=$1 AND slug=ANY($2::text[]) AND ((operation='add_timeline_entry' AND outcome ? 'entry') OR ($5::boolean AND operation='edit_page' AND outcome ? 'diff'))
-    AND sequence > $4::bigint ORDER BY sequence LIMIT $3`, [sourceId, [...slugs], limit, after, withDiffs]);
+    AND sequence > $4::bigint ORDER BY persistence_requests.sequence LIMIT $3`, [sourceId, [...slugs], limit, after, withDiffs]);
 }
 
 export async function listPageSegmentShas(engine: Raw, sourceId: string, slug: string, pageId: number): Promise<string[]> {

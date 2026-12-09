@@ -126,7 +126,13 @@ export async function readRetrievalEvent(tx: Raw, id: string): Promise<Retrieval
 
 export async function applyRetrievalRatings(tx: Raw, args: RetrievalRatingBatch): Promise<AppliedRatingRow[]> {
   const { eventId, clientId, signal, alpha } = args;
-  const targets = args.targets;
+  const seen = new Set<string>();
+  const targets = args.targets.filter(t => {
+    const id = `${t.kind}|${t.source_id}|${t.key}`;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
   if (targets.length === 0) return [];
   const kinds = targets.map(t => t.kind);
   const sources = targets.map(t => t.source_id);
