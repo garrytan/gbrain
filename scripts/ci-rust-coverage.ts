@@ -47,7 +47,7 @@ export function rustCode(source: string): string {
 export const holdsTests = (source: string) => {
   const code = rustCode(source);
   return /#\s*\[\s*(?:[A-Za-z_]\w*\s*::\s*)*test\s*[\](]/.test(code)
-    || /#\s*\[\s*cfg_attr\s*\([^\]]*,\s*(?:[A-Za-z_]\w*\s*::\s*)*test\s*[,)]/.test(code);
+    || /#\s*\[\s*cfg_attr\s*\([^\]]*,\s*(?:[A-Za-z_]\w*\s*::\s*)*test\s*[,)(]/.test(code);
 };
 export const testPath = (file: string) => /(?:^|\/)(?:tests?|fixtures?)(?:\/|\.)|(?:_tests?|tests)\.rs$/.test(file);
 

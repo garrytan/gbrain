@@ -111,6 +111,19 @@ test('conditional test attributes cannot escape coverage', () => {
   expect(inventory([file], () => source, []).definitions).toEqual([file]);
 });
 
+test('conditional namespaced test arguments count in production sources', () => {
+  const source = '#[cfg_attr(test, tokio::test(flavor = "current_thread"))] async fn works() {}';
+  const file = 'rust/crates/example/src/production.rs';
+  expect(inventory([file], () => source, []).definitions).toEqual([file]);
+});
+
+test('classified helpers cannot hide conditional namespaced test arguments', () => {
+  const source = '#[cfg_attr(test, tokio::test(flavor = "current_thread"))] async fn works() {}';
+  const file = 'rust/crates/example/src/helper.rs';
+  expect(inventory([file], () => source, [{ file, kind: 'helper', reason: 'Shared setup.' }]).errors)
+    .toEqual([`test definition cannot be classified away: ${file}`]);
+});
+
 test('included fixture-directory tests cannot be classified away', () => {
   const file = 'rust/crates/example/tests/fixtures/live.rs';
   expect(inventory([file], () => '#[test] fn works() {}', [{ file, kind: 'fixture', reason: 'Sample input.' }]).errors)
