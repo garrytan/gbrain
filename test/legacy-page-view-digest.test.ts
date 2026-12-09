@@ -17,10 +17,13 @@ async function digestDocument(engine: BrainEngine) {
 }
 
 async function expectNamedRefusal(run: () => Promise<unknown>, member: string): Promise<void> {
-  let error: { code?: unknown; detail?: unknown } | undefined;
+  let error: { code?: unknown; reason?: unknown; detail?: unknown } | undefined;
   try { await run(); } catch (caught) { error = caught as typeof error; }
-  expect(error).toMatchObject({ code: 'engine_capability_missing' });
-  expect(String(error?.detail)).toContain(`member=${member}`);
+  expect(error).toMatchObject({
+    code: 'engine_capability_missing',
+    reason: 'raw_sql',
+    detail: `member=${member} capability=raw_sql outcome=none written=nothing`,
+  });
 }
 
 for (const backend of testBackends()) {
@@ -60,8 +63,8 @@ if (rustArmRequested()) describe('page-view digest boundaries (rust)', () => {
   afterAll(async () => { await engine.disconnect(); removeBrainDir(dir); });
 
   test('the historical read and write cache boundaries refuse by their exact names', async () => {
-    // The regular segmented get path reaches an older raw-SQL page-body read first. Constructing the real document
-    // keeps this test at the two cache boundaries so each named legacy loss is independently observable.
+    // The regular segmented get path reaches an older raw-SQL page-body read first. A real document keeps this test
+    // at the actual cache boundaries so the two named losses remain independently observable without a bypass.
     const doc = new SegmentedDocument(engine, { pageId: 1 } as never, 0, [], async () => Buffer.alloc(0));
     await expectNamedRefusal(() => readPageViewDigest(doc, REVISION, 'read', 'remote'), 'readPageViewDigest');
     await expectNamedRefusal(() => writePageViewDigest(doc, REVISION, 'read', 'remote', { total_bytes: doc.total, total_lines: 1, sha256: null }), 'writePageViewDigest');
