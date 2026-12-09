@@ -508,3 +508,18 @@ test/rust-owner-client-writes.serial.test.ts	global-state	global-state: spawns r
 test/backup-rust-cli.serial.test.ts	R1	R1: mutates GBRAIN_HOME and GBRAIN_RUST_ENGINE_ADDON to run the backup CLI, create and restore against a real Rust brain in a temp home; restored in afterEach and afterAll
 test/known-names-thin-client.serial.test.ts	R2	R2: mock.module(../src/core/mcp-client.ts) replaces the module for every file in the process
 test/real-repo-onboarding-fixes.serial.test.ts	global-state	global-state: R3 constructs PGLiteEngine inside tests; mutates process-wide AI gateway via configureGateway and __setEmbedTransportForTests; withEnv scopes GBRAIN_HOME and GBRAIN_GIT_ALLOW_FILE_TRANSPORT
+test/engine-gateway.serial.test.ts	global-state	global-state: replaces process-wide gateway transport/configuration and embedding-cache state while exercising the shared gateway singleton
+test/engine-swap-kill.serial.test.ts	global-state	global-state: kills real child processes at swap fence checkpoints while they hold a Rust store and writes swap records under a shared process-wide addon configuration
+test/engine-swap-run-postgres.serial.test.ts	global-state	global-state: creates isolated PostgreSQL primaries and real Rust shadow stores while setting process-wide swap route and follow-rig state
+test/engine-swap-run.serial.test.ts	global-state	global-state: selects a test part and runs real PGLite primary/Rust shadow swaps that hold process-wide route and fence state
+test/google-status-linked-sources-refusal.serial.test.ts	R2	R2: mock.module replaces engine-factory before importing the Google command, and the fixture scopes GBRAIN_HOME around one connected PGLite engine
+test/openclaw-skill-plugin-session-classes.serial.test.ts	global-state	global-state: invokes real gbrain and OpenClaw CLI children that share durable plugin state, catalog files and state-lock fixtures
+test/openclaw-skill-plugin-session-state.serial.test.ts	global-state	global-state: holds and recovers durable OpenClaw state locks while real CLI children update the same plugin state fixture
+test/openclaw-skill-plugin.serial.test.ts	global-state	global-state: starts Node plugin subprocesses and real CLI children against durable plugin catalogs, sockets and lock files
+test/rust-brain-migrate-commands.serial.test.ts	global-state	global-state: runs real CLI migration children in one temporary Rust brain home whose schema and content are advanced in command order
+test/rust-cli-register-client.serial.test.ts	global-state	global-state: runs real CLI registration children against paired temporary PGLite and Rust homes, then reads the persisted client records
+test/rust-engine-lock-owner.serial.test.ts	global-state	global-state: rewrites process.argv while electing owner sockets and exercising process-wide readiness/lock ownership state
+test/rust-export.serial.test.ts	global-state	global-state: runs real export CLI children over paired temporary brains whose fixture corpus and output directories are compared as one sequence
+test/rust-init-db-only.serial.test.ts	global-state	global-state: spawns CLI init children that create and drop isolated PostgreSQL and Rust homes while consuming process-wide database configuration
+test/rust-owner-notsent-rerun.serial.test.ts	global-state	global-state: coordinates real owner and writer child processes through a held forwarded-settings preload and a shared Rust owner socket
+test/rust-raw-read-refusal.serial.test.ts	global-state	global-state: runs real CLI children against one freshly initialized Rust brain and asserts the refusing command leaves that store unchanged
