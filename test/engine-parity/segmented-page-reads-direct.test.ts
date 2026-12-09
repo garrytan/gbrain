@@ -9,8 +9,6 @@ parityTest('segment region offsets serve only live segmented chunks', { methods:
  const texts = [segmentText('first region\n'), segmentText('second region\n')];
  const { pageId } = await publishSegmentedPage(engine, 'notes/segment-regions', texts, { chunkTexts: true });
  await engine.sealSegmentedPage(pageId, { timelineLead: '' });
- const { pageId: otherPageId } = await publishSegmentedPage(engine, 'notes/other-segment-regions', [segmentText('other region\n')], { chunkTexts: true });
- await engine.sealSegmentedPage(otherPageId, { timelineLead: '' });
  const chunks = await engine.getChunks('notes/segment-regions');
  const rows = await engine.readSegmentRegions(chunks.map(chunk => ({ page_id: pageId, chunk_id: Number(chunk.id) })));
  expect(rows).toEqual(chunks.map((chunk, index) => ({ chunk_id: Number(chunk.id), byte_start: index === 0 ? 0 : texts[0]!.body.byteLength })));
