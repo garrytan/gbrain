@@ -940,7 +940,6 @@ src/core/cycle/extract-atoms.ts#runPhaseExtractAtoms	catch_empty	2
 src/core/cycle/extract-atoms.ts#runPhaseExtractAtoms>recordItemFailureCount	capability_refusal_swallowed	1
 src/core/cycle/extract-atoms.ts#tombstonedTranscriptsForHashes	capability_refusal_swallowed	1
 src/core/cycle/filing-rules.ts#loadFromCandidates	catch_empty	1
-src/core/cycle/filing-rules.ts#resolveBrainRepoPath	capability_refusal_swallowed	1
 src/core/cycle/filing-rules.ts#resolveBrainRepoPath	catch_empty	1
 src/core/cycle/grade-takes.ts#GradeTakesPhase.process	capability_refusal_swallowed	1
 src/core/cycle/grade-takes.ts#GradeTakesPhase.process	promise_catch_empty	1
