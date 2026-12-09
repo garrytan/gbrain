@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 854/1094
+# covered: 865/1105
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -107,6 +107,7 @@
 # exact_identity_candidates: 1/1
 # relational_page_reads: 5/5
 # attendance_matches: 1/1
+# segmented_import: 11/11
 # purge_trust_proposals_direct: 1/1
 # access_member_insert_direct: 1/1
 # rename_alias_direct: 1/1
@@ -312,7 +313,7 @@ listPurgeClaimTakes	page_purge_reads_direct	yes	1	no	yes	yes	serves
 listPurgeSegmentClaims	page_purge_reads_direct	yes	1	no	yes	yes	serves
 listQueuedPagePurges	page_purge_reads_direct	yes	1	no	yes	yes	serves
 listPageLinkStreams	page_purge_reads_direct	yes	1	no	yes	yes	serves
-insertPageFactPurges	page_purge_reads_direct	yes	1	no	yes	yes	serves
+insertPageFactPurges	page_purge_reads_direct	yes	2	no	yes	yes	serves
 listPageVersionBodiesForPurge	page_purge_reads_direct	yes	1	no	yes	yes	serves
 readPurgePageBody	page_purge_reads_direct	yes	1	no	yes	yes	serves
 listPageMirrorFacts	page_purge_reads_direct	yes	1	no	yes	yes	serves
@@ -513,6 +514,17 @@ readPageDateFieldsByIds	relational_page_reads	yes	1	no	yes	yes	serves
 readPageSynopses	relational_page_reads	yes	1	no	yes	yes	serves
 readSeedTitleSlugs	relational_page_reads	yes	1	no	yes	yes	serves
 listAttendanceMatches	attendance_matches	yes	1	no	yes	yes	serves
+claimSegmentedProjection	segmented_import	yes	1	no	yes	yes	serves
+renewSegmentedProjectionClaim	segmented_import	yes	1	no	yes	yes	serves
+releaseSegmentedProjectionClaim	segmented_import	yes	1	no	yes	yes	serves
+readChunkInputHashes	segmented_import	yes	1	no	yes	yes	serves
+clearCodeEdgesLeavingChunks	segmented_import	yes	2	no	yes	yes	serves
+listGlobalPurgeWithdrawals	segmented_import	yes	2	no	yes	yes	serves
+listOriginClaims	segmented_import	yes	1	no	yes	yes	serves
+lockBodyStagingState	segmented_import	yes	1	no	yes	yes	serves
+readManifestSeqAt	segmented_import	yes	1	no	yes	yes	serves
+readSegmentedProjectionPage	segmented_import	yes	1	no	yes	yes	serves
+retireStaleSegmentChunks	segmented_import	yes	1	no	yes	yes	serves
 deletePurgedPageTrustProposals	purge_trust_proposals_direct	yes	2	no	yes	yes	serves
 insertAccessMember	access_member_insert_direct	yes	2	no	yes	yes	serves
 recordRenameAlias	rename_alias_direct	yes	2	no	yes	yes	serves
@@ -630,7 +642,7 @@ readAdmittedWriteRequests	sync_admission_direct	yes	1	no	yes	yes	serves
 writeSyncAdmissionStamp	sync_admission_direct	yes	2	no	yes	yes	serves
 readSyncAdmissionEffects	sync_admission_direct	yes	1	no	yes	yes	serves
 listLivePageTitles	fact_write_reads_direct	yes	1	no	yes	yes	serves
-computeFactFingerprints	fact_write_reads_direct	yes	1	no	yes	yes	serves
+computeFactFingerprints	fact_write_reads_direct	yes	2	no	yes	yes	serves
 readReceiptBudget	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 listCompactableReceipts	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 listCapacityCounters	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
@@ -919,13 +931,13 @@ getPage	pages	yes	83	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	297	yes	yes	yes	serves
+putPage	pages	yes	300	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	80	yes	yes	yes	serves
+softDeletePage	pages	yes	82	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	10	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
@@ -980,9 +992,9 @@ slugsEndingIn	search_reads	yes	2	no	yes	yes	serves
 generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
-upsertChunks	chunks	yes	27	yes	yes	yes	serves
+upsertChunks	chunks	yes	30	yes	yes	yes	serves
 sealChunks	chunks	yes	32	no	yes	yes	serves
-getChunks	chunks	yes	28	yes	yes	yes	serves
+getChunks	chunks	yes	30	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
 countStaleChunks	chunks	yes	7	no	yes	yes	serves
@@ -1106,7 +1118,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	42	yes	yes	yes	serves
-insertFacts	facts	yes	28	no	yes	yes	serves
+insertFacts	facts	yes	29	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	9	no	yes	yes	serves
 listFactsByEntity	facts	yes	16	yes	yes	yes	serves
@@ -1122,15 +1134,15 @@ getFactsHealth	facts	yes	2	yes	yes	yes	serves
 allocateBodyOccurrenceIds	segmented_body	yes	13	no	yes	yes	serves
 stageSegmentTexts	segmented_body	yes	13	no	yes	yes	serves
 readSegmentTexts	segmented_body	yes	4	no	yes	yes	serves
-stageManifestRows	segmented_body	yes	14	no	yes	yes	serves
+stageManifestRows	segmented_body	yes	15	no	yes	yes	serves
 readManifest	segmented_body	yes	7	no	yes	yes	serves
 readSegmentedEmbedPage	segmented_body	no	0	no	-	-	-
-stageSegmentChunks	segmented_body	yes	8	no	yes	yes	serves
-createSegmentedPageShell	segmented_body	yes	19	no	yes	yes	serves
-flipBodyGeneration	segmented_body	yes	24	no	yes	yes	serves
+stageSegmentChunks	segmented_body	yes	9	no	yes	yes	serves
+createSegmentedPageShell	segmented_body	yes	21	no	yes	yes	serves
+flipBodyGeneration	segmented_body	yes	26	no	yes	yes	serves
 sealSegmentedPage	segmented_body	yes	6	no	yes	yes	serves
-openBodyStaging	segmented_body	yes	15	no	yes	yes	serves
-setBodyStagingState	segmented_body	yes	13	no	yes	yes	serves
+openBodyStaging	segmented_body	yes	16	no	yes	yes	serves
+setBodyStagingState	segmented_body	yes	14	no	yes	yes	serves
 sweepSegments	segmented_body	yes	1	no	yes	yes	refuses:page_body
 readSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 upsertSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
@@ -1186,14 +1198,14 @@ takePageEmbeddingLease	cycle_locks	no	0	no	-	-	-
 renewPageEmbeddingLease	cycle_locks	no	0	no	-	-	-
 releasePageEmbeddingLease	cycle_locks	no	0	no	-	-	-
 runMigration	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
-executeRaw	raw_sql	yes	7	yes	yes	yes	refuses:raw_sql
+executeRaw	raw_sql	yes	8	yes	yes	yes	refuses:raw_sql
 executeRawDirect	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 keywordBoundedRead	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
-addCodeEdges	code_edges	yes	3	yes	yes	yes	serves
+addCodeEdges	code_edges	yes	5	yes	yes	yes	serves
 deleteCodeEdgesForChunks	code_edges	yes	1	no	yes	yes	serves
 getCallersOf	code_edges	yes	3	no	yes	yes	serves
 getCalleesOf	code_edges	yes	2	yes	yes	yes	serves
-getEdgesByChunk	code_edges	yes	2	no	yes	yes	serves
+getEdgesByChunk	code_edges	yes	4	no	yes	yes	serves
 getCodeTraversalCache	code_edges	yes	4	no	yes	yes	refuses:code_edges
 putCodeTraversalCache	code_edges	yes	4	no	yes	yes	refuses:code_edges
 clearCodeTraversalCache	code_edges	yes	2	no	yes	yes	refuses:code_edges

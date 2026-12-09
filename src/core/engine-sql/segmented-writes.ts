@@ -169,7 +169,7 @@ export async function readSegmentedProjectionPage(tx: Raw, sourceId: string, slu
 
 /**
  * Deletes up to $4 chunk rows of page $1 that generation $2 (live occurrences $3) does not hold. The inner select is
- * page-body/projection.ts STALE_CHUNKS_SQL, written out (test/engine-parity/segmented-projection-claims.test.ts checks it).
+ * page-body/projection.ts STALE_CHUNKS_SQL, written out (test/segmented-import-sql-pin.test.ts checks it).
  */
 export const RETIRE_STALE_CHUNKS_SQL = `DELETE FROM content_chunks c WHERE c.id=ANY(ARRAY(WITH RECURSIVE occ(o) AS (
     SELECT (SELECT c.occurrence_id FROM content_chunks c WHERE c.page_id=$1 AND c.occurrence_id IS NOT NULL ORDER BY c.occurrence_id LIMIT 1)

@@ -361,7 +361,6 @@ src/core/chronicle/ledger.ts	execute_raw	10	#9636: add_link carries a still-pend
 src/core/chronicle/publish.ts	execute_raw	4
 src/core/chunkers/symbol-resolver.ts	execute_raw	8
 src/core/claw-test/seed-pglite.ts	driver_call	1
-src/core/code-chunks.ts	execute_raw	3
 src/core/code-graph-readiness.ts	execute_raw	2
 src/core/code-intel/recursive-walk.ts	execute_raw	4
 src/core/code-intel/traversal-cache.ts	execute_raw	4
@@ -717,7 +716,7 @@ src/core/owned-folder/status.ts	execute_raw	1	GST-3022 owned folders, no typed e
 src/core/owner-holder.ts	execute_raw	3	GST-4658: trusted-local owner-page lookup and unique page_aliases lookup alongside identity/owner.ts; converts when owner-identity/alias reads move behind typed engine methods
 src/core/page-body/body-tiling.ts	execute_raw	3
 src/core/page-body/ingest.ts	execute_raw	3
-src/core/page-body/projection.ts	execute_raw	11
+src/core/page-body/projection.ts	execute_raw	6
 src/core/page-body/read-range.ts	execute_raw	5
 src/core/page-body/rechunk.ts	execute_raw	8
 src/core/page-body/segment-blocks.ts	execute_raw	1
@@ -727,13 +726,13 @@ src/core/page-body/segment-facts.ts	execute_raw	1
 src/core/page-body/segment-ledger.ts	execute_raw	1
 src/core/page-body/segment-rewrite.ts	execute_raw	9
 src/core/page-body/segmented-embedding.ts	execute_raw	7
-src/core/page-body/splice.ts	execute_raw	2
+src/core/page-body/splice.ts	execute_raw	1
 src/core/page-body/tail-digest.ts	execute_raw	1
 src/core/page-embedding-budget.ts	execute_raw	7
 src/core/page-embedding-lease.ts	execute_raw	1
 src/core/page-searchability.ts	execute_raw	3
 src/core/page-spend.ts	execute_raw	4
-src/core/page-state/contextual-proof.ts	execute_raw	3
+src/core/page-state/contextual-proof.ts	execute_raw	2
 src/core/page-state/credential-reseal.ts	execute_raw	6
 src/core/page-state/guards.ts	execute_raw	11
 src/core/page-state/history-prune.ts	execute_raw	4	#9737 history prune preview: lists inline versions and their pages for the selection, the brain id the plan_hash binds and the sources a bare slug names; the page-state area is still raw SQL (versions.ts) and converts with it
@@ -866,7 +865,7 @@ src/core/persistence/mirror-read-only.ts	execute_raw	2
 src/core/persistence/moved-pages.ts	execute_raw	7	GST-3623: readMoveCandidates reads the live pages a ghost may have moved to (by file name, renamed path or blob path) in one query; the moved-pages area is still raw SQL and converts with it
 src/core/persistence/noop-kernel.ts	execute_raw	2
 src/core/persistence/onboarding.ts	execute_raw	1
-src/core/persistence/origin-guard.ts	execute_raw	9
+src/core/persistence/origin-guard.ts	execute_raw	7
 src/core/persistence/origin-index.ts	execute_raw	5
 src/core/persistence/origin-twins.ts	execute_raw	1
 src/core/persistence/orphan-bindings.ts	execute_raw	2
@@ -915,7 +914,7 @@ src/core/persistence/resolve-paths.ts	execute_raw	5
 src/core/persistence/rows-behind.ts	execute_raw	4
 src/core/persistence/schema-admission.ts	execute_raw	3
 src/core/persistence/searchable.ts	execute_raw	2
-src/core/persistence/segmented-apply.ts	execute_raw	9
+src/core/persistence/segmented-apply.ts	execute_raw	8
 src/core/persistence/segmented-mirror-gate.ts	execute_raw	1
 src/core/persistence/semantic-pages.ts	execute_raw	2
 src/core/persistence/skill-activation.ts	execute_raw	12

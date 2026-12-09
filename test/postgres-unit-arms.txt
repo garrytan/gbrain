@@ -347,8 +347,10 @@ test/engine-parity/search-reads.test.ts
 test/engine-parity/search-telemetry-direct.test.ts
 test/engine-parity/search.test.ts
 test/engine-parity/segmented-body.test.ts
+test/engine-parity/segmented-import-guards.test.ts
 test/engine-parity/segmented-page-mutations-direct.test.ts
 test/engine-parity/segmented-page-reads-direct.test.ts
+test/engine-parity/segmented-projection-claims.test.ts
 test/engine-parity/setup-identity.test.ts
 test/engine-parity/shared-serving-epoch-direct.test.ts
 test/engine-parity/shared-sources-direct.test.ts
@@ -1061,6 +1063,7 @@ test/search/rerank-gate-telemetry.test.ts
 test/secret-store-backup.test.ts
 test/secret-store-purge.test.ts
 test/secret-store.test.ts
+test/segmented-import-sql-pin.test.ts
 test/segmented-untiled-hold-gst1209.test.ts
 test/serve-head-watcher-managed.serial.test.ts
 test/serve-http-access.test.ts

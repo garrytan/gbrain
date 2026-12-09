@@ -60,6 +60,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // Typed relational, identity and trust reads (part 5b-05).
   'listOwnerTierFacts', 'listFenceRowTrust', 'listExactIdentityCandidates', 'readAdmittedPageRefs', 'readAdmittedPageDateFields',
   'readPageDateFieldsByIds', 'readPageSynopses', 'readSeedTitleSlugs', 'listAttendanceMatches',
+  // Typed segmented and code import members (part 5b-06).
+  'claimSegmentedProjection', 'clearCodeEdgesLeavingChunks', 'listGlobalPurgeWithdrawals', 'listOriginClaims', 'lockBodyStagingState', 'readChunkInputHashes', 'readManifestSeqAt', 'readSegmentedProjectionPage', 'releaseSegmentedProjectionClaim', 'renewSegmentedProjectionClaim', 'retireStaleSegmentChunks',
   // The import path's typed reads (part A), each the statement a raw executeRaw call ran on master:
   // sources (engine-sql/sources.ts): the resolver's local-path, routing, default-split and one-row reads, the active-source configs that scope a legacy remote caller, and the folder-import stamp.
   'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'listActiveSourceConfigs', 'markSourceSynced',

@@ -144,6 +144,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   exact_identity_candidates: ['listExactIdentityCandidates'],
   relational_page_reads: ['readAdmittedPageRefs', 'readAdmittedPageDateFields', 'readPageDateFieldsByIds', 'readPageSynopses', 'readSeedTitleSlugs'],
   attendance_matches: ['listAttendanceMatches'],
+  segmented_import: ['claimSegmentedProjection', 'clearCodeEdgesLeavingChunks', 'listGlobalPurgeWithdrawals', 'listOriginClaims', 'lockBodyStagingState', 'readChunkInputHashes', 'readManifestSeqAt', 'readSegmentedProjectionPage', 'releaseSegmentedProjectionClaim', 'renewSegmentedProjectionClaim', 'retireStaleSegmentChunks'],
   purge_trust_proposals_direct: ['deletePurgedPageTrustProposals'],
   access_member_insert_direct: ['insertAccessMember'],
   rename_alias_direct: ['recordRenameAlias'],

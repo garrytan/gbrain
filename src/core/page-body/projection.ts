@@ -94,7 +94,7 @@ async function retireStaleChunks(engine: BrainEngine, ref: { sourceId: string; s
   for (;;) {
     const deleted = await engine.transaction(async tx => {
       await tx.lockPageKeys([ref]);
-      const page = await tx.readSegmentedPageHead(pageId);
+      const [page] = await tx.executeRaw<{ body_generation: number | string; body_storage: string }>('SELECT body_generation, body_storage FROM pages WHERE id=$1', [pageId]);
       if (page?.body_storage !== 'segmented' || Number(page.body_generation) !== generation) return null;
       return tx.retireStaleSegmentChunks(pageId, generation, live, PROJECTION_RETIRE_MAX_ROWS);
     });

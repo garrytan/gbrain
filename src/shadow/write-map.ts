@@ -182,6 +182,11 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   createVersion: { tables: ['page_versions'], plan: (a) => [child('page_versions', a[0], a[1]?.sourceId, true)] },
   // Relation-level: no stable selector on the member's arguments
   applyIdentityDecisions: { tables: ['entity_identities', 'entity_identity_reviews'] },
+  clearCodeEdgesLeavingChunks: { tables: ['code_edges_chunk', 'code_edges_symbol', 'content_chunks'] },
+  retireStaleSegmentChunks: { tables: ['content_chunks', 'code_edges_chunk', 'code_edges_symbol'] },
+  claimSegmentedProjection: { tables: ['page_projection_jobs'] },
+  renewSegmentedProjectionClaim: { tables: ['page_projection_jobs'] },
+  releaseSegmentedProjectionClaim: { tables: ['page_projection_jobs'] },
   addCodeEdges: { tables: ['code_edges_chunk', 'code_edges_symbol'] },
   deleteCodeEdgesForChunks: { tables: ['code_edges_chunk', 'code_edges_symbol'] },
   ownerOnlyMarkTriggers: { tables: ['owner_only_marks'], plan: (a) => (a[0]?.ensure ? null : []) },

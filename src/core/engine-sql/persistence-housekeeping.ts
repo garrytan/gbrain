@@ -229,7 +229,7 @@ export function residentWindowCtesFragment(cursor: Pick<ProjectionScanCursor, 'a
 // ---------------------------------------------------------------------------------------------------------------------
 // The segmented projector's claim on its page's queue row (page-body/projection.ts). The statements are the ones the
 // projector sent through `executeRaw`, with SEGMENTED_PROJECTION_CLAIM and SEGMENTED_PROJECTION_LEASE_SECONDS
-// (page-state/projections.ts) written out; test/engine-parity/segmented-projection-claims.test.ts checks both.
+// (page-state/projections.ts) written out; test/segmented-import-sql-pin.test.ts checks both.
 
 /** `claimSegmentedProjection`: $1 source id, $2 slug, $3 the claim. No row when the page has no queued job. */
 export const CLAIM_SEGMENTED_PROJECTION_SQL = `WITH claimed AS (UPDATE page_projection_jobs SET reason=$3, updated_at=clock_timestamp()
