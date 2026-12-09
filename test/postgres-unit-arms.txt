@@ -1335,3 +1335,5 @@ test/engine-parity/writer-admin.test.ts
 test/engine-parity/writer-registration.test.ts
 test/engine-parity/writer-release-direct.test.ts
 test/engine-parity/writer-status.test.ts
+test/engine-parity/part6-chunks-proof.test.ts
+test/engine-parity/part6-sources-proof.test.ts

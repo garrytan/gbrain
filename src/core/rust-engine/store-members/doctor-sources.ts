@@ -4,11 +4,11 @@
  *
  * The store answers every source once; each variant filters and projects those rows as its statement did. What the
  * store keeps no column for reads as the column's default: `last_commit`, `newest_content_at` and the `upstream_*`
- * columns are null, `managed` is false and the checkout root is the source's own path, no worktree binding or
- * guest_sources row exists, and no writer sets a source's contextual retrieval mode, so the synopsis list is empty.
+ * columns are null, `managed` is false and the checkout root is the source's own path, without worktree bindings.
+ * listGuestSourceRows reads guest fields separately. The synopsis projection currently answers empty.
  * Unordered statements answer by id.
  */
-import type { BrainEngine } from '../../engine.ts';
+import type { BrainEngine, GuestSourceLookupRow } from '../../engine.ts';
 import type { DoctorSourceRows, DoctorSourceScope, DoctorSourceVariant } from '../../engine-sql/doctor-sources.ts';
 import { isConnectorSourceKind } from '../../persistence/connector-kinds.ts';
 import { sourceConfigText } from '../../source-rows.ts';
@@ -82,10 +82,18 @@ export const readDoctorSources: Member<'readDoctorSources'> = async (brain, vari
   return project(rows, scope) as never;
 };
 
-/** No guest_sources table: only a config marks a guest source, and there is no writer list or ceiling. */
+/** Config-marked guests and persisted guest rows, including each row's writer list and trust ceiling. */
 export const listGuestSourceRows: Member<'listGuestSourceRows'> = async (brain) => {
-  const rows = await storeCall({ member: 'listGuestSourceRows' }, () => brain.listDoctorSources()) as StoreSource[];
-  return rows.filter((s) => sourceConfigText(s.config, 'guest') === 'true').map((s) => ({ id: s.id, local_path: s.local_path, config: s.config, writers: null, ceiling: null }));
+  const context = { member: 'listGuestSourceRows' };
+  const rows = await storeCall(context, () => brain.listDoctorSources()) as StoreSource[];
+  const guests = [];
+  for (const source of rows) {
+    const guest = await storeCall(context, () => brain.readGuestSourceRow(source.id)) as GuestSourceLookupRow;
+    if (sourceConfigText(source.config, 'guest') !== 'true' && guest.source_id === null) continue;
+    guests.push({ id: source.id, local_path: source.local_path, config: source.config,
+      writers: guest.writers, ceiling: guest.trust_ceiling });
+  }
+  return guests;
 };
 
 /** No worktree binding exists, so only live sources' own paths are roots. */

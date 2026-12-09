@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 1288/2249
+# covered: 1300/2249
 # part5_prerequisite_dream_config_direct: 4/4
 # part5_prerequisite_wake_forget_direct: 5/5
 # part5_prerequisite_access_credentials_direct: 9/9
@@ -177,10 +177,10 @@
 # part5_prerequisite_chunks: 0/1
 # part6_cycle_read: 2/3
 # part6_decide: 0/2
-# part6_doctor: 81/183
+# part6_doctor: 87/183
 # part6_doctor_tally: 0/3
 # part6_embed_stale: 0/8
-# part6_engine_surface: 147/337
+# part6_engine_surface: 153/337
 # part6_facts_statement: 6/129
 # part6_fence_projection: 0/2
 # part6_governance: 11/30
@@ -872,15 +872,15 @@ listManagedSyncCursorFailureRows	part6_doctor	yes	2	no	yes	yes	serves
 listManagedSyncOrphanRowsets	part6_doctor	yes	2	no	yes	yes	serves
 listDurableManagedSyncFailureKeys	part6_doctor	yes	2	no	yes	yes	serves
 readDoctorSources	part6_doctor	no	0	no	-	-	-
-listGuestSourceRows	part6_doctor	no	0	no	-	-	-
-listCheckoutRoots	part6_doctor	no	0	no	-	-	-
-listPendingRoster	part6_doctor	no	0	no	-	-	-
-countDefaultSourceFiles	part6_doctor	no	0	no	-	-	-
-listAdoptedSkillPackSourceIds	part6_doctor	no	0	no	-	-	-
+listGuestSourceRows	part6_doctor	yes	1	no	yes	yes	serves
+listCheckoutRoots	part6_doctor	yes	1	no	yes	yes	serves
+listPendingRoster	part6_doctor	yes	1	no	yes	yes	serves
+countDefaultSourceFiles	part6_doctor	yes	1	no	yes	yes	serves
+listAdoptedSkillPackSourceIds	part6_doctor	yes	1	no	yes	yes	serves
 listPersistentWriterContention	part6_doctor	no	0	no	-	-	-
 countRowTrustTiers	part6_doctor	no	0	no	-	-	-
 listTrustColumns	part6_doctor	no	0	no	-	-	-
-listTrustClaimTargets	part6_doctor	no	0	no	-	-	-
+listTrustClaimTargets	part6_doctor	yes	1	no	yes	yes	serves
 countClaimLiftedRows	part6_doctor	no	0	no	-	-	-
 readBudgetLedgerDay	part6_doctor	yes	1	no	yes	yes	serves
 countLiveSegmentedPages	part6_doctor_tally	no	0	no	-	-	-
@@ -923,14 +923,14 @@ readSourceSyncShape	part6_engine_surface	no	0	no	-	-	-
 readNotifierFirstDue	part6_engine_surface	no	0	no	-	-	-
 readDrainHolderProgress	part6_engine_surface	no	0	no	-	-	-
 listSourcePathRows	part6_engine_surface	no	0	no	-	-	-
-listStaleSyncSourceIds	part6_engine_surface	no	0	no	-	-	-
-readSoleSourceId	part6_engine_surface	no	0	no	-	-	-
-lockAllSourceRows	part6_engine_surface	no	0	no	-	-	-
+listStaleSyncSourceIds	part6_engine_surface	yes	1	no	yes	yes	serves
+readSoleSourceId	part6_engine_surface	yes	1	no	yes	yes	serves
+lockAllSourceRows	part6_engine_surface	yes	1	no	yes	yes	serves
 isSourceClaimed	part6_engine_surface	no	0	no	-	-	-
-readSourceChunkerVersion	part6_engine_surface	no	0	no	-	-	-
-setSourceChunkerVersion	part6_engine_surface	no	0	no	-	-	-
+readSourceChunkerVersion	part6_engine_surface	yes	1	no	yes	yes	serves
+setSourceChunkerVersion	part6_engine_surface	yes	1	no	yes	yes	serves
 advanceSourceCommit	part6_engine_surface	yes	1	no	yes	yes	serves
-writeSourceUpstreamObservation	part6_engine_surface	no	0	no	-	-	-
+writeSourceUpstreamObservation	part6_engine_surface	yes	1	no	yes	yes	serves
 readPageIdentity	part6_engine_surface	no	0	no	-	-	-
 readSourceLastCommit	part6_engine_surface	yes	1	no	yes	yes	serves
 readReasonPurgeTombstones	part6_engine_surface	no	0	no	-	-	-

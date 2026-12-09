@@ -110,6 +110,8 @@ const OOS = {
 } as const;
 
 export const DOMAIN_OF: Record<string, string> = {
+  "readSourceChunkerVersion": "out-of-scope:sources (member=readSourceChunkerVersion; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part6-chunks-proof.test.ts:8)",
+  "setSourceChunkerVersion": "out-of-scope:sources (member=setSourceChunkerVersion; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part6-chunks-proof.test.ts:8)",
   'abortPurgedStagings': OOS.factPurgeSites,
   'addPersistenceCounters': OOS.writerRelease,
   'bumpSourcePurgeEpoch': OOS.beliefPurge,
