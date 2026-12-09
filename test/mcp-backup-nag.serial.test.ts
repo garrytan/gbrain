@@ -73,7 +73,6 @@ const engineStub = {
   readRowTrustRows: async () => [],
   resolveCaseSensitiveAliases: async () => [],
   findPagesByTitles: async () => [],
-  countBrainLivePages: async () => 0,
   executeRaw: async (sql: string) => {
     rawCalls.push(String(sql));
     // The maturity aggregate needs a row, even when the brain is empty.
