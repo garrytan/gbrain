@@ -30,8 +30,10 @@ import {
   SUPPORTED_RELAY_HARNESSES,
 } from '../relay/listener.ts';
 import { startRelayMcpServer } from '../relay/mcp-server.ts';
+import { relaySanitize } from '../relay/sanitize.ts';
+import { isRfc3339DateTime, validateIntentPayload } from '../relay/schema.ts';
 import { openRelayStore, resolveDefaultRelayDbPath, resolveDefaultRelayDir } from '../relay/store.ts';
-import type { RelayRole } from '../relay/types.ts';
+import type { HomeworkSyncEnvelope, RelayRole, VideoPermissionDecidedBy, VideoPermissionDecision } from '../relay/types.ts';
 import { createUpstreamIpcClient, startUpstreamIpcServer } from '../relay/upstream-ipc.ts';
 import { ensureCatalogSigningKey, refreshSignedCatalog } from '../relay/youtube-catalog.ts';
 
@@ -134,6 +136,8 @@ Subcommands:
   canary             Run the release-SHA isolation canary and record receipt
   catalog-refresh    Build & Ed25519-sign a per-age-band YouTube UULF watch catalog
   sync-decision      Ingest one GHome decisionSyncCommand / bobochangDecisionSyncCommand payload
+  homework-push      Push a sanitized per-child Schoology/parent homework snapshot into relay.sqlite
+  digest-list        List stored detailed activity digests for a child profile
   status             Show relay upstream status, active tokens, and canary certification
 
 Key flags:
@@ -152,6 +156,9 @@ Key flags:
                    [--blocked-keywords <csv>] [--daily-limit <min>] [--key-path <file>] [--out <file>]
                    [--version <ver>] [--ttl-hours <n>] [--require-mfk] [--min-duration <sec>] [--no-store] --json
   sync-decision:   [--file <json>] [--queue-id <id>] [--op-id <id>] [--action <act>] [--decision <yes|no|delegated>]
+                   [--bobochang-decision <approved_by_dad|declined_by_dad|...>] [--reply-message <text>] [--video-id <id>]
+  homework-push:   --file <json> [--direct] [--db-path <file>] [--socket <sock>] [--secret-path <file>] [--json]
+  digest-list:     --child <id> [--since <iso>] [--until <iso>] [--limit <1..100>] [--db-path <file>] [--json]
                    [--resolved-at <iso>] [--undoable-until <iso>] [--parent-note <text>]
                    [--resolved-path <file>] [--policy-file <file>] [--direct] --json
   status:          [--harness openclaw] [--host <ip>] [--port <n>] [--allow-public-bind]
@@ -490,13 +497,7 @@ async function runSyncDecision(args: string[]): Promise<void> {
   let entry: GHomeResolvedEntry;
 
   if (filePath) {
-    let rawParsed: unknown;
-    try {
-      rawParsed = JSON.parse(readFileSync(filePath, 'utf8'));
-    } catch (err) {
-      throw new Error(`Invalid JSON in --file ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    entry = parseStrictPushDecisionEntry(rawParsed);
+    entry = parseStrictPushDecisionEntry(readJsonFileOrThrow(filePath));
   } else {
     const queueId = readFlagValue(args, '--queue-id');
     if (!queueId) {
@@ -511,6 +512,15 @@ async function runSyncDecision(args: string[]): Promise<void> {
     ) {
       throw new Error('--decision must be yes, no, or delegated');
     }
+    const rawV11Decision = readFlagValue(args, '--bobochang-decision');
+    const validV11 = ['approved_by_dad', 'declined_by_dad', 'approved_by_ai', 'declined_by_ai', 'awaiting_parent'];
+    if (rawV11Decision !== undefined && !validV11.includes(rawV11Decision)) {
+      throw new Error(`--bobochang-decision must be one of ${validV11.join(', ')}`);
+    }
+    const rawDecidedBy = readFlagValue(args, '--decided-by');
+    if (rawDecidedBy !== undefined && rawDecidedBy !== 'parent' && rawDecidedBy !== 'ai_policy') {
+      throw new Error('--decided-by must be parent or ai_policy');
+    }
     entry = {
       queue_id: queueId,
       op_id: readFlagValue(args, '--op-id') ?? null,
@@ -519,6 +529,11 @@ async function runSyncDecision(args: string[]): Promise<void> {
       resolved_at: readFlagValue(args, '--resolved-at') ?? new Date().toISOString(),
       undoable_until: readFlagValue(args, '--undoable-until') ?? null,
       parent_note: readFlagValue(args, '--parent-note') ?? null,
+      bobochang_decision: rawV11Decision as VideoPermissionDecision | undefined,
+      decided_by: rawDecidedBy as VideoPermissionDecidedBy | undefined,
+      reply_message: readFlagValue(args, '--reply-message') ?? null,
+      video_id: readFlagValue(args, '--video-id') ?? null,
+      pin_verified: hasFlag(args, '--pin-verified') ? true : undefined,
     };
   }
 
@@ -545,6 +560,98 @@ async function runSyncDecision(args: string[]): Promise<void> {
     await emitOutput(jsonMode, { queue_id: entry.queue_id, outcome }, `sync-decision ${entry.queue_id}: ${outcome}`);
   } finally {
     directStore?.close();
+  }
+}
+
+function readJsonFileOrThrow(filePath: string): unknown {
+  let rawText: string;
+  try {
+    rawText = readFileSync(filePath, 'utf8');
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : 'read_error';
+    throw new Error(`Unable to read --file ${filePath} (${code})`);
+  }
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    throw new Error(`Invalid JSON in --file ${filePath}`);
+  }
+}
+
+async function runHomeworkPush(args: string[]): Promise<void> {
+  const jsonMode = isJsonMode(args);
+  const direct = hasFlag(args, '--direct');
+  const filePath = readFlagValue(args, '--file');
+  if (!filePath) {
+    throw new Error('gbrain relay homework-push requires --file <json>');
+  }
+  const rawParsed = readJsonFileOrThrow(filePath);
+  const valid = validateIntentPayload('bobochang.homework.sync.v1', 'response', rawParsed);
+  if (!valid.ok) {
+    throw new Error(`Invalid homework snapshot: ${valid.message}`);
+  }
+  if (!relaySanitize(rawParsed, 'outbound').ok) {
+    throw new Error('Refusing secret- or path-bearing homework snapshot');
+  }
+  const snapshot = rawParsed as HomeworkSyncEnvelope;
+  const directStore = direct ? openStoreFromArgs(args) : null;
+  try {
+    const stored = directStore
+      ? directStore.putHomeworkSnapshot(snapshot)
+      : await createUpstreamIpcClient(defaultSocketPaths(args)).putHomeworkSnapshot(snapshot);
+    await emitOutput(
+      jsonMode,
+      {
+        ok: true,
+        child_id: stored.child_id,
+        synced_at_iso: stored.synced_at_iso,
+        assignment_count: stored.assignments.length,
+      },
+      `Pushed ${stored.assignments.length} sanitized homework assignments for ${stored.child_id} (synced ${stored.synced_at_iso})`,
+    );
+  } finally {
+    directStore?.close();
+  }
+}
+
+async function runDigestList(args: string[]): Promise<void> {
+  const jsonMode = isJsonMode(args);
+  const childId = readFlagValue(args, '--child');
+  if (!childId) {
+    throw new Error('gbrain relay digest-list requires --child <id>');
+  }
+  const sinceIso = readFlagValue(args, '--since');
+  if (sinceIso !== undefined && !isRfc3339DateTime(sinceIso)) {
+    throw new Error('--since must be an RFC-3339 date-time string');
+  }
+  const untilIso = readFlagValue(args, '--until');
+  if (untilIso !== undefined && !isRfc3339DateTime(untilIso)) {
+    throw new Error('--until must be an RFC-3339 date-time string');
+  }
+  const limit = parseOptionalInt(readFlagValue(args, '--limit'), '--limit') ?? 20;
+  if (limit < 1 || limit > 100) {
+    throw new Error('--limit must be an integer between 1 and 100');
+  }
+  const store = openStoreFromArgs(args);
+  try {
+    const digests = store.listActivityDigests({
+      child_id: childId,
+      since_iso: sinceIso,
+      until_iso: untilIso,
+      limit,
+    });
+    const human =
+      digests.length === 0
+        ? `No detailed activity digests found for ${childId}.`
+        : digests
+            .map(
+              (d) =>
+                `${d.digest_id}  ${d.window_start_iso}..${d.window_end_iso}  band=${d.child_age_band}  watch=${d.total_watch_minutes}m`,
+            )
+            .join('\n');
+    await emitOutput(jsonMode, { child_id: childId, digests }, human);
+  } finally {
+    store.close();
   }
 }
 
@@ -620,12 +727,18 @@ export async function runRelayCommand(args: string[]): Promise<void> {
     case 'sync-decision':
       await runSyncDecision(rest);
       return;
+    case 'homework-push':
+      await runHomeworkPush(rest);
+      return;
+    case 'digest-list':
+      await runDigestList(rest);
+      return;
     case 'status':
       await runStatus(rest);
       return;
     default:
       throw new Error(
-        `Unknown relay subcommand "${sub}". Run 'gbrain relay --help' for serve, listen, token, canary, catalog-refresh, sync-decision, status.`,
+        `Unknown relay subcommand "${sub}". Run 'gbrain relay --help' for serve, listen, token, canary, catalog-refresh, sync-decision, homework-push, digest-list, status.`,
       );
   }
 }
