@@ -579,6 +579,13 @@ After approval: scrub `$EMIT_P6`, stage under `$STAGE_ROOT/phase6/media/x/<handl
 2. Path 1 Google connector: confirm `gbrain google status` (never promise live sync for offline archives).
 3. Report only skills installed on this host.
 
+## Remote / Thin-Client Mode
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). Host-only CLI commands are available **only** when `transport === "local"`. When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite, never touch `~/.gbrain`, and never attempt local DB bootstrap or `gbrain init`.
+- **Destination & capability check:** replace host-only `gbrain config get brain.audience` with `gbrain whoami --json`. Confirm `scopes` includes `"write"`, `write_source !== null`, and `available_operations` includes `put_page`, `append_page`, `add_timeline_entry`, `whois`, `list_pages`, and `get_write_request`; respect `direct_write.prefixes` when non-null. If the remote workspace is shared or personal-brain ownership cannot be confirmed, **STOP** — do not import personal data.
+- **Host-only commands (`requires_local_engine`, `fix.actor: "host_admin"`):** `gbrain google setup`, `gbrain google status`, `gbrain import`, `gbrain sync`, `gbrain extract`, and `gbrain config get`/`set` cannot execute from a thin client (`gbrain stats` also requires `admin` scope, not default `memory-writer`). Surface the exact host-admin commands cleanly and stop rather than retrying locally.
+- **Degraded remote offline-export lane:** when the user supplies local offline exports (Takeout CSV/ICS/mbox or local archives) inside the client container, stage and scrub in `0700` `${GBRAIN_HOME:-$HOME}/.gbrain/cold-start-staging/` (state under `${GBRAIN_HOME:-$HOME}/.gbrain/`), show the masked preview, and file pages via remote-routable `gbrain put` / `gbrain append` / `gbrain timeline-add` (polling `gbrain write-request` on exit `10`), skipping host-only `gbrain sync` and `gbrain import`.
+
 ## Anti-Patterns
 
 - Importing personal data into a `shared` or unverified brain.

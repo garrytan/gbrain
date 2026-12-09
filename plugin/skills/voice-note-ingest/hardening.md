@@ -34,6 +34,12 @@ fidelity, redaction hygiene, exact deduplication, and verified read-back.
 | Read-back verification | `gbrain get <slug>` | `get_page` |
 | Raw audio upload (after page exists!) | `gbrain files upload-raw <audio> --page <slug> --type audio` (read camelCase `storagePath`) | **Unavailable** (`file_upload` is local-stdio-admin only -> text-only default) |
 
+### Remote Thin-Client Mode (`gbrain connect`, `transport: "oauth" | "legacy"`)
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). Host-only CLI commands are available **only** when `transport === "local"`. Do **not** assume Local CLI storage/config capabilities merely because a `gbrain` binary is on `PATH`.
+- **Storage & config are host-only (`requires_local_engine`, `fix.actor: "host_admin"`):** `gbrain storage`, `gbrain files upload-raw`, and `gbrain config set` cannot execute over remote MCP. Skip Step 6 unconditionally on thin-client transport, omit `storage_path` and audio links, and report `Raw Audio: skipped (remote thin-client / hosted transport)`. Verify extraction posture from the write receipt (`facts_backstop` / `chronicle_backstop`) and escalate host config changes to the host operator.
+- **Remotely routable filing:** transcribe and redact locally in `0700` temp space (never `~/.gbrain`); confirm `put_page`, `append_page`, `add_timeline_entry`, `get_page`, `list_pages`, `search`, `whois`, and `get_write_request` in `available_operations` plus `scopes` including `"write"` and `write_source !== null` (respecting `direct_write.prefixes`), then file via `gbrain put` / `gbrain append` / `gbrain timeline-add` (falling back from `voice-notes/` on `folder_not_allowed`).
+
 ## Step 1: Acquire & Transcribe (Local First)
 
 1. If the user already supplied text, go straight to Step 2.

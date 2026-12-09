@@ -219,6 +219,12 @@ Pass validated non-flag-prefixed values inside `ARGS`:
 - `--cover --toc` only when explicitly requested
 - `--title "<Title>" --author "<Author>"` only when the user explicitly provides them (reject values beginning with `-`)
 
+### Remote / Thin-Client Mode
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite or `~/.gbrain`.
+- **Skip host-only `gbrain config get`:** `gbrain config get sync.repo_path` (shown in the locked prefix above) is **host-only** (`requires_local_engine`, `fix.actor: "host_admin"`). Always use the hardened `### Invocation` flow instead: fetch authoritative Markdown over remote MCP via `gbrain get "$SLUG"` (requires `get_page` in `available_operations`), strip private blocks locally with `gbrain publish "$WORK/page.md" --markdown --out "$WORK/clean.md"` (a pure local-file transform that needs no local brain DB), and render with local `make-pdf`.
+- **Local renderer requirement:** `make-pdf`, its headless browser runtime, and Liberation/Noto CJK fonts must still be installed in the client environment; if absent, stop and report missing `make-pdf` rather than hand-rolling a PDF.
+
 ## Contract
 
 - **Inputs:** an existing GBrain page slug (`^[a-z0-9][a-z0-9/_-]*$`) and optional user-requested rendering flags.

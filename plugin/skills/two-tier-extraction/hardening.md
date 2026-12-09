@@ -12,6 +12,12 @@ Stream items directly from source to outputs (no redundant intermediate bulk JSO
 - **Local-file fallback (when GBrain is unavailable):** use the host's configured cheap/medium/strong model tiers (or a local model when zero cloud egress is required), deduplicate against the local checkpoint manifest instead of `gbrain search`, and write extracted Markdown under private `0700` `$WORK/output/`.
 - **Private workspace (`$WORK`, `0700`):** stores `human-review.jsonl`, `quarantine.jsonl`, and checkpoint state outside any shared repository.
 
+## Remote / Thin-Client Mode
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). Host-only CLI commands are available **only** when `transport === "local"`. When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite or `~/.gbrain`.
+- **Model tiers without `gbrain models`:** `gbrain models` and `gbrain config set` refuse with `requires_local_engine` (`fix.actor: "host_admin"`) on a thin client. Use the client harness's own configured cheap/medium/strong model tiers (confirming exact models and the all-in USD cap with the user before Step 1; never hardcode vendor model IDs inside scripts).
+- **Remote filing & no host sync/bulk extract:** keep Step 0 privacy filtering, quarantine, and checkpoint state in local `0700` `$WORK`; verify `search`, `get_page`, `put_page`, `append_page`, and `get_write_request` in `available_operations` plus `scopes` including `"write"` and `write_source !== null` (respecting `direct_write.prefixes`). File via remote-routable `gbrain put` / `gbrain append` (polling `gbrain write-request` on exit `10`) and skip local `gbrain git commit-push` and `gbrain sync` (remote writes persist directly on the host; bulk corpus `extract` is intentionally host-only and excluded from remote jobs).
+
 ## Dedup (sharp boundaries)
 
 | Request | Route |

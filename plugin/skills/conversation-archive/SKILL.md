@@ -117,6 +117,11 @@ so split on turn boundaries only when Hosted MCP rejects a single request, or
 import on the brain host). Limits and costs:
 `docs/guides/memory-boundaries.md#large-pages`.
 
+### Remote / Thin-Client Mode
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). Host-only Native Lane commands (`gbrain transcripts ingest`, `gbrain transcripts status`, `gbrain transcripts audit-secrets`, `gbrain import`, `gbrain sync`, `gbrain extract-conversation-facts`, `gbrain embed`, `gbrain config set`, `gbrain delete`) require `transport === "local"` and refuse with `requires_local_engine` (`fix.actor: "host_admin"`) on a thin client (`transport: "oauth" | "legacy"`).
+- **Degraded remote workflow:** on a thin client, always use the **Manual Lane** via remote-routable `gbrain put` / `gbrain append` (which support `--file` chunked uploads) or MCP `put_page` / `append_page` / `edit_page` after verifying `available_operations`, `scopes` (`"write"`), `write_source`, and `direct_write.prefixes`. Read optional private-pattern regexes from `${GBRAIN_HOME:-$HOME}/.gbrain/harvest-private-patterns.txt` (never hardcoded `~/.gbrain`), and skip host-only `gbrain extract-conversation-facts`. See [hardening.md](hardening.md) for the full transport matrix.
+
 ## Contract
 
 - **Inputs:** exported AI chat files (`conversations.json`, ZIP archives) or local agent session logs.

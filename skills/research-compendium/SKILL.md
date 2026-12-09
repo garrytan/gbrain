@@ -122,6 +122,11 @@ a level idempotent — read it first, only do what's missing.
 
 Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened operational workflow, safety gates, and verified CLI/MCP commands for this skill (kept past the 4,096-byte BM25F routing prefix so calibrated `v0.60.781.0` routing stays intact).
 
+### Remote / Thin-Client Mode
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), `compendium` and `compendium+` run end-to-end via remote-routable `gbrain recall`, `gbrain query`, `gbrain search`, `gbrain list`, `gbrain get`, `gbrain put`, `gbrain link`, `gbrain backlinks`, and `gbrain write-request` (verify ops in `available_operations` plus write grant via `whoami`).
+- **Host-only degradation (`requires_local_engine`, `fix.actor: "host_admin"`):** `gbrain lsd`, `gbrain eval cross-modal`, `gbrain files upload-raw`, and `gbrain config set` require `transport === "local"` on the brain host, and `gbrain check-backlinks check` requires an explicit local git checkout directory. In remote mode, skip raw-file uploads (keep Markdown mirrors or citation-only entries with canonical URLs), verify backlinks via `gbrain backlinks`, downgrade `compendium++`/`+++` to `compendium+` with consent (or mark LSD / Phase 4 `not_run`), and never claim `++`/`+++` complete without a passing receipt. See [hardening.md](hardening.md).
+
 ## Contract
 
 - **Inputs:** topic, desired depth level (`compendium`, `compendium+`,

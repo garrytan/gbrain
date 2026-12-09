@@ -131,6 +131,12 @@ gbrain put research/<slug>      # via the put_page operation; if refused with sl
 
 Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened operational workflow, safety gates, and verified CLI/MCP commands for this skill (kept past the 4,096-byte BM25F routing prefix so calibrated `v0.60.781.0` routing stays intact).
 
+### Remote / Thin-Client Mode
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite or `~/.gbrain`.
+- **Remotely routable reads/writes & search transport:** baseline reads (`gbrain search`, `gbrain query`, `gbrain get`, `gbrain list`) and optional saves (`gbrain put research/<slug> --content-origin tool_output`, `gbrain write-request`) route remotely when listed in `available_operations` (writes also require `scopes` including `"write"` and `write_source !== null`, honoring `direct_write.prefixes`). Use Transport B (`perplexityResearch`) **only** when it appears in `available_operations`; otherwise use Transport A (Direct `/v1/agent` with `PERPLEXITY_API_KEY` on stdin after consent), or return the GBrain baseline alone if neither is available.
+- **Host-only config:** `gbrain config set` (e.g. toggling `facts.extraction_enabled`) is **host-only** (`requires_local_engine`, `fix.actor: "host_admin"`); disclose that host extraction policy applies to saved pages and direct host config changes to the brain host operator. See [hardening.md](hardening.md).
+
 ## Contract
 
 - **Inputs:** a topic or question requesting live external web developments

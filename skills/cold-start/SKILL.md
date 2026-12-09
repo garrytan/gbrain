@@ -126,6 +126,11 @@ travel by file or environment intake, never on the command line or in chat.
 
 Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened operational workflow, safety gates, and verified CLI/MCP commands for this skill (kept past the 4,096-byte BM25F routing prefix so calibrated `v0.60.781.0` routing stays intact).
 
+### Remote / Thin-Client Mode
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). Host-only bootstrap commands (`gbrain google setup`, `gbrain import`, `gbrain sync`, `gbrain config get`, `gbrain config set`, `gbrain extract`) require `transport === "local"` and refuse with `requires_local_engine` (`fix.actor: "host_admin"`) on a thin client (`transport: "oauth" | "legacy"`).
+- **Degraded remote path:** verify personal-vs-shared visibility and write access via `gbrain whoami --json` (`scopes` includes `"write"`, `write_source !== null`, `direct_write.prefixes`, `read_shared`) instead of `gbrain config get brain.audience`. Only user-supplied local offline exports (staged and scrubbed in `${GBRAIN_HOME:-$HOME}/.gbrain/cold-start-staging/`, never `~/.gbrain`) can be filed remotely via `gbrain put` / `gbrain append` / `gbrain timeline-add`; live connectors and bulk local imports must run on the brain host. See [hardening.md](hardening.md) for full details.
+
 ## Output Format
 
 ```text

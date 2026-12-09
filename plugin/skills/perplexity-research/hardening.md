@@ -29,6 +29,12 @@ and `writes_pages: true` so GBrain's filing audit covers optional saves).
 - **Side effects:** paid external API call (after consent) and optional page
   write under `research/` (after separate save/extraction consent).
 
+## Remote / Thin-Client Mode
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). Host-only CLI commands are available **only** when `transport === "local"`. When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite or `~/.gbrain`.
+- **Transport selection & op gating:** verify baseline ops (`search`, `query`, `get_page`, `list_pages`) and optional save ops (`put_page`, `get_write_request`) against `available_operations` (saves require `scopes` including `"write"`, `write_source !== null`, and an allowed `research/` path under `direct_write.prefixes`). Select Transport B (`perplexityResearch`) only when `perplexityResearch` is present in `available_operations`; otherwise use Transport A (Direct `/v1/agent` with `PERPLEXITY_API_KEY` on stdin after consent), or degrade cleanly to the GBrain baseline summary alone.
+- **Host-only config (`requires_local_engine`, `fix.actor: "host_admin"`):** `gbrain config set facts.extraction_enabled false` cannot run from a thin client; disclose that host extraction policy governs saved pages and ask the brain host operator if it must be changed.
+
 ## Step 1: Establish the GBrain baseline first (read-only, keyword-first)
 
 Before touching the web or calling any paid embedding/search model, inspect

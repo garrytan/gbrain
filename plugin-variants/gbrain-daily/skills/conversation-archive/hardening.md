@@ -36,6 +36,13 @@ searchable.
 | Write / update / append | `gbrain put`, `gbrain append`, `gbrain import <wave-dir> --allow-noncanonical-root --no-embed` | `put_page`, `edit_page`, `append_page` | `put_page`, `edit_page` (split >1 MB into part pages) |
 | Scoped batch fact extraction (preview first; live run only after the user agrees) | `gbrain extract-conversation-facts --slugs <a,b> --limit <N> --dry-run` (then add `--max-cost-usd <USD>` only after user approval) | CLI via `exec` | Unavailable (never call per-turn `extract_facts` with `{ slug }`) |
 
+### Remote Thin-Client Mode (`gbrain connect`, `transport: "oauth" | "legacy"`)
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). Host-only CLI commands are available **only** when `transport === "local"` — never treat a remote thin-client `gbrain` binary as a local engine, and never probe local Postgres/PGLite or `~/.gbrain`.
+- **Route to Manual Lane:** Native Lane commands (`gbrain transcripts ingest`, `gbrain transcripts status`, `gbrain transcripts audit-secrets`, `gbrain import`, `gbrain sync`, `gbrain extract-conversation-facts`, `gbrain embed`, `gbrain config set`, and `gbrain delete <slug> --purge`) are **host-only** (`requires_local_engine`, `fix.actor: "host_admin"`). On a thin client, verify `put_page`, `append_page`, `list_pages`, `search`, and `get_write_request` in `available_operations` plus `scopes` including `"write"` and `write_source !== null` (honoring `direct_write.prefixes`), then run **Step 3B (Manual Lane)** using `gbrain put <slug> --file <path>` / `gbrain append <slug> --file <path>` (thin-client CLI supports chunked file uploads; direct Hosted MCP single calls cap at ~1 MB).
+- **Isolated state & patterns:** read optional private-pattern regexes from `${GBRAIN_HOME:-$HOME}/.gbrain/harvest-private-patterns.txt` instead of hardcoded `~/.gbrain`.
+- **Fact extraction:** skip host-only `gbrain extract-conversation-facts` in remote mode and report `Fact extraction: skipped (host-only CLI)` (per-note MCP `extract_facts` or quarantined `gbrain extract-entities` runs only when explicitly requested and listed in `available_operations`).
+
 ## Choose the Right Lane
 
 1. **Native Lane (Local CLI — Search Copies):** fastest path for supported

@@ -31,6 +31,16 @@ pasted paper or meeting note.
   `compendium`, `index` (holding the immutable verification receipt),
   `claims-ledger`, and archived `sources/*`.
 
+## Remote / Thin-Client Mode
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). Host-only CLI commands are available **only** when `transport === "local"`. When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite or `~/.gbrain`.
+- **Remotely routable (`compendium` / `compendium+`):** `gbrain recall`, `gbrain query`, `gbrain search`, `gbrain list`, `gbrain get`, `gbrain put`, `gbrain link`, `gbrain backlinks`, and `gbrain write-request` route over remote MCP when present in `available_operations` with `scopes` including `"write"` and `write_source !== null` (honoring `direct_write.prefixes` for `research/<topic-slug>/`).
+- **Host-only degradation (`requires_local_engine`, `fix.actor: "host_admin"`):**
+  - `gbrain files upload-raw`: unavailable remotely; keep PDFs/raw sources as Markdown `full-mirror` (when rights permit) or `citation-only` entries with canonical source URLs and note raw upload skipped.
+  - `gbrain check-backlinks check`: requires an explicit local checkout directory; in remote mode verify graph edges via remote-routable `gbrain backlinks <slug>` and `gbrain get <slug>` instead.
+  - `gbrain lsd` and `gbrain eval cross-modal`: host-only; downgrade `compendium++` / `compendium+++` to `compendium+` with user consent or report LSD / Phase 4 `not_run` (perform cross-angle synthesis manually over approved source summaries; never claim `++`/`+++` complete without a passing receipt).
+  - `gbrain config set`: host-only; surface required host config changes to the brain host operator.
+
 ## Retention, copyright & privacy rules (read before archiving)
 
 1. **`full-mirror` tier (strict rights required):** store full text **only**

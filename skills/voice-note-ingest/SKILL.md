@@ -153,6 +153,11 @@ analysis is the agent's interpretation; the transcript above is sacred.]
 
 Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened operational workflow, safety gates, and verified CLI/MCP commands for this skill (kept past the 4,096-byte BM25F routing prefix so calibrated `v0.60.781.0` routing stays intact).
 
+### Remote / Thin-Client Mode
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), treat the CLI like Hosted MCP for storage and config: `gbrain storage`, `gbrain files upload-raw`, and `gbrain config set` are **host-only** (`requires_local_engine`, `fix.actor: "host_admin"`).
+- **Degraded remote workflow:** transcribe and redact locally in a `0700` temp dir (never touching `~/.gbrain`), verify brain visibility, `available_operations`, `scopes` (`"write"`), `write_source`, and `direct_write.prefixes` via `gbrain whoami --json`, file text via remote-routable `gbrain put` / `gbrain append` / `gbrain timeline-add` (polling `gbrain write-request` on exit `10`, falling back from `voice-notes/` on `folder_not_allowed`), skip raw-audio upload (omit `storage_path`), and report `Raw Audio: skipped (remote thin-client / hosted transport)`. See [hardening.md](hardening.md).
+
 ## Contract
 
 - **Inputs:** a solo voice note audio file or transcript plus target brain visibility.

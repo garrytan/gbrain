@@ -117,6 +117,13 @@ Parse canonical `ops/tasks` headings (`## P0 — Urgent`, `## P1 — Today`,
 1. <Top priority tied to earliest meeting or hardest deadline>
 ```
 
+## Remote / Thin-Client Mode
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). Host-only CLI commands are available **only** when `transport === "local"`. When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite or `~/.gbrain`; never infer host CLI authority from `transport === "stdio"`.
+- **Remotely routable reads:** the full read-only morning-prep workflow (`gbrain waiting --json`, `gbrain list`, `gbrain get`, `gbrain whois`, `gbrain search`, `gbrain query`, or MCP `open_loops`, `list_pages`, `get_page`, `whois`, `get_timeline`, `search`, `query`) runs remotely whenever those ops appear in `available_operations`.
+- **Stale open loops & host-only sync:** when `gbrain waiting --json` exits `1` with `status: "stale"`, connector sync commands (`gbrain google` / `gbrain sync`) are **host-only** (`requires_local_engine`, `fix.actor: "host_admin"`, `fix.next: "tell_user_to_run"`). Never attempt a local sync from a thin client — relay the named host-admin sync command to the operator, or rerun `gbrain waiting --stale-ok --json` (or MCP `open_loops`) and prominently stamp the Open Threads section **STALE**.
+- **Narrow grants:** if `open_loops`, `whois`, or `get_timeline` is absent from `available_operations`, degrade to available starter reads (`list_pages`, `get_page`, `search`, `query`) and explicitly disclose skipped sections.
+
 ## When it fails
 
 Follow the [agent operator protocol](../conventions/agent-operator-protocol.md)

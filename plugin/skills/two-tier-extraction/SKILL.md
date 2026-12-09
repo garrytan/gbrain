@@ -133,6 +133,11 @@ Enforcement order, per item:
 
 Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened operational workflow, safety gates, and verified CLI/MCP commands for this skill (kept past the 4,096-byte BM25F routing prefix so calibrated `v0.60.781.0` routing stays intact).
 
+### Remote / Thin-Client Mode
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), `gbrain models`, `gbrain config set`, and `gbrain sync` are **host-only** (`requires_local_engine`, `fix.actor: "host_admin"`), and `gbrain git commit-push` requires a local git checkout.
+- **Degraded remote workflow:** run the Step 0 privacy wall locally inside private `0700` `$WORK` (never `~/.gbrain`), resolve cheap/medium/strong model tiers from the client harness's own configured tier settings (never hardcoding vendor model IDs), deduplicate and file via remote-routable `gbrain search`, `gbrain get`, `gbrain put`, `gbrain append`, and `gbrain write-request` (verifying `available_operations`, `scopes` `"write"`, `write_source`, and `direct_write.prefixes`), and skip `gbrain git commit-push` / `gbrain sync`. Bulk remote `extract` jobs are not exposed over remote MCP; run bulk host extraction on the brain host if needed. See [hardening.md](hardening.md).
+
 ## Contract
 
 - **Inputs:** a large text corpus, explicit cloud-egress/privacy boundaries, model tiers (via `gbrain models`), and an approved all-in USD cap.

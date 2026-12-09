@@ -250,6 +250,13 @@ Prune dead-letter records older than 14 days daily:
 find "${GBRAIN_HOME:-$HOME}/.gbrain/webhook-transforms/dead-letter" -type f -mtime +14 -delete 2>/dev/null || true
 ```
 
+## Remote / Thin-Client Mode
+
+- **Detect transport once:** run `gbrain whoami --json` (or MCP `whoami`). Host-only CLI commands are available **only** when `transport === "local"`. When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite or `~/.gbrain`.
+- **State directory isolation:** keep runner locks, ledger, pending continuations, and dead-letter files strictly under `${GBRAIN_HOME:-$HOME}/.gbrain/webhook-transforms/` (mode `0700`/`0600`), never hardcoded `~/.gbrain`.
+- **Remotely routable vs host-only:** `gbrain put`, `gbrain whois`, `gbrain timeline-add`, and `gbrain write-request` route over remote MCP when listed in `available_operations` with `scopes` including `"write"` and `write_source !== null` (respecting `direct_write.prefixes`). By contrast, `gbrain sync` (referenced in the locked prefix and `RUNNER.md`) is **host-only** (`requires_local_engine`, `fix.actor: "host_admin"`, `fix.next: "tell_user_to_run"`).
+- **Degradation behavior:** on a remote thin client, skip post-write local `gbrain sync` — remote `put_page` persists directly on the brain host (git-backed sync runs on the host, or via an explicit `admin`-scoped `gbrain jobs submit sync --source <id>` when granted; not included in default `memory-writer`). On a `requires_local_engine` refusal, surface the host-admin command cleanly instead of retrying locally or dead-lettering the event as malformed.
+
 ## Anti-Patterns
 
 - Buffering unbounded request bodies before checking `ALLOWED_SOURCES` and `MAX_BYTES`.
