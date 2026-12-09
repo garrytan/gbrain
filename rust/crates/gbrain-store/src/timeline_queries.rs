@@ -247,6 +247,8 @@ pub struct LastSeenOptions {
     pub asof: Option<String>,
     pub source_id: Option<String>,
     pub source_ids: Option<Vec<String>>,
+    /// The page policy an entry's free-text source mention must pass before the newest-row selection.
+    pub hide_source_mentions: Option<PrivacyPolicy>,
     /// `excludePrivate`, as in [`ChronicleOptions`].
     pub exclude_private: Option<PrivacyPolicy>,
 }
@@ -618,9 +620,13 @@ impl Store {
         let through = target_day(self, &options.asof)?;
         let scope = scope(&options.source_id, &options.source_ids);
         let read = self.read()?;
-        let rows = joined_entries(&*read, &scope, &options.exclude_private, None, &|e| {
-            e.date.as_str() <= through.as_str()
-        })?;
+        let rows = joined_entries(
+            &*read,
+            &scope,
+            &options.exclude_private,
+            options.hide_source_mentions.as_ref(),
+            &|e| e.date.as_str() <= through.as_str(),
+        )?;
         // ORDER BY te.date DESC, COALESCE(ep.effective_date, te.date) DESC, te.id DESC LIMIT 1.
         let newest = rows
             .iter()

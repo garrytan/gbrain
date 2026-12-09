@@ -83,8 +83,12 @@ impl Brain {
     }
 
     fn entry(&self, slug: &str, date: &str, summary: &str) {
+        self.entry_from(slug, date, "diary", summary);
+    }
+
+    fn entry_from(&self, slug: &str, date: &str, source: &str, summary: &str) {
         let input: TimelineInput =
-            serde_json::from_value(json!({"date": date, "summary": summary, "source": "diary"}))
+            serde_json::from_value(json!({"date": date, "summary": summary, "source": source}))
                 .unwrap();
         assert!(
             self.store
@@ -885,4 +889,56 @@ fn exclude_private_drops_rows_whose_depth_or_event_page_the_policy_hides() {
     let kept = seen(json!({"asof": "2026-07-05", "excludePrivate": policy()}));
     assert_eq!(kept["last_date"], json!("2026-07-01"));
     assert_eq!(kept["last_event_slug"], json!("life/events/open"));
+}
+
+/// PR11319 chronicle_last_seen follow-up: the newest-sighting read must judge an entry's free-text
+/// source mention by the source-mention policy BEFORE it picks the newest row, as every chronicle
+/// read already does; an older visible sighting answers when one exists.
+#[test]
+fn last_seen_skips_a_hidden_source_mention_before_picking_the_newest_row() {
+    let b = Brain::new("tq-last-seen-source");
+    b.page("people/seen-target", "default", json!({}));
+    b.page("notes/open-source", "default", json!({}));
+    b.page(
+        "notes/hidden-source",
+        "default",
+        json!({"frontmatter": {"visibility": "private"}}),
+    );
+    b.entry_from(
+        "people/seen-target",
+        "2026-06-12",
+        "notes/hidden-source",
+        "hidden newest",
+    );
+    b.entry_from(
+        "people/seen-target",
+        "2026-06-11",
+        "notes/open-source",
+        "visible older",
+    );
+    let seen = |opts: Value| {
+        let options: LastSeenOptions = serde_json::from_value(opts).unwrap();
+        b.store
+            .get_last_seen("people/seen-target", &options)
+            .unwrap()
+    };
+    // Unfiltered, the newest (hidden-source) row answers.
+    assert_eq!(
+        seen(json!({"asof": "2026-07-01"})),
+        json!({"last_date": "2026-06-12", "last_event_slug": Value::Null})
+    );
+    // With the source-mention policy, the older visible sighting answers.
+    let filtered = seen(json!({"asof": "2026-07-01", "hideSourceMentions": policy()}));
+    assert_eq!(
+        filtered,
+        json!({"last_date": "2026-06-11", "last_event_slug": Value::Null})
+    );
+    assert!(!filtered.to_string().contains("hidden-source"));
+    // `access` keeps the private source: the newest row answers.
+    assert_eq!(
+        seen(
+            json!({"asof": "2026-07-01", "hideSourceMentions": json!({"honorAliases": true, "entityPrivacy": false, "ownerOnly": "fn"})})
+        ),
+        json!({"last_date": "2026-06-12", "last_event_slug": Value::Null})
+    );
 }

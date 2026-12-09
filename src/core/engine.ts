@@ -48,7 +48,7 @@ import type {
   SearchResult, SearchOpts, ResolvedColumn,
   Link, GraphNode, GraphPath, RelationalFanoutRow, RelationalFanoutOpts, ChainHopOpts, ChainHopEdge,
   TimelineEntry, TimelineInput, TimelineOpts,
-  ChronicleTimelineRow, ChronicleTimelineOpts, LastSeenResult,
+  ChronicleTimelineRow, ChronicleTimelineOpts, LastSeenOpts, LastSeenResult,
   OntologyObservationInput, OntologyMergeResult, OntologyValue, OntologyDimensionStat,
   OntologyConflict, OntologyReadOpts,
   RawData,
@@ -2331,7 +2331,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   /** "On this day" — events from the same month-day in PRIOR years (default: today). */
   getOnThisDay(opts?: PageReadScope & { date?: string; limit?: number }): Promise<ChronicleTimelineRow[]>;
   /** Most recent date an entity appears (its own page or an event's `who`). */
-  getLastSeen(entitySlug: string, opts?: PageReadScope & { asof?: string }): Promise<LastSeenResult>;
+  getLastSeen(entitySlug: string, opts?: LastSeenOpts): Promise<LastSeenResult>;
   /**
    * Upsert the date-index projection row for an event page: page_id = depth
    * page, event_page_id = event page, keyed (event_page_id, date). Re-extraction

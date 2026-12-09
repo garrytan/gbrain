@@ -1842,6 +1842,12 @@ export interface ChronicleTimelineOpts extends PageReadScope {
   sourceIds?: string[];
 }
 
+export interface LastSeenOpts extends PageReadScope {
+  asof?: string;
+  /** As ChronicleTimelineOpts.hideSourceMentions: a hidden source mention never consumes the newest-row selection. */
+  hideSourceMentions?: 'read' | 'access';
+}
+
 export interface LastSeenResult {
   entity_slug: string;
   /** Most recent timeline date the entity appears in (own page or an event's who). NULL if never. */

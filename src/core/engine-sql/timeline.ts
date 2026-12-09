@@ -13,7 +13,7 @@ import type { TimelineBatchInput } from '../engine.ts';
 import type {
   PageReadScope,
   TimelineEntry, TimelineInput, TimelineOpts,
-  ChronicleTimelineRow, ChronicleTimelineOpts, LastSeenResult,
+  ChronicleTimelineRow, ChronicleTimelineOpts, LastSeenOpts, LastSeenResult,
 } from '../types.ts';
 import { executeRawJsonb } from '../sql-query.ts';
 import { sanitizeForJsonb, buildTimelineRows } from '../batch-rows.ts';
@@ -230,7 +230,7 @@ export async function getOnThisDay(exec: LegacyUnscopedRead, opts?: ChronicleTim
   }
 
 
-export async function getLastSeen(exec: LegacyUnscopedRead, entitySlug: string, opts?: PageReadScope & { asof?: string }): Promise<LastSeenResult> {
+export async function getLastSeen(exec: LegacyUnscopedRead, entitySlug: string, opts?: LastSeenOpts): Promise<LastSeenResult> {
     // "Seen" = the entity's own page has a timeline row, OR an event's `who`
     // array references the entity: the exact slug, or a wikilink to exactly
     // that slug ([[slug]] / [[slug|label]]). Never a substring — a slug that
@@ -251,6 +251,7 @@ export async function getLastSeen(exec: LegacyUnscopedRead, entitySlug: string, 
       JOIN pages p ON p.id = te.page_id AND p.deleted_at IS NULL
       LEFT JOIN pages ep ON ep.id = te.event_page_id ${chronicleSourceCond(opts, true)}
       WHERE (te.event_page_id IS NULL OR ep.deleted_at IS NULL)
+        ${opts?.hideSourceMentions ? trustedSql(`AND ${sourceMentionVisibleSql(opts.hideSourceMentions)}`) : sqlFragment``}
         AND ${trustedSql(rederiveHiddenSql('timeline_entries', 'te'))}
         AND te.date <= ${seenThrough}
         AND (

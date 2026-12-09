@@ -7,7 +7,7 @@
  * unexported.
  */
 import { finalizeLastSeen } from '../../chronicle/last-seen.ts';
-import type { ChronicleTimelineOpts, ChronicleTimelineRow, LastSeenResult, PageReadScope } from '../../types.ts';
+import type { ChronicleTimelineOpts, ChronicleTimelineRow, LastSeenOpts, LastSeenResult } from '../../types.ts';
 import { storeCall, takeOptions, type StoreMember } from './common.ts';
 import { storeSourceMentionPolicy } from './private-provenance.ts';
 
@@ -41,8 +41,9 @@ export const getOnThisDay: StoreMember<[opts?: ChronicleTimelineOpts & { date?: 
   return storeCall({ member: 'getOnThisDay' }, () => brain.getOnThisDay(options));
 };
 
-export const getLastSeen: StoreMember<[entitySlug: string, opts?: PageReadScope & { asof?: string }], LastSeenResult> = async (brain, entitySlug, opts) => {
-  const options = takeOptions('getLastSeen', opts, ['asof', 'sourceId', 'sourceIds'], UNREAD_SCOPE);
+export const getLastSeen: StoreMember<[entitySlug: string, opts?: LastSeenOpts], LastSeenResult> = async (brain, entitySlug, opts) => {
+  const options = takeOptions('getLastSeen', opts, ['asof', 'sourceId', 'sourceIds', 'hideSourceMentions'], UNREAD_SCOPE);
+  if (opts?.hideSourceMentions) options.hideSourceMentions = storeSourceMentionPolicy('getLastSeen', opts.hideSourceMentions);
   const row: { last_date: string | null; last_event_slug: string | null } =
     await storeCall({ member: 'getLastSeen', slug: entitySlug }, () => brain.getLastSeen(entitySlug, options));
   // The day count is the shared finalizer both SQL engines use.

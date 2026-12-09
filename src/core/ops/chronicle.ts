@@ -164,6 +164,9 @@ const chronicle_last_seen: Operation = {
     const res = await ctx.engine.getLastSeen(String(p.entity), {
       asof: typeof p.asof === 'string' ? p.asof : undefined,
       ...await readPolicyOpts(ctx),
+      // A hidden source mention never consumes the newest-sighting selection:
+      // an older visible sighting answers when one exists (PR11319).
+      ...await sourceMentionPolicy(ctx),
     });
     // Fail-closed diary redaction: when the evidence is a life/diary event
     // (or a life/diary page is queried AS the entity), remote callers get
