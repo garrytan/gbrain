@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 1300/2249
+# covered: 1329/2249
 # part5_prerequisite_dream_config_direct: 4/4
 # part5_prerequisite_wake_forget_direct: 5/5
 # part5_prerequisite_access_credentials_direct: 9/9
@@ -177,19 +177,19 @@
 # part5_prerequisite_chunks: 0/1
 # part6_cycle_read: 2/3
 # part6_decide: 0/2
-# part6_doctor: 87/183
+# part6_doctor: 90/183
 # part6_doctor_tally: 0/3
 # part6_embed_stale: 0/8
-# part6_engine_surface: 153/337
-# part6_facts_statement: 6/129
+# part6_engine_surface: 164/337
+# part6_facts_statement: 7/129
 # part6_fence_projection: 0/2
 # part6_governance: 11/30
 # part6_jobs: 64/135
-# part6_ledger: 27/47
+# part6_ledger: 30/47
 # part6_list_read: 32/33
 # part6_mention_pass: 0/39
-# part6_persistence: 24/149
-# part6_read_statement: 41/113
+# part6_persistence: 25/149
+# part6_read_statement: 51/113
 # part6_segmented_write: 0/5
 # part6_surfaced_read: 6/10
 # mention_pass: 0/1
@@ -827,9 +827,9 @@ listOauthClientAuthShapes	part6_doctor	yes	1	no	yes	yes	serves
 listDanglingFederatedReads	part6_doctor	yes	1	no	yes	yes	serves
 listOrphanWorkspaceSources	part6_doctor	yes	1	no	yes	yes	serves
 listPrivilegedDcrClients	part6_doctor	yes	1	no	yes	yes	serves
-listMalformedReaderPages	part6_doctor	no	0	no	-	-	-
-listUnknownReaders	part6_doctor	no	0	no	-	-	-
-listRecentReaderNarrowings	part6_doctor	no	0	no	-	-	-
+listMalformedReaderPages	part6_doctor	yes	1	no	yes	yes	serves
+listUnknownReaders	part6_doctor	yes	1	no	yes	yes	serves
+listRecentReaderNarrowings	part6_doctor	yes	1	no	yes	yes	serves
 readMcpRequestLogBytes	part6_doctor	yes	1	no	yes	yes	serves
 countMcpRequestLogRows	part6_doctor	yes	1	no	yes	yes	serves
 hasMcpLogRowsPastWindow	part6_doctor	yes	1	no	yes	yes	serves
@@ -1054,7 +1054,7 @@ readAccessTokenAttest	part6_engine_surface	yes	1	no	yes	yes	serves
 readOauthClientAttest	part6_engine_surface	yes	1	no	yes	yes	serves
 listLinkPageMetadata	part6_engine_surface	yes	1	no	yes	yes	serves
 listLinkPageMetadataForSlugs	part6_engine_surface	no	0	no	-	-	-
-listAttendedOriginSlugs	part6_engine_surface	no	0	no	-	-	-
+listAttendedOriginSlugs	part6_engine_surface	yes	1	no	yes	yes	serves
 bumpPageRetrievals	part6_engine_surface	yes	2	no	yes	yes	serves
 listRestorableAtoms	part6_engine_surface	no	0	no	-	-	-
 countKeptAtomRetirements	part6_engine_surface	no	0	no	-	-	-
@@ -1083,19 +1083,19 @@ readEntityInboundEdges	part6_engine_surface	yes	2	no	yes	yes	serves
 listLinkEndpointPages	part6_engine_surface	yes	1	no	yes	yes	serves
 listPagesTitledIn	part6_engine_surface	yes	6	no	yes	yes	serves
 writeLinkRelationshipState	part6_engine_surface	yes	1	no	yes	yes	serves
-linkRelationshipKeysForPages	part6_engine_surface	no	0	no	-	-	-
-staleLinkRelationshipKeys	part6_engine_surface	no	0	no	-	-	-
+linkRelationshipKeysForPages	part6_engine_surface	yes	2	no	yes	yes	serves
+staleLinkRelationshipKeys	part6_engine_surface	yes	1	no	yes	yes	serves
 linkRelationshipKeysForOrigin	part6_engine_surface	yes	1	no	yes	yes	serves
 applyLinkTemporalRows	part6_engine_surface	yes	1	no	yes	yes	serves
 writeManualLinkTransitions	part6_engine_surface	yes	2	no	yes	yes	serves
-removeManualLinkTransitions	part6_engine_surface	no	0	no	-	-	-
+removeManualLinkTransitions	part6_engine_surface	yes	1	no	yes	yes	serves
 listRelationshipNoteRows	part6_engine_surface	yes	1	no	yes	yes	serves
-edgeValidityCounts	part6_engine_surface	no	0	no	-	-	-
-listPageStatusByRef	part6_engine_surface	no	0	no	-	-	-
+edgeValidityCounts	part6_engine_surface	yes	1	no	yes	yes	serves
+listPageStatusByRef	part6_engine_surface	yes	2	no	yes	yes	serves
 listRecordMetadataRows	part6_engine_surface	yes	1	no	yes	yes	serves
 readReferrerGroupRows	part6_engine_surface	yes	5	no	yes	yes	serves
 readReferrerPageDetails	part6_engine_surface	yes	3	no	yes	yes	serves
-readPageReferenceDate	part6_engine_surface	no	0	no	-	-	-
+readPageReferenceDate	part6_engine_surface	yes	1	no	yes	yes	serves
 readReferrerTargetCounts	part6_engine_surface	yes	4	no	yes	yes	serves
 listReferrerTargetSources	part6_engine_surface	yes	3	no	yes	yes	serves
 countReferrerRows	part6_engine_surface	yes	6	no	yes	yes	serves
@@ -1103,9 +1103,9 @@ readReferrerRows	part6_engine_surface	yes	6	no	yes	yes	serves
 readReferrerRecordCandidates	part6_engine_surface	yes	4	no	yes	yes	serves
 readReferrerRecordPages	part6_engine_surface	yes	4	no	yes	yes	serves
 readReferrerTypes	part6_engine_surface	yes	1	no	yes	yes	serves
-replaceSearchVectorTriggerFunction	part6_engine_surface	no	0	no	-	-	-
-backfillSearchVectors	part6_engine_surface	no	0	no	-	-	-
-ensureFactsKeywordIndex	part6_engine_surface	no	0	no	-	-	-
+replaceSearchVectorTriggerFunction	part6_engine_surface	yes	1	no	yes	yes	serves
+backfillSearchVectors	part6_engine_surface	yes	1	no	yes	yes	serves
+ensureFactsKeywordIndex	part6_engine_surface	yes	1	no	yes	yes	serves
 countPendingProjectionPages	part6_engine_surface	no	0	no	-	-	-
 countEmbeddingHeldPages	part6_engine_surface	no	0	no	-	-	-
 projectionRebuildProgress	part6_engine_surface	no	0	no	-	-	-
@@ -1132,7 +1132,7 @@ countMcpRequestsLastDay	part6_engine_surface	yes	2	no	yes	yes	serves
 readMcpRequestLogPage	part6_engine_surface	no	0	no	-	-	-
 readPendingWriteHealth	part6_engine_surface	yes	1	no	yes	yes	serves
 countMcpRequestsLastDayByToken	part6_engine_surface	yes	1	no	yes	yes	serves
-logChatUsage	part6_engine_surface	no	0	no	-	-	-
+logChatUsage	part6_engine_surface	yes	1	no	yes	yes	serves
 readChatUsage	part6_engine_surface	no	0	no	-	-	-
 findPagesByTitles	part6_engine_surface	yes	2	no	yes	yes	serves
 readLiveSlugAliases	part6_engine_surface	no	0	no	-	-	-
@@ -1350,7 +1350,7 @@ restoreConsolidationTie	part6_facts_statement	no	0	no	-	-	-
 tightenDatabaseFactVisibility	part6_facts_statement	no	0	no	-	-	-
 readFactLiveVisibility	part6_facts_statement	no	0	no	-	-	-
 tightenFencedFactVisibility	part6_facts_statement	no	0	no	-	-	-
-listPageAccessKeys	part6_facts_statement	no	0	no	-	-	-
+listPageAccessKeys	part6_facts_statement	yes	1	no	yes	yes	serves
 listOpenTwinRows	part6_facts_statement	no	0	no	-	-	-
 listOpenFactsWindow	part6_facts_statement	no	0	no	-	-	-
 countOpenFactReasons	part6_facts_statement	no	0	no	-	-	-
@@ -1562,9 +1562,9 @@ listPageRefsForSlugs	part6_ledger	no	0	no	-	-	-
 countOpenPages	part6_ledger	yes	4	no	yes	yes	serves
 readAccessCredentials	part6_ledger	yes	2	no	yes	yes	serves
 listOwnerCredentialRows	part6_ledger	no	0	no	-	-	-
-insertVolunteerEvents	part6_ledger	no	0	no	-	-	-
-readVolunteerUsage	part6_ledger	no	0	no	-	-	-
-deleteVolunteerEventsOlderThan	part6_ledger	no	0	no	-	-	-
+insertVolunteerEvents	part6_ledger	yes	1	no	yes	yes	serves
+readVolunteerUsage	part6_ledger	yes	2	no	yes	yes	serves
+deleteVolunteerEventsOlderThan	part6_ledger	yes	1	no	yes	yes	serves
 readLiveAccessTokenRows	part6_ledger	no	0	no	-	-	-
 replaceSourceConfig	part6_ledger	yes	3	no	yes	yes	serves
 listOauthGrantAudit	part6_ledger	yes	4	no	yes	yes	serves
@@ -1744,7 +1744,7 @@ setRedactedPageFields	part6_persistence	no	0	no	-	-	-
 readRawDataValue	part6_persistence	no	0	no	-	-	-
 setRawDataValue	part6_persistence	no	0	no	-	-	-
 setRedactedRowText	part6_persistence	no	0	no	-	-	-
-moveTwinRelationships	part6_persistence	no	0	no	-	-	-
+moveTwinRelationships	part6_persistence	yes	1	no	yes	yes	serves
 moveTwinPageChildren	part6_persistence	no	0	no	-	-	-
 moveTwinFacts	part6_persistence	no	0	no	-	-	-
 movePageVersions	part6_persistence	no	0	no	-	-	-
@@ -1796,8 +1796,8 @@ listWriterVersions	part6_persistence	no	0	no	-	-	-
 recentWriterVersions	part6_persistence	no	0	no	-	-	-
 listRetiredDeactivations	part6_persistence	no	0	no	-	-	-
 readPageVersionRow	part6_read_statement	no	0	no	-	-	-
-probePageTypes	part6_read_statement	no	0	no	-	-	-
-readLongPageSizes	part6_read_statement	no	0	no	-	-	-
+probePageTypes	part6_read_statement	yes	1	no	yes	yes	serves
+readLongPageSizes	part6_read_statement	yes	1	no	yes	yes	serves
 listPurgeTombstones	part6_read_statement	no	0	no	-	-	-
 readManifestSeqAt	part6_read_statement	no	0	no	-	-	-
 listExactIdentityCandidates	part6_read_statement	yes	8	no	yes	yes	serves
@@ -1811,8 +1811,8 @@ listGraduationPendingRequests	part6_read_statement	no	0	no	-	-	-
 listGraduationTopologyRecoveries	part6_read_statement	no	0	no	-	-	-
 listGraduationEffectRecoveries	part6_read_statement	no	0	no	-	-	-
 listForeignHostBindings	part6_read_statement	no	0	no	-	-	-
-hasOAuthBoundSourceColumn	part6_read_statement	no	0	no	-	-	-
-listDanglingOAuthClients	part6_read_statement	no	0	no	-	-	-
+hasOAuthBoundSourceColumn	part6_read_statement	yes	1	no	yes	yes	serves
+listDanglingOAuthClients	part6_read_statement	yes	1	no	yes	yes	serves
 listPreviewHashCheckpoints	part6_read_statement	no	0	no	-	-	-
 readSourceMaxPageId	part6_read_statement	no	0	no	-	-	-
 listFileClaimCandidates	part6_read_statement	no	0	no	-	-	-
@@ -1861,12 +1861,12 @@ readBriefWorldFacts	part6_read_statement	yes	1	no	yes	yes	serves
 readBriefEditPage	part6_read_statement	yes	1	no	yes	yes	serves
 readBriefTimelineEntry	part6_read_statement	yes	1	no	yes	yes	serves
 readBriefPageVersions	part6_read_statement	yes	1	no	yes	yes	serves
-countOffGridTakeWeights	part6_read_statement	no	0	no	-	-	-
+countOffGridTakeWeights	part6_read_statement	yes	2	no	yes	yes	serves
 listSymbolLanguages	part6_read_statement	no	0	no	-	-	-
 listSupportedChunkIds	part6_read_statement	no	0	no	-	-	-
 listSymbolChunkIds	part6_read_statement	no	0	no	-	-	-
 listWalkChunkRows	part6_read_statement	no	0	no	-	-	-
-listTakeRowsForPage	part6_read_statement	no	0	no	-	-	-
+listTakeRowsForPage	part6_read_statement	yes	1	no	yes	yes	serves
 readTakePreimages	part6_read_statement	no	0	no	-	-	-
 upsertExtractRollupDay	part6_read_statement	yes	1	no	yes	yes	serves
 readHeldConcept	part6_read_statement	no	0	no	-	-	-
@@ -1882,15 +1882,15 @@ readRebuildAccess	part6_read_statement	no	0	no	-	-	-
 readHeldConceptRows	part6_read_statement	no	0	no	-	-	-
 listCatalogRelations	part6_read_statement	no	0	no	-	-	-
 readCatalogSchemaVersion	part6_read_statement	no	0	no	-	-	-
-listCatalogForeignKeys	part6_read_statement	no	0	no	-	-	-
-listHeldFenceTakeRows	part6_read_statement	no	0	no	-	-	-
-readTakeRowTrust	part6_read_statement	no	0	no	-	-	-
+listCatalogForeignKeys	part6_read_statement	yes	1	no	yes	yes	serves
+listHeldFenceTakeRows	part6_read_statement	yes	1	no	yes	yes	serves
+readTakeRowTrust	part6_read_statement	yes	1	no	yes	yes	serves
 readTakeTrustRef	part6_read_statement	no	0	no	-	-	-
 readChronicleBackfillBatch	part6_read_statement	yes	2	no	yes	yes	serves
 listTakeHoldersAtRows	part6_read_statement	yes	3	no	yes	yes	serves
 listTopResolvedTakesForHolder	part6_read_statement	no	0	no	-	-	-
 listAbandonedTakes	part6_read_statement	no	0	no	-	-	-
-countZeroWeightWithTakes	part6_read_statement	no	0	no	-	-	-
+countZeroWeightWithTakes	part6_read_statement	yes	1	no	yes	yes	serves
 hasCodeEdgesSymbol	part6_read_statement	no	0	no	-	-	-
 listPageQuoteTiers	part6_read_statement	yes	1	no	yes	yes	serves
 readSourceLocalPath	part6_read_statement	no	0	no	-	-	-
