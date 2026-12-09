@@ -12,6 +12,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { addMember } from '../src/core/access/members.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { dropHeldFenceRows } from '../src/core/eligibility/stamp.ts';
 import { markFenceChunk } from '../src/core/eligibility/fence-overlay.ts';
@@ -77,9 +78,11 @@ for (const kind of testBackends()) {
       await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('source-a', 'source-a') ON CONFLICT (id) DO NOTHING");
       await call(false, 'source-a', 'put_page', { slug: OTHER.slug, content: pageText('Ola Example', [row(1, 'Ola lives in Turin'), row(2, OTHER.claim)]), request_id: randomUUID() });
       await hold(engine, 'source-a', OTHER.slug, OTHER.claim);
+      await addMember(engine, 'rescan-owner');
+      await engine.putPage('notes/rescan-private-source', { type: 'note', title: 'Restricted source', compiled_truth: 'restricted', timeline: '', frontmatter: { readable_by: ['rescan-owner'] } }, { sourceId: 'default' });
       const filler = Array.from({ length: 6 }, (_, i) => 'Line ' + i + ' of plain notes about the garden and the weather this spring.').join(' ');
       await call(false, 'default', 'put_page', { slug: MIXED.slug, content: pageText('Pia Example', [row(1, 'Pia lives in Turin'), row(2, MIXED.claim)], 'Profile.',
-        filler + ' The museum keeps bees lynxheld in glass cases.\n'), request_id: randomUUID() });
+        filler + ' The museum keeps bees lynxheld in glass cases.\n\n- **2026-12-09** | notes/rescan-private-source — unrelated hidden citation\n'), request_id: randomUUID() });
       await hold(engine, 'default', MIXED.slug, MIXED.claim);
     }, 300_000);
     afterAll(async () => { await disposePersistenceConsumer(engine); await close(); }, 60_000);
@@ -102,7 +105,7 @@ for (const kind of testBackends()) {
       expect(kept.map(k => k.chunk_text.includes('Profile prose.'))).toEqual([true, true, true]);
     }, 60_000);
 
-    test('search_exact keeps the public hit of a page whose earlier hit is a held row', async () => {
+    test('search_exact citation rescan never restores a held row and keeps its public match', async () => {
       const chunks = await engine.executeRaw<{ chunk_text: string }>('SELECT cc.chunk_text FROM content_chunks cc JOIN pages p ON p.id=cc.page_id WHERE p.slug=$1 ORDER BY cc.chunk_index', [MIXED.slug]);
       const both = chunks.find(c => c.chunk_text.includes(MIXED.claim) && c.chunk_text.includes('museum keeps bees'));
       expect(both && both.chunk_text.indexOf(MIXED.claim) < both.chunk_text.indexOf('museum keeps bees')).toBe(true);

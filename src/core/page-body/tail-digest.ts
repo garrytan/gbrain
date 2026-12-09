@@ -9,7 +9,7 @@ import { StringDecoder } from 'node:string_decoder';
 import type { BrainEngine } from '../engine.ts';
 import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { protectedRegions } from '../fence-scan.ts';
-import { sourceBlocks } from '../timeline-source-blocks.ts';
+import { citationContinuation, sourceBlocks } from '../timeline-source-blocks.ts';
 import { initialRegionScan, protectedRegionScan } from './region-scan.ts';
 
 export const APPEND_TAIL_BYTES = 4096;
@@ -49,17 +49,21 @@ export async function hiddenCitationTailGuarded(engine: Pick<BrainEngine, 'execu
   // sourceBlocks ignores every protected region. Keep that region grammar
   // across segment boundaries instead of re-parsing isolated lines.
   const regions = initialRegionScan(false);
-  let line = '', source = '';
+  let line = '', source = '', sourceHasDetail = false;
   const sources = new Set<string>();
   const consume = (text: string, intersectsTail: boolean) => {
     const start = regions.split.pos;
     const wasProtected = regions.track.open !== null;
     const scanned = protectedRegionScan(regions, `${text}\n`);
     const protectedLine = wasProtected || regions.track.open !== null || scanned.regions.some(region => region.start <= start && region.end > start);
-    if (protectedLine) { source = ''; return; }
+    if (protectedLine) { source = ''; sourceHasDetail = false; return; }
     const parsed = sourceBlocks(text)[0];
-    if (parsed?.source) source = parsed.source;
-    else if (!/^\s+\S/.test(text)) source = '';
+    if (parsed?.source) { source = parsed.source; sourceHasDetail = false; }
+    else if (source) {
+      const continuation = citationContinuation(text, sourceHasDetail);
+      if (continuation === 'end') { source = ''; sourceHasDetail = false; }
+      else if (continuation === 'continue') sourceHasDetail = true;
+    }
     if (intersectsTail && source) sources.add(source);
   };
   const feed = (bytes: Uint8Array, intersectsTail: boolean) => {

@@ -11,7 +11,7 @@ import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { tailDigest } from '../src/core/page-window/segmented.ts';
 import { hiddenCitationTailGuarded } from '../src/core/page-body/tail-digest.ts';
-import { streamCitationSources } from '../src/core/timeline-source-blocks.ts';
+import { streamCitationSources, withoutHiddenSourceBullets } from '../src/core/timeline-source-blocks.ts';
 import { openSegmentedBody } from '../src/core/page-body/read-range.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { remoteTargetHidden } from '../src/core/persistence/page-visibility.ts';
@@ -71,6 +71,17 @@ for (const kind of testBackends()) {
     })()));
     expect(hiddenString).toBe(true);
     expect(publicContinuation).toBe(false);
+  }, 180_000);
+
+  test(`keeps blank-separated unindented citation detail with its hidden source (${kind})`, async () => {
+    const unlisted = { identity: [`member:${UNLISTED}`], hidePrivate: true, applyRemoteReadPolicy: true, restricted: true };
+    const prefix = `- **2026-12-01** | ${HIDDEN} — hidden\n\n`;
+    const prose = `${SECRET} unindented canonical detail\n`;
+    const guarded = await withCallerAccess(unlisted, () => hiddenCitationTailGuarded(engine, 'default', prose, (async function* () { yield Buffer.from(prefix); })()));
+    const visible = await withCallerAccess(unlisted, () => withoutHiddenSourceBullets(engine, 'default', `${prefix}${prose}- **2026-12-02** | ${PUBLIC} — public\n`));
+    expect(guarded).toBe(true);
+    expect(visible).not.toContain(SECRET);
+    expect(visible).toContain(PUBLIC);
   }, 180_000);
 
   test(`restores an owner writer's citation visibility during persistence preparation (${kind})`, async () => {

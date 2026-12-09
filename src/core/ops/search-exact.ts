@@ -110,16 +110,22 @@ async function withoutHiddenExactSnippets(ctx: OperationContext, matches: ExactM
       canons.set(match.page_id, state);
     }
     if (!state.hasHidden) { out.push(match); continue; }
-    const all = await ctx.engine.executeRaw<ExactMatch['snippets'][number]>(
+    let all = await ctx.engine.executeRaw<ExactMatch['snippets'][number]>(
       `SELECT cc.chunk_index, cc.chunk_source, cc.chunk_text AS text FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
         WHERE cc.page_id = $1 AND ${chunkVisibleFilter('p', 'cc')} AND ${rederiveHiddenSql('pages', 'p')}
         ORDER BY cc.chunk_index`, [match.page_id]);
+    all = await Promise.all(all.map(async s => ({ ...s, text: await visibleChunkTextFor(ctx, ref.source_id, s.text, state!.canon) })));
+    if ((await import('../search/private-visibility.ts')).worldOnlyFacts(ctx.remote)) {
+      const held = await heldFenceLines(ctx.engine, all.map(s => ({ source_id: ref.source_id, slug: ref.slug, chunk_text: s.text })));
+      all = all.map((s, n) => ({ ...s, text: s.text.split('\n').map((line, l) => held[n]!.has(l) ? '\u0000' : line).join('\n') }));
+    }
     const snippets: ExactMatch['snippets'] = [];
     for (const s of all) {
-      const text = await visibleChunkTextFor(ctx, ref.source_id, s.text, state.canon);
+      const text = s.text;
       // The match is the phrase: a snippet whose visible text no longer contains it (its only occurrence sat
       // inside the dropped citation block) would confirm the phrase without showing it, so it goes too.
-      if (text && find(text)) snippets.push(text === s.text ? s : { ...s, text });
+      const at = text ? find(text) : null;
+      if (at) snippets.push({ ...s, text: text.slice(Math.max(0, at[0] - EXACT_SNIPPET_CONTEXT), at[1] + EXACT_SNIPPET_CONTEXT).split('\u0000').join('') });
     }
     if (!snippets.length) continue;
     out.push({ ...match, matching_chunks: snippets.length, snippets: snippets.slice(0, EXACT_SNIPPETS_PER_PAGE) });

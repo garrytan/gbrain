@@ -290,15 +290,14 @@ async function readVisibleKeywordPage(engine: BrainEngine, p: Record<string, unk
 /** Bounded statements, exhaustive population: neither a top-K nor a post-filter subtraction can give an exact visible count. */
 export async function visibleKeywordRows(engine: BrainEngine, query: string, opts: SearchOpts,
   visible: (rows: SearchResult[], candidateSuperset?: boolean) => Promise<SearchResult[]>): Promise<SearchResult[]> {
-  const filter = (rows: SearchResult[], candidateSuperset = false) => visible(rows, candidateSuperset);
-  const readAll = async (searchQuery: string) => {
-    const rows: SearchResult[] = [];
+  const readVisible = async (searchQuery: string, candidateSuperset = false) => {
+    const shown: SearchResult[] = [];
     let after: KeywordPageAfter | undefined;
     for (;;) {
       requestSignal()?.throwIfAborted();
       const batch = await engine.searchKeywordPages(searchQuery, opts, { limit: 256, ...(after ? { after } : {}) });
-      rows.push(...batch);
-      if (batch.length < 256) return rows;
+      shown.push(...await visible(batch, candidateSuperset));
+      if (batch.length < 256) return shown;
       const last = batch.at(-1)!;
       after = { score: last.score, page_id: last.page_id };
     }
@@ -308,7 +307,7 @@ export async function visibleKeywordRows(engine: BrainEngine, query: string, opt
   // an all-readable caller observes, so its raw row bytes, scores and cursor
   // stay identical to the engine result. A second positive-only pass merely
   // recovers redacted pages that an excluded hidden word suppressed.
-  const original = await filter(await readAll(query));
+  const original = await readVisible(query);
   const parsed = parseQueryOperators(query);
   if (!parsed.hasExclusions) return original;
   // `cleanQuery` keeps AST phrase/OR structure, but it is presentation text;
@@ -317,7 +316,7 @@ export async function visibleKeywordRows(engine: BrainEngine, query: string, opt
   const positiveQuery = compilePositiveKeywordQuery(parsed);
   if (!positiveQuery || positiveQuery === query) return original;
   const seen = new Set(original.map(row => row.page_id));
-  const recovered = await filter(await readAll(positiveQuery), true);
+  const recovered = await readVisible(positiveQuery, true);
   const additions = recovered.filter(row => !seen.has(row.page_id));
   if (!additions.length) return original;
   return [...original, ...additions].sort((a, b) => b.score - a.score || a.page_id - b.page_id);

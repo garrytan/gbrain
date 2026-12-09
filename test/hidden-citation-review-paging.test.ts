@@ -96,6 +96,29 @@ for (const backend of testBackends()) {
     expect({ total: ownerMeta.total, visible: ownerResponse.content.map(c => c.text).join('\n').includes('notes/paging-negative-witness') })
       .toEqual({ total: 0, visible: false });
   }, 180000);
+
+  test(`exhaustive visible paging filters fixed-size batches before retaining rows (${backend})`, async () => {
+    const { readKeywordPage, parseSearchPaging } = await import('../src/core/search/keyword-paging.ts');
+    const source = Array.from({ length: 513 }, (_, i) => ({ page_id: i + 1, score: 10_000 - i, slug: `notes/batch-${i + 1}`, chunk_text: `batchword ${i + 1}` }));
+    const calls: number[] = [];
+    const original = engine.searchKeywordPages.bind(engine);
+    (engine as unknown as { searchKeywordPages: BrainEngine['searchKeywordPages'] }).searchKeywordPages = async (_query, _opts, page) => {
+      const after = page.after;
+      const remaining = after ? source.filter(row => row.score < after.score || (row.score === after.score && row.page_id > after.page_id)) : source;
+      return remaining.slice(0, page.limit) as never;
+    };
+    try {
+      const p = { query: 'batchword', match: 'keyword', offset: 300, limit: 2 };
+      const out = await readKeywordPage(engine, p, {}, parseSearchPaging({ remote: true } as never, p), 2, null, async rows => {
+        calls.push(rows.length);
+        return rows.filter(row => row.page_id % 3 !== 0);
+      });
+      expect({ maxBatch: Math.max(...calls), calls, total: out.meta.total, shown: [out.meta.shown_from, out.meta.shown_to], rows: out.rows.map(row => row.page_id), truncated: out.meta.truncated })
+        .toEqual({ maxBatch: 256, calls: [256, 256, 1], total: 342, shown: [301, 302], rows: [451, 452], truncated: true });
+    } finally {
+      (engine as unknown as { searchKeywordPages: BrainEngine['searchKeywordPages'] }).searchKeywordPages = original;
+    }
+  }, 180000);
 }
 
 for (const kind of testBackends()) {
