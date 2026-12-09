@@ -1163,7 +1163,6 @@ src/core/google/people-calendar-sweep.ts#contactPageRelPathByContactId	capabilit
 src/core/grants/service.ts#readClientCatalogProvenance	catch_empty	1
 src/core/guests/admission.ts#refuseRemoteGuestDelete	capability_refusal_swallowed	1
 src/core/guests/derived.ts#withoutGuestSources	catch_empty	1
-src/core/guests/marker.ts#brainHasGuestSource	capability_refusal_swallowed	1
 src/core/guests/marker.ts#loadGuestMarks	catch_empty	1
 src/core/harness/shared-skills.ts#installSharedSkillsConnection	promise_catch_empty	1
 src/core/health-memo.ts#readGeneration	catch_empty	1
@@ -1732,7 +1731,6 @@ src/core/schema-pack/write-vocabulary.ts#loadActivePackForWriteVocabulary	catch_
 src/core/search/alias-fanout.ts#aliasFanoutMax	promise_catch_empty	1
 src/core/search/alias-fanout.ts#namesOf	promise_catch_empty	1
 src/core/search/alias-fanout.ts#resolveQueryEntities	promise_catch_empty	2
-src/core/search/alias-fanout.ts#resolveQueryEntities<anon@2>	capability_refusal_swallowed	1
 src/core/search/alias-fanout.ts#resolveQueryEntities<anon@2>	promise_catch_empty	1
 src/core/search/alias-fanout.ts#titleOf	promise_catch_empty	1
 src/core/search/alias-fanout.ts#withAliasFanOut	promise_catch_empty	1

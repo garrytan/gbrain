@@ -28,6 +28,8 @@ export const CONTENT_MEMBERS = {
   wordLexemes: 'links',
   listWantedPages: 'links',
   scanExactBatch: 'keyword_search',
+  readExactSnippetChunks: 'keyword_search',
+  listExactRescanChunks: 'keyword_search',
   readRequestIndexStates: 'persistence_journal',
   hasSegmentStorage: 'page_body',
   readLatestVersionId: 'page_versions',

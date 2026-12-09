@@ -242,6 +242,7 @@ test/engine-parity/graduation-gate-direct.test.ts
 test/engine-parity/grant-persist-direct.test.ts
 test/engine-parity/group-publish-direct.test.ts
 test/engine-parity/guarded-take-reads-direct.test.ts
+test/engine-parity/guest-source-presence.test.ts
 test/engine-parity/handover-counts-direct.test.ts
 test/engine-parity/handover-reads-direct.test.ts
 test/engine-parity/hidden-exact-identity.test.ts

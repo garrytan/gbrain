@@ -161,7 +161,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   embedding_noop_settle: ['probeNoopEmbeddingSettle', 'lockNoopEmbeddingWindow', 'readNoopEmbeddingCandidates', 'settleNoopEmbeddingRows'],
   consumer_rows: ['probeLiveConsumerRows', 'renewConsumerRow', 'deleteConsumerRow'],
   remember_fence_numbers: ['maxFenceRowNum', 'readStoredPageTier'],
-  exact_scan_direct: ['scanExactBatch'],
+  exact_scan_direct: ['scanExactBatch', 'readExactSnippetChunks', 'listExactRescanChunks'],
   git_hold_retry_direct: ['requestGitHoldRetry'],
   purge_takes_plan_direct: ['planFactPurgeTakes'],
   pack_presence_direct: ['hasSharedSkillPack'],
@@ -240,7 +240,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   page_visibility: ['readWriterSlugFence', 'readWriteVisibilityProbe'],
   write_guards: ['sealImportedPage', 'readPageOrigin', 'readPageIndexingState'],
   access_members: ['readLinkedMember'],
-  cli_reads_import: ['readRowTrustRows', 'hasCompanyBrainReceipt', 'readSourceIncarnation', 'readPageTrustRows', 'listGuestSourceIds', 'listSourceRecords', 'readGuestSourceRow'],
+  cli_reads_import: ['readRowTrustRows', 'hasCompanyBrainReceipt', 'hasGuestSource', 'readSourceIncarnation', 'readPageTrustRows', 'listGuestSourceIds', 'listSourceRecords', 'readGuestSourceRow'],
   lifecycle: ['connect', 'disconnect', 'reconnect', 'initSchema', 'holdSchemaMigrationLock', 'transaction', 'transactionDirect',
     'registerBeforeDisconnect', 'withReservedConnection'],
   pages: ['readLivePageIdBySlug', 'lockSourceRow', 'readSourceRow', 'readOwnerOnlySourceConfig', 'readOwnerOnlySourcesPresent', 'getPage', 'readPageSnapshot', 'readPageSnapshotsBatch', 'lockPageKeys', 'putPage', 'findDuplicatePage', 'findDuplicatePages',
@@ -316,7 +316,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'listDecideResolvedModels', 'listDecideSpendBySlot', 'pruneDecideReceipts', 'readDecideState',
     'setDecideCalibrationRetired', 'storeDecideQualification', 'upsertDecideState'],
   // alias_fanout_reads: the alias reads of search's alias fan-out and the entity card (engine-sql/alias-fanout-reads.ts)
-  alias_fanout_reads: ['listSlugAliases', 'resolveCaseSensitiveAliases', 'readPageTitle', 'readPageAliasRows', 'readEntityAliasRows'],
+  alias_fanout_reads: ['findPagesByTitles', 'listSlugAliases', 'resolveCaseSensitiveAliases', 'readPageTitle', 'readPageAliasRows', 'readEntityAliasRows'],
   // cli_reads_export: the reads gbrain export ran through executeRaw (engine-sql/export-reads.ts)
   cli_reads_export: ['listExportPageKeys', 'readExportWithdrawalLedgerBytes', 'listExportWithdrawals', 'readExportPageRows', 'normalizeFenceLines',
     'readSegmentedPageHead', 'readBodyManifestRows', 'readBodyManifestMeta', 'listAccessPolicySourceIds', 'readBodyManifestOutline',

@@ -28,6 +28,7 @@ export const PAGES_MEMBERS = {
   readSiblingGroupRows: 'pages',
   readIdentitySiblingCandidates: 'pages',
   findExactSlug: 'pages',
+  findPagesByTitles: 'pages',
   readPageWorldVisible: 'pages',
   readCallerPageAccess: 'pages',
   readPageHiddenFromCaller: 'pages',
@@ -59,6 +60,7 @@ export const PAGES_MEMBERS = {
   readOwnerOnlySourceConfig: 'pages', // held: no Rust store member yet; served later as 'sources'
   lockSourceRow: 'pages', // held: no Rust store member yet; served later as 'sources'
   listGuestSourceIds: 'pages', // held: no Rust store member yet; served later as 'sources'
+  hasGuestSource: 'sources',
   readSourceState: 'pages', // held: no Rust store member yet; served later as 'sources'
   attachSourcePath: 'pages', // held: no Rust store member yet; served later as 'sources'
   // A resumable op's checkpoint (op-checkpoint.ts): the parent and path rows are persistence_journal's.

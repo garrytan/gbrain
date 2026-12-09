@@ -16,7 +16,7 @@ import type { SiblingCandidateQuery,SiblingCandidateRow } from '../engine-sql/en
 import type { FactWithdrawalClaim, FactWithdrawalClaimSpec } from '../engine.ts';
 import type { CallerPageAccessRow, PagePolicyPart } from '../engine-sql/page-visibility.ts';
 import type { PrivateOnlySlugScope } from '../engine-sql/page-visibility.ts';
-import type { WantedPageRow } from '../engine-sql/cli-reads-ops.ts';
+import type { ExactRescanChunkRow, ExactSnippetChunkRow, ExactSnippetKey, WantedPageRow } from '../engine-sql/cli-reads-ops.ts';
 import type { ExactScanOpts, ExactBatchRow } from '../search/exact-scan.ts';
 import type { PurgeTakesSpec } from '../engine-sql/takes-reads.ts';
 import type { SourceWriteRow } from '../engine.ts';
@@ -99,6 +99,10 @@ export interface ReadStatementMembers {
   readPrivateOnlySlugs(slugs: readonly string[], scope?: PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }): Promise<string[]>;
   listWantedPages(opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number }): Promise<{ total: number; rows: WantedPageRow[] }>;
   scanExactBatch(opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number): Promise<ExactBatchRow[] | null>;
+  /** search_exact: per snippet key, its visible stored chunk when the chunk holds the snippet, by 1-based key position; `excludePrivate` drops the caller's private pages. */
+  readExactSnippetChunks(keys: readonly ExactSnippetKey[], opts: { excludePrivate: boolean }): Promise<ExactSnippetChunkRow[]>;
+  /** search_exact: the visible, safe-fenced chunks of `pageIds` by page id then chunk index; `excludePrivate` drops the caller's private pages. */
+  listExactRescanChunks(pageIds: readonly number[], opts: { excludePrivate: boolean }): Promise<ExactRescanChunkRow[]>;
   planFactPurgeTakes(spec: PurgeTakesSpec): Promise<Array<{ id: number; page_id: number }>>;
   readSourceWriteRow(sourceId: string): Promise<SourceWriteRow | null>;
   listUnattributedFacts(opts: { sourceIds: string[]; worldOnly: boolean; excludePrivateProvenance: boolean; limit: number; offset: number }): Promise<UnattributedFactRow[]>;

@@ -7,7 +7,7 @@
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
-# covered: 828/1068
+# covered: 832/1072
 # dream_config_direct: 4/4
 # wake_forget_direct: 5/5
 # access_credentials_direct: 9/9
@@ -123,7 +123,7 @@
 # embedding_noop_settle: 4/4
 # consumer_rows: 3/3
 # remember_fence_numbers: 2/2
-# exact_scan_direct: 1/1
+# exact_scan_direct: 3/3
 # git_hold_retry_direct: 1/1
 # purge_takes_plan_direct: 1/1
 # pack_presence_direct: 1/1
@@ -202,7 +202,7 @@
 # page_visibility: 0/2
 # write_guards: 0/3
 # access_members: 0/1
-# cli_reads_import: 2/7
+# cli_reads_import: 3/8
 # lifecycle: 9/9
 # pages: 39/47
 # search: 7/7
@@ -234,7 +234,7 @@
 # field_usage: 1/1
 # decide_proposals: 16/16
 # decide_store: 20/20
-# alias_fanout_reads: 4/5
+# alias_fanout_reads: 5/6
 # cli_reads_export: 9/12
 # jobs_health: 8/8
 # trust_tier_reads: 2/20
@@ -528,7 +528,9 @@ renewConsumerRow	consumer_rows	yes	2	no	yes	yes	serves
 deleteConsumerRow	consumer_rows	yes	1	no	yes	yes	serves
 readStoredPageTier	remember_fence_numbers	yes	1	no	yes	yes	serves
 maxFenceRowNum	remember_fence_numbers	yes	1	no	yes	yes	serves
-scanExactBatch	exact_scan_direct	yes	4	no	yes	yes	serves
+scanExactBatch	exact_scan_direct	yes	6	no	yes	yes	serves
+readExactSnippetChunks	exact_scan_direct	yes	2	no	yes	yes	serves
+listExactRescanChunks	exact_scan_direct	yes	2	no	yes	yes	serves
 requestGitHoldRetry	git_hold_retry_direct	yes	2	no	yes	yes	serves
 planFactPurgeTakes	purge_takes_plan_direct	yes	2	no	yes	yes	serves
 hasSharedSkillPack	pack_presence_direct	yes	2	no	yes	yes	serves
@@ -872,6 +874,7 @@ hasCompanyBrainReceipt	cli_reads_import	no	0	no	-	-	-
 listGuestSourceIds	cli_reads_import	no	0	no	-	-	-
 readPageTrustRows	cli_reads_import	no	0	no	-	-	-
 readRowTrustRows	cli_reads_import	no	0	no	-	-	-
+hasGuestSource	cli_reads_import	yes	1	no	yes	yes	serves
 connect	lifecycle	yes	1	yes	yes	yes	serves
 disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
@@ -885,13 +888,13 @@ getPage	pages	yes	74	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	276	yes	yes	yes	serves
+putPage	pages	yes	280	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	70	yes	yes	yes	serves
+softDeletePage	pages	yes	72	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	10	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
@@ -947,7 +950,7 @@ generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
 upsertChunks	chunks	yes	27	yes	yes	yes	serves
-sealChunks	chunks	yes	22	no	yes	yes	serves
+sealChunks	chunks	yes	24	no	yes	yes	serves
 getChunks	chunks	yes	26	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
@@ -1212,6 +1215,7 @@ readPageTitle	alias_fanout_reads	yes	1	no	yes	yes	refuses:raw_sql
 readPageAliasRows	alias_fanout_reads	yes	3	no	yes	yes	refuses:raw_sql
 readEntityAliasRows	alias_fanout_reads	yes	1	no	yes	yes	refuses:raw_sql
 listSlugAliases	alias_fanout_reads	no	0	no	-	-	-
+findPagesByTitles	alias_fanout_reads	yes	2	no	yes	yes	serves
 listExportPageKeys	cli_reads_export	yes	1	no	yes	yes	refuses:raw_sql
 readExportWithdrawalLedgerBytes	cli_reads_export	no	0	no	-	-	-
 listExportWithdrawals	cli_reads_export	no	0	no	-	-	-

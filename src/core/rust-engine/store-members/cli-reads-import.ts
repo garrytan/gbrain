@@ -39,6 +39,10 @@ export const readSourceIncarnation: StoreMember<[sourceId: string], SourceIncarn
 export const hasCompanyBrainReceipt: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
   storeCall({ member: 'hasCompanyBrainReceipt', sourceId }, () => brain.hasCompanyBrainReceipt(sourceId));
 
+/** Whether any configured source is a guest source. */
+export const hasGuestSource: StoreMember<[], boolean> = (brain) =>
+  storeCall({ member: 'hasGuestSource' }, () => brain.hasGuestSource());
+
 /**
  * The store keeps no guest_sources table, so it answers "not a guest" for every source. A source whose config says
  * `guest: true` is a guest source whose writer list this brain cannot hold, so the lookup refuses instead of

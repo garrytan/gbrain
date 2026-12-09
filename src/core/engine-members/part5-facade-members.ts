@@ -11,9 +11,14 @@ import type { RevivalPageRow } from '../engine-sql/write-guards.ts';
 import type * as AccessMembersSql from '../engine-sql/access-members.ts';
 import type { SegmentedVectorInstall, SegmentedLivePageRow, SegmentedRechunkPageRow, SegmentedRewritePageRow, SegmentedStaleRowsOpts, SegmentedStaleRowRow, LiveEmbedSegmentRow, SegmentChunkRowRow } from '../engine-sql/segmented-writes.ts';
 import type { ResolvedColumn } from '../types.ts';
+import type { TitleHitRow } from '../engine-sql/alias-fanout-reads.ts';
 
 /** Facade contract members added in Part 5; kept separate to preserve the engine interface size ratchet. */
 export interface Part5FacadeMembers {
+  /** Alias fan-out's exact-title lookup (SQL and contract in engine-sql/alias-fanout-reads.ts). */
+  findPagesByTitles(titleNorms: readonly string[], sourceIds: readonly string[], types: readonly string[], opts?: { excludePrivate?: boolean }): Promise<TitleHitRow[]>;
+  /** Whether any source is a guest source. */
+  hasGuestSource(): Promise<boolean>;
   lockSourceForUpdate(sourceId: string): Promise<void>;
   readAdmittedWriteRequests(principalKind: string, principalId: string, requestIds: readonly string[], committedOnly: boolean): Promise<WriteRequest[]>;
   writeSyncAdmissionStamp(op: string, fingerprint: string, value: string): Promise<string>;
