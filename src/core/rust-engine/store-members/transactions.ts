@@ -20,6 +20,8 @@
  * Export only BrainEngine members from this file: index.ts spreads the whole module into STORE_MEMBERS.
  */
 import type { BrainEngine, TransactionOptions } from '../../engine.ts';
+import type { LedgerSource } from '../../engine-sql/belief.ts';
+import { readBrainMode } from './writer-release.ts';
 import { PageSourceMissingError, withHeldPageKeys, type HeldPageKeys } from '../../page-state/guards.ts';
 import type { PageKey } from '../../page-state/types.ts';
 import { transactionAborted } from '../../postgres-engine/transaction-abort.ts';
@@ -31,6 +33,7 @@ import { capabilityMissing } from '../errors.ts';
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import type { RustStore, StoreBrain } from '../store.ts';
 import { storeCall } from './common.ts';
+import { WRITE_SCOPE_SETTINGS } from './write-scope.ts';
 
 type TransactionFn<T> = (engine: BrainEngine) => Promise<T>;
 
@@ -43,12 +46,14 @@ const TRUST_SETTINGS: ReadonlySet<string> = new Set([
   'gbrain.write_trust_backfill', 'gbrain.write_trust_keep', 'gbrain.write_open_facts',
   'gbrain.write_request', 'gbrain.write_principal_kind', 'gbrain.write_principal_id',
 ]);
+/** Trust and managed writer scope values kept by the native transaction. */
+const STORE_SETTINGS: ReadonlySet<string> = new Set([...TRUST_SETTINGS, ...WRITE_SCOPE_SETTINGS]);
 /**
- * The settings the transaction keeps in TypeScript (`RustTransactionScope.settings`): source scope, protocols and the
+ * The settings the transaction keeps in TypeScript (`RustTransactionScope.settings`): the persistence protocol and the
  * writer quiescence declaration skill activation sets (`gbrain.writer_quiesced`).
  */
 const SCOPE_SETTINGS: ReadonlySet<string> = new Set([
-  'gbrain.write_sources', 'gbrain.git_protocol', 'gbrain.persistence_protocol', 'gbrain.writer_quiesced',
+  'gbrain.persistence_protocol', 'gbrain.writer_quiesced', 'gbrain.materializing_revision',
 ]);
 /**
  * Planner settings the transaction keeps in TypeScript, as PGLite reads them when unset and the values it accepts
@@ -75,13 +80,13 @@ function seen(engine: RustEngine): Set<string> {
  * and this one.
  */
 const SCHEMA_READ_SETTINGS: ReadonlySet<string> = new Set([
-  'gbrain.materializing_revision', 'gbrain.topology_change', 'gbrain.refresh_barrier',
+  'gbrain.refresh_barrier',
   'gbrain.trust_generation_bumped', 'gbrain.guest_note', 'gbrain.graduation_run',
 ]);
 /** Postgres's custom setting name: two or more simple identifiers separated by dots, here under `gbrain`. */
 const CUSTOM_SETTING_NAME = /^gbrain(\.[a-z_][a-z0-9_]*)+$/;
 /** A custom name no writer or schema SQL reads: the transaction keeps it in its own map, as Postgres keeps it. */
-const keepsCustomSetting = (name: string) => CUSTOM_SETTING_NAME.test(name) && !TRUST_SETTINGS.has(name) && !SCHEMA_READ_SETTINGS.has(name);
+const keepsCustomSetting = (name: string) => CUSTOM_SETTING_NAME.test(name) && !STORE_SETTINGS.has(name) && !SCHEMA_READ_SETTINGS.has(name);
 
 /** Refuses a name outside the alphabet first (PGLite's error): that check comes before any store call. */
 function checkSettingSyntax(names: readonly string[]): void {
@@ -95,7 +100,7 @@ function checkSettingSyntax(names: readonly string[]): void {
  */
 function unsupportedSetting(member: string, names: readonly string[]): Error | undefined {
   for (const name of names) {
-    if (TRUST_SETTINGS.has(name) || SCOPE_SETTINGS.has(name) || keepsCustomSetting(name) || PLANNER_SETTINGS.has(name)) continue;
+    if (STORE_SETTINGS.has(name) || SCOPE_SETTINGS.has(name) || keepsCustomSetting(name) || PLANNER_SETTINGS.has(name)) continue;
     return opError('engine_capability_missing',
       `This brain's engine does not keep the transaction setting ${name} yet (${member} needs the transactions capability for it), so nothing ran.`,
       'Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine keeps that setting.',
@@ -156,7 +161,7 @@ export const readTransactionSettings = async function readTransactionSettings(th
     return names.map(unset);
   }
   if (scope.ended) throw unsupported ?? mapStoreError({ code: 'store_closed' }, { member: 'readTransactionSettings' });
-  const trustNames = names.filter((name) => TRUST_SETTINGS.has(name));
+  const trustNames = names.filter((name) => STORE_SETTINGS.has(name));
   // Submitted now, before any await: the trust read checks the transaction itself, and a call with no trust name (or a
   // name this engine does not keep) asks the store to check it.
   const answer: Promise<Array<string | null>> = trustNames.length && !unsupported
@@ -165,7 +170,7 @@ export const readTransactionSettings = async function readTransactionSettings(th
   return chained(scope, answer, (trust) => {
     if (unsupported) throw unsupported;
     const fromStore = new Map(trustNames.map((name, index) => [name, trust[index] ?? null]));
-    return names.map((name) => (TRUST_SETTINGS.has(name) ? fromStore.get(name) : scope.settings.get(name)) ?? unset(name));
+    return names.map((name) => (STORE_SETTINGS.has(name) ? fromStore.get(name) : scope.settings.get(name)) ?? unset(name));
   });
 };
 
@@ -194,7 +199,7 @@ export const applyTransactionSettings = async function applyTransactionSettings(
     return;
   }
   if (scope.ended) throw unsupported ?? mapStoreError({ code: 'store_closed' }, { member: 'applyTransactionSettings' });
-  const trust = names.map((name, index) => [name, values[index] ?? ''] as const).filter(([name]) => TRUST_SETTINGS.has(name));
+  const trust = names.map((name, index) => [name, values[index] ?? ''] as const).filter(([name]) => STORE_SETTINGS.has(name));
   // Submitted now, before any await, so a write made after this call runs under it. A refused planner value or a name
   // this engine does not keep only asks the store to check the transaction: the aborted error comes first, as PGLite's
   // 25P02 does, and no trust value is set.
@@ -274,7 +279,7 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
     await settingsSettled(scope);
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
     const settings = new Map(scope.settings);
-    const trust: Array<string | null> = await storeCall({ member: 'transaction' }, () => brain.readWriteTrust([...TRUST_SETTINGS]));
+    const trust: Array<string | null> = await storeCall({ member: 'transaction' }, () => brain.readWriteTrust([...STORE_SETTINGS]));
     const depth: number = await storeCall({ member: 'transaction' }, () => brain.savepoint());
     return await withHeldPageKeys(engine._heldPageKeys, async (held) => {
       const inner = boundEngine(engine, scope, held);
@@ -342,7 +347,7 @@ async function settleLeftCalls(scope: RustTransactionScope, inner: BoundEngine):
  * still unset is left alone, so it reads null.
  */
 async function restoreWriteTrust(brain: StoreBrain, saved: ReadonlyArray<string | null>): Promise<void> {
-  const names = [...TRUST_SETTINGS];
+  const names = [...STORE_SETTINGS];
   const now: Array<string | null> = await brain.readWriteTrust(names);
   const changed = names.flatMap((name, index) => ((now[index] ?? null) === (saved[index] ?? null) ? [] : [[name, saved[index] ?? ''] as const]));
   if (changed.length) await brain.applyWriteTrust(changed.map(([name]) => name), changed.map(([, value]) => value));
@@ -401,4 +406,25 @@ export const lockPageKeys = async function lockPageKeys(this: RustEngine, brain:
     throw mapStoreError(error, { member: 'lockPageKeys' });
   }
   for (const key of pending) held.keys.add(guardKey(key)!);
+};
+
+/** Native ledger probe; batch settings join the transaction's existing settings queue as one statement. */
+export const readLedgerSource = async function readLedgerSource(this: RustEngine, brain: StoreBrain, sourceId: string,
+  opts?: { batch?: boolean }): Promise<LedgerSource | null> {
+  if (opts?.batch && !this._txScope) return transaction.call(this, brain,
+    tx => tx.readLedgerSource(sourceId, { batch: true }), { readOnly: true }) as Promise<LedgerSource | null>;
+  const source: Promise<LedgerSource | null> = storeCall({ member: 'readLedgerSource', sourceId },
+    () => brain.readLedgerSource(sourceId));
+  const scope = this._txScope;
+  if (!opts?.batch || !scope) return source;
+  const mode = readBrainMode(brain, 'readLedgerSource');
+  // Reserve the whole read/switch now: concurrent calls must not both capture the old planner setting.
+  return chained(scope, Promise.all([source, mode]), ([row, mode]) => {
+    if (!row) return null;
+    const previous = scope.settings.get('plan_cache_mode') ?? PLANNER_SETTINGS.get('plan_cache_mode')!.unset;
+    const next = row.coverage !== null && row.coverage !== 'coverage.stopped' ? 'force_generic_plan' : previous;
+    scope.settings.set('plan_cache_mode', next);
+    seen(this).add('plan_cache_mode');
+    return { ...row, managedRows: [{ enabled: mode.enabled }], planModePrev: previous };
+  });
 };

@@ -35,6 +35,7 @@ import { withoutBody } from '../page-body/page-shape.ts';
 import { ledgerApplies } from '../page-body/segment-ledger.ts';
 import { openSegmentedBody, projectedLayout, projectedOutline, projectedUnits, readBodyRange, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
 import { remoteReadStrips } from '../remote-body.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { TIMELINE_SEPARATOR, spanHoldsChunk } from './document.ts';
 import { DATE, sliceWindow, slabWindow, windowAround, windowForBytes, windowFrom, type DocumentSlab, type OutlineEntry, type PageOutline, type WindowSlice } from './window.ts';
 
@@ -318,9 +319,10 @@ export async function segmentedMarkdownDocument(engine: BrainEngine, body: Segme
   return new SegmentedDocument(engine, body, pos, units, (start, end) => read(start, end));
 }
 
-interface Digest { total_bytes: number; total_lines: number; sha256: string | null }
+export interface PageViewDigest { total_bytes: number; total_lines: number; sha256: string | null }
 
-async function readDigest(doc: SegmentedDocument, revision: string, view: 'read' | 'markdown', audience: ViewAudience): Promise<Digest | null> {
+export async function readPageViewDigest(doc: SegmentedDocument, revision: string, view: 'read' | 'markdown', audience: ViewAudience): Promise<PageViewDigest | null> {
+  requireLegacyPart5Sql(doc.engine, 'readPageViewDigest');
   const [row] = await doc.engine.executeRaw<{ total_bytes: unknown; total_lines: unknown; sha256: string | null }>(
     `SELECT total_bytes, total_lines, sha256 FROM page_view_digests WHERE page_id=$1 AND revision=$2 AND view=$3 AND audience=$4`,
     [doc.body.pageId, revision, view, audience]);
@@ -329,7 +331,8 @@ async function readDigest(doc: SegmentedDocument, revision: string, view: 'read'
 }
 
 /** Best effort: a reader that cannot write the cache recomputes next time. Rows of older revisions go. */
-async function writeDigest(doc: SegmentedDocument, revision: string, view: 'read' | 'markdown', audience: ViewAudience, d: Digest): Promise<void> {
+export async function writePageViewDigest(doc: SegmentedDocument, revision: string, view: 'read' | 'markdown', audience: ViewAudience, d: PageViewDigest): Promise<void> {
+  requireLegacyPart5Sql(doc.engine, 'writePageViewDigest');
   try {
     await doc.engine.executeRaw('DELETE FROM page_view_digests WHERE page_id=$1 AND revision<>$2', [doc.body.pageId, revision]);
     await doc.engine.executeRaw(`INSERT INTO page_view_digests (page_id, revision, view, audience, total_bytes, total_lines, sha256) VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -340,7 +343,7 @@ async function writeDigest(doc: SegmentedDocument, revision: string, view: 'read
 
 /** {total_bytes, total_lines, sha256} of a markdown view: one streamed pass per (page, revision, audience). */
 export async function markdownDigest(doc: SegmentedDocument, revision: string, audience: ViewAudience): Promise<{ total_bytes: number; total_lines: number; sha256: string }> {
-  const cached = await readDigest(doc, revision, 'markdown', audience);
+  const cached = await readPageViewDigest(doc, revision, 'markdown', audience);
   if (cached?.sha256) return { total_bytes: cached.total_bytes, total_lines: cached.total_lines, sha256: cached.sha256 };
   const hash = createHash('sha256');
   let bytes = 0, lines = 0, last = -1;
@@ -351,16 +354,16 @@ export async function markdownDigest(doc: SegmentedDocument, revision: string, a
     last = b[b.length - 1]!;
   }
   const digest = { total_bytes: bytes, total_lines: bytes === 0 ? 0 : lines + (last === NL ? 0 : 1), sha256: hash.digest('hex') };
-  await writeDigest(doc, revision, 'markdown', audience, digest);
+  await writePageViewDigest(doc, revision, 'markdown', audience, digest);
   return digest;
 }
 
 /** The read view's line count, cached so a window does not read the last segment each call. */
 export async function readViewLines(doc: SegmentedDocument, revision: string): Promise<number> {
-  const cached = await readDigest(doc, revision, 'read', 'remote');
+  const cached = await readPageViewDigest(doc, revision, 'read', 'remote');
   if (cached) return cached.total_lines;
   const total_lines = await doc.totalLines();
-  await writeDigest(doc, revision, 'read', 'remote', { total_bytes: doc.total, total_lines, sha256: null });
+  await writePageViewDigest(doc, revision, 'read', 'remote', { total_bytes: doc.total, total_lines, sha256: null });
   return total_lines;
 }
 

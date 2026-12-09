@@ -170,10 +170,18 @@ fn insert_source_creates_a_source_and_refuses_a_taken_id_or_name() {
         .insert_source("wiki", "Other", None, &empty)
         .unwrap_err();
     assert_eq!(taken_id.code, "constraint_violation");
+    assert_eq!(
+        taken_id.message,
+        "duplicate key value violates unique constraint \"sources_pkey\""
+    );
     let taken_name = store
         .insert_source("notes", "Wiki", None, &empty)
         .unwrap_err();
     assert_eq!(taken_name.code, "constraint_violation");
+    assert_eq!(
+        taken_name.message,
+        "duplicate key value violates unique constraint \"sources_name_key\""
+    );
     assert!(store.get_source_by_id("notes").unwrap().is_none());
     let bad = store
         .insert_source("Bad Id", "Bad", None, &empty)

@@ -313,3 +313,168 @@ export async function selectClaimableWrite<R = Record<string, unknown>>(exec: Le
   const [row] = await exec.executeRaw<R>(sql, params);
   return row ?? null;
 }
+
+export const EXPIRE_CLAIMS_SQL = `WITH expired AS (
+        SELECT r.id FROM persistence_requests r WHERE r.state='running' AND r.recovery IS NULL
+        AND r.publication_started=false AND set_config('gbrain.persistence_protocol','2',true)='2'
+        AND (r.claim_expires_at<now() OR r.claim_phase->>'token'=r.execution_token::text
+          AND concat_ws(':',r.claim_phase->'owner'->>'pid',r.claim_phase->'owner'->>'nonce',r.claim_phase->'owner'->>'start')=ANY($3::text[]))
+        AND (r.worktree_id IS NULL OR EXISTS (SELECT 1 FROM persistence_worktrees w WHERE w.id=r.worktree_id AND w.owner_host_id=$1::uuid))
+        ORDER BY r.sequence LIMIT 100 FOR UPDATE OF r SKIP LOCKED)
+        UPDATE persistence_requests r SET state='queued',execution_token=NULL,claim_expires_at=NULL,
+          preparation_attempts=r.preparation_attempts+CASE WHEN $2::boolean THEN CASE WHEN r.claim_phase->>'phase'='preparing' AND r.claim_phase->>'token'=r.execution_token::text THEN 1 ELSE 0 END ELSE 0 END
+        FROM expired WHERE r.id=expired.id`;
+
+export interface ClaimExpiry { hostId: string; charge: boolean; deadOwners: string[] }
+
+export async function expireStaleWriteClaims(exec: SqlExecutor, expiry: ClaimExpiry, opts?: QueryOpts): Promise<void> {
+  await exec.executeRaw(EXPIRE_CLAIMS_SQL, [expiry.hostId, expiry.charge, expiry.deadOwners], opts);
+}
+
+export const STAMP_WORKTREE_HEARTBEATS_SQL = `UPDATE persistence_worktrees SET heartbeat_at=now() WHERE id IN
+        (SELECT id FROM persistence_worktrees WHERE owner_host_id=$1::uuid ORDER BY id FOR UPDATE SKIP LOCKED)`;
+
+export async function stampWorktreeHeartbeats(exec: SqlExecutor, hostId: string, opts?: QueryOpts): Promise<void> {
+  await exec.executeRaw(STAMP_WORKTREE_HEARTBEATS_SQL, [hostId], opts);
+}
+
+export const LIST_HOST_CONSUMERS_SQL = `SELECT host_id::text AS host_id,pid,nonce,pid_ns,kind,mode,started_at::text AS started_at,renewed_at::text AS renewed_at,restart_required,root_barrier_age_ms,pool,
+  host_json_path,persistence_home,minted_under,version,boot_id,process_start,(EXTRACT(EPOCH FROM (now()-renewed_at))*1000)::bigint::text AS renewed_age_ms,
+  (EXTRACT(EPOCH FROM (now()-started_at))*1000)::bigint::text AS age_ms FROM persistence_consumers WHERE host_id=$1::uuid ORDER BY started_at,pid`;
+
+export interface ConsumerRowRead {
+  host_id: string; pid: number; nonce: string; pid_ns: string | null; kind: string; mode: string; started_at: string; renewed_at: string;
+  restart_required: boolean; root_barrier_age_ms: number | null; pool: unknown; host_json_path: string; persistence_home: string;
+  minted_under: unknown; version: string; boot_id?: string | null; process_start?: string | null; renewed_age_ms: string; age_ms: string;
+}
+
+export function listHostConsumerRows(exec: LegacyUnscopedRead, hostId: string, opts?: QueryOpts): Promise<ConsumerRowRead[]> {
+  return exec.executeRaw<ConsumerRowRead>(LIST_HOST_CONSUMERS_SQL, [hostId], opts);
+}
+
+const LANE_HEAD = [
+`SELECT r.* FROM persistence_requests r
+      JOIN persistence_worktrees w ON w.id=r.worktree_id
+      WHERE r.worktree_id=$2::uuid AND r.state='queued' AND (r.next_attempt_at IS NULL OR r.next_attempt_at<=now()) AND r.intent->>'lane'=$3 AND r.intent->>'group'=r.request_id::text
+        AND w.owner_host_id=$1::uuid AND w.state='active' AND NOT EXISTS (SELECT 1 FROM persistence_worktree_refreshes fence WHERE fence.worktree_id=r.worktree_id
+        AND fence.state IN ('fenced','merged','recovery_required'))
+        AND NOT EXISTS (SELECT 1 FROM persistence_effects blocked WHERE blocked.worktree_id=r.worktree_id AND blocked.recovery IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM persistence_effects mirror WHERE mirror.worktree_id=r.worktree_id
+          AND mirror.kind='withdrawal-mirror' AND mirror.state IN ('queued','running'))
+        AND NOT EXISTS (SELECT 1 FROM persistence_requests blocked WHERE blocked.worktree_id=r.worktree_id AND blocked.recovery IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM persistence_requests earlier WHERE earlier.worktree_id=r.worktree_id AND earlier.sequence<r.sequence
+          AND (earlier.state IN ('queued','recovering') OR (earlier.state='deferred' AND (earlier.deferred_refresh_id IS NOT NULL OR earlier.deferred_import_from IS NOT NULL)
+        AND (earlier.deferred_refresh_id IS NULL OR EXISTS (SELECT 1 FROM persistence_worktree_refreshes released
+          WHERE released.id=earlier.deferred_refresh_id AND released.released_at IS NOT NULL))
+        AND (earlier.deferred_import_from IS NULL OR EXISTS (SELECT 1 FROM sources imported
+          WHERE imported.id=earlier.source_id AND COALESCE(imported.last_commit,'')<>earlier.deferred_import_from))) OR (earlier.state='running' AND COALESCE(earlier.intent->>'lane','')<>$3)))
+        -- #5984 Phase 4.5: no new lane head while a foreground write that may go first waits (a claimed one publishes
+        -- beside the lanes), except one head after each foreground commit since this run's last head claim.
+        AND NOT ((`,
+`) AND r.worktree_id IN (SELECT f.worktree_id FROM (SELECT f.worktree_id, f.sequence FROM persistence_requests f
+    WHERE f.worktree_id=$2::uuid AND (f.state IN ('queued','running','recovering') OR (f.state='deferred' AND (f.deferred_refresh_id IS NOT NULL OR f.deferred_import_from IS NOT NULL)
+        AND (f.deferred_refresh_id IS NULL OR EXISTS (SELECT 1 FROM persistence_worktree_refreshes released
+          WHERE released.id=f.deferred_refresh_id AND released.released_at IS NOT NULL))
+        AND (f.deferred_import_from IS NULL OR EXISTS (SELECT 1 FROM sources imported
+          WHERE imported.id=f.source_id AND COALESCE(imported.last_commit,'')<>f.deferred_import_from)))) AND (f.state<>'running' OR (NOT f.publication_started
+      AND f.claim_phase->'owner'->>'nonce' IS DISTINCT FROM $5::text))
+    AND f.recovery IS NULL AND NOT COALESCE(f.intent->>'kind','') LIKE 'managed_sync_%'
+    AND NOT EXISTS (SELECT 1 FROM persistence_requests named WHERE named.worktree_id=f.worktree_id AND named.sequence<f.sequence
+      AND named.state IN ('queued','running','recovering') AND COALESCE(named.intent->>'kind','') LIKE 'managed_sync_%' AND (named.source_id=f.source_id AND (named.slug=f.slug
+  OR named.page_id=f.page_id OR named.intent->'renameFrom'->>'slug'=f.slug)))
+    AND NOT EXISTS (SELECT 1 FROM persistence_requests ahead WHERE ahead.worktree_id=f.worktree_id AND ahead.sequence<f.sequence
+      AND (ahead.state='queued' OR (ahead.state='deferred' AND (ahead.deferred_refresh_id IS NOT NULL OR ahead.deferred_import_from IS NOT NULL)
+        AND (ahead.deferred_refresh_id IS NULL OR EXISTS (SELECT 1 FROM persistence_worktree_refreshes released
+          WHERE released.id=ahead.deferred_refresh_id AND released.released_at IS NOT NULL))
+        AND (ahead.deferred_import_from IS NULL OR EXISTS (SELECT 1 FROM sources imported
+          WHERE imported.id=ahead.source_id AND COALESCE(imported.last_commit,'')<>ahead.deferred_import_from)))) AND NOT COALESCE(ahead.intent->>'kind','') LIKE 'managed_sync_%'
+      AND EXISTS (SELECT 1 FROM persistence_requests named WHERE named.worktree_id=ahead.worktree_id AND named.sequence<ahead.sequence
+        AND named.state IN ('queued','running','recovering') AND COALESCE(named.intent->>'kind','') LIKE 'managed_sync_%' AND (named.source_id=ahead.source_id AND (named.slug=ahead.slug
+  OR named.page_id=ahead.page_id OR named.intent->'renameFrom'->>'slug'=ahead.slug))))
+    AND NOT EXISTS (SELECT 1 FROM persistence_requests c WHERE c.sequence>COALESCE($4::bigint,0) AND c.worktree_id=f.worktree_id
+      AND c.state='committed' AND NOT COALESCE(c.intent->>'kind','') LIKE 'managed_sync_%')) f))
+      ORDER BY r.sequence LIMIT 1 FOR UPDATE OF r SKIP LOCKED`,
+] as const;
+
+export interface LaneHeadSpec {
+  /** $1: this consumer's host id (a uuid). */
+  hostId: string;
+  /** $2: the worktree whose lane runs here (a uuid). */
+  worktreeId: string;
+  /** $3: the lane run. */
+  run: string;
+  /** $4: the newest request sequence when this process last claimed a head of the run, or null. */
+  seenSequence: string | null;
+  /** $5: this process's consumer nonce. */
+  nonce: string;
+  /** The `foreground_priority` environment override, or null for the brain config row. */
+  priority: boolean | null;
+}
+
+export function laneHeadText(priority: boolean | null | undefined): string {
+  return `${LANE_HEAD[0]}${PRIORITY_SQL[priorityKey(priority)]}${LANE_HEAD[1]}`;
+}
+
+export function laneHeadStatement(spec: LaneHeadSpec): { sql: string; params: unknown[] } {
+  return { sql: laneHeadText(spec.priority), params: [spec.hostId, spec.worktreeId, spec.run, spec.seenSequence, spec.nonce] };
+}
+
+export async function selectClaimableLaneHead<R = Record<string, unknown>>(exec: LegacyUnscopedRead, spec: LaneHeadSpec): Promise<R | null> {
+  const { sql, params } = laneHeadStatement(spec);
+  const [row] = await exec.executeRaw<R>(sql, params);
+  return row ?? null;
+}
+
+export const LANE_HEAD_STAMP_SQL = `UPDATE persistence_requests SET state='running',
+      execution_token=$2::uuid,claim_expires_at=now()+($3::double precision*interval '1 millisecond'),
+      updated_at=now(),blocked_reason=NULL,claim_phase=$4::text::jsonb WHERE id=$1::uuid RETURNING *,(SELECT max(sequence) FROM persistence_requests)::text AS seen_sequence`;
+
+export interface LaneHeadStamp { id: string; token: string; leaseMs: number; phaseJson: string }
+
+export async function stampLaneHeadClaim<R = Record<string, unknown>>(exec: SqlExecutor, stamp: LaneHeadStamp): Promise<R | null> {
+  const [claimed] = await exec.executeRaw<R>(LANE_HEAD_STAMP_SQL, [stamp.id, stamp.token, stamp.leaseMs, stamp.phaseJson]);
+  return claimed ?? null;
+}
+
+export const RECLAIM_RELEASED_SQL = `UPDATE persistence_requests SET state='running',execution_token=$2::uuid,
+    claim_expires_at=now()+($3::double precision*interval '1 millisecond'),updated_at=now(),blocked_reason=NULL,claim_phase=$4::text::jsonb
+    WHERE id=$1::uuid AND state='queued' AND recovery IS NULL AND (persistence_requests.next_attempt_at IS NULL OR persistence_requests.next_attempt_at<=now()) AND set_config('gbrain.persistence_protocol','2',true)='2' RETURNING *`;
+
+export async function reclaimReleasedWrite<R = Record<string, unknown>>(exec: SqlExecutor, stamp: LaneHeadStamp): Promise<R | null> {
+  const [claimed] = await exec.executeRaw<R>(RECLAIM_RELEASED_SQL, [stamp.id, stamp.token, stamp.leaseMs, stamp.phaseJson]);
+  return claimed ?? null;
+}
+
+export const CHARGE_TRANSIENT_SQL = `UPDATE persistence_requests SET transient_interruptions=transient_interruptions+1,
+    next_attempt_at=now()+(LEAST($3::double precision*power(2::double precision,LEAST(transient_interruptions,30)),$4::double precision)*interval '1 millisecond'),
+    updated_at=now() WHERE id=$1::uuid AND execution_token=$2::uuid AND state='running' AND set_config('gbrain.persistence_protocol','2',true)='2' RETURNING transient_interruptions`;
+
+export interface TransientCharge { id: string; token: string | null; baseMs: number; maxMs: number }
+
+export async function chargeTransientInterruption(exec: SqlExecutor, charge: TransientCharge): Promise<{ transient_interruptions: number } | null> {
+  const [charged] = await exec.executeRaw<{ transient_interruptions: number }>(CHARGE_TRANSIENT_SQL, [charge.id, charge.token, charge.baseMs, charge.maxMs]);
+  return charged ?? null;
+}
+
+export interface TopologyChangeInsert {
+  principalId: string; requestId: string; digest: string; operation: string; sourceId: string;
+  sourceIncarnation: string | null; worktreeIds: string[]; state: TopologyChange['state'];
+  recovery?: Record<string, unknown> | null; recoveryBytes?: number; intentBytes?: number; terminalBytes: number;
+  outcome: Record<string, unknown> | null;
+}
+
+export const INSERT_TOPOLOGY_CHANGE_SQL = `INSERT INTO persistence_topology_changes
+    (principal_id,request_id,digest,operation,source_id,source_incarnation,worktree_ids,state,recovery,recovery_bytes,terminal_bytes,outcome,intent_bytes)
+    VALUES($1::uuid,$2::uuid,$3,$4,$5,$6::uuid,$7::uuid[],$8,$9::text::jsonb,$10,$11,$12::text::jsonb,$13) RETURNING *`;
+
+export async function insertTopologyChange(exec: SqlExecutor, row: TopologyChangeInsert): Promise<TopologyChange> {
+  const [inserted] = await exec.executeRaw<TopologyChange>(INSERT_TOPOLOGY_CHANGE_SQL, [row.principalId, row.requestId, row.digest, row.operation,
+    row.sourceId, row.sourceIncarnation, row.worktreeIds, row.state, row.recovery ? JSON.stringify(row.recovery) : null, row.recoveryBytes ?? 0,
+    row.terminalBytes, row.outcome ? JSON.stringify(row.outcome) : null, row.intentBytes ?? 0]);
+  return inserted!;
+}
+
+export async function readTopologyChangeDigest(exec: LegacyUnscopedRead, requestId: string, sourceId: string): Promise<string | null> {
+  const [prior] = await exec.executeRaw<{ digest: string }>('SELECT digest FROM persistence_topology_changes WHERE request_id = $1::uuid AND source_id = $2', [requestId, sourceId]);
+  return prior ? prior.digest : null;
+}

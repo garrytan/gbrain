@@ -42,7 +42,8 @@ import { seedInto } from './helpers/shadow-seed-fixture.ts';
 import { startRig } from './helpers/shadow-stable-harness.ts';
 
 const TARGET = detectAddonTarget();
-const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
+const BUILT = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON
+  ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1') {
   throw new Error(`GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${BUILT} does not exist; run bun run rust:build`);
@@ -623,6 +624,7 @@ describe('owner-only marks the store does not judge: a private read under the li
     ['countKeywordPages', (e) => e.countKeywordPages(Q, { excludePrivate: true })],
     ['getTimeline', (e) => e.getTimeline(PAGE, { excludePrivate: true })],
   ];
+  const members = STORE_MEMBERS as unknown as Record<string, (brain: never, ...args: unknown[]) => Promise<unknown>>;
 
   for (const global of ['unguarded', 'row_security']) {
     for (const [op, run] of MARK_READS) {
@@ -634,11 +636,32 @@ describe('owner-only marks the store does not judge: a private read under the li
     }
   }
 
+  for (const global of ['unguarded', 'row_security']) {
+    for (const [member, args] of [
+      ['aliasCanonicalRefs', [[{ source_id: 'default', slug: PAGE }], { excludePrivate: true }]],
+      ['findTrajectory', [{ entitySlug: PAGE, remote: false, excludePrivate: true }]],
+    ] as const) {
+      withAddon(`${member}: a global ('*', '${global}') mark refuses before its native read (owner_only_closed)`, async () => {
+        const calls: string[] = [];
+        const brain = new Proxy({}, { get: (_target, property) => async () => {
+          calls.push(String(property));
+          if (property === 'ownerOnlyMarkState') return { closed: global === 'unguarded', rowSecurity: global === 'row_security', held: true };
+          throw new Error(`unexpected native read ${String(property)}`);
+        } });
+        const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
+        const error = await withEngineScope(brains.get(global)!.primary, () => members[member]!(brain as never, ...args)).then(() => null, (e: unknown) => e);
+        expect(error).toMatchObject({ code: 'engine_capability_missing' });
+        expect(namedRefusalOf(error)).toBe('owner_only_closed');
+        expect(calls).toEqual(['ownerOnlyMarkState']);
+      });
+    }
+  }
+
   withAddon('getTimeline: a timeline-row mark the seed drops leaves the held flag on, so the guard holds, so the sample refuses (owner_only_lineage); a page read still compares', async () => {
     const b = brains.get('row')!;
-    const timeline = await sample(b, 'getTimeline', MARK_READS[5]![1]);
+    const timeline = await sample(b, 'getTimeline', MARK_READS.find(([op]) => op === 'getTimeline')![1]);
     expect(timeline).toMatchObject({ op: 'getTimeline', outcome: 'capability_missing', private_read: true, reason: expect.stringMatching(/:owner_only_lineage$/) });
-    const page = await sample(b, 'getPage', MARK_READS[0]![1]);
+    const page = await sample(b, 'getPage', MARK_READS.find(([op]) => op === 'getPage')![1]);
     expect(page).toMatchObject({ op: 'getPage', outcome: 'match', private_read: true });
   });
 

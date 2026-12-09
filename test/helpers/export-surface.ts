@@ -50,9 +50,77 @@ const FLAGS =
   ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope |
   ts.TypeFormatFlags.WriteArrowStyleSignature;
 
-/** Strip `import("<path>").` qualifiers and checker-internal symbol ids (`__@iterator@123` -> `[iterator]`). */
+/**
+ * Strip checker-local spelling differences that do not alter a public type.
+ *
+ * TypeScript changes its presentation depending on which declaration supplies
+ * a member: literal unions can retain source declaration order. Facade
+ * extraction changes those declaration locations, not the exported contracts,
+ * so canonicalize those equivalent union spellings before the surface is
+ * pinned.
+ */
 export function stripImportQualifiers(text: string): string {
-  return text.replace(/import\("[^"]*"\)\./g, '').replace(/__@([A-Za-z0-9_$]+)@\d+/g, '[$1]');
+  if (hasInterpolatedTemplateLiteral(text)) return text;
+  const withoutImports = stripCheckerImportQualifiers(text);
+  return normalizeOutsideLiteralTokens(withoutImports, (safeText, literalToken) =>
+    normalizeLiteralUnionOrder(canonicalOptionalUndefined(safeText.replace(/__@([A-Za-z0-9_$]+)@\d+/g, '[$1]')), literalToken));
+}
+
+function hasInterpolatedTemplateLiteral(text: string): boolean {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    if (kind === ts.SyntaxKind.TemplateHead || kind === ts.SyntaxKind.TemplateMiddle) return true;
+  }
+  return false;
+}
+
+function stripCheckerImportQualifiers(text: string): string {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  const tokens: Array<{ kind: ts.SyntaxKind; start: number; end: number }> = [];
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    tokens.push({ kind, start: scanner.getTokenPos(), end: scanner.getTextPos() });
+  }
+  let out = '';
+  let cursor = 0;
+  for (let index = 0; index + 4 < tokens.length; index++) {
+    const [keyword, open, path, close, dot] = tokens.slice(index, index + 5);
+    if (keyword!.kind !== ts.SyntaxKind.ImportKeyword || open!.kind !== ts.SyntaxKind.OpenParenToken ||
+      path!.kind !== ts.SyntaxKind.StringLiteral || close!.kind !== ts.SyntaxKind.CloseParenToken || dot!.kind !== ts.SyntaxKind.DotToken) continue;
+    out += text.slice(cursor, keyword!.start);
+    cursor = dot!.end;
+    index += 4;
+  }
+  return out + text.slice(cursor);
+}
+
+function normalizeOutsideLiteralTokens(text: string, normalize: (safeText: string, literalToken: string) => string): string {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  const literals: string[] = [];
+  let prefix = '__gbrain_export_surface_literal_';
+  while (text.includes(prefix)) prefix += '_';
+  let safeText = '';
+  let cursor = 0;
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    if (kind !== ts.SyntaxKind.StringLiteral && kind !== ts.SyntaxKind.NoSubstitutionTemplateLiteral &&
+      kind !== ts.SyntaxKind.TemplateHead && kind !== ts.SyntaxKind.TemplateMiddle && kind !== ts.SyntaxKind.TemplateTail) continue;
+    const start = scanner.getTokenPos();
+    const end = scanner.getTextPos();
+    const literal = text.slice(start, end);
+    if (kind === ts.SyntaxKind.StringLiteral && !/[{};|<>()\[\]?&]/.test(scanner.getTokenValue()) &&
+      !/__@[A-Za-z0-9_$]+@\d+/.test(literal)) continue;
+    safeText += text.slice(cursor, start);
+    safeText += `${prefix}${literals.length}__`;
+    literals.push(literal);
+    cursor = end;
+  }
+  safeText += text.slice(cursor);
+  const literalToken = `${prefix}\\d+__`;
+  return literals.reduce((normalized, literal, index) => normalized.replaceAll(`${prefix}${index}__`, () => literal), normalize(safeText, literalToken));
+}
+
+function normalizeLiteralUnionOrder(text: string, literalToken: string): string {
+  const token = `(?:${literalToken}|"[^"]+"|'[^']+'|null|undefined)`;
+  return text.replace(new RegExp(`${token}(?: \\| ${token})+`, 'g'), (part) => part.split(' | ').sort().join(' | '));
 }
 
 function kindOf(sym: ts.Symbol): string {
@@ -111,9 +179,31 @@ export interface CollapsedAlias {
   alias: string;
 }
 
-export function typeSurface(opts: { collapse?: readonly CollapsedAlias[] } = {}): Record<string, TypeSurfaceEntry[]> {
+/** A fresh checker-only source view: replacements and virtual files never touch the shared working tree. */
+export function compilerHostWithSourceOverrides(options: ts.CompilerOptions, sources: Readonly<Record<string, string>> = {}): ts.CompilerHost {
+  const overrides = new Map(Object.entries(sources).map(([file, text]) => [resolve(REPO, file), text]));
+  const host = ts.createCompilerHost(options, true);
+  const readFile = host.readFile.bind(host);
+  const fileExists = host.fileExists.bind(host);
+  const getSourceFile = host.getSourceFile.bind(host);
+  host.readFile = file => overrides.get(resolve(REPO, file)) ?? readFile(file);
+  host.fileExists = file => overrides.has(resolve(REPO, file)) || fileExists(file);
+  host.getSourceFile = (file, languageVersion, onError, shouldCreateNewSourceFile) => {
+    const text = overrides.get(resolve(REPO, file));
+    return text === undefined ? getSourceFile(file, languageVersion, onError, shouldCreateNewSourceFile)
+      : ts.createSourceFile(file, text, languageVersion, true);
+  };
+  return host;
+}
+
+export function typeSurface(opts: {
+  collapse?: readonly CollapsedAlias[];
+  preserveSpellingFrom?: Record<string, TypeSurfaceEntry[]>;
+  /** Absolute or repo-relative source paths, including files that exist only for this capture. */
+  sourceOverrides?: Readonly<Record<string, string>>;
+} = {}): Record<string, TypeSurfaceEntry[]> {
   const subpaths = exportSubpaths();
-  const program = ts.createProgram(subpaths.map((s) => s.file), {
+  const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ESNext,
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -124,7 +214,8 @@ export function typeSurface(opts: { collapse?: readonly CollapsedAlias[] } = {})
     skipLibCheck: true,
     noEmit: true,
     types: ['bun-types'],
-  });
+  };
+  const program = ts.createProgram(subpaths.map((s) => s.file), options, compilerHostWithSourceOverrides(options, opts.sourceOverrides));
   const checker = program.getTypeChecker();
   const out: Record<string, TypeSurfaceEntry[]> = {};
   for (const { subpath, file } of subpaths) {
@@ -166,6 +257,308 @@ export function typeSurface(opts: { collapse?: readonly CollapsedAlias[] } = {})
     out[subpath] = entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
   for (const c of opts.collapse ?? []) collapseAlias(program, checker, out, c);
+  if (opts.preserveSpellingFrom) preserveEquivalentSpellings(
+    out,
+    opts.preserveSpellingFrom,
+    facadeDeclarationMoveEquivalences(program, checker, out, opts.preserveSpellingFrom),
+    facadePrivateMoveEquivalences(program, out, opts.preserveSpellingFrom),
+  );
+  return out;
+}
+
+/**
+ * Keep an established golden's spelling when TypeScript prints the same type
+ * through a different declaration path. Moving BrainEngine members into an
+ * interface changes checker source locations, which can reorder literal
+ * unions or spell `Array<T>` as `T[]`; neither changes an exported contract.
+ * A non-equivalent type is retained and therefore remains a golden diff.
+ */
+export function preserveEquivalentSpellings(surface: Record<string, TypeSurfaceEntry[]>, prior: Record<string, TypeSurfaceEntry[]>, facadeMoveEquivalent = new Set<string>(), facadePrivateMoveEquivalent = new Set<string>()): void {
+  for (const [subpath, entries] of Object.entries(surface)) {
+    const priorByName = new Map((prior[subpath] ?? []).map((entry) => [entry.name, entry]));
+    for (const entry of entries) {
+      const old = priorByName.get(entry.name);
+      if (!old || old.kind !== entry.kind) continue;
+      for (const field of ['signature', 'members', 'statics'] as const) {
+        if (!entry[field] || !old[field]) continue;
+        const spelling = new Map(old[field]!.map((text) => [canonicalTypeText(text), text]));
+        entry[field] = entry[field]!.map((text) => {
+          const key = `${subpath}\0${entry.name}\0${memberName(text)}`;
+          return spelling.get(canonicalTypeText(text)) ?? (facadeMoveEquivalent.has(key) ? old[field]!.find((previous) => memberName(previous) === memberName(text)) ?? text : text);
+        });
+      }
+      if (entry.members && old.members) {
+        for (const previous of old.members.filter((text) => text.startsWith('private '))) {
+          const key = `${subpath}\0${entry.name}\0${memberName(previous)}`;
+          if (facadePrivateMoveEquivalent.has(key) && !entry.members.some((text) => memberName(text) === memberName(previous))) {
+            entry.members.push(previous);
+          }
+        }
+        entry.members.sort();
+      }
+    }
+  }
+}
+
+function facadeDeclarationMoveEquivalences(program: ts.Program, checker: ts.TypeChecker, surface: Record<string, TypeSurfaceEntry[]>, prior: Record<string, TypeSurfaceEntry[]>): Set<string> {
+  const brain = exportedType(program, checker, 'src/core/engine.ts', 'BrainEngine');
+  const out = new Set<string>();
+  for (const method of ['listPurgeProbeItems', 'readLinkedMember']) {
+    const brainCurrent = surface['.']?.find((entry) => entry.name === 'BrainEngine')?.members?.find((text) => memberName(text) === method);
+    const brainPrior = prior['.']?.find((entry) => entry.name === 'BrainEngine')?.members?.find((text) => memberName(text) === method);
+    const brainMember = brain && checker.getPropertyOfType(brain, method);
+    if (!brainCurrent || !brainPrior || canonicalTypeText(brainCurrent) !== canonicalTypeText(brainPrior) || !brainMember) continue;
+    const brainType = checker.getTypeOfSymbolAtLocation(brainMember, brainMember.valueDeclaration ?? brainMember.declarations?.[0]!);
+    for (const [subpath, file, name] of [
+      ['./pglite-engine', 'src/core/pglite-engine.ts', 'PGLiteEngine'],
+      ['.', 'src/core/postgres-engine.ts', 'PostgresEngine'],
+    ] as const) {
+      const engine = exportedType(program, checker, file, name);
+      const member = engine && checker.getPropertyOfType(engine, method);
+      if (!member) continue;
+      const type = checker.getTypeOfSymbolAtLocation(member, member.valueDeclaration ?? member.declarations?.[0]!);
+      if (equivalentMethodContracts(checker, type, brainType)) out.add(`${subpath}\0${name}\0${method}`);
+    }
+  }
+  return out;
+}
+
+function facadePrivateMoveEquivalences(program: ts.Program, surface: Record<string, TypeSurfaceEntry[]>, prior: Record<string, TypeSurfaceEntry[]>): Set<string> {
+  const out = new Set<string>();
+  for (const [subpath, engineFile, facadeFile, name, facadeName, helpers] of [
+    ['.', 'src/core/postgres-engine.ts', 'src/core/postgres-engine/facade-members.ts', 'PostgresEngine', 'PostgresFacadeMembers', ['chunkRead', 'cliReads', 'decideRead', 'writeMiscRead', 'writeMiscReads']],
+    ['./pglite-engine', 'src/core/pglite-engine.ts', 'src/core/pglite-engine/facade-members.ts', 'PGLiteEngine', 'PgliteFacadeMembers', ['chunkRead', 'cliReads', 'writeMiscReads']],
+  ] as const) {
+    const current = surface[subpath]?.find((entry) => entry.name === name)?.members ?? [];
+    const old = prior[subpath]?.find((entry) => entry.name === name)?.members ?? [];
+    const engine = program.getSourceFile(resolve(REPO, engineFile));
+    const facade = program.getSourceFile(resolve(REPO, facadeFile));
+    for (const helper of helpers) {
+      const privateMember = `private ${helper}`;
+      if (!old.includes(privateMember) || current.some((text) => memberName(text) === helper) ||
+        hasPrivateClassMemberDeclaration(engine, name, helper) || !hasPrivateClassMemberDeclaration(facade, facadeName, helper)) continue;
+      out.add(`${subpath}\0${name}\0${helper}`);
+    }
+  }
+  return out;
+}
+
+export function hasPrivateClassMemberDeclaration(source: ts.SourceFile | undefined, className: string, memberName: string): boolean {
+  if (!source) return false;
+  return source.statements.some((statement) => ts.isClassDeclaration(statement) && statement.name?.text === className &&
+    statement.members.some((member) => Boolean(ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Private) &&
+      !(ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Ambient) &&
+      member.name !== undefined && ts.isIdentifier(member.name) && member.name.text === memberName));
+}
+
+/**
+ * Unlike function-property assignability, TypeScript treats method parameters
+ * bivariantly. Compare each signature contract directly so a facade cannot
+ * hide a narrowed method parameter behind a declaration-move equivalence.
+ */
+export function equivalentMethodContracts(checker: ts.TypeChecker, left: ts.Type, right: ts.Type): boolean {
+  const leftSignatures = checker.getSignaturesOfType(left, ts.SignatureKind.Call);
+  const rightSignatures = checker.getSignaturesOfType(right, ts.SignatureKind.Call);
+  return leftSignatures.length === rightSignatures.length && leftSignatures.every((signature, index) =>
+    equivalentSignatureContract(checker, signature, rightSignatures[index]!));
+}
+
+function equivalentSignatureContract(checker: ts.TypeChecker, left: ts.Signature, right: ts.Signature): boolean {
+  const leftParameters = left.getParameters();
+  const rightParameters = right.getParameters();
+  if (
+    leftParameters.length !== rightParameters.length ||
+    (left.typeParameters?.length ?? 0) !== (right.typeParameters?.length ?? 0)
+  ) return false;
+  for (let index = 0; index < leftParameters.length; index++) {
+    const leftParameter = leftParameters[index]!;
+    const rightParameter = rightParameters[index]!;
+    if (parameterShape(leftParameter) !== parameterShape(rightParameter) ||
+      !equivalentSymbolType(checker, leftParameter, rightParameter)) return false;
+  }
+  for (let index = 0; index < (left.typeParameters?.length ?? 0); index++) {
+    const leftConstraint = checker.getBaseConstraintOfType(left.typeParameters![index]!);
+    const rightConstraint = checker.getBaseConstraintOfType(right.typeParameters![index]!);
+    if (!equivalentTypes(checker, leftConstraint, rightConstraint)) return false;
+  }
+  return equivalentTypes(checker, checker.getReturnTypeOfSignature(left), checker.getReturnTypeOfSignature(right));
+}
+
+function parameterShape(parameter: ts.Symbol): string {
+  const declaration = parameter.valueDeclaration ?? parameter.declarations?.[0];
+  const node = declaration && ts.isParameter(declaration) ? declaration : undefined;
+  const optional = Boolean(parameter.flags & ts.SymbolFlags.Optional) || Boolean(node?.questionToken || node?.initializer);
+  return `${optional}:${Boolean(node?.dotDotDotToken)}`;
+}
+
+function equivalentSymbolType(checker: ts.TypeChecker, left: ts.Symbol, right: ts.Symbol): boolean {
+  const leftAt = left.valueDeclaration ?? left.declarations?.[0];
+  const rightAt = right.valueDeclaration ?? right.declarations?.[0];
+  if (!leftAt || !rightAt) return false;
+  return equivalentTypes(checker, checker.getTypeOfSymbolAtLocation(left, leftAt), checker.getTypeOfSymbolAtLocation(right, rightAt));
+}
+
+function equivalentTypes(checker: ts.TypeChecker, left: ts.Type | undefined, right: ts.Type | undefined): boolean {
+  return left === right || Boolean(left && right && checker.isTypeAssignableTo(left, right) && checker.isTypeAssignableTo(right, left));
+}
+
+function exportedType(program: ts.Program, checker: ts.TypeChecker, file: string, name: string): ts.Type | undefined {
+  const source = program.getSourceFile(resolve(REPO, file));
+  const module = source && checker.getSymbolAtLocation(source);
+  const symbol = module && checker.getExportsOfModule(module).find((entry) => entry.name === name);
+  return symbol ? checker.getDeclaredTypeOfSymbol(symbol) : undefined;
+}
+
+function memberName(text: string): string {
+  return text.replace(/^(?:private |protected |readonly )*/, '').match(/^[A-Za-z_$][A-Za-z0-9_$]*/)?.[0] ?? text;
+}
+
+function isFacadeMovedEngineSurface(subpath: string, name: string): boolean {
+  return (subpath === '.' || subpath === './engine') && name === 'BrainEngine' ||
+    subpath === '.' && name === 'PostgresEngine' ||
+    subpath === './pglite-engine' && name === 'PGLiteEngine';
+}
+
+function matchingAngle(text: string, start: number): number {
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === '<') depth++;
+    else if (text[i] === '>' && --depth === 0) return i;
+  }
+  return -1;
+}
+
+function canonicalArraySyntax(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length;) {
+    const array = text.startsWith('ReadonlyArray<', i) ? 'ReadonlyArray' : text.startsWith('Array<', i) ? 'Array' : null;
+    if (array && (i === 0 || !/[A-Za-z0-9_$]/.test(text[i - 1]!))) {
+      const end = matchingAngle(text, i + array.length);
+      if (end !== -1) {
+        const inner = canonicalArraySyntax(text.slice(i + array.length + 1, end));
+        const value = `${hasTopLevelOperator(inner, '|') || hasTopLevelOperator(inner, '&') ? `(${inner})` : inner}[]`;
+        out += array === 'ReadonlyArray' ? `readonly ${value}` : value;
+        i = end + 1;
+        continue;
+      }
+    }
+    out += text[i++]!;
+  }
+  return out;
+}
+
+function hasTopLevelOperator(text: string, operator: '|' | '&'): boolean {
+  let depth = 0;
+  for (const char of text) {
+    if ('<([{'.includes(char)) depth++;
+    else if ('>)]}'.includes(char)) depth--;
+    else if (char === operator && depth === 0) return true;
+  }
+  return false;
+}
+
+function canonicalOptionalUndefined(text: string): string {
+  for (let at = text.lastIndexOf(' | undefined'); at >= 0; at = text.lastIndexOf(' | undefined', at - 1)) {
+    const before = text.slice(0, at);
+    const unionDepth = nestingDepth(before, at);
+    for (let optional = before.lastIndexOf('?: '); optional >= 0; optional = before.lastIndexOf('?: ', optional - 1)) {
+      if (nestingDepth(before, optional) !== unionDepth) continue;
+      if (!hasDelimiterAtDepth(before, optional + 3, at, unionDepth)) {
+        text = text.slice(0, at) + text.slice(at + ' | undefined'.length);
+      }
+      break;
+    }
+  }
+  return text;
+}
+
+function nestingDepth(text: string, end: number): number {
+  let depth = 0;
+  for (let i = 0; i < end; i++) {
+    if ('<([{'.includes(text[i]!)) depth++;
+    else if ('>)]}'.includes(text[i]!)) depth--;
+  }
+  return depth;
+}
+
+function hasDelimiterAtDepth(text: string, start: number, end: number, depth: number): boolean {
+  let current = nestingDepth(text, start);
+  for (let i = start; i < end; i++) {
+    if ('<([{'.includes(text[i]!)) current++;
+    else if ('>)]}'.includes(text[i]!)) current--;
+    else if ((text[i] === ',' || text[i] === ';') && current === depth) return true;
+  }
+  return false;
+}
+
+function canonicalLiteralUnions(text: string): string {
+  return text.replace(/(?:"[^"]+"|'[^']+'|null|undefined)(?: \| (?:"[^"]+"|'[^']+'|null|undefined))+/g, (part) => part.split(' | ').sort().join(' | '));
+}
+
+export function canonicalTypeText(text: string): string {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+    // Keep literal syntax exact when a textual normalization could reinterpret its contents.
+    if (token === ts.SyntaxKind.StringLiteral && /[{};|<>()\[\]?&]/.test(scanner.getTokenValue()) ||
+      token === ts.SyntaxKind.NoSubstitutionTemplateLiteral || token === ts.SyntaxKind.TemplateHead) return text;
+  }
+  return canonicalArraySuffix(canonicalObjectFields(canonicalLiteralUnions(canonicalOptionalUndefined(stripOptionalParameterParens(canonicalArraySyntax(text))))));
+}
+
+function stripOptionalParameterParens(text: string): string {
+  return text.replace(/(\w+\?: )\(([^()]+)\)(?=[,)])/g, '$1$2');
+}
+
+function canonicalArraySuffix(text: string): string {
+  return text
+    .replace(/readonly (\([^()]+\)|\{[^{}]*\}|[A-Za-z_$][A-Za-z0-9_$.]*)\[\]/g, 'ReadonlyArray<$1>')
+    .replace(/(\([^()]+\)|\{[^{}]*\}|[A-Za-z_$][A-Za-z0-9_$.]*)\[\]/g, 'Array<$1>');
+}
+
+function canonicalObjectFields(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length;) {
+    if (text[i] !== '{') {
+      out += text[i++]!;
+      continue;
+    }
+    let depth = 0;
+    let end = i;
+    for (; end < text.length; end++) {
+      if (text[end] === '{') depth++;
+      else if (text[end] === '}' && --depth === 0) break;
+    }
+    if (end === text.length) return text;
+    const body = text.slice(i + 1, end);
+    const fields = splitTopLevel(body, ';').map(canonicalTypeText);
+    // Call/construct/method overload order affects resolution. Only distinct,
+    // ordinary property declarations are proven safe to reorder.
+    const source = ts.createSourceFile('fields.ts', `type Fields = {${body}};`, ts.ScriptTarget.Latest, true);
+    const declaration = source.statements[0];
+    const members = declaration && ts.isTypeAliasDeclaration(declaration) && ts.isTypeLiteralNode(declaration.type) ? declaration.type.members : [];
+    const names = members.map(member => ts.isPropertySignature(member) && member.type &&
+      (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name) || ts.isNumericLiteral(member.name)) ? member.name.text : undefined);
+    const sortable = source.statements.length === 1 && members.length === fields.filter(field => field.trim()).length &&
+      names.every(name => name !== undefined) && new Set(names).size === names.length;
+    out += `{${(sortable ? fields.sort() : fields).join(';')}}`;
+    i = end + 1;
+  }
+  return out;
+}
+
+function splitTopLevel(text: string, delimiter: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if ('<([{'.includes(text[i]!)) depth++;
+    else if ('>)]}'.includes(text[i]!)) depth--;
+    else if (text[i] === delimiter && depth === 0) {
+      out.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(text.slice(start));
   return out;
 }
 

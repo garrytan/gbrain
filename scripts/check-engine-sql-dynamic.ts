@@ -39,6 +39,8 @@ const ANCHOR = 'docs/ci-guards.md#engine-sql-dynamic-sql';
 
 const EXEMPT_FILES: Record<string, string> = {
   'fragment.ts': 'the renderer itself: it writes the $n placeholders and splices trustedSql text by design',
+  'retention-purge.ts': 'static statement table intentionally preserves the positional SQL sent by purge callers; no dynamic request text is spliced',
+  'stale-origin-release.ts': 'static statement intentionally preserves the positional SQL sent by the origin-park caller; no dynamic request text is spliced',
 };
 
 const CONSTANT_ALLOWLIST: Record<string, string> = {
@@ -95,6 +97,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   privateTimelineEventFilterFragment: 'src/core/search/private-visibility.ts: constant timeline-event visibility predicate over a caller alias',
   privateSnapshotFilterFragment: 'src/core/search/private-visibility.ts: constant snapshot visibility predicate over a caller alias',
   rederiveHiddenSql: 'src/core/eligibility/sql.ts: constant needs_rederive NOT EXISTS predicate over a literal table name and caller alias; no values',
+  derivedHiddenCutoffSql: 'src/core/belief/history.ts: constant historical cutoff predicate over a caller alias and boolean options; no values',
   pageHasMarkedTakeSql: 'src/core/eligibility/sql.ts: constant takes/needs_rederive EXISTS predicate over a caller page alias; no values',
   deletedPageProjectionHiddenSql: 'src/core/eligibility/sql.ts: constant soft-deleted-page NOT EXISTS predicate over a literal table name and caller alias; no values',
   privateFactFilterForCaller: 'src/core/search/private-visibility.ts: privateProvenanceFilterFragment ANDed with privateEntityFilterForCaller (the caller page policy over a constant entity-page alias); no values',
@@ -166,6 +169,22 @@ const VETTED_BUILDERS: Record<string, string> = {
   withdrawalReachedFactSql: 'src/core/access/member-facts.ts: constant withdrawal-reached-fact predicate over caller withdrawal and fact aliases; no values',
   memberReadsSql: 'src/core/engine-sql/facts-trust.ts: ownerReadPolicyFragment or readPolicyFragment over a constant page alias; identities and rule ids are checked by validIdentity and validQualifiedRuleId before they are quoted in (see those entries)',
   readPolicyFragment: 'src/core/search/private-visibility.ts: accessAllowedForAllSql (readers identities checked by validIdentity before they are quoted in) AND the constant privacyPartSql or TRUE over a caller page alias; no values',
+  tokenGrantColumnsSql: 'src/core/engine-sql/access-grants.ts: select-list introspected from the local access_tokens schema; identifiers originate in the schema probe, never request input',
+  budgetRowAppliesFilter: 'src/core/embedding-budget.ts: constant budget applicability predicate over caller-provided table aliases',
+  factFingerprintV2Sql: 'src/core/facts/fingerprint.ts: constant v2 fingerprint expression over a caller-provided column',
+  openedFactRowSql: 'src/core/persistence/context.ts: constant opened-row predicate over caller-provided SQL expressions',
+  factWithdrawalSubjectSql: 'src/core/facts/withdrawal-schema.ts: constant withdrawal subject expression over a caller-provided table alias',
+  rekeyConversationSlotSql: 'src/core/engine-sql/ontology-repair.ts: constant conversation slot predicate',
+  rekeyMoveSql: 'src/core/engine-sql/ontology-repair.ts: validates its selected text against a closed constant shape list',
+  pageFactsSql: 'src/core/engine-sql/page-purge.ts: constant page-facts predicate over the fixed numbered caller parameters',
+  effectBytesSql: 'src/core/engine-sql/page-purge-journal.ts: constant effect byte expression',
+  noteKeptHoldsSql: 'src/core/engine-sql/page-purge-sweep.ts: optional constant CTE assembled by the vetted hold builder',
+  holdOwnedByDeletedPageSql: 'src/core/write-gate-binding.ts: constant hold ownership predicate over caller-provided aliases',
+  pagePolicySql: 'src/core/engine-sql/page-visibility.ts: closed access/read policy choice over a fixed page alias',
+  foldSql: 'src/core/page-body/schema.ts: constant fold expression over a caller-provided SQL expression',
+  rehomeNeedsRederiveSql: 'src/core/persistence/rederive.ts: constant rehome CTE predicate over a fixed placeholder',
+  owedPurgeTombstoneSql: 'src/core/engine-sql/retention-purge.ts: constant tombstone predicate',
+  releaseStaleHoldsSql: 'src/core/engine-sql/stale-origin-release.ts: constant stale-origin release statement',
 };
 
 const SQL_ARG_METHODS: Record<string, number> = { query: 0, unsafe: 0, executeRaw: 0 };

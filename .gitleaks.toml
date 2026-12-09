@@ -149,3 +149,12 @@ condition = "AND"
 paths = ['''^test/locked-skills-bm25f-prefix\.test\.ts$''']
 regexTarget = "secret"
 regexes = ['''^hasTailHardening$''']
+
+[[allowlists]]
+description = "Exact nonfunctional UUID token ID shared by populated wake-forget and facade atomicity tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/(facade-member-atomic|engine-parity/wake-forget-direct)\.test\.ts$''']
+regexTarget = "secret"
+# Character classes keep this exact fixture exception from resembling a credential.
+regexes = ['''^0[f]1e2d3c-4b5a-4968-8776-a5b4c3d2e1f[0]$''']

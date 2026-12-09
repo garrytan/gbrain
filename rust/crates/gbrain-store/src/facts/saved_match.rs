@@ -238,7 +238,12 @@ impl Store {
             b.matched
                 .len()
                 .cmp(&a.matched.len())
-                .then(b.row.at_us().cmp(&a.row.at_us()))
+                .then_with(|| match (a.row.valid_from(), b.row.valid_from()) {
+                    (None, None) => std::cmp::Ordering::Equal,
+                    (None, Some(_)) => std::cmp::Ordering::Less,
+                    (Some(_), None) => std::cmp::Ordering::Greater,
+                    (Some(a), Some(b)) => b.cmp(&a),
+                })
                 .then(b.row.id.cmp(&a.row.id))
         };
         found.sort_by(order);
@@ -379,7 +384,7 @@ fn row_json(
         "kind": row.kind,
         "valid_from": row.valid_from().map(timestamptz_text),
         "source": row.source,
-        "at": iso(row.at_us()),
+        "at": row.valid_from().map(iso),
         "dimension": row.dimension,
         "source_id": row.source_id,
         "visibility": row.visibility,

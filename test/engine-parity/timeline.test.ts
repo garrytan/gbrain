@@ -18,13 +18,14 @@
  *  - Seam: none. Real engines, typed methods only (no executeRaw: D18).
  *    Entry ids and page ids are never returned.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { ChronicleTimelineRow, OntologyConflict } from '../../src/core/types.ts';
-import { createSource, parityArms, pick, sorted } from './harness.ts';
+import { createSource, parityArms, pick, resetArm, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { loadRustArmAddon, newRustBrain, removeBrainDir, rustArmRequested } from './rust-arm.ts';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, arms } = parityArms(testBackends());
 
 const ENTRY_KEYS = ['date', 'source', 'summary', 'detail'] as const;
 const CHRONICLE_KEYS = ['date', 'summary', 'detail', 'source', 'page_slug', 'event_slug', 'effective_date', 'kind'] as const;
@@ -60,6 +61,224 @@ async function seedChronicle(engine: BrainEngine) {
   await engine.upsertEventProjection({ depthSlug: 'life/diary/2026-06-18', eventSlug: 'life/events/2026-06-18-001', date: '2026-06-18', summary: 'Met Sarah', detail: 'd1' });
   await engine.upsertEventProjection({ depthSlug: 'life/diary/2026-06-20', eventSlug: 'life/events/2026-06-20-001', date: '2026-06-20', summary: 'Call with Bob', detail: 'd3' });
 }
+
+// SQL keeps master's session-zone contract. Rust has a fixed UTC session (no
+// SQL session settings), so compare its served reads with the SQL UTC answers.
+// This plain test must fail on any refusal, rather than tally it as a stop.
+test('chronicle session-zone restoration preserves SQL output and served Rust UTC parity', async () => {
+  const utcAnswers: unknown[] = [];
+  expect(arms().length).toBeGreaterThan(0);
+  const dayIn = (zone: string) => new Intl.DateTimeFormat('en-CA', {
+    timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date());
+  for (const arm of arms()) {
+    await resetArm(arm);
+    const engine = arm.engine;
+    const entity = 'people/zone-example';
+    const event = 'life/events/zone-midnight';
+    const todayEntity = 'people/zone-today';
+    const ahead = dayIn('Pacific/Kiritimati');
+    const behind = dayIn('Pacific/Pago_Pago');
+    const utc = dayIn('UTC');
+    const prior = (day: string) => `${Number(day.slice(0, 4)) - (day.endsWith('02-29') ? 4 : 1)}${day.slice(4)}`;
+    await putPlain(engine, entity);
+    await putEvent(engine, event, '2026-07-01T00:00:00Z', { kind: 'meeting', who: [entity] });
+    await engine.addTimelineEntry(entity, { date: '2026-07-01', summary: 'Plain midnight' });
+    // Same instant in UTC: the later projection id wins the last-seen tie.
+    await engine.upsertEventProjection({ depthSlug: entity, eventSlug: event, date: '2026-07-01', summary: 'Event midnight' });
+    await putPlain(engine, todayEntity);
+    for (const day of new Set([ahead, behind, utc])) {
+      await engine.addTimelineEntry(todayEntity, { date: day, summary: `Today ${day}` });
+      await engine.addTimelineEntry(todayEntity, { date: prior(day), summary: `Anniversary ${day}` });
+    }
+    const read = async (reader: BrainEngine, zone: string) => {
+      const localDay = dayIn(zone);
+      const rows = await reader.getTimelineForDate('2026-07-01');
+      const since = await reader.getSince('2026-07-01', { kind: 'meeting' });
+      const anniversary = (await reader.getOnThisDay({ date: '2027-07-01' })).filter(r => r.page_slug === entity);
+      const lastSeen = await reader.getLastSeen(entity, { asof: '2026-07-01' });
+      const today = await reader.getLastSeen(todayEntity);
+      const onThisDay = (await reader.getOnThisDay()).filter(r => r.page_slug === todayEntity).map(r => r.summary);
+      const expectedText = zone === 'America/Los_Angeles' ? '2026-06-30 17:00:00-07' : '2026-07-01 00:00:00+00';
+      const expectedOrder = zone === 'America/Los_Angeles' ? ['Event midnight', 'Plain midnight'] : ['Plain midnight', 'Event midnight'];
+      expect({ backend: arm.backend, zone, summaries: rows.map(r => r.summary) }).toEqual({ backend: arm.backend, zone, summaries: expectedOrder });
+      expect(rows.find(r => r.event_slug === event)?.effective_date).toBe(expectedText);
+      expect(since.map(r => r.effective_date)).toEqual([expectedText]);
+      expect(anniversary.find(r => r.event_slug === event)?.effective_date).toBe(expectedText);
+      expect(lastSeen.last_event_slug).toBe(zone === 'America/Los_Angeles' ? null : event);
+      expect(today.last_date).toBe(localDay);
+      expect(onThisDay).toEqual([`Anniversary ${localDay}`]);
+      return { rows: chronicle(rows), since: chronicle(since), anniversary: chronicle(anniversary), lastSeen, today, onThisDay };
+    };
+    if (arm.backend === 'rust') {
+      utcAnswers.push(await read(engine, 'UTC'));
+    } else {
+      for (const zone of ['UTC', 'America/Los_Angeles', 'Pacific/Kiritimati', 'Pacific/Pago_Pago']) {
+        await engine.transaction(async tx => {
+          // Test setup only: settings stay on the transaction's single connection.
+          await tx.executeRaw("SELECT set_config('TimeZone', $1, true)", [zone]);
+          // The extreme zones exercise only current_date, not timestamp formatting.
+          if (zone === 'Pacific/Kiritimati' || zone === 'Pacific/Pago_Pago') {
+            expect((await tx.getLastSeen(todayEntity)).last_date).toBe(dayIn(zone));
+            expect((await tx.getOnThisDay()).filter(r => r.page_slug === todayEntity).map(r => r.summary)).toEqual([`Anniversary ${dayIn(zone)}`]);
+          } else {
+            const answer = await read(tx, zone);
+            if (zone === 'UTC') utcAnswers.push(answer);
+          }
+        });
+      }
+    }
+  }
+  expect(utcAnswers).toHaveLength(arms().length);
+  for (const answer of utcAnswers) expect(answer).toEqual(utcAnswers[0]);
+}, 120_000);
+
+// The master file has eleven scenarios per SQL backend: these nine behavior
+// contracts plus two SQL-only infrastructure tests. Keep that file unchanged.
+const masterContracts = ['stored day near midnight', 'ISO weeks across DST', 'UTC event text and ordering',
+  'since date and event kind', 'Feb 29 anniversaries', 'last seen matching and day math',
+  'UTC current date defaults', 'date maps and millisecond precision', 'batch dates and atomic rejection'];
+for (const [index, name] of masterContracts.entries()) test(`master timeline contract: ${name}`, async () => {
+  const answers: unknown[] = [];
+  for (const arm of arms()) {
+    await resetArm(arm);
+    const e = arm.engine;
+    const person = 'people/alice-example';
+    const meeting = 'meetings/dst-sync';
+    const early = 'life/events/early';
+    const late = 'life/events/late';
+    const add = (slug: string, date: string, summary = date) => e.addTimelineEntry(slug, { date, summary });
+    await putPlain(e, person);
+    await putPlain(e, meeting);
+    await putPlain(e, 'people/al_ice-example');
+    await putEvent(e, early, '2026-03-08T05:00:00Z', { kind: 'meeting', who: [`[[${person}|Alice]]`, '[[people/alXice-example]]'] });
+    await putEvent(e, late, '2026-03-08T10:30:00Z', { kind: 'call', who: [person] });
+    for (const [date, summary, event] of [['2026-03-08', 'Plain', null], ['2026-03-08', 'Early', early], ['2026-03-08', 'Late', late]] as const) {
+      if (event) await e.upsertEventProjection({ depthSlug: meeting, eventSlug: event, date, summary });
+      else await add(meeting, date, summary);
+    }
+    let answer: unknown;
+    if (index === 0) {
+      await putEvent(e, 'life/events/midnight', '2026-07-01T00:00:00Z', { kind: 'meeting' });
+      await e.upsertEventProjection({ depthSlug: meeting, eventSlug: 'life/events/midnight', date: '2026-07-01', summary: 'Midnight' });
+      await add(person, '2026-06-30', 'June');
+      answer = await Promise.all(['2026-06-30', '2026-07-01'].map(async day => (await e.getTimelineForDate(day)).map(r => [r.date, r.summary])));
+      expect(answer).toEqual([[['2026-06-30', 'June']], [['2026-07-01', 'Midnight']]]);
+    } else if (index === 1) {
+      const dates = ['2026-03-02', '2026-03-09', '2026-08-31', '2026-09-06', '2026-09-07', '2026-11-01', '2026-11-02', '2024-02-29'];
+      for (const date of dates) await add(meeting, date);
+      answer = await Promise.all(['2026-03-08', ...dates.slice(1)].map(async day => [...new Set((await e.getTimelineForDate(day, { week: true })).map(r => r.date))].sort()));
+      expect(answer).toEqual([['2026-03-02', '2026-03-08'], ['2026-03-09'], ['2026-08-31', '2026-09-06'], ['2026-08-31', '2026-09-06'], ['2026-09-07'], ['2026-11-01'], ['2026-11-02'], ['2024-02-29']]);
+    } else if (index === 2) {
+      answer = (await e.getTimelineForDate('2026-03-08')).map(r => [r.summary, r.effective_date]);
+      expect(answer).toEqual([['Plain', null], ['Early', '2026-03-08 05:00:00+00'], ['Late', '2026-03-08 10:30:00+00']]);
+    } else if (index === 3) {
+      await add(meeting, '2026-11-01'); await add(meeting, '2026-11-02');
+      answer = { all: (await e.getSince('2026-11-01')).map(r => r.date), meeting: (await e.getSince('2026-03-08', { kind: 'meeting' })).map(r => r.event_slug) };
+      expect(answer).toEqual({ all: ['2026-11-01', '2026-11-02'], meeting: [early] });
+    } else if (index === 4) {
+      for (const date of ['2020-02-29', '2023-03-01', '2024-02-29', '2025-02-28', '2025-03-01', '2028-02-29']) await add(person, date);
+      answer = await Promise.all(['2028-02-29', '2032-02-29', '2027-02-28', '2027-03-01', '2025-03-01'].map(async date => (await e.getOnThisDay({ date })).map(r => r.date)));
+      expect(answer).toEqual([['2024-02-29', '2020-02-29'], ['2028-02-29', '2024-02-29', '2020-02-29'], ['2025-02-28'], ['2025-03-01', '2023-03-01'], ['2023-03-01']]);
+    } else if (index === 5) {
+      await add(person, '2024-02-29'); await add(person, '2023-03-01');
+      const dst = await e.getLastSeen(person, { asof: '2026-03-09' });
+      const leap = await e.getLastSeen(person, { asof: '2024-03-01' });
+      const year = await e.getLastSeen(person, { asof: '2024-02-28' });
+      const underscore = await e.getLastSeen('people/al_ice-example', { asof: '2026-12-31' });
+      expect([dst.last_event_slug, dst.days_ago, leap.days_ago, year.days_ago, underscore.last_date]).toEqual([late, 1, 1, 364, null]);
+      await putEvent(e, 'life/events/tie', '2026-07-01T00:00:00Z', { kind: 'meeting', who: [`[[${person}]]`] });
+      await add(person, '2026-07-01');
+      await e.upsertEventProjection({ depthSlug: meeting, eventSlug: 'life/events/tie', date: '2026-07-01', summary: 'Tie' });
+      const tie = await e.getLastSeen(person, { asof: '2026-07-01' });
+      expect(tie.last_event_slug).toBe('life/events/tie');
+      answer = { dst, leap, year, underscore, tie };
+    } else if (index === 6) {
+      const today = new Date().toISOString().slice(0, 10);
+      const prior = `${Number(today.slice(0, 4)) - (today.endsWith('02-29') ? 4 : 1)}${today.slice(4)}`;
+      await add(person, today, 'Today'); await add(person, prior, 'Anniversary');
+      answer = { last: await e.getLastSeen(person), anniversaries: (await e.getOnThisDay()).map(r => r.summary) };
+      expect(answer).toEqual({ last: { entity_slug: person, last_date: today, last_event_slug: null, days_ago: 0 }, anniversaries: ['Anniversary'] });
+    } else if (index === 7) {
+      await createSource(e, arm.backend, 'other');
+      for (const [slug, sourceId, effective, updated, deleted] of [
+        ['dates/leap', 'default', '2024-02-29T23:30:00-08:00', '2026-02-01T00:00:00Z', false],
+        ['dates/fallback', 'default', null, '2026-03-08T09:59:59.999Z', false],
+        ['dates/micros', 'default', '2026-03-08T10:00:00.123456Z', '2026-01-01T00:00:00Z', false],
+        ['dates/deleted', 'default', '2026-01-05T00:00:00Z', '2026-01-01T00:00:00Z', true],
+        ['dates/dup', 'default', null, '2026-04-01T00:00:00Z', false],
+        ['dates/dup', 'other', null, '2026-05-01T00:00:00Z', false],
+      ] as const) {
+        // Fixture conversion only: native page writes require Z, but the read
+        // must return the same instant as master's offset-timestamp fixture.
+        const pinned = effective?.endsWith('-08:00') ? new Date(effective).toISOString() : effective;
+        const page = await e.putPage(slug, { type: 'note', title: slug, compiled_truth: '', timeline: '', effective_date: pinned === null ? null : new Date(pinned) }, { sourceId });
+        if (deleted) await e.softDeletePage(slug, { sourceId });
+        await e.restorePageUpdatedAt(Number(page.id), String(BigInt(Date.parse(updated)) * 1000n));
+      }
+      const iso = (map: Map<string, Date>) => Object.fromEntries([...map].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, v.toISOString()]));
+      const refs = ['leap', 'fallback', 'micros', 'deleted', 'missing'].map(s => ({ slug: `dates/${s}`, source_id: 'default' }));
+      refs.push({ slug: 'dates/dup', source_id: 'other' });
+      answer = { effective: iso(await e.getEffectiveDates(refs)), timestamps: iso(await e.getPageTimestamps(['dates/leap', 'dates/fallback', 'dates/missing'])), dup: (await e.getPageTimestamps(['dates/dup'])).size };
+      expect(answer).toEqual({ effective: { 'default::dates/deleted': '2026-01-05T00:00:00.000Z', 'default::dates/fallback': '2026-03-08T09:59:59.999Z', 'default::dates/leap': '2024-03-01T07:30:00.000Z', 'default::dates/micros': '2026-03-08T10:00:00.123Z', 'other::dates/dup': '2026-05-01T00:00:00.000Z' }, timestamps: { 'dates/fallback': '2026-03-08T09:59:59.999Z', 'dates/leap': '2026-02-01T00:00:00.000Z' }, dup: 1 });
+    } else {
+      await createSource(e, arm.backend, 'other'); await putPlain(e, 'batch/a'); await putPlain(e, 'batch/gone');
+      await e.putPage('batch/a', { type: 'note', title: 'Other', compiled_truth: '', timeline: '' }, { sourceId: 'other' });
+      await e.softDeletePage('batch/gone');
+      const batch = [{ slug: 'batch/a', date: '2026-03-08', summary: 'same', source: 's1' }, { slug: 'batch/a', date: '2026-03-08', summary: 'same', source: 's1' }, { slug: 'batch/a', date: '2026-03-08', summary: 'same', source: 's2' }, { slug: 'batch/a', date: '2026-03-08', summary: 'same', source: 's1', source_id: 'other' }, { slug: 'batch/missing', date: '2026-03-08', summary: 'dropped' }, { slug: 'batch/gone', date: '2026-03-08', summary: 'dropped' }];
+      const counts = [await e.addTimelineEntriesBatch([]), await e.addTimelineEntriesBatch(batch), await e.addTimelineEntriesBatch(batch), await e.addTimelineEntriesBatch([{ slug: 'batch/a', date: '2026-03-08T23:30:00-08:00', summary: 'Offset' }, { slug: 'batch/a', date: new Date('2026-03-09T04:00:00Z') as never, summary: 'Date' }, { slug: 'batch/a', date: '2024-02-29', summary: 'Leap' }])];
+      await expect(e.addTimelineEntriesBatch([{ slug: 'batch/a', date: '2026-03-10', summary: 'No partial write' }, { slug: 'batch/a', date: '2025-02-29', summary: 'Invalid' }])).rejects.toThrow(/out of range/);
+      const day = (value: unknown) => value instanceof Date ? value.toISOString().slice(0, 10) : String(value);
+      const rows = (await e.getTimeline('batch/a', { sourceId: 'default' })).map(r => [day(r.date), r.summary, r.source]);
+      const other = (await e.getTimeline('batch/a', { sourceId: 'other' })).map(r => [day(r.date), r.summary, r.source]);
+      expect(counts).toEqual([0, 3, 0, 3]);
+      expect(rows).toEqual([['2026-03-09', 'Date', ''], ['2026-03-08', 'Offset', ''], ['2026-03-08', 'same', 's2'], ['2026-03-08', 'same', 's1'], ['2024-02-29', 'Leap', '']]);
+      expect(other).toEqual([['2026-03-08', 'same', 's1']]);
+      expect(await e.getTimeline('batch/gone')).toEqual([]);
+      answer = { counts, rows, other };
+    }
+    answers.push(answer);
+  }
+  expect(answers.length).toBeGreaterThan(0);
+  for (const answer of answers) expect(answer).toEqual(answers[0]);
+}, 120_000);
+
+test('Rust timeline uses UTC only; non-UTC session zones refuse', async () => {
+  if (!rustArmRequested()) return;
+  await loadRustArmAddon();
+  const { engine, dir } = newRustBrain();
+  try {
+    await engine.connect({ engine: 'rust', database_path: dir });
+    await expect(engine.executeRaw("SET TIME ZONE 'America/Los_Angeles'")).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(engine.executeRaw("SELECT set_config('TimeZone', $1, false)", ['Pacific/Kiritimati'])).rejects.toMatchObject({ code: 'engine_capability_missing' });
+  } finally { await engine.disconnect(); removeBrainDir(dir); }
+});
+
+test('Rust connect refuses an explicit non-UTC timezone instead of ignoring it', async () => {
+  if (!rustArmRequested()) return;
+  await loadRustArmAddon();
+  const urls = ['-cTimeZone=America/Los_Angeles', '-c TimeZone=America/Los_Angeles',
+    '--timezone=America/Los_Angeles', 'TimeZone=America/Los_Angeles', "-c TimeZone='America/Los_Angeles'"]
+    .map(options => ({ database_url: `postgresql://localhost/unused?options=${encodeURIComponent(options)}` }));
+  for (const settings of [{ timezone: 'America/Los_Angeles' }, { timeZone: 'America/Los_Angeles' },
+    { TimeZone: 'America/Los_Angeles' }, { database_url: 'postgresql://localhost/unused?TimeZone=America%2FLos_Angeles' }, ...urls]) {
+    const { engine, dir } = newRustBrain();
+    try {
+      await expect(engine.connect({ engine: 'rust', database_path: dir, ...settings })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+      expect(engine.connected).toBe(false);
+    } finally { await engine.disconnect(); removeBrainDir(dir); }
+  }
+  const { engine, dir } = newRustBrain();
+  try {
+    await engine.connect({ engine: 'rust', database_path: dir, ...{ timezone: 'UTC' } });
+    expect(engine.connected).toBe(true);
+    await expect(engine.connect({ engine: 'rust', ...{ timezone: 'America/Los_Angeles' } })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    expect(engine.connected).toBe(true);
+    await engine.disconnect();
+    await engine.connect({ engine: 'rust', database_url: 'postgresql://localhost/unused?options=-cTimeZone%3DUTC' });
+    expect(engine.connected).toBe(true);
+  } finally { await engine.disconnect(); removeBrainDir(dir); }
+});
 
 describe('engine parity: timeline entries', () => {
   parityTest(

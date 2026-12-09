@@ -37,6 +37,7 @@ const errorCodesNormalizer = defineNormalizer('error-codes-v1', (v: string[]) =>
 /** Pinned one per line in `exports/error-codes.json` instead of as one union line in `exports/types.json`. */
 const COLLAPSED: readonly CollapsedAlias[] = [{ file: 'src/core/error-registry.ts', alias: 'RegistryCode' }];
 const CONSUMER = join(import.meta.dir, 'fixtures', 'export-consumer', 'consumer.ts');
+const PRIOR_TYPES = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'goldens', 'exports', 'types.json'), 'utf8')) as { golden: Record<string, TypeSurfaceEntry[]> };
 
 describe('export-surface golden', () => {
   test('runtime export names per subpath and engine prototype methods match master', async () => {
@@ -53,7 +54,7 @@ describe('export-surface golden', () => {
   });
 
   test('.d.ts-level type surface per subpath matches master', async () => {
-    const surface = await expectNormalizerStable(() => typeSurface({ collapse: COLLAPSED }), typesNormalizer);
+    const surface = await expectNormalizerStable(() => typeSurface({ collapse: COLLAPSED, preserveSpellingFrom: PRIOR_TYPES.golden }), typesNormalizer);
     expectGolden('exports/types', surface, typesNormalizer);
   }, 120_000);
 

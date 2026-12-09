@@ -93,6 +93,7 @@ function makeHealthyRepo(name: string): string {
 function makeEngine(sourcePaths: Array<{ id: string; local_path: string }>, pageCount = 0): BrainEngine {
   return {
     kind: 'pglite',
+    countBrainLivePages: async () => pageCount,
     executeRaw: async (sql: string) => {
       if (/FROM sources/i.test(sql)) {
         return sourcePaths.map((s) => ({
@@ -408,6 +409,7 @@ function makeCountingEngine(kind: 'pglite' | 'postgres', sources: Array<{ id: st
   const listing = makeEngine(sources, pages);
   return {
     kind,
+    countBrainLivePages: async () => pages,
     executeRaw: async (sql: string) => {
       if (/AS pages/i.test(sql)) return [{ pages, facts, since: new Date(Date.now() - 60_000).toISOString() }];
       return listing.executeRaw(sql);

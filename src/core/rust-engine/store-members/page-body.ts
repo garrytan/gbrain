@@ -20,6 +20,8 @@
 import type { BodyFlipInput, BodyFlipResult, BodyRegion, BodyStagingInput, BodyStagingState, ManifestRow, ManifestRowInput,
   SegmentChunkInput, SegmentedPageMeta, SegmentTextInput } from '../../page-body/types.ts';
 import type { SegmentDerivationInput, SegmentDerivationKind, SegmentDerivationRow } from '../../page-body/derivations.ts';
+import type { RustEngine } from '../../rust-engine.ts';
+import type { StoreBrain } from '../store.ts';
 import { bodyGenerationIncompleteError, bodyStagingGoneError } from '../../engine-sql/page-body.ts';
 import { opError } from '../../ops/contract.ts';
 import { readFix } from '../../ops/op-fix.ts';
@@ -168,9 +170,9 @@ export const createSegmentedPageShell: StoreMember<[slug: string, meta: Segmente
       () => brain.createSegmentedPageShell(slug, metaInput(meta), o));
   };
 
-export const flipBodyGeneration: StoreMember<[input: BodyFlipInput], BodyFlipResult> = async (brain, input) => {
+export const flipBodyGeneration = async function flipBodyGeneration(this: RustEngine, brain: StoreBrain, input: BodyFlipInput): Promise<BodyFlipResult> {
   if (input.newGeneration !== input.expectedGeneration + 1) throw new TypeError('newGeneration must be expectedGeneration + 1');
-  const sent = { ...input, closeOccurrences: [...input.closeOccurrences], retireChunkOccurrences: [...input.retireChunkOccurrences], meta: metaInput(input.meta) };
+  const sent = { ...input, keepRevision: this._txScope?.settings.get('gbrain.materializing_revision') || null, closeOccurrences: [...input.closeOccurrences], retireChunkOccurrences: [...input.retireChunkOccurrences], meta: metaInput(input.meta) };
   return bodyCall('flipBodyGeneration', () => brain.flipBodyGeneration(sent));
 };
 
