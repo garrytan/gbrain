@@ -3,8 +3,8 @@
 //!
 //! One `#[napi] impl Brain` block per family file; `families/mod.rs` lists every family once.
 
-use napi::bindgen_prelude::Object;
 use napi::Env;
+use napi::bindgen_prelude::Object;
 use napi_derive::napi;
 
 use crate::store_binding::Brain;

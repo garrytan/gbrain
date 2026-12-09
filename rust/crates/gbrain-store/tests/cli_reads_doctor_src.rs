@@ -2,10 +2,10 @@
 
 mod common;
 
-use common::{open, TempDir};
+use common::{TempDir, open};
+use gbrain_store::Store;
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use gbrain_store::sources::SourceInput;
-use gbrain_store::Store;
 use serde_json::json;
 
 fn source(store: &Store, id: &str, local_path: Option<&str>, config: serde_json::Value) {
