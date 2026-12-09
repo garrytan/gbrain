@@ -12,7 +12,7 @@ use gbrain_store::facts::{FactQuery, InsertFactsArgs};
 use gbrain_store::link_queries::{ManualWriteInput, RelationshipKey};
 use gbrain_store::links::{AddLinkOptions, LinkScope};
 use gbrain_store::pages::{PageInput, PutPageOptions, ReadScope};
-use gbrain_store::repair_twin_merge::{TwinMergeIds, TwinPageChildrenMove, TwinRelationshipMoves};
+use gbrain_store::repair_twin_merge::{TwinMergeIds, TwinPageChildrenMove};
 use gbrain_store::timeline::{AddTimelineOptions, TimelineInput, TimelineOptions};
 use gbrain_store::timeline_queries::EventProjectionInput;
 use serde_json::{Value, json};
@@ -531,13 +531,20 @@ fn refusals_name_the_problem_and_write_nothing() {
         .put_raw_data("notes/twin", Some("only-twin"), Some("{}"), Some("default"))
         .unwrap();
     store.add_tag("notes/twin", "t", Some("default")).unwrap();
-    // The SQL update predicates exclude self-moves, so relationship counters stay empty.
+    // SQL updates external relationships even when the old and new ids are the same.
+    let self_move = store.move_twin_relationships(&ids(twin, twin)).unwrap();
     assert_eq!(
-        store.move_twin_relationships(&ids(twin, twin)).unwrap(),
-        TwinRelationshipMoves {
-            before: Vec::new(), after: Vec::new(), links_moved: Vec::new(), transitions_moved: 0, deduplicated: 0,
-        }
+        self_move.before,
+        vec![RelationshipKey {
+            from_page_id: twin,
+            to_page_id: 3,
+            link_type: "mentions".to_string(),
+        }]
     );
+    assert_eq!(self_move.after, self_move.before);
+    assert_eq!(self_move.links_moved.len(), 1);
+    assert_eq!(self_move.transitions_moved, 0);
+    assert_eq!(self_move.deduplicated, 0);
     // Page-child moves retain their explicit same-page refusal.
     assert_eq!(
         store
