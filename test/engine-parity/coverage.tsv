@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2011/2629
+# covered: 2012/2629
 # facts_second: 12/32
 # repair_followup: 14/28
 # repair_foundations: 13/54
@@ -50,7 +50,7 @@
 # cli_reads_ops: 15/15
 # facts_doctor: 12/14
 # graduation_drain: 0/6
-# embedding_catalog: 7/14
+# embedding_catalog: 8/14
 # fact_relink_attempts: 3/3
 # fact_relink_writes: 0/0
 # facts_cycle: 8/8
@@ -268,7 +268,7 @@ getPage	pages	yes	240	yes	yes	yes	serves
 readPageSnapshot	pages	yes	116	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	10	no	yes	yes	serves
 lockPageKeys	pages	yes	11	no	yes	yes	serves
-putPage	pages	yes	1106	yes	yes	yes	serves
+putPage	pages	yes	1107	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	56	yes	yes	yes	serves
@@ -503,7 +503,7 @@ listWithdrawalChunks	chunks	yes	1	no	yes	yes	serves
 deleteChunksForPages	chunks	yes	3	no	yes	yes	serves
 listContextualModeCandidates	chunks	yes	1	no	yes	yes	serves
 resolveFrozenHits	chunks	yes	5	no	yes	yes	serves
-upsertChunks	chunks	yes	52	yes	yes	yes	serves
+upsertChunks	chunks	yes	53	yes	yes	yes	serves
 sealChunks	chunks	yes	90	no	yes	yes	serves
 getChunks	chunks	yes	50	yes	yes	yes	serves
 getChunkPage	chunks	yes	14	no	yes	yes	serves
@@ -1680,7 +1680,7 @@ readFalseStampedChunkCounts	embedding_catalog	no	0	no	-	-	-
 readEmbeddingIdentity	embedding_catalog	yes	1	no	yes	yes	serves
 listEmbeddingStores	embedding_catalog	yes	1	no	yes	yes	serves
 hasStoredVectors	embedding_catalog	yes	2	no	yes	yes	serves
-hasChunkImageVectors	embedding_catalog	no	0	no	-	-	-
+hasChunkImageVectors	embedding_catalog	yes	1	no	yes	yes	serves
 countChunkVectorCoverage	embedding_catalog	yes	1	no	yes	yes	serves
 readChunkColumnTypes	embedding_catalog	yes	1	no	yes	yes	serves
 countChunkColumnCoverage	embedding_catalog	yes	1	no	yes	yes	serves
