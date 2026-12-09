@@ -121,6 +121,16 @@ export function confirmingReadAdvice(member: string): string {
   const read = OWNER_IPC_CONFIRMING_READS[member] ?? OWNER_IPC_WHOLE_OP_CONFIRMING_READS[member] ?? 'a read of every row the call writes';
   if (read.startsWith('nothing:')) return `Before you rerun ${member}, there is ${read}.`;
   const note = OWNER_IPC_CONFIRMING_NOTES[member];
+  if (read.startsWith('inspect:')) {
+    return `Wait for the earlier ${member} call to end, then inspect ${read.slice('inspect:'.length).trim()}. `
+      + 'The owner holds that read until the earlier call ends. It reports current state, not an exact-call receipt. '
+      + 'Do not retry the write because a row is absent or current state differs.' + (note ? ` ${note}` : '');
+  }
+  if (read.startsWith('unknown:')) {
+    return `The result of ${member} is unknown: ${read.slice('unknown:'.length).trim()} `
+      + 'The existing readers cannot establish whether this exact call committed. Do not retry it to recover a lost result.'
+      + (note ? ` ${note}` : '');
+  }
   return `Before you rerun ${member}, run ${read} to see whether it committed; rerun it only if it did not. `
     + `The owner answers that read only after the earlier ${member} call has ended, so what it finds is final.`
     + (note ? ` ${note}` : '');
