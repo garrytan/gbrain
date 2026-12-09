@@ -61,10 +61,9 @@ export async function loadPurgeTarget(raw: EngineRawRead, id: number, sourceId: 
 
 /** planFactPurge: the ids a purge of the fingerprint removes, in id order; `subject` '*' is every subject, an unbacked name key always matches. */
 export async function planFactPurgeIds(raw: EngineRawRead, sourceId: string, visibility: string, factHash: string, subject: string): Promise<Array<{ id: number }>> {
-  const { text, params } = renderFragment(sqlFragment`SELECT id FROM facts WHERE source_id=${sourceId} AND visibility=${visibility}
-    AND gbrain_fact_fingerprint(fact)=${factHash} AND (${subject}::text='*' OR entity_slug=${subject}::text OR ${trustedSql(unbackedEntitySql('facts'))})
-    AND NOT ${trustedSql(outcomeMarkerSql('facts'))} ORDER BY id`);
-  return raw<{ id: number }>(text, params);
+  return raw<{ id: number }>(`SELECT id FROM facts WHERE source_id=$1 AND visibility=$2
+    AND gbrain_fact_fingerprint(fact)=$3 AND ($4='*' OR entity_slug=$4 OR ${unbackedEntitySql('facts')}) AND NOT ${outcomeMarkerSql('facts')} ORDER BY id`,
+  [sourceId, visibility, factHash, subject]);
 }
 
 export interface FactsReconcileBacklogRows { rows: Array<{ source_id: string; slug: string; invalid: boolean }>; segmented: number }
