@@ -1,3 +1,7 @@
+# Historical continuation only
+
+Superseded by FINAL-C1A.md. Paths, symlink setup, test totals, receipt status, and integration instructions below describe an earlier checkpoint, not the current state.
+
 # C1a continuation checkpoint
 
 ## Pushed product
