@@ -2296,6 +2296,25 @@
         "thinClient": "none",
         "thinClientRoutedSubcommands": []
       },
+      "usage": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect",
+        "preConnectRules": [
+          {
+            "condition": "command === 'usage'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "usage"
+            ]
+          }
+        ],
+        "thinClient": "none",
+        "thinClientRoutedSubcommands": []
+      },
       "value": {
         "hasSwitchCase": true,
         "phase": "post-connect",

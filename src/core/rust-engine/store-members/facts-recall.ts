@@ -18,6 +18,7 @@ import { poolArgs } from './fact-pool.ts';
 import { callerMember, memberFactAdmitSql } from '../../access/member-facts.ts';
 import { currentCallerAccess } from '../../search/private-visibility.ts';
 import { SCOPED_SLOT_BASES } from '../../facts/slots.ts';
+import { UNSLOTTED_TRANSITION_STEMS, unslottedTransitionBounds } from '../../engine-sql/facts-recall.ts';
 import { callerFolders, callerFoldersPagePolicy, callerReference, judgeWidenedCaller, ownerMemberRecords, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
 
@@ -115,6 +116,22 @@ export const listSlotRows: Member<'listSlotRows'> = async (brain, scope, slots, 
     ...(includeScoped ? { scopedBases: [...SCOPED_SLOT_BASES] } : {}),
   }));
   return rows(found);
+};
+
+/** Existing GST-5166 read: use the same scoped bounds and cue stems as the shared SQL provider. */
+export const readUnslottedTransitionRows: Member<'readUnslottedTransitionRows'> = async (brain, q) => {
+  const { entities, floor, limit } = unslottedTransitionBounds(q);
+  if (!entities.length) return [];
+  const member = 'readUnslottedTransitionRows';
+  const found: Array<{
+    id: number; source_id: string; entity_slug: string; valid_from: string | null;
+    source_markdown_slug: string | null; fact: string; attributed_to: string | null; kind: string;
+  }> = await storeCall({ member }, () => brain.readUnslottedTransitionRows({
+    pool: poolArgs(member, q.scope, { includeExpired: true }),
+    entities: entities.map(e => ({ sourceId: e.source_id, entitySlug: e.entity_slug })),
+    minValidFrom: floor, limit, cues: [...UNSLOTTED_TRANSITION_STEMS],
+  }));
+  return found.map(row => withDates(row, ['valid_from']));
 };
 
 export const listPoolUnbackedKeys: Member<'listPoolUnbackedKeys'> = async (brain, scope, keys, limit) => {
