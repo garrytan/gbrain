@@ -1,17 +1,4 @@
-/**
- * Shadow follow, serving-process side (src/shadow/follow.ts, write-map.ts, sql-writes.ts, invalidations.ts): every
- * committed primary write becomes one invalidation batch published after the outermost commit.
- *
- * Protects: a transaction publishes once, after commit, with the rows its writes touched; a rolled-back transaction or
- * savepoint publishes nothing; a standalone write publishes at once and a rejected one publishes the relation-level
- * answer; a delete carries the keys of the rows it removed; raw SQL write targets are parsed (CTE, quoted,
- * schema-qualified, DDL); a new engine write member fails the pin test until it is mapped or ignored; with shadow off
- * no pre-read runs; a failing pre-read or sink never changes what the caller sees.
- * Regression it catches: a batch published before commit or for rolled-back work, a delete the follower cannot see,
- * a write member that silently escapes the map, and an invalidation path that can fail a primary write.
- * Postgres twin: test/e2e/shadow-follow-producer.test.ts.
- */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { JOURNAL_BOOKKEEPING_MEMBERS, journalItems, journalWriteItems } from '../src/shadow/follow.ts';
@@ -22,6 +9,7 @@ import { mergeItems, type Invalidation } from '../src/shadow/invalidations.ts';
 import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from '../src/shadow/reads.ts';
 import { sqlWrites } from '../src/shadow/sql-writes.ts';
 import { IGNORED_MEMBERS, READ_ONLY_MEMBERS, UNMAPPED_WRITE_MEMBERS, memberKind, RAW_MEMBERS, SCHEMA_MEMBERS, WRITE_MAP } from '../src/shadow/write-map.ts';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 
 let engine: PGLiteEngine;
 
@@ -213,6 +201,22 @@ describe('raw SQL and unmapped writes', () => {
     const h = followHarness(fake as never);
     await (h.engine as unknown as { runMigration(v: number): Promise<void> }).runMigration(1);
     expect(h.batches[0]!.items).toEqual([{ kind: 'invalid', reason: 'schema_change:runMigration' }]);
+  });
+
+  test('upsertChronicleRow publishes the one chronicle_page_state row it decides, keyed by the table\'s primary key', async () => {
+    const h = followHarness(engine);
+    await h.engine.putPage('meetings/launch-example', { ...PAGE('Launch review'), type: 'meeting' } as never);
+    const page = Number(await pageId('meetings/launch-example'));
+    await h.engine.upsertChronicleRow({
+      sourceId: 'default', pageId: page, contentHash: 'hash-1', extractorVersion: 2, slug: 'meetings/launch-example',
+      state: 'pending', reason: null, trigger: 'backfill', principalKind: null, principalId: null, requestId: null,
+      noExtract: false, nextAttemptAt: null,
+    });
+    const batch = h.batches.at(-1)!;
+    expect(batch.items.filter((i) => i.kind === 'invalid')).toEqual([]);
+    expect(rows(batch.items, 'chronicle_page_state').map((i) => i.selector)).toEqual([
+      { source_id: 'default', page_id: String(page), content_hash: 'hash-1', extractor_version: '2' },
+    ]);
   });
 
   // A Postgres serve start calls onCheckout to add a pool listener: no statement runs, so nothing may invalidate the
@@ -501,6 +505,17 @@ describe('members that write more than their arguments name', () => {
     expect(relations(items).sort()).toEqual(['decide_spend', 'decide_state', 'decision_receipts']);
   });
 
+  test('trust allow add and remove report the allow rule row they wrote, by id', async () => {
+    const h = followHarness(engine);
+    const added = await h.engine.addTrustAllowRule({ sourceId: 'default', uriPrefix: 'https://feeds.example.com/', reasonFamily: null, createdBy: 'local_cli:owner', reason: null });
+    const again = await h.engine.addTrustAllowRule({ sourceId: 'default', uriPrefix: 'https://feeds.example.com/', reasonFamily: null, createdBy: 'local_cli:owner', reason: null });
+    const ruleId = String(added.row!.id);
+    await h.engine.removeTrustAllowRule(Number(ruleId), 'local_cli:owner');
+    const items = h.batches.flatMap((b) => b.items) as Invalidation[];
+    expect([added.created, again.created]).toEqual([true, false]);
+    expect(rows(items, 'trust_allow_rules').map((i) => i.selector)).toEqual([{ id: ruleId }, { id: ruleId }, { id: ruleId }]);
+  });
+
   test('deleting pages also reports the owner marks and the slug stores it scrubs', async () => {
     await engine.putPage('people/sven', PAGE('Sven'));
     const h = followHarness(engine);
@@ -538,10 +553,22 @@ describe('write map coverage', () => {
     }
   });
 
+  test('the typed reads the doctor and the purge parity cases added are read-only (no write plan)', () => {
+    for (const name of ['listPurgeTombstones', 'listHostRepositoryRoots', 'listPendingGitEffectPaths']) expect(memberKind(name)).toBe('read_name');
+  });
+
   test('every mapped, ignored, raw, schema and read-named-write entry names a real engine member (of PGLite or Postgres)', () => {
     const real = new Set([...protoMembers(), ...protoMembers(PostgresEngine.prototype)]);
     const listed = [...Object.keys(WRITE_MAP), ...IGNORED_MEMBERS, ...RAW_MEMBERS, ...SCHEMA_MEMBERS, ...READ_ONLY_MEMBERS, ...UNMAPPED_WRITE_MEMBERS, 'withReservedConnection'];
     expect(listed.filter((name) => !real.has(name))).toEqual([]);
+  });
+
+  test('the stale-fact embedding install publishes a facts relation item, as its raw UPDATE did, never an invalid (unmapped) write', async () => {
+    expect(memberKind('installFactEmbeddings')).toBe('mapped');
+    const fake = { kind: 'pglite', installFactEmbeddings: async () => ({ status: 'installed', count: 1 }), registerBeforeDisconnect() {} };
+    const h = followHarness(fake as never);
+    await (h.engine as unknown as Record<string, () => Promise<unknown>>).installFactEmbeddings!();
+    expect(h.batches.flatMap((b) => b.items).map((i) => (i.kind === 'relation' ? `relation:${i.relation}` : i.kind))).toEqual(['relation:facts']);
   });
 
   test('a mapped member is never also ignored, and a map entry with no plan says which tables it writes', () => {

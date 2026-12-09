@@ -2,13 +2,12 @@
 import type { BrainEngine, TransactionOptions } from './engine.ts';
 import type { Capability, EngineCapabilities } from './engine-capabilities.ts';
 import type { EngineConfig } from './types.ts';
+import type { GBrainConfig } from './config.ts';
 import { capabilityMissing } from './rust-engine/errors.ts';
 import { opError } from './ops/contract.ts';
 import { transactionAborted } from './postgres-engine/transaction-abort.ts';
 import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
-import { openRustStore, storedSeedIdAt } from './rust-engine/store.ts';
-import type { RustStore, StoreBrain } from './rust-engine/store.ts';
-import { withManagedPersistencePaused as withManagedPersistencePausedOver, type ManagedPauseOutcome } from './engine-sql/eval-harness-reads.ts';
+import { openRustStore, seedEmbeddingIdentity, storedSeedIdAt, type RustStore, type StoreBrain } from './rust-engine/store.ts';
 import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-engine/member-access.ts';
 import { mapStoreError } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
@@ -17,18 +16,15 @@ import { withSeededStore } from './rust-engine/seeded-store.ts';
 import { servedCapabilities } from './rust-engine/store-capabilities.ts';
 import { RECEIPT_STOP_OWNERS } from './rust-engine/receipt-stops.ts';
 import { QUESTION_STOP_OWNERS } from './rust-engine/question-stops.ts';
-import { ownerWholeOperations } from './rust-engine/owner-ipc/owner-ops.ts';
-import { electOwner } from './rust-engine/owner-ipc/election.ts';
-import type { OwnerRole } from './rust-engine/owner-ipc/election.ts';
+import { electOwner, type OwnerRole } from './rust-engine/owner-ipc/election.ts';
 import { callEndCheck, installOwnerClient, untilCallEnds } from './rust-engine/owner-ipc/client.ts';
+import { ownerWholeOperations } from './rust-engine/owner-ipc/owner-ops.ts';
+import { OWNER_FORWARDED_OPERATIONS } from './rust-engine/owner-ipc/whole-op.ts';
 import type { OwnerServerStats } from './rust-engine/owner-ipc/server.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { GBrainConfig } from './config.ts';
-import { seedEmbeddingIdentity } from './rust-engine/store.ts';
 import { isAbortedTransaction, storeErrorCode } from './rust-engine/store-errors.ts';
 import { seededStoreBrain } from './rust-engine/seeded-store.ts';
 import { snapshotArrayArgs } from './rust-engine/call-snapshot.ts';
-import { OWNER_FORWARDED_OPERATIONS } from './rust-engine/owner-ipc/whole-op.ts';
 
 /**
  * The empty async context: no request, job, deadline, signal or caller mark. The engine runs its election, and the
@@ -132,8 +128,6 @@ export interface RustTransactionScope {
   pendingChildren: number;
   /** The attribution and source-scope settings applied in it (store-members/transactions.ts); trust ones live in the store. */
   readonly settings: Map<string, string>;
-  /** Successful statements the transaction has already run; `SET TRANSACTION` only admits its first statement. */
-  statements: number;
   /** Settles once every settings call made on it so far has (store-members/transactions.ts), so they take effect in order. */
   settingsTail?: Promise<unknown>;
 }
@@ -475,14 +469,7 @@ export class RustEngine implements BrainEngine {
     });
     const held = await storedSeedIdAt(this.addon, this.databasePath);
     if (held.read) await verify({ storedSeedId: async () => held.seedId });
-    else {
-      const kept = await openRustStore(this.addon, this.databasePath, { ...usual, keepSeedFormat: true }).catch((error: unknown) => {
-        throw held.transient && storeErrorCode(error) === 'format_upgrade_refused'
-          ? mapStoreError(Object.assign(new Error('the read-only ask of the store seed failed, so this refusal is not final'), { code: 'store_locked' }), { member: 'connect' })
-          : error;
-      });
-      await (await opened(kept)).close();
-    }
+    else await (await opened(await openRustStore(this.addon, this.databasePath, { ...usual, keepSeedFormat: true }))).close();
     return opened(await openRustStore(this.addon, this.databasePath, usual));
   }
 
@@ -763,7 +750,7 @@ export class RustEngine implements BrainEngine {
     const { Pool, Brain } = this.addon as { Pool: new (threads: number) => { shutdown(waitMs: number): Promise<unknown> }; Brain: new (pool: unknown) => StoreBrain };
     this._txPool ??= new Pool(TRANSACTION_POOL_THREADS);
     const brain = new Brain(this._txPool);
-    const scope: RustTransactionScope = { root: this, brain, live: true, ended: false, pendingChildren: 0, settings: new Map(), statements: 0 };
+    const scope: RustTransactionScope = { root: this, brain, live: true, ended: false, pendingChildren: 0, settings: new Map() };
     const release = (): void => {
       if (this._writer?.scope === scope) this._writer = null;
       resolveDone();
@@ -912,11 +899,6 @@ export class RustEngine implements BrainEngine {
     await this.connect(config);
   }
 
-  /** The evals' harness pause around fn, over the two typed store members (engine-sql/eval-harness-reads.ts). */
-  withManagedPersistencePaused<T>(fn: () => Promise<T>): Promise<ManagedPauseOutcome<T>> {
-    return withManagedPersistencePausedOver(this, fn);
-  }
-
   registerBeforeDisconnect(stop: () => Promise<void>): () => void {
     this._beforeDisconnect.add(stop);
     return () => { this._beforeDisconnect.delete(stop); };
@@ -951,9 +933,7 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
         // name there (seeded-store.ts seededStoreBrain), as the seed holds none of the primary's write-gate receipts.
         const brain = this.seeded ? seededStoreBrain(store.brain) : store.brain;
         const call = () => (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, brain, ...args);
-        const result = await this._runAdmitted(member, this.seeded ? () => withSeededStore(call, member) : call);
-        if (this._txScope && member !== 'transaction' && member !== 'transactionDirect') this._txScope.statements++;
-        return result;
+        return this._runAdmitted(member, this.seeded ? () => withSeededStore(call, member) : call);
       });
       // A root transaction is counted here, before any await: `disconnect` bounds the ones called before it began.
       return !this._txScope && (member === 'transaction' || member === 'transactionDirect')

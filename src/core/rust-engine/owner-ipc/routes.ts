@@ -36,6 +36,7 @@ export type OwnerIpcRoute = 'local' | 'forward' | 'refuse';
 const LOCAL: ReadonlySet<string> = new Set(['kind', 'capabilities', 'connect', 'disconnect', 'reconnect', 'registerBeforeDisconnect',
   'withManagedPersistencePaused']);
 const REFUSE: ReadonlySet<string> = new Set(['transaction', 'transactionDirect', 'withReservedConnection', 'holdSchemaMigrationLock', 'keywordBoundedRead',
+  'worktreeClaimStore', 'writerAdminStore',
   // The managed-mode stores answer an object of functions that run on the owner's store: a function does not cross the
   // socket, so a client refuses them by name instead of receiving an empty object (lane LM; managed mode runs in the owner).
   'gitDurabilityStore', 'gitEffectStore', 'topologyStore', 'manualLinkStore', 'refreshStore', 'groupPublishStore',
@@ -80,7 +81,7 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'getLastSeen', 'getLinks', 'getOnThisDay', 'getOntology', 'getPage', 'getPageSealState', 'getPageTimestamps',
   'getRawData', 'getRecentSalience', 'getSalienceScores', 'getScorecard', 'getSince', 'getSource',
   'getSourceStrictness', 'getStats', 'getTags', 'getTakeEmbeddings', 'getTimeline', 'getTimelineForDate',
-  'getUnverifiedExtractionPageIds', 'getVersions', 'hasNonOwnerAccessHolder', 'hasSupersedeEdges',
+  'getUnverifiedExtractionPageIds', 'getVersions', 'hasNonOwnerAccessHolder', 'hasNotifierCoverage', 'hasSupersedeEdges', 'hasUnsealedPages',
   'isFolderRestricted', 'listActiveTakesForPages', 'listAllPageRefs', 'listAllSources',
   'listChunklessPagesWithContent', 'listConfigKeys', 'listCorpusSample', 'listEmbeddingStateRows',
   'listEnrichCandidates', 'listEntityKeyRows', 'listEvalCandidates', 'listEvalCaptureFailures', 'listFactsByEntity',
@@ -93,7 +94,7 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'readPageSnapshot', 'readPageSnapshotsBatch', 'readPageTwinCandidates', 'readPageTwinMeta',
   'readPersistenceBrainId', 'readProjectionReadiness',
   'readProjectionReadinessGeneration', 'readSegmentDerivations', 'readSegmentTexts', 'readTransactionSettings',
-  'relationalChainHop', 'relationalFanout', 'resolveAliases', 'resolveSlugWithAlias',
+  'relationalChainHop', 'relationalFanout', 'resolveAliases', 'resolveCaseSensitiveAliases', 'resolveSlugWithAlias',
   'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword', 'searchKeywordChunks',
   'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles', 'searchVector', 'slugsEndingIn',
   'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths', 'traversePathsDetailed',

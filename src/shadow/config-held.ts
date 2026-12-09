@@ -12,9 +12,10 @@
  *   it does not. That excuse is safe only beside the seal's other settings check, the digest of the rows the store was
  *   told (seal.ts): a row the store imported and the database later deleted is still in those, so the seal refuses it
  *   there, and the database's own `version` is compared there too.
- * The open also writes the chunk strategy and embedding identity, but only when its caller names them, and no gbrain
- * open does (src/core/rust-engine/store.ts opens with the schema version and creator alone): those rows are compared
- * like any other, so a store that holds one the database lacks refuses.
+ * The open also writes the chunk strategy and embedding identity, but only when its caller names them. On this trunk
+ * src/core/rust-engine/store.ts names the strategy the SQL schema seeds (`chunk_strategy`) and the embedding identity only
+ * for a brain it creates: those rows are compared like any other, so a store that holds one the database lacks refuses
+ * (every real database holds `chunk_strategy`).
  * Only digests travel on the control channel, and the names of the self-written rows, which are fixed.
  */
 import type { ColumnMeta } from '../core/persistence/engine-graduation.types.ts';
