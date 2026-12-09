@@ -11,6 +11,7 @@ triggers:
   - "ask before proceeding"
   - "choice gate"
   - "user decision"
+mutating: false
 ---
 
 # Ask User — Choice Gate Pattern

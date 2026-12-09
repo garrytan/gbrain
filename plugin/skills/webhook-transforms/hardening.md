@@ -1,6 +1,6 @@
 # webhook-transforms — Hardening notes (#11257)
 
-Companion eval-loop hardening for `skills/webhook-transforms/SKILL.md` (kept out of `SKILL.md` so the calibrated `v0.60.781.0` frontmatter and <4,096-byte BM25F routing prefix stay byte-identical).
+Companion eval-loop hardening for `skills/webhook-transforms/SKILL.md` (referenced via `hardening_docs` in frontmatter so the calibrated `v0.60.781.0` <4,096-byte BM25F routing prefix stays byte-identical).
 
 Convert external HTTP webhooks into clean, deduplicated GBrain pages without
 exposing your brain to unauthenticated writes, prompt injection, path

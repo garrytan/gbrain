@@ -108,6 +108,15 @@ using the manual conversion below.
 
 Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened operational workflow, safety gates, and verified CLI/MCP commands for this skill (kept past the 4,096-byte BM25F routing prefix so calibrated `v0.60.781.0` routing stays intact).
 
+**Don't split a conversation for size.** One page per conversation is fine up
+to the 24 MiB page ceiling: it is chunked and keyword-searchable at any size
+under it, and a page over 1 MiB embeds after the write. Don't write `-p2`,
+`-p3` part pages to get under a size limit. Only a conversation over 24 MiB
+needs more than one page (exception: Hosted MCP lacks chunked upload above 1 MB,
+so split on turn boundaries only when Hosted MCP rejects a single request, or
+import on the brain host). Limits and costs:
+`docs/guides/memory-boundaries.md#large-pages`.
+
 ## Contract
 
 - **Inputs:** exported AI chat files (`conversations.json`, ZIP archives) or local agent session logs.

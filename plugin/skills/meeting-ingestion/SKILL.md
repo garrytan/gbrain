@@ -137,6 +137,56 @@ transcript's substance, never a live credential.
 
 Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened operational workflow, safety gates, and verified CLI/MCP commands for this skill (kept past the 4,096-byte BM25F routing prefix so calibrated `v0.60.781.0` routing stays intact).
 
+### Phase 5: Stage the Meeting Page (Gold-Standard Structure)
+
+Stage `meetings/YYYY-MM-DD-<slug>` using this verified structure (keep the
+`Attendees:` line plain without bold markup and matching `attendees:` slugs so
+canonical `attended` edges extract cleanly):
+
+```markdown
+---
+type: meeting
+title: "{Meeting Title}"
+date: {YYYY-MM-DD}
+source_id: "{cal-evt-id}"
+transcript_slug: sources/meetings/{YYYY-MM-DD-slug}-transcript
+attendees: [{comma-separated people slugs, e.g. people/alice-example}]
+companies: [{comma-separated company slugs, e.g. companies/acme-example}]
+facts_backstop: false
+---
+
+# {Meeting Title}
+
+Attendees: {comma-separated links to people pages of everyone in the room}
+**Date:** {YYYY-MM-DD}
+**Organizations:** {company links}
+**Source:** {link to verbatim transcript sidecar}
+
+## Summary
+
+{3-5 bullet key outcomes grounded in the source.}
+
+## Key Decisions
+
+{Decisions with owner and rationale. If none: _No decisions — discussion only._}
+
+## Action Items
+
+{Tasks with owners and explicit due dates or unscheduled. If none: _None — exploratory conversation._}
+
+## Discussion & Evidence
+
+{Structured notes by topic with verbatim attributed quotes on the transcript branch; omit quotes on notes-only.}
+
+## Open Questions
+
+{Unresolved items and owners.}
+
+## Related Pages
+
+{Links to attendees, organizations, and verbatim transcript sidecar.}
+```
+
 ## Output Format
 
 Report:

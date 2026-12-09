@@ -13,6 +13,7 @@ mutating: true
 writes_pages: true
 writes_to:
   - concepts/
+audience: owner
 ---
 
 # academic-verify — Trace Claims to Source Data

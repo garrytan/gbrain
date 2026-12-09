@@ -11,6 +11,7 @@ triggers:
   - "ask before proceeding"
   - "choice gate"
   - "user decision"
+mutating: false
 when_to_use: "Use when the user asks: \"present options\", \"ask before proceeding\", \"choice gate\", \"user decision\"."
 ---
 

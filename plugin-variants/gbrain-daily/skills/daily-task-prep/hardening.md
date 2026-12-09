@@ -1,6 +1,6 @@
 # daily-task-prep — Hardening notes (#11257)
 
-Companion eval-loop hardening for `skills/daily-task-prep/SKILL.md` (kept out of `SKILL.md` so the calibrated `v0.60.781.0` frontmatter and <4,096-byte BM25F routing prefix stay byte-identical).
+Companion eval-loop hardening for `skills/daily-task-prep/SKILL.md` (referenced via `hardening_docs` in frontmatter so the calibrated `v0.60.781.0` <4,096-byte BM25F routing prefix stays byte-identical).
 
 Prepare the owner's actionable morning plan: today's meetings with verified
 attendee context, open threads carried over from yesterday (or Friday on

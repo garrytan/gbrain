@@ -8,6 +8,8 @@ triggers:
   - "convert brain page to pdf"
   - "publish this page as pdf"
   - "export brain page"
+mutating: false
+writes_pages: false
 ---
 
 # brain-pdf — Render a Brain Page to Publication-Quality PDF

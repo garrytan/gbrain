@@ -8,6 +8,8 @@ triggers:
   - "convert brain page to pdf"
   - "publish this page as pdf"
   - "export brain page"
+mutating: false
+writes_pages: false
 when_to_use: "Use when the user asks: \"make pdf from brain\", \"brain pdf\", \"convert brain page to pdf\", \"publish this page as pdf\", \"export brain page\"."
 ---
 

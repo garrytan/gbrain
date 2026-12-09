@@ -17,6 +17,8 @@ tools:
   - list_pages
   - get_timeline
 mutating: false
+hardening_docs:
+  - hardening.md
 ---
 
 # Daily Task Prep

@@ -13,6 +13,7 @@ mutating: true
 writes_pages: true
 writes_to:
   - concepts/
+audience: owner
 when_to_use: "Use when the user asks: \"verify this academic claim\", \"check this study\", \"academic verify\", \"validate citation\", \"is this study real\"."
 ---
 
