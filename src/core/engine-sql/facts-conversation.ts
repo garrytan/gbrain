@@ -78,6 +78,18 @@ const CARRY_QUERIES = {
   both: carryStatement(carryEligible(CARRY_BOTH), sqlFragment``, sqlFragment``, CARRY_BOTH),
   bothFacts: carryStatement(carryEligible(CARRY_BOTH_FACTS), CARRY_FACTS, sqlFragment``, CARRY_BOTH_FACTS),
 } as const;
+const COUNT_CONVERSATION_PAGES_SQL = `SELECT count(*)::int AS n FROM pages p
+    WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])
+      AND (NOT $6::boolean OR NOT (
+    p.frontmatter->'transcript_archive'->>'harness' = 'openclaw'
+    AND (p.frontmatter->'transcript_archive'->>'cron_job' IS NOT NULL OR p.slug ~ '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-[^/]+-[0-9a-f]{8}(-p[0-9]+)?$')
+    AND NOT (
+      (trim(both '-' from regexp_replace(regexp_replace(lower(trim(coalesce(p.frontmatter->'transcript_archive'->>'cron_job', ''))), '[^a-z0-9._-]+', '-', 'g'), '-+', '-', 'g')) <> '' AND trim(both '-' from regexp_replace(regexp_replace(lower(trim(coalesce(p.frontmatter->'transcript_archive'->>'cron_job', ''))), '[^a-z0-9._-]+', '-', 'g'), '-+', '-', 'g')) = ANY($7::text[]))
+      OR (p.frontmatter->'transcript_archive'->>'cron_job' IS NULL AND char_length(coalesce(lower((regexp_match(p.slug, '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-([^/]+?)-[0-9a-f]{8}(?:-p[0-9]+)?$'))[1]), '')) BETWEEN 1 AND 22 AND coalesce(lower((regexp_match(p.slug, '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-([^/]+?)-[0-9a-f]{8}(?:-p[0-9]+)?$'))[1]), '') = ANY($7::text[]))
+    )
+  ))
+      AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug
+        AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))`;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // conversation publication (src/core/facts/conversation-publication.ts)
@@ -141,11 +153,7 @@ export interface ConversationPagesToExtractOptions {
 export async function countConversationPagesToExtract(raw: EngineRawRead, sourceId: string, pageTypes: string[], force: boolean,
   opts: ConversationPagesToExtractOptions = {}): Promise<number> {
   const allowedCronJobs = opts.allowedCronJobs ? [...opts.allowedCronJobs] : [];
-  const [row] = await raw<{ n: number | string }>(`SELECT count(*)::int AS n FROM pages p
-    WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])
-      AND ${cronExcludedPageSql('p', '$6', '$7')}
-      AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug
-        AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))`,
+  const [row] = await raw<{ n: number | string }>(COUNT_CONVERSATION_PAGES_SQL,
   [sourceId, pageTypes, force, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, opts.excludeCron === true, allowedCronJobs]);
   return Number(row?.n ?? 0);
 }
