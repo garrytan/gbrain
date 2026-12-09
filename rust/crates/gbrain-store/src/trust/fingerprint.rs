@@ -1,5 +1,6 @@
-//! The claim fingerprints of the fact withdrawal ledger: Postgres `gbrain_fact_fingerprint` and
-//! `gbrain_fact_fingerprint_v1` (src/core/facts/withdrawal-schema.ts) as Rust functions.
+//! The claim fingerprints of the fact withdrawal ledger: Postgres `gbrain_fact_fingerprint`,
+//! `gbrain_fact_fingerprint_v1` and (on `en_US.utf8`) `gbrain_fact_fingerprint_v2`
+//! (src/core/facts/withdrawal-schema.ts) as Rust functions.
 //!
 //! A copy of the facts family's fingerprint (facts.rs on the facts-sites line), which this base
 //! does not have yet. The two copies merge into one when both lines meet.
@@ -73,6 +74,26 @@ const FINGERPRINT_PUNCTUATION: &str = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~\u{2018}\u
 /// `gbrain_fact_normalize(text)`: lower-case, punctuation and whitespace runs to one space, a
 /// sentence-ending dot dropped, trimmed.
 pub(crate) fn fact_normalize(text: &str) -> String {
+    normalize_with(text, pg_space)
+}
+
+/// `[[:space:]]` of a Postgres brain on glibc `en_US.utf8`, probed on Postgres 16: [`pg_space`] without U+0085, with
+/// U+1680.
+fn en_us_space(c: char) -> bool {
+    (c != '\u{85}' && pg_space(c)) || c == '\u{1680}'
+}
+
+/// `gbrain_fact_fingerprint_v2(text)` of a Postgres brain on glibc `en_US.utf8`: the fingerprint before v353, which
+/// folded whitespace by the locale, where it differs from every current fingerprint (the claim keeps U+0085, which the
+/// current fold always folds); `None` otherwise, as on PGLite. A shadow seed copies a Postgres primary's ledger hashes
+/// as they are, so a row from before v353 can carry it.
+pub(crate) fn fact_fingerprint_v2(text: &str) -> Option<String> {
+    text.contains('\u{85}')
+        .then(|| hex(&normalize_with(text, en_us_space)))
+}
+
+/// `gbrain_fact_normalize` with whitespace by `space`.
+fn normalize_with(text: &str, space: fn(char) -> bool) -> String {
     let mut spaced = String::with_capacity(text.len());
     let mut in_space = false;
     for c in text.chars().map(pg_lower_char) {
@@ -81,7 +102,7 @@ pub(crate) fn fact_normalize(text: &str) -> String {
         } else {
             c
         };
-        if pg_space(c) {
+        if space(c) {
             if !in_space {
                 spaced.push(' ');
             }
@@ -144,4 +165,16 @@ fn hex(text: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+#[cfg(test)]
+mod legacy_v2_regression {
+    use super::*;
+
+    #[test]
+    fn legacy_v2_hash_keeps_nel_and_current_hash_folds_it() {
+        assert_eq!(fact_fingerprint_v2("alpha beta"), None);
+        assert_eq!(fact_fingerprint_v2("alpha\u{85}beta"), Some(hex("alpha\u{85}beta")));
+        assert_eq!(fact_fingerprint("alpha\u{85}beta"), fact_fingerprint("alpha beta"));
+    }
 }
