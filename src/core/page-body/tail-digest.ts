@@ -2,7 +2,7 @@
  * The append precondition's tail digest (Wave B, spec 6.1): sha256 of a region's last min(4096, region bytes) raw
  * stored bytes. get_page body:'none' returns it (tail_sha256) and append_page's expected_tail_sha256 compares against
  * it. A remote caller is never given, and cannot test, a tail holding protected or facts text: a hash of hidden text
- * is a guessing oracle. Segmented pages: page-window/segmented.ts tailDigest; inline pages: here.
+ * is a guessing oracle. Segmented pages: segmentedTailDigest below; inline pages: here.
  */
 import { createHash } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
@@ -135,11 +135,12 @@ export async function segmentedTailDigest(engine: BrainEngine, body: SegmentedBo
     if (seed) {
       if (await hiddenCitationTailGuarded(engine, body.sourceId, raw, undefined, seed)) return {};
     } else {
+      // One batched read for the whole prefix: never a statement per segment.
       const prefix = rows.slice(0, rows.length - tail.length);
+      const prefixTexts = prefix.length ? await engine.readSegmentTexts(body.sourceId, prefix.map(r => r.sha256)) : new Map<string, Uint8Array>();
       async function* preceding(): AsyncIterable<Uint8Array> {
         for (const row of prefix) {
-          const one = await engine.readSegmentTexts(body.sourceId, [row.sha256]);
-          const bytes = one.get(Buffer.from(row.sha256).toString('hex'));
+          const bytes = prefixTexts.get(Buffer.from(row.sha256).toString('hex'));
           if (bytes) { segmentedReadWork.bytes += bytes.length; yield bytes; }
         }
       }

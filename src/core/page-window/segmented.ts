@@ -367,36 +367,10 @@ export async function readViewLines(doc: SegmentedDocument, revision: string): P
 /**
  * sha256 of the raw last min(4096, region bytes) of the last non-empty region (the append precondition). A remote
  * caller gets it only when those rows hold no protected or facts region: a hash of hidden text is a guessing oracle.
+ * The implementation lives in page-body/tail-digest.ts (seeded hidden-citation guard, batched prefix fallback).
  */
 export async function tailDigest(engine: BrainEngine, body: SegmentedBody, remote: boolean): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
-  segmentedReadWork.units += body.rows.length;
-  const region = body.rows.some(r => r.region === 'timeline' && r.byteLen > 0) ? 'timeline' : 'truth';
-  const rows = body.rows.filter(r => r.region === region);
-  const tail: typeof rows = [];
-  for (let i = rows.length - 1, bytes = 0; i >= 0 && bytes < TAIL_BYTES; i--) { tail.unshift(rows[i]!); bytes += rows[i]!.byteLen; }
-  if (!tail.length) return {};
-  if (remote) {
-    const [guarded] = await engine.executeRaw<{ n: unknown }>(`SELECT count(*) AS n FROM page_body_manifest WHERE page_id=$1 AND occurrence_id=ANY($2::bigint[])
-      AND staging_id IS NULL AND gen_from<=$3 AND (gen_to IS NULL OR gen_to>$3) AND (protected_regions <> '[]'::jsonb OR facts_slots <> '[]'::jsonb)`,
-    [body.pageId, tail.map(r => r.occurrenceId), body.generation]);
-    if (Number(guarded?.n ?? 1) > 0) return {};
-  }
-  const texts = await engine.readSegmentTexts(body.sourceId, tail.map(r => r.sha256));
-  const raw = Buffer.concat(tail.map(r => texts.get(Buffer.from(r.sha256).toString('hex')) ?? new Uint8Array()));
-  segmentedReadWork.bytes += raw.length;
-  if (remote) {
-    const prefix = rows.slice(0, rows.length - tail.length);
-    // One batched read for the whole prefix: never a statement per segment.
-    const prefixTexts = prefix.length ? await engine.readSegmentTexts(body.sourceId, prefix.map(r => r.sha256)) : new Map<string, Uint8Array>();
-    async function* preceding(): AsyncIterable<Uint8Array> {
-      for (const row of prefix) {
-        const bytes = prefixTexts.get(Buffer.from(row.sha256).toString('hex'));
-        if (bytes) { segmentedReadWork.bytes += bytes.length; yield bytes; }
-      }
-    }
-    if (await (await import('../page-body/tail-digest.ts')).hiddenCitationTailGuarded(engine, body.sourceId, raw, preceding())) return {};
-  }
-  return { tail_sha256: createHash('sha256').update(raw.subarray(Math.max(0, raw.length - TAIL_BYTES))).digest('hex'), tail_region: region };
+  return (await import('../page-body/tail-digest.ts')).segmentedTailDigest(engine, body, remote);
 }
 
 /** Stored per-segment date ranges (static projection text), by row index. */
