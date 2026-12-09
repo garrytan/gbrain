@@ -1,5 +1,3 @@
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { quarantineFilterFragment } from '../quarantine.ts';
 /**
  * The page batch that `chronicle-backfill` (src/core/chronicle/backfill.ts) ran through `executeRaw`, as a typed member:
  * SQL once for both SQL engines, so the Rust store serves the same member (rust/docs/store/chronicle-reads.md). The text
@@ -49,7 +47,7 @@ export const CHRONICLE_BACKFILL_BATCH_SQL = {
                 AND c.extractor_version=$3 AND (c.state='extracted' OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < 5))) AS done
          FROM pages p
         WHERE p.deleted_at IS NULL
-          AND ${rederiveHiddenSql('pages', 'p')} AND ${quarantineFilterFragment('p')}
+          AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine')
           AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)
           AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[])) AND p.id > $4
         ORDER BY p.id LIMIT 500`,
@@ -58,7 +56,7 @@ export const CHRONICLE_BACKFILL_BATCH_SQL = {
                 AND c.extractor_version=$3 AND (c.state='extracted' OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < 5))) AS done
          FROM pages p
         WHERE p.deleted_at IS NULL
-          AND ${rederiveHiddenSql('pages', 'p')} AND ${quarantineFilterFragment('p')}
+          AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine')
           AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)
           AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[])) AND p.updated_at >= $4::date AND p.id > $5
         ORDER BY p.id LIMIT 500`,
@@ -67,7 +65,7 @@ export const CHRONICLE_BACKFILL_BATCH_SQL = {
                 AND c.extractor_version=$3 AND (c.state='extracted' OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < 5))) AS done
          FROM pages p
         WHERE p.deleted_at IS NULL
-          AND ${rederiveHiddenSql('pages', 'p')} AND ${quarantineFilterFragment('p')}
+          AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine')
           AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)
           AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[])) AND p.source_id = ANY($4::text[]) AND p.id > $5
         ORDER BY p.id LIMIT 500`,
@@ -76,7 +74,7 @@ export const CHRONICLE_BACKFILL_BATCH_SQL = {
                 AND c.extractor_version=$3 AND (c.state='extracted' OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < 5))) AS done
          FROM pages p
         WHERE p.deleted_at IS NULL
-          AND ${rederiveHiddenSql('pages', 'p')} AND ${quarantineFilterFragment('p')}
+          AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine')
           AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)
           AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[])) AND p.source_id = ANY($4::text[]) AND p.updated_at >= $5::date AND p.id > $6
         ORDER BY p.id LIMIT 500`,
@@ -85,7 +83,7 @@ export const CHRONICLE_BACKFILL_BATCH_SQL = {
                 AND c.extractor_version=$3 AND (c.state='extracted' OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < 5))) AS done
          FROM pages p
         WHERE p.deleted_at IS NULL
-          AND ${rederiveHiddenSql('pages', 'p')} AND ${quarantineFilterFragment('p')}
+          AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine')
           AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)
           AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[])) AND p.source_id = $4 AND p.id > $5
         ORDER BY p.id LIMIT 500`,
@@ -94,7 +92,7 @@ export const CHRONICLE_BACKFILL_BATCH_SQL = {
                 AND c.extractor_version=$3 AND (c.state='extracted' OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < 5))) AS done
          FROM pages p
         WHERE p.deleted_at IS NULL
-          AND ${rederiveHiddenSql('pages', 'p')} AND ${quarantineFilterFragment('p')}
+          AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine')
           AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)
           AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[])) AND p.source_id = $4 AND p.updated_at >= $5::date AND p.id > $6
         ORDER BY p.id LIMIT 500`,

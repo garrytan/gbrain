@@ -22,7 +22,7 @@ import { withVectorSettings } from '../search/vector-settings.ts';
 import { supportsHnswIterativeScan } from '../vector-index.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import {
-  ENDED_FACT_SQL, FACT_POOL_COLUMNS, poolWhere, relevanceSimilarity,
+  endedFactLiteralSql, FACT_POOL_COLUMNS, poolWhere, relevanceSimilarity,
   type EngineRawRead, type EngineRawTransaction, type FactPoolFilters, type FactPoolScope, type RelevanceVector,
 } from './facts-trust.ts';
 import type { FactRowSqlShape } from './facts.ts';
@@ -31,7 +31,48 @@ import { memberFactAdmitSql } from '../access/member-facts.ts';
 import type { PageReadScope } from '../types.ts';
 
 /** Master recall candidates include a normalized value; other fact-pool consumers do not project it. */
-const RECALL_COLUMNS = FACT_POOL_COLUMNS.replace('f.dimension, f.value_hash', 'f.dimension, f.value, f.value_hash');
+const RECALL_COLUMNS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value, f.value_hash';
+/** Constant candidate text keeps the caller's out-of-order bind slots ahead of the live pool policy. */
+const SLOT_CANDIDATES_SQL = trustedSql(`WITH cand AS MATERIALIZED (
+       SELECT f.* FROM facts f
+       WHERE f.source_id = ANY($6::text[]) AND f.entity_slug = ANY($7::text[])
+         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL
+         AND COALESCE(f.dim_status, 'active') = 'active' AND COALESCE(source, '') LIKE 'cli:extract-conversation-facts%' AND f.source != ALL($2::text[])
+         AND f.dimension = ANY($8::text[])
+         AND (f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($3::text[], $4::text[], $5::text[]))
+     )
+     SELECT f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value, f.value_hash FROM cand f
+     WHERE `);
+const SCOPED_SLOT_CANDIDATES_PREFIX = trustedSql(`WITH cand AS MATERIALIZED (
+       SELECT f.* FROM facts f
+       WHERE f.source_id = ANY($6::text[]) AND f.entity_slug = ANY($7::text[])
+         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL
+         AND COALESCE(f.dim_status, 'active') = 'active' AND COALESCE(source, '') LIKE 'cli:extract-conversation-facts%' AND f.source != ALL($2::text[])`);
+const SCOPED_SLOT_CANDIDATES_GAP = trustedSql('\n         \n');
+const SCOPED_SLOT_CANDIDATES_TAIL = trustedSql(`         AND EXISTS (
+         SELECT 1 FROM unnest($3::text[], $4::text[], $5::text[]) AS s(source_id, entity_slug, dimension)
+         WHERE f.source_id = s.source_id AND f.entity_slug = s.entity_slug
+           AND (f.dimension = s.dimension OR (s.dimension = ANY($8::text[]) AND f.dimension LIKE s.dimension || ':%'))
+       )
+     )
+     SELECT f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value, f.value_hash FROM cand f
+     WHERE `);
+const SLOT_CANDIDATES_TAIL_SQL = trustedSql(`
+     ORDER BY f.valid_from, f.id`);
+
+/** Constant cue text likewise retains the caller's higher candidate slots after the two pool binds. */
+const CALL_OFF_CANDIDATES_SQL = trustedSql(`WITH cand AS MATERIALIZED (
+       SELECT f.* FROM facts f
+       WHERE f.source_id = ANY($6::text[]) AND f.entity_slug = ANY($7::text[])
+         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())
+         AND f.source != ALL($2::text[]) AND f.valid_from IS NOT NULL
+         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($4::text[], $5::text[]))
+         AND f.fact ~* $3
+     )
+     SELECT f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value, f.value_hash FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank
+       FROM cand f WHERE `);
+const CALL_OFF_CANDIDATES_TAIL_SQL = trustedSql(`) f
+     WHERE f.call_off_rank <= $8`);
 
 // The vetted builder below is named in scripts/check-engine-sql-dynamic.ts: it wraps one constant fragment.
 function conversationSlotSql(): string { return CONVERSATION_SLOT_SQL; }
@@ -165,26 +206,11 @@ export async function listSlotRows(raw: EngineRawRead, scope: FactPoolScope,
   const includeScoped = opts?.includeScoped === true && scopedSlots.some(s => SCOPED_SLOT_BASES.has(s.dimension));
   const slotSources = scopedSlots.map(s => s.source_id), slotEntities = scopedSlots.map(s => s.entity_slug), slotDimensions = scopedSlots.map(s => s.dimension);
   const sources = [...new Set(slotSources)], entities = [...new Set(slotEntities)];
-  const { text: where, params } = renderFragment(poolWhere(scope, { includeExpired: true }));
-  const n = params.length;
-  const matchText = includeScoped
-    ? `EXISTS (
-         SELECT 1 FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]) AS s(source_id, entity_slug, dimension)
-         WHERE f.source_id = s.source_id AND f.entity_slug = s.entity_slug
-           AND (f.dimension = s.dimension OR (s.dimension = ANY($${n + 6}::text[]) AND f.dimension LIKE s.dimension || ':%'))
-       )`
-    : `(f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]))`;
-  const text = `WITH cand AS MATERIALIZED (
-       SELECT f.* FROM facts f
-       WHERE f.source_id = ANY($${n + 4}::text[]) AND f.entity_slug = ANY($${n + 5}::text[])
-         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL
-         AND COALESCE(f.dim_status, 'active') = 'active' AND ${conversationSlotSql()} AND f.source != ALL($2::text[])
-         ${includeScoped ? '' : `AND f.dimension = ANY($${n + 6}::text[])`}
-         AND ${matchText}
-     )
-     SELECT ${RECALL_COLUMNS} FROM cand f
-     WHERE ${where}
-     ORDER BY f.valid_from, f.id`;
+  const candidateSql = includeScoped
+    ? sqlFragment`${SCOPED_SLOT_CANDIDATES_PREFIX}${SCOPED_SLOT_CANDIDATES_GAP}${SCOPED_SLOT_CANDIDATES_TAIL}`
+    : SLOT_CANDIDATES_SQL;
+  const { text, params } = renderFragment(sqlFragment`${candidateSql}${poolWhere(scope, { includeExpired: true })}${SLOT_CANDIDATES_TAIL_SQL}`);
+  if (params.length !== 2) throw new Error('slot candidate pool must bind source and audit arrays first');
   params.push(slotSources, slotEntities, slotDimensions, sources, entities, includeScoped ? [...SCOPED_SLOT_BASES] : [...new Set(slotDimensions)]);
   const rows = await raw<SlotFactRow>(text, params);
   return rows.map(r => ({ ...r, id: Number(r.id) }));
@@ -260,7 +286,7 @@ export async function listEntityDatedFacts(raw: EngineRawRead, q: EntityDatedFac
   };
   const active = build(poolWhere(q.scope, undefined), sqlFragment``);
   const ended = build(poolWhere(q.scope, { includeExpired: true }),
-    sqlFragment` AND ${trustedSql(ENDED_FACT_SQL)} AND NOT (f.dimension IS NOT NULL AND ${trustedSql(conversationSlotSql())} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
+    sqlFragment` AND ${endedFactLiteralSql()} AND NOT (f.dimension IS NOT NULL AND ${trustedSql(conversationSlotSql())} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
   const run = (fragment: SqlFragment) => { const { text, params } = renderFragment(fragment); return raw<FactCandidate>(text, params); };
   const [activeRows, endedRows] = await Promise.all([run(active), run(ended)]);
   return { active: activeRows, ended: endedRows };
@@ -286,19 +312,8 @@ export async function listCallOffCueFacts(raw: EngineRawRead, scope: FactPoolSco
   const scopedPairs = pairs.filter(p => allowedSources.has(p.source_id));
   if (!scopedPairs.length) return [];
   const sources = [...new Set(scopedPairs.map(p => p.source_id))], entities = [...new Set(scopedPairs.map(p => p.entity_slug))];
-  const { text: where, params } = renderFragment(poolWhere(scope, undefined));
-  const n = params.length;
-  const text = `WITH cand AS MATERIALIZED (
-       SELECT f.* FROM facts f
-       WHERE f.source_id = ANY($${n + 4}::text[]) AND f.entity_slug = ANY($${n + 5}::text[])
-         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())
-         AND f.source != ALL($2::text[]) AND f.valid_from IS NOT NULL
-         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($${n + 2}::text[], $${n + 3}::text[]))
-         AND f.fact ~* $${n + 1}
-     )
-     SELECT ${RECALL_COLUMNS} FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank
-       FROM cand f WHERE ${where}) f
-     WHERE f.call_off_rank <= $${n + 6}`;
+  const { text, params } = renderFragment(sqlFragment`${CALL_OFF_CANDIDATES_SQL}${poolWhere(scope, undefined)}${CALL_OFF_CANDIDATES_TAIL_SQL}`);
+  if (params.length !== 2) throw new Error('call-off candidate pool must bind source and audit arrays first');
   params.push(CALL_OFF_SQL, scopedPairs.map(p => p.source_id), scopedPairs.map(p => p.entity_slug), sources, entities, CALL_OFF_DEPTH);
   return raw<FactCandidate>(text, params);
 }
