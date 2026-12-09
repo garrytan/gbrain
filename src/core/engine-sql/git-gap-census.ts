@@ -5,6 +5,7 @@
  * (rust/docs/store/git-gap-census.md).
  */
 import type { BrainEngine } from '../engine.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { privacyPartSql } from '../search/private-visibility.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
@@ -23,6 +24,10 @@ export interface GitGapPageRow {
 /** Which pages one batch reads: the next page ids after `after`, or exactly `ids` (the --newest scan). */
 export type GitGapBatch = { after: string } | { ids: readonly string[] };
 
+/** The optional paired count preserves the scalar default while reporting pages hidden by needs_rederive. */
+export interface GitGapLiveCountOptions { includeRederiveHidden: true }
+export interface GitGapLiveCount { n: number; hidden: number }
+
 /** The census's batch size (sources-git-gap.ts BATCH). */
 export const GIT_GAP_BATCH = 256;
 
@@ -30,11 +35,14 @@ export const GIT_GAP_BATCH = 256;
 export const GIT_GAP_CENSUS_SQL = {
   source: 'SELECT local_path, incarnation::text AS incarnation FROM sources WHERE id=$1',
   live: 'SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL',
-  readOnly: 'SET TRANSACTION READ ONLY',
+  liveWithHidden: `SELECT count(*) FILTER (WHERE ${rederiveHiddenSql('pages', 'pages')})::int AS n,
+    count(*) FILTER (WHERE NOT (${rederiveHiddenSql('pages', 'pages')}))::int AS hidden
+    FROM pages WHERE source_id=$1 AND deleted_at IS NULL`,
+  readOnly: 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY',
   newest: `SELECT id::text, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
-        FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT $2`,
+        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} ORDER BY updated_at DESC, id DESC LIMIT $2`,
   unread: `SELECT count(*)::int AS n FROM facts f
-        JOIN pages p ON p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL
+        JOIN pages p ON p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
         WHERE f.source_id=$1 AND f.row_num IS NOT NULL AND NOT (p.id = ANY($2::bigint[]))`,
   factsOnPages: `SELECT count(*)::int AS n FROM facts WHERE source_id=$1 AND row_num IS NOT NULL AND source_markdown_slug = ANY($2::text[])`,
   timelineOnPages: 'SELECT count(*)::int AS n FROM timeline_entries WHERE page_id = ANY($1::int[])',
@@ -60,11 +68,15 @@ export async function readGitGapSourceRow(tx: Raw, sourceId: string): Promise<Gi
 }
 
 /** The source's live (not soft-deleted) pages. */
-export function countGitGapLivePages(tx: Raw, sourceId: string): Promise<number> {
-  return count(tx, GIT_GAP_CENSUS_SQL.live, [sourceId]);
+export function countGitGapLivePages(tx: Raw, sourceId: string): Promise<number>;
+export function countGitGapLivePages(tx: Raw, sourceId: string, opts: GitGapLiveCountOptions): Promise<GitGapLiveCount>;
+export function countGitGapLivePages(tx: Raw, sourceId: string, opts?: GitGapLiveCountOptions): Promise<number | GitGapLiveCount> {
+  return opts?.includeRederiveHidden
+    ? tx.executeRaw<GitGapLiveCount>(GIT_GAP_CENSUS_SQL.liveWithHidden, [sourceId]).then(rows => ({ n: Number(rows[0]?.n ?? 0), hidden: Number(rows[0]?.hidden ?? 0) }))
+    : count(tx, GIT_GAP_CENSUS_SQL.live, [sourceId]);
 }
 
-/** Makes the caller's open transaction read-only, as the census reads run (`SET TRANSACTION READ ONLY`). */
+/** Makes the caller's open transaction a REPEATABLE READ READ ONLY census snapshot. */
 export async function markTransactionReadOnly(tx: Raw): Promise<void> {
   await tx.executeRaw(GIT_GAP_CENSUS_SQL.readOnly);
 }
@@ -87,7 +99,7 @@ export function readGitGapPageBatch(tx: Raw, sourceId: string, batch: GitGapBatc
   const page = 'ids' in batch ? sqlFragment`pages.id = ANY(${[...batch.ids]}::bigint[])` : sqlFragment`pages.id > ${batch.after}::bigint`;
   const { text, params } = renderFragment(sqlFragment`SELECT id::text, slug, source_id, source_path, octet_length(source_path) AS source_path_bytes, source_uri, withheld_source_path, type, frontmatter,
           database_only_reason, body_storage='segmented' AS segmented, knowledge_revision::text AS revision, NOT ${trustedSql(privacyPartSql('pages'))} AS lineage_private
-        FROM pages WHERE source_id=${sourceId} AND deleted_at IS NULL AND ${page} ORDER BY pages.id LIMIT 256`);
+        FROM pages WHERE source_id=${sourceId} AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))} AND ${page} ORDER BY pages.id LIMIT 256`);
   return tx.executeRaw<GitGapPageRow>(text, params);
 }
 

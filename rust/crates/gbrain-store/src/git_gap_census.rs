@@ -27,6 +27,17 @@ fn live_pages(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRecord>> {
     Ok(pages)
 }
 
+/// The Git-gap rows read by the master census: visible pages only, before its LIMIT or unread-fact join.
+fn eligible_pages(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRecord>> {
+    let mut pages = Vec::new();
+    for page in live_pages(read, source_id)? {
+        if !crate::generations::needs_rederive::page_marked(read, page.id)? {
+            pages.push(page);
+        }
+    }
+    Ok(pages)
+}
+
 /// `bigint` input of a page id parameter.
 fn page_id(text: &str, what: &str) -> Result<u64> {
     text.trim()
@@ -48,16 +59,32 @@ impl Store {
             .map(|s| json!({ "local_path": s.local_path, "incarnation": s.incarnation })))
     }
 
-    /// `countGitGapLivePages(sourceId)`: the source's live pages.
-    pub fn count_git_gap_live_pages(&self, source_id: &str) -> Result<u64> {
-        Ok(live_pages(&*self.read()?, source_id)?.len() as u64)
+    /// `countGitGapLivePages(sourceId, includeRederiveHidden?)` from one read snapshot.
+    /// The default remains the scalar live-page count; the optional form reports visible and hidden live pages.
+    pub fn count_git_gap_live_pages(
+        &self,
+        source_id: &str,
+        include_rederive_hidden: Option<bool>,
+    ) -> Result<Value> {
+        let read = self.read()?;
+        let live = live_pages(&*read, source_id)?;
+        if include_rederive_hidden != Some(true) {
+            return Ok(json!(live.len() as u64));
+        }
+        let mut hidden = 0u64;
+        for page in &live {
+            if crate::generations::needs_rederive::page_marked(&*read, page.id)? {
+                hidden += 1;
+            }
+        }
+        Ok(json!({ "n": live.len() as u64 - hidden, "hidden": hidden }))
     }
 
     /// `listGitGapNewestPages(sourceId, limit)`: `{ id, updated_at }` of the `limit` live pages
     /// updated last (ties by the higher id), `updated_at` to the second in UTC
     /// (`YYYY-MM-DDTHH:MM:SSZ`).
     pub fn list_git_gap_newest_pages(&self, source_id: &str, limit: i64) -> Result<Vec<Value>> {
-        let mut pages = live_pages(&*self.read()?, source_id)?;
+        let mut pages = eligible_pages(&*self.read()?, source_id)?;
         pages.sort_by(|a, b| b.updated_at_us.cmp(&a.updated_at_us).then(b.id.cmp(&a.id)));
         pages.truncate(usize::try_from(limit.max(0)).unwrap_or(usize::MAX));
         Ok(pages
@@ -77,7 +104,7 @@ impl Store {
             .iter()
             .map(|id| page_id(id, "countGitGapUnreadFacts"))
             .collect::<Result<_>>()?;
-        let live: BTreeMap<String, u64> = live_pages(&*read, source_id)?
+        let live: BTreeMap<String, u64> = eligible_pages(&*read, source_id)?
             .into_iter()
             .map(|p| (p.slug, p.id))
             .collect();
@@ -115,7 +142,7 @@ impl Store {
             .map(|a| page_id(a, "readGitGapPageBatch"))
             .transpose()?;
         let mut rows = Vec::new();
-        for p in live_pages(&*read, source_id)? {
+        for p in eligible_pages(&*read, source_id)? {
             let keep = match (&wanted, after) {
                 (Some(ids), _) => ids.contains(&p.id),
                 (None, Some(after)) => p.id > after,

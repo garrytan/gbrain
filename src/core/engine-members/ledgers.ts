@@ -238,9 +238,10 @@ export interface LedgerMembers {
   applyRetrievalRatings(args: RetrievalFeedbackSql.RetrievalRatingBatch): Promise<RetrievalFeedbackSql.AppliedRatingRow[]>;
   /** The Git-gap census reads (commands/sources-git-gap.ts; engine-sql/git-gap-census.ts). The source's checkout root and incarnation. */
   readGitGapSourceRow(sourceId: string): Promise<GitGapCensusSql.GitGapSourceRow | null>;
-  /** The source's live pages. */
+  /** The source's live pages. With includeRederiveHidden, the same snapshot returns visible and hidden counts. */
   countGitGapLivePages(sourceId: string): Promise<number>;
-  /** Makes the open transaction read-only (`SET TRANSACTION READ ONLY`); the census reads run in one. */
+  countGitGapLivePages(sourceId: string, opts: GitGapCensusSql.GitGapLiveCountOptions): Promise<GitGapCensusSql.GitGapLiveCount>;
+  /** Makes the open transaction a REPEATABLE READ READ ONLY census snapshot. */
   markTransactionReadOnly(): Promise<void>;
   /** The `limit` most recently updated live pages of the source, newest first. */
   listGitGapNewestPages(sourceId: string, limit: number): Promise<Array<{ id: string; updated_at: string }>>;

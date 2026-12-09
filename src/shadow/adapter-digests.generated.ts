@@ -71,7 +71,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/checkpoint-validation.ts", "bf71676a0caec5ce75694e2a0656e46b932d4eaefbb44cd966d8d8551a42943e"],
 
-  ["store-members/chronicle-events.ts", "06212f3251723c24566189dcd118ee70848b1c3ae35a33dca26503e2b8d5c0b7"],
+  ["store-members/chronicle-events.ts", "5abb273fe3b5a37fd5451476d035f645bef7696661698ebc9a438997f024e683"],
 
   ["store-members/chronicle-ledger.ts", "a7f00af7d57e4d97a59cb0e92ec35a082212f2cd87b12fe9b13934a3688e520d"],
 
@@ -211,7 +211,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-purge.ts", "62a5dba8d0b454bed746e157010a22cb3b05661c603550c5899552179db256c5"],
 
-  ["store-members/facts-recall.ts", "48bd24ae085993b99678bcd80880996d1d956ead61aa836bc1530bd5d228136e"],
+  ["store-members/facts-recall.ts", "b4a5a9ffc576c1eb5c82792181d91869218593ae985adb9d4707bb3d60280a58"],
 
   ["store-members/facts-remember.ts", "233ef413b959208ffdea59680687da503fd61721789c85b77d5ecbdedc254a6a"],
 
@@ -248,6 +248,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-members/git-durability.ts", "6abcf928ae21bf2d96dda81fbe723f285be14cb976315536d0d43d541c338ba2"],
 
   ["store-members/git-effects.ts", "1c16d6b57d300bee64b01a0029ff339ec3a4e57a52b4165df901bc6d52405169"],
+
+  ["store-members/git-gap-census.ts", "b4a79472173d6b87aecac442e1d494d116ab79acac00a2f45da595fc0e2485e1"],
 
   ["store-members/git-holds.ts", "e1adee500df2572abaa8b193942bc16c2ccbce337d5339c0ae711e4642523320"],
 
@@ -344,6 +346,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-members/op-checkpoint.ts", "9699617ccb743fbec1be3791244b2630a183ce5ba5d8ffad2046369ee9683f9f"],
 
   ["store-members/open-loops.ts", "c4b742e8734d0ee6e9f81c934fe12f23b0ba2439af33537ab68a1487478d9d50"],
+
+  ["store-members/owned-content.ts", "d7a52820913eb575724a4ebf3fef9bfabfd6946947259512720f43f7b569d3b1"],
 
   ["store-members/owner-only-marks.ts", "542fbd3cb9d7429797b51132b6294aeb942fdc0a0ad50d519d29c6800889a5d4"],
 

@@ -2505,7 +2505,7 @@ export class PGLiteEngine implements BrainEngine {
   hasChronicleSkipDecision(decision: chronicleEventsImpl.ChronicleSkipDecision) { return chronicleEventsImpl.hasChronicleSkipDecision(this.rawRead, decision); }
   listOrphanedChronicleOwners(sourceId: string, kind: string, limit: number) { return chronicleEventsImpl.listOrphanedChronicleOwners(this.rawRead, sourceId, kind, limit); }
   listChronicleEventSlotRows(sourceId: string, slugs: readonly string[]) { return chronicleEventsImpl.listChronicleEventSlotRows(this.rawRead, sourceId, slugs); }
-  listChronicleCoverageGapRows() { return chronicleEventsImpl.listChronicleCoverageGapRows(this.rawRead); }
+  listChronicleCoverageGapRows(opts: Parameters<typeof chronicleEventsImpl.listChronicleCoverageGapRows>[1] = {}) { return chronicleEventsImpl.listChronicleCoverageGapRows(this.rawRead, opts); }
   readGenerationFenceBlocks(generationIds: readonly number[]) { return generationFenceRestoreImpl.readGenerationFenceBlocks(this.rawRead, generationIds); }
   listOwnedGenerationItems(generationIds: readonly number[]) { return generationFenceRestoreImpl.listOwnedGenerationItems(this.rawRead, generationIds); }
   readLiveGenerationId(key: generationsImpl.GenerationRowKey) { return generationFenceRestoreImpl.readLiveGenerationId(this.rawRead, key); }
@@ -2819,7 +2819,9 @@ export class PGLiteEngine implements BrainEngine {
   readRetrievalEvent(id: string) { return retrievalFeedbackImpl.readRetrievalEvent(this, id); }
   applyRetrievalRatings(args: RetrievalRatingBatch) { return retrievalFeedbackImpl.applyRetrievalRatings(this, args); }
   readGitGapSourceRow(sourceId: string) { return gitGapCensusImpl.readGitGapSourceRow(this, sourceId); }
-  countGitGapLivePages(sourceId: string) { return gitGapCensusImpl.countGitGapLivePages(this, sourceId); }
+  countGitGapLivePages(sourceId: string): Promise<number>;
+  countGitGapLivePages(sourceId: string, opts: gitGapCensusImpl.GitGapLiveCountOptions): Promise<gitGapCensusImpl.GitGapLiveCount>;
+  countGitGapLivePages(sourceId: string, opts?: gitGapCensusImpl.GitGapLiveCountOptions) { return opts ? gitGapCensusImpl.countGitGapLivePages(this, sourceId, opts) : gitGapCensusImpl.countGitGapLivePages(this, sourceId); }
   markTransactionReadOnly() { return gitGapCensusImpl.markTransactionReadOnly(this); }
   listGitGapNewestPages(sourceId: string, limit: number) { return gitGapCensusImpl.listGitGapNewestPages(this, sourceId, limit); }
   countGitGapUnreadFacts(sourceId: string, pageIds: readonly string[]) { return gitGapCensusImpl.countGitGapUnreadFacts(this, sourceId, pageIds); }
