@@ -1,0 +1,3048 @@
+{
+  "schema": 1,
+  "captured_at_utc": "2026-12-09T09:56:14.195917+00:00",
+  "input": "/var/tmp/parts89-successor/owned-parity-results.json",
+  "input_sha256": "32499e04ba0cf7d914c9aac57e0a706f15a2331ab755165d49e594fa445aa386",
+  "last_completed": {
+    "cut": "94",
+    "file": "test/engine-parity/effect-claim-upkeep.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-effect-claim-upkeep.test.ts.log"
+  },
+  "constraints": "Read-only source/log analysis only. No app/CLI/DB/network/tests/build/reviews executed; no code/test/tally edit; scratch ledger only. No fixture506 expansion or gate weakening.",
+  "summary": {
+    "completed_files": 135,
+    "file_classes": {
+      "pass": 35,
+      "missing_tally_row_only": 86,
+      "runtime_assertion": 13,
+      "worse_than_pin": 1
+    },
+    "named_failure_cases": 32,
+    "genuine_failure_files": 14
+  },
+  "caveats": [
+    "Sweep ongoing:94 remains incomplete and83 has not run. Counts apply only to appended completed rows.",
+    "Manifest-owned tests absent on84/85/87 are listed, not run or backfilled. Do not expand fixtures.",
+    "Original82 failures precede parent containment. This session did not rerun them.",
+    "Only per-log file paths identify tested worktree; no per-case TS commit recorded. Current worktrees can advance while source is read."
+  ],
+  "coverage": [
+    {
+      "cut": "81",
+      "manifest_owned": 12,
+      "present_on_cut": 12,
+      "completed": 12,
+      "absent_on_cut": [],
+      "pending": []
+    },
+    {
+      "cut": "82",
+      "manifest_owned": 25,
+      "present_on_cut": 25,
+      "completed": 25,
+      "absent_on_cut": [],
+      "pending": []
+    },
+    {
+      "cut": "83",
+      "manifest_owned": 27,
+      "present_on_cut": 27,
+      "completed": 0,
+      "absent_on_cut": [],
+      "pending": [
+        "test/engine-parity/calibration-profiles.test.ts",
+        "test/engine-parity/cli-reads-import.test.ts",
+        "test/engine-parity/connector-attempts.test.ts",
+        "test/engine-parity/connector-retry-rerun.test.ts",
+        "test/engine-parity/connector-statements-on-rust.test.ts",
+        "test/engine-parity/doctor-sources.test.ts",
+        "test/engine-parity/enclosed-plain-root.test.ts",
+        "test/engine-parity/extract-all-segmented.test.ts",
+        "test/engine-parity/fence-row-trust.test.ts",
+        "test/engine-parity/fenced-import-purge.test.ts",
+        "test/engine-parity/files-ops-sites.test.ts",
+        "test/engine-parity/github-connector-sync-end-to-end.test.ts",
+        "test/engine-parity/held-fact-folder-rule.test.ts",
+        "test/engine-parity/import-folder-stamp.test.ts",
+        "test/engine-parity/import-members.test.ts",
+        "test/engine-parity/meeting-pages.test.ts",
+        "test/engine-parity/meetings-sync.test.ts",
+        "test/engine-parity/mention-pass.test.ts",
+        "test/engine-parity/persistence.test.ts",
+        "test/engine-parity/repair-aliases.test.ts",
+        "test/engine-parity/repair-page-reads.test.ts",
+        "test/engine-parity/source-order-callers.test.ts",
+        "test/engine-parity/source-verify-reads.test.ts",
+        "test/engine-parity/sources-add-json.test.ts",
+        "test/engine-parity/sync-route.test.ts",
+        "test/engine-parity/tie-purge-files-links-facts.test.ts",
+        "test/engine-parity/world-only-spelling-read.test.ts"
+      ]
+    },
+    {
+      "cut": "84",
+      "manifest_owned": 25,
+      "present_on_cut": 1,
+      "completed": 1,
+      "absent_on_cut": [
+        "test/engine-parity/access-members.test.ts",
+        "test/engine-parity/access-migrate.test.ts",
+        "test/engine-parity/connector-kind-refusals.test.ts",
+        "test/engine-parity/jobs-queue.test.ts",
+        "test/engine-parity/migrate-embeddings-usage.test.ts",
+        "test/engine-parity/notifier-resident.test.ts",
+        "test/engine-parity/refusal-blocker-sites.test.ts",
+        "test/engine-parity/repair-facts-previews-3.test.ts",
+        "test/engine-parity/repair-owner-kinds.test.ts",
+        "test/engine-parity/repair-source-reads.test.ts",
+        "test/engine-parity/repair-twin-merge.test.ts",
+        "test/engine-parity/segment-sweep-managed.test.ts",
+        "test/engine-parity/source-archive.test.ts",
+        "test/engine-parity/source-delete.test.ts",
+        "test/engine-parity/source-last-commit.test.ts",
+        "test/engine-parity/sweep-reads.test.ts",
+        "test/engine-parity/sync-admission.test.ts",
+        "test/engine-parity/sync-run.test.ts",
+        "test/engine-parity/sync-swap-reads.test.ts",
+        "test/engine-parity/twin-merge-rows.test.ts",
+        "test/engine-parity/two-pass-symbol-order.test.ts",
+        "test/engine-parity/typed-config-reads.test.ts",
+        "test/engine-parity/wanted-markers.test.ts",
+        "test/engine-parity/writer-release.test.ts"
+      ],
+      "pending": []
+    },
+    {
+      "cut": "85",
+      "manifest_owned": 53,
+      "present_on_cut": 36,
+      "completed": 36,
+      "absent_on_cut": [
+        "test/engine-parity/fact-update-guard.test.ts",
+        "test/engine-parity/facts-repair-sites.test.ts",
+        "test/engine-parity/facts-rest-sites.test.ts",
+        "test/engine-parity/facts-superseded-claims.test.ts",
+        "test/engine-parity/forget-members.test.ts",
+        "test/engine-parity/forget-whole-cli.test.ts",
+        "test/engine-parity/question-reads.test.ts",
+        "test/engine-parity/remember-meta.test.ts",
+        "test/engine-parity/repair-facts-previews-4.test.ts",
+        "test/engine-parity/repair-generation-kinds.test.ts",
+        "test/engine-parity/sync20-trust-a.test.ts",
+        "test/engine-parity/trust-backfill.test.ts",
+        "test/engine-parity/trust-keep-ports-sync20.test.ts",
+        "test/engine-parity/trust-reads.test.ts",
+        "test/engine-parity/trust-withdrawals.test.ts",
+        "test/engine-parity/trust-write-gate.test.ts",
+        "test/engine-parity/withdrawal-fence.test.ts"
+      ],
+      "pending": []
+    },
+    {
+      "cut": "86",
+      "manifest_owned": 15,
+      "present_on_cut": 15,
+      "completed": 15,
+      "absent_on_cut": [],
+      "pending": []
+    },
+    {
+      "cut": "87",
+      "manifest_owned": 59,
+      "present_on_cut": 8,
+      "completed": 8,
+      "absent_on_cut": [
+        "test/engine-parity/access-grants.test.ts",
+        "test/engine-parity/backup-readiness-callers.test.ts",
+        "test/engine-parity/belief-purge-probes.test.ts",
+        "test/engine-parity/captured-record-fact-reads.test.ts",
+        "test/engine-parity/checkpoint-validation.test.ts",
+        "test/engine-parity/chronicle-backfill-done.test.ts",
+        "test/engine-parity/chronicle-decision.test.ts",
+        "test/engine-parity/chronicle-executor.test.ts",
+        "test/engine-parity/doctor-raw-sites.test.ts",
+        "test/engine-parity/doctor-terminal.test.ts",
+        "test/engine-parity/fact-purge-inventory-probes.test.ts",
+        "test/engine-parity/facts-quoted.test.ts",
+        "test/engine-parity/file-claims.test.ts",
+        "test/engine-parity/folder-rule-fact-reads.test.ts",
+        "test/engine-parity/forget-remember.test.ts",
+        "test/engine-parity/forget-whole.test.ts",
+        "test/engine-parity/handover-reads.test.ts",
+        "test/engine-parity/harness-consumer-stop.test.ts",
+        "test/engine-parity/journal-typed-sites.test.ts",
+        "test/engine-parity/lineage-fact-reads.test.ts",
+        "test/engine-parity/managed-import-sources-extract.test.ts",
+        "test/engine-parity/managed-sync-on-rust.test.ts",
+        "test/engine-parity/managed-sync-run-on-rust.test.ts",
+        "test/engine-parity/mcp-get-tags.test.ts",
+        "test/engine-parity/memory-recall-dates.test.ts",
+        "test/engine-parity/mention-coverage-private.test.ts",
+        "test/engine-parity/owner-captured-record.test.ts",
+        "test/engine-parity/owner-write-privacy.test.ts",
+        "test/engine-parity/persistence-declaration.test.ts",
+        "test/engine-parity/plain-member-reads.test.ts",
+        "test/engine-parity/projection-drain-reads.test.ts",
+        "test/engine-parity/projection-rebuild-steps.test.ts",
+        "test/engine-parity/publication-retry-limit.test.ts",
+        "test/engine-parity/publication-source-lock.test.ts",
+        "test/engine-parity/put-page-reason.test.ts",
+        "test/engine-parity/query-filters.test.ts",
+        "test/engine-parity/read-shared-sources.test.ts",
+        "test/engine-parity/receipt-compaction-step.test.ts",
+        "test/engine-parity/remember-whole.test.ts",
+        "test/engine-parity/repair-bookkeeping.test.ts",
+        "test/engine-parity/repair-secret-spans.test.ts",
+        "test/engine-parity/resident-projection.test.ts",
+        "test/engine-parity/segment-pending-stamp.test.ts",
+        "test/engine-parity/skill-pack-roots.test.ts",
+        "test/engine-parity/slot-ends-callers.test.ts",
+        "test/engine-parity/soak-counter-writes.test.ts",
+        "test/engine-parity/surfaced-reads.test.ts",
+        "test/engine-parity/timeline-add.test.ts",
+        "test/engine-parity/version-preimage.test.ts",
+        "test/engine-parity/wedged-reservation.test.ts",
+        "test/engine-parity/write-misc.test.ts"
+      ],
+      "pending": []
+    },
+    {
+      "cut": "91",
+      "manifest_owned": 1,
+      "present_on_cut": 1,
+      "completed": 1,
+      "absent_on_cut": [],
+      "pending": []
+    },
+    {
+      "cut": "92",
+      "manifest_owned": 8,
+      "present_on_cut": 8,
+      "completed": 8,
+      "absent_on_cut": [],
+      "pending": []
+    },
+    {
+      "cut": "93",
+      "manifest_owned": 21,
+      "present_on_cut": 21,
+      "completed": 21,
+      "absent_on_cut": [],
+      "pending": []
+    },
+    {
+      "cut": "94",
+      "manifest_owned": 44,
+      "present_on_cut": 44,
+      "completed": 8,
+      "absent_on_cut": [],
+      "pending": [
+        "test/engine-parity/embed-stale-work.test.ts",
+        "test/engine-parity/export-bytes.test.ts",
+        "test/engine-parity/first-due.test.ts",
+        "test/engine-parity/floor-folder-rule.test.ts",
+        "test/engine-parity/forget-fence-path.test.ts",
+        "test/engine-parity/fts-german.test.ts",
+        "test/engine-parity/hard-delete-holds.test.ts",
+        "test/engine-parity/label-guard-tiers.test.ts",
+        "test/engine-parity/labelled-only-policy.test.ts",
+        "test/engine-parity/managed-write-scope.test.ts",
+        "test/engine-parity/mixed-set-forwarding.test.ts",
+        "test/engine-parity/oauth-clients.test.ts",
+        "test/engine-parity/oauth-dcr.test.ts",
+        "test/engine-parity/ontology-propose.test.ts",
+        "test/engine-parity/put-page-missing-link.test.ts",
+        "test/engine-parity/raw-sql.test.ts",
+        "test/engine-parity/reason-tombstones.test.ts",
+        "test/engine-parity/rechunk-chunk-ids.test.ts",
+        "test/engine-parity/refusal-swallow-health.test.ts",
+        "test/engine-parity/refusal-swallow-paths.test.ts",
+        "test/engine-parity/remember-members.test.ts",
+        "test/engine-parity/remote-links.test.ts",
+        "test/engine-parity/remote-policy.test.ts",
+        "test/engine-parity/repair-facts-previews-2.test.ts",
+        "test/engine-parity/repair-history-kinds.test.ts",
+        "test/engine-parity/repair-runner.test.ts",
+        "test/engine-parity/repair-takes-timeline.test.ts",
+        "test/engine-parity/repair-visibility-default.test.ts",
+        "test/engine-parity/request-index-states.test.ts",
+        "test/engine-parity/request-tools-persist.test.ts",
+        "test/engine-parity/snapshot-body-generation.test.ts",
+        "test/engine-parity/source-resolver-reads.test.ts",
+        "test/engine-parity/sync-requests.test.ts",
+        "test/engine-parity/transfer-git-durability.test.ts",
+        "test/engine-parity/unbound-claim.test.ts",
+        "test/engine-parity/unowned-refusal-sites.test.ts"
+      ]
+    }
+  ],
+  "issues": [
+    {
+      "id": "82-cjk",
+      "cuts": [
+        "82"
+      ],
+      "files": [
+        "search-cjk.test.ts"
+      ],
+      "kind": "wrong_answer",
+      "owners": {
+        "test": "8.2",
+        "adapter": "8.2",
+        "native": "not allocated by manifest; existing master helper"
+      },
+      "root_cause": "Observed 4 named failures: OR alternative, quoted phrase, page window, hybrid OR-fallback. Earlier independent CJK diagnosis exists; do not duplicate a fix. This classification inspected the original failure log, not new replay evidence after the parent containment.",
+      "next_action": "Keep parent CJK containment and its existing focused evidence; do not report original 7/0 partial tally as full file equality. Native semantic port needs explicit scope."
+    },
+    {
+      "id": "85-alias-byte-order",
+      "cuts": [
+        "85"
+      ],
+      "files": [
+        "alias-trust.test.ts"
+      ],
+      "kind": "postgres_ordering_mismatch",
+      "owners": {
+        "test": "8.5",
+        "source": "8.2 (src/core/search/read-enrichment.ts)",
+        "adapter_resolveAliases": "5.1i"
+      },
+      "root_cause": "Only the mixed-case/non-ASCII byte-order case fails, on PostgreSQL. readAliases ORDER BY a.alias_norm, a.source_id, a.rank, a.slug at read-enrichment.ts:380 has no COLLATE \"C\". PostgreSQL returns linguistic order (\u00e1bc before alpha, Zulu last) and ab before a-c, whereas test requires byte order. First 5 privacy/trust cases equal.",
+      "next_action": "Route to8.2 source owner: explicitly enforce the existing byte-order contract in all text order keys; preserve numeric rank precedence and rerun only the failing case/file. Do not change privacy expectations or database collation."
+    },
+    {
+      "id": "85-count-pages-caught-refusal",
+      "cuts": [
+        "85"
+      ],
+      "files": [
+        "count-pages-untrusted.test.ts"
+      ],
+      "kind": "swallowed_raw_sql_refusal",
+      "owners": {
+        "test": "8.5",
+        "source": "8.4 (src/core/sources-not-readable.ts)"
+      },
+      "root_cause": "MCP case passes its returned-value assertions, but unchanged harness detects executeRaw@src/core/sources-not-readable.ts caught once. assertUnscopedReadReachesPages executes raw SQL at52, then catch{} return at61-63. Empty unscoped remote list_pages triggers it; Rust does not implement raw_sql. Direct count and handler cases pass.",
+      "next_action": "Route source-read reachability to8.4; migrate the exact bounded check to an owned typed read or retain a named terminal refusal. Do not add a swallow pin/exclusion or silently return a clean miss."
+    },
+    {
+      "id": "85-labelled-version-policy",
+      "cuts": [
+        "85"
+      ],
+      "files": [
+        "labelled-only-reads.test.ts"
+      ],
+      "kind": "unsupported_remote_version_policy",
+      "owners": {
+        "test": "8.5",
+        "source_getVersions": "8.1 (store-members/versions.ts var:getVersions)",
+        "related_listVersionTrustTiers": "5.8; not the demonstrated first refusal"
+      },
+      "root_cause": "4 cases fail: carol/dana general reads and carol/dana version lists, already with lineage off. Remote get_versions returns engine_capability_missing instead of version count. versions.ts getVersions calls takeOptions with only sourceId/sourceIds/limit/includeBody, omitting excludePrivate; takeOptions rejects true/object unknown options. All get_versions calls therefore refuse before policy evaluation. listVersionTrustTiers exists and is not the demonstrated cause.",
+      "next_action": "Keep refusal; coordinate8.1 version-policy support with8.5 callers/tests. Do not merely accept/ignore excludePrivate without implementing live/snapshot readers, lineage, reason and hidden-page semantics. Other labelled-only floor files are registration-only, not privacy assertion failures."
+    },
+    {
+      "id": "85-belief-purge-caller-migration",
+      "cuts": [
+        "85",
+        "86",
+        "92"
+      ],
+      "files": [
+        "belief-purge-ledger.test.ts",
+        "fact-purge-receipt-e2e.test.ts",
+        "facts-purge-sites.test.ts"
+      ],
+      "kind": "prerequisite_caller_migration_missing",
+      "owners": {
+        "test_belief": "8.5",
+        "test_e2e": "8.6",
+        "test_sites": "9.2",
+        "source_belief_purge": "5.1a (whole src/core/belief/purge.ts)",
+        "source_fact_purge": "5.1a (whole src/core/facts/purge.ts)",
+        "source_hasBeliefEvents_postgres": "5.1i",
+        "native_ledger_members": "5.1a for detailed ledger;7.3 for hasBeliefEvents/registerPurgeRedaction"
+      },
+      "root_cause": "5 belief cases and2 e2e cases fail PGLite declaredButNotCalled, NOT Rust data assertions. Production belief/purge.ts still issues raw SQL directly although typed member implementations and inventory entries exist. E.g sourceHasBeliefEvents:55-57 does not call hasBeliefEvents; redactPurgedKeys:101-107 does not call redactPurgedBeliefKeys; redactCarryingFields:116+ bypasses list/read/rewrite/rechain/register members. Full delete_page case logs accepted executeRaw(raw_sql) stop, so its pass is not purge equality. Cut92 same whole-fact-purge caller logs29equal/1stop against30/0 pin. First raw-SQL location of92 is not present in its log: sourceHasBeliefEvents and bumpPurgeEpoch are confirmed reachable raw sites, not proven first stack frames.",
+      "next_action": "Restore the owned Part5 caller migration before claiming8.5/8.6/9.2 complete; detailed missing-member lists are in case diagnostics. Keep all declared methods and30/0 gate until actual callers use implementations. Do not delete declarations, loosen pins or report typed-stop cases as completed purges.",
+      "missing_declarations_by_case": {
+        "redactPurgedKeys": [
+          "redactPurgedBeliefKeys"
+        ],
+        "redactCarryingFields": [
+          "listBeliefCarrierEvents",
+          "readBeliefEventValue",
+          "rewriteBeliefEventFields",
+          "rechainBeliefPriorHash",
+          "registerPurgeRedaction"
+        ],
+        "registerLiveCarriers": [
+          "listBeliefQuotingRows"
+        ],
+        "pageLifetimesOf/pagePurgeClaims": [
+          "listPageBeliefLifetimes",
+          "listPagePurgeLiveClaims",
+          "listPageVersionFenceBodies",
+          "listLifetimeClaimEvents"
+        ],
+        "derivedStreamSlugs/registerVersionCarriers": [
+          "listDerivedStreamSlugs",
+          "listPurgeCarrierVersions"
+        ],
+        "whole fact purge no ledger": [
+          "hasBeliefEvents"
+        ],
+        "whole fact purge with ledger": [
+          "hasBeliefEvents",
+          "listDerivedStreamSlugs",
+          "redactPurgedBeliefKeys",
+          "listBeliefCarrierEvents",
+          "listBeliefQuotingRows",
+          "listPurgeCarrierVersions",
+          "listKnownBeliefSubjectKeys"
+        ]
+      }
+    },
+    {
+      "id": "85-mention-coverage-shape",
+      "cuts": [
+        "85"
+      ],
+      "files": [
+        "mention-coverage.test.ts"
+      ],
+      "kind": "stale_expected_shape",
+      "owners": {
+        "test": "8.5",
+        "source": "6.1 (src/core/mentions/coverage.ts)"
+      },
+      "root_cause": "All6 failures happen on PGLite: actual equals expected plus pending_sources ([default] or [default,other]); pending_pages, state, notices and privacy-sensitive slugs/counts in shown assertions match. Source defines pending_sources?:string[] at41 and returns deduplicated degraded sources at117-124. No Rust comparison occurs for these failed scenarios.",
+      "next_action": "Ask6.1/8.5 to reconcile exact expected response shape against intended current coverage contract; if additive field is intended, assert it explicitly in expected literals. Preserve private-page checks and counts. Do not remove the field just for parity."
+    },
+    {
+      "id": "85-retention-breaker-branch",
+      "cuts": [
+        "85"
+      ],
+      "files": [
+        "retention-purge.test.ts"
+      ],
+      "kind": "declared_method_unreachable_after_safety_change",
+      "owners": {
+        "test": "8.5",
+        "source": "7.3 (src/core/persistence/purge-deleted.ts)",
+        "missing_member": "5.1g (listExpiredPageIds)"
+      },
+      "root_cause": "Last case passes its page-state assertions then fails PGLite declaredButNotCalled:[listExpiredPageIds]. purgeDeletedPagesCoordinated now sets breakerAllowed to exact previewed set even empty; purgeExpired derives deleteOnly and takes its raw SELECT...FOR UPDATE approved branch at677, so approved ?? tx.listExpiredPageIds never invokes fallback. Not evidence of wrong deletion; Rust scenario not reached.",
+      "next_action": "Preserve bulk-purge breaker. Owner7.3 should type the preview-bound candidate recheck if promised, or owner8.5 correct declaration for this caller while keeping explicit member coverage in existing expiry-reads case. Never set allowBulkPurge merely to make this method run."
+    },
+    {
+      "id": "87-readonly-isolation-regression",
+      "cuts": [
+        "87"
+      ],
+      "files": [
+        "transaction-settings.test.ts"
+      ],
+      "kind": "sql_semantic_regression",
+      "owners": {
+        "test": "8.7",
+        "source": "5.9 (src/core/engine-sql/git-gap-census.ts)",
+        "member_contract": "8.3 (markTransactionReadOnly)"
+      },
+      "root_cause": "markTransactionReadOnly allowed after a read now runs SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY. PGLite raises25001 before attempted write, rather than allowing read-only mark then write25006. First-parent diff of6aea53b8107248d091034f171be1456416479b93 proves it replaced SET TRANSACTION READ ONLY while preserving function name/comment. Snapshot isolation and read-only marking are distinct contracts;13 other cases pass.",
+      "next_action": "Owner5.9/8.3 separate census snapshot initialization from reusable read-only marker; restore marker semantics rather than weaken test or discard census consistency. Targeted failing case plus census snapshot check suffices next."
+    },
+    {
+      "id": "92-search-candidate-caller",
+      "cuts": [
+        "92"
+      ],
+      "files": [
+        "search-caller-refusals.test.ts"
+      ],
+      "kind": "wrong_refusal_site",
+      "owners": {
+        "test": "9.2",
+        "source": "8.5 (src/core/questions/refresh.ts and listQuestionCandidatePages)"
+      },
+      "root_cause": "Prefix gathering case catches executeRaw(raw_sql), but expects named pages/listQuestionCandidatePages row62 stop. retrieveEvidence:211 selects candidates using raw SQL instead of typed listQuestionCandidatePages; next laundered-answer query is also raw. Four earlier scenarios pass.",
+      "next_action": "Restore8.5 typed candidate caller, preserving named stop if support not available; audit the immediately following raw query before promising full refresh. Do not change expected stop to generic executeRaw or weaken named-stop gate."
+    },
+    {
+      "id": "93-recall-query-legacy-gate",
+      "cuts": [
+        "93"
+      ],
+      "files": [
+        "owner-fact-reads.test.ts",
+        "remote-access-matrix.test.ts"
+      ],
+      "kind": "wrong_query_semantics",
+      "owners": {
+        "tests": "9.3",
+        "source": "7.2 (src/core/ops/facts.ts)",
+        "relevance_pool": "5.1f"
+      },
+      "root_cause": "Owner-fact case and3 matrix cases differ because recall query skips rankFactsByQuestion on !raw_sql. ops/facts.ts:437 includes !lacksRawSql(ctx.engine), so Rust falls back to newest; SQL uses relevance, adds relevance1.1/facts_degraded, and returns no facts for unrelated queries. Matrix Rust returns readable newest facts for unrelated queries. Same raw-sql gate exists on05ec8436a9 baseline. Observed delta is query relevance/metadata, not proof of unauthorized facts leaking.",
+      "next_action": "Route to7.2 source owner: do not key typed relevance availability to raw_sql; use the intended typed candidate path and preserve explicit refusal on unsupported arms. Leave9.3 full equality tests intact."
+    },
+    {
+      "id": "93-facts-arm-raw-caller",
+      "cuts": [
+        "93"
+      ],
+      "files": [
+        "refusal-swallows-lane4.test.ts",
+        "remote-access-matrix.test.ts"
+      ],
+      "kind": "silent_raw_sql_fallback",
+      "owners": {
+        "tests": "9.3",
+        "source": "7.2 (src/core/search/facts-arm.ts)"
+      },
+      "root_cause": "Source-conversation case directly proves listFactSourcePages returns correct source list yet applyFactSourcePages returns[]. Caller at514 still executes raw SELECT facts JOIN pages and catch at549 returns original results, bypassing typed member. Matrix members-page case catches executeRaw@facts-arm.ts5times (harness detects it); readableEntityPages at273-280 and source-page lookup are concrete raw sites, but matrix log does not disambiguate which subpath. facts-arm.ts is byte-identical05ec baseline.",
+      "next_action": "Restore7.2 caller migration to typed reads, including listFactSourcePages; preserve capability refusal propagation. Do not remove fixture expectations, add catch pins or present no added result as a legitimate miss."
+    }
+  ],
+  "hypotheses_evaluated": [
+    {
+      "hypothesis": "All nonzero files are runtime failures",
+      "verdict": "discarded",
+      "evidence": "Most failures are exactly one afterAll missing-tally-row error, with all named cases passing; separated per file in rows."
+    },
+    {
+      "hypothesis": "All nonzero files are only missing registration",
+      "verdict": "discarded",
+      "evidence": "13 files contain32 distinct named failing scenarios;1 additional file is29/1 vs30/0 worse-than-pin."
+    },
+    {
+      "hypothesis": "Privacy85 means access-policy data leaks",
+      "verdict": "not supported by shown failures",
+      "evidence": "alias is PostgreSQL order; count-pages is swallowed source guard refusal; labelled-only is getVersions refusing excludePrivate. Preserve privacy checks; these logs do not demonstrate returned unauthorized pages."
+    },
+    {
+      "hypothesis": "Belief/fact-purge typed member implementation returns wrong data",
+      "verdict": "not demonstrated; direct caller bypass accepted",
+      "evidence": "PGLite declaredButNotCalled fails before Rust; production source retains direct SQL even while registered typed implementations exist."
+    },
+    {
+      "hypothesis": "Mention coverage count/privacy regression",
+      "verdict": "discarded for6 shown failures",
+      "evidence": "Exact diff is additive pending_sources, not counts/slugs; assertions stop on PGLite."
+    },
+    {
+      "hypothesis": "Retention deleted wrong tombstone",
+      "verdict": "discarded for observed failure",
+      "evidence": "page-state assertions pass before declaredButNotCalled; preview-bound breaker selects a different branch."
+    },
+    {
+      "hypothesis": "Read-only test timing or Rust addon issue",
+      "verdict": "discarded",
+      "evidence": "PGLite25001 identifies exact changed SQL. git first-parent diff independently proves marker now changes isolation after a query."
+    },
+    {
+      "hypothesis": "92 worse tally can safely be repinned as registration",
+      "verdict": "discarded",
+      "evidence": "Existing pin30/0; named accepted raw_sql stop converts supported caller into unsupported29/1."
+    },
+    {
+      "hypothesis": "93 recall metadata differs because privacy policies return different rows",
+      "verdict": "discarded as primary cause",
+      "evidence": "Explicit raw_sql gate selects newest instead of relevance on Rust; current source and05ec agree on gate."
+    },
+    {
+      "hypothesis": "93 source-page member is unimplemented",
+      "verdict": "discarded",
+      "evidence": "Direct listFactSourcePages output matches expected sources; caller still uses raw SQL and catches failure."
+    },
+    {
+      "hypothesis": "A stale addon explains the sweep",
+      "verdict": "not supported",
+      "evidence": "Work brief guarantees exact source addons; read addon93/94 receipts bind sourceDigest==engineBuild. Main may alter TS heads, so logs remain snapshots, not evidence of replay at later heads."
+    }
+  ],
+  "rows": [
+    {
+      "cut": "81",
+      "file": "test/engine-parity/attendance-pages.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-81-attendance-pages.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.1",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "4397c0efa60d46a4aa06af37beb3a24238c53bb84967ce04378363511aab3db5"
+    },
+    {
+      "cut": "81",
+      "file": "test/engine-parity/chronicle-publish-parity.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-81-chronicle-publish-parity.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.1",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "59c04639f6fcca90393c05122a5e76145348c4e24e953155247e95e54353112a"
+    },
+    {
+      "cut": "81",
+      "file": "test/engine-parity/concept-rebuild.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-81-concept-rebuild.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.1",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/concept-rebuild.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 4,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "0464f3022cfd0d9cb4298ac5aa4a8e1aecaa1bd7a6cf0b3c2bfc2eea7f4e86a5"
+    },
+    {
+      "cut": "81",
+      "file": "test/engine-parity/doctor-search.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-81-doctor-search.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.1",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 10,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "4e8a7e9aaeeb54106b3b0170c7368a1a81fe338f168bce3c30297e68c6047d96"
+    },
+    {
+      "cut": "81",
+      "file": "test/engine-parity/entity-reads.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-81-entity-reads.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.1",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 15,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "e4bddf01701be9cc7fc63dcc8bbd00a0f1a4337617cb16e83bfcf562a8032194"
+    },
+    {
+      "cut": "81",
+      "file": "test/engine-parity/extract-bookkeeping.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-81-extract-bookkeeping.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.1",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "03b9c505355eec1219c8ebcec81898552c66257173041945f5bf90b27fa33c65"
+    },
+    {
+      "cut": "81",
+      "file": "test/engine-parity/graduation-catalog.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-81-graduation-catalog.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.1",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 2
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/graduation-catalog.test.ts stopped: \"the relation set matches the inventory; a store of keyspaces refuses the check by name\" on listRelations (raw_sql)",
+        "[rust arm] test/engine-parity/graduation-catalog.test.ts stopped: \"the foreign keys read from the catalog; a store that keeps no list of them refuses by name\" on listCatalogForeignKeys (raw_sql) pinned until 2027-03-01 (lane 9 68b19c2d-db49-454e-b120-391df293dafa (by design; rust/docs/store/keyspaces.md, RUST_ENGINE.md open-table row 48 on catalog-fk-stop a2c9261e54))"
+      ],
+      "log_sha256": "bf3afd35e15206d05f43034b2f3bb807e67afc988f089f4deba6bedf260804fc"
+    },
+    {
+      "cut": "81",
+      "file": "test/engine-parity/managed-refresh-on-rust.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-81-managed-refresh-on-rust.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.1",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 5,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "936722c4d391e238dafa4827613afd0b8949b90b26ca7cf3aa556d2355fddc80"
+    },
+    {
+      "cut": "81",
+      "file": "test/engine-parity/page-extraction-state.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-81-page-extraction-state.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.1",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 4,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "e91000382aea38fe25c79a6b0bb376e169d5b36adf12fe144b346118fbcd2049"
+    },
+    {
+      "cut": "81",
+      "file": "test/engine-parity/projection-reseal.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-81-projection-reseal.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.1",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "59e4b2fb0380e6a3306aa6b78c0781b504d6b702295dfee08d9d4c55a31d4807"
+    },
+    {
+      "cut": "81",
+      "file": "test/engine-parity/segmented-purge-writes.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-81-segmented-purge-writes.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.1",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 7,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "fb609881d5028500da018501d7be2f5a458febba46d274207c2117c6cc358516"
+    },
+    {
+      "cut": "81",
+      "file": "test/engine-parity/writer-versions.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-81-writer-versions.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.1",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 5,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "8ad5492cd498475903e20a2f403a238b10cd5b3f3cfc31db798ce6721b43a346"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/embed-stale-facts.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-embed-stale-facts.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/embed-stale-facts.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 6,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "e966b69adf233fd757051702344366cbf03b818d7bdb5f6a0f80eef4f6d80dc7"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/embedding-catalog.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-embedding-catalog.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/embedding-catalog.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 8,
+        "stopped": 1
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/embedding-catalog.test.ts stopped: \"hasChunkImageVectors stays false for text-only chunks and becomes true only after a real image vector is stored\" on upsertChunks (chunks) pinned until 2026-12-31 (part 8.2 embeddings)"
+      ],
+      "log_sha256": "2ea780927accf74082d870a6e2d57947b6cf870f16bff1620e9af071b6cac9fa"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/embedding-install.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-embedding-install.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/embedding-install.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "e7abdaf00382a4afcc310b33817eed859624a83aad872f2440554e0311e4f8b5"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/eval-harness-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-eval-harness-reads.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/eval-harness-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 35,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "de2a35c3da8934b2c3661f9059414a65137a95f80308f6179a1c1e18993a714e"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/fact-keys-private-title.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-fact-keys-private-title.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/fact-keys-private-title.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "81e77ba4331f17730a412bed913441a3cffad0fc7918ed61e536017419c979b9"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/generation-page-rows-order.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-generation-page-rows-order.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/generation-page-rows-order.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "2e05b421ca1def2cd614d98b11fe1fc91e85fdb4461cb59804d4ca64d0a1cc31"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/hidden-refusals-2.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-hidden-refusals-2.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/hidden-refusals-2.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 12,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "1806c794b1b7f23ceef2a78705d4171582b0955a089d720d9f21424934d1430a"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/hot-memory-watermark.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-hot-memory-watermark.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/hot-memory-watermark.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "e13385d40208ef3880f3cc9ebf09879d6602d327dc528418083743a85d79af76"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/keyword-visibility.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-keyword-visibility.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/keyword-visibility.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 7,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "140aabdb634a03737ef50ec761d26e569d2826607d21de95f3c2c9644223485a"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/link-temporal.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-link-temporal.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/link-temporal.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 21,
+        "stopped": 1
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/link-temporal.test.ts stopped: \"listAmendmentsNotApplied under excludePrivate skips amending pages of an owner-only source, and under the closed form every amending page while one exists\" on listAmendmentsNotApplied (links)"
+      ],
+      "log_sha256": "c3dc16aa12f5caa0a98e2e4ce27f518e3c78c3008dce5fed02d8fe1574d09e65"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/memory-mutation-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-memory-mutation-reads.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/memory-mutation-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 6,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "2fa87a7f71c2ebae426bc1feb407c4ce996f385b290c30ea24aa7e39aa2878ce"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/recall-members.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-recall-members.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/recall-members.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 5,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "1a95a8dd1f4b9c7d84b928d89a00df86ff2efe1786f2150d899b1e71f276d259"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/relational-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-relational-reads.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/relational-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 5,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "2a65605c39bc120ed828d4bfcac45de5e2f912461436679dde4844bcb2477250"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/repair-fence-scans.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-repair-fence-scans.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/repair-fence-scans.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 2
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/repair-fence-scans.test.ts stopped: \"split-facts merges the same split fences on every engine\" on executeRaw (raw_sql)",
+        "[rust arm] test/engine-parity/repair-fence-scans.test.ts stopped: \"atom-fence-rows narrows the same world atoms on every engine\" on executeRaw (raw_sql)"
+      ],
+      "log_sha256": "6c175a6adbf187445251d1dee66c98d68ec616331719bb4e404cab311b6f23c9"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/retrieval-coverage.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-retrieval-coverage.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/retrieval-coverage.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 17,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "6cd5e76beb383524f2ca652a601d9257e5bb3735bb5658cb92b58cf5a0571992"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/retrieval-reflex.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-retrieval-reflex.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/retrieval-reflex.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 5,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "d57ec42e77c55d2a929f43a063d01d911da59643344e22c292d86a25fce56460"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/search-cjk.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-search-cjk.test.ts.log",
+      "classification": "runtime_assertion",
+      "test_owner": "8.2",
+      "failing_cases": [
+        "engine parity: CJK keyword search > a CJK query with OR matches either alternative on every keyword member",
+        "engine parity: CJK keyword search > a quoted CJK phrase stays one required term, and the OR fallback never relaxes it",
+        "engine parity: CJK keyword search > a CJK page window holds one row per page however many chunks the first page matches",
+        "engine parity: CJK keyword search > keyless hybridSearch ranks a CJK OR-fallback query the same on every arm"
+      ],
+      "errors": [
+        "error: [rust] expect(received).toContain(expected)",
+        "error: [rust] expect(received).toEqual(expected)",
+        "error: [rust] expect(received).toEqual(expected)",
+        "error: expect(received).toEqual(expected)"
+      ],
+      "measured_rust_tally": {
+        "equal": 7,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "3d2782cb82e90e5a68f02ebadae60817eba0e58d60ad06f1f9e9edcf3edf9133"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/search-space-separators.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-search-space-separators.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/search-space-separators.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "d894dce8b3811bda74c652c91794645c0fa063b6cca83294406a020b29e3ae05"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/segment-regions.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-segment-regions.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/segment-regions.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "5945e7dfdffac4ae3e69542651393a626c14c945b535d0e25ed0bf8b18c3ae2e"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/segmented-embedding.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-segmented-embedding.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/segmented-embedding.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "a36025fb2ac8fc60fc6f1540ace20dedd804e3dab958e0c48f8713eb3c87bae4"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/slot-ends-refusal.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-slot-ends-refusal.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/slot-ends-refusal.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "d50bc1a27b225e597094fb0787ea4a93a8583050632232576c21b899c2c4f9bc"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/vector-candidate-window.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-vector-candidate-window.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/vector-candidate-window.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "2579ddaf29f155338a18da0ea8d55ca42b9cbef91f0a5c58ea6a942f9d96ffc6"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/vector-options.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-vector-options.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/vector-options.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 4,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "44c4e21f061acd5ab8d4a1c7f0da9482b91aedbb712c5836a5e40ebf3b487c69"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/vector-score-order.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-vector-score-order.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/vector-score-order.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "66837e16ddee84f7619acdc888ed5baa968010a72d894c8ab7728b87ade6d015"
+    },
+    {
+      "cut": "82",
+      "file": "test/engine-parity/whoami-embedding-fix.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-82-whoami-embedding-fix.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/whoami-embedding-fix.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "e7526f9a6c9a25528db918ee9d51f7490286ca4887082f63bad13c170ad195e6"
+    },
+    {
+      "cut": "84",
+      "file": "test/engine-parity/jobs-health.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-84-jobs-health.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.4",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 11,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "1664644906ed0f6b3e95c7489322e9803df2f11c4555d11e295c326346727d65"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/alias-trust.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-alias-trust.test.ts.log",
+      "classification": "runtime_assertion",
+      "test_owner": "8.5",
+      "failing_cases": [
+        "engine parity: resolveAliases under the trust floor, the flagged-page filter and excludePrivate > resolveAliases lists mixed-case and non-ASCII aliases, and the pages of one alias, in byte order"
+      ],
+      "errors": [
+        "error: [postgres] expect(received).toEqual(expected)"
+      ],
+      "measured_rust_tally": {
+        "equal": 5,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "dc9849eedb39a43f1788d6c9767e7512d0e3873a192d1e79ebee66cfd6b3f9f5"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/belief-ledger.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-85-belief-ledger.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 14,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "781c9bbb568c42cf1aeaa863a853adadd9cf232d5caf36c192e3884ccd0757fa"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/belief-purge-ledger.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-belief-purge-ledger.test.ts.log",
+      "classification": "runtime_assertion",
+      "test_owner": "8.5",
+      "failing_cases": [
+        "engine parity: the belief-ledger steps of a purge > redactPurgedKeys clears the recorded values of the claim's fact and take events and of the page lifetimes' events, once",
+        "engine parity: the belief-ledger steps of a purge > redactCarryingFields writes the marker into each recorded field that quotes the claim, registers it, and leaves the rest",
+        "engine parity: the belief-ledger steps of a purge > registerLiveCarriers registers the live fact, take and link fields that quote the claim",
+        "engine parity: the belief-ledger steps of a purge > pageLifetimesOf and pagePurgeClaims list a page's lifetimes, live claims, version fence claims and lifetime events",
+        "engine parity: the belief-ledger steps of a purge > derivedStreamSlugs, the preimage check and registerVersionCarriers read the same rows"
+      ],
+      "errors": [
+        "error: expect(received).toEqual(expected)",
+        "error: expect(received).toEqual(expected)",
+        "error: expect(received).toEqual(expected)",
+        "error: expect(received).toEqual(expected)",
+        "error: expect(received).toEqual(expected)"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 1
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/belief-purge-ledger.test.ts stopped: \"delete_page --purge redacts the page's recorded history the same on every engine; on Rust no purge-path member stops it\" on executeRaw (raw_sql)"
+      ],
+      "log_sha256": "a1c145a03440da1ea45d4cea6c44bdc3d2194c0be02f4faf22bca7a269b37e5d"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/count-pages-untrusted.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-count-pages-untrusted.test.ts.log",
+      "classification": "runtime_assertion",
+      "test_owner": "8.5",
+      "failing_cases": [
+        "engine parity: page counts under a remote read policy > MCP: get_stats by, get_backlinks with a type and an empty list_pages answer a remote caller byte for byte"
+      ],
+      "errors": [
+        "error: expect(received).toEqual(expected)"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "b2b2d78b00f8888ebc510908fbe099311e0d3da334d5668f6ac405f49e18d9e3"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/cycle-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-cycle-reads.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/cycle-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "b9db8c295a4a637142c0a3f079226ce43da52916089769144ce9466252238b66"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/decide-store.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-85-decide-store.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 44,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "4947fe7c085f26d628567735998da18bd4f3a2310a492bfccdc157074effbb4a"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/edge-proposals-cli.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-edge-proposals-cli.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/edge-proposals-cli.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "36aedfb58baaa2a4499f52a705ec7121cf7423586da62e3e472916fe123b0255"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/fact-fingerprint-ambiguous.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-fact-fingerprint-ambiguous.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/fact-fingerprint-ambiguous.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 5,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "d216c4546d9ff95ab8d88660ed24ab259214a1c1d07287502a654b8f3e77b1e9"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/fact-fingerprint-corpus.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-fact-fingerprint-corpus.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/fact-fingerprint-corpus.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "639a86756d17fb4d95ee1bcb488922b74eef6b1305c138146d1adf544ad59208"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/facts-trust-owner.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-85-facts-trust-owner.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 8,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "7e7653532bbe62d08d20f260c11f7da8bfa887b40761edb6694efabfc5c554b6"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/facts-trust.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-facts-trust.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/facts-trust.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 13,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "2a91f1d0a0421eca0b5b58adba4de354bca1e2eddb9d0d5971d4220e490e9685"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/fence-overlay.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-fence-overlay.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/fence-overlay.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "cd2a007b5b7c267bea6f3508c7b780e840135e0ad8bd4c0c2493849c786f4414"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/forget-commit.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-forget-commit.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/forget-commit.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "9da2fec40d04ba7ff5410294b5a046a0278e94bdaa7ab3a2b767724e7b3011ab"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/forget-reach-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-forget-reach-reads.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/forget-reach-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 6,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "00ca45100bf5ad8b36864ed9c09627508da86a46e4f1c4a5037dbe2f5c336d01"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/forget-rebuild.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-forget-rebuild.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/forget-rebuild.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "e5b0b8097a0b43a755078b3bc83b9e071a2a59c404979ccb0bbc9ddf5e7d4880"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/generation-write-parity.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-generation-write-parity.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/generation-write-parity.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 4,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "685317401d3978ba7fb12c275c983e972b3196bc99696bffcab40744d393b5d0"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/labelled-access-allowed.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-labelled-access-allowed.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/labelled-access-allowed.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "e3fc6c98592d6210684a541ed6bd775cacb4114c98c9f4f82484ef55979b0bd7"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/labelled-only-floor-stops.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-labelled-only-floor-stops.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/labelled-only-floor-stops.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "75a96e5a1722555bbcb36d27069ac9e80be5a94766d0e1331e1e6d1009353db8"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/labelled-only-floors.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-labelled-only-floors.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/labelled-only-floors.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 8,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "40e5da235cba89405048281fb7c5e08c4365cd4320fcdc52f52b678d0ff5cdc0"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/labelled-only-for.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-labelled-only-for.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/labelled-only-for.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "e79617ba385ddd5830e0fe434232b44fc3506d8fd2b8dc9255da6bc1342c5e4c"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/labelled-only-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-labelled-only-reads.test.ts.log",
+      "classification": "runtime_assertion",
+      "test_owner": "8.5",
+      "failing_cases": [
+        "engine parity: remote page reads of a labelled-only member and of an ordinary member > carol-example: get_page, search, list_pages, get_backlinks and get_versions answer the same on every engine, lineage off and on",
+        "engine parity: remote page reads of a labelled-only member and of an ordinary member > dana-example: get_page, search, list_pages, get_backlinks and get_versions answer the same on every engine, lineage off and on",
+        "engine parity: the version list of a labelled-only member and of an ordinary member > carol-example: get_versions lists a version by its own readers, the live page's rules and (lineage on) its origins",
+        "engine parity: the version list of a labelled-only member and of an ordinary member > dana-example: get_versions lists a version by its own readers, the live page's rules and (lineage on) its origins"
+      ],
+      "errors": [
+        "error: [rust] expect(received).toEqual(expected)",
+        "error: [rust] expect(received).toEqual(expected)",
+        "error: [rust] expect(received).toEqual(expected)",
+        "error: [rust] expect(received).toEqual(expected)"
+      ],
+      "measured_rust_tally": {
+        "equal": 7,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "3619c418df39e1e2266fd047fdd4701a5323e6c5cdf10f1ad04fcecf8c3335b4"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/memory-proposal-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-memory-proposal-reads.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/memory-proposal-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "1810f7355e170ec81b94337453e90d4a60d32b700db60289dee1dc690002e878"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/mention-coverage.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-mention-coverage.test.ts.log",
+      "classification": "runtime_assertion",
+      "test_owner": "8.5",
+      "failing_cases": [
+        "engine parity: mention-index coverage > readMentionCoverage before any pass counts every live page of each listed source as pending, and is disabled when mention linking is off",
+        "engine parity: mention-index coverage > recountMentionIndexStatus on a source with no status row writes nothing, and coverage is unchanged",
+        "engine parity: mention-index coverage > a private page counts in the live-page count and the written-since count exactly like any live page",
+        "engine parity: mention-index coverage > a world-only remote caller gets the same paged backlinks as a local one, minus the private referrer, and coverage over the pages it may read",
+        "engine parity: mention-index coverage > the entity card carries the coverage on a linkable type and type_not_linkable on another, and a miss carries it too",
+        "engine parity: mention-index coverage > get_backlinks with group page returns the coverage of the entity source and emits its notice"
+      ],
+      "errors": [
+        "error: [pglite] expect(received).toEqual(expected)",
+        "error: [pglite] expect(received).toEqual(expected)",
+        "error: [pglite] expect(received).toEqual(expected)",
+        "error: [pglite] expect(received).toEqual(expected)",
+        "error: [pglite] expect(received).toEqual(expected)",
+        "error: [pglite] expect(received).toEqual(expected)"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "d7cdb72097730c302472fbb81686aef55fd5fdb42f408f1138d7c0e9c06828f6"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/orphan-lifetimes.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-orphan-lifetimes.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/orphan-lifetimes.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "b2a03a3bea6c2d7e719fb142cadb2a16ce590197c04e38ad935406a5fc35eaad"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/page-purge-holds.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-page-purge-holds.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/page-purge-holds.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 4,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "8f124195f5425904fe60f53af78d190004af6d8dd84f107522116d830d4182bb"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/page-withdrawal-overlay.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-page-withdrawal-overlay.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/page-withdrawal-overlay.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 5,
+        "stopped": 1
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/page-withdrawal-overlay.test.ts stopped: \"a segmented page lists its withdrawals; the trusted body read strikes the withdrawn rows segment by segment and a restage of the page does not refuse\" on executeRaw (raw_sql)"
+      ],
+      "log_sha256": "87ab2d2eefb7061a5794e13abdfd919dac8e293f44b330d2c93b54f4c1039a87"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/privacy-hold-reply.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-privacy-hold-reply.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/privacy-hold-reply.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "9ae2fa8470522f0c3c82f58ba5d8629d1ecf418c7cfd48b8f62f6b481279a8e9"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/remember-supersede.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-remember-supersede.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/remember-supersede.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 1
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/remember-supersede.test.ts stopped: \"a replaced or gone target is refused and saves nothing\" on expireSupersededFact (facts)"
+      ],
+      "log_sha256": "564198c75cbc4034a841d8dce9b29c6e7fb38885ec96324c8939fb229adf9cad"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/retention-purge.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-retention-purge.test.ts.log",
+      "classification": "runtime_assertion",
+      "test_owner": "8.5",
+      "failing_cases": [
+        "engine parity: the retention purge bookkeeping > a retention purge of an unmanaged brain removes the expired tombstones and keeps the parked origin and the downgrade"
+      ],
+      "errors": [
+        "error: expect(received).toEqual(expected)"
+      ],
+      "measured_rust_tally": {
+        "equal": 9,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "e6072387b43c1d2f448d7df7f68afec755e2dcc943bd7e7e7e3f3c51540e3f11"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/search-feedback-and-date-headers.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-85-search-feedback-and-date-headers.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 1
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/search-feedback-and-date-headers.test.ts stopped: \"page date headers come from the slug date, else the frontmatter date, for every page row the ids name\" on executeRaw (raw_sql)"
+      ],
+      "log_sha256": "15f7007f4e7fcf310af5b26d46fefb22aa9fe358d25fb5f0f4bec06d1b10e236"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/segmented-fence-staging.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-segmented-fence-staging.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/segmented-fence-staging.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "794c84b0bcccc687954c48458c801b7d1f00e5e2887a2cbf1603c322bb90729f"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/telemetry.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-telemetry.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/telemetry.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 10,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "12897f4c76412dab37a70aa8a94710eaa5b86d2e849c92b208ca903f6d5fe126"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-tie-break-stale-orphan-edge-downgrade.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 4,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "f9df6435bbda7f8c0856aa30737fdeecf278b1e5ee105bcee701a8e5cf7b5daa"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/timeline-held-rows.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-timeline-held-rows.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/timeline-held-rows.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "57f031002709903937fb84fd291ccd463fa7faa68e5b4ac011f2933477cb930b"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/trust-proposals.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-trust-proposals.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/trust-proposals.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 5,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "5e79fa1dce9e1b60a2fe2f456d2283b4ddd53f4bb2c910f878f43da0306a41db"
+    },
+    {
+      "cut": "85",
+      "file": "test/engine-parity/withdrawal-forget.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-85-withdrawal-forget.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.5",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/withdrawal-forget.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "a85b2d21b8d1e7e88eb275d9eaa6e9665586f946b52a62aec0863b7dc95f4c86"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/doctor-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-86-doctor-reads.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.6",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/doctor-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 5,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "e87c49ca6a567e749a1e6ec4c62313ea6ec8758c3ed9a844397410a3fc2bd8c9"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/extract-takes.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-86-extract-takes.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.6",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "a94dd08c9d0d957584c2a02bb9e82dd8d052c4cb0eb258dc81e93ec11d22915f"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/fact-purge-probes.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-86-fact-purge-probes.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.6",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/fact-purge-probes.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 4,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "d89dcbbbb924ed8719084aa683247a15aa4b8806a8c8ae8a29dbe6e369d10df5"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/fact-purge-receipt-e2e.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-86-fact-purge-receipt-e2e.test.ts.log",
+      "classification": "runtime_assertion",
+      "test_owner": "8.6",
+      "failing_cases": [
+        "engine parity: the receipt of a whole fact purge > purge_fact on a brain where the claim reaches facts, takes, proposals, an inline and a segmented page gives the same receipt",
+        "engine parity: the receipt of a whole fact purge > purge_fact on a brain where the claim reaches facts, takes, proposals, an inline and a segmented page and the belief ledger gives the same receipt"
+      ],
+      "errors": [
+        "error: expect(received).toEqual(expected)",
+        "error: expect(received).toEqual(expected)"
+      ],
+      "measured_rust_tally": {
+        "equal": 0,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "1fbaa77b72aa6f0209d31b7144dfdcddc54d7599f7a3a2d309018707ef316b7a"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/fact-purge-sites.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-86-fact-purge-sites.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.6",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/fact-purge-sites.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 13,
+        "stopped": 2
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/fact-purge-sites.test.ts stopped: \"listStagingPartEdges, deletePurgedStagingParts and deletePageViewDigests read and delete the upload parts and read-view digests, which have no typed writer\" on executeRaw (raw_sql)",
+        "[rust arm] test/engine-parity/fact-purge-sites.test.ts stopped: \"blankPurgeCoreEditNotices blanks the base text of the source's core edit notices that quote a purged claim, which have no typed writer\" on executeRaw (raw_sql)"
+      ],
+      "log_sha256": "564f3430f42251fcb2dd6930853eeaf99baf84c4f6a2bf307db24b0c0d22d5f6"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/generation-output-parity.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-86-generation-output-parity.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.6",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 15,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "28510d39cc66c29ad8ed2d7c2122df4933b90927a2233944c9f423266f1e4c7d"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/page-delete-slug-stores.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-86-page-delete-slug-stores.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.6",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/page-delete-slug-stores.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "209e96b55941fd04f623ed82586dc525ca986eb7dd4aa90ff22b7a5e81288ebd"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/page-purge-probes.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-86-page-purge-probes.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.6",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/page-purge-probes.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 7,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "981765269682eb6ce4267925d9711e46629e4629483bb802c139ca907b7429a7"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/page-purge-stores.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-86-page-purge-stores.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.6",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/page-purge-stores.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "e83fb18f55f81b789e9e80d171faa34c5d848d7b523fe4e9741b8895e0b2f668"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/purge-slug-stores.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-86-purge-slug-stores.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.6",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/purge-slug-stores.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 1
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/purge-slug-stores.test.ts stopped: \"the stores with no typed writer: core edit notices, slug aliases, rename history and page secret occurrences\" on executeRaw (raw_sql)"
+      ],
+      "log_sha256": "effbaf17f48c4b219a2011ec7c315b03f067c4d540dddd6010541aa142c65f29"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/take-proposals.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-86-take-proposals.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.6",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 9,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "aba3ccd9e6e25c7bb6a84445314cba0161ade604b99e5c57b6be66bcb19d95cc"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/take-trust-fields.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-86-take-trust-fields.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.6",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 7,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "daee9b27fcb564ff3749dc371566b73993b3608901c63770928f60a0a0b66396"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/take-trust-reads.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-86-take-trust-reads.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.6",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "7b4b637af2adecaad449adbe484ec38a3ed90d18705b4e2254dd631dc54e0ce7"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/take-vector-search.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-86-take-vector-search.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.6",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "cb21db3633c67d4c69be7bb46a19ebdf4e3ca06901965d31dc69a53b2f736c4c"
+    },
+    {
+      "cut": "86",
+      "file": "test/engine-parity/think-gather-takes.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-86-think-gather-takes.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.6",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "bbbbb916fdcd0624fabb814b669e918ae664d2f6f7389db9c3d7d1b4571b94f8"
+    },
+    {
+      "cut": "87",
+      "file": "test/engine-parity/entity-variants.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-87-entity-variants.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.7",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 4,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "688c10adfad60d0ddf3c652d9b4f75242148672ee0ad5dddc3d97438c2c47a46"
+    },
+    {
+      "cut": "87",
+      "file": "test/engine-parity/managed-on-rust.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-87-managed-on-rust.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.7",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/managed-on-rust.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 12,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "04af7c695b4415c73e4e376b4db40c10f6adba0b94fc8a4d5ac5eafc1f87711b"
+    },
+    {
+      "cut": "87",
+      "file": "test/engine-parity/page-write-readers.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-87-page-write-readers.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.7",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "4cfd62f595cd2ef1f216b3c02297a69f157e01450cc6bfa3454fd5206b1ae15b"
+    },
+    {
+      "cut": "87",
+      "file": "test/engine-parity/shared-skill-adoption.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-87-shared-skill-adoption.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.7",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "0022348a6931f00a6221fbae38617805bc560c76391dbde476230a72746fca32"
+    },
+    {
+      "cut": "87",
+      "file": "test/engine-parity/shared-skill-members.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-87-shared-skill-members.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.7",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 11,
+        "stopped": 1
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/shared-skill-members.test.ts stopped: \"a batch older than 24 hours is outside the replay window and the next issue drops it\" on executeRaw (raw_sql)"
+      ],
+      "log_sha256": "697e46e6643fc6db225ec7b486c1d4a072454899b83df3372251065a7b0bb2fe"
+    },
+    {
+      "cut": "87",
+      "file": "test/engine-parity/slot-ends-unslotted-gap.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-87-slot-ends-unslotted-gap.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "8.7",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/slot-ends-unslotted-gap.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "63f5f0a1ea6368206a0dc0b1123fc43bb7d8de5e2b3c89b81cfc2cda336ff263"
+    },
+    {
+      "cut": "87",
+      "file": "test/engine-parity/slug-normalize.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-87-slug-normalize.test.ts.log",
+      "classification": "pass",
+      "test_owner": "8.7",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 4,
+        "stopped": 13
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/slug-normalize.test.ts stopped: \"a put by the stored decomposed spelling of a page is refused with the same text, and nothing changes\" on a (pages)",
+        "[rust arm] test/engine-parity/slug-normalize.test.ts stopped: \"two pages stored under spellings of one slug: a read that finds neither exactly is refused with both named, byte for byte\" on executeRaw (raw_sql)",
+        "[rust arm] test/engine-parity/slug-normalize.test.ts stopped: \"delete_page by the stored decomposed spelling soft-deletes that row in place, with no composed twin\" on a (pages)",
+        "[rust arm] test/engine-parity/slug-normalize.test.ts stopped: \"restore_page by the stored decomposed spelling restores the row delete_page soft-deleted by it, with no composed twin\" on a (pages)",
+        "[rust arm] test/engine-parity/slug-normalize.test.ts stopped: \"two stored spellings of one slug, one with a capital: a read that finds neither exactly never answers the other one\" on getPage (pages) pinned until 2026-12-09 (lane E (RUST_ENGINE.md row 50 owner))",
+        "[rust arm] test/engine-parity/slug-normalize.test.ts stopped: \"a put by the exact spelling of a page stored with capitals is refused, and no lowercase twin is written\" on readPageSnapshot (pages) pinned until 2026-12-09 (lane E (RUST_ENGINE.md row 50 owner))",
+        "[rust arm] test/engine-parity/slug-normalize.test.ts stopped: \"ontology_propose and takes horizon set by a stored decomposed spelling act on that page, not on its composed look-alike\" on executeRaw (raw_sql)",
+        "[rust arm] test/engine-parity/slug-normalize.test.ts stopped: \"add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored decomposed spelling change that row in place, with no composed twin\" on a (pages)",
+        "[rust arm] test/engine-parity/slug-normalize.test.ts stopped: \"a capital spelling never answers its lowercase look-alike: get_page and the snapshot batch read the exact key (case-only collision)\" on getPage (pages) pinned until 2026-12-09 (lane E (RUST_ENGINE.md row 50 owner))",
+        "[rust arm] test/engine-parity/slug-normalize.test.ts stopped: \"every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found)\" on readPageSnapshot (pages) pinned until 2026-12-09 (lane E (RUST_ENGINE.md row 50 owner))",
+        "[rust arm] test/engine-parity/slug-normalize.test.ts stopped: \"a put by the stored decomposed spelling is refused even when its composed twin exists, and neither page changes\" on a (pages)",
+        "[rust arm] test/engine-parity/slug-normalize.test.ts stopped: \"a stored spelling that normalizeSlug maps to the asked slug answers it, including a capital that lowercases to two characters\" on executeRaw (raw_sql)",
+        "[rust arm] test/engine-parity/slug-normalize.test.ts stopped: \"rows of another source never use up the candidates the readable source holds: two readable spellings are ambiguous, byte for byte\" on executeRaw (raw_sql)"
+      ],
+      "log_sha256": "558810d3a1a6e770f1adf75faf263106f1ab82e78f057f3aeab8d614656606db"
+    },
+    {
+      "cut": "87",
+      "file": "test/engine-parity/transaction-settings.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-87-transaction-settings.test.ts.log",
+      "classification": "runtime_assertion",
+      "test_owner": "8.7",
+      "failing_cases": [
+        "engine parity: transaction-local settings > a write after markTransactionReadOnly refuses with read_only_sql_transaction and leaves nothing"
+      ],
+      "errors": [
+        "error: [pglite] SET TRANSACTION ISOLATION LEVEL must be called before any query"
+      ],
+      "measured_rust_tally": {
+        "equal": 13,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "f089db0b1394661bfa357b7fce3ac4d7f7f7219e5c0e0d5ad91c88d252cd8797"
+    },
+    {
+      "cut": "91",
+      "file": "test/engine-parity/sync-checkpoint.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-91-sync-checkpoint.test.ts.log",
+      "classification": "pass",
+      "test_owner": "9.1",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "3e5d224adc49658cbbfd6ee1d7b1b774f53d4055a03f9512f55ae8096741dbee"
+    },
+    {
+      "cut": "92",
+      "file": "test/engine-parity/extract-takes-reads.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-92-extract-takes-reads.test.ts.log",
+      "classification": "pass",
+      "test_owner": "9.2",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 9,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "582c46bc60bf2dd867c1e338ff5ac76a0a7a88397f77d9bd9e057bb391e047bd"
+    },
+    {
+      "cut": "92",
+      "file": "test/engine-parity/facts-purge-sites.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-92-facts-purge-sites.test.ts.log",
+      "classification": "worse_than_pin",
+      "test_owner": "9.2",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/facts-purge-sites.test.ts: 29 equal and 1 stopped, but rust-tally.tsv pins 30 equal and 0 stopped. A case that PGLite answers now stops on a typed refusal on Rust. Fix the member, or, when the change is intended, run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 29,
+        "stopped": 1
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/facts-purge-sites.test.ts stopped: \"purge_fact gives CLI and MCP callers the same belief_events and fact_context reports when the brain records no belief events\" on executeRaw (raw_sql)"
+      ],
+      "log_sha256": "c83e9c4fe8a2f519b6de64b2420aff732599a07c18ffab284d3401501be1df1f"
+    },
+    {
+      "cut": "92",
+      "file": "test/engine-parity/facts-repair.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-92-facts-repair.test.ts.log",
+      "classification": "pass",
+      "test_owner": "9.2",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 21,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "b74743f8ae425a576bc3f18397e5820072b51a23929e3b2bb4af02191e67ea7b"
+    },
+    {
+      "cut": "92",
+      "file": "test/engine-parity/hidden-refusals.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-92-hidden-refusals.test.ts.log",
+      "classification": "pass",
+      "test_owner": "9.2",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 5,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "29c77e3a4d8c5061a9a7b0cb63e5ca519612408569c340db9f4d70dab3eb8b99"
+    },
+    {
+      "cut": "92",
+      "file": "test/engine-parity/page-purges.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-92-page-purges.test.ts.log",
+      "classification": "pass",
+      "test_owner": "9.2",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "b11b3efaa7d82faa2fefa1f058eadadc5bc19a82045012ba2b378e513bcf282a"
+    },
+    {
+      "cut": "92",
+      "file": "test/engine-parity/search-caller-refusals.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-92-search-caller-refusals.test.ts.log",
+      "classification": "runtime_assertion",
+      "test_owner": "9.2",
+      "failing_cases": [
+        "engine parity: search-caller reads that stopped a user command on Rust > gbrain questions refresh of a slug-prefix pin gathers the prefix-anchored pages first"
+      ],
+      "errors": [
+        "error: [rust] expected the named pages stop on listQuestionCandidatePages (RUST_ENGINE.md row 62), got: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)"
+      ],
+      "measured_rust_tally": {
+        "equal": 4,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "daaf493603008c228ca619cbba09efd8d847f13cc69cfad250396fcce6645c67"
+    },
+    {
+      "cut": "92",
+      "file": "test/engine-parity/take-held-rows.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-92-take-held-rows.test.ts.log",
+      "classification": "pass",
+      "test_owner": "9.2",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "f0b134314c4011e3b59edee4ce75437f0601f388d93ee520d51ec5836d7212fa"
+    },
+    {
+      "cut": "92",
+      "file": "test/engine-parity/unfenced-facts.test.ts",
+      "exit": 0,
+      "log": "/var/tmp/parts89-successor/parity-92-unfenced-facts.test.ts.log",
+      "classification": "pass",
+      "test_owner": "9.2",
+      "failing_cases": [],
+      "errors": [],
+      "measured_rust_tally": {
+        "equal": 9,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "68e7e4700b640a5a61c5b699fc118516170850d8c66fb68c376fc25732dc5d4d"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/access-serves-rust-refusal.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-access-serves-rust-refusal.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/access-serves-rust-refusal.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 0,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "1433856766b2131952e61a9f66d1d62de420e0e8aa11ae655dded6950710db88"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/access-tokens.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-access-tokens.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/access-tokens.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 28,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "48d8bcfccd0723400dbaca4456c16ee862a88984105b81d5ce07eb92cef86e5d"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/doctor-facts-trust.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-doctor-facts-trust.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/doctor-facts-trust.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 6,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "dee74f64b67a5efaea30b96661d530dad1f0f52f39e895cddc3068f1b12fb829"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/enforced-member-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-enforced-member-reads.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/enforced-member-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 8,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "7d5db12af36920e99da4ad297ad4b95ff3e59432e6142af699b7bac83d4674e5"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/fact-purge-members.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-fact-purge-members.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/fact-purge-members.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 14,
+        "stopped": 1
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/fact-purge-members.test.ts stopped: \"the raw-only purge tables are reachable only through executeRaw, which the Rust arm refuses\" on executeRaw (raw_sql)"
+      ],
+      "log_sha256": "e48f980cfc7ee70175faff16c4c974baf989ebe0e487ee9914a0d2ec9077d699"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/owner-fact-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-owner-fact-reads.test.ts.log",
+      "classification": "runtime_assertion",
+      "test_owner": "9.3",
+      "failing_cases": [
+        "engine parity: the brain owner's remote fact reads judge each fact by its source page > owner fact reads: recall, entity and get_page give the remote owner the facts of the pages it may read, never one from a page derived from another member's origin"
+      ],
+      "errors": [
+        "error: expect(received).toEqual(expected)"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "95f818c3f12699cb73c73cbc77fd048a9b4ca893130da6b23083dda5c51f87ed"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/page-mutation-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-page-mutation-reads.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/page-mutation-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 6,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "d31c7afe839b0cefe5592491eaffd77a3f46529aebbc212dc18052c401a613a9"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/page-window-chunk-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-page-window-chunk-reads.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/page-window-chunk-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "404975169cc0c60270fa1c8ed252b74c68d46438ce8871505d7fb5fc7f52c7d1"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/plain-member-writes.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-plain-member-writes.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/plain-member-writes.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "e45aa3a7f44998c8f7c7672b7a9c5b70f29da5fc990150ff9a4ae811e78e7034"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/private-reads-remote.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-private-reads-remote.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/private-reads-remote.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 5,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "616bea5ad744907967ab22eaf6ccbf1415dbccaca42d96fa99c2877e26bee7e6"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/refusal-swallow-extract.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-refusal-swallow-extract.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/refusal-swallow-extract.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 7
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/refusal-swallow-extract.test.ts stopped: \"extract-atoms-input.ts:117 releasing partial dispositions refuses instead of leaving items skipped\" on executeRaw (raw_sql)",
+        "[rust arm] test/engine-parity/refusal-swallow-extract.test.ts stopped: \"extract-atoms-input.ts:138 a transcript tombstone is stamped or refused, never dropped\" on executeRaw (raw_sql)",
+        "[rust arm] test/engine-parity/refusal-swallow-extract.test.ts stopped: \"extract-atoms.ts:470 page discovery refuses instead of finding no pages\" on executeRaw (raw_sql)",
+        "[rust arm] test/engine-parity/refusal-swallow-extract.test.ts stopped: \"extract-atoms.ts:567 the idempotency read refuses instead of saying none were extracted\" on executeRaw (raw_sql)",
+        "[rust arm] test/engine-parity/refusal-swallow-extract.test.ts stopped: \"extract-atoms.ts:612 the tombstone read refuses instead of saying none are tombstoned\" on executeRaw (raw_sql)",
+        "[rust arm] test/engine-parity/refusal-swallow-extract.test.ts stopped: \"extract-atoms.ts:1020 a failed transcript records its strike, and the phase refuses where it cannot\" on executeRaw (raw_sql)",
+        "[rust arm] test/engine-parity/refusal-swallow-extract.test.ts stopped: \"extract-atoms phase refuses on an engine without the state store instead of reporting no work\" on executeRaw (raw_sql)"
+      ],
+      "log_sha256": "ae2170af71905503f8e9ff057666613105632a8cb3200d2b7445dc6ce08a5152"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/refusal-swallow-sources.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-refusal-swallow-sources.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/refusal-swallow-sources.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 4,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "54cf541acd304bc09042fa14cde5705fd16e83930ee42b15dd769770c3ca243c"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/refusal-swallows-lane4.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-refusal-swallows-lane4.test.ts.log",
+      "classification": "runtime_assertion",
+      "test_owner": "9.3",
+      "failing_cases": [
+        "engine parity: the lane 4 refusal-swallow reads > the facts arm adds a matched fact's source conversation, never the fact's own entity page or a note"
+      ],
+      "errors": [
+        "error: [rust] expect(received).toEqual(expected)"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "7d0c87199669490517c5bb63feff961e24c461e9ce3fef8fd3598258148853e1"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/remote-access-matrix.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-remote-access-matrix.test.ts.log",
+      "classification": "runtime_assertion",
+      "test_owner": "9.3",
+      "failing_cases": [
+        "engine parity: remote read-access matrix over MCP > page reads (members): get_page, search, query, list_pages and find_pages show each caller only the pages it may read",
+        "engine parity: remote read-access matrix over MCP > recall query: the page arm returns only pages the caller may read, the same pages on every engine",
+        "engine parity: remote read-access matrix over MCP > page reads (owner): get_page, search, query, list_pages and find_pages show each caller only the pages it may read",
+        "engine parity: remote read-access matrix over MCP > edge and fact reads (owner): get_tags, get_links, get_backlinks, get_timeline and recall show each caller only what it may read"
+      ],
+      "errors": [
+        "error: expect(received).toEqual(expected)",
+        "error: expect(received).toEqual(expected)",
+        "error: expect(received).toEqual(expected)",
+        "error: expect(received).toEqual(expected)"
+      ],
+      "measured_rust_tally": {
+        "equal": 1,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "f24961d5a61581e0b654e6630d98c53bbd65d7674f3f76116bbc1b7641562b43"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/search-refusal-swallows.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-search-refusal-swallows.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/search-refusal-swallows.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "b386f975e0605d294e67381a1fb7a84c22384e27960bfcb94e8a47b727ba698d"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/source-admin-writes.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-source-admin-writes.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/source-admin-writes.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "678067dc02b6d68f75a9756c72524a8f7d2b59eb3679acd582a52212b5db9aa0"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/source-scope-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-source-scope-reads.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/source-scope-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 4,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "bc89707c263a9156f928d100834444c1ec084df74631b9dcaa786ab4eee0b18c"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/sync-admission-effects.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-sync-admission-effects.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/sync-admission-effects.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 7,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "3cd131078d3fcd44897e16a0d6e15dd8b3b5914c03612b68c05fcb2d21576f25"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/sync-pass-pages.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-sync-pass-pages.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/sync-pass-pages.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 4,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "876a1608740813573837f3337a69597cbf87b8ff7f0cc9e09709c168b2e41dfc"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/sync-run-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-sync-run-reads.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/sync-run-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "1813cfac614b5e5ee3beb864e30136694b530e17d98831d9caad75e1cc9fd7dc"
+    },
+    {
+      "cut": "93",
+      "file": "test/engine-parity/worktree-terms.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-93-worktree-terms.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.3",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/worktree-terms.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 4,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "b52bb8d3d7003491f8726e09157b95ea8252e8728b3b24ba867692168f104255"
+    },
+    {
+      "cut": "94",
+      "file": "test/engine-parity/admin-http.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-94-admin-http.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.4",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/admin-http.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "1d0f6292c0b2383b9fa7ed38b61340ba55c678ad3977dbc564efb79459ddc611"
+    },
+    {
+      "cut": "94",
+      "file": "test/engine-parity/admin-unowned-http.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-94-admin-unowned-http.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.4",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/admin-unowned-http.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 8,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "a1a431de0ddda00aab1b77ff678b61a51afb1e386c7638637618eec1931ee82b"
+    },
+    {
+      "cut": "94",
+      "file": "test/engine-parity/bench-save-repro.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-94-bench-save-repro.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.4",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/bench-save-repro.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "7d987a1a95cc1e71780cc5fa236cc37d4d7c4df5a2e2d60d2beb970cac38e203"
+    },
+    {
+      "cut": "94",
+      "file": "test/engine-parity/bound-write.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-94-bound-write.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.4",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/bound-write.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "5366262f4903cbe8dc1dd8c10edd10b12102a41b3628e2b7c622a82d56462f7e"
+    },
+    {
+      "cut": "94",
+      "file": "test/engine-parity/caller-typed-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-94-caller-typed-reads.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.4",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/caller-typed-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 8,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "9b095a1a6ec6acbbcd0335c84c4bc1778415174519a0ad1de12bfc78444b4058"
+    },
+    {
+      "cut": "94",
+      "file": "test/engine-parity/cli-capabilities.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-94-cli-capabilities.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.4",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/cli-capabilities.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "3df42e7930f6fec535d94dbaeeba4bdc39fe5039b2d7219da5715a850a4fb2ef"
+    },
+    {
+      "cut": "94",
+      "file": "test/engine-parity/core-page-member-reads.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-94-core-page-member-reads.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.4",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/core-page-member-reads.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 3,
+        "stopped": 1
+      },
+      "typed_stops": [
+        "[rust arm] test/engine-parity/core-page-member-reads.test.ts stopped: \"a remote edit of a core page under remote_edit notify commits and records a notice; a Rust brain refuses it and changes nothing\" on executeRaw (raw_sql)"
+      ],
+      "log_sha256": "3e87643412195b0669127d5e6fdc3cbad33cd0b0cebdb68499cb9264682b3c47"
+    },
+    {
+      "cut": "94",
+      "file": "test/engine-parity/effect-claim-upkeep.test.ts",
+      "exit": 1,
+      "log": "/var/tmp/parts89-successor/parity-94-effect-claim-upkeep.test.ts.log",
+      "classification": "missing_tally_row_only",
+      "test_owner": "9.4",
+      "failing_cases": [],
+      "errors": [
+        "error: [rust arm] test/engine-parity/effect-claim-upkeep.test.ts has no row in test/engine-parity/rust-tally.tsv; run bun test/engine-parity/rust-tally.ts --write"
+      ],
+      "measured_rust_tally": {
+        "equal": 2,
+        "stopped": 0
+      },
+      "typed_stops": [],
+      "log_sha256": "a401aa7b8086f5e18cd4dcfa541067edb81731f36d343438acd44165c87b04e6"
+    }
+  ]
+}

@@ -1,0 +1,1190 @@
+[
+  {
+    "cut": "81",
+    "file": "test/engine-parity/attendance-pages.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-81-attendance-pages.test.ts.log"
+  },
+  {
+    "cut": "81",
+    "file": "test/engine-parity/chronicle-publish-parity.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-81-chronicle-publish-parity.test.ts.log"
+  },
+  {
+    "cut": "81",
+    "file": "test/engine-parity/concept-rebuild.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-81-concept-rebuild.test.ts.log"
+  },
+  {
+    "cut": "81",
+    "file": "test/engine-parity/doctor-search.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-81-doctor-search.test.ts.log"
+  },
+  {
+    "cut": "81",
+    "file": "test/engine-parity/entity-reads.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-81-entity-reads.test.ts.log"
+  },
+  {
+    "cut": "81",
+    "file": "test/engine-parity/extract-bookkeeping.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-81-extract-bookkeeping.test.ts.log"
+  },
+  {
+    "cut": "81",
+    "file": "test/engine-parity/graduation-catalog.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-81-graduation-catalog.test.ts.log"
+  },
+  {
+    "cut": "81",
+    "file": "test/engine-parity/managed-refresh-on-rust.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-81-managed-refresh-on-rust.test.ts.log"
+  },
+  {
+    "cut": "81",
+    "file": "test/engine-parity/page-extraction-state.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-81-page-extraction-state.test.ts.log"
+  },
+  {
+    "cut": "81",
+    "file": "test/engine-parity/projection-reseal.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-81-projection-reseal.test.ts.log"
+  },
+  {
+    "cut": "81",
+    "file": "test/engine-parity/segmented-purge-writes.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-81-segmented-purge-writes.test.ts.log"
+  },
+  {
+    "cut": "81",
+    "file": "test/engine-parity/writer-versions.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-81-writer-versions.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/embed-stale-facts.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-embed-stale-facts.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/embedding-catalog.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-embedding-catalog.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/embedding-install.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-embedding-install.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/eval-harness-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-eval-harness-reads.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/fact-keys-private-title.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-fact-keys-private-title.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/generation-page-rows-order.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-generation-page-rows-order.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/hidden-refusals-2.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-hidden-refusals-2.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/hot-memory-watermark.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-hot-memory-watermark.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/keyword-visibility.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-keyword-visibility.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/link-temporal.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-link-temporal.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/memory-mutation-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-memory-mutation-reads.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/recall-members.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-recall-members.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/relational-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-relational-reads.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/repair-fence-scans.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-repair-fence-scans.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/retrieval-coverage.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-retrieval-coverage.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/retrieval-reflex.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-retrieval-reflex.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/search-cjk.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-search-cjk.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/search-space-separators.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-search-space-separators.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/segment-regions.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-segment-regions.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/segmented-embedding.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-segmented-embedding.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/slot-ends-refusal.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-slot-ends-refusal.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/vector-candidate-window.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-vector-candidate-window.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/vector-options.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-vector-options.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/vector-score-order.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-vector-score-order.test.ts.log"
+  },
+  {
+    "cut": "82",
+    "file": "test/engine-parity/whoami-embedding-fix.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-82-whoami-embedding-fix.test.ts.log"
+  },
+  {
+    "cut": "84",
+    "file": "test/engine-parity/jobs-health.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-84-jobs-health.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/alias-trust.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-alias-trust.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/belief-ledger.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-85-belief-ledger.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/belief-purge-ledger.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-belief-purge-ledger.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/count-pages-untrusted.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-count-pages-untrusted.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/cycle-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-cycle-reads.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/decide-store.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-85-decide-store.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/edge-proposals-cli.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-edge-proposals-cli.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/fact-fingerprint-ambiguous.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-fact-fingerprint-ambiguous.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/fact-fingerprint-corpus.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-fact-fingerprint-corpus.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/facts-trust-owner.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-85-facts-trust-owner.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/facts-trust.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-facts-trust.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/fence-overlay.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-fence-overlay.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/forget-commit.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-forget-commit.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/forget-reach-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-forget-reach-reads.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/forget-rebuild.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-forget-rebuild.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/generation-write-parity.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-generation-write-parity.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/labelled-access-allowed.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-labelled-access-allowed.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/labelled-only-floor-stops.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-labelled-only-floor-stops.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/labelled-only-floors.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-labelled-only-floors.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/labelled-only-for.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-labelled-only-for.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/labelled-only-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-labelled-only-reads.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/memory-proposal-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-memory-proposal-reads.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/mention-coverage.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-mention-coverage.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/orphan-lifetimes.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-orphan-lifetimes.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/page-purge-holds.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-page-purge-holds.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/page-withdrawal-overlay.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-page-withdrawal-overlay.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/privacy-hold-reply.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-privacy-hold-reply.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/remember-supersede.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-remember-supersede.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/retention-purge.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-retention-purge.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/search-feedback-and-date-headers.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-85-search-feedback-and-date-headers.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/segmented-fence-staging.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-segmented-fence-staging.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/telemetry.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-telemetry.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-tie-break-stale-orphan-edge-downgrade.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/timeline-held-rows.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-timeline-held-rows.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/trust-proposals.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-trust-proposals.test.ts.log"
+  },
+  {
+    "cut": "85",
+    "file": "test/engine-parity/withdrawal-forget.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-85-withdrawal-forget.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/doctor-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-86-doctor-reads.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/extract-takes.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-86-extract-takes.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/fact-purge-probes.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-86-fact-purge-probes.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/fact-purge-receipt-e2e.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-86-fact-purge-receipt-e2e.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/fact-purge-sites.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-86-fact-purge-sites.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/generation-output-parity.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-86-generation-output-parity.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/page-delete-slug-stores.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-86-page-delete-slug-stores.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/page-purge-probes.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-86-page-purge-probes.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/page-purge-stores.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-86-page-purge-stores.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/purge-slug-stores.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-86-purge-slug-stores.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/take-proposals.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-86-take-proposals.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/take-trust-fields.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-86-take-trust-fields.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/take-trust-reads.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-86-take-trust-reads.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/take-vector-search.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-86-take-vector-search.test.ts.log"
+  },
+  {
+    "cut": "86",
+    "file": "test/engine-parity/think-gather-takes.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-86-think-gather-takes.test.ts.log"
+  },
+  {
+    "cut": "87",
+    "file": "test/engine-parity/entity-variants.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-87-entity-variants.test.ts.log"
+  },
+  {
+    "cut": "87",
+    "file": "test/engine-parity/managed-on-rust.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-87-managed-on-rust.test.ts.log"
+  },
+  {
+    "cut": "87",
+    "file": "test/engine-parity/page-write-readers.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-87-page-write-readers.test.ts.log"
+  },
+  {
+    "cut": "87",
+    "file": "test/engine-parity/shared-skill-adoption.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-87-shared-skill-adoption.test.ts.log"
+  },
+  {
+    "cut": "87",
+    "file": "test/engine-parity/shared-skill-members.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-87-shared-skill-members.test.ts.log"
+  },
+  {
+    "cut": "87",
+    "file": "test/engine-parity/slot-ends-unslotted-gap.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-87-slot-ends-unslotted-gap.test.ts.log"
+  },
+  {
+    "cut": "87",
+    "file": "test/engine-parity/slug-normalize.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-87-slug-normalize.test.ts.log"
+  },
+  {
+    "cut": "87",
+    "file": "test/engine-parity/transaction-settings.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-87-transaction-settings.test.ts.log"
+  },
+  {
+    "cut": "91",
+    "file": "test/engine-parity/sync-checkpoint.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-91-sync-checkpoint.test.ts.log"
+  },
+  {
+    "cut": "92",
+    "file": "test/engine-parity/extract-takes-reads.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-92-extract-takes-reads.test.ts.log"
+  },
+  {
+    "cut": "92",
+    "file": "test/engine-parity/facts-purge-sites.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-92-facts-purge-sites.test.ts.log"
+  },
+  {
+    "cut": "92",
+    "file": "test/engine-parity/facts-repair.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-92-facts-repair.test.ts.log"
+  },
+  {
+    "cut": "92",
+    "file": "test/engine-parity/hidden-refusals.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-92-hidden-refusals.test.ts.log"
+  },
+  {
+    "cut": "92",
+    "file": "test/engine-parity/page-purges.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-92-page-purges.test.ts.log"
+  },
+  {
+    "cut": "92",
+    "file": "test/engine-parity/search-caller-refusals.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-92-search-caller-refusals.test.ts.log"
+  },
+  {
+    "cut": "92",
+    "file": "test/engine-parity/take-held-rows.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-92-take-held-rows.test.ts.log"
+  },
+  {
+    "cut": "92",
+    "file": "test/engine-parity/unfenced-facts.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-92-unfenced-facts.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/access-serves-rust-refusal.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-access-serves-rust-refusal.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/access-tokens.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-access-tokens.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/doctor-facts-trust.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-doctor-facts-trust.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/enforced-member-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-enforced-member-reads.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/fact-purge-members.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-fact-purge-members.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/owner-fact-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-owner-fact-reads.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/page-mutation-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-page-mutation-reads.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/page-window-chunk-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-page-window-chunk-reads.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/plain-member-writes.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-plain-member-writes.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/private-reads-remote.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-private-reads-remote.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/refusal-swallow-extract.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-refusal-swallow-extract.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/refusal-swallow-sources.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-refusal-swallow-sources.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/refusal-swallows-lane4.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-refusal-swallows-lane4.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/remote-access-matrix.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-remote-access-matrix.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/search-refusal-swallows.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-search-refusal-swallows.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/source-admin-writes.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-source-admin-writes.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/source-scope-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-source-scope-reads.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/sync-admission-effects.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-sync-admission-effects.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/sync-pass-pages.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-sync-pass-pages.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/sync-run-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-sync-run-reads.test.ts.log"
+  },
+  {
+    "cut": "93",
+    "file": "test/engine-parity/worktree-terms.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-93-worktree-terms.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/admin-http.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-admin-http.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/admin-unowned-http.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-admin-unowned-http.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/bench-save-repro.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-bench-save-repro.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/bound-write.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-bound-write.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/caller-typed-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-caller-typed-reads.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/cli-capabilities.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-cli-capabilities.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/core-page-member-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-core-page-member-reads.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/effect-claim-upkeep.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-effect-claim-upkeep.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/embed-stale-work.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-embed-stale-work.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/export-bytes.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-export-bytes.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/first-due.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-first-due.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/floor-folder-rule.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-floor-folder-rule.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/forget-fence-path.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-forget-fence-path.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/fts-german.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-fts-german.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/hard-delete-holds.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-hard-delete-holds.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/label-guard-tiers.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-label-guard-tiers.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/labelled-only-policy.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-labelled-only-policy.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/managed-write-scope.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-managed-write-scope.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/mixed-set-forwarding.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-mixed-set-forwarding.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/oauth-clients.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-oauth-clients.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/oauth-dcr.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-oauth-dcr.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/ontology-propose.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-ontology-propose.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/put-page-missing-link.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-put-page-missing-link.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/raw-sql.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-94-raw-sql.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/reason-tombstones.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-reason-tombstones.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/rechunk-chunk-ids.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-rechunk-chunk-ids.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/refusal-swallow-health.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-refusal-swallow-health.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/refusal-swallow-paths.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-refusal-swallow-paths.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/remember-members.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-remember-members.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/remote-links.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-remote-links.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/remote-policy.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-remote-policy.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/repair-facts-previews-2.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-repair-facts-previews-2.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/repair-history-kinds.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-repair-history-kinds.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/repair-runner.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-repair-runner.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/repair-takes-timeline.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-repair-takes-timeline.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/repair-visibility-default.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-repair-visibility-default.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/request-index-states.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-request-index-states.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/request-tools-persist.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-request-tools-persist.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/snapshot-body-generation.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-snapshot-body-generation.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/source-resolver-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-source-resolver-reads.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/sync-requests.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-sync-requests.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/transfer-git-durability.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-transfer-git-durability.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/unbound-claim.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-unbound-claim.test.ts.log"
+  },
+  {
+    "cut": "94",
+    "file": "test/engine-parity/unowned-refusal-sites.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-94-unowned-refusal-sites.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/calibration-profiles.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-calibration-profiles.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/cli-reads-import.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-cli-reads-import.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/connector-attempts.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-connector-attempts.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/connector-retry-rerun.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-connector-retry-rerun.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/connector-statements-on-rust.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-connector-statements-on-rust.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/doctor-sources.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-doctor-sources.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/enclosed-plain-root.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-enclosed-plain-root.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/extract-all-segmented.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-extract-all-segmented.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/fence-row-trust.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-fence-row-trust.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/fenced-import-purge.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-fenced-import-purge.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/files-ops-sites.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-files-ops-sites.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/github-connector-sync-end-to-end.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-github-connector-sync-end-to-end.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/held-fact-folder-rule.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-held-fact-folder-rule.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/import-folder-stamp.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-import-folder-stamp.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/import-members.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-import-members.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/meeting-pages.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-meeting-pages.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/meetings-sync.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-meetings-sync.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/mention-pass.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-mention-pass.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/persistence.test.ts",
+    "exit": 0,
+    "log": "/var/tmp/parts89-successor/parity-83-persistence.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/repair-aliases.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-repair-aliases.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/repair-page-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-repair-page-reads.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/source-order-callers.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-source-order-callers.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/source-verify-reads.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-source-verify-reads.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/sources-add-json.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-sources-add-json.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/sync-route.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-sync-route.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/tie-purge-files-links-facts.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-tie-purge-files-links-facts.test.ts.log"
+  },
+  {
+    "cut": "83",
+    "file": "test/engine-parity/world-only-spelling-read.test.ts",
+    "exit": 1,
+    "log": "/var/tmp/parts89-successor/parity-83-world-only-spelling-read.test.ts.log"
+  }
+]

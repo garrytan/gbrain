@@ -1,0 +1,219 @@
+{
+  "baselineMasterEquivalent": 485,
+  "originalForms": 506,
+  "originalResiduals": 21,
+  "part5": 17,
+  "part6": 3,
+  "part8": 1,
+  "automaticPromotions": 0,
+  "masterEquivalentAfter": 485,
+  "newApiPositiveParity": 1,
+  "stillUnpairedWithoutMasterCounterpart": 1,
+  "externalIncomplete": 20,
+  "ownedContentBlocker": "separate, not a 22nd key",
+  "rows": [
+    {
+      "key": "claimSegmentedProjection#default",
+      "owner": "5.2",
+      "receiver": "5b triage",
+      "recordedIssue": "Clock-state unequal; named loss not recorded",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "countPagesDueForMentionsAt#sourceId+aliases",
+      "owner": "6.1",
+      "receiver": "5b triage",
+      "recordedIssue": "Default-mode clock oracle incomplete; named loss not recorded",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "insertSource#default",
+      "owner": "5.1a",
+      "receiver": "5b triage",
+      "recordedIssue": "Named loss: independent random sources.incarnation",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "insertTopologyChange#default",
+      "owner": "5.1a",
+      "receiver": "5b triage",
+      "recordedIssue": "Named loss: independent random topology_changes.id",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "insertWriteRequest#default",
+      "owner": "5.1a",
+      "receiver": "5b triage",
+      "recordedIssue": "Named loss: independent random persistence_requests.id",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "insertWriteRequestGroup#default",
+      "owner": "5.1a",
+      "receiver": "5b triage",
+      "recordedIssue": "Named loss: independent random persistence_requests.id",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "listPendingSegmentedProjections#default",
+      "owner": "5.1g",
+      "receiver": "5b triage",
+      "recordedIssue": "Locale ordering unequal; named loss not recorded",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "listTakeNudges#default",
+      "owner": "8.6",
+      "receiver": "8.6 single owner",
+      "recordedIssue": "Unpaired new API; absent-source SQL/native discrepancy; no recorded namedLoss",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "populated three-engine parity proved for the new API; no master raw counterpart; not master-equivalent",
+      "evidence": [
+        "/var/tmp/parts89-nudges86-pre.log",
+        "/var/tmp/parts89-nudges86-omitted-pre.log",
+        "/var/tmp/parts89-nudges86-absent-post.log"
+      ],
+      "forms": [
+        "explicit null",
+        "omitted source",
+        "undefined source",
+        "named source",
+        "unknown named source",
+        "filters and ordering"
+      ],
+      "result": "2 pass, 0 fail, 47 expects in ordinary and final managed runs; required Rust addon; populated absent-source forms proved"
+    },
+    {
+      "key": "readAccessCredentials#member",
+      "owner": "5.1g",
+      "receiver": "5b triage",
+      "recordedIssue": "Credential order unequal; source pin\u2020; no recorded namedLoss",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "readAccessTokenAttest#default",
+      "owner": "5.1h",
+      "receiver": "5b triage",
+      "recordedIssue": "token-1 cannot match UUID text; no positive discriminator",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "readAccessTokenMemberGrant#default",
+      "owner": "5.1e",
+      "receiver": "5b triage",
+      "recordedIssue": "Original token-1 UUID22P02; no positive original row",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "readAccessTokenReceiptGrant#default",
+      "owner": "5.1g",
+      "receiver": "5b triage",
+      "recordedIssue": "Original token-1 UUID22P02; no positive original row",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "readAccessTokenReceiptGrant#lock",
+      "owner": "5.1g",
+      "receiver": "5b triage",
+      "recordedIssue": "Original token-1 UUID22P02; no positive original row",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "readCredentialBindingForUpdate#token",
+      "owner": "5.1g",
+      "receiver": "5b triage",
+      "recordedIssue": "token-1 cannot match UUID text; no positive discriminator",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "readLocalWriterRow#update",
+      "owner": "5.1a",
+      "receiver": "5b triage",
+      "recordedIssue": "Named loss: writer-1 cannot address UUID row/update lock",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "releaseSegmentedProjectionClaim#default",
+      "owner": "5.2",
+      "receiver": "5b triage",
+      "recordedIssue": "Clock-state unequal; named loss not recorded",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "renewSegmentedProjectionClaim#default",
+      "owner": "5.2",
+      "receiver": "5b triage",
+      "recordedIssue": "Clock-state unequal; named loss not recorded",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "selectProjectionWindowJobs#default",
+      "owner": "5.1h",
+      "receiver": "5b triage",
+      "recordedIssue": "Order/ord unequal; internal global boundary, not privacy clearance",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "storeSegmentDerivationsIfLive#default",
+      "owner": "6.2",
+      "receiver": "5b triage",
+      "recordedIssue": "Original 00 hashes violate32-byte CHECK; source pin\u2021; no namedLoss",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "upsertGuestSource#default",
+      "owner": "5.8",
+      "receiver": "5b triage",
+      "recordedIssue": "Guest writer array order unequal; no recorded namedLoss",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    },
+    {
+      "key": "writeMentionIndexStatus#default",
+      "owner": "6.1",
+      "receiver": "5b triage",
+      "recordedIssue": "Deliberate5s timestamp difference; no recorded namedLoss",
+      "datedPinVerified": false,
+      "expiry": "unknown",
+      "classification": "incomplete/unpaired; no clearance"
+    }
+  ]
+}
