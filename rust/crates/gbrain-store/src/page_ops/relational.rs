@@ -14,6 +14,7 @@ use crate::cli_reads::reads::retired;
 use crate::error::Result;
 use crate::facts::OwnerOnlyCache;
 use crate::generations::needs_rederive::page_marked;
+use crate::link_queries::is_attendance_origin_page;
 use crate::pages::{PageRecord, all_pages, read_page};
 use crate::trust::TrustPolicy;
 use serde_json::{Value, json};
@@ -175,7 +176,7 @@ impl Store {
         Ok(out)
     }
 
-    /// `readSeedTitleSlugs(sourceId, types, title)`: at most two slugs of live pages of `source_id`
+    /// `readSeedTitleSlugs(sourceId, types, title, attendanceOrigins)`: at most two slugs of live pages of `source_id`
     /// whose type is one of `types`, whose lowered title equals the lowered `title`, and which are
     /// not retired (`retiredPageSql`). The SQL statement sets no order; this answers in page-key
     /// order.
@@ -184,6 +185,7 @@ impl Store {
         source_id: &str,
         types: &[String],
         title: &str,
+        attendance_origins: bool,
     ) -> Result<Vec<String>> {
         if types.is_empty() {
             return Ok(Vec::new());
@@ -194,7 +196,8 @@ impl Store {
         for p in all_pages(&*read)? {
             if p.source_id == source_id
                 && p.deleted_at_us.is_none()
-                && types.contains(&p.page_type)
+                && (types.contains(&p.page_type)
+                    || (attendance_origins && is_attendance_origin_page(&p.page_type, &p.slug, &p.frontmatter)))
                 && pg_lower(&p.title) == wanted
                 && !retired(&p.frontmatter)
                 && !page_marked(&*read, p.id)?

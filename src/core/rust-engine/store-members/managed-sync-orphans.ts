@@ -1,7 +1,7 @@
 /**
  * Managed-sync orphans (BrainEngine listManagedSyncOrphanRows through deleteManagedSyncManifest, the statements of
- * engine-sql/managed-sync-orphans.ts) and the owned-content reads (listOwnedContentRows, readContentReceiptBinding,
- * readConfigForUpdate, engine-sql/owned-content.ts). Each member evaluates the statement's predicates over what the
+ * engine-sql/managed-sync-orphans.ts) and the locked config read (readConfigForUpdate, engine-sql/owned-content.ts; the
+ * owned-content reads are in owned-content.ts). Each member evaluates the statement's predicates over what the
  * store keeps: the op checkpoint rows, the source's requests, its sources, its local writers and its cycle locks.
  * Where the result differs from Postgres: rust/docs/store/repair-bookkeeping.md, "Managed-sync orphans".
  */
@@ -9,7 +9,6 @@ import type {
   ManagedSyncCursorRow, ManagedSyncFailureRow, ManagedSyncOrphanRows, ManagedSyncPassRow, ManagedSyncRetireMode,
   ManagedSyncRetireTarget, ManagedSyncRetiredCursorRow, SourceManagedSyncFailure,
 } from '../../engine-sql/managed-sync-orphans.ts';
-import type { ContentReceiptBinding, OwnedContentRow } from '../../engine-sql/owned-content.ts';
 import { CHECKPOINT_MOVED_MESSAGE } from '../../persistence/sync-slug-mode.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
@@ -441,13 +440,6 @@ export const deleteManagedSyncManifest: StoreMember<[runId: string], boolean> = 
   await storeCall({ member }, () => brain.deleteOpCheckpoint('managed-sync-manifest', runId));
   return true;
 };
-
-/** The store keeps no writer bindings (a Rust brain is never managed), so it owns no content. */
-export const listOwnedContentRows: StoreMember<[sourceIds: readonly string[] | null, inheritsPersistence: boolean], OwnedContentRow[]> =
-  async () => [];
-
-/** No writer binding exists, so no content receipt is bound. */
-export const readContentReceiptBinding: StoreMember<[sourceId: string], ContentReceiptBinding | null> = async () => null;
 
 /** The config value; the store serializes its writes, so there is no row lock to take. */
 export const readConfigForUpdate: StoreMember<[key: string], string | null> = (brain, key) =>

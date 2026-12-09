@@ -15,6 +15,9 @@ import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 /** A (source_id, slug) page reference. */
 export interface PageRefRow { source_id: string; slug: string }
 
+/** Title seed variants the relational arm may opt into without falling back to raw SQL. */
+export interface SeedTitleOptions { attendanceOrigins?: boolean }
+
 const REFS_JOIN = `JOIN unnest($1::text[], $2::text[]) AS refs(source_id, slug)
        ON p.source_id = refs.source_id AND p.slug = refs.slug`;
 
@@ -96,8 +99,11 @@ export async function readPageSynopses(exec: LegacyUnscopedRead, refs: readonly 
  * title equals `title` case-insensitively (`lower`), in no set order. The relational arm uses a lone match as the
  * seed when entity resolution only slugified the phrase.
  */
-export async function readSeedTitleSlugs(exec: LegacyUnscopedRead, sourceId: string, types: readonly string[], title: string): Promise<string[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))} AND type = ANY(${[...types]}::text[])
+export async function readSeedTitleSlugs(exec: LegacyUnscopedRead, sourceId: string, types: readonly string[], title: string, opts: SeedTitleOptions = {}): Promise<string[]> {
+  const typeClause = opts.attendanceOrigins
+    ? sqlFragment`(type = ANY(${[...types]}::text[]) OR (type = 'source' AND (lower(COALESCE(frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(slug) LIKE 'meetings/%' OR lower(slug) LIKE 'meeting/%' OR lower(slug) LIKE 'transcripts/%' OR lower(slug) LIKE 'transcript/%' OR lower(slug) LIKE 'calls/%')) OR (type = 'note' AND lower(COALESCE(frontmatter->>'legacy_type','')) IN ('meeting','transcript','call')))`
+    : sqlFragment`type = ANY(${[...types]}::text[])`;
+  const { text, params } = renderFragment(sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))} AND ${typeClause}
            AND lower(title) = lower(${title}) AND NOT ${trustedSql(retiredPageSql('pages'))} LIMIT 2`);
   const rows = await exec.executeRaw<{ slug: string }>(text, params);
   return rows.map(row => row.slug);

@@ -20,6 +20,9 @@ import { storePagePolicy } from './private-provenance.ts';
 export const countOffGridTakeWeights: StoreMember<[], { off_grid: number; total: number }> = (brain) =>
   storeCall({ member: 'countOffGridTakeWeights' }, () => brain.countOffGridTakeWeights());
 
+export const countTakes: StoreMember<[], number> = (brain) =>
+  storeCall({ member: 'countTakes' }, () => brain.countTakes());
+
 export const planFactPurgeTakes: StoreMember<[spec: PurgeTakesSpec], Array<{ id: number; page_id: number }>> = (brain, spec) =>
   storeCall({ member: 'planFactPurgeTakes' }, () => brain.planFactPurgeTakes({
     sourceId: spec.sourceId, factIds: [...spec.factIds], factHash: spec.factHash, subject: spec.subject,

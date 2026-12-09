@@ -46,13 +46,16 @@ describe('engine parity: graduation catalog', () => {
       expect(catalog.store).toBe('keyspaces');
       if (catalog.store !== 'keyspaces') throw checked;
       const takes = catalog.keyspaces.find(k => k.tag === 'A');
-      // The store format the loaded addon writes (its newest `formatVersions` entry), never a literal.
-      const storeFormat = Math.max(...((engine as unknown as { addon: { formatVersions: number[] } }).addon.formatVersions));
-      expect(storeFormat).toBeGreaterThanOrEqual(8);
+      // The catalog names the active native record format. `formatVersions` also advertises the
+      // reserved seeded-store format it can open, so its largest entry is not necessarily what a
+      // newly opened native store writes.
+      const knownFormats = (engine as unknown as { addon: { formatVersions: number[] } }).addon.formatVersions;
+      expect(catalog.formatVersion).toBeGreaterThanOrEqual(8);
+      expect(knownFormats).toContain(catalog.formatVersion);
       expect({
         formatVersion: catalog.formatVersion, tags: catalog.keyspaces.length > 40,
         takeKinds: takes?.kinds.map(k => k.kind), message: String((checked as Error).message).includes('listRelations'),
-      }).toEqual({ formatVersion: storeFormat, tags: true, takeKinds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], message: true });
+      }).toEqual({ formatVersion: catalog.formatVersion, tags: true, takeKinds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], message: true });
       throw checked;
     }
     if (checked !== null) throw checked;

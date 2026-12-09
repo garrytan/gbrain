@@ -3,7 +3,6 @@
  * which derives its own (slot-history.ts slotWindows). No writes.
  */
 import type { BrainEngine } from '../engine.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { deriveSlotEnds, isSlotDimension, SLOT_DIMENSIONS } from '../facts/slots.ts';
 import { readSlotRows, readUnslottedTransitionRows, type FactPoolScope } from './fact-relevance.ts';
@@ -19,7 +18,6 @@ import { readSlotRows, readUnslottedTransitionRows, type FactPoolScope } from '.
  */
 export async function applySlotEnds<T extends { id: number; source_id: string; entity_slug: string | null; valid_until?: Date | string | null; dimension?: string | null }>(
   engine: BrainEngine, scope: FactPoolScope, rows: T[], opts: { activeOnly: boolean; entities?: ReadonlyArray<{ source_id: string; slugs: readonly string[] }> }): Promise<T[]> {
-  if (lacksRawSql(engine)) return rows;
   const key = (source: string, slug: string) => source + '\u0000' + slug;
   const keyed = new Map<string, { source_id: string; entity_slug: string }>();
   const dimsByKey = new Map<string, Set<string>>();

@@ -267,6 +267,10 @@ const PINS: Pin[] = [
     from: 'src/core/eval-contradictions/cost-prompt.ts lastPromptVersion',
     run: e => e.readLastContradictionsPromptVersion(),
     sent: [{ text: `SELECT prompt_version FROM eval_contradictions_runs ORDER BY ran_at DESC LIMIT 1`, params: [] }],
+  }, {
+    from: 'src/commands/eval-suspected-contradictions.ts candidate queries',
+    run: e => e.listEvalCandidateQueries(100),
+    sent: [{ text: `SELECT query FROM eval_candidates WHERE query IS NOT NULL ORDER BY id DESC LIMIT $1`, params: [100] }],
   },
   ...MOVES.map(({ from, move }) => ({
     from: `${from} drop`,

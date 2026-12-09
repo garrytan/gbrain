@@ -10,11 +10,12 @@
 //! `track_counts` off. Each row has the keys and the value kinds of the SQL read's JSON.
 
 use super::TrustTier;
+use crate::Store;
 use crate::env::iso;
 use crate::error::Result;
 use crate::facts::{
-    entity_rows, fact_fingerprint, page_hidden_with, page_rows, read_fact, real, FactRecord,
-    OwnerOnlySources, PrivacyPolicy,
+    FactRecord, OwnerOnlySources, PrivacyPolicy, entity_rows, fact_fingerprint, page_hidden_with,
+    page_rows, read_fact, real,
 };
 use crate::generations::needs_rederive::is_marked;
 use crate::kv::KvRead;
@@ -22,13 +23,12 @@ use crate::link_queries::link_temporal::transitions_owned_by;
 use crate::link_queries::origin_links;
 use crate::links::{LinkRecord, no_nul, out_links};
 use crate::page_body::purge_scan::page_is_segmented;
-use crate::pages::{read_page, read_page_by_id, PageRecord};
+use crate::pages::{PageRecord, read_page, read_page_by_id};
 use crate::sources::read_source;
-use crate::takes::{page_takes, real_out, TakeRecord};
+use crate::takes::{TakeRecord, page_takes, real_out};
 use crate::version_prune::PAGE_INLINE_MAX_BYTES;
-use crate::Store;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 

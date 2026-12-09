@@ -62,6 +62,33 @@ const kinds = (row: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v === null ? 'null' : v instanceof Date ? 'date' : typeof v]));
 
 describe('facts trust reads over stamped tiers', () => {
+  parityTest('supersede pair reads lock safely and restore only the expected replacement', {
+    methods: ['insertFact', 'readPairFactRow', 'restoreSupersededFact'],
+  }, async (engine) => {
+    const old = await engine.insertFact({ fact: 'Old office location', entity_slug: 'companies/acme', visibility: 'world', source: 'test', embedding: null }, { source_id: SRC });
+    const paired = await engine.readPairFactRow(old.id, true) as Record<string, unknown>;
+    const restored = await engine.restoreSupersededFact({ oldId: old.id, sourceId: SRC, expiredAt: null, validUntil: null, supersededBy: null, expectedSupersededBy: null });
+    const missed = await engine.restoreSupersededFact({ oldId: old.id, sourceId: SRC, expiredAt: null, validUntil: null, supersededBy: null, expectedSupersededBy: old.id });
+    expect({ paired: { id: Number(paired.id), superseded: paired.superseded_by, expired: paired.expired_at instanceof Date }, restored, missed,
+      after: await engine.readPairFactRow(old.id), missing: await engine.readPairFactRow(987654321) })
+      .toMatchObject({ paired: { id: old.id, superseded: null, expired: false }, restored: 1, missed: 0, after: { superseded_by: null, expired_at: null }, missing: null });
+    return { paired: { superseded: paired.superseded_by, expired: paired.expired_at instanceof Date }, restored, missed };
+  });
+
+  parityTest('deleteStaleWriteGateReceipts removes stale rows but keeps a held receipt', {
+    methods: ['insertFact', 'upsertWriteGateReceipt', 'upsertWriteGateHold', 'deleteStaleWriteGateReceipts', 'listWriteGateReceiptsFor'],
+  }, async (engine) => {
+    const fact = await engine.insertFact({ fact: 'Receipt expiry target', entity_slug: 'companies/acme', visibility: 'world', source: 'test', embedding: null }, { source_id: SRC });
+    await engine.upsertWriteGateReceipt({ target_table: 'facts', target_id: String(fact.id), source_id: SRC, ...receipt(['override']) });
+    const hold = await engine.upsertWriteGateHold({ kind: 'fact', source_id: SRC, slug: 'notes/held', fingerprint: 'receipt-held', detector_version: 1,
+      tier: 'agent_written', reason_families: ['override'], reasons: ['override found'], detector_error: false, payload: {}, write_origin: null, request_id: null });
+    await engine.upsertWriteGateReceipt({ target_table: 'write_gate_holds', target_id: String(hold), source_id: SRC, ...receipt(['override']) });
+    const deleted = await engine.deleteStaleWriteGateReceipts(-1);
+    const out = { deleted, fact: await engine.listWriteGateReceiptsFor('facts', String(fact.id), 10), hold: await engine.listWriteGateReceiptsFor('write_gate_holds', String(hold), 10) };
+    expect({ deleted: out.deleted, fact: out.fact.length, hold: out.hold.length }).toEqual({ deleted: 1, fact: 0, hold: 1 });
+    return { deleted: out.deleted, fact: out.fact.length, hold: out.hold.length };
+  });
+
   parityTest('readFactForOwnerAction returns the stored row the owner binding hashes, columns in order, or null', {
     methods: ['transaction', 'applyTransactionSettings', 'insertFact', 'expireFact', 'readFactForOwnerAction'],
   }, async (engine) => {

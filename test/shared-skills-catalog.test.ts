@@ -1,8 +1,4 @@
-import { expect, test } from 'bun:test';
-import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { acquireWorktree, claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
@@ -26,6 +22,11 @@ import { packagedSharedSkills } from '../src/core/shared-skills/setup-bundle.ts'
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { joinBrain } from '../src/core/shared-skills/membership.ts';
 import { getSharedSkillRetention, pruneSharedSkillRevisions, retainSharedSkillRevision, SHARED_SKILL_RETENTION_LIMITS } from '../src/core/shared-skills/retention.ts';
+import { expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const operations = ['list_skills', 'get_skill', 'get_skill_asset', 'put_skill', 'delete_skill', 'set_skill_policy', 'list_brain_skillpack'];
 const fullPolicy: SharedSkillPolicy = { version: 1, enabled: true, classes: ['prose', 'reference', 'asset', 'script'],
@@ -328,6 +329,8 @@ test('queued publication policy changes reject before file effects and enumerati
   expect(readFileSync(join(f.root, 'skills/alpha/SKILL.md'), 'utf8')).toBe(before.body);
   const failing = new Proxy(f.engine, { get(target, key) {
     if (key === 'transaction') return async (fn: (tx: BrainEngine) => Promise<unknown>) => fn(new Proxy(target, { get(tx, prop) {
+      // The heads read is a typed engine member; interrupt it where the catalog calls it.
+      if (prop === 'listSharedSkillCatalogHeads') return async () => { throw new Error('synthetic storage interruption'); };
       if (prop === 'executeRaw') return async (sql: string, params?: unknown[]) => {
         if (sql.includes('FROM shared_skill_heads')) throw new Error('synthetic storage interruption');
         return tx.executeRaw(sql, params);
