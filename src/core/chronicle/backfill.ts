@@ -184,10 +184,11 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
   if (maxUsd !== null) result.fits_under_cap = result.queued;
   if (stamp) result.spent_usd = await campaignSpentUsd(engine, stamp.campaignId);
   const singleSource = opts.sourceId ?? (opts.sourceIds?.length === 1 ? opts.sourceIds[0] : undefined);
-  const multiSource = !opts.sourceId && (opts.sourceIds?.length ?? 0) > 1;
-  const emitSourceFlag = singleSource
-    ? singleSource !== 'default' || (await engine.listActiveSourceConfigs()).some((s) => s.id !== 'default')
-    : false;
+  const explicitMultiSource = !opts.sourceId && (opts.sourceIds?.length ?? 0) > 1;
+  const hasNamedSources = (!singleSource || singleSource === 'default')
+    && (await engine.listActiveSourceConfigs()).some((s) => s.id !== 'default');
+  const multiSource = explicitMultiSource || (!singleSource && hasNamedSources);
+  const emitSourceFlag = Boolean(singleSource) && (singleSource !== 'default' || hasNamedSources);
   const flags = [
     emitSourceFlag && singleSource ? `--source ${quote(singleSource)}` : '',
     opts.since ? `--since ${quote(opts.since)}` : '',
@@ -204,6 +205,9 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
   const previewSuffix = multiSource
     ? 're-run per source with --source <id> --dry-run'
     : `preview: gbrain chronicle-backfill ${flags} --dry-run`;
+  const multiScopeLabel = explicitMultiSource
+    ? `multiple sources (${opts.sourceIds!.join(', ')})`
+    : 'all sources';
   const capNote = result.cap_reached
     ? ` More eligible pages did not fit under --max-usd $${maxUsd!.toFixed(2)}; a larger bound is a new paid run, so ask the user first (${previewSuffix}).`
     : '';
@@ -214,7 +218,7 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
       ? `Nothing to backfill: ${result.eligible} eligible page(s), ${result.already_done} already extracted or queued.`
       : `${result.queued} page(s) would be extracted (one paid chat call each). ${cost}. ` +
         (multiSource
-          ? `This preview spans multiple sources (${opts.sourceIds!.join(', ')}); ask the user and run per source with --source <id> --yes`
+          ? `Ask the user before running per source with --source <id> --yes (this preview spans ${multiScopeLabel})`
           : `Ask the user before running: ${result.next_command}`) +
         (dryRun ? '' : ' (backfill spends money, so it needs --yes; nothing was queued).');
     if (result.queued === 0 && result.cap_reached) {

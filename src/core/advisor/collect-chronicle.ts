@@ -12,7 +12,7 @@ import {
 import { describeChronicleActivity, readChronicleLedgerStats } from '../chronicle/ledger-stats.ts';
 import { CHRONICLE_REASONS, chronicleBackfillArgv } from '../chronicle/reasons.ts';
 import { chroniclePageDate } from '../chronicle/eligibility.ts';
-import { callerAccessAllowedSql, privatePagesFilterForCaller, readHonorAliases, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { callerAccessAllowedSql, privatePagesFilterForCaller, readHonorAliases, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import type { Action } from '../agent-output.ts';
 
 const daysAgo = (now: Date, days: number) => new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
@@ -106,37 +106,51 @@ export const collectChronicle: AdvisorCollector = {
   id: 'chronicle',
   collect: async (ctx: AdvisorContext): Promise<AdvisorFinding[]> => {
     const findings: AdvisorFinding[] = [];
+    const isRemote = ctx.remote !== false;
+    const scopedSources = ctx.allowedSources;
+    const remoteAuthorized = !isRemote || Boolean(scopedSources && scopedSources.length > 0);
+    const excludePrivate = isRemote && remoteAuthorized ? await resolveExcludePrivatePages(ctx.engine, true) : false;
+    if (excludePrivate) await readHonorAliases(ctx.engine);
 
     // 1. Unresolved ontology conflicts.
-    try {
-      const conflicts = await ctx.engine.findOntologyConflicts({ minConfidence: 0.5 });
-      if (conflicts.length > 0) {
-        findings.push({
-          id: 'ontology_conflicts',
-          severity: 'warn',
-          title: `${conflicts.length} entity dimension(s) have conflicting current values`,
-          detail: conflicts.slice(0, 5).map((c) => `${c.entity_slug}.${c.dimension}`).join(', '),
-          fix: { command_argv: ['gbrain', 'ontology-contradictions'] },
-          collector: 'chronicle',
-          ask_user: false,
+    // Fail-closed for remote callers without a resolved source grant and apply the
+    // same source, visibility, diary, and privacy policy as the ontology_conflicts op.
+    if (remoteAuthorized) {
+      try {
+        const rawConflicts = await ctx.engine.findOntologyConflicts({
+          minConfidence: 0.5,
+          ...(scopedSources ? { sourceIds: [...scopedSources] } : {}),
+          ...(isRemote ? { visibility: worldOnlyFacts(true) ? ['world'] : undefined, excludeDiary: true, excludePrivate } : {}),
         });
+        const conflicts = isRemote
+          ? rawConflicts
+              .map((c) => ({ ...c, values: c.values.filter((v) => !(v.source ?? '').startsWith('life/diary/')) }))
+              .filter((c) => new Set(c.values.map((v) => v.value)).size >= 2)
+          : rawConflicts;
+        if (conflicts.length > 0) {
+          findings.push({
+            id: 'ontology_conflicts',
+            severity: 'warn',
+            title: `${conflicts.length} entity dimension(s) have conflicting current values`,
+            detail: conflicts.slice(0, 5).map((c) => `${c.entity_slug}.${c.dimension}`).join(', '),
+            fix: { command_argv: ['gbrain', 'ontology-contradictions'] },
+            collector: 'chronicle',
+            ask_user: false,
+          });
+        }
+      } catch {
+        // Ontology columns may be absent on a brain that hasn't migrated; ignore.
       }
-    } catch {
-      // Ontology columns may be absent on a brain that hasn't migrated; ignore.
     }
 
     // 2. Recent meetings, conversations and calendar events not yet in the timeline (coverage gap).
     // #7282: "recent" is the page's own date within chronicle.auto_recent_days, the cutoff automatic
     // extraction applies (older pages skip as `history`); only an undated page falls back to updated_at.
     try {
-      const isRemote = ctx.remote !== false;
-      const scopedSources = ctx.allowedSources;
       // Fail-closed for remote callers without a resolved source grant so per-source counts and IDs never leak.
-      if (!isRemote || (scopedSources && scopedSources.length > 0)) {
+      if (remoteAuthorized) {
         const { recentDays } = await chronicleSettings(ctx.engine);
         const now = ctx.now ?? new Date();
-        const excludePrivate = isRemote && await resolveExcludePrivatePages(ctx.engine, true);
-        if (excludePrivate) await readHonorAliases(ctx.engine);
         const params: unknown[] = [];
         const sourceFilter = scopedSources ? (params.push([...scopedSources]), ` AND p.source_id = ANY($${params.length}::text[])`) : '';
         const privacyFilter = isRemote ? ` AND ${excludePrivate ? privatePagesFilterForCaller('p') : callerAccessAllowedSql('p')}` : '';
@@ -165,17 +179,17 @@ export const collectChronicle: AdvisorCollector = {
           byType.set(r.type, (byType.get(r.type) ?? 0) + 1);
         }
         if (bySource.size > 0) {
-          // On multi-source brains, pass --source default explicitly so ambient GBRAIN_SOURCE / .gbrain-source cannot redirect it.
-          const hasNamedSources = isRemote
-            ? scopedSources!.some((id) => id !== 'default')
-            : (await ctx.engine.listActiveSourceConfigs()).some((s) => s.id !== 'default');
+          // Remote callers always emit explicit --source <id> (including default) so ambient host CLI scope cannot
+          // redirect the fix without enumerating ungranted sources; local multi-source brains do the same.
+          const hasNamedSources = !isRemote
+            && (await ctx.engine.listActiveSourceConfigs()).some((s) => s.id !== 'default');
           const sourceIds = [...bySource.keys()].sort((a, b) => (a === 'default' ? -1 : b === 'default' ? 1 : a.localeCompare(b)));
           const since = daysAgo(now, 30);
           for (const sourceId of sourceIds) {
             const byType = bySource.get(sourceId)!;
             const gap = [...byType.values()].reduce((a, b) => a + b, 0);
             const isDefault = sourceId === 'default';
-            const explicitSource = !isDefault || hasNamedSources;
+            const explicitSource = isRemote || !isDefault || hasNamedSources;
             findings.push({
               id: isDefault ? 'chronicle_coverage_gap' : `chronicle_coverage_gap:${sourceId}`,
               severity: 'info',

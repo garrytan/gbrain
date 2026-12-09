@@ -35,6 +35,7 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
 
   beforeEach(async () => {
     await engine.executeRaw('DELETE FROM timeline_entries');
+    await engine.executeRaw('DELETE FROM facts');
     await engine.executeRaw('DELETE FROM pages');
     await engine.executeRaw("DELETE FROM sources WHERE id <> 'default'");
     await engine.unsetConfig('mcp.publish_advisor');
@@ -78,6 +79,21 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
     expect(multiDryRun.queued).toBe(2);
     expect(multiDryRun.next_command).toBe('');
     expect(multiDryRun.message).toContain('--source <id> --yes');
+
+    // Local CLI __all__ converts to {} via sourceScopeOpts; on a multi-source brain it must also suppress unscoped --yes.
+    const backfillOp = operationsByName['chronicle_backfill']!;
+    const allSourcesDryRun = (await backfillOp.handler({
+      engine,
+      config: {} as OperationContext['config'],
+      logger: { info() {}, warn() {}, error() {}, debug() {} } as unknown as OperationContext['logger'],
+      dryRun: false,
+      remote: false,
+      sourceId: '__all__',
+    } as OperationContext, { since: '2026-11-08', dry_run: true })) as { queued: number; next_command: string; message: string };
+    expect(allSourcesDryRun.queued).toBe(2);
+    expect(allSourcesDryRun.next_command).toBe('');
+    expect(allSourcesDryRun.message).toContain('all sources');
+    expect(allSourcesDryRun.message).toContain('--source <id> --yes');
   });
 
   test('multiple sources emit deterministic per-source findings with explicit --source default and skip archived sources', async () => {
@@ -142,8 +158,33 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
       auth: { allowedSources: [] } as unknown as OperationContext['auth'],
     }), {})).rejects.toBeInstanceOf(OperationError);
 
-    // Direct collector call with remote=true and no allowedSources fails closed (0 gap findings).
+    // Remote grant containing only default still emits --source default without enumerating other sources.
+    await engine.putPage('meetings/def-public', { type: 'meeting', title: 'Public Default', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'default' });
+    const defaultOnlyRemote = (await advisorOp.handler(baseOpCtx({
+      auth: { allowedSources: ['default'] } as unknown as OperationContext['auth'],
+    }), {})) as { findings: Array<{ id: string; title: string; fix: { command_argv?: string[] } }> };
+    const defaultGap = defaultOnlyRemote.findings.find(f => f.id === 'chronicle_coverage_gap');
+    expect(defaultGap).toBeDefined();
+    expect(defaultGap!.fix.command_argv).toContain('--source');
+    expect(defaultGap!.fix.command_argv).toContain('default');
+    expect(JSON.stringify(defaultOnlyRemote)).not.toContain('source-a');
+    expect(JSON.stringify(defaultOnlyRemote)).not.toContain('source-b');
+
+    // Ontology conflicts over remote MCP advisor must also obey source, privacy, and diary confinement.
+    await engine.mergeOntologyFact({ entitySlug: 'people/secret-b', dimension: 'role', value: 'advisor', source: 'meetings/b1', validFrom: '2026-05-01', sourceId: 'source-b' });
+    await engine.mergeOntologyFact({ entitySlug: 'people/secret-b', dimension: 'role', value: 'founder', source: 'meetings/b2', validFrom: '2026-01-01', sourceId: 'source-b' });
+    await engine.mergeOntologyFact({ entitySlug: 'people/diary-a', dimension: 'role', value: 'advisor', source: 'life/diary/d1', validFrom: '2026-05-01', sourceId: 'source-a' });
+    await engine.mergeOntologyFact({ entitySlug: 'people/diary-a', dimension: 'role', value: 'founder', source: 'meetings/a2', validFrom: '2026-01-01', sourceId: 'source-a' });
+    const conflictRemote = (await advisorOp.handler(baseOpCtx({
+      auth: { allowedSources: ['source-a'] } as unknown as OperationContext['auth'],
+    }), {})) as { findings: Array<{ id: string; detail?: string }> };
+    expect(conflictRemote.findings.find(f => f.id === 'ontology_conflicts')).toBeUndefined();
+    expect(JSON.stringify(conflictRemote)).not.toContain('people/secret-b');
+    expect(JSON.stringify(conflictRemote)).not.toContain('people/diary-a');
+
+    // Direct collector call with remote=true and no allowedSources fails closed (0 gap and 0 conflict findings).
     const unscopedRemote = await collectChronicle.collect(ctx({ remote: true }));
     expect(unscopedRemote.filter(f => f.id.startsWith('chronicle_coverage_gap'))).toHaveLength(0);
+    expect(unscopedRemote.find(f => f.id === 'ontology_conflicts')).toBeUndefined();
   });
 });
