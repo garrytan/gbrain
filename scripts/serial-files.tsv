@@ -8,6 +8,7 @@ test/hidden-citation-review-recall.serial.test.ts	global-state	global-state: spy
 test/hidden-citation-review-vector-count.serial.test.ts	global-state	global-state: spyOn evidence filter and hybrid search exports to isolate strict keyword count membership; restored in finally
 test/hidden-citation-evidence-wrapper.serial.test.ts	global-state	global-state: mutates private visibility cache across shared evidence delivery paths; runs in isolation
 test/hidden-citation-exact-and-counts.serial.test.ts	R2	mock.module AI gateway patch for the image-search surface (mock.module leaks across a shard process)
+test/hidden-citation-image-op.serial.test.ts	R2	mock.module AI gateway patch for the image-similarity search surface (mock.module leaks across a shard process)
 test/unmanaged-push-every-site-gst2456.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME, PATH and GBRAIN_GIT_ALLOW_FILE_TRANSPORT for real commit-push, hook, helper and sources pushes to local bare remotes
 test/unmanaged-push-history-scan-8902.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME and GBRAIN_GIT_ALLOW_FILE_TRANSPORT for real policy, scaffolding, sources push and bootstrap pushes to local bare remotes
 test/http-db-config.serial.test.ts	global-state	global-state: binds HTTP listeners; drains process-wide pending eval capture registry; withEnv scopes GBRAIN_HOME and GBRAIN_CONTRIBUTOR_MODE

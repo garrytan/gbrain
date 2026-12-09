@@ -2,6 +2,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { cjkMatchGroups, escapeLikePattern, hasCJK } from '../cjk.ts';
 import { getFtsLanguage } from '../fts-language.ts';
 import { buildKeywordMatch } from './keyword-statement.ts';
+import { chunkVisibleFilter } from './safe-chunks.ts';
 import { parseQueryOperators } from './query-operators.ts';
 import type { SearchOpts } from '../types.ts';
 import { visibleChunkTextFor } from '../ops/timeline-quote.ts';
@@ -298,7 +299,7 @@ async function visibleKeywordWitness(ctx: OperationContext, pageId: number, sour
   const page = `$${params.push(pageId)}`;
   const chunks = await ctx.engine.executeRaw<{ chunk_text: string }>(
     `SELECT cc.chunk_text FROM content_chunks cc JOIN pages p ON p.id = cc.page_id JOIN sources s ON s.id = p.source_id
-      WHERE cc.page_id = ${page} AND ${match.where}`,
+      WHERE cc.page_id = ${page} AND ${match.where} AND ${chunkVisibleFilter('p', 'cc')}`,
     params,
   );
   for (const chunk of chunks) {
@@ -316,7 +317,7 @@ async function visibleKeywordWitness(ctx: OperationContext, pageId: number, sour
   const handlePage = `$${handleParams.push(pageId)}`;
   const [handle] = await ctx.engine.executeRaw<{ m: unknown }>(
     `SELECT EXISTS (SELECT 1 FROM content_chunks cc JOIN pages p ON p.id = cc.page_id JOIN sources s ON s.id = p.source_id
-      WHERE $1::text IS NOT NULL AND cc.page_id = ${handlePage} AND ${handleMatch.handleWhere}) AS m`,
+      WHERE $1::text IS NOT NULL AND cc.page_id = ${handlePage} AND ${handleMatch.handleWhere} AND ${chunkVisibleFilter('p', 'cc')}) AS m`,
     handleParams,
   );
   return handle?.m === true;

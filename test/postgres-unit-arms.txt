@@ -81,6 +81,7 @@ test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
 test/chronicle-backfill-max-usd.test.ts
+test/chronicle-last-seen-source-mention.test.ts
 test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
 test/claim-lease-holder-only-6712.test.ts
@@ -147,6 +148,7 @@ test/doctor-typed-reads-deadline.test.ts
 test/doctor-write-gate-holds-stranded.test.ts
 test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
+test/edit-page-hidden-citations.test.ts
 test/effect-commit-moved-head.test.ts
 test/embed-once-per-content-version.serial.test.ts
 test/embed-stale-images-managed-6529.test.ts
@@ -287,6 +289,7 @@ test/g4-forget-fence-edit.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
 test/get-chunks-paging.test.ts
 test/get-versions-alias-10586.test.ts
+test/get-versions-purge-race.test.ts
 test/ghost-pages-git-canonical-7967.test.ts
 test/ghost-pages-move-evidence.test.ts
 test/ghost-pages-only-copy-gst3637.test.ts
@@ -338,11 +341,15 @@ test/held-row-page-reads-2891.test.ts
 test/held-row-review-2891.test.ts
 test/held-row-writeback-2891.test.ts
 test/hermes-clarify-transcripts-7396.test.ts
+test/hidden-citation-delivery-decorations.test.ts
 test/hidden-citation-evidence-wrapper.serial.test.ts
 test/hidden-citation-exact-and-counts.serial.test.ts
+test/hidden-citation-image-op.serial.test.ts
+test/hidden-citation-inline-and-markers.test.ts
 test/hidden-citation-keyword-recall.test.ts
 test/hidden-citation-known-as-of.test.ts
 test/hidden-citation-read-surfaces.test.ts
+test/hidden-citation-recall-refill.test.ts
 test/hidden-citation-retrieval-provenance.serial.test.ts
 test/hidden-citation-review-evidence.test.ts
 test/hidden-citation-review-paging.test.ts
@@ -350,6 +357,7 @@ test/hidden-citation-review-recall.serial.test.ts
 test/hidden-citation-review-tail.test.ts
 test/hidden-citation-review-timeline.test.ts
 test/hidden-citation-review-vector-count.serial.test.ts
+test/hidden-citation-segmented-inline.test.ts
 test/hidden-citation-segmented-read.test.ts
 test/hidden-citation-timeline.test.ts
 test/hold-action-chain-6712.test.ts
@@ -382,10 +390,12 @@ test/lane-apply-pipelining.test.ts
 test/large-pages/append-concurrency.test.ts
 test/large-pages/append-cost.test.ts
 test/large-pages/append-mention-links.test.ts
+test/large-pages/append-precondition-cost.test.ts
 test/large-pages/chunk-retirement-plan.test.ts
 test/large-pages/chunk-visibility.test.ts
 test/large-pages/contextual-reembed-segmented.test.ts
 test/large-pages/credential-reseal-segments.test.ts
+test/large-pages/derived-citation-privacy.test.ts
 test/large-pages/doctor-skipped-segmented.test.ts
 test/large-pages/edit-segmented.test.ts
 test/large-pages/forget-reason-segmented.test.ts
@@ -544,6 +554,7 @@ test/managed-sync-row-parity.test.ts
 test/managed-sync-stale-group-head.test.ts
 test/mcp-sources-not-readable.test.ts
 test/member-forget-refusal-9101.test.ts
+test/member-preview-citation-gates.test.ts
 test/member-read-access.test.ts
 test/migration-0-53-host-move-7900.test.ts
 test/migration-managed-read-indexes.test.ts
