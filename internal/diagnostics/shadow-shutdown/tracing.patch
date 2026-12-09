@@ -1,0 +1,325 @@
+diff --git a/bunfig.toml b/bunfig.toml
+index c3264b3223..d6477c0ce8 100644
+--- a/bunfig.toml
++++ b/bunfig.toml
+@@ -74,4 +74,4 @@ timeout = 60_000
+ # default-timeout-preload: applies `timeout` above to every test file when
+ # plain `bun test` runs without an explicit CLI `--timeout`. See
+ # test/helpers/default-timeout-preload.ts.
+-preload = ["./test/helpers/database-url-guard-preload.ts", "./test/helpers/operator-env-preload.ts", "./test/helpers/provider-keys-preload.ts", "./test/helpers/real-home-guard-preload.ts", "./test/helpers/legacy-embedding-preload.ts", "./test/helpers/audit-dir-preload.ts", "./test/helpers/sync-failures-preload.ts", "./test/helpers/gbrain-home-preload.ts", "./test/helpers/git-hermetic-preload.ts", "./test/helpers/telemetry-block-preload.ts", "./test/helpers/first-run-preload.ts", "./test/helpers/default-timeout-preload.ts"]
++preload = ["./test/helpers/local-11227-diag-preload.ts", "./test/helpers/database-url-guard-preload.ts", "./test/helpers/operator-env-preload.ts", "./test/helpers/provider-keys-preload.ts", "./test/helpers/real-home-guard-preload.ts", "./test/helpers/legacy-embedding-preload.ts", "./test/helpers/audit-dir-preload.ts", "./test/helpers/sync-failures-preload.ts", "./test/helpers/gbrain-home-preload.ts", "./test/helpers/git-hermetic-preload.ts", "./test/helpers/telemetry-block-preload.ts", "./test/helpers/first-run-preload.ts", "./test/helpers/default-timeout-preload.ts"]
+diff --git a/src/commands/serve.ts b/src/commands/serve.ts
+index 03dffb0df5..46841748fa 100644
+--- a/src/commands/serve.ts
++++ b/src/commands/serve.ts
+@@ -1,3 +1,4 @@
++import { diag } from '../shadow/local-11227-diag.ts';
+ import { PoolStallWatch } from '../core/postgres-engine/pool-stall-watch.ts';
+ import { installRestartRequiredExit, recordServeTransport, resolveRestartRequiredExitSeconds, SERVE_RESTART_REQUIRED_EXIT_ENV } from './serve-health.ts';
+ import { SERVE_UNHEALTHY_EXIT_CODE } from '../core/exit-codes.ts';
+@@ -713,6 +714,7 @@ function installStdioLifecycle(
+   let activateIdleActivityTracking = (): void => {};
+   let factsDrain: { stop(): Promise<void> } | null = null;
+   const beginShutdown = (reason: string): void => {
++    diag("serve_begin_shutdown", { reason, alreadyShuttingDown: shuttingDown });
+     if (shuttingDown) return;
+     shuttingDown = true;
+     void import('../core/postgres-engine/keyword-timeout-cache.ts').then(m => m.setKeywordTimeoutReruns(false));
+@@ -748,11 +750,12 @@ function installStdioLifecycle(
+     // the runner state is known.
+     let deadline: ReturnType<typeof setTimeout> | undefined;
+     const armDeadline = (ms: number): void => {
++      diag("serve_arm_deadline", { ms });
+       deadline = setTimeout(() => {
+         deps.log(
+           `GBrain MCP server: cleanup deadline (${ms}ms) exceeded — forcing exit`,
+         );
+-        deps.exit(0);
++        diag("serve_cleanup_deadline", { ms }); deps.exit(0);
+       }, ms);
+       deadline.unref?.();
+     };
+@@ -781,7 +784,7 @@ function installStdioLifecycle(
+       })
+       .finally(() => {
+         if (deadline) clearTimeout(deadline);
+-        deps.exit(0);
++        diag('serve_cleanup_finished'); deps.exit(0);
+       });
+   };
+ 
+diff --git a/src/core/process-cleanup.ts b/src/core/process-cleanup.ts
+index efca6085c7..3663657331 100644
+--- a/src/core/process-cleanup.ts
++++ b/src/core/process-cleanup.ts
+@@ -1,3 +1,4 @@
++import { diag } from '../shadow/local-11227-diag.ts';
+ /**
+  * Process-cleanup registry.
+  *
+@@ -157,8 +158,9 @@ export function _registeredCleanupCountForTests(): number {
+  * `process.exit(0)` (per outside-voice F10 / eng-review D13 fold-in).
+  */
+ export async function triggerCleanupAndExit(code: number): Promise<void> {
++  diag("generic_trigger_cleanup_exit", { code });
+   await runCleanupPass();
+-  process.exit(code);
++  diag("generic_process_exit", { code }); process.exit(code);
+ }
+ 
+ function runCleanupPass(): Promise<void> {
+@@ -167,6 +169,7 @@ function runCleanupPass(): Promise<void> {
+ }
+ 
+ async function runCleanupCallbacks(): Promise<void> {
++  diag("generic_cleanup_begin", { entries: [...registry.values()].map(x => x.name), deadlineMs: CLEANUP_DEADLINE_MS });
+   const entries = Array.from(registry.values());
+   if (entries.length === 0) return;
+ 
+@@ -189,7 +192,7 @@ async function runCleanupCallbacks(): Promise<void> {
+     }),
+   );
+ 
+-  await Promise.race([cleanupAll, deadline]);
++  await Promise.race([cleanupAll, deadline]); diag("generic_cleanup_end");
+ }
+ 
+ /**
+@@ -212,6 +215,7 @@ export function installSignalHandlers(opts: { keepServingOnLogEpipe?: boolean }
+   const keepServing = opts.keepServingOnLogEpipe === true;
+ 
+   const handleSignal = (signal: NodeJS.Signals) => {
++    diag("generic_signal", { signal, owners: signalOwners.length });
+     if (forwardToSignalOwner(signal)) return;
+     // A slow read (sync status, doctor, ...) says it was cut off before cleanup runs, so a harness that follows its
+     // SIGTERM with SIGKILL still sees the note.
+@@ -222,7 +226,7 @@ export function installSignalHandlers(opts: { keepServingOnLogEpipe?: boolean }
+       // much (shells generally use it as advisory); the goal is "exit
+       // promptly after cleanup".
+       const code = signal === 'SIGTERM' ? 143 : signal === 'SIGHUP' ? 129 : signal === 'SIGPIPE' ? 141 : 1;
+-      process.exit(code);
++      diag("generic_process_exit", { code }); process.exit(code);
+     });
+   };
+ 
+diff --git a/src/shadow/attach.ts b/src/shadow/attach.ts
+index 0d581f0d16..e2604b98c7 100644
+--- a/src/shadow/attach.ts
++++ b/src/shadow/attach.ts
+@@ -1,3 +1,4 @@
++import { diag } from './local-11227-diag.ts';
+ /**
+  * Turns shadow mode on for one opened engine (plan PR S1). The engine factory imports this module only when
+  * state.json says shadow mode is on for the brain, so a brain that never used it loads none of src/shadow beyond
+@@ -173,7 +174,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
+   });
+   let closing = false;
+   engine.registerBeforeDisconnect(async () => {
+-    const closeStarted = Date.now();
++    const closeStarted = Date.now(); diag("attach_close_begin");
+     closing = true; // from here a followed write is captured even after the supervisor stops (a later callback's write): the closed follower records it as lost
+     observer.stop();
+     let settled = false;
+@@ -182,9 +183,11 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
+       queue.stop(); // delivers the reads still queued, so the child sees them and the counters add up
+       if (supervisor.active() && supervisor.childPid !== null) queue.flushStats();
+       // Let the follower finish reading what was just committed; a slow read is shed rather than waited on.
++      diag('attach_follower_begin', { ms: 2000 });
+       if (follower) settled = await Promise.race([follower.settle().then(() => true), new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), 2_000).unref?.(); })]);
+-      await writes?.settle(2_000); // a read-back still running then is recorded as lost (`readback_abandoned`), not dropped
+-      await closeCaptureReader(engine); // the capture reader's own connection (pg-capture.ts)
++      diag('attach_follower_end', { settled, elapsed: Date.now() - closeStarted });
++      diag('attach_writes_begin', { ms: 2000 }); await writes?.settle(2_000); diag('attach_writes_end', { elapsed: Date.now() - closeStarted }); // a read-back still running then is recorded as lost (`readback_abandoned`), not dropped
++      diag('attach_capture_reader_begin'); await closeCaptureReader(engine); diag('attach_capture_reader_end', { elapsed: Date.now() - closeStarted }); // the capture reader's own connection (pg-capture.ts)
+       // The exit step, only while shadow mode is still on (below): repair the relations still marked dirty, bounded (reconcile.ts drainThenStop).
+       drain = readShadowState(dir)?.enabled === true;
+     } finally {
+@@ -196,8 +199,8 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
+       // The wait for a pass still in flight after the drain (a full pass, with nothing dirty) takes from the same budget.
+       const leftMs = (bound: number): number => state.primary_engine === 'pglite' ? Math.max(0, Math.min(bound, pgliteCloseTimeoutMs() - (Date.now() - closeStarted) - CLOSE_AFTER_DRAIN_MS)) : bound;
+       // On PGLite an admitted primary read cannot be cut short, so the drain starts only reads that fit what is left (`fitReads`).
+-      const capped = reconciler && drain ? await reconciler.drainThenStop(leftMs(DRAIN_AT_CLOSE_MS), { fitReads: state.primary_engine === 'pglite' }).catch(() => false) : false;
+-      if (reconciler && !drain) reconciler.stop(); // shadow mode went off: no repair, just the stop
++      diag('attach_reconcile_begin'); const capped = reconciler && drain ? await reconciler.drainThenStop(leftMs(DRAIN_AT_CLOSE_MS), { fitReads: state.primary_engine === 'pglite' }).catch(() => false) : false;
++      diag('attach_reconcile_end', { capped, elapsed: Date.now() - closeStarted }); if (reconciler && !drain) reconciler.stop(); // shadow mode went off: no repair, just the stop
+       if (reconciler && !capped) await reconciler.idle(leftMs(1_000)); // a pass in flight stops at its next read and keeps its progress
+       follower?.close(); // from here a write is only recorded as lost
+       // Seal: tell the child its store holds every write this process committed, so the next session can carry the
+@@ -228,10 +231,10 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
+           supervisor.send(JSON.stringify(refused ? { t: 'seal', db_at: null, refused } : { t: 'seal', db_at: token }) + '\n');
+         }
+       } catch { /* no seal: the next session starts with a full pass owed, as after a crash */ }
+-      await supervisor.drain(); // the CLI is about to exit and Bun drops what its pipe still holds: wait (bounded) for it to flush; stop() writes down how many samples were sent, so the child counts any it never got
++      diag('attach_supervisor_begin', { elapsed: Date.now() - closeStarted }); await supervisor.drain(); diag('attach_supervisor_end', { elapsed: Date.now() - closeStarted }); // the CLI is about to exit and Bun drops what its pipe still holds: wait (bounded) for it to flush; stop() writes down how many samples were sent, so the child counts any it never got
+       supervisor.stop();
+       await reads?.close().catch(() => undefined);
+-      if (askReads !== reads) await askReads.close().catch(() => undefined);
++      if (askReads !== reads) await askReads.close().catch(() => undefined); diag('attach_close_end', { elapsed: Date.now() - closeStarted });
+     }
+   });
+   const follow = follower ? { sink: follower, active: () => closing || supervisor.active() } : deps.follow;
+diff --git a/src/shadow/child.ts b/src/shadow/child.ts
+index b2bdc01f2c..bbde2e014d 100644
+--- a/src/shadow/child.ts
++++ b/src/shadow/child.ts
+@@ -1,3 +1,4 @@
++import { diag, diagLine } from './local-11227-diag.ts';
+ /**
+  * The supervised shadow child (plan PR S1; decision D13 s3). Runs as `gbrain engine shadow __child <shadow dir>`.
+  *
+@@ -347,6 +348,7 @@ function childEpoch(
+  */
+ function bookPipeLoss(writes: Pick<WriteTally, 'missing'>, owedRecord: OwedRecord, received: number, receivedQualifying: number): void {
+   const lost = Math.max(0, owedRecord.owed - received);
++  diag("child_book_pipe_loss", { session: owedRecord.session, owedRecord, received, receivedQualifying, lost }, true);
+   const nonqualifying = owedRecord.owed_qualifying === undefined ? 0 : Math.min(lost, Math.max(0, (owedRecord.owed - owedRecord.owed_qualifying) - (received - receivedQualifying)));
+   writes.missing(lost, nonqualifying, owedRecord.v === 2 ? 1 : 0); // a marker (v:2) the serving process never closed: one of the missing page and link writes is a lost window
+ }
+@@ -692,7 +694,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps):
+     try { event = JSON.parse(line); } catch { const w = sampleWeight(`${line}\n`); if (w > 0) { const q = sampleQualifyingWeight(`${line}\n`); received += w; receivedQualifying += q; writes.unreadable(w, q); } continue; } // a write line that cannot be read still stands for the samples its text states: settled once, as `uncomparable`
+     if (event.t === 'apply' || event.t === 'watermark' || event.t === 'depth' || event.t === 'rpc' || event.t === 'seal') { follow.handle(event as FollowEvent); continue; }
+     if (event.t === 'answer') { ask.answer(event as never); continue; }
+-    if (event.t === 'write') { const q = sampleQualifyingWeight(`${line}\n`); received += 1 + droppedWeight(event.dropped); receivedQualifying += q; writes.handle(event as never, line.length, q); continue; } // the weight the serving process counted when it sent the line (write-compare.ts sampleWeight)
++    if (event.t === 'write') { diagLine(`received:${session}`, `${line}\n`, sampleWeight(`${line}\n`), sampleQualifyingWeight(`${line}\n`)); const q = sampleQualifyingWeight(`${line}\n`); received += 1 + droppedWeight(event.dropped); receivedQualifying += q; writes.handle(event as never, line.length, q); continue; } // the weight the serving process counted when it sent the line (write-compare.ts sampleWeight)
+     if (event.t === 'stats' && event.counters) { summary.primary = { ...newMirrorCounters(), ...event.counters }; summary.primary_pid = event.pid; continue; }
+     if (event.t !== 'read' || paused) continue;
+     if (pending.length >= SHADOW_CHILD_QUEUE_BOUND) { summary.child_shed++; continue; }
+@@ -706,6 +708,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps):
+   // The serving process wrote down, durably and before any line reached the pipe, how many write samples it owes this session (`write-owed.<session>.json`). What it owed and this child never read was dropped in its pipe at its exit: it is
+   // booked as `pipe_unflushed`, settled in this child's own saves. A file that is there and cannot be read stays, and status reads it as no evidence.
+   const owedRecord = readOwed(shadowDir, session);
++  diag("child_eof", { session, owedRecord, received, receivedQualifying }, true);
+   // The serving process ended our stdin: nothing it was asked can still be answered. A queued rerun ends as skipped.
+   closing = true; ask.closeAll(); waiter.close(); // no admission retry adopts a store from here on; a rerun waiting for a quiet window ends now, as skipped
+   for (const task of reruns.drop()) record(task.event, task.c, task.rustMs, task.rows, 'skipped:child_closing');
+diff --git a/src/shadow/supervisor.ts b/src/shadow/supervisor.ts
+index 08ff463999..7afa37efb7 100644
+--- a/src/shadow/supervisor.ts
++++ b/src/shadow/supervisor.ts
+@@ -1,3 +1,4 @@
++import { diag, diagCount, diagLine } from './local-11227-diag.ts';
+ /**
+  * Supervises the shadow child from the serving process (plan PR S1; decision D13 s3).
+  *
+@@ -189,7 +190,7 @@ export class ShadowSupervisor implements MirrorTransport {
+ 
+   send(line: string, token?: number): boolean {
+     const owner = token === undefined ? undefined : this.tokens.get(token);
+-    if (token !== undefined) this.tokens.delete(token); // consumed whatever happens next: a refusal leaves it owed, and the child books it as pipe_unflushed at the end of its input
++    if (token !== undefined) { diagCount(`token_send:${owner ?? "unknown"}`); this.tokens.delete(token); } // consumed whatever happens next: a refusal leaves it owed, and the child books it as pipe_unflushed at the end of its input
+     if (this.disabledReason) return false;
+     const now = this.o.now();
+     if (!this.stateStillEnabled(now)) return false;
+@@ -216,7 +217,7 @@ export class ShadowSupervisor implements MirrorTransport {
+     if (owedAlready && counted === 0) {
+       this.flight.add(entry); if (weight > 0) this.sampleBytes += entry.bytes;
+       if (this.staged.length === 0 && !this.oweDirty && !this.windowOpen) { // the record that owes it is durable: nothing to write first
+-        try { stdin.write(line, () => this.forget(entry)); } catch { this.forget(entry); return false; }
++        try { stdin.write(line, () => this.forget(entry)); diagLine(`sent:${this.session}`, line, sampleWeight(line), sampleQualifyingWeight(line)); } catch { this.forget(entry); return false; }
+         return true;
+       }
+       this.staged.push({ line, entry }); this.stagedBytes += line.length;
+@@ -225,7 +226,7 @@ export class ShadowSupervisor implements MirrorTransport {
+     }
+     if (weight === 0 && this.staged.length === 0) {
+       this.flight.add(entry);
+-      try { stdin.write(line, () => this.forget(entry)); } catch { this.forget(entry); return false; }
++      try { stdin.write(line, () => this.forget(entry)); diagLine(`sent:${this.session}`, line, sampleWeight(line), sampleQualifyingWeight(line)); } catch { this.forget(entry); return false; }
+       return true;
+     }
+     // A plain sample (weight 1, no loss it carries) joins the flush window; with no window open its first sample writes the durable open marker HERE, before it is accepted (a refused marker refuses the sample). Known-loss lines, `owe`
+@@ -267,12 +268,12 @@ export class ShadowSupervisor implements MirrorTransport {
+       if (this.stagedWeight >= OWED_WINDOW_SAMPLES) this.scheduleFlush();
+     } else this.flushStaged(); // durable before the write runs: a crash right after this returns finds the sample owed (a failed write keeps the record, marked, and retries)
+     const token = this.nextToken++;
+-    this.tokens.set(token, this.session);
++    this.tokens.set(token, this.session); diagCount(`reserved:${this.session}`);
+     return token;
+   }
+ 
+   /** A reserved sample whose line will never be sent (abandoned at disconnect, its sampler gone): it stays owed, and the child books it as pipe_unflushed at the end of its input. */
+-  release(token: number): void { this.tokens.delete(token); }
++  release(token: number): void { diagCount(`released:${this.tokens.get(token) ?? "unknown"}`); this.tokens.delete(token); }
+ 
+   /** Reserved samples whose line has not come yet (a seam for tests and status). */
+   get reserved(): number { return this.tokens.size; }
+@@ -342,7 +343,7 @@ export class ShadowSupervisor implements MirrorTransport {
+     for (const { line, entry } of lines) {
+       try {
+         if (!stdin || stdin.destroyed || !stdin.writable) throw new Error('closed'); // the child is gone: the record owes these samples, and the child that settles the session books them
+-        stdin.write(line, () => this.forget(entry));
++        stdin.write(line, () => this.forget(entry)); diagLine(`sent:${this.session}`, line, sampleWeight(line), sampleQualifyingWeight(line));
+       } catch { this.forget(entry); }
+     }
+     return true;
+@@ -477,6 +478,7 @@ export class ShadowSupervisor implements MirrorTransport {
+    * exit came from anywhere else. A record that cannot be written leaves the older one on disk: the child that settles the session books only what that one owes (a count that is too low, never a hidden mismatch).
+    */
+   closeOwed(): void {
++    diag("supervisor_close_owed", { session: this.session, child: this.child?.pid, reservedPending: this.tokens.size, accepted: this.acceptedWeight, acceptedQualifying: this.acceptedQualifying, flight: this.flight.size, staged: this.staged.length }, true);
+     if (!this.session || !this.child || (this.acceptedWeight === 0 && !this.markerStray)) return; // a session whose worker is gone has its record kept (`keep`), not closed again here
+     this.flushStaged(true);
+     this.writeOwedRecord(true);
+@@ -497,8 +499,9 @@ export class ShadowSupervisor implements MirrorTransport {
+    * is still in the pipe after that is not delivered, and the child counts it from the owed record `stop()` closes.
+    */
+   async drain(ms: number = this.o.drainMs): Promise<void> {
++    diag("supervisor_drain_begin", { session: this.session, child: this.child?.pid, reservedPending: this.tokens.size, accepted: this.acceptedWeight, acceptedQualifying: this.acceptedQualifying, flight: this.flight.size, staged: this.staged.length, ms }, true);
+     const stdin = this.stdinRef;
+-    if (!stdin || !this.child || this.flight.size === 0) return;
++    if (!stdin || !this.child || this.flight.size === 0) { diag("supervisor_drain_early_return", { session: this.session, flight: this.flight.size }, true); return; }
+     this.flushStaged(); // lines still waiting for their owed record go to the pipe now, in order, so they can drain too
+     const until = Date.now() + ms;
+     const wait = (register: (wake: () => void) => () => void): Promise<void> => new Promise<void>((resolve) => {
+@@ -508,10 +511,12 @@ export class ShadowSupervisor implements MirrorTransport {
+       this.drainWaiters.add(wake); off = register(wake);
+     });
+     await wait(() => () => {});
++    diag("supervisor_drain_callbacks_done", { session: this.session, flight: this.flight.size, left: until - Date.now() }, true);
+     if (this.flight.size > 0 || (stdin as { writableFinished?: boolean }).writableFinished === true) return;
+     this.closeOwed(); // before the input ends: the child reads it when it sees the end
+     try { stdin.end(); } catch { /* already gone */ }
+     await wait((wake) => { stdin.once('finish', wake); stdin.once('close', wake); return () => { stdin.off('finish', wake); stdin.off('close', wake); }; });
++    diag('supervisor_drain_finish', { session: this.session, left: until - Date.now() }, true);
+   }
+ 
+   /**
+@@ -542,6 +547,7 @@ export class ShadowSupervisor implements MirrorTransport {
+ 
+   /** Ends the child's stdin (it flushes and exits) without waiting. */
+   stop(): void {
++    diag("supervisor_stop", { session: this.session, child: this.child?.pid, reservedPending: this.tokens.size, accepted: this.acceptedWeight, acceptedQualifying: this.acceptedQualifying, flight: this.flight.size, staged: this.staged.length }, true);
+     this.disabledReason ??= 'stopped';
+     this.rejectRequests('child_unavailable');
+     this.clearWatchdog();
+diff --git a/src/shadow/write-capture.ts b/src/shadow/write-capture.ts
+index 40fffc0259..197f802510 100644
+--- a/src/shadow/write-capture.ts
++++ b/src/shadow/write-capture.ts
+@@ -1,3 +1,4 @@
++import { diag } from './local-11227-diag.ts';
+ /**
+  * Write comparisons, the serving process's part (write-compare.ts has the design). For a sampled write the wrapper's member goes
+  * through `wrap`: a write outside the pilot is sent as a bare `capability_missing` count by family. On PGLite a pilot write outside a
+@@ -757,6 +758,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
+       let left = 0;
+       for (const r of reading) {
+         r.abandoned = true;
++        diag("capture_abandoned", { tokens: r.tokens ?? [], count: r.count ?? 1 });
+         for (const t of r.tokens ?? []) o.release?.(t); // reserved: owed already, the child books them (pipe_unflushed)
+         left += Math.max(0, (r.count ?? 1) - (r.tokens?.length ?? 0)); // every sample of the task that has no reservation is booked lost once (a transaction's job holds one per sampled write)
+       }
+@@ -773,11 +775,13 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
+     },
+     captureScope: (engine) => (rate > 0 && onPostgres(engine) ? pg.scope(engine) : undefined),
+     async settle(ms) {
++      diag("capture_settle_begin", { ms, reading: reading.size, forks: forks.size });
+       // Waits until no read-back runs, within `ms`: a tracked root task that finishes starts its read-back then (readBackAndSend), so one snapshot of `reading` would miss it.
+       let over = false; let timer: ReturnType<typeof setTimeout> | undefined; // one timer for the whole wait: a clock that moves cannot stretch it
+       const bound = new Promise<void>((resolve) => { timer = setTimeout(() => { over = true; resolve(); }, ms); });
+       while (!over && peer.busy()) await Promise.race([bound, peer.idle()]); // a read-back that starts while waiting (a selected write's, once the write returns) is waited for too
+       clearTimeout(timer);
++      diag("capture_settle_wait_end", { ms, over, reading: reading.size, forks: forks.size });
+       peer.abandon(); parent?.delete(peer);
+       for (const reason of unsaid.splice(0)) if (!o.lost?.(reason) && !o.refuse?.(1)) unsaid.push(reason); // the final handoff, whether or not another sample comes
+     },
