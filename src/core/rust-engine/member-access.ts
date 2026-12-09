@@ -18,6 +18,12 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  'hasFactWithdrawalForSubject',
+  'readGitGapSourceRow', 'countGitGapLivePages', 'listGitGapNewestPages',
+  'countGitGapUnreadFacts', 'readGitGapPageBatch', 'countGitGapFactsOnPages',
+  'countGitGapTimelineOnPages', 'readGitGapSourceRows', 'readPlainSyncSource',
+  'readFirstSourceId', 'readSourcesNotReadable', 'listSourcePathPages',
+  'readSourceLocalPathForVerify',
   'accessTokenLive', 'aliasCanonicalRefs', 'applyManagedSyncRetireLimits', 'assertCycleLease', 'backfillSearchVectors',
   'batchLoadEmotionalInputs', 'blankPurgeCoreEditNotices', 'clearPageChildOrphans', 'clearQueryCache',
   'closedLoopWithActiveFact', 'codeChunksExist', 'computeFactFingerprints', 'cosinesByChunkIds',
@@ -451,6 +457,9 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  // markTransactionReadOnly changes transaction state; keep conservative writer/clone ordering.
+  'markTransactionReadOnly', 'advanceSourcePurgeEpoch', 'upsertCliFileRow',
+  'insertCalibrationProfile',
   'abortPurgedStagings', 'acquireCycleLock', 'activateGenerationRows',
   'addAccessGroupMembers', 'addCodeEdges', 'addJobTokens', 'addLink', 'addLinksBatch', 'addLoopSuppression',
   'addPageTagsById', 'addPersistenceCounters', 'addSoakCounterEvent', 'addSynthesisEvidence', 'addTag',
