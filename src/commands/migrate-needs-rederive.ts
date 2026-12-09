@@ -33,9 +33,9 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
               t.weight AS take_weight, t.since_date AS take_since_date, t.until_date AS take_until_date,
               t.source AS take_source, t.active AS take_active
          FROM (SELECT nr.*, ${rederiveRowIdSql('nr')} AS row_id, ${rederiveOwnerSql('nr')} AS owner_source_id FROM needs_rederive nr) n
-         LEFT JOIN pages p ON n.derived_table = 'pages' AND p.id = n.row_id AND p.deleted_at IS NULL
+         LEFT JOIN pages p ON n.derived_table = 'pages' AND p.id = n.row_id
          LEFT JOIN timeline_entries te ON n.derived_table = 'timeline_entries' AND te.id = n.row_id
-         LEFT JOIN pages tep ON tep.id = te.page_id AND tep.deleted_at IS NULL
+         LEFT JOIN pages tep ON tep.id = te.page_id
          LEFT JOIN takes t ON n.derived_table = 'takes' AND t.id = n.row_id
          LEFT JOIN pages tp ON tp.id = t.page_id AND tp.deleted_at IS NULL`,
     );

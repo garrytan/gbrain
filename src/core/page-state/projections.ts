@@ -134,10 +134,10 @@ async function indexingContext(engine: BrainEngine, snapshot: PageSnapshot, maxC
  */
 export async function readProjectionSnapshot(engine: BrainEngine, slug: string, sourceId: string,
   opts: { allowUnsealed?: boolean; maxChunkTokens?: number; requireLiveSource?: boolean } = {}): Promise<ProjectionSnapshot | null> {
-  return engine.transaction(async tx => {
+  return engine.transaction(tx => withStoredSlug(slug, async () => {
     await tx.lockPageKeys([{ sourceId, slug }]);
     return readGuardedProjectionSnapshot(tx, slug, sourceId, opts);
-  });
+  }));
 }
 
 /** readProjectionSnapshot for a caller whose transaction already holds the page guard. */
@@ -246,7 +246,7 @@ async function planDeferredReplacement(tx: BrainEngine, sourceId: string, slug: 
 export async function continueDeferredProjectionStep(engine: BrainEngine, sourceId: string, slug: string,
   state: { plan?: DeferredReplacement; token?: string } = {}, budget = CHUNK_VECTOR_WRITE_BUDGET): Promise<'sealed' | 'more' | 'skipped' | 'held'> {
   const claim = `${DEFERRED_CHUNK_CLAIM}:${state.token ??= randomUUID()}`;
-  const [step, next] = await engine.transaction(async (tx): Promise<['sealed' | 'more' | 'skipped' | 'held', DeferredReplacement?]> => {
+  const [step, next] = await engine.transaction(tx => withStoredSlug(slug, async (): Promise<['sealed' | 'more' | 'skipped' | 'held', DeferredReplacement?]> => {
     await tx.lockPageKeys([{ sourceId, slug }]);
     const head = await tx.readProjectionHead(sourceId, slug);
     if (!head || head.sealed) return ['skipped'];
@@ -264,11 +264,11 @@ export async function continueDeferredProjectionStep(engine: BrainEngine, source
       return ['more', { ...base, moves: waves.pending, at: waves.at, fingerprint: await chunkRowsFingerprint(tx, pageId) }];
     }
     if (base.stale.length) await tx.clearChunkVectors(pageId, base.column, base.stale);
-    if (base.inserts.length) await withStoredSlug(slug, () => tx.upsertChunks(slug, base.inserts, { sourceId, embeddingColumn: base.column, sealChunkerVersion: MARKDOWN_CHUNKER_VERSION, pageId, deferSeal: true }));
+    if (base.inserts.length) await tx.upsertChunks(slug, base.inserts, { sourceId, embeddingColumn: base.column, sealChunkerVersion: MARKDOWN_CHUNKER_VERSION, pageId, deferSeal: true });
     await sealImportedPage(tx, slug, sourceId, current, MARKDOWN_CHUNKER_VERSION, pageId);
     await tx.deleteProjectionJob(job);
     return ['sealed'];
-  });
+  }));
   state.plan = next;
   return step;
 }
@@ -294,7 +294,7 @@ export async function installPageProjection(engine: BrainEngine, prepared: Proje
   const { snapshot } = prepared;
   const sourceId = snapshot.page.source_id;
   const slug = snapshot.page.slug;
-  await engine.transaction(async tx => {
+  await engine.transaction(tx => withStoredSlug(slug, async () => {
     await tx.lockPageKeys([{ sourceId, slug }]);
     const current = await tx.readPageSnapshot(slug, { sourceId });
     assertPageRevision(current, { expectedRevision: snapshot.revision });
@@ -319,7 +319,7 @@ export async function installPageProjection(engine: BrainEngine, prepared: Proje
       await tx.deleteChunksExcept(slug, kept.map(chunk => chunk.id), { sourceId });
       await tx.clearUnkeptChunkVectors(snapshot.page.id, provenanceModel, column, currentIds);
     } else if (opts.seal) await tx.deleteChunks(slug, { sourceId });
-    await withStoredSlug(slug, () => tx.upsertChunks(slug, chunks, { sourceId, expectedRevision: snapshot.revision, embeddingColumn: context.column }));
+    await tx.upsertChunks(slug, chunks, { sourceId, expectedRevision: snapshot.revision, embeddingColumn: context.column });
     if (opts.code) await installCodeChunkEdges(tx, slug, sourceId, opts.code);
     if (opts.seal) {
       await tx.setProjectionChunkerVersion(sourceId, slug, MARKDOWN_CHUNKER_VERSION);
@@ -327,7 +327,7 @@ export async function installPageProjection(engine: BrainEngine, prepared: Proje
       await tx.deleteProjectionJob({ sourceIncarnation: snapshot.sourceIncarnation, slug, revision: snapshot.revision });
     }
     if (opts.signature) await tx.setPageEmbeddingSignature(slug, { sourceId, signature: opts.signature });
-  });
+  }));
 }
 
 /** What `installPageEmbeddings` committed. */
@@ -366,7 +366,7 @@ export async function installPageEmbeddings(engine: BrainEngine, prepared: Proje
   const sourceId = snapshot.page.source_id;
   const slug = snapshot.page.slug;
   const refused: PageEmbeddingInstall = { installed: 0, complete: false };
-  return engine.transaction(async tx => {
+  return engine.transaction(tx => withStoredSlug(slug, async () => {
     await tx.lockPageKeys([{ sourceId, slug }]);
     const current = await tx.readPageSnapshot(slug, { sourceId });
     if (!current || current.page.deleted_at || current.sourceIncarnation !== snapshot.sourceIncarnation || current.page.id !== snapshot.page.id
@@ -420,7 +420,7 @@ export async function installPageEmbeddings(engine: BrainEngine, prepared: Proje
     }
     if (signature && complete) await tx.setPageEmbeddingSignature(slug, { sourceId, signature });
     return { installed, complete };
-  });
+  }));
 }
 
 /** Queue the latest revision even when its worktree owner is unavailable. */
@@ -765,7 +765,7 @@ export async function rebuildPendingPageProjections(engine: BrainEngine, limit =
     const job = jobs[index]!;
     const observed = [job.source_incarnation, job.slug, job.revision];
     try {
-      const prepared = await engine.transaction(async tx => {
+      const prepared = await engine.transaction(tx => withStoredSlug(job.slug, async () => {
         await tx.lockPageKeys([{ sourceId: job.source_id, slug: job.slug }]);
         const pending = await tx.executeRaw<{ reason: string }>(`SELECT reason FROM page_projection_jobs
           WHERE source_incarnation=$1::uuid AND slug=$2 AND revision=$3::uuid`, observed);
@@ -786,7 +786,7 @@ export async function rebuildPendingPageProjections(engine: BrainEngine, limit =
         await tx.executeRaw(`UPDATE page_projection_jobs SET revision=$4::uuid,updated_at=now()
           WHERE source_incarnation=$1::uuid AND slug=$2 AND revision=$3::uuid`, [...observed, snapshot.revision]);
         return read;
-      });
+      }));
       if (!prepared) { superseded++; return true; }
       if (prepared === 'removed') { superseded++; opts.onHeal?.({ kind: 'removed', source_id: job.source_id, slug: job.slug }); return true; }
       if (prepared === 'deferred') {

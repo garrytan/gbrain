@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { installFixtureChunks } from './helpers/page-projection.ts';
 import { applySnippetCap } from '../src/core/search/snippet-cap.ts';
+import { buildRelationalArm } from '../src/core/search/relational-recall.ts';
 import { applyAliasHopLookup } from '../src/core/search/alias-hop.ts';
 import { structuralExactLookup } from '../src/core/search/exact-lookup.ts';
 import { collapseResults, type PageFacts } from '../src/core/search/collapse.ts';
@@ -198,5 +200,18 @@ describe('UTF-16 surrogate-pair safe search truncation (#11325)', () => {
     expect(factHit).toBeDefined();
     expect(factHit!.follow_up?.args.grep?.isWellFormed()).toBe(true);
     expect(factHit!.follow_up?.args.grep).toBe('acme launch milestone ' + 'a'.repeat(37));
+  });
+
+  test('buildRelationalArm hydrates 240-char synopsis without splitting a surrogate pair at index 239', async () => {
+    await pgliteEngine.putPage('companies/widget-rel', { type: 'company', title: 'Widget Rel', compiled_truth: 'Payments company.', timeline: '' });
+    const body239PlusEmoji = 'a'.repeat(239) + '🚀 trailing text past 240 chars';
+    await pgliteEngine.putPage('people/alice-rel-11325', { type: 'person', title: 'Alice Rel', compiled_truth: body239PlusEmoji, timeline: '' });
+    await installFixtureChunks(pgliteEngine, 'people/alice-rel-11325', [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: body239PlusEmoji }]);
+    await pgliteEngine.addLink('people/alice-rel-11325', 'companies/widget-rel', '', 'invested_in', 'manual');
+    const rows = await buildRelationalArm(pgliteEngine, 'who invested in widget-rel');
+    const hit = rows.find(r => r.slug === 'people/alice-rel-11325');
+    expect(hit).toBeDefined();
+    expect(hit!.chunk_text.isWellFormed()).toBe(true);
+    expect(hit!.chunk_text.length).toBeLessThanOrEqual(240);
   });
 });

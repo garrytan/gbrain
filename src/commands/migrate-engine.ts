@@ -31,7 +31,7 @@ import { listLiveLocks } from '../core/db-lock.ts';
 import { drainProjections, queuePageProjection } from '../core/page-state/projections.ts';
 import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
-import { withStoredSlug } from '../core/utils.ts';
+import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
 export { copyMigrationEventTimeline };
@@ -679,6 +679,43 @@ export interface MigratePageFailure {
  * never swallowed into the success count; it stays OUT of completed_slugs (a
  * resume retries it; every write is an upsert) and is returned in `failures`.
  */
+/**
+ * Filter `allPages` down to pages still needing copy on resume.
+ * For any v3 manifest entry whose slug differs from `normalizeSlug(slug)`
+ * (legacy uppercase or non-NFC spelling), verify the exact stored spelling
+ * exists on `targetEngine` before skipping: an older copier normalized the
+ * target row while recording the source spelling in `completed_slugs`.
+ */
+export async function filterRemainingMigrationPages(
+  targetEngine: BrainEngine,
+  allPages: readonly MigratePageRef[],
+  completedSet: ReadonlySet<string>,
+): Promise<MigratePageRef[]> {
+  const remaining: MigratePageRef[] = [];
+  const legacyCompleted: MigratePageRef[] = [];
+  for (const p of allPages) {
+    if (!completedSet.has(makeManifestKey(p.source_id, p.slug))) remaining.push(p);
+    else if (p.slug !== normalizeSlug(p.slug)) legacyCompleted.push(p);
+  }
+  if (legacyCompleted.length > 0 && typeof targetEngine.listAllPageRefs === 'function') {
+    const sourceKeys = new Set(allPages.map(p => makeManifestKey(p.source_id, p.slug)));
+    const existing = new Set(
+      (await targetEngine.listAllPageRefs()).map(r => makeManifestKey(r.source_id, r.slug)),
+    );
+    for (const p of legacyCompleted) {
+      if (existing.has(makeManifestKey(p.source_id, p.slug))) continue;
+      const normKey = makeManifestKey(p.source_id, normalizeSlug(p.slug));
+      if (existing.has(normKey) && !sourceKeys.has(normKey)) {
+        throw new Error(
+          `Incompatible migration resume: target already holds normalized slug "${normalizeSlug(p.slug)}" for source page "${p.slug}" (source "${p.source_id}") from an older copier. Re-run with --force to rebuild a clean target.`,
+        );
+      }
+      remaining.push(p);
+    }
+  }
+  return remaining;
+}
+
 export async function copyMigrationPages(
   sourceEngine: BrainEngine,
   targetEngine: BrainEngine,
@@ -1159,7 +1196,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // is read in the copy loop, so memory holds refs, not the whole brain.
     sourceStats = await sourceEngine.getStats();
     const allPages = await sourceEngine.listAllPageRefs();
-    pagesToMigrate = allPages.filter(p => !completedSet.has(makeManifestKey(p.source_id, p.slug)));
+    pagesToMigrate = await filterRemainingMigrationPages(targetEngine, allPages, completedSet);
 
     console.log(`Migrating ${pagesToMigrate.length} pages (${allPages.length} total, ${completedSet.size} already done)...`);
 

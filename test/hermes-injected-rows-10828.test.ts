@@ -113,12 +113,32 @@ beforeAll(async () => {
     baseTs + 11,
   );
 
-  // 5b) Real user message starting with a non-envelope bracket tag like [ASYNC DELEGATION QUESTION] -> preserved verbatim
+  // 5b) Real user messages starting with non-envelope bracket headings -> preserved verbatim
   insMsg.run(
     's-interactive',
     'user',
     '[ASYNC DELEGATION QUESTION] Why did the worker stop?',
     baseTs + 11.5,
+  );
+  insMsg.run(
+    's-interactive',
+    'user',
+    '[ASYNC DELEGATION ERROR HANDLING] How should I handle a timeout?',
+    baseTs + 11.6,
+  );
+  insMsg.run(
+    's-interactive',
+    'user',
+    '[CONTEXT COMPACTION QUESTION] Can you explain the format?',
+    baseTs + 11.7,
+  );
+
+  // 5c) Merged prior-context row whose trailing real user turn quotes BOTH the delimiter and footer -> preserve full user turn
+  insMsg.run(
+    's-interactive',
+    'user',
+    '[PRIOR CONTEXT — for reference only; not a new message]\nEarlier ask\n\n[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]\n\n[CONTEXT COMPACTION — REFERENCE ONLY] Summary.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\nWhat does [END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW] mean?\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\nPlease explain.',
+    baseTs + 11.8,
   );
 
   // 6) Compaction summary merged before a /skill invocation -> keep only the skill user instruction
@@ -158,6 +178,9 @@ describe('hermes injected user-role rows (#10828)', () => {
       'Please deploy build 42 to staging.',
       'Why did [ASYNC DELEGATION COMPLETE] and [CONTEXT COMPACTION] show up in my transcript?',
       '[ASYNC DELEGATION QUESTION] Why did the worker stop?',
+      '[ASYNC DELEGATION ERROR HANDLING] How should I handle a timeout?',
+      '[CONTEXT COMPACTION QUESTION] Can you explain the format?',
+      'What does [END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW] mean?\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\nPlease explain.',
       'Roll out canary first',
     ]);
     expect(chat.messages.filter(m => m.role === 'assistant').map(m => m.text)).toEqual([

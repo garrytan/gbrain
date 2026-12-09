@@ -8,6 +8,7 @@ import {
   copyMigrationFacts,
   copyMigrationPages,
   copyPageLinksToTarget,
+  filterRemainingMigrationPages,
   copyPageToTarget,
   type MigrateManifest,
 } from '../src/commands/migrate-engine.ts';
@@ -208,6 +209,9 @@ describe('migrate-engine uppercase and non-NFC slugs (#11326)', () => {
     const drained = await drainProjections(target, { reasons: ['engine_migration', 'rebuild_failed'] });
     expect(drained.failed).toEqual([]);
     expect(drained.rebuilt).toBe(4);
+    // Lock guards must only hold the exact stored slugs, never normalized twins (no lock-order inversion with repair slug-spelling)
+    const guards = await target.executeRaw<{ slug: string }>('SELECT slug FROM page_write_guards ORDER BY slug');
+    expect(guards.map(g => g.slug)).toEqual([upperSlug, upperTarget, nfdSlug, upperOrigin].sort());
   });
 
   test('preserves facts entity_slug and source_markdown_slug join against private legacy-cased pages', async () => {
@@ -334,7 +338,7 @@ describe('migrate-engine uppercase and non-NFC slugs (#11326)', () => {
       [entitySlug, deletedSlug],
     );
     // Soft-delete notes/Deleted-Foo on source before migrating
-    await source.deletePage(deletedSlug, { sourceId: 'default' });
+    await source.executeRaw("UPDATE pages SET deleted_at = now() WHERE slug = $1 AND source_id = 'default'", [deletedSlug]);
 
     for (const slug of [entitySlug, eventSlug, liveLowerSlug]) {
       const page = await source.getPage(slug, { sourceId: 'default' });
@@ -357,5 +361,47 @@ describe('migrate-engine uppercase and non-NFC slugs (#11326)', () => {
       `SELECT p.slug, n.reason FROM needs_rederive n JOIN pages p ON p.id::text = n.derived_id WHERE n.derived_table = 'pages'`,
     );
     expect(targetMarks).toEqual([{ slug: entitySlug, reason: 'purge_hold' }]);
+
+    // Resumed migration edge case: if an earlier attempt already copied notes/Deleted-Foo to target before it was
+    // marked and soft-deleted on source, copyMigrationNeedsRederive must still install its hold on target's copy
+    // (while never attaching it to live notes/deleted-foo).
+    await withStoredSlug(deletedSlug, () =>
+      target.putPage(deletedSlug, { type: 'note', title: 'Deleted Foo', compiled_truth: 'Earlier copy', timeline: '', frontmatter: {} }, { sourceId: 'default' }),
+    );
+    const resumedMarks = await copyMigrationNeedsRederive(source, target);
+    expect(resumedMarks).toBe(2);
+    const targetMarksAfter = await target.executeRaw<{ slug: string; reason: string }>(
+      `SELECT p.slug, n.reason FROM needs_rederive n JOIN pages p ON p.id::text = n.derived_id WHERE n.derived_table = 'pages' ORDER BY p.slug`,
+    );
+    expect(targetMarksAfter).toEqual([
+      { slug: entitySlug, reason: 'purge_hold' },
+      { slug: deletedSlug, reason: 'purge_hold' },
+    ]);
+  });
+
+  test('filterRemainingMigrationPages validates exact stored slugs on v3 manifest resume and refuses lowercased leftovers', async () => {
+    const allPages = [
+      { slug: 'notes/Foo', source_id: 'default' },
+      { slug: 'notes/plain', source_id: 'default' },
+    ];
+    const completed = new Set(['notes/Foo', 'notes/plain']);
+
+    // 1) Older copier wrote lowercased notes/foo while v3 manifest recorded notes/Foo -> refuse resume
+    await target.putPage('notes/foo', { type: 'note', title: 'Foo', compiled_truth: 'Old copier row', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await target.putPage('notes/plain', { type: 'note', title: 'Plain', compiled_truth: 'Plain', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await expect(filterRemainingMigrationPages(target, allPages, completed)).rejects.toThrow(/Incompatible migration resume/);
+
+    // 2) Missing target row without a stray normalized twin -> re-queues notes/Foo for exact copy
+    await resetPgliteState(target);
+    await target.putPage('notes/plain', { type: 'note', title: 'Plain', compiled_truth: 'Plain', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    const requeued = await filterRemainingMigrationPages(target, allPages, completed);
+    expect(requeued).toEqual([{ slug: 'notes/Foo', source_id: 'default' }]);
+
+    // 3) Exact stored slug already present on target -> skipped cleanly
+    await withStoredSlug('notes/Foo', () =>
+      target.putPage('notes/Foo', { type: 'note', title: 'Foo', compiled_truth: 'Exact row', timeline: '', frontmatter: {} }, { sourceId: 'default' }),
+    );
+    const done = await filterRemainingMigrationPages(target, allPages, completed);
+    expect(done).toEqual([]);
   });
 });
