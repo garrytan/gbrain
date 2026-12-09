@@ -1,0 +1,1 @@
+- Add Agent Relay v2 dual-era MCP session control server, live-tail SSE and long-poll event streaming, single-port `--surface both` coexistence with Relay v1, and deterministic `MockDriver`.

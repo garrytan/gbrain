@@ -209,6 +209,29 @@ export class RelayV2Store {
     return stmt;
   }
 
+  /** Expose cached prepared statement lookup for sibling store-ops modules so all statements finalize on close(). */
+  prepareStatement(sql: string): ReturnType<Database['prepare']> {
+    return this.prepareCached(sql);
+  }
+
+  /** Execute an atomic write transaction inside BEGIN IMMEDIATE / COMMIT / ROLLBACK. */
+  runInImmediateTx<T>(fn: () => T): T {
+    return this.inImmediateTx(fn);
+  }
+
+  /** Execute a consistent read transaction inside BEGIN DEFERRED / COMMIT / ROLLBACK. */
+  runInReadTx<T>(fn: () => T): T {
+    return this.inReadTx(fn);
+  }
+
+  /** Return effective sanitizer options configured for a session (falling back to store defaults). */
+  getSanitizeOptsForSession(sessionId?: string): RelayV2SanitizeOpts {
+    if (sessionId) {
+      return this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
+    }
+    return this.defaultSanitizeOpts;
+  }
+
   close(): void {
     for (const stmt of this.stmtCache.values()) {
       try {

@@ -1,0 +1,712 @@
+/**
+ * Deterministic in-process MockDriver implementing SessionDriverAdapter plus a
+ * thin RelayV2LocalDriverBridge for PR 2's end-to-end start -> steer -> approve
+ * -> tail -> stop slice.
+ *
+ * Zero external npm runtime dependencies; every SQLite interaction goes through
+ * RelayV2Store / store-ops so prepared statements finalize on store.close().
+ */
+import { randomUUID } from 'node:crypto';
+import { safeHexEqual } from '../../core/timing-safe.ts';
+import { mintRelayV2BearerToken } from '../grants.ts';
+import type { RelayV2Store } from '../store.ts';
+import {
+  ackStartCommandAndScrubToken,
+  confirmSessionCancelled,
+  createSessionApproval,
+  markApprovalDelivered,
+  storeVerifiedArtifactInStore,
+} from '../store-ops.ts';
+import type {
+  RelayV2IsolationLevel,
+  RelayV2SessionRecord,
+  RelayV2WorkerTrustTier,
+} from '../types.ts';
+import type {
+  DriverApprovalRequest,
+  DriverApprovalResolution,
+  DriverCapabilities,
+  DriverCheckpointExport,
+  DriverResumeRequest,
+  DriverSessionHandle,
+  DriverStartRequest,
+  DriverSteerRequest,
+  DriverSteerResult,
+  NormalizedEventSink,
+  ReconcileResult,
+  SessionDriverAdapter,
+} from './types.ts';
+
+export interface MockDriverScenario {
+  /** Delta chunks emitted for each turn before message.complete. */
+  deltaChunks?: (prompt: string, turnIndex: number) => string[];
+  /** Leave the turn open (running without message.complete) to test message.in_progress / steer_now. */
+  leaveTurnOpen?: boolean;
+  /** Optional approval request triggered on start (before completing the turn). */
+  approvalOnStart?: (req: DriverStartRequest) => DriverApprovalRequest | null;
+  /** Optional plan steps emitted as plan.update on start. */
+  planOnStart?: (req: DriverStartRequest) => Record<string, unknown> | null;
+  /** Optional artifact content recorded on start. */
+  artifactOnStart?: (req: DriverStartRequest) => { artifact_ref: string; kind: 'tool_output' | 'diff'; content: string } | null;
+  /** Optional per-chunk delay in ms (default 0 for deterministic instant runs). */
+  chunkDelayMs?: number;
+}
+
+export interface MockDriverOptions {
+  driver_id?: string;
+  harness_id?: string;
+  harness_version?: string;
+  protocol_version?: string;
+  capabilities?: Partial<DriverCapabilities>;
+  scenario?: MockDriverScenario;
+}
+
+interface ActiveMockSession {
+  handle: DriverSessionHandle;
+  sink: NormalizedEventSink;
+  turnCount: number;
+  activeTurnId: string | null;
+  activeItemId: string | null;
+  status: 'running' | 'idle' | 'stopped';
+  pendingApprovals: Map<string, { approvalId: string; nativeRequestId: string; canonicalSha256?: string }>;
+  queuedSteers: DriverSteerRequest[];
+  stopped: boolean;
+}
+
+export class MockDriver implements SessionDriverAdapter {
+  readonly driver_id: string;
+  readonly harness_id: string;
+  private readonly caps: DriverCapabilities;
+  private readonly scenario: MockDriverScenario;
+  private readonly sessions = new Map<string, ActiveMockSession>();
+  private readonly nativeToSession = new Map<string, string>();
+  private readonly appliedCommandKeys = new Set<string>();
+  private readonly recordedCanonicalHashes = new Map<string, string>();
+
+  constructor(opts: MockDriverOptions = {}) {
+    this.driver_id = opts.driver_id ?? 'mock';
+    this.harness_id = opts.harness_id ?? 'mock';
+    this.scenario = opts.scenario ?? {};
+    this.caps = {
+      driver_id: this.driver_id,
+      harness_id: this.harness_id,
+      harness_version: opts.harness_version ?? '1.0.0-mock',
+      protocol_version: opts.protocol_version ?? 'mock-v1',
+      supports_proven_mid_turn_steer: true,
+      supports_queued_prompt: true,
+      supports_interrupt_turn: true,
+      supports_approvals: true,
+      can_enforce_approvals: false,
+      supports_elicitation_form: true,
+      supports_elicitation_url: true,
+      supports_native_resume: true,
+      supports_native_reconcile: true,
+      supports_diff_snapshot: true,
+      ...(opts.capabilities ?? {}),
+    };
+  }
+
+  /** Record the authoritative canonical_action_sha256 for a pending approval so resolveApproval can re-verify it. */
+  registerPendingApprovalHash(nativeRequestId: string, canonicalSha256: string): void {
+    this.recordedCanonicalHashes.set(nativeRequestId, canonicalSha256);
+  }
+
+  async probe(): Promise<DriverCapabilities> {
+    return { ...this.caps };
+  }
+
+  private async runTurn(state: ActiveMockSession, initialPrompt: string): Promise<void> {
+    let nextPrompt: string | undefined = initialPrompt;
+    while (nextPrompt !== undefined && !state.stopped) {
+      const promptText = nextPrompt;
+      nextPrompt = undefined;
+      state.turnCount += 1;
+      const turnId = 'turn_' + state.turnCount;
+      const itemId = 'item_' + state.turnCount;
+      state.activeTurnId = turnId;
+      state.activeItemId = itemId;
+      state.status = 'running';
+
+      await state.sink.emit({
+        event_id: 'ev_state_run_' + state.handle.session_id + '_' + state.turnCount,
+        kind: 'session.state',
+        turn_id: turnId,
+        payload: { status: 'running', turn_id: turnId },
+      });
+
+      const chunks = this.scenario.deltaChunks
+        ? this.scenario.deltaChunks(promptText, state.turnCount)
+        : ['Mock response to: ', promptText];
+
+      let offset = 0;
+      let accumulated = '';
+      for (let i = 0; i < chunks.length; i++) {
+        if (state.stopped) return;
+        const chunk = chunks[i]!;
+        if (this.scenario.chunkDelayMs && this.scenario.chunkDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, this.scenario.chunkDelayMs));
+        }
+        if (state.stopped) return;
+        await state.sink.emit({
+          event_id: 'ev_delta_' + state.handle.session_id + '_' + state.turnCount + '_' + i,
+          kind: 'message.delta',
+          turn_id: turnId,
+          item_id: itemId,
+          payload: { delta: chunk, delta_offset: offset, turn_id: turnId, item_id: itemId },
+        });
+        offset += Buffer.byteLength(chunk, 'utf8');
+        accumulated += chunk;
+      }
+
+      if (this.scenario.leaveTurnOpen) {
+        return;
+      }
+
+      if (state.stopped) return;
+      await state.sink.emit({
+        event_id: 'ev_complete_' + state.handle.session_id + '_' + state.turnCount,
+        kind: 'message.complete',
+        turn_id: turnId,
+        item_id: itemId,
+        payload: { text: accumulated, turn_id: turnId, item_id: itemId },
+      });
+      state.status = 'idle';
+      state.activeTurnId = null;
+      state.activeItemId = null;
+      await state.sink.emit({
+        event_id: 'ev_state_idle_' + state.handle.session_id + '_' + state.turnCount,
+        kind: 'session.state',
+        turn_id: turnId,
+        payload: { status: 'idle', turn_id: turnId },
+      });
+
+      // Drain accepted queued steers in FIFO order once the active turn completes.
+      if (!state.stopped && state.queuedSteers.length > 0) {
+        const queued = state.queuedSteers.shift()!;
+        nextPrompt = queued.text;
+      }
+    }
+  }
+
+  async startSession(req: DriverStartRequest, sink: NormalizedEventSink): Promise<DriverSessionHandle> {
+    const nativeSessionId = 'mock_native_' + randomUUID().replace(/-/g, '').slice(0, 12);
+    const handle: DriverSessionHandle = {
+      session_id: req.session_id,
+      driver_id: this.driver_id,
+      harness_id: req.harness_id,
+      native_session_id: nativeSessionId,
+      lease_epoch: req.lease_epoch,
+      worker_incarnation_id: req.worker_incarnation_id,
+      workspace_root: req.workspace_root,
+    };
+    const state: ActiveMockSession = {
+      handle,
+      sink,
+      turnCount: 0,
+      activeTurnId: null,
+      activeItemId: null,
+      status: 'running',
+      pendingApprovals: new Map(),
+      queuedSteers: [],
+      stopped: false,
+    };
+    this.sessions.set(req.session_id, state);
+    this.nativeToSession.set(nativeSessionId, req.session_id);
+    this.appliedCommandKeys.add(req.idempotency_key);
+
+    if (this.scenario.planOnStart) {
+      const plan = this.scenario.planOnStart(req);
+      if (plan) {
+        await sink.emit({
+          event_id: 'ev_plan_' + req.session_id,
+          kind: 'plan.update',
+          payload: plan,
+        });
+      }
+    }
+
+    if (this.scenario.artifactOnStart && sink.recordArtifact) {
+      const art = this.scenario.artifactOnStart(req);
+      if (art) await sink.recordArtifact(art);
+    }
+
+    const approvalReq = this.scenario.approvalOnStart ? this.scenario.approvalOnStart(req) : null;
+    if (approvalReq) {
+      state.turnCount = 1;
+      state.activeTurnId = 'turn_1';
+      state.activeItemId = 'item_1';
+      state.status = 'running';
+      await sink.emit({
+        event_id: 'ev_state_run_' + req.session_id + '_1',
+        kind: 'session.state',
+        turn_id: 'turn_1',
+        payload: { status: 'running', turn_id: 'turn_1' },
+      });
+      const approvalId = await sink.requestApproval({
+        ...approvalReq,
+        turn_id: approvalReq.turn_id ?? 'turn_1',
+        item_id: approvalReq.item_id ?? 'item_1',
+      });
+      state.pendingApprovals.set(approvalReq.native_request_id, {
+        approvalId,
+        nativeRequestId: approvalReq.native_request_id,
+        canonicalSha256: this.recordedCanonicalHashes.get(approvalReq.native_request_id),
+      });
+      return handle;
+    }
+
+    await this.runTurn(state, req.prompt);
+    return handle;
+  }
+
+  async resumeSession(req: DriverResumeRequest, sink: NormalizedEventSink): Promise<DriverSessionHandle> {
+    const handle: DriverSessionHandle = {
+      session_id: req.session_id,
+      driver_id: this.driver_id,
+      harness_id: req.harness_id,
+      native_session_id: req.native_session_id,
+      lease_epoch: req.lease_epoch,
+      worker_incarnation_id: req.worker_incarnation_id,
+      workspace_root: req.workspace_root,
+    };
+    const existing = this.sessions.get(req.session_id);
+    const state: ActiveMockSession = existing ?? {
+      handle,
+      sink,
+      turnCount: 0,
+      activeTurnId: null,
+      activeItemId: null,
+      status: 'idle',
+      pendingApprovals: new Map(),
+      queuedSteers: [],
+      stopped: false,
+    };
+    state.handle = handle;
+    state.sink = sink;
+    state.stopped = false;
+    this.sessions.set(req.session_id, state);
+    this.nativeToSession.set(req.native_session_id, req.session_id);
+    if (req.prompt) await this.runTurn(state, req.prompt);
+    return handle;
+  }
+
+  async reconcileSession(
+    nativeSessionId: string | null,
+    commandIdempotencyKey: string | null,
+  ): Promise<ReconcileResult> {
+    if (!nativeSessionId) return { outcome: 'native_not_found', native_session_id: null };
+    const sid = this.nativeToSession.get(nativeSessionId);
+    const state = sid ? this.sessions.get(sid) : undefined;
+    if (!state || state.stopped) return { outcome: 'native_not_found', native_session_id: nativeSessionId };
+    if (state.status === 'running') return { outcome: 'native_running', native_session_id: nativeSessionId };
+    if (commandIdempotencyKey && this.appliedCommandKeys.has(commandIdempotencyKey)) {
+      return { outcome: 'native_idle_applied', native_session_id: nativeSessionId };
+    }
+    return { outcome: 'native_idle_not_applied', native_session_id: nativeSessionId };
+  }
+
+  async steer(handle: DriverSessionHandle, req: DriverSteerRequest): Promise<DriverSteerResult> {
+    const state = this.sessions.get(handle.session_id);
+    if (!state || state.stopped) throw new Error('Mock session is not active: ' + handle.session_id);
+    this.appliedCommandKeys.add(req.idempotency_key);
+
+    if (state.status === 'running') {
+      if (req.mode === 'steer_now' || (req.mode === 'auto' && this.caps.supports_proven_mid_turn_steer)) {
+        if (!this.caps.supports_proven_mid_turn_steer) {
+          throw new Error('steer_now_unsupported');
+        }
+        const turnId = state.activeTurnId ?? 'turn_' + state.turnCount;
+        const itemId = state.activeItemId ?? 'item_' + state.turnCount;
+        await state.sink.emit({
+          event_id: 'ev_steer_' + handle.session_id + '_' + req.idempotency_key,
+          kind: 'message.delta',
+          turn_id: turnId,
+          item_id: itemId,
+          payload: { delta: ' [steered: ' + req.text + ']', turn_id: turnId, item_id: itemId },
+        });
+        return { ack_state: 'accepted_proven', outcome: 'steered_mid_turn', native_turn_id: turnId };
+      }
+      if (req.mode === 'interrupt_and_steer') {
+        await this.interruptTurn(handle);
+        await this.runTurn(state, req.text);
+        return { ack_state: 'completed', outcome: 'started_new_turn', native_turn_id: 'turn_' + state.turnCount };
+      }
+      state.queuedSteers.push(req);
+      return { ack_state: 'accepted_proven', outcome: 'accepted_queued' };
+    }
+
+    await this.runTurn(state, req.text);
+    return { ack_state: 'completed', outcome: 'started_new_turn', native_turn_id: 'turn_' + state.turnCount };
+  }
+
+  async resolveApproval(handle: DriverSessionHandle, req: DriverApprovalResolution): Promise<void> {
+    const state = this.sessions.get(handle.session_id);
+    if (!state || state.stopped) throw new Error('Mock session is not active: ' + handle.session_id);
+    const pending = state.pendingApprovals.get(req.native_request_id);
+    if (!pending) throw new Error('No live pending approval for native_request_id: ' + req.native_request_id);
+    const expectedHash = pending.canonicalSha256 ?? this.recordedCanonicalHashes.get(req.native_request_id);
+    if (expectedHash && !safeHexEqual(expectedHash, req.canonical_action_sha256)) {
+      throw new Error('canonical_action_sha256 mismatch at driver delivery');
+    }
+    state.pendingApprovals.delete(req.native_request_id);
+    await state.sink.emit({
+      event_id: 'ev_apr_res_' + req.approval_id,
+      kind: 'approval.resolved',
+      turn_id: state.activeTurnId,
+      item_id: state.activeItemId,
+      payload: {
+        approval_id: req.approval_id,
+        native_request_id: req.native_request_id,
+        decision: req.decision,
+        canonical_action_sha256: req.canonical_action_sha256,
+      },
+    });
+    const finalText = req.decision === 'approve' ? 'Approved action executed.' : 'Action denied by approver.';
+    await state.sink.emit({
+      event_id: 'ev_complete_apr_' + req.approval_id,
+      kind: 'message.complete',
+      turn_id: state.activeTurnId,
+      item_id: state.activeItemId,
+      payload: { text: finalText, turn_id: state.activeTurnId, item_id: state.activeItemId },
+    });
+    state.status = 'idle';
+    state.activeTurnId = null;
+    state.activeItemId = null;
+    await state.sink.emit({
+      event_id: 'ev_state_idle_apr_' + req.approval_id,
+      kind: 'session.state',
+      payload: { status: 'idle' },
+    });
+  }
+
+  async interruptTurn(handle: DriverSessionHandle): Promise<void> {
+    const state = this.sessions.get(handle.session_id);
+    if (!state || state.stopped) return;
+    state.pendingApprovals.clear();
+    state.status = 'idle';
+    state.activeTurnId = null;
+    state.activeItemId = null;
+    await state.sink.emit({
+      event_id: 'ev_interrupt_' + handle.session_id + '_' + Date.now(),
+      kind: 'session.state',
+      payload: { status: 'idle', interrupted: true },
+    });
+  }
+
+  async quiesceAndStop(
+    handle: DriverSessionHandle,
+    opts: { tree: boolean; reason?: string },
+  ): Promise<{ quiesced: boolean; exited_pids?: number[]; native_receipt?: string }> {
+    const state = this.sessions.get(handle.session_id);
+    if (state) {
+      state.stopped = true;
+      state.status = 'stopped';
+      state.pendingApprovals.clear();
+      state.queuedSteers = [];
+    }
+    return {
+      quiesced: true,
+      exited_pids: [],
+      native_receipt: 'mock_quiesced:' + handle.native_session_id + ':' + (opts.reason ?? 'stop'),
+    };
+  }
+
+  async exportCheckpoint(handle: DriverSessionHandle): Promise<DriverCheckpointExport> {
+    return {
+      native_session_id: handle.native_session_id,
+      exported_at: new Date().toISOString(),
+      transcript_summary: 'mock checkpoint for ' + handle.session_id,
+    };
+  }
+
+  async close(): Promise<void> {
+    for (const state of this.sessions.values()) {
+      state.stopped = true;
+      state.status = 'stopped';
+      state.pendingApprovals.clear();
+    }
+    this.sessions.clear();
+  }
+}
+
+export interface RelayV2DriverStartExecutionOpts {
+  mcp_passthrough_profile?: string;
+  injected_relay_grant_token?: string;
+}
+
+export interface RelayV2DriverExecutionBridge {
+  target_id: string;
+  driver: SessionDriverAdapter;
+  onSessionStarted(
+    session: RelayV2SessionRecord,
+    commandId: string,
+    prompt: string,
+    idempotencyKey: string,
+    execOpts?: RelayV2DriverStartExecutionOpts,
+  ): Promise<void>;
+  onSessionSteered(session: RelayV2SessionRecord, commandId: string, req: DriverSteerRequest): Promise<DriverSteerResult | null>;
+  onApprovalResolved(session: RelayV2SessionRecord, commandId: string, res: DriverApprovalResolution): Promise<void>;
+  onSessionStopped(session: RelayV2SessionRecord, commandId: string, mode: 'interrupt_turn' | 'stop_session', reason?: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface CreateLocalMockBridgeOpts {
+  store: RelayV2Store;
+  driver: SessionDriverAdapter;
+  target_id?: string;
+  label?: string;
+  isolation_level?: RelayV2IsolationLevel;
+  trust_tier?: RelayV2WorkerTrustTier;
+  harnesses?: string[];
+  notifySession?: (sessionId: string) => void;
+}
+
+/** Register a local in-process SessionDriverAdapter as an online target and bridge Core commands to it. */
+export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): Promise<RelayV2DriverExecutionBridge> {
+  const targetId = opts.target_id ?? 'local-mock';
+  const caps = await opts.driver.probe();
+  const isolationLevel: RelayV2IsolationLevel = opts.isolation_level ?? (caps.can_enforce_approvals ? 'os_isolated' : 'same_uid_advisory');
+  const trustTier: RelayV2WorkerTrustTier = opts.trust_tier ?? (isolationLevel === 'os_isolated' ? 'sandboxed' : 'owner_only');
+  const workerIncarnationId = 'inc_' + randomUUID().replace(/-/g, '').slice(0, 12);
+
+  const existingTarget = opts.store.getTarget(targetId);
+  let workerGrantId = existingTarget?.grant_id;
+  const existingGrant = workerGrantId ? opts.store.getGrantById(workerGrantId) : null;
+  const grantUsable =
+    existingGrant !== null &&
+    existingGrant.revoked_at === null &&
+    Date.parse(existingGrant.expires_at) > Date.now() + 60_000;
+  if (!grantUsable) {
+    const minted = mintRelayV2BearerToken();
+    const now = new Date();
+    const workerGrant = opts.store.createGrant({
+      principal_id: 'system:local-bridge',
+      label: 'local-bridge:' + targetId,
+      role: 'worker',
+      token_sha256: minted.token_sha256,
+      require_route: 'loopback',
+      bound_target_id: targetId,
+      max_isolation_level: isolationLevel,
+      worker_trust_tier: trustTier,
+      scopes: ['worker:execute'],
+      allowed_targets: [targetId],
+      allowed_harnesses: opts.harnesses ?? [caps.harness_id],
+      created_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + 30 * 86_400_000).toISOString(),
+    });
+    workerGrantId = workerGrant.grant_id;
+  }
+
+  opts.store.upsertTarget({
+    target_id: targetId,
+    grant_id: workerGrantId!,
+    label: opts.label ?? 'Local Mock Driver (' + caps.driver_id + ')',
+    kind: 'local_host',
+    isolation_level: isolationLevel,
+    trust_tier: trustTier,
+    can_enforce_approvals: caps.can_enforce_approvals,
+    allowed_workspace_roots: [],
+    worker_incarnation_id: workerIncarnationId,
+    drivers: [caps],
+    harnesses: opts.harnesses ?? [caps.harness_id],
+    transport: 'uds',
+    status: 'online',
+  });
+
+  const handles = new Map<string, DriverSessionHandle>();
+  let bridgeClosed = false;
+
+  const renewLeaseIfOwned = (sessionId: string, leaseEpoch: number): void => {
+    if (bridgeClosed) return;
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const newLeaseExpiresAt = new Date(now + 30_000).toISOString();
+    try {
+      opts.store
+        .prepareStatement(
+          "UPDATE relay_v2_sessions SET lease_expires_at = ?, updated_at = ? WHERE session_id = ? AND lease_owner_target_id = ? AND lease_epoch = ? AND status NOT IN ('completed', 'failed', 'cancelled')",
+        )
+        .run(newLeaseExpiresAt, nowIso, sessionId, targetId, leaseEpoch);
+    } catch { // silent-read-ok: store may already be closed during teardown
+    }
+  };
+
+  const leaseTimer = setInterval(() => {
+    if (bridgeClosed) return;
+    for (const handle of handles.values()) {
+      renewLeaseIfOwned(handle.session_id, handle.lease_epoch);
+    }
+    try {
+      opts.store
+        .prepareStatement("UPDATE relay_v2_targets SET last_seen_at = ? WHERE target_id = ? AND status = 'online'")
+        .run(new Date().toISOString(), targetId);
+    } catch { // silent-read-ok: store may already be closed during teardown
+    }
+  }, 10_000);
+  if (typeof leaseTimer.unref === 'function') leaseTimer.unref();
+
+  const buildSink = (session: RelayV2SessionRecord): NormalizedEventSink => ({
+    emit: async (ev) => {
+      if (handles.has(session.session_id)) {
+        renewLeaseIfOwned(session.session_id, session.lease_epoch);
+      }
+      const payloadJson = ev.payload === null ? null : JSON.stringify(ev.payload);
+      opts.store.appendEvents(session.session_id, session.lease_epoch, [
+        {
+          event_id: ev.event_id,
+          ts: ev.ts ?? new Date().toISOString(),
+          kind: ev.kind,
+          turn_id: ev.turn_id ?? null,
+          item_id: ev.item_id ?? null,
+          payload_json: payloadJson,
+          redacted: ev.redacted,
+        },
+      ]);
+      if (ev.kind === 'session.state' && ev.payload && typeof ev.payload.status === 'string') {
+        const nextStatus = ev.payload.status;
+        const current = opts.store.getSession(session.session_id);
+        if (current && (current.status === 'starting' || current.status === 'running' || current.status === 'idle')) {
+          if (nextStatus === 'running' || nextStatus === 'idle' || nextStatus === 'completed' || nextStatus === 'failed') {
+            opts.store.updateSessionStatus(session.session_id, nextStatus);
+            if (nextStatus === 'completed' || nextStatus === 'failed') {
+              handles.delete(session.session_id);
+            }
+          }
+        }
+      }
+      opts.notifySession?.(session.session_id);
+    },
+    requestApproval: async (req) => {
+      const created = createSessionApproval(opts.store, {
+        session_id: session.session_id,
+        lease_epoch: session.lease_epoch,
+        worker_incarnation_id: workerIncarnationId,
+        native_request_id: req.native_request_id,
+        action_kind: req.action_kind,
+        action: req.action,
+        display_title: req.display_title,
+        display_summary: req.display_summary,
+        form_schema: req.form_schema ?? null,
+        expires_at: req.expires_at,
+        turn_id: req.turn_id ?? null,
+        item_id: req.item_id ?? null,
+      });
+      if (opts.driver instanceof MockDriver) {
+        opts.driver.registerPendingApprovalHash(req.native_request_id, created.approval.canonical_action_sha256);
+      }
+      opts.notifySession?.(session.session_id);
+      return created.approval.approval_id;
+    },
+    recordArtifact: async (artifact) => {
+      storeVerifiedArtifactInStore(opts.store, {
+        session_id: session.session_id,
+        artifact_ref: artifact.artifact_ref,
+        kind: artifact.kind,
+        parts: [artifact.content],
+      });
+      opts.notifySession?.(session.session_id);
+    },
+  });
+
+  return {
+    target_id: targetId,
+    driver: opts.driver,
+    async onSessionStarted(session, commandId, prompt, idempotencyKey, execOpts) {
+      const wsMeta = session.workspace_meta ?? {};
+      const branch = typeof wsMeta.branch === 'string' && wsMeta.branch.trim() ? wsMeta.branch.trim() : undefined;
+      const relSubdirRaw = wsMeta.rel_subdir ?? wsMeta.relative_subdir;
+      const relSubdir = typeof relSubdirRaw === 'string' && relSubdirRaw.trim() ? relSubdirRaw.trim() : undefined;
+      const handle = await opts.driver.startSession(
+        {
+          session_id: session.session_id,
+          lease_epoch: session.lease_epoch,
+          worker_incarnation_id: workerIncarnationId,
+          harness_id: session.harness_id,
+          prompt,
+          title: session.title,
+          workspace_handle: session.workspace_handle,
+          branch,
+          rel_subdir: relSubdir,
+          approval_policy: session.approval_policy,
+          require_enforced_approvals: session.require_enforced_approvals,
+          mcp_passthrough_profile: execOpts?.mcp_passthrough_profile,
+          injected_relay_grant_token: execOpts?.injected_relay_grant_token,
+          idempotency_key: idempotencyKey,
+        },
+        buildSink(session),
+      );
+      handles.set(session.session_id, handle);
+      ackStartCommandAndScrubToken(opts.store, commandId, handle.native_session_id);
+      opts.notifySession?.(session.session_id);
+    },
+    async onSessionSteered(session, commandId, req) {
+      const handle = handles.get(session.session_id);
+      if (!handle) return null;
+      renewLeaseIfOwned(session.session_id, session.lease_epoch);
+      const res = await opts.driver.steer(handle, req);
+      opts.store
+        .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', result_json = ?, updated_at = ? WHERE command_id = ?")
+        .run(JSON.stringify(res), new Date().toISOString(), commandId);
+      opts.notifySession?.(session.session_id);
+      return res;
+    },
+    async onApprovalResolved(session, commandId, res) {
+      const handle = handles.get(session.session_id);
+      if (!handle) return;
+      renewLeaseIfOwned(session.session_id, session.lease_epoch);
+      await opts.driver.resolveApproval(handle, res);
+      markApprovalDelivered(opts.store, res.approval_id, commandId);
+      opts.notifySession?.(session.session_id);
+    },
+    async onSessionStopped(session, commandId, mode, reason) {
+      const handle = handles.get(session.session_id);
+      if (mode === 'interrupt_turn') {
+        if (!handle) return;
+        renewLeaseIfOwned(session.session_id, session.lease_epoch);
+        await opts.driver.interruptTurn(handle);
+        opts.store
+          .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', updated_at = ? WHERE command_id = ?")
+          .run(new Date().toISOString(), commandId);
+      } else {
+        let confirmedQuiesced = false;
+        if (handle) {
+          const stopRes = await opts.driver.quiesceAndStop(handle, { tree: false, reason });
+          if (stopRes.quiesced) {
+            handles.delete(session.session_id);
+            confirmedQuiesced = true;
+          }
+        } else {
+          const rec = await opts.driver.reconcileSession(session.native_session_id, null);
+          if (rec.outcome === 'native_not_found') {
+            confirmedQuiesced = true;
+          }
+        }
+        if (confirmedQuiesced) {
+          renewLeaseIfOwned(session.session_id, session.lease_epoch);
+          confirmSessionCancelled(opts.store, session.session_id, { reason, commandId });
+          opts.store.appendEvents(session.session_id, session.lease_epoch, [
+            {
+              event_id: 'ev_stopped_' + commandId,
+              ts: new Date().toISOString(),
+              kind: 'session.state',
+              payload_json: JSON.stringify({ status: 'cancelled', reason: reason ?? 'stopped' }),
+            },
+          ]);
+        }
+      }
+      opts.notifySession?.(session.session_id);
+    },
+    async close() {
+      bridgeClosed = true;
+      clearInterval(leaseTimer);
+      handles.clear();
+      try {
+        opts.store
+          .prepareStatement("UPDATE relay_v2_targets SET status = 'offline', last_seen_at = ? WHERE target_id = ?")
+          .run(new Date().toISOString(), targetId);
+      } catch { // silent-read-ok: store may already be closed
+      }
+      await opts.driver.close();
+    },
+  };
+}
