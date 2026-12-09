@@ -46,5 +46,5 @@ export async function readSourceCheckoutRoot(exec: HoldRead, sourceId: string, h
 export async function readUnembeddedPageSummary(exec: HoldRead, sourceId: string, column: string): Promise<UnembeddedPageSummary> {
   const { text, params } = renderFragment(unembeddedPageSummaryFragment(sourceId, column));
   const [row] = await exec.executeRaw<UnembeddedPageSummary>(text, params);
-  return row ?? { pages: 0, oldest: null, held: 0 };
+  return row ? { ...row, pages: Number(row.pages), held: Number(row.held) } : { pages: 0, oldest: null, held: 0 };
 }

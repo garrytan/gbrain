@@ -11,6 +11,7 @@ import { RETRACTION } from '../../src/core/search/retraction-cues.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { seedInto } from '../helpers/shadow-seed-fixture.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { parityArms } from './harness.ts';
 import { loadRustArmAddon, rustArmRequested } from './rust-arm.ts';
 
 const slug = 'notes/derived-note';
@@ -80,4 +81,17 @@ for (const backend of testBackends()) describe(`Part 5 global lineage closure [$
       }
     });
   });
+});
+
+const { parityTest } = parityArms(testBackends());
+parityTest('lineage readers preserve an ordinary populated note without owner-only marks', {
+  methods: ['putPage', 'scanExactBatch', 'listWantedPages', 'matchSavedFacts', 'listUnattributedFacts'],
+}, async engine => {
+  await engine.putPage('notes/control', { type: 'note', title: 'Control', compiled_truth: 'alpha control body' });
+  const scanned = await reads[0]![1](engine) as Array<{ slug: string }>;
+  expect(scanned.map(row => row.slug)).toContain('notes/control');
+  expect(await reads[1]![1](engine)).toEqual({ total: 0, rows: [] });
+  expect(await reads[2]![1](engine)).toEqual([]);
+  expect(await reads[3]![1](engine)).toEqual([]);
+  return { slugs: scanned.map(row => row.slug) };
 });

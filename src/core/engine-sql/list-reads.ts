@@ -26,7 +26,7 @@ export async function readChatCensusRows(raw: EngineRawRead, sourceIds: readonly
   const chat = bindParam(params, [...chatTypes]);
   const sources = bindParam(params, [...sourceIds]);
   const dm = bindParam(params, [...dmTypes]);
-  return raw<ChatCensusRow>(
+  const rows = await raw<ChatCensusRow>(
     `SELECT p.source_id, count(*) AS chat_pages,
             count(DISTINCT CASE WHEN p.type = ANY(${dm}::text[]) THEN 'dm:' || p.slug
               ELSE COALESCE(NULLIF(p.frontmatter->>'channel', ''), NULLIF(p.frontmatter->>'chat', ''), NULLIF(p.frontmatter->>'conversation', ''),
@@ -37,4 +37,5 @@ export async function readChatCensusRows(raw: EngineRawRead, sourceIds: readonly
       GROUP BY p.source_id ORDER BY p.source_id COLLATE "C"`,
     params,
   );
+  return rows.map(row => ({ ...row, chat_pages: Number(row.chat_pages), channels: Number(row.channels) }));
 }

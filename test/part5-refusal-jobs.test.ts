@@ -10,6 +10,9 @@ import { requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { openRustBrain, removeBrainDir, rustArmRequested, type RustBrainDir } from './engine-parity/rust-arm.ts';
 
 const productRequested = process.env.PART5_REFUSAL_JOBS_PRODUCT === '1';
+if (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' && !productRequested) {
+  throw new Error('Required jobs lane needs PART5_REFUSAL_JOBS_PRODUCT=1; refusing to skip');
+}
 const postgresUrl = productRequested ? requirePostgresTestDatabase() : null;
 if (productRequested && !rustArmRequested()) {
   throw new Error('PART5_REFUSAL_JOBS_PRODUCT=1 requires GBRAIN_TEST_RUST_ARM=1; requested product arms never skip');
@@ -196,6 +199,9 @@ describe.skipIf(!productRequested)('Part 5 historical jobs product boundaries', 
     await resetQueueTables(postgres);
     await assertRepresentativeSqlWrites(pglite);
     await assertRepresentativeSqlWrites(postgres);
+  }, 60_000);
+
+  test('populated Rust jobs refuse representative mutations before any write', async () => {
     await assertRustWritesRefuseBeforeWork(rust);
   }, 60_000);
 });

@@ -14,7 +14,9 @@ parityTest('unembedded summaries count populated embedding holds only in the sel
     await engine.holdPageEmbedding(Number(page.id), 'call_import');
   }
   const summary = await engine.readUnembeddedPageSummary('default', 'embedding');
-  expect(Number(summary.held)).toBe(1);
+  expect(typeof summary.pages).toBe('number');
+  expect(typeof summary.held).toBe('number');
+  expect(summary.held).toBe(1);
   expect(Number((await engine.readUnembeddedPageSummary('missing', 'embedding')).held)).toBe(0);
   return { held: Number(summary.held) };
 });
