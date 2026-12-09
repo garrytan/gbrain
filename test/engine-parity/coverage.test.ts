@@ -49,10 +49,10 @@ describe('engine parity coverage list', () => {
   });
 
   test('a truly missing method remains absent and fails the census', () => {
-    const methods = interfaceMethods();
+    const methods = interfaceMethods([]);
     expect(methods).not.toContain('trulyMissingReceiptProbe');
-    const withoutReceipt = methods.filter((name) => name !== 'readPeoplePromotionReceipt');
-    expect(() => buildCoverage(withoutReceipt)).toThrow('not in BrainEngine: readPeoplePromotionReceipt');
+    expect(methods).not.toContain('readPeoplePromotionReceipt');
+    expect(() => buildCoverage(methods)).toThrow('not in BrainEngine: readPeoplePromotionReceipt');
   });
 
   test('every parity case declares at least one method, with no duplicates', () => {
