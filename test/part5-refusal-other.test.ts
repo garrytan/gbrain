@@ -178,6 +178,43 @@ describe.skipIf(!productRequested)('Part 5 legacy refusal product paths', () => 
     expectRawSqlMember(await refusalOf(() => reembedding(rust.engine, [{ entry: { page_id: 1 } }] as never)), 'listContextualRetrievalModes');
   });
 
+  test('seeded legacy queries reach their SQL branches and retain exact Rust losses', async () => {
+    const scope = { brain_id: 'part5-fixture', source_ids: ['default'] };
+    for (const engine of [sql, postgres]) {
+      const [old] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages(source_id,slug,type,title,compiled_truth,frontmatter)
+        VALUES('default','part5/frontmatter-old','note','old','fixture','{"id":"shared-part5"}'::jsonb) RETURNING id`);
+      await engine.executeRaw(`INSERT INTO pages(source_id,slug,type,title,compiled_truth,frontmatter)
+        VALUES('default','part5/frontmatter-sibling','note','sibling','fixture','{"id":"shared-part5"}'::jsonb),
+          ('default','part5/frontmatter-other','note','other','fixture','{"id":"other-part5"}'::jsonb)`);
+      expect(await listLivePagesSharingFrontmatterId(engine, 'default', old!.id)).toEqual([{ slug: 'part5/frontmatter-sibling' }]);
+
+      const [restore] = await engine.executeRaw<{ id: number; revision: string }>(`INSERT INTO pages(source_id,slug,type,title,compiled_truth,frontmatter)
+        VALUES('default','part5/restore','note','restore','fixture','{}'::jsonb) RETURNING id, knowledge_revision::text AS revision`);
+      const ledger = { path: '', unreadable: 0, record() {}, lines: [{ at: '2026-01-01T00:00:00Z', brain_id: scope.brain_id, source_id: 'default', slug: 'part5/restore', page_id: restore!.id,
+        revision_before: restore!.revision, request_id: 'part5-restore', removed: { access: 'private' }, phase: 'intent' }] };
+      expect((await planRestore(engine, scope, { source_ids: ['default'], class: 'restore' }, ledger)).entries).toEqual([
+        expect.objectContaining({ page_id: restore!.id, slug: 'part5/restore', labels: { access: 'private' } }),
+      ]);
+
+      const [cleared] = await engine.executeRaw<{ id: number; revision: string }>(`INSERT INTO pages(source_id,slug,type,title,compiled_truth,frontmatter)
+        VALUES('default','part5/clear-origin','note','origin','fixture','{"access":"private","visibility":"private"}'::jsonb) RETURNING id, knowledge_revision::text AS revision`);
+      const [dependent] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages(source_id,slug,type,title,compiled_truth,frontmatter)
+        VALUES('default','part5/clear-dependent','note','dependent','fixture','{"derived_from":"part5/clear-origin"}'::jsonb) RETURNING id`);
+      const clear = { mode: 'clear' as const, class: 'alias-and-visibility' as const, brain_id: scope.brain_id, source_id: 'default', slug: 'part5/clear-origin', page_id: cleared!.id,
+        revision: cleared!.revision, labels: { access: 'private', visibility: 'private' }, chars: 0, selection: { source_ids: ['default'], class: 'alias-and-visibility' as const } };
+      expect(await windowDependents(engine, [clear] as never)).toEqual({ counts: { derived_from: 1, atom: 0, concept: 0, life_chronicle: 0 }, exposes: new Map([[cleared!.id, [dependent!.id]]]) });
+
+      const [modePage] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages(source_id,slug,type,title,compiled_truth,contextual_retrieval_mode)
+        VALUES('default','part5/synopsis','note','synopsis','fixture','per_chunk_synopsis') RETURNING id`);
+      const item = { entry: { page_id: modePage!.id } } as never;
+      expect(await reembedding(engine, [item])).toEqual([item]);
+    }
+    expectRawSqlMember(await refusalOf(() => listLivePagesSharingFrontmatterId(rust.engine, 'default', 1)), 'listLivePagesSharingFrontmatterId');
+    expectRawSqlMember(await refusalOf(() => planRestore(rust.engine, scope, { source_ids: ['default'], class: 'restore' }, { path: '', unreadable: 0, record() {}, lines: [{ brain_id: scope.brain_id, source_id: 'default', slug: 'x', page_id: 1, removed: { access: 'private' } }] })), 'listLiveLabelRows');
+    expectRawSqlMember(await refusalOf(() => windowDependents(rust.engine, [{ mode: 'clear', page_id: 1, source_id: 'default', slug: 'x', labels: { access: 'private' } }] as never)), 'listClearDependents');
+    expectRawSqlMember(await refusalOf(() => reembedding(rust.engine, [{ entry: { page_id: 1 } }] as never)), 'listContextualRetrievalModes');
+  });
+
   test('final real helpers retain SQL results and exact named Rust losses', async () => {
     const scope = { brain_id: 'host', source_ids: ['default'] };
     const ledger = { path: '', lines: [], unreadable: 0, record() {} };
