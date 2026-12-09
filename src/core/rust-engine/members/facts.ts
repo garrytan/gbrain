@@ -83,6 +83,7 @@ export const FACTS_MEMBERS = {
   recordDerivationPurgeRow: 'pages',
   listActiveFactsForEntity: 'facts',
   readFactSubject: 'facts',
+  maxFenceRowNum: 'facts',
   readFactPreimages: 'facts',
   restoreFactPreimage: 'facts',
   listFactIdsBySourcePrefix: 'facts',

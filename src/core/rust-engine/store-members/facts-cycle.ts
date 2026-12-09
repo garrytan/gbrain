@@ -9,3 +9,6 @@ export const readFactSubject: Member<'readFactSubject'> = (brain, id) =>
 
 export const readPageFileOrigin: Member<'readPageFileOrigin'> = async (brain, sourceId, slug, opts) =>
   (await storeCall({ member: 'readPageFileOrigin', sourceId, slug }, () => brain.readPageFileOrigin({ sourceId, slug, includeDeleted: opts?.includeDeleted ?? false }))) ?? null;
+
+export const maxFenceRowNum: Member<'maxFenceRowNum'> = (brain, sourceId, slug) =>
+  storeCall({ member: 'maxFenceRowNum' }, () => brain.maxFenceRowNum({ sourceId, slug }));

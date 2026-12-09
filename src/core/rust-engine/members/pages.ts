@@ -17,6 +17,7 @@ export const PAGES_MEMBERS = {
   listMentionSourceIds: 'pages',
   readPageStampTimes: 'pages',
   readInlinePageRegions: 'pages',
+  readStoredPageTier: 'pages',
   readPageChunkerVersion: 'pages',
   deleteSourceRecord: 'sources',
   recordConnectorSyncAttempt: 'persistence_journal',

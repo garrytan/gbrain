@@ -82,8 +82,8 @@ export function pageGateTrust(row: Pick<WriteRequest, 'operation' | 'intent'>, t
 }
 
 export async function storedPageTier(engine: BrainEngine, sourceId: string, slug: string): Promise<TrustTier | null> {
-  const [row] = await engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
-  return row ? storedTrustTier(row.trust_tier) : null;
+  const stored = await engine.readStoredPageTier(sourceId, slug);
+  return stored === null ? null : storedTrustTier(stored);
 }
 
 /**

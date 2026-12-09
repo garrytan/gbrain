@@ -53,6 +53,7 @@ export interface ReadStatementMembers {
   deleteTakesByIds(ids: readonly number[]): Promise<void>;
   listTakeIdsLeavingFence(pageId: number, fence: TakesLeavingFence): Promise<number[]>;
   readInlinePageRegions(pageId: number): Promise<InlinePageRegionsRow | null>;
+  readStoredPageTier(sourceId: string, slug: string): Promise<string | null>;
   readPageChunkerVersion(pageId: number): Promise<{ chunker_version: number | null } | null>;
   pageHasFrontmatterKey(pageId: number, key: string): Promise<boolean>;
   readPageTierRows(ids: readonly number[]): Promise<Array<PageTierRef & { id: number }>>;

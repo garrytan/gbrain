@@ -16,3 +16,6 @@ export const readInlinePageRegions: StoreMember<[pageId: number], InlinePageRegi
 
 export const readPageDatabaseOnlyReason: StoreMember<[sourceId: string, slug: string], string | null> = async (brain, sourceId, slug) =>
   (await storeCall({ member: 'readPageDatabaseOnlyReason', sourceId, slug }, () => brain.readPageDatabaseOnlyReason(sourceId, slug))) ?? null;
+
+export const readStoredPageTier: StoreMember<[sourceId: string, slug: string], string | null> = (brain, sourceId, slug) =>
+  storeCall({ member: 'readStoredPageTier', slug, sourceId }, () => brain.readStoredPageTier(sourceId, slug));

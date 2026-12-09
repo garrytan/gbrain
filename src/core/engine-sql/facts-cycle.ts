@@ -44,3 +44,9 @@ export async function readPageFileOrigin(raw: EngineRawRead, sourceId: string, s
   const [row] = await raw<PageFileOrigin>(opts.includeDeleted ? PAGE_FILE_ORIGIN_ANY_SQL : PAGE_FILE_ORIGIN_LIVE_SQL, [sourceId, slug]);
   return row ?? null;
 }
+
+/** A fenced append's next row number: the largest row number a page coordinate's facts hold, 0 for none. */
+export async function maxFenceRowNum(raw: EngineRawRead, sourceId: string, slug: string): Promise<number> {
+  const [row] = await raw<{ n: number }>('SELECT COALESCE(MAX(row_num),0)::int AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [sourceId, slug]);
+  return row?.n ?? 0;
+}

@@ -25,9 +25,12 @@ const CEILING = 600_000;
 
 function fakeEngine(kind: 'postgres' | 'pglite' = 'postgres') {
   const statements: Array<{ sql: string; params: unknown[] }> = [];
+  const record = (member: string) => async (...params: unknown[]) => { statements.push({ sql: member, params }); return [] as never[]; };
   const engine = { kind, executeRaw: async (sql: string, params: unknown[] = []) => { statements.push({ sql, params }); return []; },
-    executeRawDirect: async (sql: string, params: unknown[] = []) => { statements.push({ sql, params }); return []; } } as unknown as BrainEngine;
-  return { engine, statements, heartbeatModes: () => statements.filter(s => s.sql.includes('INSERT INTO persistence_consumers')).map(s => s.params[5]) };
+    executeRawDirect: async (sql: string, params: unknown[] = []) => { statements.push({ sql, params }); return []; },
+    probeLiveConsumerRows: record('probeLiveConsumerRows'), renewConsumerRow: record('renewConsumerRow'), deleteConsumerRow: record('deleteConsumerRow'),
+    stampWorktreeHeartbeats: record('stampWorktreeHeartbeats') } as unknown as BrainEngine;
+  return { engine, statements, heartbeatModes: () => statements.filter(s => s.sql === 'renewConsumerRow').map(s => (s.params[0] as { mode: string }).mode) };
 }
 
 function stubConsumer() {
@@ -328,7 +331,7 @@ describe('WaiterOnlyConsumer mode machine', () => {
     expect(h.consumer.mode).toBe('waiter_only');
     await h.consumer.stop();
     expect(h.fake.heartbeatModes()).toEqual(['promoted', 'promoted']);
-    expect(h.fake.statements.filter(s => s.sql.startsWith('DELETE FROM persistence_consumers'))).toHaveLength(2);
+    expect(h.fake.statements.filter(s => s.sql === 'deleteConsumerRow')).toHaveLength(2);
   });
   test('stop() during an unanswered probe returns cleanly and the late answer is dropped', async () => {
     const pending = Promise.withResolvers<ListedConsumer[]>();
