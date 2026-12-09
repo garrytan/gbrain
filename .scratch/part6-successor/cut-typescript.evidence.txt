@@ -1,0 +1,7 @@
+test/engine-parity/part6-access-control-proof.test.ts(46,16): error TS2339: Property 'insertOauthClient' does not exist on type 'BrainEngine'.
+test/engine-parity/part6-access-control-proof.test.ts(96,20): error TS2339: Property 'insertAccessMember' does not exist on type 'BrainEngine'.
+test/engine-parity/part6-access-control-proof.test.ts(97,20): error TS2339: Property 'insertAccessMember' does not exist on type 'BrainEngine'.
+test/engine-parity/part6-access-control-proof.test.ts(98,20): error TS2339: Property 'tombstoneAccessMember' does not exist on type 'BrainEngine'.
+test/engine-parity/part6-access-control-proof.test.ts(99,20): error TS2339: Property 'insertAccessMember' does not exist on type 'BrainEngine'.
+test/engine-parity/part6-access-control-proof.test.ts(100,20): error TS2339: Property 'tombstoneAccessMember' does not exist on type 'BrainEngine'.
+test/engine-parity/part6-telemetry-proof.test.ts(52,16): error TS2339: Property 'bumpPageRetrievals' does not exist on type 'BrainEngine'.

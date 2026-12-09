@@ -1,0 +1,506 @@
+{
+  "base": "origin/master",
+  "head": "vorflux/part6a-cut",
+  "method": "git diff --no-ext-diff --no-renames --numstat BASE HEAD -- src rust/crates; exclude Rust tests and generated adapter digests; raw additions minus verified base-to-head moves. No moves claimed for this cut.",
+  "rows": [
+    {
+      "path": "rust/crates/gbrain-store/src/cli_reads/doctor_sources.rs",
+      "added": 7,
+      "removed": 3,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/tests/cli_reads_doctor_src.rs",
+      "added": 6,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "src/commands/sources.ts",
+      "added": 2,
+      "removed": 2,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/part6a-producers.ts",
+      "added": 15,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/part6a.ts",
+      "added": 61,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/access-control-types6a.ts",
+      "added": 4,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/access-control.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/chat-usage.ts",
+      "added": 89,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/cli-reads-import-part6a.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/cli-reads-import.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/cli-reads-ops-part6a.ts",
+      "added": 30,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/cli-reads-ops.ts",
+      "added": 4,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/derived-generations.ts",
+      "added": 73,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/doctor-acc.ts",
+      "added": 553,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/doctor-sources-part6a.ts",
+      "added": 70,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/doctor-sources-producers6a.ts",
+      "added": 179,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/doctor-sources.ts",
+      "added": 4,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/graduation-catalog.ts",
+      "added": 49,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/graduation-drain.ts",
+      "added": 63,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/link-temporal-part6a.ts",
+      "added": 140,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/link-temporal-producers6a.ts",
+      "added": 74,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/link-temporal.ts",
+      "added": 4,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/repair-applies.ts",
+      "added": 194,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/repair-page-scans.ts",
+      "added": 68,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/search-vector-part6a.ts",
+      "added": 18,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/search-vector.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/sources-part6a.ts",
+      "added": 65,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/sources-producers6a.ts",
+      "added": 20,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/sources.ts",
+      "added": 4,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/twin-merge-moves.ts",
+      "added": 45,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/volunteer-events.ts",
+      "added": 65,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine.ts",
+      "added": 3,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/ops/usage.ts",
+      "added": 9,
+      "removed": 36,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/pglite-engine.ts",
+      "added": 112,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/pglite-engine/chat-usage-facade-members.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/postgres-engine.ts",
+      "added": 171,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/postgres-engine/chat-usage-facade-members.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/member-access.ts",
+      "added": 48,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/members/content.ts",
+      "added": 48,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/receipt-stops.ts",
+      "added": 3,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/access-members.ts",
+      "added": 25,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/cli-sources-producers6a.ts",
+      "added": 10,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/derived-generations.ts",
+      "added": 9,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/doctor-acc.ts",
+      "added": 62,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/doctor-facts-trust.ts",
+      "added": 18,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/doctor-sources-producers6a.ts",
+      "added": 83,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/doctor-sources.ts",
+      "added": 95,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/graduation-catalog.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/graduation-drain.ts",
+      "added": 10,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/index.ts",
+      "added": 94,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/link-temporal-producers6a.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/link-temporal.ts",
+      "added": 73,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/part6a-cli-reads-import.ts",
+      "added": 5,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/part6a-cli-sources.ts",
+      "added": 23,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/part6a-import-members.ts",
+      "added": 10,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/part6a-link-queries.ts",
+      "added": 59,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/repair-applies.ts",
+      "added": 19,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/takes-reads.ts",
+      "added": 24,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/telemetry.ts",
+      "added": 20,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/twin-merge.ts",
+      "added": 20,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/volunteer-events.ts",
+      "added": 19,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/search/long-page-sizes-types6a.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/search/long-page-sizes.ts",
+      "added": 5,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/search/page-type-probe.ts",
+      "added": 20,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "test/chat-usage.test.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/coverage.ts",
+      "added": 9,
+      "removed": 4,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/coverage.tsv",
+      "added": 59,
+      "removed": 6,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-access-control-proof.test.ts",
+      "added": 173,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-catalog-proof.test.ts",
+      "added": 34,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-chunks-proof.test.ts",
+      "added": 27,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-keyword-proof.test.ts",
+      "added": 47,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-links-proof.test.ts",
+      "added": 154,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-sources-proof.test.ts",
+      "added": 273,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-takes-proof.test.ts",
+      "added": 148,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-telemetry-proof.test.ts",
+      "added": 196,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/persistence-fixtures.ts",
+      "added": 41,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/fixtures/goldens/sql-text/_classification.json",
+      "added": 96,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/helpers/postgres-engine-sql-cases.ts",
+      "added": 49,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/part6-source-lock-invariant.test.ts",
+      "added": 252,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/postgres-unit-arms.txt",
+      "added": 9,
+      "removed": 0,
+      "kind": "test"
+    }
+  ],
+  "source": {
+    "files": 63,
+    "added": 3091,
+    "removed": 42
+  },
+  "test": {
+    "files": 17,
+    "added": 1589,
+    "removed": 10
+  },
+  "generated_excluded": {
+    "files": 0,
+    "added": 0,
+    "removed": 0
+  },
+  "valid_move_credit": 0,
+  "inherited_lines": 0,
+  "adjusted_source_additions": 3091,
+  "net_source": 3049
+}

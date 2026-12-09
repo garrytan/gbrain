@@ -1,0 +1,3692 @@
+{
+  "base": "origin/master",
+  "head": "HEAD",
+  "method": "git diff --no-ext-diff --no-renames --numstat BASE HEAD -- src rust/crates; exclude Rust tests and generated adapter digests; raw additions minus verified base-to-head moves. No moves claimed for this cut.",
+  "rows": [
+    {
+      "path": "rust/crates/gbrain-napi/src/families/journal.rs",
+      "added": 14,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-napi/src/families/mention_state.rs",
+      "added": 13,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-napi/src/families/retrieval_feedback.rs",
+      "added": 13,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/cli_reads/doctor_sources.rs",
+      "added": 7,
+      "removed": 3,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/cli_reads/reads.rs",
+      "added": 8,
+      "removed": 4,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/cli_reads/sources.rs",
+      "added": 2,
+      "removed": 2,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/embeddings.rs",
+      "added": 8,
+      "removed": 3,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/facts/saved_match.rs",
+      "added": 7,
+      "removed": 2,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/generations.rs",
+      "added": 21,
+      "removed": 5,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/jobs/access_tokens.rs",
+      "added": 1,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/jobs/wake.rs",
+      "added": 1,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/journal.rs",
+      "added": 47,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/mention_state.rs",
+      "added": 65,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/persistence/checkpoint_validation.rs",
+      "added": 19,
+      "removed": 6,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/persistence/group_publish_store.rs",
+      "added": 15,
+      "removed": 5,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/src/retrieval_feedback.rs",
+      "added": 37,
+      "removed": 2,
+      "kind": "source"
+    },
+    {
+      "path": "rust/crates/gbrain-store/tests/access_tokens.rs",
+      "added": 4,
+      "removed": 2,
+      "kind": "test"
+    },
+    {
+      "path": "rust/crates/gbrain-store/tests/cli_reads_doctor_src.rs",
+      "added": 6,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "rust/crates/gbrain-store/tests/cli_reads_sources.rs",
+      "added": 8,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "rust/crates/gbrain-store/tests/group_publish_counters.rs",
+      "added": 10,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "src/commands/doctor/checks/writer-version.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/commands/sources.ts",
+      "added": 5,
+      "removed": 3,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/access/open-twins.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/access/requester-scope.ts",
+      "added": 3,
+      "removed": 3,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/backup/coverage.ts",
+      "added": 1,
+      "removed": 4,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/belief/legacy-fingerprint.ts",
+      "added": 18,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/chronicle/execute.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/code-intel/recursive-walk.ts",
+      "added": 8,
+      "removed": 3,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/cycle/synthesize-completion.ts",
+      "added": 3,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-capabilities.ts",
+      "added": 3,
+      "removed": 3,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/c1-count.ts",
+      "added": 3,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/c1-privacy.ts",
+      "added": 4,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/doctor.ts",
+      "added": 31,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/facts-statements.ts",
+      "added": 140,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/governance.ts",
+      "added": 7,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/jobs.ts",
+      "added": 26,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/ledgers.ts",
+      "added": 121,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/list-reads.ts",
+      "added": 8,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/part5-facade-members.ts",
+      "added": 78,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/part6a-producers.ts",
+      "added": 15,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/part6a.ts",
+      "added": 61,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/persistence.ts",
+      "added": 111,
+      "removed": 2,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-members/read-statements.ts",
+      "added": 96,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/access-control-types6a.ts",
+      "added": 4,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/access-control.ts",
+      "added": 26,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/access-credentials.ts",
+      "added": 486,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/access-grants.ts",
+      "added": 34,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/access-members.ts",
+      "added": 103,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/access-policy.ts",
+      "added": 208,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/access-setup.ts",
+      "added": 25,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/access-tokens.ts",
+      "added": 66,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/applied-watermark-reads.ts",
+      "added": 50,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/belief-ledger.ts",
+      "added": 29,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/belief-purge-ledger.ts",
+      "added": 156,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/belief-purge.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/belief-state.ts",
+      "added": 6,
+      "removed": 3,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/c1-count.ts",
+      "added": 7,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/c1-privacy.ts",
+      "added": 19,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/chat-usage.ts",
+      "added": 89,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/checkpoint-validation.ts",
+      "added": 40,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/cli-reads-import-part6a.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/cli-reads-import.ts",
+      "added": 27,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/cli-reads-ops-part6a.ts",
+      "added": 30,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/cli-reads-ops.ts",
+      "added": 108,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/client-grants.ts",
+      "added": 133,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/connector-attempts.ts",
+      "added": 32,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/derived-generations.ts",
+      "added": 84,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/doctor-acc.ts",
+      "added": 440,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/doctor-facts-trust-members.ts",
+      "added": 5,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/doctor-facts-trust.ts",
+      "added": 11,
+      "removed": 8,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/doctor-join.ts",
+      "added": 1,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/doctor-persistence.ts",
+      "added": 14,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/doctor-sources-part6a.ts",
+      "added": 70,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/doctor-sources-producers6a.ts",
+      "added": 179,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/doctor-sources.ts",
+      "added": 4,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/dream-cycle.ts",
+      "added": 32,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/entity-reads.ts",
+      "added": 52,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/facts-cycle.ts",
+      "added": 20,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/facts-purge.ts",
+      "added": 12,
+      "removed": 5,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/facts-recall.ts",
+      "added": 81,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/facts-trust.ts",
+      "added": 1,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/facts.ts",
+      "added": 69,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/fence-holds.ts",
+      "added": 29,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/fence-projection.ts",
+      "added": 88,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/fence-repair-records.ts",
+      "added": 42,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/generation-repair.ts",
+      "added": 63,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/git-durability.ts",
+      "added": 132,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/git-holds.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/graduation-catalog.ts",
+      "added": 49,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/graduation-drain.ts",
+      "added": 63,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/group-publish-store.ts",
+      "added": 220,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/handover-reads.ts",
+      "added": 61,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/identity-downgrade-purge-hold.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/jobs-wake.ts",
+      "added": 295,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/link-reads.ts",
+      "added": 8,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/link-temporal-part6a.ts",
+      "added": 140,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/link-temporal-producers6a.ts",
+      "added": 74,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/link-temporal.ts",
+      "added": 4,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/list-reads.ts",
+      "added": 41,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/managed-connector-statements.ts",
+      "added": 106,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/managed-sync-store.ts",
+      "added": 448,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/memory-mutation-reads.ts",
+      "added": 20,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/oauth-clients.ts",
+      "added": 171,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/oauth-revocation.ts",
+      "added": 22,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/ontology-repair.ts",
+      "added": 78,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/op-checkpoint.ts",
+      "added": 75,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/origin-hold-delete.ts",
+      "added": 6,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/origin-holds.ts",
+      "added": 41,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/origin-purge-reads.ts",
+      "added": 17,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/page-purge-journal.ts",
+      "added": 115,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/page-purge-sweep.ts",
+      "added": 86,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/page-purge.ts",
+      "added": 118,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/page-spend.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/page-visibility.ts",
+      "added": 48,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/pages.ts",
+      "added": 23,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/persistence-claims.ts",
+      "added": 165,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/persistence-effect-worker.ts",
+      "added": 10,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/persistence-housekeeping.ts",
+      "added": 72,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/persistence-idle-probe.ts",
+      "added": 133,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/persistence-journal.ts",
+      "added": 53,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/persistence-owner-scans.ts",
+      "added": 51,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/persistence-state.ts",
+      "added": 7,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/persistence-upkeep.ts",
+      "added": 203,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/purge-receipt.ts",
+      "added": 45,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/purge-slug-stores.ts",
+      "added": 61,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/purge-stores.ts",
+      "added": 90,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/read-shared-sources.ts",
+      "added": 22,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/rename-alias-rows.ts",
+      "added": 47,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/repair-applies.ts",
+      "added": 194,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/repair-page-scans.ts",
+      "added": 68,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/repair-plan-scans.ts",
+      "added": 42,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/retention-purge.ts",
+      "added": 110,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/retrieval-feedback.ts",
+      "added": 160,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/search-vector-part6a.ts",
+      "added": 18,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/search-vector.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/segmented-mirror-effects.ts",
+      "added": 21,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/segmented-purge-writes.ts",
+      "added": 32,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/segmented-regions.ts",
+      "added": 33,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/segmented-writes.ts",
+      "added": 154,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/shared-catalog-identity.ts",
+      "added": 8,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/source-archive.ts",
+      "added": 32,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/sources-part6a.ts",
+      "added": 65,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/sources-producers6a.ts",
+      "added": 20,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/sources.ts",
+      "added": 175,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/stale-origin-release.ts",
+      "added": 13,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/sync-admission.ts",
+      "added": 34,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/sync-hold-op.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/sync-hold-reads.ts",
+      "added": 61,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/sync-hold-store.ts",
+      "added": 206,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/sync-run-reads.ts",
+      "added": 10,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/take-proposals.ts",
+      "added": 8,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/takes-reads.ts",
+      "added": 1,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/telemetry.ts",
+      "added": 114,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/timeline-repair-reads.ts",
+      "added": 34,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/timeline.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/topology-store.ts",
+      "added": 440,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/transaction-settings.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/trust-fence.ts",
+      "added": 137,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/trust-tier-reads.ts",
+      "added": 54,
+      "removed": 6,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/trust-withdrawals.ts",
+      "added": 21,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/twin-merge-moves.ts",
+      "added": 45,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/version-reasons.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/volunteer-events.ts",
+      "added": 65,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/write-guards.ts",
+      "added": 15,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/write-misc.ts",
+      "added": 32,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine-sql/writer-release.ts",
+      "added": 191,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/engine.ts",
+      "added": 30,
+      "removed": 51,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/facts/claim-conflicts.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/facts/withdrawal-schema.ts",
+      "added": 5,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/generations/adapters/fact-rows.ts",
+      "added": 2,
+      "removed": 2,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/last-retrieved.ts",
+      "added": 3,
+      "removed": 13,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/legacy-part5-surface.ts",
+      "added": 8,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/minions/queue-families.ts",
+      "added": 33,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/minions/queue.ts",
+      "added": 45,
+      "removed": 58,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/minions/watchdog-attribution.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/ops/usage.ts",
+      "added": 9,
+      "removed": 36,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/page-body/segment-derive.ts",
+      "added": 18,
+      "removed": 9,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/page-window/segmented.ts",
+      "added": 10,
+      "removed": 7,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/administration.ts",
+      "added": 10,
+      "removed": 2,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/applied-watermark.ts",
+      "added": 6,
+      "removed": 6,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/checkpoint-validation-sql.ts",
+      "added": 56,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/checkpoint-validation.ts",
+      "added": 8,
+      "removed": 6,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/concept-rebuild.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/effect-journal.ts",
+      "added": 3,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/effects.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/intent-redaction.ts",
+      "added": 1,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/loop-fact-retirement.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/moved-pages.ts",
+      "added": 36,
+      "removed": 15,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/page-purge.ts",
+      "added": 1,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/purge-deleted.ts",
+      "added": 1,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/supersession-sql.ts",
+      "added": 68,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/sync-admission-sql.ts",
+      "added": 31,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/sync-delete-tombstones.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/sync-run-sql.ts",
+      "added": 41,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/sync-status.ts",
+      "added": 4,
+      "removed": 4,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/terminal-constants.ts",
+      "added": 31,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/persistence/writer-versions.ts",
+      "added": 3,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/pglite-engine.ts",
+      "added": 161,
+      "removed": 292,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/pglite-engine/chat-usage-facade-members.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/pglite-engine/facade-members.ts",
+      "added": 865,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/postgres-engine.ts",
+      "added": 346,
+      "removed": 207,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/postgres-engine/chat-usage-facade-members.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/postgres-engine/facade-members.ts",
+      "added": 671,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/readiness.ts",
+      "added": 6,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/repair/atoms-restore.ts",
+      "added": 5,
+      "removed": 2,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/repair/consolidate-ties.ts",
+      "added": 11,
+      "removed": 5,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/repair/extractor-facts.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/repair/moved-pages.ts",
+      "added": 3,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/repair/open-facts.ts",
+      "added": 7,
+      "removed": 2,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/repair/private-labels.ts",
+      "added": 17,
+      "removed": 6,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/repair/secret-spans.ts",
+      "added": 87,
+      "removed": 16,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/repair/stale-atoms.ts",
+      "added": 3,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/repair/visibility.ts",
+      "added": 45,
+      "removed": 27,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/errors.ts",
+      "added": 1,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/member-access.ts",
+      "added": 384,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/members.ts",
+      "added": 10,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/members/access.ts",
+      "added": 47,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/members/content.ts",
+      "added": 77,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/members/cycle.ts",
+      "added": 4,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/members/doctor.ts",
+      "added": 30,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/members/facts.ts",
+      "added": 116,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/members/foundation.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/members/jobs.ts",
+      "added": 65,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/members/ledgers.ts",
+      "added": 39,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/members/pages.ts",
+      "added": 40,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/members/persistence.ts",
+      "added": 80,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/owner-ipc/confirming-reads.ts",
+      "added": 384,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/owner-ipc/routes.ts",
+      "added": 4,
+      "removed": 2,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/receipt-stops.ts",
+      "added": 3,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/session-zone.ts",
+      "added": 20,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-codec.ts",
+      "added": 20,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/access-members.ts",
+      "added": 25,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/access-policy-mutations.ts",
+      "added": 20,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/access-policy-reads.ts",
+      "added": 22,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/access-policy-revisions.ts",
+      "added": 14,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/access-policy-state.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/access-setup-reads.ts",
+      "added": 31,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/access.ts",
+      "added": 103,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/aliases.ts",
+      "added": 10,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/belief-ledger.ts",
+      "added": 15,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/belief-purge-ledger.ts",
+      "added": 64,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/belief-purge.ts",
+      "added": 9,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/c1-count.ts",
+      "added": 4,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/c1-privacy.ts",
+      "added": 13,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/catalog-hold-triple.ts",
+      "added": 20,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/checkpoint-validation.ts",
+      "added": 35,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/chunk-queries.ts",
+      "added": 8,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/cli-entities.ts",
+      "added": 25,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/cli-reads-export.ts",
+      "added": 7,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/cli-reads-import.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/cli-reads-ops.ts",
+      "added": 48,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/cli-sources-producers6a.ts",
+      "added": 10,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/cli-sources.ts",
+      "added": 35,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/constraint-errors.ts",
+      "added": 38,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/derived-generations.ts",
+      "added": 25,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/doctor-acc.ts",
+      "added": 86,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/doctor-checkpoints.ts",
+      "added": 25,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/doctor-facts-trust.ts",
+      "added": 18,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/doctor-persistence.ts",
+      "added": 5,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/doctor-sources-producers6a.ts",
+      "added": 83,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/doctor-sources.ts",
+      "added": 95,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/dream-config.ts",
+      "added": 24,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/effect-worker.ts",
+      "added": 15,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/facts-cycle.ts",
+      "added": 8,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/facts-purge.ts",
+      "added": 66,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/facts-remember.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/facts-trust.ts",
+      "added": 45,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/facts-write-path.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/facts.ts",
+      "added": 58,
+      "removed": 5,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/fence-census.ts",
+      "added": 59,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/fence-holds.ts",
+      "added": 7,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/fence-repair-records.ts",
+      "added": 33,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/git-durability.ts",
+      "added": 41,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/git-holds.ts",
+      "added": 5,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/graduation-catalog.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/graduation-drain.ts",
+      "added": 10,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/group-publish-store.ts",
+      "added": 57,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/handover-reads.ts",
+      "added": 17,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/housekeeping.ts",
+      "added": 22,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/index.ts",
+      "added": 181,
+      "removed": 2,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/jobs-access-tokens.ts",
+      "added": 60,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/jobs.ts",
+      "added": 3,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/lexical-reads.ts",
+      "added": 15,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/link-evidence.ts",
+      "added": 5,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/link-temporal-producers6a.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/link-temporal.ts",
+      "added": 73,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/list-reads.ts",
+      "added": 37,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/managed-hold.ts",
+      "added": 30,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/managed-sync-store.ts",
+      "added": 39,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/memory-mutation-reads.ts",
+      "added": 15,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/oauth-client-reads.ts",
+      "added": 86,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/oauth-codes.ts",
+      "added": 29,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/ontology-repair.ts",
+      "added": 59,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/op-checkpoint.ts",
+      "added": 46,
+      "removed": 2,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/origin-purge-reads.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/owner-scans.ts",
+      "added": 9,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/page-body.ts",
+      "added": 4,
+      "removed": 2,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/page-ops.ts",
+      "added": 7,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/page-purge-holds.ts",
+      "added": 19,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/page-purge-journal.ts",
+      "added": 41,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/page-purge-scrubs.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/page-purge-sweep.ts",
+      "added": 47,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/page-purge.ts",
+      "added": 60,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/page-spend.ts",
+      "added": 9,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/page-visibility.ts",
+      "added": 44,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/part6a-cli-reads-import.ts",
+      "added": 5,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/part6a-cli-sources.ts",
+      "added": 23,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/part6a-import-members.ts",
+      "added": 10,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/part6a-link-queries.ts",
+      "added": 59,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/persistence-admission.ts",
+      "added": 25,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/persistence-identity.ts",
+      "added": 10,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/persistence-upkeep.ts",
+      "added": 48,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/persistence.ts",
+      "added": 170,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/pool-pairs.ts",
+      "added": 69,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/purge-absent-stores.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/purge-plan.ts",
+      "added": 27,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/purge-receipt.ts",
+      "added": 43,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/quoted-takes.ts",
+      "added": 66,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/repair-applies.ts",
+      "added": 19,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/repair-plan-scans.ts",
+      "added": 4,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/retention-purge.ts",
+      "added": 50,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/retrieval-feedback.ts",
+      "added": 24,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/segmented-reads.ts",
+      "added": 86,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/source-archive.ts",
+      "added": 19,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/sources.ts",
+      "added": 7,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/sync-hold-store.ts",
+      "added": 315,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/sync-run-reads.ts",
+      "added": 15,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/takes-reads.ts",
+      "added": 63,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/telemetry.ts",
+      "added": 43,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/timeline-repair-reads.ts",
+      "added": 33,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/timeline.ts",
+      "added": 7,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/token-grant-writes.ts",
+      "added": 21,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/token-live-grants.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/token-lock-touch.ts",
+      "added": 18,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/topology-store.ts",
+      "added": 128,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/transactions.ts",
+      "added": 36,
+      "removed": 10,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/trust-fence.ts",
+      "added": 34,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/trust-withdrawals.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/twin-merge.ts",
+      "added": 20,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/versions.ts",
+      "added": 23,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/volunteer-events.ts",
+      "added": 19,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/wake-reads.ts",
+      "added": 60,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/write-context.ts",
+      "added": 7,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/write-guards.ts",
+      "added": 15,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/write-misc.ts",
+      "added": 7,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/write-scope.ts",
+      "added": 18,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/writer-release.ts",
+      "added": 71,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/schema-pack/lint-rules.ts",
+      "added": 11,
+      "removed": 7,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/schema-pack/sync.ts",
+      "added": 6,
+      "removed": 2,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/search/dedup.ts",
+      "added": 8,
+      "removed": 16,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/search/exact-scan.ts",
+      "added": 3,
+      "removed": 3,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/search/long-page-sizes-types6a.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/search/long-page-sizes.ts",
+      "added": 5,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/search/modes-report.ts",
+      "added": 2,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/search/page-type-probe.ts",
+      "added": 20,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/search/two-pass.ts",
+      "added": 6,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/secret-store/restore.ts",
+      "added": 3,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/secret-store/store.ts",
+      "added": 52,
+      "removed": 17,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/sql-binds.ts",
+      "added": 4,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/statement-deadline.ts",
+      "added": 1,
+      "removed": 1,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/sync-identity-downgrades.ts",
+      "added": 2,
+      "removed": 11,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/synopsis-sweep.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "src/core/trust/page-write.ts",
+      "added": 2,
+      "removed": 7,
+      "kind": "source"
+    },
+    {
+      "path": "src/shadow/adapter-digests.generated.ts",
+      "added": 195,
+      "removed": 29,
+      "kind": "generated_excluded"
+    },
+    {
+      "path": "src/shadow/write-map.ts",
+      "added": 3,
+      "removed": 0,
+      "kind": "source"
+    },
+    {
+      "path": "test/advisor-backup-coverage.serial.test.ts",
+      "added": 2,
+      "removed": 1,
+      "kind": "test"
+    },
+    {
+      "path": "test/applied-watermark-snapshot.test.ts",
+      "added": 63,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/backup-cli.serial.test.ts",
+      "added": 1,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/backup-coverage.serial.test.ts",
+      "added": 24,
+      "removed": 1,
+      "kind": "test"
+    },
+    {
+      "path": "test/backup-pending-continuation.serial.test.ts",
+      "added": 1,
+      "removed": 1,
+      "kind": "test"
+    },
+    {
+      "path": "test/backup-rust-cli.serial.test.ts",
+      "added": 4,
+      "removed": 3,
+      "kind": "test"
+    },
+    {
+      "path": "test/backup-verification.serial.test.ts",
+      "added": 1,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/belief-purge-ledger-source-scope.test.ts",
+      "added": 43,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/carbon-en-us-sql-collation.test.ts",
+      "added": 58,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/chat-usage.test.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/checkpoint-validation-request-id-isolation.test.ts",
+      "added": 43,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/doctor-backup-coverage.serial.test.ts",
+      "added": 2,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/e2e/typed-belief-privacy-postgres.test.ts",
+      "added": 4,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-capabilities.test.ts",
+      "added": 30,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-factory.test.ts",
+      "added": 6,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-keyed-caches.test.ts",
+      "added": 2,
+      "removed": 1,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/access-credentials-direct.test.ts",
+      "added": 220,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/access-diagnostics-direct.test.ts",
+      "added": 36,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/access-group-diagnostics-direct.test.ts",
+      "added": 19,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/access-groups-direct.test.ts",
+      "added": 18,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/access-member-insert-direct.test.ts",
+      "added": 24,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/access-member-mutations-direct.test.ts",
+      "added": 13,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/access-policy-mutations-direct.test.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/access-policy-reads-direct.test.ts",
+      "added": 19,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/access-policy-revisions-direct.test.ts",
+      "added": 15,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/access-policy-state-direct.test.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/access-prefix-direct.test.ts",
+      "added": 23,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/access-setup-reads-direct.test.ts",
+      "added": 14,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/access-store-config-direct.test.ts",
+      "added": 17,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/admission-setting-direct.test.ts",
+      "added": 25,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/arm-capabilities.ts",
+      "added": 4,
+      "removed": 3,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/belief-purge-ledger-direct.test.ts",
+      "added": 106,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/belief-suppressions-direct.test.ts",
+      "added": 35,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/belief-tombstones-direct.test.ts",
+      "added": 33,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/c1-count-bindings.test.ts",
+      "added": 18,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/c1-privacy-bindings.test.ts",
+      "added": 48,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/call-off-cues-direct.test.ts",
+      "added": 8,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/catalog-hold-triple-direct.test.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/chain-anchors-direct.test.ts",
+      "added": 28,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/chat-census-direct.test.ts",
+      "added": 18,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/checkpoint-records-direct.test.ts",
+      "added": 58,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/checkpoint-validation-direct.test.ts",
+      "added": 67,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/claim-lifecycle-direct.test.ts",
+      "added": 75,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/client-lifetime-direct.test.ts",
+      "added": 18,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/client-mutations-direct.test.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/client-name-lock-direct.test.ts",
+      "added": 8,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/client-source-reads-direct.test.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/clock-timeout-direct.test.ts",
+      "added": 28,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/connector-attempt-direct.test.ts",
+      "added": 22,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/coverage.test.ts",
+      "added": 1,
+      "removed": 1,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/coverage.ts",
+      "added": 180,
+      "removed": 7,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/coverage.tsv",
+      "added": 722,
+      "removed": 57,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/credential-bindings-direct.test.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/current-write-trust-direct.test.ts",
+      "added": 26,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/derivation-claim-forms-direct.test.ts",
+      "added": 22,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/derivation-edges-write-direct.test.ts",
+      "added": 9,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/derivation-record-direct.test.ts",
+      "added": 26,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/derivation-sweep-direct.test.ts",
+      "added": 26,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/doctor-fence-census.test.ts",
+      "added": 182,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/dream-config-direct.test.ts",
+      "added": 81,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/effect-claim-stamp-direct.test.ts",
+      "added": 48,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/exact-scan-direct.test.ts",
+      "added": 45,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fact-activity-direct.test.ts",
+      "added": 25,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fact-expiry-direct.test.ts",
+      "added": 31,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fact-pool-pairs-direct.test.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fact-preimages-direct.test.ts",
+      "added": 40,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fact-purge-writes-direct.test.ts",
+      "added": 85,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fact-relevance-direct.test.ts",
+      "added": 22,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fact-subject-reads-direct.test.ts",
+      "added": 29,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fact-write-reads-direct.test.ts",
+      "added": 26,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/facts.test.ts",
+      "added": 24,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fence-checkpoint-writes.test.ts",
+      "added": 34,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fence-fact-writes-direct.test.ts",
+      "added": 14,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fence-facts-direct.test.ts",
+      "added": 18,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fence-holds-direct.test.ts",
+      "added": 39,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fence-position-writes-direct.test.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fence-projection-reads-direct.test.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fence-retire-direct.test.ts",
+      "added": 24,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/fence-trust-reads-direct.test.ts",
+      "added": 13,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/generation-reads-direct.test.ts",
+      "added": 59,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/git-durability-store-direct.test.ts",
+      "added": 50,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/git-hold-retry-direct.test.ts",
+      "added": 27,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/graduation-gate-direct.test.ts",
+      "added": 21,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/grant-persist-direct.test.ts",
+      "added": 22,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/group-publish-direct.test.ts",
+      "added": 50,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/guarded-take-reads-direct.test.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/handover-counts-direct.test.ts",
+      "added": 35,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/handover-reads-direct.test.ts",
+      "added": 26,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/harness.ts",
+      "added": 41,
+      "removed": 3,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/idle-probe-direct.test.ts",
+      "added": 38,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/import-command.test.ts",
+      "added": 34,
+      "removed": 28,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/issue-tokens-direct.test.ts",
+      "added": 21,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/journal-group-direct.test.ts",
+      "added": 70,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/journal-receipt-reads-direct.test.ts",
+      "added": 72,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/lane-claim-direct.test.ts",
+      "added": 49,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/ledger-source-direct.test.ts",
+      "added": 153,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/lexical-reads-direct.test.ts",
+      "added": 19,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/link-evidence-direct.test.ts",
+      "added": 28,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/live-slug-sources-direct.test.ts",
+      "added": 23,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/managed-sync-statements-direct.test.ts",
+      "added": 43,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/mcp-lifetime-direct.test.ts",
+      "added": 26,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/mcp-log-direct.test.ts",
+      "added": 8,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/member-token-direct.test.ts",
+      "added": 21,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/nearest-fact-rows-direct.test.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/newest-facts-direct.test.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/next-live-page-direct.test.ts",
+      "added": 29,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/oauth-authorization-direct.test.ts",
+      "added": 21,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/oauth-client-reads-direct.test.ts",
+      "added": 21,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/oauth-client-state-direct.test.ts",
+      "added": 25,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/oauth-codes-direct.test.ts",
+      "added": 28,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/oauth-refresh-direct.test.ts",
+      "added": 31,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/oauth-revokes-direct.test.ts",
+      "added": 23,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/oauth-token-count-direct.test.ts",
+      "added": 28,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/ontology-writes-direct.test.ts",
+      "added": 24,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/op-checkpoint.test.ts",
+      "added": 80,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/origin-pages-direct.test.ts",
+      "added": 25,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/origin-purge-scan-direct.test.ts",
+      "added": 8,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/owner-scans-direct.test.ts",
+      "added": 37,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/pack-presence-direct.test.ts",
+      "added": 34,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/page-guards-direct.test.ts",
+      "added": 41,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/page-metadata-direct.test.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/page-purge-journal-direct.test.ts",
+      "added": 61,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/page-purge-reads-direct.test.ts",
+      "added": 282,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/page-purge-scrubs-direct.test.ts",
+      "added": 63,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/page-purge-sweep-direct.test.ts",
+      "added": 198,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/page-retrievals.test.ts",
+      "added": 71,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/page-tier-reads-direct.test.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part5-lineage-closed-direct.test.ts",
+      "added": 96,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-access-control-proof.test.ts",
+      "added": 173,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-catalog-proof.test.ts",
+      "added": 34,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-chunks-proof.test.ts",
+      "added": 27,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-keyword-proof.test.ts",
+      "added": 47,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-links-proof.test.ts",
+      "added": 154,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-sources-proof.test.ts",
+      "added": 273,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-takes-proof.test.ts",
+      "added": 148,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/part6-telemetry-proof.test.ts",
+      "added": 196,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/persistence-fixtures.ts",
+      "added": 41,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/persistence-upkeep-direct.test.ts",
+      "added": 59,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/persistence-watermark-dates-direct.test.ts",
+      "added": 133,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/pooled-fact-rows-direct.test.ts",
+      "added": 8,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/private-only-slugs-direct.test.ts",
+      "added": 29,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/purge-plan-reads-direct.test.ts",
+      "added": 77,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/purge-takes-plan-direct.test.ts",
+      "added": 32,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/purge-trust-proposals-direct.test.ts",
+      "added": 33,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/quoted-takes-direct.test.ts",
+      "added": 14,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/receipt-client-direct.test.ts",
+      "added": 20,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/receipt-diagnostics-direct.test.ts",
+      "added": 30,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/rekey-losers-direct.test.ts",
+      "added": 27,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/relation-probe-direct.test.ts",
+      "added": 65,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/remirror-effects-direct.test.ts",
+      "added": 47,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/rename-alias-direct.test.ts",
+      "added": 23,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/request-index-direct.test.ts",
+      "added": 40,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/retained-sources-direct.test.ts",
+      "added": 50,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/retention-purge-direct.test.ts",
+      "added": 189,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/retrieval-feedback-direct.test.ts",
+      "added": 35,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/revival-guards-direct.test.ts",
+      "added": 24,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/saved-match-direct.test.ts",
+      "added": 23,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/search-reads.test.ts",
+      "added": 24,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/search-telemetry-direct.test.ts",
+      "added": 30,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/segmented-page-mutations-direct.test.ts",
+      "added": 46,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/segmented-page-reads-direct.test.ts",
+      "added": 50,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/shared-serving-epoch-direct.test.ts",
+      "added": 9,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/shared-sources-direct.test.ts",
+      "added": 20,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/sibling-reads-direct.test.ts",
+      "added": 29,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/slug-purge-direct.test.ts",
+      "added": 33,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/source-archive-direct.test.ts",
+      "added": 27,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/source-checkpoint-direct.test.ts",
+      "added": 30,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/source-checkpoint-reads-direct.test.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/source-creation-holds-direct.test.ts",
+      "added": 70,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/source-delete-direct.test.ts",
+      "added": 13,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/source-page-count-direct.test.ts",
+      "added": 22,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/source-share-direct.test.ts",
+      "added": 17,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/source-watermarks-direct.test.ts",
+      "added": 72,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/source-write-row-direct.test.ts",
+      "added": 26,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/stale-origin-release-direct.test.ts",
+      "added": 8,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/sync-admission-direct.test.ts",
+      "added": 47,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/sync-hold-checkpoints-direct.test.ts",
+      "added": 55,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/take-fence-direct.test.ts",
+      "added": 12,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/take-resolution-writes-direct.test.ts",
+      "added": 8,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/timeline-history-direct.test.ts",
+      "added": 22,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/timeline-stored-direct.test.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/timeline-versions-direct.test.ts",
+      "added": 15,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/timeline.test.ts",
+      "added": 222,
+      "removed": 3,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/token-grant-writes-direct.test.ts",
+      "added": 16,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/token-live-grants-direct.test.ts",
+      "added": 19,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/token-lock-touch-direct.test.ts",
+      "added": 14,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/token-rows-direct.test.ts",
+      "added": 17,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/topology-receipts-direct.test.ts",
+      "added": 33,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/topology-store-direct.test.ts",
+      "added": 61,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/unattributed-facts-direct.test.ts",
+      "added": 30,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/unbound-tokens-direct.test.ts",
+      "added": 22,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/uncomparable-facts-direct.test.ts",
+      "added": 15,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/untiled-scan-direct.test.ts",
+      "added": 10,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/uuid-text-errors-direct.test.ts",
+      "added": 46,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/vectorless-chunks-direct.test.ts",
+      "added": 15,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/version-purge-reads-direct.test.ts",
+      "added": 38,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/wake-due-direct.test.ts",
+      "added": 10,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/wake-forget-direct.test.ts",
+      "added": 136,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/wake-forgets-direct.test.ts",
+      "added": 11,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/wake-reads-direct.test.ts",
+      "added": 26,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/wake-watch-state-direct.test.ts",
+      "added": 15,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/wanted-pages-direct.test.ts",
+      "added": 40,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/withdrawal-claim-direct.test.ts",
+      "added": 25,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/withdrawal-coverage-direct.test.ts",
+      "added": 29,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/withdrawal-match-direct.test.ts",
+      "added": 25,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/withdrawal-move-direct.test.ts",
+      "added": 30,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/worktree-admission-direct.test.ts",
+      "added": 104,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-parity/writer-release-direct.test.ts",
+      "added": 52,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-sql-source-capture-scrub.test.ts",
+      "added": 39,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/engine-surface-coverage.test.ts",
+      "added": 15,
+      "removed": 4,
+      "kind": "test"
+    },
+    {
+      "path": "test/eval-contradictions/no-valid-until-write.test.ts",
+      "added": 1,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/export-surface-golden.test.ts",
+      "added": 2,
+      "removed": 1,
+      "kind": "test"
+    },
+    {
+      "path": "test/export-surface-normalization.test.ts",
+      "added": 352,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/facade-member-atomic.test.ts",
+      "added": 139,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/fixtures/goldens/exports/runtime.json",
+      "added": 892,
+      "removed": 2,
+      "kind": "test"
+    },
+    {
+      "path": "test/fixtures/goldens/exports/types.json",
+      "added": 1781,
+      "removed": 4,
+      "kind": "test"
+    },
+    {
+      "path": "test/fixtures/goldens/sql-text/_classification.json",
+      "added": 643,
+      "removed": 1,
+      "kind": "test"
+    },
+    {
+      "path": "test/fixtures/rule409-historical-surface.json",
+      "added": 414,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/group-publish-recoveries-atomic.test.ts",
+      "added": 124,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/helpers/export-surface.ts",
+      "added": 398,
+      "removed": 5,
+      "kind": "test"
+    },
+    {
+      "path": "test/helpers/part5-historical-surface.ts",
+      "added": 101,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/helpers/postgres-engine-sql-cases.ts",
+      "added": 596,
+      "removed": 2,
+      "kind": "test"
+    },
+    {
+      "path": "test/last-retrieved.test.ts",
+      "added": 12,
+      "removed": 6,
+      "kind": "test"
+    },
+    {
+      "path": "test/legacy-page-view-digest.test.ts",
+      "added": 72,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/legacy-part5-refusal-secrets.test.ts",
+      "added": 172,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/page-row-deleters-guard-6712.test.ts",
+      "added": 1,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/part5-auth-direct-members.test.ts",
+      "added": 303,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/part5-refusal-jobs.test.ts",
+      "added": 210,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/part5-refusal-other.test.ts",
+      "added": 339,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/part5-row-regressions.test.ts",
+      "added": 110,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/part5-rule409-reachable-guards.test.ts",
+      "added": 94,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/part5-rule409-surface-absence.test.ts",
+      "added": 18,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/part6-source-lock-invariant.test.ts",
+      "added": 252,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/persistence-true-up-sites.test.ts",
+      "added": 1,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/postgres-unit-arms.txt",
+      "added": 187,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/refresh-barrier-state-audit.test.ts",
+      "added": 8,
+      "removed": 1,
+      "kind": "test"
+    },
+    {
+      "path": "test/response-deferral.test.ts",
+      "added": 1,
+      "removed": 1,
+      "kind": "test"
+    },
+    {
+      "path": "test/rust-engine-private-reads.test.ts",
+      "added": 26,
+      "removed": 3,
+      "kind": "test"
+    },
+    {
+      "path": "test/rust-engine-transaction-lifetime.test.ts",
+      "added": 14,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/rust-owner-ipc-confirming-reads.test.ts",
+      "added": 11,
+      "removed": 3,
+      "kind": "test"
+    },
+    {
+      "path": "test/rust-owner-ipc-remote.test.ts",
+      "added": 16,
+      "removed": 6,
+      "kind": "test"
+    },
+    {
+      "path": "test/rust-owner-ipc.test.ts",
+      "added": 12,
+      "removed": 4,
+      "kind": "test"
+    },
+    {
+      "path": "test/scripts/part5-required-native-lanes.test.ts",
+      "added": 18,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/segmented-regions-query-contract.test.ts",
+      "added": 33,
+      "removed": 0,
+      "kind": "test"
+    },
+    {
+      "path": "test/typed-belief-privacy.test.ts",
+      "added": 234,
+      "removed": 0,
+      "kind": "test"
+    }
+  ],
+  "source": {
+    "files": 361,
+    "added": 18491,
+    "removed": 947
+  },
+  "test": {
+    "files": 249,
+    "added": 16922,
+    "removed": 154
+  },
+  "generated_excluded": {
+    "files": 1,
+    "added": 195,
+    "removed": 29
+  },
+  "valid_move_credit": 0,
+  "inherited_lines": 0,
+  "adjusted_source_additions": 18491,
+  "net_source": 17544
+}

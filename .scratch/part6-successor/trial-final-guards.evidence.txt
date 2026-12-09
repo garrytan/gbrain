@@ -1,0 +1,52 @@
+bun test v1.4.5 (a7733435c)
+
+test/postgres-rls-scope-inventory.test.ts:
+(pass) EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [246.07ms]
+
+test/engine-sql-sql-text.test.ts:
+(pass) EO8 classification > every PostgresEngine prototype member is classified exactly once [3.22ms]
+(pass) EO8 classification > every in-scope method has at least one case and every case targets an in-scope method [0.71ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > pages: every method completes and its SQL text matches master [11.73ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > links: every method completes and its SQL text matches master [15.80ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > tags: every method completes and its SQL text matches master [0.98ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > timeline: every method completes and its SQL text matches master [2.17ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > sources: every method completes and its SQL text matches master [0.73ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > files: every method completes and its SQL text matches master [0.29ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > chunks: every method completes and its SQL text matches master [7.43ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > facts: every method completes and its SQL text matches master [4.19ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > takes: every method completes and its SQL text matches master [5.08ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > salience: every method completes and its SQL text matches master [2.91ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > code-edges: every method completes and its SQL text matches master [1.47ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > cjk-search: every method completes and its SQL text matches master [1.81ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > driver facts (tagged vs unsafe, param count, unsafe options) match master [23.77ms]
+
+test/rust-engine-member-access.test.ts:
+(pass) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [0.35ms]
+(pass) Rust engine member access > every listed member is a served member of the engine [0.68ms]
+(pass) Rust engine member access > every served member is in the engine member table [0.13ms]
+(pass) Rust engine member access > a member in neither set counts as a write [0.04ms]
+
+test/postgres-engine-rls-scope.test.ts:
+(pass) withScopedReadTransaction / flag off (default) > true pass-through: callback gets the shared pool handle, no begin, no set_config [0.24ms]
+(pass) withScopedReadTransaction / flag off (default) > explicit "0" is off too [0.10ms]
+(pass) withScopedReadTransaction / flag off (default) > alwaysTransaction keeps master's sql.begin() wrap, still no set_config [0.32ms]
+(pass) withScopedReadTransaction / flag on > emits set_config('app.scopes', ...) inside a transaction, before the callback [0.31ms]
+(pass) withScopedReadTransaction / flag on > "true" also enables [0.15ms]
+(pass) withScopedReadTransaction / flag on > federated array wins over scalar: CSV of sourceIds [0.14ms]
+(pass) withScopedReadTransaction / flag on > empty federated array falls back to scalar [0.12ms]
+(pass) withScopedReadTransaction / flag on > unscoped (no sourceIds, no sourceId) binds '*' [0.09ms]
+(pass) withScopedReadTransaction / flag on > the scopes CSV is a BOUND PARAMETER, never interpolated into SQL text [0.12ms]
+(pass) withScopedReadTransaction / flag on > nested scoped reads use savepoints and restore the caller scope [0.63ms]
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [325.38ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [240.26ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [115.81ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [2.30ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.15ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.20ms]
+
+ 36 pass
+ 0 fail
+ 2341 expect() calls
+Ran 36 tests across 5 files. [1.52s]
