@@ -288,12 +288,14 @@ export function parseJson5ish(text: string): unknown {
 export function resolveOpenclawWorkspace(): { path: string } | { error: string } {
   const configPath = openclawConfigPath();
   let configured: string | undefined;
-  if (existsSync(configPath)) {
-    let rawConfig: string;
-    try { rawConfig = readFileSync(configPath, 'utf8'); } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code ?? 'error';
-      return { error: `${configPath} could not be read (${code}), so the workspace is unknown. Pass --workspace <dir>.` };
+  let rawConfig: string | null = null;
+  try { rawConfig = readFileSync(configPath, 'utf8'); } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code !== 'ENOENT') {
+      return { error: `${configPath} could not be read (${code ?? 'error'}), so the workspace is unknown. Pass --workspace <dir>.` };
     }
+  }
+  if (rawConfig !== null) {
     const cfg = parseJson5ish(rawConfig) as { agents?: { defaults?: { workspace?: unknown }; list?: unknown; entries?: unknown } } | undefined;
     if (!cfg || typeof cfg !== 'object') return { error: `${configPath} could not be read as JSON, so the workspace is unknown. Pass --workspace <dir>.` };
     const roster = Array.isArray(cfg.agents?.list) ? cfg.agents.list.length : cfg.agents?.entries && typeof cfg.agents.entries === 'object' ? Object.keys(cfg.agents.entries).length : 0;
