@@ -239,15 +239,15 @@ page, manifest and checkpoint records and filters them as the SQL's `WHERE` does
 | `listPagesByOriginPath(sourceId)` | live pages recording a `source_path`, with the first 400 characters of compiled truth (null when the page stores none inline), by slug in byte order |
 | `countSegmentedOriginPages(sourceIds)` | live pages recording a `source_path` whose `body_storage` is `segmented` |
 | `listSegmentedPageSlugs(sourceId)` | the slugs of the source's live pages whose `body_storage` is `segmented`, file-backed or not, in byte order (the `segmented-mirror` preview walk) |
-| `listUntiledSegmentedPages({ sourceIds, slugs, limit })` | live segmented pages of unarchived sources whose live generation's published rows, by seq, leave a gap or do not sum to `body_bytes` (a NULL `body_bytes` counts only a gap), by source then slug, at most `limit` (default 1000) |
+| `listUntiledSegmentedPages({ sourceIds, slugs, limit })` | SQL engines list live segmented pages of unarchived sources whose live generation's published rows, by seq, leave a gap or do not sum to `body_bytes` (a NULL `body_bytes` counts only a gap), by source then slug, at most `limit` (default 1000). Rust refuses with `engine_capability_missing`: malformed segmented generations cannot be published through its adapter boundary. |
 | `listSourceHoldRecords(op, { sourceIds, runId })` | the first record of each `op` checkpoint whose `source_id` and `incarnation` name an existing source's current incarnation, narrowed by source and `run_id`, by source then fingerprint in byte order; `mirror_read_only` is the source's `config.mirror_read_only` |
 
 `readGitSourceHolds` marks a read-only mirror's records `read_only_checkout` over the listing, and
 the provenance plan filters the listing to its pages' slugs and ids. The listing now sorts in byte
-order on every engine (it used the database collation). No Rust write publishes a body whose rows
-do not tile it, so on Rust the untiled list is empty and the segmented-tiling plan never reaches its
-per-page file and stored-field reads. Pinned by `test/engine-parity/repair-plan-scans.test.ts` and
-the store test `repair_plan_scans`, which builds the damage directly.
+order on every engine (it used the database collation). The Rust adapter does not turn its publication
+invariant into an empty scan or a successful preview: it refuses the untiled scan before the plan reaches
+per-page file and stored-field reads. Pinned by `test/engine-parity/untiled-scan-direct.test.ts`; the native
+store test `repair_plan_scans` builds malformed damage directly.
 
 ### Attribution backfill
 
@@ -480,8 +480,9 @@ the owner-host gate refuses first: `claimWorktree` stops at `persistence/ownersh
 
 ### Applies moved to a later batch
 
-These B3 kinds preview on Rust in B3, with the same output as PGLite and Postgres; their apply stays
-a typed refusal until the batch that owns the writer serves it. No batch adds a second writer.
+The apply work for these B3 kinds stays assigned to the later writer batches below. Preview support must be checked
+separately: `segmented-tiling` reaches `listUntiledSegmentedPages`, which now refuses on Rust with
+`engine_capability_missing`, rather than reporting an empty scan or a PGLite-equivalent preview. No batch adds a second writer.
 
 - `segmented-tiling` (segmented-body publish) -> B6
 - `safe-chunks` (chunk reseal) -> B6

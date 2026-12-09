@@ -36,8 +36,15 @@ A claim matches as the SQL does: `strpos(lower(text), needle) > 0`, with `lower`
 
 ## Members the JS layer answers
 
-- `listStagingPartEdges` and `listDerivedRows` answer `[]`: the store keeps no staging parts and no derivation
-  edges. `setPurgeProbeTimeout` does nothing: a store read has no statement deadline.
+- `listStagingPartEdges` and `listDerivedRows` refuse with `engine_capability_missing`: the Rust engine does not
+  expose the staging-part or derivation walk at this adapter boundary. `setPurgeProbeTimeout` does nothing because a
+  store read has no statement deadline. A typed refusal is not an empty result.
+- Page cleanup uses native stores where they exist. `deletePurgedFeedbackRows` reports the native counts for
+  `retrieval_event_pages`, `retrieval_event_links`, `retrieval_feedback`, `retrieval_weights`, and rewritten
+  `eval_candidates.retrieved_slugs`; `deletePurgedNameStoreRows` reports the native
+  `mention_gazetteer_entries` scrub (and its volunteer-event count). A returned zero means this call found no
+  matching row; it is not evidence that the store physically erased or never retained that data. `clearQueryCache`
+  explicitly refuses because the Rust engine has no query-cache store.
 - The probes (`store-members/purge-plan.ts`): the store probes `links` (context of links from or to the source's
   pages, item `link:<id> <from> -> <to>`), `timeline_entries` (summary and detail, item `timeline:<id> <slug> <date>`),
   `raw_data` (the data's JSON text, item `raw_data:<id> <slug> <source>`; naming a row written before the store kept
@@ -69,10 +76,9 @@ engine keeps is read, and a store it keeps no rows of is answered 0 by the membe
 | `segment_texts` | segment texts | texts of the source holding a needle byte for byte, named by a manifest row or not as asked |
 | `effect_payload` | effects | effects of the source whose data, outcome or recovery holds a form, or (given a page) its Git effects on the slug whose data holds a reason form |
 
-Answered 0 in the member, because the store keeps no such rows: `core_edit_notices`, `retrieval_event_pages`,
-`retrieval_event_links`, `retrieval_feedback`, `retrieval_weights`, `context_volunteer_events`,
-`mention_gazetteer_entries` and `query_cache` (as `clearQueryCache` answers 0). A segment text that is not UTF-8 refuses, as
-`convert_from` does. Pinned by `rust/crates/gbrain-store/tests/purge_store_probe.rs` and
+`core_edit_notices` is the absent slug-store receipt case. The retained retrieval, volunteer and gazetteer stores use
+their native scrub/count paths described above; `query_cache` is a typed `clearQueryCache` refusal, not a zero-count
+success. A segment text that is not UTF-8 refuses, as `convert_from` does. Pinned by `rust/crates/gbrain-store/tests/purge_store_probe.rs` and
 `test/engine-parity/page-purge-probes.test.ts`.
 
 ## A fact purge receipt's probes
@@ -95,8 +101,9 @@ The receipt of a fact purge (`verifyFactPurge`) counts the rows that still carry
   value of reads NULL (the ledger's held context and proposal, a trust proposal's principal, an item's identity hash). A table with a
   `source_id` is searched within the source, one without (`derived_generation_items`, `page_segment_derivations`) brain-wide.
   `page_segment_derivation_purges` (the sweep records of `recordDerivationPurgeRow`, page_body.md) is streamed like the other swept stores,
-  within its source. Answered 0 in the member, because the store keeps no such rows: `page_body_staging_parts` (no raw upload part)
-  and the retrieval event, link, feedback and weight stores; `relationExists` answers false for them.
+  within its source. `page_body_staging_parts` is absent because the store keeps no raw upload parts. Retained retrieval
+  rows are handled by the native cleanup paths above, and their absence from this particular fact-probe result must not
+  be read as erasure; `relationExists` recognizes those retained relations.
 - `probePurgeDerivations` (`page_body/purge_probe.rs`): one batch of at most `rows` stored derivation results of the source after
   the (page, pipeline, occurrence) cursor, walked in key order from the cursor: the rows walked, those that pass the claim prefilter
   (`LIKE ANY` of the claim forms, on the folded lowercase JSON text), those that hold a claim as whole words of one string value or
@@ -119,7 +126,12 @@ and `test/engine-parity/fact-purge-probes.test.ts`.
 
 ## Not modeled
 
-Withdrawal discovery is the typed member `readWithdrawalDiscovery` (rust/docs/store/facts.md), so a purge plan completes
-on Rust, and its dry run reports every store the same as PGLite. The purge commit and its post-commit work still run
-through `executeRaw`. Pinned by `test/engine-parity/purge-plan.test.ts` and
-`test/engine-parity/purge-dry-run.test.ts`; the Postgres text is pinned by `test/purge-plan-sql-pin.test.ts`.
+Withdrawal discovery has the typed member `readWithdrawalDiscovery` ([facts.md](facts.md)), but that engine member
+still refuses on Rust with `engine_capability_missing` (`raw_sql`). `listStagingPartEdges`, `listDerivedRows` and
+`clearQueryCache` also refuse at their engine boundaries. The native reads and cleanup counts above therefore do not
+establish that an enclosing purge plan, dry run or commit completes, reports every store like PGLite, or physically
+erases retained data. Any remaining `executeRaw` call still refuses on Rust.
+
+`test/engine-parity/purge-plan-reads-direct.test.ts` covers selected planning reads and the staging-edge refusal;
+`test/engine-parity/page-purge-scrubs-direct.test.ts` covers source-scoped cleanup counts and the query-cache refusal.
+These are direct-member contracts, not proof of whole-operation success or erasure.

@@ -1,0 +1,48 @@
+import type { PrivateOnlySlugScope } from '../../engine-sql/page-visibility.ts';
+import type { WantedPageRow } from '../../engine-sql/cli-reads-ops.ts';
+import type { ExactScanOpts, ExactBatchRow } from '../../search/exact-scan.ts';
+import { takeOptions } from './common.ts';
+import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
+import { storeCall, type StoreMember } from './common.ts';
+export const nextLivePageAfter: StoreMember<[afterPageId: number], { id: number; slug: string; source_id: string } | null> =
+  (brain, afterPageId) => storeCall({ member: 'nextLivePageAfter' }, () => brain.nextLivePageAfter(afterPageId));
+
+export const scanExactBatch: StoreMember<[opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number], ExactBatchRow[] | null> =
+  async (brain, opts, afterPageId, batchPages) => {
+    const taken = takeOptions('scanExactBatch', opts,
+      ['phrase', 'caseSensitive', 'sourceId', 'sourceIds', 'types', 'slugPrefix', 'excludeSlugPrefixes', 'remote', 'excludePrivate'],
+      ['limit', 'afterPageId', 'deadlineMs', 'batchPages']);
+    const words = String(taken.phrase ?? '').trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return null;
+    const longest = words.reduce((a, b) => (b.length > a.length ? b : a));
+    const excludePrivate = storePagePolicy('scanExactBatch', taken.excludePrivate, { callerReaders: true });
+    await refuseUnmodelledLineage(brain, 'scanExactBatch', excludePrivate);
+    return storeCall({ member: 'scanExactBatch' }, () => brain.scanExactBatch({
+      words, longest, caseSensitive: taken.caseSensitive === true,
+      sourceId: taken.sourceId, sourceIds: taken.sourceIds, types: taken.types, slugPrefix: taken.slugPrefix,
+      excludeSlugPrefixes: taken.excludeSlugPrefixes ?? [], after: afterPageId, batchPages,
+      remote: taken.remote === true, excludePrivate: excludePrivate ?? null,
+    }));
+  };
+
+type WantedPagesOptions = { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number };
+
+export const listWantedPages: StoreMember<[opts: WantedPagesOptions], { total: number; rows: WantedPageRow[] }> = async (brain, opts) => {
+  const query = takeOptions('listWantedPages', opts, ['sourceId', 'sourceIds', 'limit', 'offset', 'excludePrivate']);
+  const excludePrivate = storePagePolicy('listWantedPages', query.excludePrivate, { callerReaders: true }) ?? null;
+  await refuseUnmodelledLineage(brain, 'listWantedPages', excludePrivate ?? undefined);
+  return storeCall({ member: 'listWantedPages' }, () => brain.listWantedPages({ ...query, excludePrivate }));
+};
+
+export const readPrivateOnlySlugs: StoreMember<[slugs: readonly string[], scope?: PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }], string[]> =
+  async (brain, slugs, scope, opts) => {
+    const taken = takeOptions('readPrivateOnlySlugs', scope, ['sourceId', 'sourceIds']);
+    const { includeDeleted } = takeOptions('readPrivateOnlySlugs', opts, ['includeDeleted']);
+    if (slugs.length === 0 || Array.isArray(taken.sourceIds) && taken.sourceIds.length === 0) return [];
+    const policy = storePagePolicy('readPrivateOnlySlugs', true, { callerReaders: true })!;
+    await refuseUnmodelledLineage(brain, 'readPrivateOnlySlugs', policy);
+    const sourceIds = Array.isArray(taken.sourceIds) && taken.sourceIds.length > 0 ? [...taken.sourceIds as string[]] : null;
+    const sourceId = sourceIds === null && typeof taken.sourceId === 'string' && taken.sourceId !== '' ? taken.sourceId : null;
+    return storeCall({ member: 'readPrivateOnlySlugs', sourceId: sourceId ?? undefined }, () =>
+      brain.readPrivateOnlySlugs([...slugs], sourceId, sourceIds, includeDeleted === true, policy)) as Promise<string[]>;
+  };
