@@ -6,7 +6,7 @@ const historicalNames = fixture.names;
 
 test('Rule409 historical surface fixture is complete, unique, and sorted', () => {
   expect(historicalNames).toHaveLength(356);
-  expect(new Set(historicalNames).size).toBe(362);
+  expect(new Set(historicalNames).size).toBe(356);
   expect(historicalNames).toEqual([...historicalNames].sort());
 });
 

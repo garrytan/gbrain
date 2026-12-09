@@ -596,7 +596,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   clearCodeEdgesLeavingChunks: 'getEdgesByChunk for those chunks',
   claimSegmentedProjection: 'projectionRebuildProgress', renewSegmentedProjectionClaim: 'projectionRebuildProgress',
   releaseSegmentedProjectionClaim: 'projectionRebuildProgress',
-  retireStaleSegmentChunks: 'readSegmentedPageHead for that page, then getChunks for that page with includeUnsealed',
+  retireStaleSegmentChunks: 'readSegmentedPageHead for that page, then getChunks for that page including unsealed chunks',
   listOriginClaims: 'nothing: the origin locks are released when the transaction ends, so running it again repeats no write',
   putCodeTraversalCache: 'getCodeTraversalCache for that key', clearCodeTraversalCache: 'getCodeTraversalCache for that key',
   setEmotionalWeightBatch: 'getSalienceScores for those pages', putRawData: 'getRawData for that slug and source',
