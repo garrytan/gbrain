@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "ea2f75a0920e61bb8a1e3e67df4086afa0de79dfa29e32dd216025bb4cda2df5"],
 
-  ["members.ts", "be2aa6e7cd6fcf8974d4636968b680f97d3adf17c876802b0fc83cfae21a5849"],
+  ["members.ts", "bc20634760beb2468b8883ce0cce63dcec4d0576704e8aba60695bf4aea46882"],
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
@@ -13,7 +13,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/cycle.ts", "45ef3d9ff2842cc59c0deb18dcfe96bd02ad043171d05f1a3c02e51cd4cd1b25"],
 
-  ["members/doctor.ts", "6695b4818c589ef1c45775b88c38998eaa9419b1dc7b3060f39de0d2203574c7"],
+  ["members/doctor.ts", "67f42bbd75f32827e8812b6a5e9768c8ae552185da7869dfb19432dfffd0d030"],
 
   ["members/facts.ts", "bb36963206bbcf61d547e1e79024e0b3b9411c00d502031657c65629ad79c62d"],
 
