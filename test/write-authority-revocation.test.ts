@@ -440,6 +440,47 @@ for (const kind of testBackends()) {
     });
   }, 180_000);
 
+  test(`a receipt's diff blanks a revoked citation even when an admission-hidden block shifts its lines (${kind})`, async () => {
+    await fixture(kind, async () => {
+      // A block hidden at admission never appears in the writer's view, so the diff's line numbers count a body
+      // without it while the stored body keeps it: text matching, not line mapping, decides the blanking.
+      const CAROL = 'carol-drift-example';
+      await addMember(engine, CAROL);
+      const auth = await memberAuth(CAROL);
+      const CITED_A = 'notes/drift-cited-a';
+      const CITED_B = 'notes/drift-cited-b';
+      const TARGET = 'notes/drift-target';
+      const citedA = 'A first cited body quoted above.';
+      const citedB = 'A second cited body quoted at the hunk.';
+      await engine.putPage(CITED_A, { type: 'note', title: 'Drift A', compiled_truth: citedA, timeline: '', frontmatter: { readable_by: ['nobody-example'] } }, { sourceId: 'default' });
+      await engine.putPage(CITED_B, { type: 'note', title: 'Drift B', compiled_truth: citedB, timeline: '', frontmatter: { readable_by: [CAROL] } }, { sourceId: 'default' });
+      const truth = `Intro.\n**2026-12-01** | ${CITED_A} — ${citedA}\n  drift-a-one\n  drift-a-two\n  drift-a-three\nBetween line.\n**2026-12-01** | ${CITED_B} — ${citedB}\n  drift-b-one\n  drift-b-two\n  drift-b-three\n  drift-b-four\n  drift-b-five\nOutro line.`;
+      await engine.putPage(TARGET, { type: 'note', title: 'Drift target', timeline: '', compiled_truth: truth, frontmatter: {} }, { sourceId: 'default' });
+      const remote = (a: Auth) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
+      const call = async (a: Auth, name: string, params: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, name, params, remote(a));
+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
+      };
+      const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+      const committed = await call(auth, 'edit_page', { slug: TARGET, expected_revision: revision, edits: [{ old_text: 'drift-b-five', new_text: 'drift-b-five edited' }], request_id: randomUUID() });
+      expect(committed.isError).toBe(false);
+      const requestId = String(committed.body.request_id);
+      // The cited page is revoked after the commit; the receipt must blank its lines (and block A's lines never
+      // appear in the diff at all: the writer could not read them when the diff was made).
+      const revoked = (await engine.readPageSnapshot(CITED_B, { sourceId: 'default' }))!.revision;
+      await engine.putPage(CITED_B, { type: 'note', title: 'Drift B', compiled_truth: citedB, timeline: '', frontmatter: { readable_by: ['nobody-example'] } }, { sourceId: 'default', expectedRevision: revoked });
+      const after = await call(auth, 'get_write_request', { request_id: requestId });
+      expect(after.isError).toBe(false);
+      const diff = String((after.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+      console.log(`DRIFT_DIFF_${kind}`, JSON.stringify({ blankedB: !diff.includes(citedB), blankedB4: !diff.includes('drift-b-four') }));
+      expect(diff).not.toContain(citedB);
+      expect(diff).not.toContain('drift-b-two');
+      expect(diff).not.toContain('drift-b-three');
+      expect(diff).not.toContain('drift-b-four');
+      expect(diff).toContain('[hidden]');
+    });
+  }, 180_000);
+
   test(`an inline receipt's diff blanks a hunk that opens below a hidden citation's bullet (${kind})`, async () => {
     await fixture(kind, async () => {
       const CAROL = 'carol-inline-example';

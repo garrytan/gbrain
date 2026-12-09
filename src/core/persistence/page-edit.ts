@@ -298,8 +298,9 @@ export function parseEditWithin(value: unknown): EditWithin | undefined {
  * edit_target for such a range): one refusal for every such range and every edit, before anything is matched.
  */
 function hiddenWithinError(): OperationError {
-  return editError('edit_invalid', 'within reaches past text this caller cannot see, so it cannot be used here.',
-    'Omit within and quote text that occurs once, or pass the edit_target of a get_page window read unchanged (it is given only for a range with nothing hidden before it).');
+  // The refusal reads exactly like a malformed range, so a caller cannot probe where hidden text starts.
+  return editError('edit_invalid', 'within must be { byte_start, byte_end } with 0 <= byte_start < byte_end.',
+    "Pass edit_target's byte_start and byte_end from a get_page window read unchanged, or omit within.");
 }
 
 /** The remote `within` check of a segmented page: the read projection's hidden text, as get_page's editTarget tests it. */
@@ -594,7 +595,7 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
     const nonOverlapping = edit.expect_matches !== undefined;
     const cap = edit.expect_matches !== undefined ? expected + 1 : Number.POSITIVE_INFINITY;
     const allowed: Array<{ at: number; range: { start: number; end: number; index: number; canonical: number } }> = [];
-    let protectedHit = false;
+    let protectedHit = false, hiddenHit = false;
     for (let at = view.indexOf(edit.old_text); at !== -1 && allowed.length < cap; ) {
       const hitRange = inside(at);
       if (hitRange) {
@@ -607,8 +608,17 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
         at = view.indexOf(edit.old_text, at + 1);
         continue;
       }
-      protectedHit = true;
+      // A match that falls in no single editable piece spans several: a hidden citation among them answers like
+      // absent text (no_match), so a caller cannot probe where hidden text sits; fences keep their own refusal.
+      const last = at + edit.old_text.length;
+      const spanned = ranges.filter(r => r.end > at && r.start < last);
+      if (spanned.some(r => (segments[r.index] as Segment).hiddenSource)) hiddenHit = true; else protectedHit = true;
       at = view.indexOf(edit.old_text, at + 1);
+    }
+    if (allowed.length === 0 && hiddenHit) {
+      throw editError('edit_no_match', `Edit ${index}'s old_text was not found in the page.`,
+        'Read get_page with include_content:true and copy old_text exactly, including whitespace; earlier edits in the same call have already been applied to the text it matches.',
+        edit.expect_matches !== undefined ? `edit_index=${index} match_count=0 expect_matches=${expected}` : `edit_index=${index} match_count=0`);
     }
     if (allowed.length === 0 && protectedHit) {
       throw editError('edit_protected_span', `Edit ${index}'s old_text touches a protected takes or facts section.`,
@@ -1544,6 +1554,27 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
     const rest = en ? (en[2]!.includes('|') ? en[3]! : '') : cn ? (cn[4]!.includes('|') ? cn[5]! : '') : '';
     const remainder = carry.slice(CARRY_MAX_CHARS);
     carry = '';
+    // A dated bullet whose header the head cut mid-way (the date, before the pipe) still opens a cut line: without
+    // this the remainder would start mid-header, no line would match the bullet, and its source would be missed.
+    // The marker may open anywhere in the unfinished line; a pipe after it means the source is in the remainder.
+    const marker = /[ \t]*-[ \t]*\*\*\d{4}(-\d{2}){0,2}[^|]*$/.exec(line) ?? /\d{4}年(\d{1,2}月)?(\d{1,2}日?)?[^|]*$/.exec(line);
+    const bulletCutShort = marker !== null;
+    if (bulletCutShort) {
+      const pipe = remainder.indexOf('|');
+      if (pipe < 0) {
+        throw editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
+          'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+      }
+      const seeded = remainder.slice(pipe + 1, pipe + 1 + SOURCE_MAX_CHARS);
+      let depth = 0;
+      const walked = delimiterAt(seeded, 0, depth);
+      if (walked.at >= 0) { const source = seeded.slice(0, walked.at).trim(); if (source) sources.add(source); }
+      else if (remainder.length - pipe - 1 > SOURCE_MAX_CHARS) {
+        throw editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
+          'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+      } else cut = { source: seeded, scanned: seeded.length, depth: walked.depth };
+      return;
+    }
     if (rest === '' || findTimelineSourceDelimiter(rest) >= 0) return; // no bullet, no pipe, or the source is already named
     // The line's bytes past the head belong to its rest: seed the source with them (capped), so a delimiter between
     // the head and the row's end is still found and no window of the line is ever skipped.
@@ -1610,27 +1641,31 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
   return sources;
 }
 
-/** The current-body line ranges of the citation blocks whose cited page `hidden` (called with the block's raw
- * source) reports unreadable: the lines a retained receipt diff must blank even when its hunk opens inside the
- * block, below the block's bullet. Blocks tile the body's lines in order, so a block's range is its running line
- * index span. */
-export async function hiddenCitationRanges(body: string, hidden: (source: string) => Promise<boolean>): Promise<Array<{ start: number; end: number }>> {
-  const out: Array<{ start: number; end: number }> = [];
-  let line = 0;
+/** The line texts of the citation blocks whose cited page `hidden` (called with the block's raw source) reports
+ * unreadable: the lines a retained receipt diff must blank, matched by text so no line numbering can drift. */
+export async function hiddenCitationLineTexts(body: string, hidden: (source: string) => Promise<boolean>): Promise<ReadonlySet<string>> {
+  const out = new Set<string>();
   for (const block of citationBlocks(body)) {
-    const lines = block.text.split('\n').length;
-    if (block.source && await hidden(block.source)) out.push({ start: line, end: line + lines });
-    line += lines;
+    if (block.source && await hidden(block.source)) for (const line of block.text.split('\n')) out.add(line);
   }
   return out;
 }
 
-/** The same ranges for a segmented page, whose segments are streamed and joined (the redactor's one whole-body read). */
-export async function segmentedHiddenCitationRanges(engine: BrainEngine, sourceId: string,
-  page: Pick<SplicePage, 'id' | 'generation'>, hidden: (source: string) => Promise<boolean>): Promise<Array<{ start: number; end: number }>> {
-  const parts: Uint8Array[] = [];
-  for await (const [, bytes] of rowTexts(engine, sourceId, await engine.readManifest(page.id, { generation: page.generation }))) parts.push(bytes);
-  return hiddenCitationRanges(Buffer.concat(parts).toString('utf8'), hidden);
+/**
+ * The same line texts for a segmented page, whose segments are streamed. Truth and timeline are separate physical
+ * regions: a region whose bytes do not end on a newline is separated with one, or its last line would merge with
+ * the next region's first bullet and the block would never be recognized.
+ */
+export async function segmentedHiddenCitationLineTexts(engine: BrainEngine, sourceId: string,
+  page: Pick<SplicePage, 'id' | 'generation'>, hidden: (source: string) => Promise<boolean>): Promise<ReadonlySet<string>> {
+  const parts: string[] = [];
+  let region: 'truth' | 'timeline' | undefined;
+  for await (const [row, bytes] of rowTexts(engine, sourceId, await engine.readManifest(page.id, { generation: page.generation }))) {
+    if (region !== undefined && row.region !== region && !(parts.length && parts[parts.length - 1]!.endsWith('\n'))) parts.push('\n');
+    region = row.region;
+    parts.push(Buffer.from(bytes).toString('utf8'));
+  }
+  return hiddenCitationLineTexts(parts.join(''), hidden);
 }
 
 export async function prepareSegmentedEditMutation(engine: BrainEngine, row: WriteRequest, stored: PageSnapshot): Promise<PreparedMutation | null> {

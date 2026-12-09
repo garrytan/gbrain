@@ -311,6 +311,54 @@ for (const kind of testBackends()) {
     });
   }, 240_000);
 
+  test(`a segmented region join separates a timeline bullet from an unterminated truth line (${kind})`, async () => {
+    await fixture(kind, async () => {
+      // The truth's last row has no trailing newline; without a separator the timeline's first bullet merges into
+      // that line and the hidden block is never recognized.
+      const slug = 'notes/region-join';
+      await createSegmentedPage(engine, { slug, truth: 'Trailing truth with no newline', timeline: `${CITATION}\n` });
+      const { segmentedHiddenCitationLineTexts } = await import('../src/core/persistence/page-edit.ts');
+      const lines = await segmentedHiddenCitationLineTexts(engine, 'default',
+        { id: (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.id!, generation: 1 }, async () => true);
+      console.log(`REGION_JOIN_${kind}`, JSON.stringify({ recognized: lines.size > 0 }));
+      expect(lines.size).toBeGreaterThan(0);
+      expect([...lines].some(line => line.includes('hidden-summary'))).toBe(true);
+    });
+  }, 180_000);
+
+  test(`a segmented scan still classifies a citation bullet cut at the carry boundary (${kind})`, async () => {
+    await fixture(kind, async () => {
+      // One physical line: filler, then a dated bullet whose header the 4096-char carry head cuts mid-date, then
+      // a MiB tail. The bullet's source must still be resolved, so a writer who cannot read the cited page is
+      // refused whole and a writer who can still edits.
+      await addMember(engine, 'capped-reader');
+      const readerToken = await mintLegacyToken(engine, { name: 'boundary-reader', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: readerToken.id }, { member: 'capped-reader' });
+      const revision = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
+      await engine.putPage(CITED, { type: 'note', title: 'Hidden', compiled_truth: 'Private synthetic content.', timeline: '', frontmatter: { readable_by: ['capped-owner', 'capped-reader'] } }, { sourceId: 'default', expectedRevision: revision });
+      const slug = 'notes/carry-boundary';
+      const line = 'a'.repeat(4085) + `${CITATION} — boundary-summary ` + 'x'.repeat(MiB);
+      const truth = `Intro line\n${line}`;
+      const meta = { type: 'note', title: slug, frontmatter: {} };
+      const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
+        truth: stringRegion(truth), timeline: stringRegion(''), hasTimeline: false, flags: { fence_trust: 'trusted', timeline_fence_trust: 'trusted' },
+        declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
+        chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
+      await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
+      const remote = (a: Record<string, unknown>) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
+      const call = async (a: Record<string, unknown>) => {
+        const out = await dispatchToolCall(engine, 'edit_page', { slug, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision, edits: [{ old_text: 'Intro line', new_text: 'Intro edited' }], within: { byte_start: 0, byte_end: 32 }, request_id: crypto.randomUUID() }, remote(a));
+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
+      };
+      const readerAuth = { token: readerToken.token, principal: { kind: 'legacy_token', id: readerToken.id }, member: { id: 'capped-reader', groups: [] }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] };
+      const refused = await call(auth);
+      console.log(`CARRY_BOUNDARY_${kind}`, JSON.stringify({ refused: [refused.isError, refused.body.code] }));
+      expect([refused.isError, refused.body.code]).toEqual([true, 'edit_protected_span']);
+      const allowed = await call(readerAuth);
+      expect([allowed.isError, allowed.body.code]).toEqual([false, undefined]);
+    });
+  }, 300_000);
+
   test(`inline append tail does not resolve citations outside the final 4096 bytes (${kind})`, async () => {
     await fixture(kind, async () => {
       const slug = 'notes/tail-scope';

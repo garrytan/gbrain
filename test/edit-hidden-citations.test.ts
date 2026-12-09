@@ -108,9 +108,10 @@ for (const kind of testBackends()) {
       // Quoting the hidden block does not match it.
       const inside = await call(engine, unlisted, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'hiddenword', new_text: 'x' }] });
       expect([inside.isError, inside.body.code]).toEqual([true, 'edit_no_match']);
-      // Text that runs across the hidden block in the caller's view is refused as a protected span.
+      // Text that runs across the hidden block answers like text that is not there (no_match, indistinguishable
+      // from a page without the citation), so a caller cannot probe where hidden text sits.
       const across = await call(engine, unlisted, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro line\nAfter line', new_text: 'x' }] });
-      expect([across.isError, across.body.code]).toEqual([true, 'edit_protected_span']);
+      expect([across.isError, across.body.code]).toEqual([true, 'edit_no_match']);
       expect(await stored(engine, slug)).toEqual({ truth, timeline: '' });
 
       // Offsets after the hidden block: both visible matches after it change, the block stays byte for byte.

@@ -195,6 +195,24 @@ for (const kind of testBackends()) {
     });
   }, 180_000);
 
+  test(`probing across a hidden citation is indistinguishable from a page without it (${kind})`, async () => {
+    await fixture(kind, async () => {
+    // A caller must not learn where hidden text sits: the same old_text answers the same no_match whether the
+    // hidden citation is there or not, and a within range that would measure hidden text answers the same
+    // shape refusal as a malformed range.
+    const withHidden = await put('notes/probe-parent', `Public before\n${hidden()}\nPublic end`);
+    const without = await put('notes/probe-parent-empty', 'Public before\n\nPublic end');
+    const acrossHidden = await call(unlisted, 'edit_page', { slug: 'notes/probe-parent', expected_revision: withHidden, edits: [{ old_text: 'Public before\nPublic end', new_text: 'x' }] });
+    const acrossEmpty = await call(unlisted, 'edit_page', { slug: 'notes/probe-parent-empty', expected_revision: without, edits: [{ old_text: 'Public before\nPublic end', new_text: 'x' }] });
+    expect([acrossHidden.isError, acrossHidden.body.code, acrossHidden.body.message]).toEqual([acrossEmpty.isError, acrossEmpty.body.code, acrossEmpty.body.message]);
+    expect([acrossHidden.isError, acrossHidden.body.code]).toEqual([true, 'edit_no_match']);
+    // A crafted within range reaching past hidden text answers the generic range-shape refusal.
+    const shapeRefusal = await call(unlisted, 'edit_page', { slug: 'notes/probe-parent', expected_revision: withHidden, edits: [{ old_text: 'Public end', new_text: 'x' }], within: { byte_start: 0, byte_end: 20 } });
+    const malformed = await call(unlisted, 'edit_page', { slug: 'notes/probe-parent', expected_revision: withHidden, edits: [{ old_text: 'Public end', new_text: 'x' }], within: { byte_start: 99, byte_end: 3 } });
+    expect([shapeRefusal.isError, shapeRefusal.body.code, shapeRefusal.body.message]).toEqual([true, 'edit_invalid', malformed.body.message]);
+    });
+  }, 180_000);
+
   test(`first visible character after an opening hidden citation is editable (${kind})`, async () => {
     await fixture(kind, async () => {
       const slug = 'notes/first-visible-parent';

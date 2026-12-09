@@ -181,60 +181,49 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   })();
   if (sameRevision !== 'same') return blankContent(diff);
   let segmented = false;
-  const hiddenRanges = await (async (): Promise<Array<{ start: number; end: number }>> => {
-    const { hiddenCitationRanges, segmentedHiddenCitationRanges } = await import('../persistence/page-edit.ts');
+  const hiddenLines = await (async (): Promise<ReadonlySet<string>> => {
+    const { hiddenCitationLineTexts, segmentedHiddenCitationLineTexts } = await import('../persistence/page-edit.ts');
     const { isSegmentedPage } = await import('../page-body/page-shape.ts');
     const { serializePageToMarkdown } = await import('../markdown.ts');
     try {
       const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId });
-      if (!snapshot || snapshot.page.deleted_at) return [];
+      if (!snapshot || snapshot.page.deleted_at) return new Set<string>();
       if (isSegmentedPage(snapshot.page)) {
-        if (snapshot.page.id == null || snapshot.bodyGeneration == null) return [];
+        if (snapshot.page.id == null || snapshot.bodyGeneration == null) return new Set<string>();
         segmented = true;
-        return segmentedHiddenCitationRanges(ctx.engine, sourceId, { id: snapshot.page.id, generation: snapshot.bodyGeneration }, isHidden);
+        return await segmentedHiddenCitationLineTexts(ctx.engine, sourceId, { id: snapshot.page.id, generation: snapshot.bodyGeneration }, isHidden);
       }
-      return await hiddenCitationRanges(serializePageToMarkdown(snapshot.page, snapshot.tags), isHidden);
-    } catch { // silent-read-ok: the ranges decide blanking, and a body that cannot be read back is all unknown
+      return await hiddenCitationLineTexts(serializePageToMarkdown(snapshot.page, snapshot.tags), isHidden);
+    } catch { // silent-read-ok: the lines decide blanking, and a body that cannot be read back is all unknown
       segmented = true;
-      return [{ start: 0, end: Number.MAX_SAFE_INTEGER }];
+      return new Set(['\u0000every-line-hidden']);
     }
   })();
-  const inHiddenRanges = (at: number) => hiddenRanges.some(range => at >= range.start && at < range.end);
-  if (segmented && hiddenRanges.length > 0) {
+  if (segmented && hiddenLines.size > 0) {
     return blankContent(diff);
   }
+  // Lines are matched by text, not by line number: a diff's @@ numbers count the writer's view at edit time, which
+  // omits every block hidden at admission, so any range mapped onto the stored body would drift past those blocks
+  // and mis-blank. A hunk that opens mid-block still blanks its continuation lines, because the lines themselves
+  // match; a '+' line is the caller's own text and is never blanked by matching (it would confirm a guess).
   const out: string[] = [];
   let inHiddenBlock = false;
-  let hunk: { old: number } | null = null;
-  let newLine = 0;
-  let shift = 0; // lines the diff has added minus removed so far: an old-side line's position in the stored body
   for (const line of diff.split('\n')) {
     const text = content(line);
     if (text === null) { // hunk headers pass through; other markers ('\ No newline at end of file') keep the hunk state
-      const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-      if (header) {
-        hunk = { old: Number(header[1]) };
-        newLine = Number(header[2]);
-        inHiddenBlock = false;
-      }
+      if (/^@@ /.test(line)) inHiddenBlock = false;
       out.push(line);
       continue;
     }
-    // The stored page's lines the hunk line lands on: the old-side position carried by the shift so far (exact for
-    // every line, not just a hunk's first), and the new-side position itself (a removed line's old text can sit in
-    // a range the edit shifted).
-    const oldLine = hunk ? hunk.old - 1 + shift : -1;
-    const hit = hunk !== null && (inHiddenRanges(oldLine) || inHiddenRanges(newLine - 1));
     const block = citationBlocks(text)[0];
     if (block?.source) inHiddenBlock = await isHidden(block.source);
     else if (inHiddenBlock && /^\s+\S/.test(text)) { /* continuation of the hidden block */ }
     else inHiddenBlock = false;
+    const hit = hiddenLines.has(text);
+    // A matched continuation line opens the block state, so the lines after it in the same block blank too (a
+    // removed line's old text no longer exists in the stored body, so only the state machine reaches it).
+    if (hit && !block?.source && /^\s+\S/.test(text)) inHiddenBlock = true;
     out.push(inHiddenBlock || hit ? `${line.slice(0, 1)}[hidden]` : line);
-    if (hunk !== null) {
-      if (line.startsWith('-')) { hunk.old++; shift--; }
-      else if (line.startsWith('+')) { newLine++; shift++; }
-      else { hunk.old++; newLine++; }
-    }
   }
   return out.join('\n');
 }
