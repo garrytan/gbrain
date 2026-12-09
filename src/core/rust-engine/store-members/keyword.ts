@@ -5,19 +5,16 @@
  *
  * The keyword members resolve every engine default here (the hard-exclude list, the source-boost map, the slug
  * handles, the dash-run collapse, the date bounds) and send the store only predicates; rust/docs/store/keyword.md
- * lists what each member reads, ignores and refuses. A CJK query takes PGLite's CJK fallback: searchKeyword and
- * searchKeywordChunks run `searchKeywordCjk` (engine-sql/cjk-search.ts), countKeywordPages and searchKeywordPages send
- * the match terms (`cjkTerms`), and searchTitles runs its usual statements, as both SQL engines do.
+ * lists what each member reads, ignores and refuses. A CJK query is refused until the native keyword implementation
+ * can serve the SQL fallback exactly.
  *
  * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves (see tags.ts):
  * index.ts spreads the whole module into STORE_MEMBERS, so every export is served. Row decoders and other helpers stay
  * unexported.
  */
-import { cjkMatchTerms, hasCJK, splitCJKQueryTerms } from '../../cjk.ts';
+import { hasCJK } from '../../cjk.ts';
 import { clampSearchLimit } from '../../engine.ts';
-import { CJK_CANDIDATE_CAP, PGLITE_CJK_CAPPED_CHUNKS, type CjkKeywordMeta } from '../../engine-sql/cjk-search.ts';
 import { rankByRarity } from '../../engine-sql/titles.ts';
-import { markKeywordTier } from '../../search/cjk-keyword-sql.ts';
 import { normalizeAlias } from '../../search/alias-normalize.ts';
 import { getFtsLanguage } from '../../fts-language.ts';
 import { searchLimitCap } from '../../search/eval-pool-depth.ts';
@@ -38,7 +35,6 @@ import { titleWholeVectorCandidates } from '../../search/title-statement.ts';
 import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import type { StoreBrain } from '../store.ts';
 import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 import { dateMicros, whereFields } from './search-filters.ts';
 
@@ -57,8 +53,7 @@ export const findByTitleFuzzy: StoreMember<[name: string, dirPrefix?: string, mi
   };
 
 /**
- * Options no keyword statement reads: hybrid-search, vector and reporting knobs. On a CJK query searchKeyword and
- * searchKeywordChunks read `orFallback` and `cjkKeyword` themselves (`searchCjk`).
+ * Options no keyword statement reads: hybrid-search, vector and reporting knobs.
  */
 const NOT_READ = new Set([
   'onVectorPoolMeta', 'vectorLegacyGuard', 'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn',
@@ -109,7 +104,8 @@ function keywordOptions(member: Member, query: string, opts: (SearchOpts & { tim
   if (o.afterDate) out.afterDate = { micros: dateMicros(member, o.afterDate), inclusive: Boolean(o.afterDateInclusive) };
   if (o.beforeDate) out.beforeDate = { micros: dateMicros(member, o.beforeDate), inclusive: Boolean(o.beforeDateInclusive) };
   const sourceIds = o.sourceIds as string[] | undefined;
-  if (Array.isArray(sourceIds)) out.sources = sourceIds.map(String);
+  // The chunk-grain SQL treats an explicit empty list as no source. Page-grain SQL instead falls back to sourceId.
+  if (Array.isArray(sourceIds) && (sourceIds.length > 0 || member === 'searchKeywordChunks')) out.sources = sourceIds.map(String);
   else if (o.sourceId) out.sources = [String(o.sourceId)];
   out.hardExcludes = resolveHardExcludes(o.exclude_slug_prefixes as string[] | undefined, o.include_slug_prefixes as string[] | undefined);
   out.boosts = boostPairs((o.source_boosts as Record<string, number> | undefined) ?? resolveBoostMap(), o.detail);
@@ -144,41 +140,6 @@ function wholeCount(member: Member, value: unknown, what: string): number | unde
   return value;
 }
 
-/** The CJK match terms with their operator (`likeClauses`: LIKE for a term without case, else ILIKE). */
-function cjkTerms(query: string): { text: string; ilike: boolean }[] {
-  return cjkMatchTerms(query).map(text => ({ text, ilike: text.toLowerCase() !== text.toUpperCase() }));
-}
-
-/**
- * engine-sql/cjk-search.ts `searchKeywordCJK` as PGLite runs it, over the raw query: strict AND, the OR fallback when
- * `orFallback` applies and the strict rows fall short, and with `cjkKeyword` the bounded arm (bounded by work: the
- * store compares its chunk count with `pgliteCappedChunks`) and its `onMeta` report. `dedup` is searchKeyword.
- */
-async function searchCjk(
-  brain: StoreBrain, member: Member, query: string, opts: SearchOpts | undefined,
-  options: Record<string, unknown>, dedup: boolean,
-): Promise<SearchResult[]> {
-  const terms = cjkTerms(query);
-  if (query.length === 0 || terms.length === 0) return [];
-  const started = performance.now();
-  const bounded = opts?.cjkKeyword;
-  const run = {
-    terms, dedup, orFallback: opts?.orFallback === true && splitCJKQueryTerms(query).length > 1,
-    ...(bounded ? {
-      bounded: {
-        cap: bounded.candidateCap ?? CJK_CANDIDATE_CAP, cappedChunks: bounded.pgliteCappedChunks ?? PGLITE_CJK_CAPPED_CHUNKS,
-      },
-    } : {}),
-  };
-  const out: { rows: Row[]; capped: boolean; capHit: boolean } = await storeCall({ member }, () => brain.searchKeywordCjk(query, options, run));
-  if (bounded) {
-    const meta: Omit<CjkKeywordMeta, 'arm_ms'> = !out.capped ? { incomplete: false, capped: false }
-      : out.capHit ? { incomplete: true, reason: 'candidate_budget', capped: true } : { incomplete: false, capped: true };
-    bounded.onMeta?.({ ...meta, arm_ms: Math.round(performance.now() - started) });
-  }
-  return out.rows.map(row => markKeywordTier(rowToSearchResult(row), row.match_tier));
-}
-
 export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts], SearchResult[]> = async (brain, query, opts) => {
   const options = keywordOptions('searchKeywordChunks', query, opts);
   const cap = searchLimitCap();
@@ -187,7 +148,6 @@ export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts]
   }
   options.limit = clampSearchLimit(opts?.limit, 20, cap);
   options.offset = wholeCount('searchKeywordChunks', opts?.offset || 0, 'an offset');
-  if (hasCJK(query)) return searchCjk(brain, 'searchKeywordChunks', query, opts, options, false);
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordChunks' },
     () => brain.searchKeywordChunks(collapseWebsearchDashRuns(query), options));
   return rows.map(rowToSearchResult);
@@ -206,13 +166,7 @@ export const filterPageIdsByFrontmatter: StoreMember<[ids: number[], where: Fron
 export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & { timeoutMs?: number }], number> = async (brain, query, opts) => {
   const options = keywordOptions('countKeywordPages', query, opts);
   if (query.trim() === '') return 0;
-  if (hasCJK(query)) {
-    // buildKeywordMatch's CJK arm: the terms ANDed, no handle arm; no terms match nothing.
-    options.cjkTerms = cjkTerms(query);
-    if ((options.cjkTerms as unknown[]).length === 0) return 0;
-  } else {
-    options.handles = slugHandles(query, true) ?? [];
-  }
+  options.handles = slugHandles(query, true) ?? [];
   await refuseUnmodelledLineage(brain, 'countKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
   return Number(await storeCall({ member: 'countKeywordPages' }, () => brain.countKeywordPages(query, options)));
 };
@@ -221,12 +175,7 @@ export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | 
   async (brain, query, opts, page) => {
     const options = keywordOptions('searchKeywordPages', query, opts);
     if (query.trim() === '') return [];
-    if (hasCJK(query)) {
-      options.cjkTerms = cjkTerms(query);
-      if ((options.cjkTerms as unknown[]).length === 0) return [];
-    } else {
-      options.handles = slugHandles(query, true) ?? [];
-    }
+    options.handles = slugHandles(query, true) ?? [];
     options.limit = wholeCount('searchKeywordPages', page?.limit, 'a page limit');
     options.offset = wholeCount('searchKeywordPages', page?.offset ?? 0, 'a page offset');
     if (page?.after) {
@@ -258,8 +207,6 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
   options.limit = limit;
   options.innerLimit = Math.min((offset + limit) * 3, cap * 3);
   options.offset = offset;
-  // PGLite's CJK branch returns before the strict statement and its retries.
-  if (hasCJK(query)) return searchCjk(brain, 'searchKeyword', query, opts, options, true);
   const rankQuery = opts?.rankQuery ? String(opts.rankQuery) : undefined;
   const call = (match: string, rank: string): Promise<Row[]> =>
     storeCall({ member: 'searchKeyword' }, () => brain.searchKeywordArm(match, rank, options));

@@ -57,12 +57,6 @@ function sourceScope(opts: { sourceId?: unknown; sourceIds?: unknown }): unknown
   return null;
 }
 
-/** An explicit empty source list names no source, unlike an omitted list. */
-function emptyAwareSourceScope(opts: { sourceId?: unknown; sourceIds?: unknown }): unknown[] | null {
-  if (Array.isArray(opts.sourceIds) && opts.sourceIds.length === 0) return [];
-  return sourceScope(opts);
-}
-
 /** A finite number as is; Postgres reads a non-finite one as text, so the store gets the same text. */
 function jsNumber(value: number): number | string {
   return Number.isFinite(value) ? value : String(value);
@@ -123,7 +117,7 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
     detail: o.detail === 'low' ? 'low' : null,
     language: o.language || null,
     symbolKind: o.symbolKind || null,
-    source_ids: emptyAwareSourceScope(o),
+    source_ids: sourceScope(o),
     model,
     source_factors: sourceFactors(o.source_boosts ?? resolveBoostMap(), o.detail),
     require_safe_chunks: requiresSafeChunks(o),

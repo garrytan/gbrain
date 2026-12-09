@@ -479,7 +479,10 @@ export function storePagePolicy(
  */
 export function storeVersionPolicy(member: string, excludePrivate: unknown, opts: PagePolicyOpts = {}): StorePrivacyPolicy | undefined {
   if (!excludePrivate) return undefined;
-  return storePageTextPolicy(member, versionPrivacySql, opts, versionPrivacySql);
+  const policy = storePageTextPolicy(member, versionPrivacySql, opts, versionPrivacySql);
+  // The live-page portion may omit privacy for an owner with hidePrivate off, but the version's successor-reason
+  // predicate still applies snapshot aliases. Keep this independent of the live policy's entityPrivacy flag.
+  return { ...policy, honorAliases: privateSnapshotFilterFragment('pv').includes(privacyAliasSql('pv')) };
 }
 
 /**
