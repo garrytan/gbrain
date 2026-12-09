@@ -56,7 +56,7 @@ export const OWNER_IPC_CALLBACK_KEYS: ReadonlySet<string> = new Set([
  */
 export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'aliasCanonicalRefs', 'batchLoadEmotionalInputs', 'cosinesByChunkIds', 'countChunklessPagesWithContent',
-  'countKeywordPages', 'countOnboardSignal', 'countPagesBy', 'countStaleChunks', 'countStaleFrontmatterKeyPages',
+  'countEmbeddingHeldPages', 'countPendingProjectionPages', 'countKeywordPages', 'countOnboardSignal', 'countPagesBy', 'countStaleChunks', 'countStaleFrontmatterKeyPages',
   'countStalePagesForExtraction', 'countStaleTakes', 'countUnconsolidatedFacts', 'discoverOntologyDimensions',
   'findAnomalies', 'findByTitleFuzzy', 'findCandidateDuplicates', 'findDuplicatePage', 'findDuplicatePages',
   'findOntologyConflicts', 'findOrphanPages', 'findPages', 'findTrajectory', 'generatedPagesIn',
@@ -79,8 +79,8 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'pagesLinkingTo', 'readCycleLocks', 'readEmbeddingStateCounts', 'readLocalWriterRow',
   'readManagedModeRows', 'readManifest', 'readPageSnapshot', 'readPageSnapshotsBatch',
   'readPageTwinCandidates', 'readPageTwinMeta', 'readPersistenceBrainId',
-  'readSegmentDerivations', 'readSegmentTexts', 'readTransactionSettings', 'relationalChainHop', 'relationalFanout',
-  'readLiveAccessTokenScope',
+  'readProjectionReadiness', 'readProjectionReadinessGeneration', 'readSegmentDerivations', 'readSegmentTexts', 'readTransactionSettings', 'relationalChainHop', 'relationalFanout',
+  'readLiveAccessTokenScope', 'projectionRebuildProgress',
   'resolveAliases', 'resolveSlugWithAlias', 'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths',
   'searchKeyword', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles',
   'searchVector', 'slugsEndingIn', 'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths',

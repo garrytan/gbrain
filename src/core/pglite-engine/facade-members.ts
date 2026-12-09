@@ -122,6 +122,7 @@ import * as housekeepingImpl from '../engine-sql/persistence-housekeeping.ts';
 import * as effectScansImpl from '../engine-sql/persistence-effect-scans.ts';
 import * as effectWorkerImpl from '../engine-sql/persistence-effect-worker.ts';
 import * as cliReadsOpsImpl from '../engine-sql/cli-reads-ops.ts';
+import * as retrievalCoverageImpl from '../engine-sql/retrieval-coverage.ts';
 import * as dreamCycleImpl from '../engine-sql/dream-cycle.ts';
 import * as writerAdminImpl from '../engine-sql/writer-admin.ts';
 import * as persistenceJournalImpl from '../engine-sql/persistence-journal.ts';
@@ -499,6 +500,11 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     scanExactBatch(opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number) { return cliReadsOpsImpl.scanExactBatch(this.rawRead, opts, afterPageId, batchPages, timeoutMs); }
     readExactSnippetChunks(keys: readonly cliReadsOpsImpl.ExactSnippetKey[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.readExactSnippetChunks(this.rawRead, keys, opts); }
     listExactRescanChunks(pageIds: readonly number[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.listExactRescanChunks(this.rawRead, pageIds, opts); }
+    countPendingProjectionPages(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope, relevance: import('../search/retrieval-coverage.ts').CoverageRelevance) { return retrievalCoverageImpl.countPendingProjectionPages(this.rawRead, scope, relevance); }
+    countEmbeddingHeldPages(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope, relevance: import('../search/retrieval-coverage.ts').CoverageRelevance) { return retrievalCoverageImpl.countEmbeddingHeldPages(this.rawRead, scope, relevance); }
+    projectionRebuildProgress(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope) { return retrievalCoverageImpl.projectionRebuildProgress(this.rawRead, scope); }
+    readProjectionReadinessGeneration() { return retrievalCoverageImpl.readProjectionReadinessGeneration(this.rawRead); }
+    readProjectionReadiness(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope) { return retrievalCoverageImpl.readProjectionReadiness(this.rawRead, scope); }
     stampEffectClaim<R = Record<string, unknown>>(claim: effectWorkerImpl.EffectClaim) { return effectWorkerImpl.stampEffectClaim<R>(this, claim); }
     probeIdleWork(spec: idleProbeImpl.IdleProbeSpec, opts?: { signal?: AbortSignal; lane?: ReservedConnection; direct?: boolean }) {
       return idleProbeImpl.probeIdleWork(opts?.lane ?? this, spec, { signal: opts?.signal });

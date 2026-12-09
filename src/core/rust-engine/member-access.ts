@@ -175,6 +175,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'scanExactBatch',
   'readExactSnippetChunks',
   'listExactRescanChunks',
+  'countPendingProjectionPages', 'countEmbeddingHeldPages', 'projectionRebuildProgress',
+  'readProjectionReadinessGeneration', 'readProjectionReadiness',
   'planFactPurgeTakes',
   'hasSharedSkillPack',
   'resolveChainAnchorRows',
