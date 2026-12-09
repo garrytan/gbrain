@@ -1,0 +1,9 @@
+{
+  "loss": "listOwnedContentRows refuses potentially populated reads until recovery presence and a coherent source/receipt/owner/work snapshot are exact",
+  "owner": "part 5 recovery owner",
+  "followUp": "Preserve SQL NULL versus JSON null recovery presence, provide one coherent typed owned-content snapshot, prove populated three-engine parity, and remove this pin.",
+  "expiresAt": "2026-12-16T07:59:59.999Z",
+  "expiresLocal": "End of December 15, 2026 PST",
+  "engineeringTestOnly": true,
+  "autoExtend": false
+}
