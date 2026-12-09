@@ -1,3 +1,4 @@
+import {loadRustArmAddon, newRustBrain, rustArmRequested} from './engine-parity/rust-arm.ts';
 /** Pack selection belongs to each brain; write-side world policy never inherits owner access. */
 import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -42,4 +43,24 @@ test('stale sweep retains typed refusal before config and raw SQL through the re
   const e={kind:'rust',executeRaw:async ()=>{raw++;throw new Error('must not run');},getConfig:async ()=>{config++;return null;}} as unknown as BrainEngine;
   await expect(sweepStaleRelationships(e)).rejects.toMatchObject({code:'engine_capability_missing'});
   expect(raw).toBe(0); expect(config).toBe(0);
+});
+
+(rustArmRequested() ? test : test.skip)('custom semantics survive unreadable packs across real transactions',async()=>{
+  await loadRustArmAddon();
+  const {engine,dir}=newRustBrain();
+  let readable=true;
+  __setPackLocatorForTests(name=> name==='refresh-state' && readable ? join(root,'refresh-state.json') : bundledPackPath(name));
+  try {
+    await engine.connect({});
+    await engine.setConfig('schema_pack','refresh-state');
+    for(const slug of ['notes/one','notes/two']) await engine.putPage(slug,{type:'note',title:slug,compiled_truth:'body'});
+    await engine.transaction(async tx=>{await tx.addLink('notes/one','notes/two',undefined,'reports_to','markdown');});
+    const brain=(await engine.storeFor('addLink')).brain;
+    const f=await engine.getPage('notes/one'),t=await engine.getPage('notes/two');
+    const input={keys:[{from_page_id:f!.id,to_page_id:t!.id,link_type:'reports_to'}],originPolicy:{honorAliases:true,entityPrivacy:true,ownerOnly:'fn'}};
+    expect((await brain.readLinkRelationshipEvidence(input)).existing).toHaveLength(2);
+    readable=false;_resetPackCacheForTests();
+    await engine.transaction(async tx=>{await tx.removeLink('notes/one','notes/two','reports_to','markdown');});
+    expect((await brain.readLinkRelationshipEvidence(input)).existing).toHaveLength(0);
+  } finally {_resetPackLocatorForTests();await engine.disconnect();rmSync(dir,{recursive:true,force:true});}
 });

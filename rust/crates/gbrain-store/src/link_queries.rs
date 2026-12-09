@@ -675,6 +675,16 @@ fn is_attendance_origin_page(
     pt == "note" && fm_str("legacy_type").is_some_and(is_meeting_or_transcript)
 }
 
+fn derived_origin_page(read: &dyn KvRead, origin: &DerivedOrigin) -> Result<Option<PageRecord>> {
+    find_in_scope(
+        read,
+        &origin.slug.to_lowercase(),
+        &Some(origin.source_id.clone()),
+        &None,
+        false,
+    )
+}
+
 /// `publishDerivedLinks` for one origin, inside the caller's write transaction.
 fn publish(tx: &mut dyn KvWrite, index: usize, item: &DerivedItem, now: i64) -> Result<Value> {
     let origin = &item.origin;
@@ -689,13 +699,7 @@ fn publish(tx: &mut dyn KvWrite, index: usize, item: &DerivedItem, now: i64) -> 
         ));
     }
     // assertPageRevision over a live-rows snapshot of the origin.
-    let snapshot = find_in_scope(
-        &*tx,
-        &origin.slug.to_lowercase(),
-        &Some(origin.source_id.clone()),
-        &None,
-        false,
-    )?;
+    let snapshot = derived_origin_page(&*tx, origin)?;
     let current = snapshot.as_ref().map(|p| p.knowledge_revision.clone());
     let expected = origin.expected_revision.as_ref().map(|r| r.to_lowercase());
     if current != expected {
@@ -1019,9 +1023,10 @@ impl Store {
         self.write(|tx| {
             let now = self.env.now_micros();
             let mut out = Vec::with_capacity(items.len());
-            let mut touched = Vec::new();
             for (i, item) in items.iter().enumerate() {
-                let origin = read_page(&*tx, &item.origin.source_id, &item.origin.slug)?;
+                let mut touched = Vec::new();
+                // Match publication's canonical slug lookup before collecting affected keys.
+                let origin = derived_origin_page(&*tx, &item.origin)?;
                 if let Some(p) = &origin {
                     touched.extend(out_links(&*tx, p.id)?.iter().map(relationship_refresh::key));
                     touched.extend(
@@ -1039,8 +1044,9 @@ impl Store {
                             .map(relationship_refresh::key),
                     );
                 }
+                // SQL refreshes each origin in order, including remove/recreate history.
+                relationship_refresh::refresh(tx, touched, ctx, now)?;
             }
-            relationship_refresh::refresh(tx, touched, ctx, now)?;
             Ok(out)
         })
     }

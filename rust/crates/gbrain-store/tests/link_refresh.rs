@@ -2,7 +2,7 @@
 mod common;
 use common::TempDir;
 use gbrain_store::link_queries::{
-    DerivedItem, EvidenceInput, PageRef, RemoveBySourceOptions, StateWrite,
+    ApplyTemporalInput, DerivedItem, EvidenceInput, PageRef, RemoveBySourceOptions, StateWrite,
 };
 use gbrain_store::links::{AddLinkOptions, LinkBatchInput, RemoveLinkOptions};
 use gbrain_store::redb_kv::RedbKv;
@@ -223,4 +223,145 @@ fn pack_override_and_brain_isolation_are_per_call() {
     )
     .unwrap();
     assert_eq!(a.rows(a.f, a.t, "reports_to").as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn uppercase_derived_origin_refreshes_the_published_links() {
+    let b = Brain::new();
+    let mut item = b.item("notes/one", "notes/two", "advises");
+    item.origin.slug = "NOTES/ONE".into();
+    b.s.replace_derived_links(&[item]).unwrap();
+    assert_eq!(b.rows(b.f, b.t, "advises").as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn derived_batch_remove_recreate_resets_recorded_history_in_order() {
+    let b = Brain::new();
+    b.seed();
+    let mut remove = b.item("notes/one", "notes/two", "advises");
+    remove.rows.clear();
+    let mut recreate = b.item("notes/two", "notes/one", "advises");
+    recreate.producers = vec!["frontmatter".into()];
+    recreate.rows = de(
+        json!([{"from_slug":"notes/one","to_slug":"notes/two","link_type":"advises","link_source":"frontmatter","origin_slug":"notes/two","from_source_id":"default","to_source_id":"default","origin_source_id":"default"}]),
+    );
+    b.s.replace_derived_links(&[remove, recreate]).unwrap();
+    let rows = b.rows(b.f, b.t, "advises");
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["recorded_at"] != "2020-01-01T00:00:00.000Z")
+    );
+}
+
+fn mixed_case_origin_empty_replacement_retires_with_past_evidence(batch: bool) {
+    let b = Brain::new();
+    b.s.add_link(
+        "notes/one",
+        "notes/two",
+        &de::<AddLinkOptions>(json!({"linkType":"advises","linkSource":"markdown"})),
+    )
+    .unwrap();
+    b.s.add_link(
+        "notes/one",
+        "notes/two",
+        &de::<AddLinkOptions>(
+            json!({"linkType":"advises","linkSource":"frontmatter","originSlug":"notes/three"}),
+        ),
+    )
+    .unwrap();
+    let origin_id =
+        b.s.put_page(
+            "notes/three",
+            &de(json!({"type":"note","title":"notes/three","compiled_truth":"body"})),
+            &de(json!({"index":false})),
+        )
+        .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+    let past: ApplyTemporalInput = de(
+        json!({"pageId":origin_id,"sourceId":"default","tenseRows":[{"from_slug":"notes/one","to_slug":"notes/two","link_type":"advises","link_source":"frontmatter","from_source_id":"default","to_source_id":"default","tense":"past"}],"transitions":[],"explicitTargets":[],"producers":[],"linkTypes":["advises"]}),
+    );
+    b.s.apply_link_temporal_rows(&past).unwrap();
+    let mut remove = b.item("notes/one", "notes/two", "advises");
+    remove.origin.slug = "Notes/One".into();
+    remove.rows.clear();
+    remove.include_frontmatter = false;
+    let mut items = vec![remove];
+    if batch {
+        let mut other = b.item("notes/three", "notes/two", "advises");
+        other.rows.clear();
+        other.include_frontmatter = false;
+        items.push(other);
+    }
+    b.s.replace_derived_links(&items).unwrap();
+    let evidence: EvidenceInput = de(
+        json!({"keys":[{"from_page_id":b.f,"to_page_id":b.t,"link_type":"advises"}],"originPolicy":{"honorAliases":true,"entityPrivacy":true,"ownerOnly":"fn"}}),
+    );
+    let remaining = b.s.read_link_relationship_evidence(&evidence).unwrap();
+    assert_eq!(remaining.assertions.len(), 1);
+    assert_eq!(remaining.assertions[0].tense, "past");
+    let rows = b.rows(b.f, b.t, "advises");
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    for row in rows.as_array().unwrap() {
+        assert!(!row["retired_at"].is_null());
+    }
+}
+#[test]
+fn mixed_case_single_empty_replacement_retires_with_past_evidence() {
+    mixed_case_origin_empty_replacement_retires_with_past_evidence(false);
+}
+#[test]
+fn mixed_case_batch_empty_replacement_retires_with_past_evidence() {
+    mixed_case_origin_empty_replacement_retires_with_past_evidence(true);
+}
+
+#[test]
+fn scoped_removal_preserves_temporal_keep_pairs_other_producers_and_sources() {
+    let b = Brain::new();
+    b.s.upsert_source(&de(json!({"id":"refresh-alt","name":"refresh-alt"})))
+        .unwrap();
+    let mut ids = Vec::new();
+    for slug in ["notes/one", "notes/two"] {
+        let p =
+            b.s.put_page(
+                slug,
+                &de(json!({"type":"note","title":slug,"compiled_truth":"body"})),
+                &de(json!({"sourceId":"refresh-alt","index":false})),
+            )
+            .unwrap();
+        ids.push(p["id"].as_u64().unwrap());
+    }
+    let links: Vec<LinkBatchInput> = de(json!([
+      {"from_slug":"notes/one","to_slug":"notes/two","link_type":"advises","link_source":"markdown"},
+      {"from_slug":"notes/one","to_slug":"notes/two","link_type":"advises","link_source":"frontmatter","origin_slug":"notes/three"},
+      {"from_slug":"notes/one","to_slug":"notes/three","link_type":"works_at","link_source":"markdown","link_kind":"typed_ner"},
+      {"from_slug":"notes/one","to_slug":"notes/two","link_type":"advises","link_source":"markdown","from_source_id":"refresh-alt","to_source_id":"refresh-alt"}]));
+    b.s.add_links_batch(&links).unwrap();
+    let third =
+        b.s.put_page(
+            "notes/three",
+            &de(json!({"type":"note","title":"notes/three","compiled_truth":"body"})),
+            &de(json!({"index":false})),
+        )
+        .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+    let kept = b.rows(b.f, third, "works_at");
+    let alt = b.rows(ids[0], ids[1], "advises");
+    let pages: Vec<PageRef> = de(json!([{"slug":"notes/one","source_id":"default"}]));
+    let opts: RemoveBySourceOptions = de(
+        json!({"linkSource":"markdown","keepTypedNerPairs":[{"from_slug":"notes/one","to_slug":"notes/three","from_source_id":"default","to_source_id":"default"}]}),
+    );
+    assert_eq!(
+        b.s.remove_links_by_pages_and_source(&pages, &opts).unwrap(),
+        1
+    );
+    assert_eq!(b.rows(b.f, b.t, "advises").as_array().unwrap().len(), 2);
+    assert_eq!(b.rows(b.f, third, "works_at"), kept);
+    assert_eq!(kept.as_array().unwrap().len(), 2);
+    assert_eq!(b.rows(ids[0], ids[1], "advises"), alt);
+    assert_eq!(alt.as_array().unwrap().len(), 2);
 }

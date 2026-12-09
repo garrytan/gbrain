@@ -1,19 +1,19 @@
 /** Each served writer must refresh state; unexpected Rust refusals are failures. */
 import { expect } from 'bun:test';
 import type { Page } from '../../src/core/types.ts';
-import type { BrainEngine } from '../../src/core/engine.ts';
+import type { BrainEngine, LinkBatchInput } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
-import { parityArms } from './harness.ts';
+import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { readLinkRelationshipEvidence, writeLinkRelationshipState } from '../../src/core/engine-sql/link-temporal.ts';
-import { buildRelationshipStateWrite } from '../../src/core/link-relationships.ts';
+import { buildRelationshipStateWrite, type RelationshipEvidence } from '../../src/core/link-relationships.ts';
 const { parityTest } = parityArms(testBackends());
 async function fixture(engine: BrainEngine, backend: string) {
   const pages: Page[] = [];
   for (const slug of ['notes/one','notes/two','notes/three']) pages.push(await engine.putPage(slug,{type:'note',title:slug,compiled_truth:'body',timeline:''}));
   const key = {from_page_id:pages[0]!.id,to_page_id:pages[1]!.id,link_type:'advises'};
   const native = backend === 'rust' ? (await (engine as unknown as RustEngine).storeFor('addLink')).brain : null;
-  const read = async (keys = [key]) => native ? native.readLinkRelationshipEvidence({keys,originPolicy:{honorAliases:true,entityPrivacy:true,ownerOnly:'fn'}}) : readLinkRelationshipEvidence(engine,keys);
+  const read = async (keys = [key]): Promise<RelationshipEvidence> => native ? native.readLinkRelationshipEvidence({keys,originPolicy:{honorAliases:true,entityPrivacy:true,ownerOnly:'fn'}}) : readLinkRelationshipEvidence(engine,keys);
   const write = async (rows: ReturnType<typeof buildRelationshipStateWrite>) => native ? native.writeLinkRelationshipState(rows) : writeLinkRelationshipState(engine,rows);
   const seed = async () => {
     await engine.addLink('notes/one','notes/two','','advises','markdown');
@@ -22,8 +22,8 @@ async function fixture(engine: BrainEngine, backend: string) {
     expect((await read()).existing.length).toBe(2);
   };
   const snapshots = await Promise.all(pages.map(p => engine.readPageSnapshot(p.slug,{sourceId:'default'})));
-  const item = (i: number, j: number, link_type: string) => ({origin:{slug:pages[i]!.slug,sourceId:'default',expectedRevision:snapshots[i]!.revision,sourceIncarnation:snapshots[i]!.sourceIncarnation},links:[{from_slug:pages[i]!.slug,to_slug:pages[j]!.slug,link_type,link_source:'markdown'}]});
-  return {key,read,seed,item};
+  const item = (i: number, j: number, link_type: string): {origin:{slug:string;sourceId:string;expectedRevision:string;sourceIncarnation:string};links:LinkBatchInput[]} => ({origin:{slug:pages[i]!.slug,sourceId:'default',expectedRevision:snapshots[i]!.revision,sourceIncarnation:snapshots[i]!.sourceIncarnation},links:[{from_slug:pages[i]!.slug,to_slug:pages[j]!.slug,link_type,link_source:'markdown'}]});
+  return {key,read,seed,item,native,pages};
 }
 parityTest('refresh: addLink', {methods:['addLink']}, async (engine, backend) => {
   try {
@@ -66,4 +66,55 @@ parityTest('refresh: replaceDerivedLinksBatch', {methods:['replaceDerivedLinksBa
 parityTest('refresh: removeLinksByPagesAndSource', {methods:['removeLinksByPagesAndSource']}, async (engine, backend) => {
   try { const f=await fixture(engine,backend); await f.seed(); await engine.removeLinksByPagesAndSource([{slug:'notes/one',source_id:'default'}],{linkSource:'markdown'}); expect((await f.read()).existing).toEqual([]); return []; }
   catch(e) { throw new Error(`removeLinksByPagesAndSource refresh assertion failed: ${String(e)}`); }
+});
+
+async function mixedCasePast(engine:BrainEngine,backend:string,batch:boolean) {
+  try {
+    const f=await fixture(engine,backend);await f.seed();
+    await engine.addLink('notes/one','notes/two',undefined,'advises','frontmatter','notes/three');
+    if(backend==='rust') await f.native!.applyLinkTemporalRows({pageId:f.pages[2]!.id,sourceId:'default',tenseRows:[{from_slug:'notes/one',to_slug:'notes/two',link_type:'advises',link_source:'frontmatter',from_source_id:'default',to_source_id:'default',tense:'past'}],transitions:[],explicitTargets:[],producers:[],linkTypes:['advises']});
+    else await engine.executeRaw("UPDATE links SET assertion_tense='past' WHERE from_page_id=$1 AND to_page_id=$2 AND link_source='frontmatter'",[f.key.from_page_id,f.key.to_page_id]);
+    const item=f.item(0,1,'advises');// SQL requires exact snapshot keys; compare Rust normalization with canonical SQL input.
+    item.origin.slug=backend==='rust'?'Notes/One':'notes/one';item.links=[];
+    if(batch) await engine.replaceDerivedLinksBatch([{...item,opts:{includeFrontmatter:false}}]);
+    else await engine.replaceDerivedLinks(item.origin,[],{includeFrontmatter:false});
+    const rows=(await f.read()).existing;
+    expect(rows).toHaveLength(2);
+    for(const row of rows) expect(row.retired_at).not.toBeNull();
+    const remaining=(await f.read()).assertions;expect(remaining).toHaveLength(1);expect(remaining[0]!.tense).toBe('past');
+    return rows.map(row=>({scope:row.scope,retired:row.retired_at!==null})).sort((a,b)=>a.scope.localeCompare(b.scope));
+  }catch(e){throw new Error(`mixed-case refresh assertion failed: ${String(e)}`);}
+}
+parityTest('refresh: mixed-case single empty replacement retains only past evidence',{methods:['replaceDerivedLinks']},(engine,backend)=>mixedCasePast(engine,backend,false));
+parityTest('refresh: mixed-case batch empty replacement retains only past evidence',{methods:['replaceDerivedLinksBatch']},(engine,backend)=>mixedCasePast(engine,backend,true));
+
+parityTest('refresh: scoped removal retains typed keep pairs, other producers and sources',{methods:['removeLinksByPagesAndSource']},async(engine,backend)=>{
+  const f=await fixture(engine,backend);
+  await createSource(engine,backend,'refresh-alt');
+  const alternate:Page[]=[];
+  for(const slug of ['notes/one','notes/two']) alternate.push(await engine.putPage(slug,{type:'note',title:slug,compiled_truth:'body'},{sourceId:'refresh-alt'}));
+  await engine.addLinksBatch([
+    {from_slug:'notes/one',to_slug:'notes/two',link_type:'advises',link_source:'markdown'},
+    {from_slug:'notes/one',to_slug:'notes/two',link_type:'advises',link_source:'frontmatter',origin_slug:'notes/three'},
+    {from_slug:'notes/one',to_slug:'notes/three',link_type:'works_at',link_source:'markdown',link_kind:'typed_ner'},
+    {from_slug:'notes/one',to_slug:'notes/two',link_type:'advises',link_source:'markdown',from_source_id:'refresh-alt',to_source_id:'refresh-alt'},
+  ]);
+  const kept={...f.key,to_page_id:f.pages[2]!.id,link_type:'works_at'};
+  const alt={...f.key,from_page_id:alternate[0]!.id,to_page_id:alternate[1]!.id};
+  const stable=await f.read([kept,alt]);
+  expect(await engine.removeLinksByPagesAndSource([{slug:'notes/one',source_id:'default'}],{linkSource:'markdown',keepTypedNerPairs:[{from_slug:'notes/one',to_slug:'notes/three',from_source_id:'default',to_source_id:'default'}]})).toBe(1);
+  const remaining=await f.read();expect(remaining.assertions).toHaveLength(1);expect(remaining.existing).toHaveLength(2);
+  expect(await f.read([kept,alt])).toEqual(stable);
+  return {retained:remaining.existing.map(r=>r.scope).sort(),keep:stable.existing.length};
+});
+
+parityTest('refresh: derived batch remove and recreate matches ordered history',{methods:['replaceDerivedLinksBatch']},async(engine,backend)=>{
+  const f=await fixture(engine,backend);await f.seed();
+  const remove=f.item(0,1,'advises');remove.links=[];
+  const recreate=f.item(1,0,'advises');
+  recreate.links=[{from_slug:'notes/one',to_slug:'notes/two',link_type:'advises',link_source:'frontmatter',from_source_id:'default',to_source_id:'default'}];
+  await engine.replaceDerivedLinksBatch([remove,recreate]);
+  const rows=(await f.read()).existing;expect(rows).toHaveLength(2);
+  for(const row of rows) expect(new Date(String(row.recorded_at)).getUTCFullYear()).toBeGreaterThan(2020);
+  return rows.map(row=>({scope:row.scope,reset:new Date(String(row.recorded_at)).getUTCFullYear()>2020})).sort((a,b)=>a.scope.localeCompare(b.scope));
 });

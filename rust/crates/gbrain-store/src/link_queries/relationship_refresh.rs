@@ -134,13 +134,13 @@ fn stints(events: &[Event], present: i64, state: bool) -> Vec<Stint> {
         .into_iter()
         .filter(|(f, t)| !matches!((f,t),(Some(f),Some(t)) if t <= f))
     {
-        if let Some(prev) = merged.last_mut() {
-            if prev.1.is_none() || matches!((&s.0,&prev.1),(Some(f),Some(t)) if t >= f) {
-                if prev.1.is_some() && (s.1.is_none() || s.1 > prev.1) {
-                    prev.1 = s.1;
-                }
-                continue;
+        if let Some(prev) = merged.last_mut()
+            && (prev.1.is_none() || matches!((&s.0,&prev.1),(Some(f),Some(t)) if t >= f))
+        {
+            if prev.1.is_some() && (s.1.is_none() || s.1 > prev.1) {
+                prev.1 = s.1;
             }
+            continue;
         }
         merged.push(s);
     }

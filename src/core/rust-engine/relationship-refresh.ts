@@ -12,9 +12,13 @@ export interface RelationshipRefreshContext {
   originPolicy: StorePrivacyPolicy;
 }
 const previous = new WeakMap<StoreBrain, RelationshipRefreshContext['semantics']>();
+const roots = new WeakMap<StoreBrain, StoreBrain>();
+/** Transaction handles read their own config but retain the root brain's fallback identity. */
+export function bindRelationshipRefreshRoot(brain: StoreBrain, root: StoreBrain): void { roots.set(brain, root); }
 
 export async function relationshipRefreshContext(brain: StoreBrain): Promise<RelationshipRefreshContext> {
-  let semantics = previous.get(brain) ?? {};
+  const identity = roots.get(brain) ?? brain;
+  let semantics = previous.get(identity) ?? {};
   try {
     const engine = brain as unknown as Pick<BrainEngine, 'getConfig' | 'listConfigKeys'>;
     // silent-read-ok: match SQL pack discovery; unavailable source config retains active-pack defaults.
@@ -23,7 +27,7 @@ export async function relationshipRefreshContext(brain: StoreBrain): Promise<Rel
     const packs = await Promise.all([loadActivePackForLocalEngine(engine), ...sources.map(sourceId => loadActivePackForLocalEngine(engine, { sourceId }))]);
     if (packs.some(p => p !== null)) {
       semantics = Object.fromEntries(packRelationSemantics(packs.map(p => p?.manifest)));
-      previous.set(brain, semantics);
+      previous.set(identity, semantics);
     }
   // silent-read-ok: an unreadable pack retains only this store's prior successful semantics, matching SQL priming.
   } catch (err) { rethrowCapabilityRefusal(err); }
