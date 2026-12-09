@@ -21,6 +21,23 @@ import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { refusing } from './constraint-errors.ts';
 
+/**
+ * Any owner-only source, archived ones included, or owner-only data the brain has held (`gbrain_owner_only_lineage()`, v322): the
+ * store's source rows tested with the rule access/owner-only.ts states, and its owner-only marks and held record. A removed owner-only
+ * source leaves the marks of what was derived from it, so the source rows alone would read false while those rows are still owner-only.
+ */
+export const readOwnerOnlySourcesPresent: StoreMember<[], boolean> = async (brain) => {
+  const state = (await storeCall({ member: 'readOwnerOnlySourcesPresent' }, () => brain.ownerOnlyMarkState())) as { held: boolean };
+  return state.held;
+};
+
+/** One source's config (archived or not), or null when the store has no such source. */
+export const readOwnerOnlySourceConfig: StoreMember<[sourceId: string], { config: unknown } | null> = async (brain, sourceId) => {
+  const rows = (await storeCall({ member: 'readOwnerOnlySourceConfig', sourceId }, () => brain.listSourceRoutingRows())) as SourceRoutingRow[];
+  const row = rows.find(r => r.id === sourceId);
+  return row ? { config: row.config } : null;
+};
+
 export const listLocalPathSources: StoreMember<[], LocalPathSourceRow[]> = async (brain) =>
   (await storeCall({ member: 'listLocalPathSources' }, () => brain.listLocalPathSources())) as LocalPathSourceRow[];
 

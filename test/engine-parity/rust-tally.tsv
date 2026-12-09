@@ -10,7 +10,7 @@ test/engine-parity/alias-fanout-reads.test.ts	7	0
 test/engine-parity/attest-rights.test.ts	1	0
 test/engine-parity/attested-actor-link.test.ts	1	0
 test/engine-parity/backlinks-hidden-target.test.ts	3	0
-test/engine-parity/belief-ledger.test.ts	13	1
+test/engine-parity/belief-ledger.test.ts	14	0
 test/engine-parity/brief-reads.test.ts	6	0
 test/engine-parity/budget-ledger-writes.test.ts	2	0
 test/engine-parity/chronicle-backfill.test.ts	2	0
