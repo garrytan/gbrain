@@ -520,7 +520,11 @@ describe('the writer gate on the owner socket', () => {
       snapshotStore: async () => { ran.push('snapshotStore'); return { state: 'completed' }; },
       snapshotStatus: async () => { ran.push('snapshotStatus'); return { state: 'unknown' }; },
     };
-    const owner = { kind: 'rust', capabilities: new Set<string>() } as unknown as BrainEngine;
+    const owner = {
+      kind: 'rust', capabilities: new Set<string>(),
+      readWriteWatermarkRow: async () => { ran.push('readWriteWatermarkRow'); return {}; },
+      readLedgerSource: async () => { ran.push('readLedgerSource'); return null; },
+    } as unknown as BrainEngine;
     const server = await serveOwnerEngine(owner, join(dir, 'owner.sock'), { writerGate, wholeOperations });
     if (!server) throw new Error('no socket');
     const { engine, close } = await clientOf(server.socketPath);
@@ -528,17 +532,21 @@ describe('the writer gate on the owner socket', () => {
     try {
       const imported = forwardWholeOperation<string>(engine, 'importFromContent', ['gate/held', 'body'])!;
       await waitFor(() => server.writerHeld() === 1, { timeoutMs: 2_000 });
-      // Neither snapshot call needs the writer, so neither waits for the open transaction.
+      // Read-only snapshots run, but transaction-opening reads wait for the writer gate.
       expect(await by(forwardWholeOperation(engine, 'snapshotStatus', ['op-1'])!, 2_000)).toEqual({ state: 'unknown' });
+      expect(await by(engine.readWriteWatermarkRow('default'), 200)).toBe('pending');
+      expect(await by(engine.readLedgerSource('default', { batch: true }), 200)).toBe('pending');
+      expect(ran).toEqual(['snapshotStatus']);
       expect(await by(forwardWholeOperation(engine, 'snapshotStore', [join(dir, 'copy'), { opId: 'op-1' }])!, 2_000))
         .toEqual({ state: 'completed' });
       expect(ran).toEqual(['snapshotStatus', 'snapshotStore']);
-      expect(server.writerHeld()).toBe(1);
+      expect(server.writerHeld()).toBe(3);
       expect(await by(imported, 200)).toBe('pending');
       open = false;
       end();
       expect(await by(imported, 2_000)).toBe('imported');
-      expect(ran).toEqual(['snapshotStatus', 'snapshotStore', 'importFromContent']);
+      await waitFor(() => ran.length === 5, { timeoutMs: 2_000 });
+      expect(ran).toEqual(['snapshotStatus', 'snapshotStore', 'importFromContent', 'readWriteWatermarkRow', 'readLedgerSource']);
       expect(server.writerHeld()).toBe(0);
     } finally {
       close();

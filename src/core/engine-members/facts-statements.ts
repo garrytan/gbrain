@@ -1,3 +1,8 @@
+import type * as AccessGrantsSql from '../engine-sql/access-grants.ts';
+import type * as OntologyRepairSql from '../engine-sql/ontology-repair.ts';
+import type * as PurgeReceiptSql from '../engine-sql/purge-receipt.ts';
+import type * as SegmentedPurgeWritesSql from '../engine-sql/segmented-purge-writes.ts';
+import type * as PurgeStoresSql from '../engine-sql/purge-stores.ts';
 
 import type { DurablePersistenceSettings } from '../engine-sql/persistence-declaration.ts';
 import type * as FactsCycleSql from '../engine-sql/facts-cycle.ts';
@@ -7,7 +12,142 @@ import type * as FactsRecallSql from '../engine-sql/facts-recall.ts';
 import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
 import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts';
 
+import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
+import type * as PagePurgeSql from '../engine-sql/page-purge.ts';
+import type * as PagePurgeSweepSql from '../engine-sql/page-purge-sweep.ts';
+import type * as RetentionPurgeSql from '../engine-sql/retention-purge.ts';
+import type * as OriginHoldsSql from '../engine-sql/origin-holds.ts';
+import type { DerivedOriginPark } from '../persistence/derived-origin-hold.ts';
+
 export interface FactsStatementMembers {
+  deletePurgedPageHolds(sourceId: string, slug: string, pageId?: number | null): Promise<string[]>;
+  deleteOriginHoldRows(op: 'derived-origin-park' | 'owed-page-purge', pageIds: readonly number[]): Promise<number>;
+  listNearestFacts(q: FactsRecallSql.NearestFactsQuery): Promise<FactsRecallSql.PoolFactRow[]>;
+  listCallOffCueFacts(scope: FactsTrustSql.FactPoolScope, pairs: ReadonlyArray<{ source_id: string; entity_slug: string }>): Promise<FactsRecallSql.CueFactRow[]>;
+  listPooledFactRows(scope: FactsTrustSql.FactPoolScope, filters: FactsTrustSql.FactPoolFilters | undefined, ids: readonly number[]): Promise<FactsRecallSql.FactRowSqlShape[]>;
+  listPoolUnbackedKeys(scope: FactsTrustSql.FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>>;
+  listPoolEntityPairs(scope: FactsTrustSql.FactPoolScope, filters: FactsTrustSql.FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>>;
+  readFactsEmbeddingColumn(): Promise<{ type: string; dims: number } | null>;
+  releaseStaleOriginParkHolds(op: string): Promise<void>;
+  /** Writes the park of a page; one that held an owner's purge keeps it when the new park names none. Writes op_checkpoints; run it in the purge transaction. */
+  upsertDerivedOriginPark(pageId: number, park: DerivedOriginPark): Promise<void>;
+  /** Records the owner's purge owed for a tombstone and binds the park that holds the request to it; rows written per record. Writes op_checkpoints; run it in the purge transaction. */
+  recordOwedPurgeRows(pageId: number, requestId: string): Promise<OriginHoldsSql.OwedPurgeRows>;
+  /** The owed-purge records of `op` whose tombstone still exists as recorded, by fingerprint. Reads op_checkpoints and pages. */
+  listOwedPurgeRecords(op: string): Promise<Array<{ owed: RetentionPurgeSql.OwedPurgeRecord | string }>>;
+  /** Drops the owed-purge records of `op` whose tombstone changed. Writes op_checkpoints. */
+  pruneOwedPurgeRecords(op: string): Promise<void>;
+  /** Drops the parks of `op` whose page is no tombstone. Writes op_checkpoints. */
+  pruneOriginParkRecords(op: string): Promise<void>;
+  /** Drops the failure records of `op` whose tombstone changed. Writes op_checkpoints. */
+  prunePurgeParkRecords(op: string): Promise<void>;
+  /** Records one more failure of a tombstone. Writes op_checkpoints. */
+  recordPurgeFailureRecord(row: RetentionPurgeSql.PurgeFailureRow): Promise<void>;
+  /** Marks the failure records of a source whose writer is not active. Writes op_checkpoints. */
+  markPurgeParksInactive(op: string, sourceId: string): Promise<void>;
+  /** The parked origins a manual purge's preview counts as released, under the purge's other holds. Reads pages and op_checkpoints. */
+  listReleasedPurgeOrigins(release: readonly number[], excludeIds: readonly number[], hours: string): Promise<RetentionPurgeSql.ReleasedPurgeOrigin[]>;
+  /** The concept tombstones whose re-derive mark is open at their delete (purge-deleted.ts readRederiveHeldConcepts). */
+  listRederiveHeldConceptIds(): Promise<number[]>;
+  /** The ids of every tombstone expired past `hours` (purge-deleted.ts purgeExpired, the in-purge recheck's read). */
+  listExpiredPageIds(hours: string): Promise<number[]>;
+  listPurgeOrigins(ids:readonly number[],recheckParked:boolean):Promise<import('../engine-sql/origin-purge-reads.ts').OriginRefInput[]>;
+  readSharedSkillServingEpoch(): Promise<string | null>;
+  recordDerivationEdges(derived: FactsTrustSql.DerivationEdgeRef, sourceId: string | null, edges: readonly FactsTrustSql.DerivationEdgeRef[]): Promise<void>;
+  matchSavedFacts(q: FactsTrustSql.SavedFactsMatchQuery): Promise<FactsTrustSql.SavedFactMatchRow[]>;
+  countUncomparableFacts(q: FactsTrustSql.UncomparableFactsQuery): Promise<Array<{ source_id: string; n: number }>>;
+  readEntityNewestFacts(q: FactsTrustSql.EntityNewestFactsQuery): Promise<FactsTrustSql.EntityNewestFactRow[]>;
+  readAccessTokenMemberGrant(tokenId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.MemberTokenGrant | undefined>;
+  readOAuthClientReceiptGrant(clientId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.ReceiptClientGrant | undefined>;
+  /** An access token's receipt grant row, revoked or not, or undefined; `lock` reads it `FOR SHARE`. */
+  readAccessTokenReceiptGrant(tokenId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.ReceiptTokenGrant | undefined>;
+  matchHeadStems(heads: readonly string[], terms: readonly string[]): Promise<FactsTrustSql.HeadStemRow[]>;
+  listFactsForRelevance(q: FactsTrustSql.FactRelevanceQuery): Promise<FactsTrustSql.FactRelevanceRow[]>;
+  deletePurgedPageTrustProposals(sourceId: string, pageId: number, factIds: number[], takeIds: number[]): Promise<number>;
+  /** The page's first 1000 facts by id (outcome markers included; the caller drops them): the journal sweep's claims. Reads facts. */
+  listPurgeClaimFacts(sourceId: string, slug: string): Promise<PagePurgeSql.PurgeClaimFactRow[]>;
+  /** The page's first 1000 takes by id. Reads takes. */
+  listPurgeClaimTakes(pageId: number): Promise<PagePurgeSql.PurgeClaimTakeRow[]>;
+  /** Every claim of the page, once each in text order: its facts (outcome markers apart) and its takes, unbounded. Reads facts and takes. */
+  listPurgeSegmentClaims(sourceId: string, slug: string, pageId: number): Promise<string[]>;
+  /** The queued purges (`delete_page`, `intent.purge` true) of the source after `afterSequence`, by sequence, up to `limit`, each with the page id at its slug (null for none). Reads persistence_requests and pages. */
+  listQueuedPagePurges(sourceId: string, afterSequence: string, limit: number): Promise<PagePurgeSql.QueuedPagePurgeRow[]>;
+  /** The slug of the belief stream of every link to or from the page (the origin page's when the link has one), once each, sorted. Reads links and pages. */
+  listPageLinkStreams(sourceId: string, pageId: number): Promise<string[]>;
+  /** The page purge's fact tombstones: one per distinct claim of the page's facts, outcome markers apart (`ON CONFLICT DO NOTHING`). Writes fact_purges; run it in the purge transaction. */
+  insertPageFactPurges(sourceId: string, slug: string, requestId: string, actor: string): Promise<void>;
+  /** The page's newest 1000 saved versions, newest first, with the columns that give each body its import hash. Reads page_versions. */
+  listPageVersionBodiesForPurge(pageId: number): Promise<PagePurgeSql.PageVersionPurgeRow[]>;
+  /** The page's stored content hash and body generation, null when no page has the id. Reads pages. */
+  readPurgePageBody(pageId: number): Promise<PagePurgeSql.PurgePageBodyRow | null>;
+  /** Each distinct claim of the page that is not an outcome marker (fingerprint, visibility, subject), sorted. Reads facts. */
+  listPageMirrorFacts(sourceId: string, slug: string): Promise<PagePurgeSql.PageMirrorFactRow[]>;
+  /** The fingerprint of each distinct take claim of the page, sorted. Reads takes. */
+  listPageMirrorTakeHashes(pageId: number): Promise<string[]>;
+  /** How many chunks, versions, takes and timeline entries the page has: what its hard delete removes by cascade. Reads content_chunks, page_versions, takes and timeline_entries. */
+  countPageCascadeRows(pageId: number): Promise<PagePurgeSql.PageCascadeCounts>;
+  /** The distinct source paths of the page's saved versions, up to 64, sorted. Reads page_versions. */
+  listPageVersionSourcePaths(pageId: number): Promise<string[]>;
+  /** The page's facts (filed on it or extracted from it and filed on none); how many. Writes facts; run it in the purge transaction. */
+  deletePurgedPageFacts(sourceId: string, slug: string): Promise<number>;
+  /** The gate receipts that name the page, one of its facts or takes, or one of its held writes (`holdIds`, as text); how many. Writes write_gate_receipts; run it in the purge transaction. */
+  deletePurgedPageGateReceipts(pageId: number, factIds: number[], takeIds: number[], holdIds: string[]): Promise<number>;
+  /** The page's file records (attached to it, or detached and still naming its slug in the source or in none); their storage paths, sorted. Writes files; run it in the purge transaction. */
+  deletePurgedPageFiles(sourceId: string, slug: string, pageId: number): Promise<string[]>;
+  /** The add_timeline_entry receipts of the slugs (and, with `withDiffs`, their edit_page receipts) after a sequence, by sequence, up to `limit`. Reads persistence_requests. */
+  listPageTimelineReceipts(sourceId: string, slugs: readonly string[], limit: number, after: string, withDiffs: boolean): Promise<PagePurgeSweepSql.PageTimelineReceiptRow[]>;
+  /** The sha256 (hex) of every text the page's manifest names or its stagings recorded in the source, once each, sorted. Reads page_body_manifest, page_body_stagings and page_body_staging_texts. */
+  listPageSegmentShas(sourceId: string, slug: string, pageId: number): Promise<string[]>;
+  /** How many manifest rows the page has, staged rows included. Reads page_body_manifest. */
+  countPageManifestRows(pageId: number): Promise<number>;
+  /** The source's stagings of the slug or of the page, with the texts and parts they recorded; how many stagings. Writes page_body_stagings; run it in the purge transaction. */
+  deletePageStagings(sourceId: string, slug: string, pageId: number): Promise<number>;
+  /** One claim-sweep statement (#9743): the unreferenced texts of the source after `cursor` (a sha256 as hex) in sha order, `chunkBytes` of them at most, and those that hold a claim form deleted. Writes page_segment_texts; run it in the purge transaction. */
+  sweepPageTextsForClaims(sourceId: string, cursor: string, forms: readonly string[], chunkBytes: number): Promise<PagePurgeSweepSql.ClaimTextSweep>;
+  listRekeyLosers(sourceId: string, move: OntologyRepairSql.RekeyMove): Promise<Array<{ id: number | string; keep: number | string }>>;
+  deleteRekeyLosers(ids: number[]): Promise<void>;
+  repointSupersededToKept(ids: number[], keeps: number[]): Promise<void>;
+  clearOntologySlots(ids: number[]): Promise<void>;
+  continueDerivationSweep(sourceId: string, opts: PurgeReceiptSql.DerivationSweepOptions, limits: PurgeReceiptSql.DerivationSweepLimits, hooks?: PurgeReceiptSql.DerivationSweepHooks): Promise<PurgeReceiptSql.DerivationSweepResult>;
+  relationExists(table: string): Promise<boolean>;
+  listDerivationClaimForms(claims: readonly string[]): Promise<string[]>;
+  readFactActivity(id: number, sourceId: string): Promise<{ active: boolean; text_hash: string } | null>;
+  readDerivationPurgeState(requestId: string): Promise<PurgeReceiptSql.DerivationPurgeState | null>;
+  recordDerivationPurgeRow(row: PurgeReceiptSql.DerivationPurgeRecord): Promise<void>;
+  listActiveFactsForEntity(sourceId: string, entitySlug: string, limit: number): Promise<FactsCycleSql.EvidenceFactRow[]>;
+  readFactSubject(id: number): Promise<FactsCycleSql.FactSubjectRow | null>;
+  expireFactSuperseded(factId: number, validUntil: string | null): Promise<void>;
+  expireFactAtDate(factId: number, today: string): Promise<void>;
+  listPurgeVersionBodies(query: SegmentedPurgeWritesSql.PurgeVersionBodyQuery): Promise<SegmentedPurgeWritesSql.PurgeVersionBodyRow[]>;
+  deletePurgedFeedbackRows(sourceId: string, slugs: readonly string[]): Promise<PurgeStoresSql.PurgedFeedbackRows>;
+  deletePurgedNameStoreRows(sourceId: string, slugs: readonly string[]): Promise<PurgeStoresSql.PurgedNameStoreRows>;
+  clearQueryCache(sourceId?: string): Promise<number | null>;
+  listLivePageTitles(sourceId: string, slugs: string[]): Promise<Array<{ slug: string; title: string | null }>>;
+  computeFactFingerprints(texts: string[]): Promise<string[]>;
+  listRequestsForSlugs(sourceId: string, slugs: readonly string[], limit: number, after: string): Promise<PagePurgeJournalSql.SlugRequestRow[]>;
+  readJournalCeiling(sourceId: string): Promise<string | null>;
+  sweepJournalChunk(q: PagePurgeJournalSql.JournalChunkQuery): Promise<PagePurgeJournalSql.JournalSweepChunk>;
+  readEffectBytes(requestId: string): Promise<number>;
+  redactWriteRequestRow(redaction: PagePurgeJournalSql.RequestRedaction): Promise<void>;
+  releaseTerminalBytes(key: string, bytes: number): Promise<void>;
+  listStagingPartEdges(sourceId: string, keep: number, after: { id: string; part: number }): Promise<FactsPurgeSql.StagingPartEdge[]>;
+  listStagingsHoldingClaim(sourceId: string, claim: string): Promise<string[]>;
+  purgeSubjectPageLive(sourceId: string, slug: string): Promise<boolean>;
+  listPurgePagesById(sourceId: string, pageIds: number[]): Promise<FactsPurgeSql.PurgePageRef[]>;
+  listPurgeMatchCandidates(sourceId: string, text: string): Promise<FactsPurgeSql.PurgeMatchRow[]>;
+  listRequestsCarryingClaim(q: FactsPurgePlanSql.PurgeClaimNeedles & { limit: number }): Promise<FactsPurgePlanSql.PurgeRequestTarget[]>;
+  planFactPurgeIds(sourceId: string, visibility: string, factHash: string, subject: string): Promise<Array<{ id: number }>>;
+  listPagesForPurgeRewrite(sourceId: string, pageIds: number[]): Promise<Array<Record<string, unknown>>>;
+  updatePageBodyForPurge(sourceId: string, pageId: number, compiled: string, timeline: string, hash: string): Promise<void>;
+  lockPurgeSource(sourceId: string): Promise<FactsPurgeSql.PurgeSourceLock | null>;
+  deletePurgedTakes(takeIds: number[]): Promise<number>;
+  deletePurgeTrustProposals(sourceId: string, factIds: number[], takeIds: number[]): Promise<number>;
+  deletePurgeOpenLoops(sourceId: string, factIds: number[]): Promise<number>;
+  deletePurgeWriteGateHolds(sourceId: string, factHash: string): Promise<string[]>;
+  deletePurgeWriteGateReceipts(factIds: string[], takeIds: string[], holdIds: string[]): Promise<number>;
+  blankPurgeCoreEditNotices(sourceId: string, loweredFact: string): Promise<number>;
+  deletePurgedFacts(factIds: number[], sourceId: string): Promise<number>;
+  deletePurgedChunks(pageIds: number[]): Promise<number>;
   /** The live page's stored body, or null for no live page. `lock` takes the row lock (inside a transaction). */
   readLiveStoredBody(sourceId: string, slug: string, lock?: boolean): Promise<FactsCycleSql.StoredBodyRow | null>;
 

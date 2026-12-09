@@ -1,3 +1,6 @@
+import type { LegacyUnscopedRead } from './brands.ts';
+import { retiredPageSql } from '../entities/resolve.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
 
 import { callerAccessAllowedSql, privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
@@ -47,4 +50,53 @@ export interface IgnoredLabelPageRow { type: string | null; frontmatter: Record<
  */
 export interface TimedRawRead {
   executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number }): Promise<R[]>;
+}
+
+export interface SiblingCandidateRow { slug: string; title: string | null; type: string | null; identity: string | null }
+
+export interface SiblingCandidateQuery {
+  /** Linkable entity types a candidate must have. */
+  types: readonly string[];
+  /** The normalized title subject: a candidate's lowercased title is it, or ends with `: ` and it. */
+  subject: string;
+  limit: number;
+  /** Apply the private-page predicate (untrusted callers). */
+  excludePrivate?: boolean;
+  excludeQuarantined?: boolean;
+}
+
+export async function readIdentitySiblingCandidates(exec: LegacyUnscopedRead, sourceId: string, q: SiblingCandidateQuery): Promise<SiblingCandidateRow[]> {
+  const priv = q.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
+  const quarantined = q.excludeQuarantined ? sqlFragment` AND ${trustedSql(quarantineFilterFragment('pages'))}` : sqlFragment``;
+  const like = `%: ${q.subject.replace(/[\\%_]/g, m => `\\${m}`)}`;
+  const limit = Math.max(0, Math.floor(q.limit));
+  const { text, params } = renderFragment(sqlFragment`SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
+      WHERE source_id = ${sourceId} AND deleted_at IS NULL AND type = ANY(${[...q.types]}::text[])
+        AND (lower(title) = ${q.subject} OR lower(title) LIKE ${like})${priv}${quarantined}
+      ORDER BY slug COLLATE "C" LIMIT ${limit}`);
+  return exec.executeRaw<SiblingCandidateRow>(text, params);
+}
+
+export async function readSiblingGroupRows(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[], opts: { excludePrivate?: boolean } = {}): Promise<SiblingCandidateRow[]> {
+  const priv = opts.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
+        WHERE source_id = ${sourceId} AND deleted_at IS NULL AND slug = ANY(${[...slugs]}::text[])${priv}`);
+  return exec.executeRaw<SiblingCandidateRow>(text, params);
+}
+
+export async function findExactSlug(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[], opts: { retired?: boolean } = {}): Promise<string | null> {
+  if (slugs.length === 0) return null;
+  const retired = opts.retired === undefined ? sqlFragment``
+    : opts.retired ? sqlFragment` AND ${trustedSql(retiredPageSql('pages'))}` : sqlFragment` AND NOT ${trustedSql(retiredPageSql('pages'))}`;
+  // An ordered join, not ORDER BY array_position: the planner then stops at the first index hit.
+  const { text, params } = renderFragment(sqlFragment`SELECT pages.slug FROM unnest(${[...slugs]}::text[]) WITH ORDINALITY AS wanted(slug, n)
+    JOIN pages ON pages.source_id = ${sourceId} AND pages.slug = wanted.slug AND pages.deleted_at IS NULL${retired}
+    ORDER BY wanted.n LIMIT 1`);
+  const [row] = await exec.executeRaw<{ slug: string }>(text, params);
+  return row?.slug ?? null;
+}
+
+export async function readPageChunkerVersion(exec: TimedRawRead, pageId: number): Promise<{ chunker_version: number | null } | null> {
+  const [row] = await exec.executeRaw<{ chunker_version: number | null }>('SELECT chunker_version FROM pages WHERE id = $1', [pageId]);
+  return row ? { chunker_version: row.chunker_version === null ? null : Number(row.chunker_version) } : null;
 }

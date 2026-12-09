@@ -15,10 +15,11 @@ import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { brainDir, forgeArchive, makeHome, queueWrite, seedBrain } from './helpers/rust-backup-fixture.ts';
 
 const TARGET = detectAddonTarget();
-const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
+const OVERRIDE = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON;
+const BUILT = OVERRIDE ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+if (!HAVE_ADDON && (OVERRIDE !== undefined || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1')) {
+  throw new Error(`Required Rust test addon ${BUILT} is unavailable; check GBRAIN_TEST_RUST_ENGINE_ADDON or run bun run rust:build`);
 }
 
 /** Runs the CLI with stdout (console.log and fd 1) and stderr captured. */

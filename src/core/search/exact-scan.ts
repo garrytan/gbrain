@@ -100,7 +100,7 @@ export function phrasePattern(phrase: string): { regex: string; longest: string 
   return { regex, longest };
 }
 
-interface BatchRow {
+export interface ExactBatchRow {
   page_id: number;
   slug: string | null;
   source_id: string | null;
@@ -186,9 +186,9 @@ export async function runExactScan(engine: Pick<BrainEngine, 'executeRaw'>, opts
     if (remaining <= 0) { reason = 'deadline'; break; }
     const stmt = buildExactBatchStatement(opts, after, batch);
     if (!stmt) { done = true; break; }
-    let rows: BatchRow[];
+    let rows: ExactBatchRow[];
     try {
-      rows = await engine.executeRaw<BatchRow>(stmt.sql, stmt.params, { timeoutMs: Math.max(1000, remaining), jitOff: true });
+      rows = await engine.executeRaw<ExactBatchRow>(stmt.sql, stmt.params, { timeoutMs: Math.max(1000, remaining), jitOff: true });
     } catch (e) {
       if (!isStatementTimeoutError(e)) throw e;
       if (Date.now() >= opts.deadlineMs) { reason = 'deadline'; break; }
