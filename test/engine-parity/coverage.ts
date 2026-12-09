@@ -86,6 +86,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   token_grant_writes_direct: ['convertLegacyAccessTokenGrant', 'writeAccessTokenGrant', 'writeAccessTokenPrivateGrant'],
   token_lock_touch_direct: ['lockActiveAccessTokens', 'lockLegacyAccessTokens', 'touchAccessTokenLastUsed'],
   token_live_grants_direct: ['accessTokenLive', 'readActiveAccessTokenGrant', 'setAccessTokenReadSharedRevision'],
+  c1_privacy_bindings: ['readLiveAccessTokenScope', 'readLabelGuardTiers'],
   client_lifetime_direct: ['oauthClientLive', 'setOauthClientTokenTtl', 'readTokenLifetimeClampedClients'],
   access_policy_mutations_direct: ['applyAccessRuleChanges', 'restampAccessWindow', 'finishAccessRestamp', 'replaceAccessInvalidCoverage'],
   access_policy_revisions_direct: ['insertAccessPolicyRevision', 'markAccessRevisionsApplied', 'approveAccessPolicyRevision'],

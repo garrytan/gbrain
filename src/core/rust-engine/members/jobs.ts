@@ -62,6 +62,7 @@ export const JOBS_MEMBERS = {
   insertRetrievalEvents: 'telemetry',
   countOauthAccessTokens: 'minion_queue',
   insertAccessToken: 'minion_queue',
+  readLiveAccessTokenScope: 'minion_queue',
   insertOauthClientGrant: 'minion_queue',
   readOauthAccessTokenRows: 'minion_queue',
   readActiveAccessTokenByHash: 'minion_queue',
