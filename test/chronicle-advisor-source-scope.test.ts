@@ -75,12 +75,18 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
     await engine.putPage('meetings/a-1', { type: 'meeting', title: 'A 1', compiled_truth: 'a'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'source-a' });
     await engine.putPage('meetings/b-1', { type: 'meeting', title: 'B 1', compiled_truth: 'b'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'source-b' });
 
-    const multiDryRun = await runChronicleBackfill(engine, { sourceIds: ['source-a', 'source-b'], since: '2026-11-08', dryRun: true, now: fixedNow });
+    const multiDryRun = await runChronicleBackfill(engine, { sourceIds: ['source-a', 'source-b'], since: '2026-11-08', limit: 25, maxUsd: 10, model: 'anthropic:claude-sonnet-4-6', dryRun: true, now: fixedNow });
     expect(multiDryRun.queued).toBe(2);
     expect(multiDryRun.next_command).toBe('');
-    expect(multiDryRun.message).toContain('--source <id> --yes');
+    expect(multiDryRun.message).toContain('gbrain chronicle-backfill --source <id> --since 2026-11-08 --limit 25 --dry-run');
+    expect(multiDryRun.message).toContain('allocating your $10.00 --max-usd budget per source');
 
-    // Local CLI __all__ converts to {} via sourceScopeOpts; on a multi-source brain it must also suppress unscoped --yes.
+    // Archived source pages must be skipped by backfill just like advisor coverage.
+    await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('archived-bf', 'Archived BF', true)");
+    await engine.putPage('meetings/arch-bf', { type: 'meeting', title: 'Archived BF', compiled_truth: 'c'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'archived-bf' });
+
+    // Local CLI __all__ converts to {} via sourceScopeOpts; on a multi-source brain it must also suppress unscoped --yes
+    // and exclude archived sources.
     const backfillOp = operationsByName['chronicle_backfill']!;
     const allSourcesDryRun = (await backfillOp.handler({
       engine,
@@ -89,11 +95,11 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
       dryRun: false,
       remote: false,
       sourceId: '__all__',
-    } as OperationContext, { since: '2026-11-08', dry_run: true })) as { queued: number; next_command: string; message: string };
+    } as OperationContext, { since: '2026-11-08', limit: 25, dry_run: true })) as { queued: number; next_command: string; message: string };
     expect(allSourcesDryRun.queued).toBe(2);
     expect(allSourcesDryRun.next_command).toBe('');
     expect(allSourcesDryRun.message).toContain('all sources');
-    expect(allSourcesDryRun.message).toContain('--source <id> --yes');
+    expect(allSourcesDryRun.message).toContain('gbrain chronicle-backfill --source <id> --since 2026-11-08 --limit 25 --dry-run');
   });
 
   test('multiple sources emit deterministic per-source findings with explicit --source default and skip archived sources', async () => {
@@ -170,17 +176,27 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
     expect(JSON.stringify(defaultOnlyRemote)).not.toContain('source-a');
     expect(JSON.stringify(defaultOnlyRemote)).not.toContain('source-b');
 
-    // Ontology conflicts over remote MCP advisor must also obey source, privacy, and diary confinement.
-    await engine.mergeOntologyFact({ entitySlug: 'people/secret-b', dimension: 'role', value: 'advisor', source: 'meetings/b1', validFrom: '2026-05-01', sourceId: 'source-b' });
-    await engine.mergeOntologyFact({ entitySlug: 'people/secret-b', dimension: 'role', value: 'founder', source: 'meetings/b2', validFrom: '2026-01-01', sourceId: 'source-b' });
-    await engine.mergeOntologyFact({ entitySlug: 'people/diary-a', dimension: 'role', value: 'advisor', source: 'life/diary/d1', validFrom: '2026-05-01', sourceId: 'source-a' });
-    await engine.mergeOntologyFact({ entitySlug: 'people/diary-a', dimension: 'role', value: 'founder', source: 'meetings/a2', validFrom: '2026-01-01', sourceId: 'source-a' });
+    // Ontology conflicts over remote MCP advisor must also obey source, privacy, and diary entity/provenance confinement.
+    await engine.mergeOntologyFact({ entitySlug: 'people/secret-b', dimension: 'role', value: 'advisor', source: 'meetings/b1', validFrom: '2026-05-01', sourceId: 'source-b', visibility: 'world' });
+    await engine.mergeOntologyFact({ entitySlug: 'people/secret-b', dimension: 'role', value: 'founder', source: 'meetings/b2', validFrom: '2026-01-01', sourceId: 'source-b', visibility: 'world' });
+    await engine.mergeOntologyFact({ entitySlug: 'people/private-a', dimension: 'role', value: 'advisor', source: 'meetings/p1', validFrom: '2026-05-01', sourceId: 'source-a', visibility: 'private' });
+    await engine.mergeOntologyFact({ entitySlug: 'people/private-a', dimension: 'role', value: 'founder', source: 'meetings/p2', validFrom: '2026-01-01', sourceId: 'source-a', visibility: 'private' });
+    await engine.mergeOntologyFact({ entitySlug: 'people/diary-a', dimension: 'role', value: 'advisor', source: 'life/diary/d1', validFrom: '2026-05-01', sourceId: 'source-a', visibility: 'world' });
+    await engine.mergeOntologyFact({ entitySlug: 'people/diary-a', dimension: 'role', value: 'founder', source: 'meetings/a2', validFrom: '2026-01-01', sourceId: 'source-a', visibility: 'world' });
+    await engine.mergeOntologyFact({ entitySlug: 'life/diary/entry-1', dimension: 'mood', value: 'calm', source: 'meetings/a1', validFrom: '2026-05-01', sourceId: 'source-a', visibility: 'world' });
+    await engine.mergeOntologyFact({ entitySlug: 'life/diary/entry-1', dimension: 'mood', value: 'busy', source: 'meetings/a2', validFrom: '2026-01-01', sourceId: 'source-a', visibility: 'world' });
+    await engine.mergeOntologyFact({ entitySlug: 'people/visible-a', dimension: 'role', value: 'advisor', source: 'meetings/a3', validFrom: '2026-05-01', sourceId: 'source-a', visibility: 'world' });
+    await engine.mergeOntologyFact({ entitySlug: 'people/visible-a', dimension: 'role', value: 'founder', source: 'meetings/a4', validFrom: '2026-01-01', sourceId: 'source-a', visibility: 'world' });
     const conflictRemote = (await advisorOp.handler(baseOpCtx({
       auth: { allowedSources: ['source-a'] } as unknown as OperationContext['auth'],
     }), {})) as { findings: Array<{ id: string; detail?: string }> };
-    expect(conflictRemote.findings.find(f => f.id === 'ontology_conflicts')).toBeUndefined();
+    const conflictFinding = conflictRemote.findings.find(f => f.id === 'ontology_conflicts');
+    expect(conflictFinding).toBeDefined();
+    expect(conflictFinding!.detail).toBe('people/visible-a.role');
     expect(JSON.stringify(conflictRemote)).not.toContain('people/secret-b');
+    expect(JSON.stringify(conflictRemote)).not.toContain('people/private-a');
     expect(JSON.stringify(conflictRemote)).not.toContain('people/diary-a');
+    expect(JSON.stringify(conflictRemote)).not.toContain('life/diary/entry-1');
 
     // Direct collector call with remote=true and no allowedSources fails closed (0 gap and 0 conflict findings).
     const unscopedRemote = await collectChronicle.collect(ctx({ remote: true }));

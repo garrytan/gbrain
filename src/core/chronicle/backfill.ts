@@ -144,7 +144,9 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
               EXISTS (SELECT 1 FROM chronicle_page_state c WHERE c.page_id=p.id AND c.content_hash=p.content_hash
                 AND c.extractor_version=$3 AND (c.state='extracted' OR (c.state IN ('pending','failed') AND c.trigger='backfill' AND c.attempts < ${CHRONICLE_DEFAULTS.maxAttempts}))) AS done
          FROM pages p
-        WHERE p.deleted_at IS NULL AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[]))${scope} AND p.id > $${cursor}
+        WHERE p.deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)
+          AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[]))${scope} AND p.id > $${cursor}
         ORDER BY p.id LIMIT ${PAGE_BATCH}`, params);
     params.pop();
     if (pages.length === 0) break;
@@ -189,12 +191,15 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
     && (await engine.listActiveSourceConfigs()).some((s) => s.id !== 'default');
   const multiSource = explicitMultiSource || (!singleSource && hasNamedSources);
   const emitSourceFlag = Boolean(singleSource) && (singleSource !== 'default' || hasNamedSources);
-  const flags = [
-    emitSourceFlag && singleSource ? `--source ${quote(singleSource)}` : '',
+  const selectionFlags = [
     opts.since ? `--since ${quote(opts.since)}` : '',
     opts.datedSince ? `--dated-since ${quote(opts.datedSince)}` : '',
     opts.recent ? '--recent' : '',
     `--limit ${limit}`,
+  ].filter(Boolean).join(' ');
+  const flags = [
+    emitSourceFlag && singleSource ? `--source ${quote(singleSource)}` : '',
+    selectionFlags,
     maxUsd !== null ? `--max-usd ${maxUsd}` : '',
   ].filter(Boolean).join(' ');
   const cost = result.estimated_usd === 'unpriced'
@@ -202,8 +207,10 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
     : `Estimated cost ~$${result.estimated_usd.toFixed(2)} (each page capped at $${settings.jobBudgetUsd.toFixed(2)})` +
       (maxUsd === null ? '' : `; worst case $${(result.worst_case_usd as number).toFixed(2)} of the $${maxUsd.toFixed(2)} --max-usd bound ` +
         `($${result.per_page_worst_case_usd!.toFixed(2)} per page: ${maxAttempts} attempts at the per-page cap plus one call's overshoot)`);
+  const perSourcePreview = `gbrain chronicle-backfill --source <id> ${selectionFlags} --dry-run`;
+  const capSplitHint = maxUsd !== null ? ` (allocating your $${maxUsd.toFixed(2)} --max-usd budget per source)` : '';
   const previewSuffix = multiSource
-    ? 're-run per source with --source <id> --dry-run'
+    ? `preview each source separately: ${perSourcePreview}${capSplitHint}`
     : `preview: gbrain chronicle-backfill ${flags} --dry-run`;
   const multiScopeLabel = explicitMultiSource
     ? `multiple sources (${opts.sourceIds!.join(', ')})`
@@ -218,7 +225,7 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
       ? `Nothing to backfill: ${result.eligible} eligible page(s), ${result.already_done} already extracted or queued.`
       : `${result.queued} page(s) would be extracted (one paid chat call each). ${cost}. ` +
         (multiSource
-          ? `Ask the user before running per source with --source <id> --yes (this preview spans ${multiScopeLabel})`
+          ? `Ask the user before running: this preview spans ${multiScopeLabel}; preview each source separately with ${perSourcePreview}${capSplitHint} and approve each source's cost before passing --yes`
           : `Ask the user before running: ${result.next_command}`) +
         (dryRun ? '' : ' (backfill spends money, so it needs --yes; nothing was queued).');
     if (result.queued === 0 && result.cap_reached) {
