@@ -179,23 +179,19 @@ fn has_call_off_cue(text: &str) -> bool {
     })
 }
 
-/// A pool row as `FACT_POOL_COLUMNS` selects it, without the `similarity` column.
+/// A recall row as `RECALL_COLUMNS` selects it, without the `similarity` column.
 fn plain_row(row: &FactRecord) -> Value {
     let mut value = pool_row(row, Value::Null);
     if let Value::Object(map) = &mut value {
         map.remove("similarity");
+        map.insert("value".into(), json!(row.value));
     }
     value
 }
 
-/// A slot row is a pool row plus the normalized slot value that `SlotRow` uses
-/// to identify restatements within a stint.
+/// A slot row is a recall row whose normalized value identifies restatements.
 fn slot_row(row: &FactRecord) -> Value {
-    let mut value = plain_row(row);
-    if let Value::Object(map) = &mut value {
-        map.insert("value".into(), json!(row.value));
-    }
-    value
+    plain_row(row)
 }
 
 /// The pool's admitted rows over every source of the pool, in source then id order.
